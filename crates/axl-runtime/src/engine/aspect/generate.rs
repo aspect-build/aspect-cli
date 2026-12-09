@@ -28,7 +28,9 @@
 //! `ctx.aspect.generate.setup` migrates a repository's Gazelle target once
 //! ([`orion_core::gazelle::migrate`]), for `aspect setup generate`, setting
 //! that flag on the dependency that declares a language the target runs
-//! ([`auto_use_deps`]), and
+//! ([`auto_use_deps`]) and adding a dependency on the running CLI's release
+//! for a built-in language the target runs that no module declares
+//! ([`add_release_deps`], [`release`]), and
 //! `ctx.aspect.generate.languages` lists the languages in run order, for
 //! `aspect generate --mode=languages`.
 //!
@@ -64,7 +66,11 @@ use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
-use crate::module::{AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, AutoUse, ModEvaluator, UseKind};
+use crate::module::{
+    AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, AutoUse, Dep, Mod, ModEvaluator, UseKind,
+};
+
+mod release;
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<aspect.Generate>")]
@@ -183,34 +189,45 @@ fn unused_dep_languages(
     root_dir: &Path,
 ) -> Vec<UnusedLanguages> {
     let evaluator = ModEvaluator::new(root_dir.to_path_buf());
-    let mut found = Vec::new();
-    for dep in &declared.unused_deps {
-        let Ok(r#mod) = evaluator.evaluate(dep.module.clone(), dep.root.clone()) else {
-            continue;
-        };
-        let refs: Vec<orion_axl::ExtensionRef> = r#mod
-            .uses(UseKind::GenerateLanguage)
-            .map(|u| orion_axl::ExtensionRef {
-                module: dep.module.clone(),
-                root: dep.root.clone(),
-                file: PathBuf::from(&u.label),
-                symbols: u.symbols.clone(),
+    declared
+        .unused_deps
+        .iter()
+        .filter_map(|dep| {
+            let (refs, names) = module_languages(&evaluator, &dep.module, &dep.root).ok()?;
+            Some(UnusedLanguages {
+                dep: dep.clone(),
+                refs,
+                names,
             })
-            .collect();
-        let Ok(extensions) = orion_axl::load(&refs) else {
-            continue;
-        };
-        found.push(UnusedLanguages {
-            dep: dep.clone(),
-            refs,
-            names: extensions
-                .languages
-                .into_iter()
-                .map(|l| l.spec.name)
-                .collect(),
-        });
-    }
-    found
+        })
+        .collect()
+}
+
+/// The generate languages the module `module` at `root` declares: a ref
+/// per `use_generate_language` of its `MODULE.aspect`, which `evaluator`
+/// evaluates, and the names of the languages they load. Fails when the file
+/// does not evaluate or a language does not load.
+fn module_languages(
+    evaluator: &ModEvaluator,
+    module: &str,
+    root: &Path,
+) -> anyhow::Result<(Vec<orion_axl::ExtensionRef>, Vec<String>)> {
+    let r#mod = evaluator.evaluate(module.to_owned(), root.to_path_buf())?;
+    let refs: Vec<orion_axl::ExtensionRef> = r#mod
+        .uses(UseKind::GenerateLanguage)
+        .map(|u| orion_axl::ExtensionRef {
+            module: module.to_owned(),
+            root: root.to_path_buf(),
+            file: PathBuf::from(&u.label),
+            symbols: u.symbols.clone(),
+        })
+        .collect();
+    let names = orion_axl::load(&refs)?
+        .languages
+        .into_iter()
+        .map(|l| l.spec.name)
+        .collect();
+    Ok((refs, names))
 }
 
 /// The driver `driver` names: `fix_update` of `@aspect//generate/driver.axl` when it
@@ -516,11 +533,15 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// only a root dependency without `auto_use_generate_languages` declares
     /// is used by setting that flag on the dependency's call in the root
     /// `MODULE.aspect`, and the order counts its languages (see
-    /// [`auto_use_deps`]). Nothing is written when anything
+    /// [`auto_use_deps`]). A language the target runs that no module
+    /// declares is added from the generate languages built into the CLI: a
+    /// dependency on its folder of the running CLI's release, appended to
+    /// the root `MODULE.aspect`, whose languages the order counts (see
+    /// [`add_release_deps`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent (an extension label
     /// setup cannot follow to a file of this repository among them),
     /// languages the target runs that no module in use declares and setup
-    /// cannot use exactly so, or aspect-gazelle
+    /// cannot use or add exactly so, or aspect-gazelle
     /// orion extension files it runs (an `aspect_gazelle` rule's
     /// `extensions`, or another rule's `ORION_EXTENSIONS` in its `env`) that
     /// no module in use declares a language from. A language a module
@@ -542,8 +563,11 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// (`MODULE.aspect`, or None when it had that call already),
     /// `auto_used` (each dependency setup sets `auto_use_generate_languages`
     /// on, a struct with its `dependency` name and the `languages` that
-    /// adds, when there are no `problems`) and `flags` (the `aspect
-    /// generate` flags and directories that replace the rest).
+    /// adds, when there are no `problems`), `added` (each dependency setup
+    /// adds, a struct with its `dependency` name, the `tag` of the release
+    /// it comes from and the `languages` it adds, when there are no
+    /// `problems`) and `flags` (the `aspect generate` flags and directories
+    /// that replace the rest).
     /// Fails, and
     /// writes nothing, with an error that ends saying so (see
     /// [`nothing_written`]), when the target is no Gazelle rule setup reads, its
@@ -553,14 +577,21 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// be read or does not parse, a directive's key is not one of
     /// [`orion_core::gazelle::ROOT_DIRECTIVES`], or either file cannot be
     /// opened for writing; fails too when writing one
-    /// fails, saying what was written (see [`write_all`]).
+    /// fails, saying what was written (see [`write_all`]). A cancelled
+    /// download ends the task as any cancelled call does.
     fn setup<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] target: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval).map_err(nothing_written)?;
-        let s = plan_setup(&env, target).map_err(nothing_written)?;
+        let s = plan_setup(env, target).map_err(|e| {
+            if crate::engine::error::is_exit(&e) {
+                e
+            } else {
+                nothing_written(e)
+            }
+        })?;
         write_all(&s.writes)?;
         let heap = eval.heap();
         let strings = |v: Vec<String>| heap.alloc(values::list::AllocList(v));
@@ -589,6 +620,18 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                     |(dependency, languages)| {
                         heap.alloc(AllocStruct([
                             ("dependency", heap.alloc(dependency)),
+                            ("languages", strings(languages)),
+                        ]))
+                    },
+                ))),
+            ),
+            (
+                "added",
+                heap.alloc(values::list::AllocList(s.added.into_iter().map(
+                    |(dependency, tag, languages)| {
+                        heap.alloc(AllocStruct([
+                            ("dependency", heap.alloc(dependency)),
+                            ("tag", heap.alloc(tag)),
                             ("languages", strings(languages)),
                         ]))
                     },
@@ -749,6 +792,9 @@ struct Setup {
     /// Each root dependency setup sets `auto_use_generate_languages` on,
     /// with the names of the languages that adds.
     auto_used: Vec<(String, Vec<String>)>,
+    /// Each dependency setup adds, with the tag of the release it comes
+    /// from and the names of its languages.
+    added: Vec<(String, String, Vec<String>)>,
     flags: Vec<String>,
     /// Each file to write, with its new text; none when `problems` has any.
     writes: Vec<(PathBuf, String)>,
@@ -934,6 +980,232 @@ fn auto_use_deps(
     out
 }
 
+/// What [`add_release_deps`] does for a Gazelle target's languages no
+/// module declares.
+#[derive(Default)]
+struct Added {
+    /// Each dependency it adds, with the tag of the release it comes from
+    /// and the names of its languages.
+    deps: Vec<(String, String, Vec<String>)>,
+    /// What keeps it from adding them, which leaves `deps` empty.
+    problems: Vec<String>,
+    /// Where the added dependencies are unpacked, which their languages
+    /// load from until it is dropped.
+    _unpacked: Option<tempfile::TempDir>,
+}
+
+/// Adds each language of `missing`, the languages the Gazelle target
+/// `target` runs that no module declares, as `(folder, language)`, from
+/// the generate languages built into the CLI: appends to `text`, the root
+/// `MODULE.aspect` in `root_dir`, an `axl_archive_dep` on the language's
+/// folder of the running CLI's release (`env.cli_version`;
+/// [`release::Release::dep`]), in the order of `missing`, and adds its
+/// files to the end of `declared`, as the end of the root `MODULE.aspect`
+/// is the end of declaration order. The release's archive is downloaded
+/// once ([`release::fetch`]), and each folder unpacked as the CLI unpacks
+/// the dependency, to load its languages from. `loaded` are the languages
+/// `declared` loads.
+///
+/// It does nothing to `declared` and `text` but returns the problems
+/// instead when the root declares a dependency of the name it would add
+/// (one that does not provide the language), when GitHub has no archive of
+/// the release, as for a development build, when the download fails, when
+/// the release has no folder of a language, when a folder does not load or
+/// does not declare its language, when it would add a language a module in
+/// use, or another folder it adds, declares too, or when the edited
+/// `MODULE.aspect` does not pass [`check_edit`]. Each problem but the
+/// first says how to declare the languages by hand.
+/// Fails only when the task is cancelled during the download, with the
+/// task's exit, or when no directory can be made to unpack in.
+fn add_release_deps(
+    env: &Env,
+    target: &str,
+    missing: &[(&str, &str)],
+    declared: &mut orion_axl::Declarations,
+    loaded: &[orion_axl::LoadedLanguage],
+    root_dir: &Path,
+    text: &mut String,
+) -> anyhow::Result<Added> {
+    let mut out = Added::default();
+    if missing.is_empty() {
+        return Ok(out);
+    }
+    let runs = |missing: &[(&str, &str)]| {
+        let names: Vec<&str> = missing.iter().map(|(_, l)| *l).collect();
+        format!(
+            "{target} runs {}, which no module in use declares",
+            names.join(", ")
+        )
+    };
+    let by_hand = |missing: &[(&str, &str)]| {
+        let them = if missing.len() == 1 { "it" } else { "them" };
+        let calls: String = missing
+            .iter()
+            .map(|(f, _)| format!("\n    {}", release::local_dep_call(f)))
+            .collect();
+        format!(
+            "add {them} to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:{calls}"
+        )
+    };
+    let from = "Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect";
+    let root = ModEvaluator::new(root_dir.to_path_buf()).evaluate_source(
+        AXL_ROOT_MODULE_NAME.to_owned(),
+        root_dir.to_path_buf(),
+        text.clone(),
+    );
+    if let Ok(root) = root {
+        for &(folder, language) in missing {
+            let name = release::dep_name(folder);
+            if root.deps.iter().any(|d| d.name() == &name) {
+                out.problems.push(format!(
+                    "{}, but the root MODULE.aspect declares a dependency named `{name}` already, so setup cannot add aspect-cli's {language} under that name: rename that dependency, or make it provide {language}",
+                    runs(&[(folder, language)])
+                ));
+            }
+        }
+        if !out.problems.is_empty() {
+            return Ok(out);
+        }
+    }
+    let http = crate::engine::http::Http::new();
+    let fetched = env
+        .signals
+        .block(release::fetch(http.client(), &env.cli_version))?;
+    let release = match fetched {
+        release::Fetched::Release(r) => r,
+        release::Fetched::NoRelease { tags } => {
+            out.problems.push(format!(
+                "{}. {from}, {}, but GitHub has no archive of its tag {}, as for a development build; {}",
+                runs(missing),
+                env.cli_version,
+                tags.join(" or "),
+                by_hand(missing)
+            ));
+            return Ok(out);
+        }
+        release::Fetched::Failed { url, error } => {
+            out.problems.push(format!(
+                "{}. {from}, but downloading {url} failed: {error}; run it again, or {}",
+                runs(missing),
+                by_hand(missing)
+            ));
+            return Ok(out);
+        }
+    };
+    let tag = &release.tag;
+    let absent: Vec<(&str, &str)> = missing
+        .iter()
+        .copied()
+        .filter(|(f, _)| !release.folders.contains(*f))
+        .collect();
+    if !absent.is_empty() {
+        let folders: Vec<String> = absent
+            .iter()
+            .map(|(f, _)| format!("{}/{f}", release::EXTENSIONS_DIR))
+            .collect();
+        out.problems.push(format!(
+            "{}. {from}, {tag}, but it has no {}; {}",
+            runs(&absent),
+            folders.join(" or "),
+            by_hand(&absent)
+        ));
+        return Ok(out);
+    }
+    let unpacked = tempfile::tempdir()?;
+    let evaluator = ModEvaluator::new(root_dir.to_path_buf());
+    let mut adding: Vec<(
+        crate::module::AxlArchiveDep,
+        Vec<orion_axl::ExtensionRef>,
+        Vec<String>,
+    )> = Vec::new();
+    let mut problems = Vec::new();
+    for &(folder, language) in missing {
+        let dep = release.dep(folder);
+        let at = format!(
+            "{}/{folder} of aspect-cli's release {tag}",
+            release::EXTENSIONS_DIR
+        );
+        let dest = unpacked.path().join(&dep.name);
+        std::fs::create_dir(&dest)?;
+        let (refs, names) = match release
+            .unpack(&dep, &dest)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| module_languages(&evaluator, &dep.name, &dest))
+        {
+            Ok(found) => found,
+            Err(e) => {
+                problems.push(format!(
+                    "{}, and {at} does not load: {e:#}; {}",
+                    runs(&[(folder, language)]),
+                    by_hand(&[(folder, language)])
+                ));
+                continue;
+            }
+        };
+        if !names.iter().any(|n| n == language) {
+            problems.push(format!(
+                "{}, and {at} does not declare it; declare the generate language {language} in MODULE.aspect yourself",
+                runs(&[(folder, language)])
+            ));
+        }
+        for name in &names {
+            let other = loaded
+                .iter()
+                .find(|l| &l.spec.name == name)
+                .map(|l| l.module.clone())
+                .or_else(|| {
+                    adding
+                        .iter()
+                        .find(|(_, _, n)| n.contains(name))
+                        .map(|(d, _, _)| d.name.clone())
+                });
+            if let Some(other) = other {
+                problems.push(format!(
+                    "{}, but {at} would add its {name}, which module `{other}` declares too: setup does not choose between them; keep one module that declares {name}",
+                    runs(&[(folder, language)])
+                ));
+            }
+        }
+        adding.push((dep, refs, names));
+    }
+    if !problems.is_empty() {
+        out.problems = problems;
+        return Ok(out);
+    }
+    let mut edited = text.clone();
+    for (dep, _, _) in &adding {
+        if !edited.is_empty() {
+            if !edited.ends_with('\n') {
+                edited.push('\n');
+            }
+            edited.push('\n');
+        }
+        edited.push_str(&release::archive_dep_call(dep));
+        edited.push('\n');
+    }
+    let names: Vec<&str> = adding.iter().map(|(d, _, _)| d.name.as_str()).collect();
+    let edit = Edit {
+        change: &format!("add {}", names.join(" and ")),
+        by_hand: &format!("add {} yourself", names.join(" and ")),
+    };
+    let checked = check_edit(text, &edited, root_dir, &edit, |want| {
+        for (dep, _, _) in &adding {
+            want.add_dep(Dep::Remote(dep.clone()));
+        }
+    });
+    if let Err(e) = checked {
+        out.problems.push(format!("{}, but {e:#}", runs(missing)));
+        return Ok(out);
+    }
+    for (dep, refs, names) in adding {
+        declared.refs.extend(refs);
+        out.deps.push((dep.name, tag.clone(), names));
+    }
+    out._unpacked = Some(unpacked);
+    *text = edited;
+    Ok(out)
+}
+
 /// `text`, the root `MODULE.aspect` in `root_dir`, with
 /// `auto_use_generate_languages = True` set on the dependency `dep`
 /// ([`orion_core::gazelle::with_auto_use_generate_languages`]) and the edit
@@ -949,15 +1221,44 @@ fn with_auto_use(text: &str, dep: &str, root_dir: &Path) -> anyhow::Result<Strin
 }
 
 /// Checks `edited`, the root `MODULE.aspect` `text` in `root_dir` with
-/// `auto_use_generate_languages = True` set on the dependency `dep`, as the
-/// CLI loads it: evaluated with [`ModEvaluator`], whose parser and dialect
-/// are stricter than the syntax tree the edit is made on, it must declare
-/// what `text` declares, every dependency in full, the `use_*` calls and
-/// the run order, with the flag set on `dep` and nothing else changed.
-/// Fails, saying what is wrong, when either file does not load or the
-/// declarations differ otherwise.
+/// `auto_use_generate_languages = True` set on the dependency `dep`, as
+/// [`check_edit`] does: the flag set on `dep` must be the only change.
 fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> anyhow::Result<()> {
     let flag = AutoUse::flag(UseKind::GenerateLanguage);
+    let edit = Edit {
+        change: &format!("set {flag} = True on it"),
+        by_hand: &format!("set {flag} = True yourself"),
+    };
+    check_edit(text, edited, root_dir, &edit, |want| {
+        for d in want.deps.iter_mut().filter(|d| d.name() == dep) {
+            d.auto_use_mut().generate_languages = true;
+        }
+    })
+}
+
+/// An edit setup makes to the root `MODULE.aspect`, as [`check_edit`]'s
+/// errors name it: what it `change`s, completing "setup cannot ...", and
+/// how to make it `by_hand`.
+struct Edit<'a> {
+    change: &'a str,
+    by_hand: &'a str,
+}
+
+/// Checks `edited`, the root `MODULE.aspect` `text` in `root_dir` after
+/// `edit`, as the CLI loads it: evaluated with [`ModEvaluator`], whose
+/// parser and dialect are stricter than the syntax tree the edit is made
+/// on, it must declare what `text` declares once `expect` has made the
+/// change to it, every dependency in full, the `use_*` calls and the run
+/// order, with nothing else changed. Fails, saying what is wrong, when
+/// either file does not load or the declarations differ otherwise.
+fn check_edit(
+    text: &str,
+    edited: &str,
+    root_dir: &Path,
+    edit: &Edit,
+    expect: impl FnOnce(&mut Mod),
+) -> anyhow::Result<()> {
+    let Edit { change, by_hand } = edit;
     let load = |text: &str| {
         ModEvaluator::new(root_dir.to_path_buf()).evaluate_source(
             AXL_ROOT_MODULE_NAME.to_owned(),
@@ -967,23 +1268,19 @@ fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> 
     };
     let mut want = load(text).map_err(|e| {
         anyhow::anyhow!(
-            "the root MODULE.aspect does not load, so setup cannot set {flag} = True on it; fix it: {}",
+            "the root MODULE.aspect does not load, so setup cannot {change}; fix it: {}",
             e.to_string().trim_end()
         )
     })?;
     let after = load(edited).map_err(|e| {
         anyhow::anyhow!(
-            "setup's edit of the root MODULE.aspect to set {flag} = True on it would not load; set {flag} = True yourself. The edited file fails with {}",
+            "setup's edit of the root MODULE.aspect to {change} would not load; {by_hand}. The edited file fails with {}",
             e.to_string().trim_end()
         )
     })?;
-    for d in want.deps.iter_mut().filter(|d| d.name() == dep) {
-        d.auto_use_mut().generate_languages = true;
-    }
+    expect(&mut want);
     if want != after {
-        anyhow::bail!(
-            "setup's edit of the root MODULE.aspect would not set {flag} = True on it alone; set {flag} = True yourself"
-        );
+        anyhow::bail!("setup's edit of the root MODULE.aspect would not {change} alone; {by_hand}");
     }
     Ok(())
 }
@@ -992,9 +1289,10 @@ fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> 
 /// `ctx.aspect.generate.setup` describes it, up to the files to write,
 /// which it leaves to [`write_all`]. A language the target runs that only a
 /// root dependency without `auto_use_generate_languages` declares is used
-/// by setting the flag on it ([`auto_use_deps`]), and the run order is
-/// worked out with its languages. Fails as that says it fails before it
-/// opens a file.
+/// by setting the flag on it ([`auto_use_deps`]), one no module declares is
+/// added from the running CLI's release ([`add_release_deps`]), and the run
+/// order is worked out with their languages. Fails as that says it fails
+/// before it opens a file.
 fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     let root = env.bazel_root_dir.clone();
     let m = orion_core::gazelle::migrate(&root, target)?;
@@ -1023,13 +1321,31 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     if !auto_used.deps.is_empty() {
         configured = Configured::of(&declared, &extension_files)?;
     }
+    let undeclared = configured.missing(&m.languages);
+    let mut missing: Vec<(&str, &str)> = Vec::new();
+    for (folder, language) in m.extensions.iter().zip(&m.languages) {
+        if undeclared.contains(&language.as_str())
+            && !auto_used.reported.contains(language)
+            && !missing.iter().any(|(_, l)| l == language)
+        {
+            missing.push((folder, language));
+        }
+    }
+    let from_release = add_release_deps(
+        env,
+        target,
+        &missing,
+        &mut declared,
+        &configured.loaded,
+        &env.aspect_root_dir,
+        &mut module_new,
+    )?;
+    if !from_release.deps.is_empty() {
+        configured = Configured::of(&declared, &extension_files)?;
+    }
     let mut problems = m.unsupported.clone();
     problems.extend(auto_used.problems);
-    let missing: Vec<&str> = configured
-        .missing(&m.languages)
-        .into_iter()
-        .filter(|l| !auto_used.reported.iter().any(|r| r == l))
-        .collect();
+    problems.extend(from_release.problems);
     let Configured {
         loaded,
         ported,
@@ -1040,20 +1356,6 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         if !extension_files[..i].contains(path) && !ported.iter().any(|(p, _, _)| p == path) {
             undeclared.push(f);
         }
-    }
-    if !missing.is_empty() {
-        let extensions: Vec<&str> = m
-            .extensions
-            .iter()
-            .zip(&m.languages)
-            .filter(|(_, l)| missing.contains(&l.as_str()))
-            .map(|(e, _)| e.as_str())
-            .collect();
-        problems.push(format!(
-            "{target} runs {}, which no module in use declares: declare the generate languages {} in MODULE.aspect",
-            missing.join(", "),
-            extensions.join(", ")
-        ));
     }
     if !undeclared.is_empty() {
         problems.push(undeclared_files_problem(
@@ -1133,10 +1435,10 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             build_file = Some(rel);
         }
     }
-    let auto_used = if problems.is_empty() {
-        auto_used.deps
+    let (auto_used, from_release) = if problems.is_empty() {
+        (auto_used.deps, from_release.deps)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     Ok(Setup {
         problems,
@@ -1149,6 +1451,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         order,
         order_written,
         auto_used,
+        added: from_release,
         flags: m.flags,
         writes,
     })

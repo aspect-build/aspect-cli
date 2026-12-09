@@ -1640,6 +1640,27 @@ A dependency's languages are used only when the root declares it with
   explicit `auto_use_generate_languages = False` stops it too: that is the
   root's choice not to run the dependency's languages, which setup does not
   overturn.
+- A language its target runs that no module declares, used or not, `aspect setup
+  generate` adds from the languages built into the CLI, the folders of
+  `orion/extensions/` (`engine::aspect::generate::release`): it downloads GitHub's
+  source archive of the running CLI's release tag once, `v<version>` or, failing
+  that, `v<version>-pre`, computes its SHA-512 integrity, reads its top directory
+  from its own entries, and appends to the root `MODULE.aspect` one
+  `axl_archive_dep(name = "generate_<folder>", urls = [...], integrity = ...,
+  strip_prefix = "<top>/orion/extensions/<folder>", auto_use_generate_languages =
+  True, dev = True)` per language, in the target's order and spelt as `aspect axl
+  add` spells one. `strip_prefix` matches whole path components, so a nested folder
+  unpacks alone, under the same confinement as any archive
+  (`module::disk_store::unpack`). Setup unpacks each folder that way to load its
+  languages, checks the edit as the CLI loads the file (only the appended
+  dependencies may change), and the order it writes counts their languages at the
+  end of declaration order. It writes nothing, and prints an `axl_local_dep` line
+  per language on a checkout at `<aspect-cli>` to add by hand, when GitHub has no
+  archive of either tag (a development build), when the download fails, or when the
+  release has no folder of the language; it stops too when a folder does not load,
+  does not declare its language, or would add one another module declares.
+  `ASPECT_TEST_CLI_ARCHIVES_URL` replaces the archives' base URL, for tests that
+  serve archives of their own.
 - `aspect axl add` writes the flag when the added module's `MODULE.aspect` calls
   `use_generate_language`, and, when the root `MODULE.aspect` has a
   `generate_language_order`, says to add the module's languages to it.

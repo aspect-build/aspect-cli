@@ -97,6 +97,7 @@ ssri = "9.2.0"
 base64 = "0.22.1"
 include_dir = { version = "0.7", features = ["glob"] }
 tar = "0.4.44"
+tempfile = "3"
 tonic = "0.14.2"
 tracing = "0.1.41"
 uuid = { version = "1.18.1", features = ["v4"] }
@@ -116,6 +117,5 @@ security-framework = "3"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile = "3"
 rcgen = "0.13"
 vt100 = "0.15.2"

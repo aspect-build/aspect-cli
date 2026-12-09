@@ -81,13 +81,20 @@ Check each one. If any fails, stop and report which.
       `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)`.
    7. Give the file a one-line module docstring that says what it generates.
 
-3. **Declare the other languages.** For each built-in language the old generator ran
-   (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
-   module that provides it as a dependency in the root `MODULE.aspect`, with
-   `auto_use_generate_languages = True` (without it the module's languages do not
-   run; `aspect setup generate` in step 4 sets it on a dependency that lacks it and
-   declares a language the generator runs, and prints a line for each), in the order
-   the old generator ran them (proto before the languages that read it). If no
+3. **Declare the other languages.** `aspect setup generate` in step 4 adds each
+   language built into the Aspect CLI that the old generator runs (`-lang`,
+   `languages = [...]`, or the gazelle binary's languages) and no module declares:
+   an `axl_archive_dep` named `generate_<folder>` on GitHub's source archive of the
+   running CLI's release, with `auto_use_generate_languages = True`, and it prints a
+   line for each. Add a dependency yourself only for a language no built-in folder
+   provides, or when step 4 says it cannot add one: a development build of the CLI
+   has no release, the download failed, or the release has no folder of the
+   language. It then prints an `axl_local_dep` line per language, on a checkout of
+   the Aspect CLI repository at `<aspect-cli>`: add those, with the checkout's path,
+   in the order the old generator ran them (proto before the languages that read
+   it). A dependency needs `auto_use_generate_languages = True` (without it the
+   module's languages do not run; step 4 sets it on a dependency that lacks it and
+   declares a language the generator runs, and prints a line for each). If no
    module provides a language the repository needs, stop (see Stop conditions).
 
 4. **Declare the extensions.** In the root `MODULE.aspect`, after the dependencies
@@ -110,7 +117,8 @@ Check each one. If any fails, stop and report which.
    prints a note naming both: where the root's is a `# aspect:` directive, which
    Gazelle never read, set it to the rule's value unless you mean to change the
    output. If it exits 1, fix what it names: a
-   language not declared, an extension file of the rule that no module declares
+   language not declared that it could not add (add the lines it prints, as step 3
+   says; when only the download failed, run it again first), an extension file of the rule that no module declares
    (rewrite it at its own path, as step 2 says, and declare it here; a port at
    another path does not count), or an argument with no equivalent (stop on the
    latter). Stop as well when it says two dependencies declare a language, that

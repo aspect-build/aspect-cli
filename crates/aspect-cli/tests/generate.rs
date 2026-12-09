@@ -24,8 +24,11 @@
 //! it. A dependency's languages run only when it sets
 //! `auto_use_generate_languages`, and an error over a language of one that
 //! does not names the flag; `aspect setup generate` sets it on the one
-//! dependency that declares a language the target runs. Two modules defining
-//! a task of one name are an error naming both.
+//! dependency that declares a language the target runs, and adds a language
+//! the target runs that no module declares from the running CLI's release,
+//! whose archives a local server stands in for, or writes nothing and says
+//! how to add it by hand. Two modules defining a task of one name are an
+//! error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -84,7 +87,9 @@ fn run_reading(
 
 /// [`run_reading`] in a workspace that holds too, for each of `links`, a
 /// symbolic link at its first path to its second, with the variables `env`
-/// (name, value) set as well.
+/// (name, value) set as well. Unless `env` sets another, `aspect setup
+/// generate` downloads aspect-cli's archives from [`NO_ARCHIVES`], so no test
+/// reaches GitHub.
 fn run_linked(
     files: &[(&str, &str)],
     links: &[(&str, &str)],
@@ -92,6 +97,20 @@ fn run_linked(
     read: &[&str],
     env: &[(&str, &str)],
 ) -> (Output, Vec<Option<String>>) {
+    let (mut outputs, contents) = run_each(files, links, &[args], read, env);
+    (outputs.remove(0), contents)
+}
+
+/// [`run_linked`] running `aspect <args>` for each of `commands`, one after
+/// another in the one workspace, with the output of each and the content of
+/// each of `read` after the last.
+fn run_each(
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+    commands: &[&[&str]],
+    read: &[&str],
+    env: &[(&str, &str)],
+) -> (Vec<Output>, Vec<Option<String>>) {
     let dir = tempfile::tempdir().expect("temp dir");
     for (path, content) in files {
         let path = dir.path().join(path);
@@ -101,23 +120,38 @@ fn run_linked(
     for (path, to) in links {
         std::os::unix::fs::symlink(to, dir.path().join(path)).expect("symbolic link");
     }
-    let output = Command::new(aspect_cli())
-        .args(args)
-        .current_dir(dir.path())
-        .env_clear()
-        .envs(base_env())
-        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
-        .env("HOME", dir.path().join("home"))
-        .envs(env.iter().copied())
-        .output()
-        .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
+    let outputs = commands
+        .iter()
+        .map(|args| {
+            Command::new(aspect_cli())
+                .args(*args)
+                .current_dir(dir.path())
+                .env_clear()
+                .envs(base_env())
+                .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+                .env("HOME", dir.path().join("home"))
+                .env(ARCHIVES_URL, NO_ARCHIVES)
+                .env("NO_PROXY", "127.0.0.1")
+                .envs(env.iter().copied())
+                .output()
+                .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")))
+        })
+        .collect();
     let contents = read
         .iter()
         .map(|p| std::fs::read_to_string(dir.path().join(p)).ok())
         .collect();
     dir.close().expect("removing temp dir");
-    (output, contents)
+    (outputs, contents)
 }
+
+/// The variable that replaces the base of the URLs of GitHub's archives of
+/// aspect-cli's tags, which `aspect setup generate` downloads a built-in
+/// generate language from.
+const ARCHIVES_URL: &str = "ASPECT_TEST_CLI_ARCHIVES_URL";
+
+/// An archive base no connection can be made to: port 0.
+const NO_ARCHIVES: &str = "http://127.0.0.1:0";
 
 fn with_example(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
     let mut files = vec![("MODULE.aspect", USE_EXAMPLE)];
@@ -763,8 +797,11 @@ fn setup_generate_lists_the_directives_it_adds() {
     assert_eq!(read[1].as_deref(), Some(written.as_str()));
 }
 
+/// A language the target runs that no module declares stops setup, which
+/// writes nothing, when its download fails, saying so and how to add the
+/// language from a checkout of aspect-cli.
 #[test]
-fn setup_generate_writes_nothing_for_languages_no_module_declares() {
+fn setup_generate_writes_nothing_when_a_built_in_language_cannot_be_downloaded() {
     let (output, read) = run_reading(
         &[
             ("MODULE.aspect", ""),
@@ -778,7 +815,11 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("//:gazelle runs visibility, which no module in use declares"),
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, but downloading {NO_ARCHIVES}/v")),
+        "{out}"
+    );
+    assert!(
+        out.contains("; run it again, or add it to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:\n    axl_local_dep(name = \"generate_visibility\", path = \"<aspect-cli>/orion/extensions/visibility\", auto_use_generate_languages = True)\n"),
         "{out}"
     );
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
@@ -788,12 +829,275 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
         setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs py, which no module in use declares: declare the generate languages python in MODULE.aspect\n"),
+        out.contains("ERROR: //:gazelle runs py, which no module in use declares. Setup adds"),
+        "{out}"
+    );
+    assert!(
+        out.contains("    axl_local_dep(name = \"generate_python\", path = \"<aspect-cli>/orion/extensions/python\", auto_use_generate_languages = True)\n"),
         "{out}"
     );
     assert_eq!(
         read,
         [Some(USE_VISIBILITY.to_owned()), Some(build.to_owned())]
+    );
+}
+
+/// A local server standing in for GitHub's archives of aspect-cli's tags,
+/// at `base`: it answers each request with the status and body `answer`
+/// gives its path, and records the paths in `requests`. It serves until
+/// the test process ends.
+struct Archives {
+    base: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+fn serve_archives(answer: impl Fn(&str) -> (u16, Vec<u8>) + Send + 'static) -> Archives {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let path = String::from_utf8_lossy(&request)
+                .split(' ')
+                .nth(1)
+                .unwrap_or("")
+                .to_owned();
+            recorded.lock().unwrap().push(path.clone());
+            let (status, body) = answer(&path);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    Archives { base, requests }
+}
+
+/// GitHub's source archive of an aspect-cli tag as setup reads one: a
+/// `pax_global_header`, then each of `files` under the top directory
+/// `aspect-cli-test`.
+fn cli_archive(files: &[(String, &str)]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    let comment = b"52 comment=0123456789012345678901234567890123456789\n";
+    let mut global = tar::Header::new_ustar();
+    global.set_entry_type(tar::EntryType::XGlobalHeader);
+    global.set_size(comment.len() as u64);
+    global.set_cksum();
+    builder
+        .append_data(&mut global, "pax_global_header", &comment[..])
+        .unwrap();
+    for (path, body) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(
+                &mut header,
+                format!("aspect-cli-test/{path}"),
+                body.as_bytes(),
+            )
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// The files of the visibility language in the archive's
+/// `orion/extensions/<folder>`.
+fn released_visibility(folder: &str) -> Vec<(String, &'static str)> {
+    VISIBILITY
+        .iter()
+        .map(|(path, body)| {
+            let file = path.rsplit('/').next().unwrap();
+            (format!("orion/extensions/{folder}/{file}"), *body)
+        })
+        .collect()
+}
+
+/// The archive of a release whose `orion/extensions/` holds the visibility
+/// language, and beside it a folder whose name starts with its own, which
+/// setup must not take.
+fn release_archive() -> Vec<u8> {
+    let mut files = released_visibility("visibility");
+    files.extend(released_visibility("visibility_more"));
+    files.push(("MODULE.aspect".to_owned(), ""));
+    cli_archive(&files)
+}
+
+/// A language the target runs that no module declares is added from the
+/// running CLI's release: setup appends to the root `MODULE.aspect` the
+/// `axl_archive_dep` `aspect axl add` would write, on GitHub's archive of
+/// the release's tag with `strip_prefix` naming the language's folder, and
+/// the order it writes puts the language at its place in the target's
+/// order, before the root's `proto`, though it is declared after it. The
+/// CLI then loads the dependency from that folder of the archive, which it
+/// downloads again.
+#[test]
+fn setup_generate_adds_a_built_in_language_from_the_release() {
+    let archives = serve_archives(|path| {
+        if path.ends_with("-pre.tar.gz") {
+            (404, Vec::new())
+        } else {
+            (200, release_archive())
+        }
+    });
+    let module = "use_generate_language(\"tools/proto.axl\", \"proto\")\n";
+    let proto = language_file("proto");
+    let build = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\", \"@gazelle//language/proto\"])\n\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+    let (outputs, read) = run_each(
+        &[
+            ("MODULE.aspect", module),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", build),
+            ("tools/proto.axl", proto.as_str()),
+        ],
+        &[],
+        &[
+            &["setup", "generate", "//:gazelle"],
+            &["generate", "--mode=languages"],
+        ],
+        &["MODULE.aspect"],
+        &[(ARCHIVES_URL, &archives.base)],
+    );
+    assert_ok(&outputs[0]);
+    let requests = archives.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0], requests[1]);
+    let tag = requests[0]
+        .strip_prefix('/')
+        .and_then(|p| p.strip_suffix(".tar.gz"))
+        .expect("an archive of a tag");
+    let written = read[0].as_deref().expect("MODULE.aspect");
+    let integrity = written
+        .lines()
+        .find_map(|l| l.strip_prefix("    integrity = \"sha512-"))
+        .and_then(|l| l.strip_suffix("\","))
+        .expect("an integrity");
+    assert_eq!(integrity.len(), 88, "{written}");
+    assert_eq!(
+        written,
+        format!(
+            "{module}\naxl_archive_dep(\n    name = \"generate_visibility\",\n    urls = [\"{}/{tag}.tar.gz\"],\n    integrity = \"sha512-{integrity}\",\n    strip_prefix = \"aspect-cli-test/orion/extensions/visibility\",\n    auto_use_generate_languages = True,\n    dev = True,\n)\n\ngenerate_language_order([\n    \"visibility\",\n    \"proto\",\n])\n",
+            archives.base
+        )
+    );
+    let out = String::from_utf8_lossy(&outputs[0].stdout).into_owned()
+        + &String::from_utf8_lossy(&outputs[0].stderr);
+    assert!(
+        out.contains(&format!("Added generate_visibility to MODULE.aspect from aspect-cli {tag}, which runs its generate languages visibility.\n")),
+        "{out}"
+    );
+    assert_ok(&outputs[1]);
+    assert_eq!(
+        String::from_utf8_lossy(&outputs[1].stdout),
+        "Run order, from generate_language_order in the root MODULE.aspect:\n  visibility  module generate_visibility, visibility.axl\n  proto       the root module, tools/proto.axl\n"
+    );
+}
+
+/// Setup writes nothing, and says how to add the language by hand, when
+/// GitHub has no archive of the running CLI's tag, under either spelling
+/// (as for a development build), and when the release has no folder of the
+/// language. It downloads nothing when the root declares a dependency of
+/// the name it would add, which then provides another language.
+#[test]
+fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
+    let line = "    axl_local_dep(name = \"generate_visibility\", path = \"<aspect-cli>/orion/extensions/visibility\", auto_use_generate_languages = True)\n";
+    let files = [
+        ("MODULE.aspect", ""),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+    ];
+    let read = ["MODULE.aspect", "BUILD.bazel"];
+    let unchanged = [Some(String::new()), Some(GAZELLE_BUILD.to_owned())];
+
+    let none = serve_archives(|_| (404, Vec::new()));
+    let (output, contents) = run_linked(
+        &files,
+        &[],
+        &["setup", "generate", "//:gazelle"],
+        &read,
+        &[(ARCHIVES_URL, &none.base)],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    let requests = none.requests.lock().unwrap().clone();
+    let [plain, pre] = requests.as_slice() else {
+        panic!("{requests:?}");
+    };
+    let tag = plain
+        .strip_prefix('/')
+        .and_then(|p| p.strip_suffix(".tar.gz"))
+        .expect("an archive of a tag");
+    assert_eq!(pre, &format!("/{tag}-pre.tar.gz"));
+    let version = tag.strip_prefix('v').expect("a v tag");
+    assert!(
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, {version}, but GitHub has no archive of its tag {tag} or {tag}-pre, as for a development build; add it to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:\n{line}")),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(contents, unchanged);
+
+    let other = serve_archives(|_| (200, cli_archive(&released_visibility("visibility_more"))));
+    let (output, contents) = run_linked(
+        &files,
+        &[],
+        &["setup", "generate", "//:gazelle"],
+        &read,
+        &[(ARCHIVES_URL, &other.base)],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, {tag}, but it has no orion/extensions/visibility; add it to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:\n{line}")),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(contents, unchanged);
+
+    let module = "axl_local_dep(name = \"generate_visibility\", path = \"ext/example\", auto_use_generate_languages = True)\n";
+    let mut taken = vec![
+        ("MODULE.aspect", module),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+    ];
+    taken.extend_from_slice(EXAMPLE);
+    let release = serve_archives(|_| (200, release_archive()));
+    let (output, contents) = run_linked(
+        &taken,
+        &[],
+        &["setup", "generate", "//:gazelle"],
+        &read,
+        &[(ARCHIVES_URL, &release.base)],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which no module in use declares, but the root MODULE.aspect declares a dependency named `generate_visibility` already, so setup cannot add aspect-cli's visibility under that name: rename that dependency, or make it provide visibility\n"),
+        "{out}"
+    );
+    assert!(release.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        contents,
+        [Some(module.to_owned()), Some(GAZELLE_BUILD.to_owned())]
     );
 }
 
@@ -943,7 +1247,9 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
     let (output, out, read) = setup_gazelle(&[("MODULE.aspect", ""), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs visibility, which no module in use declares: declare the generate languages visibility in MODULE.aspect\n"),
+        out.contains(
+            "ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds"
+        ),
         "{out}"
     );
     assert!(

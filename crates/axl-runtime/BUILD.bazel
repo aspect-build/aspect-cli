@@ -76,6 +76,7 @@ rust_library(
         "@crates//starlark_map",
         "@crates//syntect",
         "@crates//tar",
+        "@crates//tempfile",
         "@crates//thiserror",
         "@crates//tokio",
         "@crates//tokio-stream",
@@ -113,7 +114,6 @@ rust_test(
     },
     deps = [
         "@crates//rcgen",
-        "@crates//tempfile",
         "@crates//vt100",
     ],
 )

@@ -196,71 +196,11 @@ impl DiskStore {
     }
 
     /// Unpack the archive of `dep` from the CAS into `dep_path`, a new,
-    /// empty directory, dropping the leading `strip_prefix` from each entry
-    /// and skipping the entries outside it. Symlinks and hard links are
-    /// skipped, so every directory under `dep_path` is a real one. An entry
-    /// whose path, once stripped, has a `..`, root or prefix component would
-    /// land outside `dep_path` and fails the unpack: the integrity pins the
-    /// archive's bytes, not where they go. Each directory keeps its mode
-    /// plus `u+rwx`, so later entries can go in it and the tree can be
-    /// removed, after a failed unpack or when the dep changes.
+    /// empty directory, as [`unpack`] does.
     async fn expand_dep(&self, dep: &AxlArchiveDep, dep_path: &PathBuf) -> Result<(), io::Error> {
         let integrity = dep.integrity.as_ref().expect("integrity must be set");
-        let cas_path = self.cas_path_for_integrity(integrity);
-        let raw = File::open(&cas_path).await?;
-        let raw = raw.into_std().await;
-        let decoder = GzDecoder::new(raw);
-        let mut archive = tar::Archive::new(decoder);
-        let entries = archive.entries()?;
-        let mut found_matching_entries = false;
-        for entry in entries {
-            let mut entry = entry?;
-            let kind = entry.header().entry_type();
-            if kind.is_symlink() || kind.is_hard_link() {
-                continue;
-            }
-            let path = entry.path()?.into_owned();
-
-            if !dep.strip_prefix.is_empty() && !path.starts_with(&dep.strip_prefix) {
-                continue;
-            }
-            found_matching_entries = true;
-
-            let stripped = path
-                .strip_prefix(&dep.strip_prefix)
-                .expect("entry must have had strip_prefix. please file a bug");
-            let Some(relative) = confined_entry_path(stripped) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "archive entry `{}` of @{} would unpack outside the dependency's directory",
-                        path.display(),
-                        dep.name
-                    ),
-                ));
-            };
-            if relative.as_os_str().is_empty() {
-                continue;
-            }
-
-            let dst = dep_path.join(relative);
-            if !matches!(entry.unpack(&dst)?, tar::Unpacked::File(_)) && dst.is_dir() {
-                let mode = std::fs::metadata(&dst)?.permissions().mode();
-                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode | 0o700))?;
-            }
-        }
-
-        if !dep.strip_prefix.is_empty() && !found_matching_entries {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                anyhow!(
-                    "strip_prefix {} was provided but it does not match any entries.",
-                    dep.strip_prefix
-                ),
-            ));
-        }
-
-        Ok(())
+        let raw = File::open(self.cas_path_for_integrity(integrity)).await?;
+        unpack(raw.into_std().await, &dep.strip_prefix, &dep.name, dep_path)
     }
 
     /// Point the dep's symlink at `dep.path`. The link is made under a staging
@@ -468,6 +408,72 @@ impl DiskStore {
     }
 }
 
+/// Unpack `archive`, the gzipped tarball of the dependency `name`, into
+/// `dest`, a new, empty directory, dropping the leading `strip_prefix` from
+/// each entry and skipping the entries outside it. `strip_prefix` is matched
+/// by whole path components, so it may name a folder nested in the archive,
+/// such as `<top>/a/b`, and never matches `<top>/a/bc`. Symlinks and hard
+/// links are skipped, so every directory under `dest` is a real one. An
+/// entry whose path, once stripped, has a `..`, root or prefix component
+/// would land outside `dest` and fails the unpack: an integrity pins the
+/// archive's bytes, not where they go. Each directory keeps its mode plus
+/// `u+rwx`, so later entries can go in it and the tree can be removed,
+/// after a failed unpack or when the dep changes. Fails too when
+/// `strip_prefix` is set and matches no entry.
+pub(crate) fn unpack(
+    archive: impl io::Read,
+    strip_prefix: &str,
+    name: &str,
+    dest: &Path,
+) -> Result<(), io::Error> {
+    let mut archive = tar::Archive::new(GzDecoder::new(archive));
+    let mut found_matching_entries = false;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+
+        if !strip_prefix.is_empty() && !path.starts_with(strip_prefix) {
+            continue;
+        }
+        found_matching_entries = true;
+
+        let stripped = path
+            .strip_prefix(strip_prefix)
+            .expect("entry must have had strip_prefix. please file a bug");
+        let Some(relative) = confined_entry_path(stripped) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "archive entry `{}` of @{name} would unpack outside the dependency's directory",
+                    path.display(),
+                ),
+            ));
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+
+        let dst = dest.join(relative);
+        if !matches!(entry.unpack(&dst)?, tar::Unpacked::File(_)) && dst.is_dir() {
+            let mode = std::fs::metadata(&dst)?.permissions().mode();
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode | 0o700))?;
+        }
+    }
+
+    if !strip_prefix.is_empty() && !found_matching_entries {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            anyhow!("strip_prefix {strip_prefix} was provided but it does not match any entries."),
+        ));
+    }
+
+    Ok(())
+}
+
 /// `path`, an archive entry's path relative to the dep directory, with its
 /// `.` components dropped: empty for the directory itself, and `None` when a
 /// `..`, root or prefix component would take it outside the directory.
@@ -541,12 +547,12 @@ mod tests {
     }
 
     /// A gzipped tarball holding one entry per `(path, kind, data)`, where
-    /// `data` is a regular file's body or a link's target. Each path and
-    /// target is written into the header as is, since `tar::Builder` refuses
-    /// a `..` or absolute path, which is what a hostile archive holds. One
-    /// longer than the header's field goes in a GNU long-name or long-link
-    /// entry before it. A directory is read-only (0o555), any other entry
-    /// 0o644.
+    /// `data` is the body of a regular file or a pax global header, or a
+    /// link's target. Each path and target is written into the header as
+    /// is, since `tar::Builder` refuses a `..` or absolute path, which is
+    /// what a hostile archive holds. One longer than the header's field
+    /// goes in a GNU long-name or long-link entry before it. A directory is
+    /// read-only (0o555), any other entry 0o644.
     fn raw_tarball_of(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
         type Gz = flate2::write::GzEncoder<Vec<u8>>;
         fn set(
@@ -578,7 +584,10 @@ mod tests {
                 path,
                 tar::EntryType::GNULongName,
             );
-            let body = if kind == tar::EntryType::Regular {
+            let body = if matches!(
+                kind,
+                tar::EntryType::Regular | tar::EntryType::XGlobalHeader
+            ) {
                 data.as_bytes()
             } else {
                 set(
@@ -875,6 +884,73 @@ mod tests {
             assert!(deps.is_empty(), "{entry}: left {deps:?}");
             assert!(!outside.exists(), "{entry}: wrote {}", outside.display());
         }
+    }
+
+    /// A `strip_prefix` naming a folder nested in the archive, as a GitHub
+    /// source archive's `<top>/orion/extensions/<lang>`, unpacks that folder
+    /// alone: not a sibling whose name it starts with, nor the archive's
+    /// `pax_global_header`. A `..` under it is refused as at the top.
+    #[tokio::test]
+    async fn unpacks_a_folder_nested_in_the_archive() {
+        use tar::EntryType::{Directory, Regular, XGlobalHeader};
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = "aspect-cli-1.2.3/orion/extensions/go";
+        let entries = [
+            ("pax_global_header", XGlobalHeader, "52 comment=0123\n"),
+            ("aspect-cli-1.2.3/", Directory, ""),
+            ("aspect-cli-1.2.3/MODULE.aspect", Regular, "top\n"),
+            ("aspect-cli-1.2.3/orion/extensions/go/", Directory, ""),
+            (
+                "aspect-cli-1.2.3/orion/extensions/go/MODULE.aspect",
+                Regular,
+                "go\n",
+            ),
+            ("aspect-cli-1.2.3/orion/extensions/go/sub/", Directory, ""),
+            (
+                "aspect-cli-1.2.3/orion/extensions/go/sub/x.axl",
+                Regular,
+                "x\n",
+            ),
+            (
+                "aspect-cli-1.2.3/orion/extensions/golang/MODULE.aspect",
+                Regular,
+                "golang\n",
+            ),
+            (
+                "aspect-cli-1.2.3/orion/extensions/proto/MODULE.aspect",
+                Regular,
+                "proto\n",
+            ),
+        ];
+        let (store, result) = expand_archive(&dir, raw_tarball_of(&entries), prefix).await;
+        result.unwrap();
+        let dep = store.dep_path("dep");
+        let mut unpacked: Vec<_> = std::fs::read_dir(&dep)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        unpacked.sort();
+        assert_eq!(unpacked, vec!["MODULE.aspect", "sub"]);
+        assert_eq!(
+            std::fs::read_to_string(dep.join("MODULE.aspect")).unwrap(),
+            "go\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dep.join("sub/x.axl")).unwrap(),
+            "x\n"
+        );
+
+        let escape = format!("{prefix}/../../../../outside.axl");
+        let archive = raw_tarball(&[(&format!("{prefix}/MODULE.aspect"), ""), (&escape, "")]);
+        let (store, result) = expand_archive(&dir, archive, prefix).await;
+        let err = result.expect_err("a `..` under the nested prefix is refused");
+        assert!(
+            err.to_string()
+                .contains("would unpack outside the dependency's directory"),
+            "{err}"
+        );
+        assert_eq!(deps_entries(&store), vec!["dep@marker"]);
+        assert!(!dir.path().join("outside.axl").exists());
     }
 
     /// Symlinks and hard links are skipped, whatever they point at, so a

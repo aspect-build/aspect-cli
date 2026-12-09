@@ -167,7 +167,9 @@ rust_test(
     },
     deps = [
         "//crates/axl-runtime",
+        "@crates//flate2",
         "@crates//libc",
+        "@crates//tar",
         "@crates//tempfile",
     ],
 )

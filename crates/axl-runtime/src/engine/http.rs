@@ -81,6 +81,11 @@ impl Http {
             client: builder.build().expect("failed to build the http client"),
         }
     }
+
+    /// The client, for requests made from Rust.
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
 }
 
 #[starlark_value(type = "Http")]

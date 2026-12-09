@@ -492,9 +492,28 @@ no JS-specific code for that.
 Starting from a clean tree where the repository's own Gazelle check passes:
 
 1. **Declare the languages** your Gazelle binary runs in the root
-   `MODULE.aspect` (see [Declare the languages](#declare-the-languages)). For
-   `gazelle_binary(languages = DEFAULT_LANGUAGES)` of bazel-gazelle 0.46.0 or later
-   that is visibility, proto and Go:
+   `MODULE.aspect` (see [Declare the languages](#declare-the-languages)), or let
+   step 2 do it: `aspect setup generate` adds each language built into the Aspect
+   CLI (visibility, proto, Go, C++, Python, JS, Kotlin, buf and bzl, the folders
+   of `orion/extensions/` in the Aspect CLI repository) that the rule runs and no
+   module declares, as an `axl_archive_dep` on GitHub's source archive of the
+   running CLI's release. For `gazelle_binary(languages = DEFAULT_LANGUAGES)` of
+   bazel-gazelle 0.46.0 or later it adds visibility, proto and Go, each like this:
+
+   ```python
+   axl_archive_dep(
+       name = "generate_go",
+       urls = ["https://github.com/aspect-build/aspect-cli/archive/refs/tags/v<version>.tar.gz"],
+       integrity = "sha512-...",
+       strip_prefix = "aspect-cli-<version>/orion/extensions/go",
+       auto_use_generate_languages = True,
+       dev = True,
+   )
+   ```
+
+   A development build of the CLI has no release to take them from, so setup
+   stops and prints the lines that declare them from a checkout of the Aspect CLI
+   repository at `<aspect-cli>` instead; add them yourself:
 
    ```python
    axl_local_dep(name = "generate_visibility", path = "<aspect-cli>/orion/extensions/visibility", auto_use_generate_languages = True)
@@ -515,7 +534,9 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    into the root BUILD file the rule reads, and a `generate_language_order` call
    that runs the languages in the rule's order into the root `MODULE.aspect`,
    setting `auto_use_generate_languages = True` on a dependency of step 1 that
-   lacks it and declares a language the rule runs. It
+   lacks it and declares a language the rule runs, and adding a built-in
+   language the rule runs that no module declares (see step 1); it prints a
+   line for each dependency it adds. It
    lists the directives it added (none when the root BUILD file has them all),
    then prints the `aspect generate` command to use, such as
    `aspect generate --fix` for a rule whose `command` is `fix`. A language a
@@ -526,7 +547,10 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    rewritten in place, counts as one the rule
    runs, where the rule lists aspect-gazelle's `orion` language or else after its
    other languages, as aspect-gazelle runs it. It writes nothing and exits 1 when a
-   language the rule runs is not declared, when an argument has no equivalent,
+   language the rule runs is not declared and it cannot add it (the CLI is a
+   development build, the download fails, or the release has no folder of the
+   language: it prints the `axl_local_dep` lines to add), when an argument has
+   no equivalent,
    or when no module declares a language from one of those files: rewrite each
    at its own path (a port at another path does not count) and declare it with
    `use_generate_language`, or remove it from the rule's `extensions` or
@@ -567,7 +591,9 @@ generate_language_order([
   languages. Without the flag its languages do not run, and a
   `generate_language_order` or `--lang` that names one fails, saying to set it.
   `aspect setup generate` sets it itself on the dependency that declares a
-  language your Gazelle target runs, and says so. It stops instead, and writes
+  language your Gazelle target runs, and says so; it adds a built-in language
+  your target runs that no module declares, as step 1 of
+  [the steps](#steps-for-a-gazelle-repository) says. It stops instead, and writes
   nothing, when two dependencies without the flag declare that language, when
   the flag would add a language another module in use declares too, when the
   dependency's `axl_local_dep` or `axl_archive_dep` is not a top-level call with
@@ -575,8 +601,8 @@ generate_language_order([
   passed by keyword, and when the call sets the flag to `False` or to a value
   that is not written out: setup does not overturn an explicit `False`.
   The flag takes all of a module's languages; `--lang` and `# aspect:lang` choose
-  what a run runs. `axl_local_dep` is exercised by
-  the CLI's tests; remote module dependencies (`axl_archive_dep`) are **untested**
+  what a run runs. Both `axl_local_dep` and `axl_archive_dep`, the latter on a
+  folder nested in an archive as setup adds it, are exercised by the CLI's tests
   for generate languages.
 - The run order matters, as in Gazelle: new rules land in a BUILD file in run
   order, and a language sees only the rules of those before it. Run them in your

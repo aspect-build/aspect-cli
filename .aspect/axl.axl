@@ -4540,6 +4540,13 @@ def test_axl_add_auto_use(tc: int) -> int:
     dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", 'm-1",x="', flags())
     tc = test_case(tc, '    strip_prefix = "m-1\\",x=\\"",' in dep, "generate_axl_archive_dep escapes a quote in a string: %r" % dep)
 
+    # The text `aspect setup generate` writes for a built-in generate language
+    # (`archive_dep_call` of crates/axl-runtime/src/engine/aspect/generate/release.rs),
+    # whose test holds the same text.
+    dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", "m-1/orion/extensions/go", flags(generate_languages = True))
+    want = "\naxl_archive_dep(\n    name = \"m\",\n    urls = [\"https://x/m.tar.gz\"],\n    integrity = \"sha512-x\",\n    strip_prefix = \"m-1/orion/extensions/go\",\n    auto_use_generate_languages = True,\n    dev = True,\n)"
+    tc = test_case(tc, dep == want, "generate_axl_archive_dep writes what aspect setup generate writes: %r" % dep)
+
     for bits in range(8):
         auto_use = flags(tasks = bits & 1 != 0, features = bits & 2 != 0, generate_languages = bits & 4 != 0)
         dep = generate_axl_archive_dep("m", "https://x/m.tar.gz", "sha512-x", "m-1", auto_use)
