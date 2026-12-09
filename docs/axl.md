@@ -668,7 +668,7 @@ collapsed and a section the task opens itself: a phase that shows expanded
 
 | Preset | For | Terminal | Buildkite | GitHub Actions |
 |---|---|---|---|---|
-| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- Running <task> [build]`<br>`--- Setup`<br>`+++ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed |
+| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- ▸ Running <task> [build]`<br>`--- ▸ Setup`<br>`+++ ▸ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `▸ Build`), then `+++ ✗ Failed` | `::group::▸ Setup`: a group for each phase that shows collapsed |
 | `emoji` | `full`'s lines as arrows, with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Its verdict keeps `full`'s mark. Detail lines shown. | `→ 🎬 Running build task`<br>`→ 🔨 Build`<br>`→ Spawning bazel build`<br>`→ ✓ Passed build task in 376ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- 🔧 Setup`<br>`+++ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | As `full` (no emoji) |
 | `compact` | A short log: the verdict alone, on one line. Detail lines hidden. | `→ ✓ Passed build task in 278ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 714ms · Failed to build` | As `full`: the header and phases open their sections, though no such line prints elsewhere | As `full` |
 | `agent` | A coding agent reading the output, and the default under one: `compact` without the verdict's mark. Detail lines hidden. | `→ Passed build task in 218ms · Successful build`<br>Failing: `→ Failed build task (exit 1) in 269ms · Failed to build` | As `full` | As `full` |
@@ -697,10 +697,13 @@ always do. So a config that sets `template_preset` lays out every task alike,
 and `task_presets` or `task_templates` adjust one.
 
 **Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
-`agent`'s header is `--- Running <task>`, and only `emoji` titles a
-section with an emoji or a shortcode. `CONSOLE_TEMPLATE_PRESETS`, loaded
-from `@aspect//feature/console.axl` next to `Console`, holds every
-built-in preset's templates, preset name to slot to template, read-only.
+`agent`'s header is `--- ▸ Running <task>` and a phase's `--- ▸ <Title>`,
+with the heading glyph a task's own sections leave out. Only `emoji` puts
+an emoji or a shortcode in a title: it leads its header and phases with an
+emoji in place of the glyph, and a task's own section with its icon.
+`CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl` next
+to `Console`, holds every built-in preset's templates, preset name to slot
+to template, read-only.
 Assign one to `templates` to take that part of a preset alone. `emoji`'s
 phase titles on Buildkite, every other line `full`'s:
 

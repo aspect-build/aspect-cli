@@ -1480,13 +1480,14 @@ check = task(implementation = _impl)
     }
 
     /// `ctx.console.buildkite` and the section titles follow the same host
-    /// snapshot: on Buildkite a phase is its section's title, with no glyph.
+    /// snapshot: on Buildkite a phase is its section's title, `▸ Build`, with
+    /// no blank line before it.
     #[test]
     fn a_buildkite_snapshot_opens_sections() {
         let code = r#"
 def _impl(ctx):
     line = ctx.console.render("phase", title = "Build", emoji = "", highlight_style = "", highlight_reset = "", text = "")
-    return (2 if ctx.console.buildkite else 0) + (1 if "Build" in line and "\u25b8" not in line else 0)
+    return (2 if ctx.console.buildkite else 0) + (1 if "\u25b8" in line and "Build" in line and not line.startswith("\n") else 0)
 
 check = task(implementation = _impl)
 "#;
