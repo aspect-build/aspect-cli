@@ -999,14 +999,15 @@ fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
 
 /// The background a role's parameters leave set (`44`, `104`, `48;5;n`,
 /// `48;2;r;g;b`, each as written), "" for the terminal's default. The last
-/// background wins, and `49` and `0` reset it. A `48` among a text or
+/// background wins, and `49` and `0` (or an empty parameter) reset it. A
+/// `48` among a text or
 /// underline colour's arguments (`38;5;48`, `58;2;48;…`) is not one.
 fn bg_of(params: &str) -> String {
     let mut bg = String::new();
-    for sequence in sgr_sequences(params) {
-        let code = sequence[0];
+    for attribute in sgr_attributes(params) {
+        let code = attribute[0];
         match (code, code.parse::<u8>()) {
-            ("48", _) => bg = sequence.join(";"),
+            ("48", _) => bg = attribute.join(";"),
             (_, Ok(0 | 49)) => bg.clear(),
             (_, Ok(40..=47 | 100..=107)) => bg = code.to_string(),
             _ => {}
@@ -1034,6 +1035,8 @@ fn bg_of_reads_the_background_left_set() {
         ("44;48;5;3", "48;5;3"),
         ("48;5;3;49", ""),
         ("48;5;3;0;1", ""),
+        ("48;5;3;;1", ""),
+        (";44", "44"),
         ("49;44", "44"),
     ] {
         assert_eq!(bg_of(params), want, "{params:?}");
@@ -1086,11 +1089,17 @@ fn the_tints_shown_together_differ() {
     assert!(checked > 0, "no built-in theme gives the tints backgrounds");
 }
 
-/// SGR `params` split into sequences: an extended colour (`38`, `48` or
+/// SGR `params` split into attributes: an extended colour (`38`, `48` or
 /// `58`) with its own arguments (`5;n` or `2;r;g;b`), every other code
-/// alone. Empty parameters are dropped.
-fn sgr_sequences(params: &str) -> Vec<Vec<&str>> {
-    let codes: Vec<&str> = params.split(';').filter(|c| !c.is_empty()).collect();
+/// alone. An empty parameter is `0`, as in SGR; empty `params` set nothing.
+fn sgr_attributes(params: &str) -> Vec<Vec<&str>> {
+    if params.is_empty() {
+        return vec![];
+    }
+    let codes: Vec<&str> = params
+        .split(';')
+        .map(|c| if c.is_empty() { "0" } else { c })
+        .collect();
     let mut out = vec![];
     let mut i = 0;
     while i < codes.len() {
@@ -1105,13 +1114,13 @@ fn sgr_sequences(params: &str) -> Vec<Vec<&str>> {
     out
 }
 
-/// The attributes SGR `params` set, extended colours (`sgr_sequences`)
+/// The attributes SGR `params` set, extended colours (`sgr_attributes`)
 /// skipped, an underline's style (`4:3`) read as an underline (`4`), but
 /// `4:0`, which turns it off.
 fn marks(params: &str) -> Vec<&str> {
-    sgr_sequences(params)
+    sgr_attributes(params)
         .into_iter()
-        .map(|sequence| sequence[0])
+        .map(|attribute| attribute[0])
         .filter(|code| !["38", "48", "58", "4:0"].contains(code))
         .map(|code| code.split(':').next().unwrap_or(code))
         .collect()
@@ -1131,21 +1140,28 @@ fn marks_skip_colours_and_read_underline_styles() {
     }
 }
 
-/// The `fg` and `bg` a role's 24-bit parameters (`38;2;r;g;b;48;2;r;g;b`)
-/// name, each `None` where it sets none.
+/// The 24-bit `fg` and `bg` a role's parameters leave set (`38;2;r;g;b`,
+/// `48;2;r;g;b`), each `None` where the last colour set there is not 24-bit
+/// or was reset (`39`, `49`, `0`), as in `bg_of`.
 fn rgb_pair(params: &str) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
-    let sequences = sgr_sequences(params);
-    let at = |lead: &str| {
-        sequences
-            .iter()
-            .find(|s| s.len() == 5 && s[0] == lead && s[1] == "2")
-            .map(|s| [s[2], s[3], s[4]].map(|c| c.parse().unwrap()))
-    };
-    (at("38"), at("48"))
+    let (mut fg, mut bg) = (None, None);
+    for attribute in sgr_attributes(params) {
+        let rgb = (attribute.len() == 5 && attribute[1] == "2")
+            .then(|| [attribute[2], attribute[3], attribute[4]].map(|c| c.parse().unwrap()));
+        match (attribute[0], attribute[0].parse::<u8>()) {
+            ("38", _) => fg = rgb,
+            ("48", _) => bg = rgb,
+            (_, Ok(0)) => (fg, bg) = (None, None),
+            (_, Ok(30..=37 | 39 | 90..=97)) => fg = None,
+            (_, Ok(40..=47 | 49 | 100..=107)) => bg = None,
+            _ => {}
+        }
+    }
+    (fg, bg)
 }
 
 #[test]
-fn rgb_pair_reads_each_colour_from_its_own_sequence() {
+fn rgb_pair_reads_the_24_bit_colours_left_set() {
     for (params, want) in [
         ("", (None, None)),
         ("38;2;1;2;3;48;2;4;5;6", (Some([1, 2, 3]), Some([4, 5, 6]))),
@@ -1155,6 +1171,12 @@ fn rgb_pair_reads_each_colour_from_its_own_sequence() {
             (Some([0, 48, 2]), Some([7, 8, 9])),
         ),
         ("48;5;38;48;2;1;1;1", (None, Some([1, 1, 1]))),
+        ("48;2;1;1;1;48;2;2;2;2", (None, Some([2, 2, 2]))),
+        ("48;2;1;2;3;49", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6;0", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6;;1", (None, None)),
+        ("38;2;1;2;3;33", (None, None)),
+        ("48;2;1;2;3;48;5;4", (None, None)),
     ] {
         assert_eq!(rgb_pair(params), want, "{params:?}");
     }
