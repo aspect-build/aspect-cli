@@ -380,8 +380,9 @@ places:
 ```
 
 That is, a phase's heading, its log group title on Buildkite (`--- ▸ 🔨
-Build`) and GitHub Actions, the phase breakdown after the verdict, and a
-task's own lines (`ctx.console.icon`). `compact` shows them in its log
+Build`) and GitHub Actions, a task's own section titles (`--- 🚀 Runner
+metadata`), the phase breakdown after the verdict, and a task's own lines
+(`ctx.console.icon`). `compact` shows them in its log
 group titles and on a task's own lines, `answer` and `bare` on a task's own
 lines, and `agent`, whose reader is a coding agent, never does. A phase
 with no emoji of its own and no `phase.<id>` icon shows none.

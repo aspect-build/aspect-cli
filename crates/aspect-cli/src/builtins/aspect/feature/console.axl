@@ -109,23 +109,24 @@ it).
 `CONSOLE_TEMPLATE_PRESETS`, loaded from this file, holds every built-in
 preset's templates, preset name to slot to template, read-only. Copy one
 slot of a preset into `templates` to take that part of its layout alone, as
-here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
+here `emoji`'s Buildkite header, `--- :aspect: Running <task>`, with every
+other line `full`'s:
 
     load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
             ctx.features[Console].args.templates = {
-                "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
+                "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
             }
 
-Copying the `header` slot the same way gives the header `emoji`'s
-Buildkite title, `--- :aspect: Running <task>`. The recipes assume
-Buildkite's sections are on: with `buildkite_groups = False`, a phase's
-heading takes its emoji (`▸ 🔨 Build`) and the header is
-`▸ 🎬 Running <task>`. For all of `emoji` on
-Buildkite, its header, section icons, task icons and terminal lines too,
-set the preset instead:
+The recipe assumes Buildkite's sections are on: with
+`buildkite_groups = False`, the header is `▸ 🎬 Running <task>`. `emoji`'s
+other slots are `full`'s, but for its tips: a phase's emoji and a
+section's icon show where the console shows icons, which a template
+doesn't change; a theme's `show_icons` turns them on under `full`. For all
+of `emoji` on Buildkite, its header, phase and section icons, task icons
+and terminal lines too, set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -209,7 +210,7 @@ Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
 `emoji` on a terminal prints `full`'s lines with an emoji on the header,
 phase, breakdown and tip lines (`▸ 🎬 Running`, `▸ 🔨 Build`, `▸ Work` for
-a phase without one, `✗ Failed … — 🔨 Build 1.0s`). In its CI log group
+a phase without one, `✗ Failed … · 🔨 Build 1.0s`). In its CI log group
 titles, on Buildkite and GitHub Actions alike, a phase with an emoji
 takes it after the glyph (`▸ 🔨 Build`) and a task's own section leads
 with its icon; on Buildkite its header leads with `:aspect:`.
@@ -440,7 +441,7 @@ load("../private/lib/task_template_args.axl", "TASK_PRESET_PRECEDENCE", "task_te
 load("../private/lib/term_text.axl", "term_text")
 
 # Every built-in preset's templates, preset name to slot to template:
-# `CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]`. Read-only; copy a slot into
+# `CONSOLE_TEMPLATE_PRESETS["emoji"]["header"]`. Read-only; copy a slot into
 # `templates` to use it (see the module docs).
 CONSOLE_TEMPLATE_PRESETS = __builtins__.console_template_presets()
 
@@ -629,7 +630,7 @@ Console = feature(
                           "fails to render falls back to the preset's template for that slot. " +
                           "`CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl`, " +
                           "holds each built-in preset's templates by slot, to copy one in: " +
-                          "`{\"phase\": CONSOLE_TEMPLATE_PRESETS[\"emoji\"][\"phase\"]}`.",
+                          "`{\"header\": CONSOLE_TEMPLATE_PRESETS[\"emoji\"][\"header\"]}`.",
         ),
         "verbose": args.string(
             default = "auto",

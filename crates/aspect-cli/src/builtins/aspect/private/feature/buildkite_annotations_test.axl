@@ -6,7 +6,8 @@ instead drive the per-kind renderers plus the feature's `format_body` /
 
 `aspect dev test-bk-annotation-snapshots` prints what *would* be sent to BK
 for each scenario, so a rendering regression shows up as a visible diff, and
-fails on a shortcode other than the logos' (`LOGO_SHORTCODES`):
+fails on a shortcode other than the logos Buildkite draws
+(`BUILDKITE_SHORTCODES`):
   - Each task kind (bazel_results, lint_results, delivery_results,
     format_results, gazelle_results, warming_results)
   - Each terminal status (passed, failed)
@@ -31,7 +32,7 @@ load("@aspect//feature/buildkite_annotations.axl", "format_body")
 # Shared fixture factories — also consumed by github_status_comments_test.axl.
 load(
     "./test_fixtures.axl",
-    "LOGO_SHORTCODES",
+    "BUILDKITE_SHORTCODES",
     "stray_shortcodes",
     _make_build_failing_actions = "make_build_failing_actions",
     _make_build_passed = "make_build_passed",
@@ -242,9 +243,9 @@ def _test_impl(ctx):
         # body.
         task_label = ":aspect: task <code>%s</code>" % "local-test"
         body = format_body(out, kind, status, task_label = task_label, final = final)
-        stray = stray_shortcodes(body)
+        stray = stray_shortcodes(body, BUILDKITE_SHORTCODES)
         if stray:
-            fail("%s: shortcodes other than %s: %s" % (label, LOGO_SHORTCODES, stray))
+            fail("%s: shortcodes other than %s: %s" % (label, BUILDKITE_SHORTCODES, stray))
         style = severity_for_status(status)
 
         context_id = "aspect-%s" % "local-test"

@@ -4,7 +4,7 @@ Two task implementations live here:
   * `template_snapshot_tests` (`aspect test-template-snapshots`) — renders
     each scenario's TITLE, SUMMARY, and the first 3000 chars of DETAILS for
     eyeball verification across failure modes, and fails on a shortcode
-    other than the logos' (`stray_shortcodes`).
+    other than the logos its host draws (`stray_shortcodes`).
   * `bazel_results_unit_tests` (`aspect dev test-bazel-results`) — exercises
     `compute_invocation_state`, `conclusion`, and skipped-bucket plumbing.
 """
@@ -15,7 +15,7 @@ load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snipp
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
 load("./template_presets.axl", "template_presets")
-load("../feature/test_fixtures.axl", "LOGO_SHORTCODES", "stray_shortcodes")
+load("../feature/test_fixtures.axl", "BUILDKITE_SHORTCODES", "GITHUB_SHORTCODES", "stray_shortcodes")
 
 # Fake data builders
 
@@ -671,8 +671,9 @@ def _render_scenarios(ctx, templates = None):
     built-in layout and any preset. A template that fails to render falls back
     to the built-in and logs a WARNING rather than failing the task, so the
     printed output — and the absence of those warnings — is the assertion.
-    A shortcode other than `LOGO_SHORTCODES` in any part fails the task: a
-    Unicode emoji renders the same on every surface.
+    A shortcode its host doesn't draw as a logo (`BUILDKITE_SHORTCODES` for a
+    Buildkite scenario, `GITHUB_SHORTCODES` for the rest) in any part fails
+    the task: a Unicode emoji renders the same on every surface.
     """
     scenarios = _scenarios()
     sep = "=" * 70
@@ -682,9 +683,10 @@ def _render_scenarios(ctx, templates = None):
         lk = _links(with_artifact = with_artifact, ci = ci)
         t = resolve_templates(templates, "test", renderer_kind = "bazel_results") if templates else None
         out = render_check_output(ctx, data, status, rc, lk, templates = t, metadata_keys = metadata_keys)
-        stray = stray_shortcodes(out["title"] + "\n" + out["summary"] + "\n" + out["text"])
+        allowed = BUILDKITE_SHORTCODES if ci == "buildkite" else GITHUB_SHORTCODES
+        stray = stray_shortcodes(out["title"] + "\n" + out["summary"] + "\n" + out["text"], allowed)
         if stray:
-            fail("%s: shortcodes other than %s: %s" % (label, LOGO_SHORTCODES, stray))
+            fail("%s: shortcodes other than %s: %s" % (label, allowed, stray))
         print(sep)
         print("SCENARIO: " + label)
         print(sep)
@@ -2537,7 +2539,59 @@ def _test_check_runs_and_the_report_hide_secrets(ctx):
     _eq("no secret in the report", [s for s in secrets if s in report], [])
     _eq("the report keeps what is no secret", ["Derek Cormier" in report, "aspect-runner" in report], [True, True])
 
+def _test_stray_shortcodes_finds_shortcodes_and_only_them(ctx):
+    """`stray_shortcodes` flags a shortcode standing alone, beside another,
+    an emoji or markup, and never a clock time, label, port, path or
+    workflow command; an allowed logo passes."""
+    _ = ctx
+    allowed = BUILDKITE_SHORTCODES
+    for text in [
+        "",
+        "12:30:45",
+        "(16:01:08) INFO: done",
+        "a:b:c",
+        "::group::▸ 🔧 Setup",
+        "::endgroup::",
+        "::error file=src/a.rs,line=3::boom",
+        "::warning::Config value 'nope' is not defined",
+        "//pkg:lib:",
+        "@repo//pkg:target",
+        "https://host:8080/path",
+        "[::1]:8080",
+        "at 2026-12-08T10:48:33-07:00",
+        "a.rs:12-14: range",
+        "ERROR: /src/a.cc:12:3: error",
+        "| :--- | :---: | ---: |",
+        "**Key:** `value`",
+        "sha256:abc:def",
+        ":aspect: task <code>x</code>",
+        "repo :octocat: link",
+        "▸ 🔨 Build",
+        "TIP[x] 💡 suggestion: T",
+        "key: value: more",
+    ]:
+        _eq("no shortcode in %r" % text, stray_shortcodes(text, allowed), [])
+    for (text, want) in [
+        (":rocket:", [":rocket:"]),
+        ("🚀 :rocket: metadata", [":rocket:"]),
+        (":rocket::fire:", [":rocket:", ":fire:"]),
+        ("a :+1: thumb", [":+1:"]),
+        ("a :-1: thumb", [":-1:"]),
+        ("a :100: score", [":100:"]),
+        ("🔨:hammer:", [":hammer:"]),
+        ("**:warning:** Build aborted", [":warning:"]),
+        ("_:gear:_ config", [":gear:"]),
+        ("> :speech_balloon: **Last update:**", [":speech_balloon:"]),
+        ("(:test_tube:)", [":test_tube:"]),
+        (":x: then :x: again", [":x:"]),
+        ("line one\n:white_check_mark: line two", [":white_check_mark:"]),
+        ("::group::🚀 :rocket: title", [":rocket:"]),
+    ]:
+        _eq("shortcodes in %r" % text, stray_shortcodes(text, allowed), want)
+    _eq("GitHub draws no Aspect logo", stray_shortcodes(":aspect: task", GITHUB_SHORTCODES), [":aspect:"])
+
 _UNIT_TESTS = [
+    _test_stray_shortcodes_finds_shortcodes_and_only_them,
     _test_check_runs_and_the_report_hide_secrets,
     _test_results_kinds_locked,
     _test_results_kinds_all_processed,
