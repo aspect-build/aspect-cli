@@ -2329,9 +2329,9 @@ fn raw_group_lines(err: &str) -> Vec<String> {
 /// or first update) and the outcome; on
 /// GitHub Actions, where only sections and phases open groups, those two,
 /// and `emoji`'s are the same there. On Buildkite `emoji` leads its header
-/// and sections with an emoji in place of the glyph: the header with
-/// `:aspect:`, a phase with its own or `:aspect:`, a section with its icon;
-/// its outcome is `full`'s.
+/// and phases with an emoji in place of the glyph, and a task's own section
+/// with its icon: the header with `:aspect:`, a phase with its own or
+/// `:aspect:`; its outcome is `full`'s.
 #[test]
 fn group_opening_presets_share_ci_titles() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -2523,7 +2523,8 @@ fn has_emoji_or_shortcode_tells_emoji_from_text() {
 /// `agent` or `answer`, its section titles, tips and named icons included,
 /// has an emoji or a shortcode, on a pass, a failure, a flag or a cancel,
 /// though the run's phase has an emoji and its own section an icon. `emoji`
-/// leads its header and sections with them, and `bare` its tips with their
+/// leads its header and phases with an emoji in place of the glyph, and a
+/// task's own section with its icon, and `bare` its tips with their
 /// severity's.
 #[test]
 fn only_emoji_and_bare_print_emoji_on_buildkite() {

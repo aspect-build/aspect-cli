@@ -278,7 +278,7 @@ macro_rules! tip_line {
 /// `emoji`'s terminal header after its icon, `Running <label>` in the
 /// highlight: the text of [`task_heading_text`], styled as `emoji`'s
 /// terminal lines are rather than in the theme's `task` roles.
-macro_rules! header_text {
+macro_rules! emoji_header_text {
     () => {
         "{{ highlight_style }}Running{{ highlight_reset }} {{ label }}"
     };
@@ -433,7 +433,8 @@ macro_rules! update_line {
 
 /// The task's header after its glyph, or after `emoji`'s `:aspect:` on
 /// Buildkite: `Running <label>`, in the theme's `task` and `task.label`
-/// roles. [`header_text`] is the same text in `emoji`'s terminal highlight.
+/// roles. [`emoji_header_text`] is the same text in `emoji`'s terminal
+/// highlight.
 macro_rules! task_heading_text {
     () => {
         concat!(
@@ -553,15 +554,14 @@ const FULL: Preset = Preset {
 /// and every later one are `→ …` lines under it. Under it a task's own lines take
 /// their `ctx.console.icon` icons.
 ///
-/// On Buildkite it leads its header and phases with an emoji in place of
-/// `full`'s heading glyph, and a task's own section with its icon: the
-/// header with `:aspect:` (`:aspect: Running <label>`), a phase with its
-/// own (`🔨 Build`, or `:aspect: <Title>` for a phase without one) and a
-/// section with its icon, if it has one (`:rocket: Runner metadata`). The outcome
-/// takes the shared title (`✓ Passed`); on GitHub Actions, which shows no
-/// shortcode, every group does (`▸ Build`). As under every preset, a
-/// phase that runs Bazel and the outcome open expanded (`+++`); the markers
-/// are the runtime's, not the templates'.
+/// On Buildkite it leads its header and phases with an emoji in place of the
+/// glyph, and a task's own section with its icon: `:aspect: Running <label>`,
+/// `🔨 Build` (`:aspect: <Title>` for a phase without one) and
+/// `:rocket: Runner metadata` (a section without an icon has none). The
+/// outcome takes the shared title (`✓ Passed`); on GitHub Actions, which
+/// shows no shortcode, every group does (`▸ Build`). As under every preset,
+/// a phase that runs Bazel and the outcome open expanded (`+++`); the
+/// markers are the runtime's, not the templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
@@ -571,7 +571,7 @@ const EMOJI: Preset = Preset {
         "{% if group_title %}:aspect: ",
         task_heading_text!(),
         "{% else %}→ 🎬 ",
-        header_text!(),
+        emoji_header_text!(),
         "{% endif %}"
     ),
     phase: concat!(
@@ -1993,9 +1993,10 @@ mod tests {
         }
     }
 
-    /// `emoji` on Buildkite: its header and sections lead with an emoji: the
+    /// `emoji` on Buildkite leads its header and phases with an emoji in
+    /// place of the glyph, and a task's own section with its icon: the
     /// header with `:aspect:`, a phase with its own (`:aspect:` for one
-    /// without), a task's own section with its icon (none without one). The
+    /// without); a section without an icon has none. The
     /// outcome takes the shared title for each verdict, whatever shortcode
     /// the context carries.
     #[test]

@@ -82,12 +82,11 @@ stands out from the sections in it. `emoji` takes the same titles on
 GitHub Actions, which shows no shortcodes, and the same outcome on
 Buildkite; there it leads its header and phases with an emoji in place of
 the glyph, and a task's own section with its icon
-(`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: <Title>`
-for a phase without one, `--- :rocket: Runner metadata` for a section
-with an icon). No built-in
-preset marks a verdict with anything but `✓` (passed or flagged), `✗`
-(failed) or `■` (cancelled). A phase's first update is no part
-of its title: it is the phase's first progress line, inside the group. On
+(`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: <Title>` for
+a phase without one, `--- :rocket: Runner metadata` for a section with an
+icon). No built-in preset marks a verdict with anything but `✓` (passed or
+flagged), `✗` (failed) or `■` (cancelled). A phase's first update is no
+part of its title: it is the phase's first progress line, inside the group. On
 a terminal too, no built-in preset puts it in a phase's heading: it is a
 line of its own under it, as every later update is. `compact` and `agent`
 open these groups on CI though they print no header or phases elsewhere,
@@ -211,8 +210,9 @@ Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s
 glyph on the verdict (`→ ✗ Failed`), and a phase's updates, its first
 included, as `→ …` lines under its heading (`→ Building`); on Buildkite
-its header and sections lead with an emoji, the header with `:aspect:`,
-and on GitHub Actions its groups take the titles every preset shares.
+it leads its header and phases with an emoji in place of the glyph, and a
+task's own section with its icon; on GitHub Actions its groups take the
+titles every preset shares.
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
