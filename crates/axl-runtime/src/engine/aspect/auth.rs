@@ -3507,7 +3507,7 @@ enum RefreshFailure {
     /// The renewal ran out of time, for the reason it carries: its
     /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
     /// credential, before a grant could be sent with [`MIN_GRANT_TIME`] left, or
-    /// during its requests, or one of its requests timed out on its own. The
+    /// during its requests, or its grant timed out on its own. The
     /// stored credential is kept, so the message asks for another try before a
     /// login; a grant given up on may still have spent its refresh token, which
     /// that try reports.
@@ -3561,12 +3561,15 @@ impl RefreshFailure {
 /// it. Each grant is sent only with [`MIN_GRANT_TIME`] left
 /// ([`time_for_grant`]): the issuer may rotate the refresh token as it
 /// answers, and a grant given up on after that loses the session. So a refresh
-/// that starts with less than that left sends nothing at all. A request that
-/// times out, or that the deadline cuts, runs out of time
-/// ([`RefreshFailure::OutOfTime`]), which asks for another try. A tenant
-/// restore that runs out of time after the first grant rotated the refresh
-/// token fails instead ([`RefreshFailure::Failed`]): the stored token is spent,
-/// so only a login renews the session.
+/// that starts with less than that left sends nothing at all. A grant that
+/// times out, or any request the deadline cuts, runs out of time
+/// ([`RefreshFailure::OutOfTime`]), which asks for another try. Other request
+/// timeouts do not end the refresh: discovery falls back to the conventional
+/// endpoints ([`resolve_oidc_endpoints`]), and a tenant restore goes on to its
+/// next attempt ([`restore_default_tenant`]). A tenant restore that runs out of
+/// time after the first grant rotated the refresh token fails instead
+/// ([`RefreshFailure::Failed`]): the stored token is spent, so only a login
+/// renews the session.
 ///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
@@ -3806,9 +3809,10 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// `wanted`'s tenant again. `current` is the credential the grant minted; each
 /// attempt continues from the latest one, since the grant rotates the refresh
 /// token. Gives up after [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a
-/// re-login rather than run against another organization. Nothing is sent once
-/// a grant could not be by `deadline` ([`time_for_grant`]): the restore then
-/// runs out of time.
+/// re-login rather than run against another organization. An attempt whose
+/// request fails, by its own timeout too, is traced and followed by the next.
+/// Nothing is sent once a grant could not be by `deadline` ([`time_for_grant`]):
+/// the restore then runs out of time.
 async fn restore_default_tenant(
     client: &reqwest::Client,
     wanted: &CredentialsEntry,
@@ -9912,8 +9916,8 @@ mod tests {
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let (running, test_ended) = std::sync::mpsc::channel::<()>();
-        let server = std::thread::spawn(move || {
+        let (_running, test_ended) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
             let (mut discovery, _) = listener.accept().unwrap();
             MockIssuer::read_request(&mut discovery);
             discovery
@@ -9934,8 +9938,6 @@ mod tests {
             REFRESH_DEADLINE,
             refresh_access_token(&entry, None, deadline()),
         );
-        drop(running);
-        server.join().unwrap();
 
         let Err(RefreshFailure::OutOfTime(why)) = failure else {
             panic!("expected to run out of time, got {failure:?}");
