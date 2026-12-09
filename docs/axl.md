@@ -731,6 +731,8 @@ doesn't change; a theme's `show_icons` turns them on under `full` (see
 `show_icons` and `emoji`'s header and tip:
 
 ```python
+load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
+
 def config(ctx):
     if ctx.std.env.var("BUILDKITE"):
         ctx.theme.select(show_icons = True)
@@ -741,9 +743,11 @@ def config(ctx):
 ```
 
 Setting `ctx.features[Console].args.template_preset = "emoji"` under the
-same condition takes all of `emoji` there instead. Neither reaches a task with
-its own `task_presets` entry, nor a pinned one; `templates` also skip a
-task on the preset it declares, which `template_preset` replaces.
+same condition takes all of `emoji` there instead. The templates reach
+neither a task with its own `task_presets` entry nor a pinned one;
+`templates` also skip a task on the preset it declares, which
+`template_preset` replaces. `show_icons` applies to every task but an
+`agent` one.
 
 **Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
 dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`

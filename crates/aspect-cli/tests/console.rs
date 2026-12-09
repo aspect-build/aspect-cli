@@ -148,6 +148,27 @@ def _presets(ctx):
 
 presets = task(implementation = _presets, summary = "Print the built-in presets' templates.")
 
+def _showcase(ctx):
+    log_section(ctx, "🚀", "Runner metadata")
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work", emoji = "🔨"))
+    add_tip(ctx, id = "showcase-mid", severity = TIP_SUGGESTION, title = "a tip mid-run", body = "its body")
+    add_tip(ctx, id = "showcase-end", severity = TIP_SUGGESTION, title = "a tip at the end", body = "its body", show = TIP_SHOW_END)
+    print(ctx.console.icon("lint") + "Linters (1): ruff")
+    return ph.update(
+        "failed" if ctx.args.code else "passed",
+        "final progress",
+        phase = Phase(name = "finish"),
+        final = True,
+        exit_code = ctx.args.code,
+    )
+
+showcase = task(
+    implementation = _showcase,
+    summary = "A section, a phase with an emoji and one without, tips mid-run and at the end, and an icon line.",
+    args = {"code": args.int(default = 0)},
+)
+
 titled = task(
     implementation = _titled,
     summary = "Open a section of its own, then a phase with an emoji and one without.",
@@ -3213,6 +3234,41 @@ fn console_template_presets_hold_the_runtimes_templates() {
         for (slot, template) in slots {
             assert_eq!(preset[slot], template, "{name} {slot}");
         }
+    }
+}
+
+/// `docs/axl.md` §20's recipe for `emoji`'s look on Buildkite under `full`,
+/// `show_icons` and `emoji`'s header and tip, prints what `emoji` does
+/// there, on a pass and a failure: its section, phases with and without an
+/// emoji, tips mid-run and at the end, an icon line and the verdict.
+#[test]
+fn the_recipe_for_emojis_buildkite_look_matches_emoji() {
+    const RECIPE: &str = r#"if ctx.std.env.var("BUILDKITE"):
+    ctx.theme.select(show_icons = True)
+    ctx.features[Console].args.templates = {
+        "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
+        "tip": CONSOLE_TEMPLATE_PRESETS["emoji"]["tip"],
+    }"#;
+    let colour = [("CLICOLOR_FORCE", "1")];
+    for code in ["0", "3"] {
+        let lines = |config: &str, preset: &[&str]| {
+            let args = [&["showcase", "--task:name=ci", "--code", code][..], preset].concat();
+            terminal_lines(&stderr(&run_with_env(config, &args, true, &colour)))
+        };
+        let recipe = lines(RECIPE, &[]);
+        let emoji = lines("", &["--console:template-preset=emoji"]);
+        for want in [
+            "--- :aspect: Running ci [showcase]",
+            "--- 🚀 Runner metadata",
+            "--- ▸ 🔨 Work",
+            "--- ▸ Finish",
+            "🧹 Linters (1): ruff",
+        ] {
+            assert!(recipe.lines().any(|l| l == want), "{want:?} in\n{recipe}");
+        }
+        assert!(recipe.contains("TIP[showcase-mid] 💡 "), "{recipe}");
+        assert!(recipe.contains("TIP[showcase-end] 💡 "), "{recipe}");
+        assert_eq!(recipe, emoji, "code {code}");
     }
 }
 
