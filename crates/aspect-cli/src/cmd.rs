@@ -7573,6 +7573,7 @@ mod tests {
     #[test]
     fn leaves_an_undeclared_namespaced_flag_for_clap() {
         let task = routing_task("build", &[]);
+        // A declared feature flag for Clap to suggest in place of a typo.
         let mut args: SmallMap<String, Arg> = SmallMap::new();
         args.insert("remote_exec".to_owned(), arg_string(""));
         let workflows = feature_with_args("Workflows", "", args);
@@ -7627,6 +7628,35 @@ mod tests {
                 "{argv:?}"
             );
         }
+
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let err = root
+            .try_get_matches_from(route_with(
+                &cmd,
+                &["aspect", "build", "--workflows:remote-exc=1", "//..."],
+            ))
+            .expect_err("a mistyped feature flag is refused");
+        assert!(
+            err.to_string().contains("'--workflows:remote-exec'"),
+            "Clap suggests the declared flag: {err}"
+        );
+
+        // Before a grouped task, the namespaces are still known.
+        let diff = routing_task("diff", &["cache"]);
+        assert_eq!(
+            route(
+                &diff,
+                &["aspect", "--task:nmae=x", "cache", "diff", "--keep_going"]
+            ),
+            [
+                "aspect",
+                "--task:nmae=x",
+                "cache",
+                "diff",
+                "--bazel-passthrough-flags=--keep_going"
+            ]
+        );
     }
 
     /// A flag typed after the task name keeps its place in argv — it is a
