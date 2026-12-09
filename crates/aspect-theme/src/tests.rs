@@ -1176,10 +1176,9 @@ fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
     // Plugin roles set flat alone, so their references make no cycle and
     // run through no bucket: `go.target` to a colour or a reference to a
-    // theme's role, `go.cmd` to anything but a broken reference
-    // (`@go.target` only once a layer so far set `go.target`), and
-    // `go.chain` to `@go.cmd`, so a reference may reach a theme's role
-    // three steps on.
+    // theme's role, `go.cmd` to anything (a broken reference, and
+    // `@go.target` before a layer sets it, among it), and `go.chain` to
+    // `@go.cmd`, so a reference may reach a theme's role three steps on.
     let roles = [
         "error",
         "accent",
@@ -1209,8 +1208,6 @@ fn select_over_merged_roles_is_select_over_the_layers() {
     };
     for _ in 0..600 {
         let mut layers = Vec::new();
-        // Whether a lower layer set `go.target` to a value it takes.
-        let mut target_below = false;
         for _ in 0..1 + next(3) {
             let mut map = serde_json::Map::new();
             // Up to eight entries, so a layer often holds a whole chain.
@@ -1222,23 +1219,16 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     continue;
                 }
                 if role == "go.cmd" {
-                    // Never a broken reference, which `select` lays and
-                    // then takes back, a corner `merged_roles` leaves: so
-                    // `@go.target` only once a layer so far set it.
-                    let reaches = target_below || map.contains_key("go.target");
-                    let broken =
-                        value == json!("@notarole") || (value == json!("@go.target") && !reaches);
-                    if !broken {
-                        map.insert(role.into(), value);
-                    }
+                    map.insert(role.into(), value);
                     continue;
                 }
                 if role == "go.target" {
                     // A reference it may take reaches a theme's role: no
                     // cycle, no broken link.
-                    if value.as_str().is_none_or(|v| {
-                        v != "@go.target" && v != "@notarole" && v != "no-such-colour"
-                    }) {
+                    if value
+                        .as_str()
+                        .is_none_or(|v| v != "@go.target" && v != "@notarole")
+                    {
                         map.insert(role.into(), value);
                     }
                     continue;
@@ -1260,7 +1250,6 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     }
                 }
             }
-            target_below |= map.contains_key("go.target");
             layers.push(map);
         }
         // `select` takes the highest layer first.
@@ -1299,6 +1288,72 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     "{role} under {seen:?}: {layers:?} merged {merged:?}"
                 );
             }
+        }
+    }
+}
+
+/// A level settles the same whatever the order of its keys: a role that
+/// refers to a role the same level broke follows that role's inherited
+/// value, with one warning, for the broken role alone.
+#[test]
+fn a_level_settles_the_same_in_either_key_order() {
+    let lib = Library::default();
+    // Named so the referrer sorts first, then last; the same shape else.
+    for (lower, upper, referrer, broken) in [
+        (
+            json!({"go.b": 46}),
+            json!({"go.a": "@go.b", "go.b": "@notarole"}),
+            "go.a",
+            "go.b",
+        ),
+        (
+            json!({"go.a": 46}),
+            json!({"go.b": "@go.a", "go.a": "@notarole"}),
+            "go.b",
+            "go.a",
+        ),
+    ] {
+        let layers = [layer("l", None, upper.clone()), layer("l", None, lower)];
+        let t = select(None, &layers, &lib, &mut || DARK);
+        assert_eq!(params(&t, broken, 256), "38;5;46", "{upper}");
+        assert_eq!(params(&t, referrer, 256), "38;5;46", "{upper}");
+        assert_eq!(t.warnings.len(), 1, "{upper}: {:?}", t.warnings);
+        assert!(
+            t.warnings[0].contains(&format!("role {broken:?}")),
+            "{upper}: {:?}",
+            t.warnings
+        );
+    }
+}
+
+/// A three-step chain whose middle role a higher layer breaks: in its own
+/// layer or the same one as the chain, the middle follows its inherited
+/// value and the chain stands, in `select` and in `merged_roles` alike.
+#[test]
+fn a_chain_whose_middle_breaks_stands() {
+    let lib = Library::default();
+    for layers in [
+        vec![
+            json!({"go.a": 46, "go.b": "@go.a", "go.c": "@go.b"}),
+            json!({"go.b": "@nope"}),
+        ],
+        vec![
+            json!({"go.b": 46}),
+            json!({"go.a": "@go.b", "go.b": "@nope", "go.c": "@go.a"}),
+        ],
+    ] {
+        let separate: Vec<Layer> = layers
+            .iter()
+            .rev()
+            .map(|r| layer("l", None, r.clone()))
+            .collect();
+        let merged = merged_roles(layers.iter().map(|v| v.as_object().unwrap()));
+        let one = [layer("l", None, Value::Object(merged.clone()))];
+        let a = select(None, &separate, &lib, &mut || DARK);
+        let b = select(None, &one, &lib, &mut || DARK);
+        for role in ["go.a", "go.b", "go.c"] {
+            assert_eq!(params(&a, role, 256), "38;5;46", "{role}: {layers:?}");
+            assert_eq!(params(&b, role, 256), "38;5;46", "{role}: {merged:?}");
         }
     }
 }

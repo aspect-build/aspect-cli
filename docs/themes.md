@@ -198,6 +198,10 @@ following the terminal, defaults to `16`.
 Nothing fails a run over a theme. A value that doesn't parse, a reference to a
 role that doesn't exist, a reference cycle, or an `extends` cycle is a warning,
 and the role keeps its parent's value. A misspelt role gets a "did you mean".
+The order of the roles in a file or call never changes the outcome: a role
+that refers to one the same file breaks follows that role's kept value, with
+one warning, for the broken role alone (`{"go.a": "@go.b", "go.b": "@nope"}`
+over a `go.b` of `46` is `46` for both).
 
 ## Roles
 
