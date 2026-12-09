@@ -3507,10 +3507,10 @@ enum RefreshFailure {
     /// The renewal ran out of time, for the reason it carries: its
     /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
     /// credential, before a grant could be sent with [`MIN_GRANT_TIME`] left, or
-    /// during its requests, or its grant timed out on its own. The
-    /// stored credential is kept, so the message asks for another try before a
-    /// login; a grant given up on may still have spent its refresh token, which
-    /// that try reports.
+    /// during its requests, or its first grant timed out on its own. The stored
+    /// credential is kept, so the message asks for another try before a login; a
+    /// grant given up on may still have spent its refresh token, which that try
+    /// reports.
     OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
@@ -3561,13 +3561,14 @@ impl RefreshFailure {
 /// it. Each grant is sent only with [`MIN_GRANT_TIME`] left
 /// ([`time_for_grant`]): the issuer may rotate the refresh token as it
 /// answers, and a grant given up on after that loses the session. So a refresh
-/// that starts with less than that left sends nothing at all. A grant that
-/// times out, or any request the deadline cuts, runs out of time
+/// that starts with less than that left sends nothing at all. The first grant
+/// timing out, or any request the deadline cuts, runs out of time
 /// ([`RefreshFailure::OutOfTime`]), which asks for another try. Other request
 /// timeouts do not end the refresh: discovery falls back to the conventional
-/// endpoints ([`resolve_oidc_endpoints`]), and a tenant restore goes on to its
-/// next attempt ([`restore_default_tenant`]). A tenant restore that runs out of
-/// time after the first grant rotated the refresh token fails instead
+/// endpoints ([`resolve_oidc_endpoints`]), and a tenant restore whose grant or
+/// tenant switch times out goes on to its next attempt
+/// ([`restore_default_tenant`]). A tenant restore that runs out of time after
+/// the first grant rotated the refresh token fails instead
 /// ([`RefreshFailure::Failed`]): the stored token is spent, so only a login
 /// renews the session.
 ///
