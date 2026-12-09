@@ -697,9 +697,9 @@ rule exactly as Bazel and the generator do:
   `MODULE.bazel` takes a release whose defaults setup knows. Setup reads them as
   the latest release's, and they changed: an `aspect_gazelle` rule with no
   `languages`, empty ones, or ones naming `DEFAULT_LANGUAGES` needs
-  `aspect_gazelle_prebuilt` 0.0.9 or later (0.0.8's `DEFAULT_LANGUAGES` were
-  visibility, proto and Go, and earlier releases ran the runner's own defaults,
-  Go among them); bazel-gazelle's own binary (a `gazelle` rule with no `gazelle`
+  `aspect_gazelle_prebuilt` 0.0.9 or later (before it, no or empty `languages`
+  ran the runner's own defaults, Go among them, and 0.0.8's `DEFAULT_LANGUAGES`
+  were visibility, proto and Go); bazel-gazelle's own binary (a `gazelle` rule with no `gazelle`
   attribute) or a `gazelle_binary` naming bazel-gazelle's `DEFAULT_LANGUAGES`
   needs `gazelle` 0.46.0 or later (earlier releases ran proto and Go, without
   visibility). The `bazel_dep` version counts, since Bazel can only raise it; a

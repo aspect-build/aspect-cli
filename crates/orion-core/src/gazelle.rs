@@ -1378,8 +1378,10 @@ impl Generator {
 
     /// The first release whose default languages are the ones setup reads
     /// ([`DEFAULT_LANGUAGES`], [`ASPECT_DEFAULT_LANGUAGES`]), which every
-    /// later release keeps. bazel-gazelle's before v0.46.0 were proto and Go,
-    /// without visibility. aspect-gazelle's prebuilt module had no
+    /// later release keeps (bazel-gazelle's 1.0 and 2.0 betas name
+    /// `language/defaults` for visibility, which setup reads as visibility
+    /// too). bazel-gazelle's before v0.46.0 were proto and Go, without
+    /// visibility. aspect-gazelle's prebuilt module had no
     /// `DEFAULT_LANGUAGES` before v0.0.8, whose list was visibility, proto and
     /// Go; until v0.0.9 its `aspect_gazelle` macro passed an omitted or empty
     /// `languages` on empty, and the runner then ran its own defaults, Go,
@@ -2638,8 +2640,10 @@ const AUTO_USE_GENERATE_LANGUAGES: &str = "auto_use_generate_languages";
 /// added to the top-level `axl_local_dep` or `axl_archive_dep` call whose
 /// `name` is written `dep`, editing that call alone: a line before its `)`
 /// when the `)` stands on a line of its own, indented as the call's last
-/// argument (which gets a comma when it has none), or else right after that
-/// argument. Unchanged when the call sets the flag `True` already.
+/// argument (which gets a comma when none follows it, past comments) and
+/// ending as that argument's line ends (`\n` or `\r\n`), or else right
+/// after that argument. Unchanged when the call sets the flag `True`
+/// already.
 ///
 /// Fails, saying to set the flag by hand, when no such call declares `dep`
 /// (a macro, a loop or a `name` that is not written out makes it), when
@@ -2647,8 +2651,7 @@ const AUTO_USE_GENERATE_LANGUAGES: &str = "auto_use_generate_languages";
 /// a value that is not written out, and when it sets it `False`: that is the
 /// root's own choice not to run the dependency's languages, which setup does
 /// not overturn. Fails too when `text` does not parse, or the edit would not
-/// leave the call with the flag set (a comment between the last argument and
-/// its comma, say).
+/// leave the call with the flag set.
 pub fn with_auto_use_generate_languages(text: &str, dep: &str) -> Result<String> {
     let flag = AUTO_USE_GENERATE_LANGUAGES;
     let find = |parsed: &'_ starlark_cst::File| -> Option<CallExpr> {
@@ -2694,15 +2697,17 @@ pub fn with_auto_use_generate_languages(text: &str, dep: &str) -> Result<String>
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();
+        let eol = if text[..close_line].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         out.push_str(&text[..arg_end]);
-        if !text[arg_end..]
-            .trim_start_matches([' ', '\t'])
-            .starts_with(',')
-        {
+        if !comma_follows(&text[arg_end..close]) {
             out.push(',');
         }
         out.push_str(&text[arg_end..close_line]);
-        out.push_str(&format!("{indent}{flag} = True,\n"));
+        out.push_str(&format!("{indent}{flag} = True,{eol}"));
         out.push_str(&text[close_line..]);
     } else {
         out.push_str(&text[..arg_end]);
@@ -2719,6 +2724,18 @@ pub fn with_auto_use_generate_languages(text: &str, dep: &str) -> Result<String>
         );
     }
     Ok(out)
+}
+
+/// Whether `rest`, the text after a call's argument, starts with a `,` once
+/// blanks, line breaks and comments are skipped.
+fn comma_follows(mut rest: &str) -> bool {
+    loop {
+        rest = rest.trim_start();
+        match rest.strip_prefix('#') {
+            Some(comment) => rest = comment.split_once('\n').map_or("", |(_, r)| r),
+            None => return rest.starts_with(','),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4854,9 +4871,10 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
 
     /// The flag goes into the call that declares the dependency and nowhere
     /// else: before a `)` on a line of its own, indented as the last
-    /// argument (which gets the comma it lacks, and keeps its comment), or
-    /// else after the last argument. A call that sets it `True` is left as it
-    /// is.
+    /// argument (which gets the comma it lacks, and keeps its comment, but
+    /// no second comma when one follows that comment), ending its line as
+    /// the file does, or else after the last argument. A call that sets it
+    /// `True` is left as it is.
     #[test]
     fn sets_auto_use_generate_languages_on_the_call_that_declares_the_dependency() {
         let set = |text: &str| with_auto_use_generate_languages(text, "go").unwrap();
@@ -4879,6 +4897,14 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         assert_eq!(
             set("axl_local_dep(\n    name = \"go\",\n    path = \"go\")\n"),
             "axl_local_dep(\n    name = \"go\",\n    path = \"go\", auto_use_generate_languages = True)\n"
+        );
+        assert_eq!(
+            set("axl_local_dep(\n    name = \"go\",\n    path = \"go\"  # a, b\n    ,\n)\n"),
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\"  # a, b\n    ,\n    auto_use_generate_languages = True,\n)\n"
+        );
+        assert_eq!(
+            set("axl_local_dep(\r\n    name = \"go\",\r\n    path = \"go\"\r\n)\r\n"),
+            "axl_local_dep(\r\n    name = \"go\",\r\n    path = \"go\",\r\n    auto_use_generate_languages = True,\r\n)\r\n"
         );
         let on =
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n";
@@ -4969,8 +4995,10 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
     /// A rule that runs bazel-gazelle's defaults, through its own binary or a
     /// `gazelle_binary` naming `DEFAULT_LANGUAGES`, needs the root module to
     /// take bazel-gazelle at v0.46.0 or later, the first release with
-    /// visibility among them: by its repository name, through an include,
-    /// and with no override that replaces the version.
+    /// visibility among them: by its repository name, through an include
+    /// (which may include itself), in a call written over several lines with
+    /// comments and keywords in any order, and with no override that
+    /// replaces the version.
     #[test]
     fn bazel_gazelle_defaults_need_a_release_that_has_them() {
         let own = "load(\"@gazelle//:def.bzl\", \"gazelle\")\ngazelle(name = \"gazelle\")\n";
@@ -5050,7 +5078,7 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         write(
             root,
             "tools/deps.MODULE.bazel",
-            "bazel_dep(name = \"gazelle\", version = \"0.44.0\", repo_name = \"bazel_gazelle\")\n",
+            "include(\"//tools:deps.MODULE.bazel\")\nbazel_dep(\n    # Pinned.\n    version = \"0.44.0\",\n    repo_name = \"bazel_gazelle\",\n    name = \"gazelle\",\n)\n",
         );
         let m = migrate(root, "//:gazelle").unwrap();
         assert!(
