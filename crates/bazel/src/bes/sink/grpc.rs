@@ -1467,6 +1467,9 @@ mod tests {
         /// Ack every request, each after this delay: a backend that keeps
         /// making progress, too slowly for a backlog to drain soon.
         AckSlowly(Duration),
+        /// Ack the requests of the named invocation, and reject the stream of
+        /// any other with a non-retryable status before acking anything.
+        AckOnly(&'static str),
     }
 
     struct TestServer {
@@ -1632,6 +1635,28 @@ mod tests {
                                 sequence_number: seq,
                             };
                             if ack_tx.send(Ok(ack)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    Ok(Response::new(Box::pin(ReceiverStream::new(ack_rx))))
+                }
+                ServerMode::AckOnly(accepted) => {
+                    let (ack_tx, ack_rx) = tokio::sync::mpsc::channel(16);
+                    tokio::spawn(async move {
+                        while let Some(Ok(req)) = inbound.next().await {
+                            let event = req.ordered_build_event.unwrap_or_default();
+                            let invocation = event.stream_id.unwrap_or_default().invocation_id;
+                            let reply = if invocation == accepted {
+                                Ok(PublishBuildToolEventStreamResponse {
+                                    stream_id: None,
+                                    sequence_number: event.sequence_number,
+                                })
+                            } else {
+                                Err(Status::permission_denied("not this invocation"))
+                            };
+                            let rejected = reply.is_err();
+                            if ack_tx.send(reply).await.is_err() || rejected {
                                 break;
                             }
                         }
@@ -2641,6 +2666,91 @@ mod tests {
             }
         );
         assert_eq!(ids.all().len(), 2);
+    }
+
+    /// An attempt whose upload fails before the backend acknowledged any of
+    /// its events is not listed: no link names a page the backend lacks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_attempt_no_backend_acknowledged_is_not_listed() {
+        let endpoint = start_server(ServerMode::AckOnly("test-invocation")).await;
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let ids = test_ids();
+        let mut envelopes: Vec<Arc<BuildEventEnvelope>> =
+            std::iter::once(in_attempt(progress_event(1), 1))
+                .chain(retried_attempt_end().map(|e| in_attempt(e, 1)))
+                .collect();
+        envelopes.push(last_of_build(2));
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for envelope in envelopes {
+            broadcaster.send(envelope);
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(
+            Duration::from_secs(30),
+            work(recv, endpoint, HashMap::new(), ids.clone(), retry, false),
+        )
+        .await
+        .expect("work did not complete within the test bound");
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats { sent: 4, acked: 3 });
+        assert_ne!(ids.get(2), "test-invocation", "attempt 2 was minted");
+        assert_eq!(ids.all(), ["test-invocation"]);
+    }
+
+    /// Every attempt the backend acknowledged is listed, in order: the
+    /// position of a retry's ID is its number.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_acknowledged_attempt_is_listed_in_order() {
+        let (endpoint, _, log) = start_logging_server(ServerMode::Ack).await;
+        let ids = test_ids();
+        let mut envelopes: Vec<Arc<BuildEventEnvelope>> = Vec::new();
+        for attempt in 1..=2 {
+            envelopes.push(in_attempt(progress_event(1), attempt));
+            envelopes.extend(retried_attempt_end().map(|e| in_attempt(e, attempt)));
+        }
+        envelopes.push(last_of_build(3));
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for envelope in envelopes {
+            broadcaster.send(envelope);
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(
+            Duration::from_secs(30),
+            work(
+                recv,
+                endpoint,
+                HashMap::new(),
+                ids.clone(),
+                RetryConfig::default(),
+                false,
+            ),
+        )
+        .await
+        .expect("work did not complete within the test bound");
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(stats, SinkStats { sent: 7, acked: 7 });
+        let all = ids.all();
+        assert_eq!(all.len(), 3);
+        let started: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(" invocation_started "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            started,
+            [
+                format!("test-invocation/{} invocation_started 1", all[0]),
+                format!("test-invocation/{} invocation_started 2", all[1]),
+                format!("test-invocation/{} invocation_started 3", all[2]),
+            ]
+        );
     }
 
     /// A trimmed upload trims each attempt on its own: an action the first
