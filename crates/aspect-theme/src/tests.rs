@@ -1164,14 +1164,19 @@ fn merged_roles_merge_each_appearance_role_by_role() {
 #[test]
 fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
-    let roles = ["error", "accent", "info", "notarole", "go.cmd"];
+    // `go.target`, a plugin's role, is set flat to colours alone, so the
+    // references to it make no cycle and run through no bucket.
+    let roles = ["error", "accent", "info", "notarole", "go.cmd", "go.target"];
     let values = [
         json!(160),
         json!("#00FF00"),
         json!(46),
         json!("no-such-colour"),
-        // A reference to a role outside the pool that names none: no cycle.
+        // References: to a theme's role that names none, to no role, and
+        // to a role a layer may set.
         json!("@muted"),
+        json!("@notarole"),
+        json!("@go.target"),
     ];
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = |n: usize| {
@@ -1187,6 +1192,12 @@ fn select_over_merged_roles_is_select_over_the_layers() {
             for _ in 0..next(4) {
                 let role = roles[next(roles.len())];
                 let value = values[next(values.len())].clone();
+                if role == "go.target" {
+                    if value.as_str().is_none_or(|v| !v.starts_with('@')) {
+                        map.insert(role.into(), value);
+                    }
+                    continue;
+                }
                 match next(4) {
                     0 => {
                         map.insert(role.into(), value);
@@ -1214,8 +1225,8 @@ fn select_over_merged_roles_is_select_over_the_layers() {
             .collect();
         let merged = merged_roles(layers.iter());
         let one = [layer("l", None, Value::Object(merged.clone()))];
-        // Nothing merged is a value `select` refuses: each laid alone is
-        // laid with no warning.
+        // Nothing merged is a value `select` refuses: each laid alone (a
+        // reference, which needs what it names, aside) lays with no warning.
         for (key, value) in &merged {
             let alone: Vec<Value> = match value {
                 Value::Object(bucket) if key == "dark" || key == "light" => bucket
@@ -1224,7 +1235,8 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     .collect(),
                 _ => vec![json!({key.clone(): value.clone()})],
             };
-            for roles in alone {
+            let reference = |v: &Value| v.to_string().contains("\"@");
+            for roles in alone.into_iter().filter(|r| !reference(r)) {
                 for seen in [DARK, LIGHT] {
                     let laid = select(None, &[layer("l", None, roles.clone())], &lib, &mut || seen);
                     assert!(laid.warnings.is_empty(), "{roles}: {:?}", laid.warnings);

@@ -41,9 +41,9 @@ fn chosen(path: NoneOr<String>, default: impl FnOnce() -> Option<PathBuf>) -> Op
 }
 
 /// `warnings`' words less those already returned in this process; with
-/// `run`, warnings about the run's own files, each kept for the run to print
-/// before the task's output (`crate::config_json::warn_file`).
-fn unseen(warnings: Vec<crate::config_json::FileWarning>, run: bool) -> Vec<String> {
+/// `queue`, warnings about the run's own files, each kept for the run to print
+/// before the task's output (`crate::config_json::queue_warning`).
+fn unseen(warnings: Vec<crate::config_json::Warning>, queue: bool) -> Vec<String> {
     static RETURNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
         std::sync::Mutex::new(None);
     let mut returned = RETURNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -52,8 +52,8 @@ fn unseen(warnings: Vec<crate::config_json::FileWarning>, run: bool) -> Vec<Stri
         .into_iter()
         .filter_map(|w| {
             let text = w.text.clone();
-            if run {
-                crate::config_json::warn_file(w);
+            if queue {
+                crate::config_json::queue_warning(w);
             }
             returned.insert(text.clone()).then_some(text)
         })
@@ -74,7 +74,7 @@ fn set<'v>(
         .and_then(|path| crate::user_config::set_tips_silenced(Path::new(&path), &ids, silence));
     match result {
         Ok(_) => Value::new_none(),
-        Err(e) => heap.alloc(e.to_string()),
+        Err(e) => heap.alloc(crate::config_json::write_error(&e)),
     }
 }
 

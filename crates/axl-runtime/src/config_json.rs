@@ -33,11 +33,13 @@
 //!
 //! A file is read the first time a run asks for it, and every reader after
 //! that gets the same snapshot, so a run reads each file once and its
-//! readers agree. The loader prints nothing: the theme's resolution reads
-//! the file, so a warning printed from here would ask for the theme while
-//! it is being resolved. What it finds that no reader reads, a key under
-//! `"settings"` that is no setting ([`unknown_settings`]), waits for
-//! [`flush_warnings`]. A long-running process, the terminal UI or a
+//! readers agree. Neither the loader nor any reader prints: the theme's
+//! resolution reads the file, so a warning printed from there would ask
+//! for the theme while it is being resolved. Every reader queues what it
+//! finds wrong ([`queue_warning`]), as does the loader for a key under
+//! `"settings"` that is no setting ([`unknown_settings`]), and the run
+//! prints them ([`flush_warnings`]); a write a shape stops says it once
+//! ([`write_error`]). A long-running process, the terminal UI or a
 //! `--watch` session, does not see an edit made to the file by hand until
 //! it restarts. Its own writes it does see: the locked writer
 //! (`crate::user_config`) reads the file from disk under the lock, never
@@ -117,9 +119,9 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
                 let repo = repo_path().is_some_and(|r| r == path)
                     && user_path().ok().is_none_or(|u| u != path);
                 for text in unknown_settings(path, object, repo) {
-                    warn_file(FileWarning {
+                    queue_warning(Warning {
                         path: path.to_path_buf(),
-                        shape_of: None,
+                        breaks_at: None,
                         text,
                     });
                 }
@@ -129,89 +131,136 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
         .clone()
 }
 
+/// Where a `config.json`'s shape breaks, so that no reader can read a
+/// setting: the file itself (it cannot be read, is not a JSON object, or
+/// its `"settings"` is not an object), or a setting under `"settings"`,
+/// dotted: a step on the way that is not an object (`"console"` for
+/// `{"settings": {"console": 1}}`), or the setting's own value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Shape {
+    File,
+    Setting(String),
+}
+
 /// A warning about a `config.json`, kept for [`flush_warnings`] to print:
-/// the file, its words, and for one about a shape no reader can read, the
-/// setting it is about ([`shape_key`]), so a write that fails on that same
-/// shape says it once, in its own error ([`set_write_target`]).
+/// the file, its words, and for one about a shape no reader can read,
+/// where it breaks ([`shape_key`]), so a write that fails on that shape
+/// says it once ([`write_error`]).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FileWarning {
+pub(crate) struct Warning {
     pub path: PathBuf,
-    /// `Some` for a shape no reader can read: the dotted setting under
-    /// `"settings"` where it breaks, `""` for the file or `"settings"`
-    /// itself (`"console"` for `{"settings": {"console": 1}}`).
-    pub shape_of: Option<String>,
+    pub breaks_at: Option<Shape>,
     pub text: String,
 }
 
 /// What readers found wrong, not printed yet ([`flush_warnings`]).
-static PENDING: Mutex<Vec<FileWarning>> = Mutex::new(Vec::new());
+static PENDING: Mutex<Vec<Warning>> = Mutex::new(Vec::new());
 
-/// The file and setting the running `aspect settings` writer writes
-/// ([`set_write_target`]).
-static WRITE_TARGET: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+/// The shapes [`flush_warnings`] printed a warning of, by file
+/// ([`snapshot_key`]): a write that fails on one refers back to it.
+static PRINTED: Mutex<Vec<(PathBuf, Shape)>> = Mutex::new(Vec::new());
 
 /// Keep `warning` for [`flush_warnings`]: every reader of a `config.json`
 /// warns through this, never by printing, so the theme's resolution never
 /// prints and a write's own error can stand for its file's shape warning.
-pub(crate) fn warn_file(warning: FileWarning) {
+pub(crate) fn queue_warning(warning: Warning) {
     PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(warning);
 }
 
-/// The running task writes `setting` (dotted) in the `config.json` at
-/// `path`: a shape warning of that file on the way to it is left out, as
-/// the write fails on it and says so ([`flush_warnings`]).
-pub(crate) fn set_write_target(path: &Path, setting: &str) {
-    *WRITE_TARGET.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((snapshot_key(path), setting.to_owned()));
+/// A write that a `config.json`'s shape stops: the file, where its shape
+/// breaks, the error in full (`text`), and in brief (`brief`, what is wrong
+/// with no value: `"settings" is not an object`), for [`write_error`].
+#[derive(Debug)]
+pub(crate) struct ShapeError {
+    pub path: PathBuf,
+    pub breaks_at: Shape,
+    pub text: String,
+    pub brief: String,
 }
 
-/// Whether `warning` is the shape the running write fails on.
-fn written_over(warning: &FileWarning) -> bool {
-    let target = WRITE_TARGET.lock().unwrap_or_else(|e| e.into_inner());
-    match (&*target, &warning.shape_of) {
-        (Some((path, setting)), Some(shape)) => {
-            *path == snapshot_key(&warning.path)
-                && (shape.is_empty()
-                    || setting == shape
-                    || setting.starts_with(&format!("{shape}.")))
-        }
-        _ => false,
+impl std::fmt::Display for ShapeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for ShapeError {}
+
+/// What a write that failed with `error` says, decided now: a shape a
+/// reader's warning is still queued for is said once, in the error (the
+/// warning taken off the queue); one a warning already printed is referred
+/// back to, path and setting kept (`nothing written: ~/.aspect/config.json
+/// "settings" is not an object, as warned above`); anything else is
+/// `error` as it is. No warning is lost: one about another shape, or a
+/// value, stays queued.
+pub(crate) fn write_error(error: &anyhow::Error) -> String {
+    let Some(shape) = error.downcast_ref::<ShapeError>() else {
+        return error.to_string();
+    };
+    let key = (snapshot_key(&shape.path), shape.breaks_at.clone());
+    let same = |w: &Warning| w.breaks_at.as_ref() == Some(&key.1) && snapshot_key(&w.path) == key.0;
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|w| !same(w));
+    let printed = PRINTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key);
+    if printed {
+        format!("nothing written: {}, as warned above", shape.brief)
+    } else {
+        shape.text.clone()
+    }
+}
+
+/// `shape` as a warning names it: `"settings"` for [`Shape::File`] (the
+/// file's own errors name the file alone), else the setting spelled.
+pub(crate) fn shape_spelled(shape: &Shape) -> String {
+    match shape {
+        Shape::File => "\"settings\"".to_owned(),
+        Shape::Setting(key) => spelled(key),
     }
 }
 
 /// Where the shape of `object` breaks on the way to `key` (dotted, under
-/// `"settings"`), for a [`FileWarning`]: `""` for `"settings"` itself, else
-/// the step that is not an object, or `key` when its own value is wrong.
-pub(crate) fn shape_key(object: &Object, key: &str) -> String {
+/// `"settings"`), for a [`Warning`]: [`Shape::File`] for `"settings"`
+/// itself, else the step that is not an object, or `key` when its own value
+/// is wrong.
+pub(crate) fn shape_key(object: &Object, key: &str) -> Shape {
     let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
-        return String::new();
+        return Shape::File;
     };
     let parts: Vec<&str> = key.split('.').collect();
     for (i, part) in parts.iter().enumerate() {
         match here.get(*part) {
             Some(serde_json::Value::Object(next)) if i + 1 < parts.len() => here = next.clone(),
-            Some(_) if i + 1 < parts.len() => return parts[..=i].join("."),
+            Some(_) if i + 1 < parts.len() => return Shape::Setting(parts[..=i].join(".")),
             _ => break,
         }
     }
-    key.to_owned()
+    Shape::Setting(key.to_owned())
 }
 
 /// The files [`snapshot`] read from disk, not yet said under `ASPECT_DEBUG`
 /// ([`flush_warnings`]): one line a read, so a run shows it reads each once.
 static READS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Print what the files read so far hold that no reader reads
-/// ([`unknown_settings`]), each once a run, and under `ASPECT_DEBUG` each
-/// read of a file from disk. The loader cannot print it: the
-/// theme's resolution reads the user's file, and a warning asks for the
-/// theme. So the CLI calls this once the theme is resolved (`crate::theme`
-/// does, as it prints its own warnings), and at the run's end. A bridged
-/// child prints none: the terminal UI that started it read the same files
-/// and said so.
+/// Print every warning the `config.json` readers queued
+/// ([`queue_warning`]: the theme's, the terminal UI's mode, the console's
+/// editor, the tips silenced, `aspect settings`' sources, and a key no
+/// reader reads, [`unknown_settings`]), each once a run, and under
+/// `ASPECT_DEBUG` each read of a file from disk. No reader prints its own:
+/// the theme's resolution reads the user's file, and a warning asks for the
+/// theme. The run calls this when its configs have run (`crate::theme`'s
+/// refresh), just before the task's body, after `aspect settings` reads a
+/// setting's sources, and at its end. A shape it prints is recorded, so a
+/// write that fails on it refers back ([`write_error`]). A bridged child
+/// prints none: the terminal UI that started it read the same files and
+/// said so.
 pub fn flush_warnings() {
     #[cfg(unix)]
     if crate::engine::bridge::accepted().is_some() {
@@ -229,7 +278,13 @@ pub fn flush_warnings() {
     }
     let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
     for warning in pending {
-        if !written_over(&warning) && not_yet_warned(&warning.text) {
+        if let Some(shape) = &warning.breaks_at {
+            PRINTED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((snapshot_key(&warning.path), shape.clone()));
+        }
+        if not_yet_warned(&warning.text) {
             crate::diag::warn(&warning.text);
         }
     }
@@ -633,14 +688,14 @@ pub fn tui_mode() -> TuiMode {
     };
     let (mode, warning) = tui_mode_at(&path);
     if let Some(warning) = warning {
-        warn_file(warning);
+        queue_warning(warning);
     }
     mode
 }
 
 /// [`tui_mode`] for the `config.json` at `path`, and what is wrong with
 /// its `console.tui` (or what holds it), if anything.
-fn tui_mode_at(path: &Path) -> (TuiMode, Option<FileWarning>) {
+fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
     let Some(json) = snapshot(path).ok().flatten() else {
         return (TuiMode::Off, None);
     };
@@ -649,9 +704,9 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<FileWarning>) {
         Err(e) => {
             return (
                 TuiMode::Off,
-                Some(FileWarning {
+                Some(Warning {
                     path: path.to_path_buf(),
-                    shape_of: Some(shape_key(&json, "console.tui")),
+                    breaks_at: Some(shape_key(&json, "console.tui")),
                     text: format!("{} {e}; ignoring it", tilde(path)),
                 }),
             );
@@ -663,9 +718,9 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<FileWarning>) {
             Ok(mode) => (mode, None),
             Err(_) => (
                 TuiMode::Off,
-                Some(FileWarning {
+                Some(Warning {
                     path: path.to_path_buf(),
-                    shape_of: None,
+                    breaks_at: None,
                     text: format!(
                         "{} {} is {value}, not off or auto; using off",
                         tilde(path),
@@ -678,11 +733,11 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<FileWarning>) {
 }
 
 /// Where the `config.json` at `path` breaks on the way to `key`
-/// ([`shape_key`]), `""` when the file itself cannot be read.
-pub(crate) fn shape_at(path: &Path, key: &str) -> String {
+/// ([`shape_key`]), [`Shape::File`] when the file itself cannot be read.
+pub(crate) fn shape_at(path: &Path, key: &str) -> Shape {
     match snapshot(path) {
         Ok(Some(object)) => shape_key(&object, key),
-        _ => String::new(),
+        _ => Shape::File,
     }
 }
 
@@ -715,7 +770,7 @@ pub(crate) struct ThemeKeys {
     pub themes: std::collections::BTreeMap<String, serde_json::Value>,
     pub color_depth: Option<serde_json::Value>,
     /// What was wrong with a key that was dropped, the rest kept.
-    pub warnings: Vec<FileWarning>,
+    pub warnings: Vec<Warning>,
 }
 
 /// The `theme` and `themes` settings of the `config.json` at `path`: empty
@@ -734,9 +789,9 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
         None => Default::default(),
         Some(serde_json::Value::Object(map)) => map.clone().into_iter().collect(),
         Some(other) => {
-            warnings.push(FileWarning {
+            warnings.push(Warning {
                 path: path.to_path_buf(),
-                shape_of: Some("themes".into()),
+                breaks_at: Some(Shape::Setting("themes".into())),
                 text: format!(
                     "{shown} {} is {other}, not an object of themes by name; ignoring it",
                     spelled("themes")
@@ -756,9 +811,9 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
             (Some(value.clone()), None)
         }
         Some(other) => {
-            warnings.push(FileWarning {
+            warnings.push(Warning {
                 path: path.to_path_buf(),
-                shape_of: Some("theme".into()),
+                breaks_at: Some(Shape::Setting("theme".into())),
                 text: format!("{shown} {}; ignoring it", not_a_theme_message(other)),
             });
             (None, None)
@@ -839,7 +894,7 @@ mod tests {
             assert!(
                 warning.is_some_and(|w| w.text.contains(r#""settings"."console"."tui" is "#)
                     && w.text.ends_with(", not off or auto; using off")
-                    && w.shape_of.is_none()),
+                    && w.breaks_at.is_none()),
                 "{wrong}"
             );
         }
@@ -1178,6 +1233,51 @@ mod tests {
             super::editor(&read_as),
             Ok(Some("idea".into())),
             "the folder"
+        );
+    }
+
+    /// A write a shape stops says it in full while its warning is queued
+    /// (taking it off the queue, others kept), and refers back to one
+    /// already printed.
+    #[test]
+    fn a_write_error_says_a_shape_once() {
+        let path = PathBuf::from("/write-error-test/.aspect/config.json");
+        let shape = Shape::Setting("console".into());
+        let warning = |shape: Shape, text: &str| Warning {
+            path: path.clone(),
+            breaks_at: Some(shape),
+            text: text.into(),
+        };
+        let error = || -> anyhow::Error {
+            ShapeError {
+                path: path.clone(),
+                breaks_at: shape.clone(),
+                text: "full; nothing written".into(),
+                brief: "brief".into(),
+            }
+            .into()
+        };
+        queue_warning(warning(shape.clone(), "the shape"));
+        queue_warning(warning(Shape::Setting("tips".into()), "another shape"));
+        assert_eq!(write_error(&error()), "full; nothing written");
+        let pending = PENDING.lock().unwrap().clone();
+        assert!(
+            !pending.iter().any(|w| w.text == "the shape"),
+            "{pending:?}"
+        );
+        assert!(pending.iter().any(|w| w.text == "another shape"), "kept");
+        PRINTED
+            .lock()
+            .unwrap()
+            .push((snapshot_key(&path), shape.clone()));
+        assert_eq!(
+            write_error(&error()),
+            "nothing written: brief, as warned above"
+        );
+        assert_eq!(
+            write_error(&anyhow::anyhow!("a value")),
+            "a value",
+            "anything else as it is"
         );
     }
 

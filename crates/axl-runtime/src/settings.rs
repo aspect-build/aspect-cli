@@ -179,8 +179,7 @@ pub(crate) const KEYS: &[Key] = &[
 /// The values of each key that names its values, for a "did you mean".
 fn choices(key: &str) -> Vec<&'static str> {
     match key {
-        // `console.editor`'s own reader names the closest editor
-        // (`crate::out::parse_link_format`).
+        "console.editor" => crate::out::link_format_names().collect(),
         "console.tui" => vec!["off", "auto"],
         "theme.appearance" => vec!["auto", "light", "dark"],
         "theme.bazel_colors" => vec!["theme", "bazel"],
@@ -458,11 +457,23 @@ fn with_theme_field(
             crate::config_json::spelled("theme")
         ),
         Some(Value::Object(theme)) => theme.clone(),
-        Some(other) => anyhow::bail!(
-            "{} {}; nothing written",
-            crate::config_json::tilde(path),
-            crate::config_json::not_a_theme_message(other)
-        ),
+        Some(other) => {
+            return Err(crate::config_json::ShapeError {
+                path: path.to_path_buf(),
+                breaks_at: crate::config_json::Shape::Setting("theme".into()),
+                text: format!(
+                    "{} {}; nothing written",
+                    crate::config_json::tilde(path),
+                    crate::config_json::not_a_theme_message(other)
+                ),
+                brief: format!(
+                    "{} {} is not a theme name, a family name or an object",
+                    crate::config_json::tilde(path),
+                    crate::config_json::spelled("theme")
+                ),
+            }
+            .into());
+        }
     };
     match value {
         // A name comes first, where the shorthand had it.
@@ -483,41 +494,6 @@ fn with_theme_field(
         (1, Some(Value::String(name))) => Some(Value::String(name.clone())),
         _ => Some(Value::Object(theme)),
     })
-}
-
-/// When the task about to run is an `aspect settings` writer (`set`,
-/// `unset`, `add`, `remove`), the file and setting it writes
-/// (`crate::config_json::set_write_target`): its own error says what is
-/// wrong with that file's shape on the way to the setting, so the readers'
-/// warning of it is left out. `arg` reads the task's args (`key`, `repo`).
-pub(crate) fn note_write_target<'v>(
-    group: &[String],
-    kind: &str,
-    arg: impl Fn(&str) -> Option<starlark::values::Value<'v>>,
-) {
-    if group != ["settings"] || !["set", "unset", "add", "remove"].contains(&kind) {
-        return;
-    }
-    let typed = arg("key").and_then(|v| {
-        starlark::values::list::ListRef::from_value(v)
-            .and_then(|l| l.iter().next())
-            .and_then(|v| v.unpack_str().map(str::to_owned))
-    });
-    let Some(typed) = typed else { return };
-    let setting = match key(&typed, false) {
-        Ok(_) if typed == "theme" => "theme",
-        Ok(key) => key.name,
-        Err(_) => return,
-    };
-    let repo = arg("repo").and_then(|v| v.unpack_bool()).unwrap_or(false);
-    let path = if repo {
-        repo_write_path().ok()
-    } else {
-        crate::config_json::user_path().ok()
-    };
-    if let Some(path) = path {
-        crate::config_json::set_write_target(&path, setting);
-    }
 }
 
 /// The repository's `.aspect/config.json` that `--repo` names, whether or
@@ -592,10 +568,7 @@ pub(crate) struct Context<'a> {
 /// are listed as a depth of 0; a file's `auto` decides nothing, so
 /// `COLORTERM` or `TERM` does. And the warnings: a file that cannot be
 /// read, a list entry of no use.
-pub(crate) fn sources(
-    key: &Key,
-    cx: &Context,
-) -> (Vec<Value>, Vec<crate::config_json::FileWarning>) {
+pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config_json::Warning>) {
     let library = library(cx.user, cx.axl);
     let mut out = Vec::new();
     let mut warnings = Vec::new();
@@ -624,19 +597,24 @@ pub(crate) fn sources(
     let file = |which: &str,
                 path: Option<&Path>,
                 out: &mut Vec<Value>,
-                warnings: &mut Vec<crate::config_json::FileWarning>| {
+                warnings: &mut Vec<crate::config_json::Warning>| {
         let Some(path) = path else { return };
-        let warning = |shape_of: Option<String>, text: String| crate::config_json::FileWarning {
-            path: path.to_path_buf(),
-            shape_of,
-            text,
+        let warning = |breaks_at: Option<crate::config_json::Shape>, text: String| {
+            crate::config_json::Warning {
+                path: path.to_path_buf(),
+                breaks_at,
+                text,
+            }
         };
         let repo = which == "repo_config";
         let object = match crate::config_json::snapshot(path) {
             Ok(Some(object)) => object,
             Ok(None) => return,
             Err(e) => {
-                warnings.push(warning(Some(String::new()), format!("{e}; ignoring it")));
+                warnings.push(warning(
+                    Some(crate::config_json::Shape::File),
+                    format!("{e}; ignoring it"),
+                ));
                 return;
             }
         };

@@ -1251,38 +1251,37 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// it, role by role; `dark` and `light` each merged role by role on their
 /// own, a layer's own bucket over its flat roles; a layer's flat role
 /// removing a lower layer's bucket value of it, as it lays over that; and
-/// a value `select` would not take (no role, a bad value, a reference to a
-/// role that no theme has and no layer sets) left out, so the one below
-/// stands. Roles that name each other in a cycle may settle differently
-/// laid at once than in turn; this does not follow them.
+/// a value `select` would not take left out, so the one below stands: no
+/// role, a bad value, or a reference to a role that is none of the theme's
+/// and that no layer so far (this one's flat roles included) sets to a
+/// value it takes. A reference through a bucket's role, and roles that
+/// name each other in a cycle, may settle differently laid at once than in
+/// turn; this does not follow them.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {
-    let layers: Vec<&serde_json::Map<String, Value>> = layers.into_iter().collect();
     let known = role_names();
     let is_bucket = |key: &str| key == "dark" || key == "light";
-    // Every role any layer sets, flat or for an appearance.
-    let set: Vec<&String> = layers
-        .iter()
-        .flat_map(|roles| {
-            roles.iter().flat_map(|(k, v)| match v {
-                Value::Object(bucket) if is_bucket(k) => bucket.keys().collect::<Vec<_>>(),
-                _ => vec![k],
-            })
-        })
-        .collect();
-    let taken = |role: &str, value: &Value| {
-        let named = |r: &str| known.iter().any(|k| k == r);
-        let reaches = match RoleSpec::parse(value) {
-            Ok(RoleSpec::Ref(target)) => named(&target) || set.iter().any(|s| **s == target),
-            Ok(_) => true,
-            Err(_) => false,
-        };
-        (named(role) || !is_reserved(role)) && reaches
-    };
+    let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
+    // The roles set flat so far to a value that is no reference.
+    let mut set: Vec<String> = Vec::new();
     let mut out = serde_json::Map::new();
     for roles in layers {
-        for (role, value) in roles.iter().filter(|(k, _)| !is_bucket(k)) {
+        let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
+        set.extend(
+            flat()
+                .filter(|(r, v)| named(r) && matches!(RoleSpec::parse(v), Ok(spec) if !matches!(spec, RoleSpec::Ref(_))))
+                .map(|(r, _)| r.clone()),
+        );
+        let taken = |role: &str, value: &Value| {
+            named(role)
+                && match RoleSpec::parse(value) {
+                    Ok(RoleSpec::Ref(target)) => known.contains(&target) || set.contains(&target),
+                    Ok(_) => true,
+                    Err(_) => false,
+                }
+        };
+        for (role, value) in flat() {
             if !taken(role, value) {
                 continue;
             }

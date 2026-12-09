@@ -2337,3 +2337,44 @@ fn a_polled_childs_pipes_are_closed_at_their_end() {
     let (two, twelve): (i64, i64) = (two.parse().unwrap(), twelve.trim().parse().unwrap());
     assert!(twelve <= two, "descriptors grew from {two} to {twelve}");
 }
+
+/// On a terminal, where the TUI's mode is read at start-up, a writer that a
+/// `"console": 1` stops says its shape once in full: in its error, or in the
+/// warning its error refers back to.
+#[cfg(unix)]
+#[test]
+fn a_writer_on_a_terminal_says_its_files_shape_once() {
+    let home = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(home.path().join(".aspect")).expect(".aspect");
+    std::fs::write(
+        home.path().join(".aspect/config.json"),
+        r#"{"settings": {"console": 1}}"#,
+    )
+    .expect("config.json");
+    let home_dir = home.path().to_str().expect("utf-8 home");
+    PTY_OPTS.with(|o| {
+        *o.borrow_mut() = PtyOpts {
+            args: ["set", "console.tui", "auto"].map(String::from).to_vec(),
+            ..PtyOpts::default()
+        }
+    });
+    let (mut child, chunks, _dir) = on_a_pty_with(
+        "settings",
+        None,
+        &[("TERM", "xterm-256color"), ("HOME", home_dir)],
+    );
+    PTY_OPTS.with(|o| *o.borrow_mut() = PtyOpts::default());
+    let status = wait_bounded(&mut child, 60, &chunks);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let raw: Vec<u8> = chunks.try_iter().flat_map(|(_, b)| b).collect();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    assert_eq!(status.code(), Some(1), "{text:?}");
+    let said = r#""settings"."console" is 1, not an object"#;
+    assert_eq!(text.matches(said).count(), 1, "said once in full: {text:?}");
+    if text.contains("as warned above") {
+        assert!(
+            text.contains(r#"nothing written: ~/.aspect/config.json "settings"."console" is not an object, as warned above"#),
+            "{text:?}"
+        );
+    }
+}

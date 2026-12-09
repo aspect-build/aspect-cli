@@ -1749,7 +1749,7 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
             layered_editor(
                 user.as_deref(),
                 repo.as_deref(),
-                crate::config_json::warn_file,
+                crate::config_json::queue_warning,
             )
         });
     CONFIG.clone()
@@ -1764,7 +1764,7 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
 pub(crate) fn layered_editor(
     user: Option<&std::path::Path>,
     repo: Option<&std::path::Path>,
-    mut warn: impl FnMut(crate::config_json::FileWarning),
+    mut warn: impl FnMut(crate::config_json::Warning),
 ) -> Option<Option<bazel::console::links::LinkFormat>> {
     [(user, false), (repo, true)]
         .into_iter()
@@ -1786,12 +1786,13 @@ pub(crate) fn layered_editor(
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
-) -> Result<Option<Option<bazel::console::links::LinkFormat>>, crate::config_json::FileWarning> {
-    let warning = |shape_of: Option<String>, e: String| crate::config_json::FileWarning {
-        path: path.to_path_buf(),
-        shape_of,
-        text: format!("{e}; ignoring it"),
-    };
+) -> Result<Option<Option<bazel::console::links::LinkFormat>>, crate::config_json::Warning> {
+    let warning =
+        |breaks_at: Option<crate::config_json::Shape>, e: String| crate::config_json::Warning {
+            path: path.to_path_buf(),
+            breaks_at,
+            text: format!("{e}; ignoring it"),
+        };
     let value = crate::config_json::editor(path).map_err(|e| {
         warning(
             Some(crate::config_json::shape_at(path, "console.editor")),
@@ -1804,15 +1805,30 @@ pub(crate) fn editor_link_format(
     parse_link_format(&value, named_only)
         .map(Some)
         .map_err(|e| {
-            warning(
-                None,
-                format!(
-                    "{} {}: {e}",
+            // The hint last, after what is done about it.
+            let near = crate::suggest::closest(&value, link_format_names())
+                .map(|n| format!(". Did you mean {n:?}?"))
+                .unwrap_or_default();
+            crate::config_json::Warning {
+                path: path.to_path_buf(),
+                breaks_at: None,
+                text: format!(
+                    "{} {}: {e}; ignoring it{near}",
                     crate::config_json::tilde(path),
                     crate::config_json::spelled("console.editor")
                 ),
-            )
+            }
         })
+}
+
+/// The names a link format takes, for a "did you mean": `auto`, `none` and
+/// the editors'.
+pub(crate) fn link_format_names() -> impl Iterator<Item = &'static str> {
+    ["auto", "none"].into_iter().chain(
+        bazel::console::links::LinkFormat::ALIASES
+            .iter()
+            .map(|(name, _, _)| *name),
+    )
 }
 
 /// A `console.editor` value, or `ASPECT_FILE_HYPERLINK_FORMAT`'s or the
@@ -1837,12 +1853,6 @@ pub(crate) fn parse_link_format(
         .join(", ");
     let named = format!("auto, none or an editor's name ({editors})");
     let file = value == "file" || value == "kitty" || value.trim_start().starts_with("file:");
-    let near = crate::suggest::did_you_mean(
-        value,
-        ["auto", "none"]
-            .into_iter()
-            .chain(LinkFormat::ALIASES.iter().map(|(name, _, _)| *name)),
-    );
     let format = LinkFormat::parse(value).map_err(|_| {
         if file {
             format!(
@@ -1850,11 +1860,11 @@ pub(crate) fn parse_link_format(
                  may run it"
             )
         } else if named_only {
-            format!("{value:?} is not {named}{near}")
+            format!("{value:?} is not {named}")
         } else {
             format!(
                 "{value:?} is not auto, none, an editor's name ({editors}) or a URL template \
-                 naming {{path}}{near}"
+                 naming {{path}}"
             )
         }
     })?;
@@ -1905,7 +1915,12 @@ pub(crate) fn env_link_format() -> Option<Result<Option<bazel::console::links::L
     let value = std::env::var("ASPECT_FILE_HYPERLINK_FORMAT")
         .ok()
         .filter(|v| !v.is_empty())?;
-    Some(parse_link_format(&value, false).map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")))
+    Some(parse_link_format(&value, false).map_err(|e| {
+        format!(
+            "ASPECT_FILE_HYPERLINK_FORMAT: {e}{}",
+            crate::suggest::did_you_mean(&value, link_format_names())
+        )
+    }))
 }
 
 /// Links what the CLI's own lines name, when [`terminal_links`] holds.
@@ -2035,19 +2050,29 @@ pub fn panicking_print_macros(sources: &include_dir::Dir<'_>) -> Vec<String> {
 mod tests {
     use bazel::console::links::LinkFormat;
 
-    /// One wording, a "did you mean" included, wherever a link format is
-    /// given: `config.json`, `ASPECT_FILE_HYPERLINK_FORMAT`, the Console's arg.
+    /// One wording wherever a link format is given; a `config.json`'s
+    /// warning names the closest last, after what is done about it.
     #[test]
     fn a_link_format_names_the_closest() {
         let err = super::parse_link_format("vscod", false).unwrap_err();
         assert!(
             err.starts_with("\"vscod\" is not auto, none, an editor's name (vscode")
-                && err.ends_with("naming {path}; did you mean \"vscode\"?"),
+                && err.ends_with("naming {path}"),
             "{err}"
         );
-        let err = super::parse_link_format("zedd", true).unwrap_err();
-        assert!(err.ends_with("did you mean \"zed\"?"), "{err}");
         assert_eq!(super::parse_link_format("auto", false), Ok(None));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "zedd"}}}"#).unwrap();
+        let warning = super::editor_link_format(&path, true).unwrap_err();
+        assert!(
+            warning
+                .text
+                .ends_with("; ignoring it. Did you mean \"zed\"?"),
+            "{}",
+            warning.text
+        );
+        assert_eq!(warning.breaks_at, None, "a value, not a shape");
     }
 
     /// `parts` written to a task's files one after the other: what

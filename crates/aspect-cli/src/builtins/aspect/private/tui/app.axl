@@ -121,7 +121,11 @@ def run_app(ctx, command: list, command_words: list = [], open: str = "") -> int
     docs)."""
 
     state = new_tui_state(ctx, None)
-    state["silencer"] = lambda id, on: silence_tip(ctx, id) if on else unsilence_tip(ctx, id)
+
+    # The user's file named, so a refusal says it in full on a screen that
+    # shows no warning above (`ctx.aspect.settings`' writers).
+    user_file = ctx.aspect.settings.user_path
+    state["silencer"] = lambda id, on: silence_tip(ctx, id, path = user_file) if on else unsilence_tip(ctx, id, path = user_file)
     state["on_pane"] = True
     state["mode"] = "run"
     state["mouse_wanted"] = mouse_wanted(ctx.std.env)

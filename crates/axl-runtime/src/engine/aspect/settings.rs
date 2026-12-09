@@ -80,10 +80,23 @@ fn sources_of(
     };
     let (found, warnings) = crate::settings::sources(key, &cx);
     for w in warnings {
-        crate::config_json::warn_file(w);
+        crate::config_json::queue_warning(w);
     }
     crate::config_json::flush_warnings();
     Ok((key, found))
+}
+
+/// Why a write failed: for one of the run's own files, as the run's
+/// warnings stand (`crate::config_json::write_error`: once in full, or
+/// referring back to a warning printed); for a file a caller named
+/// (`path`, as the TUI's `s` does, whose screen shows no warning above),
+/// in full.
+fn write_error(error: &anyhow::Error, run_file: bool) -> String {
+    if run_file {
+        crate::config_json::write_error(error)
+    } else {
+        error.to_string()
+    }
 }
 
 /// `result` as a writer returns it: `None`, or the reason.
@@ -131,6 +144,7 @@ fn edit<'v>(
     heap: values::Heap<'v>,
 ) -> Value<'v> {
     let items = items(values);
+    let run_file = path.is_none();
     let result = target(key, repo, path).and_then(|(key, path, lock)| {
         crate::settings::check_items(key, &items).map_err(nothing_written)?;
         let change = if add {
@@ -140,7 +154,7 @@ fn edit<'v>(
         };
         crate::settings::write(&path, &lock, key, change)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| write_error(&e, run_file))
     });
     outcome(result, heap)
 }
@@ -251,6 +265,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let axl = axl_layers(eval);
+        let run_file = path.is_none();
         let result = target(key, repo, path).and_then(|(key, path, lock)| {
             let user = crate::config_json::user_path().ok();
             let library = crate::settings::library(user.as_deref(), &axl);
@@ -258,7 +273,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
                 crate::settings::parse(key, value, repo, &library).map_err(nothing_written)?;
             crate::settings::write(&path, &lock, key, Change::Set(value))
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| write_error(&e, run_file))
         });
         Ok(outcome(result, eval.heap()))
     }
@@ -274,6 +289,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         heap: values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
         let whole_theme = key == "theme";
+        let run_file = path.is_none();
         let result = target(key, repo, path).and_then(|(key, path, lock)| {
             let change = if whole_theme {
                 Change::UnsetTheme
@@ -282,7 +298,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
             };
             crate::settings::write(&path, &lock, key, change)
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| write_error(&e, run_file))
         });
         Ok(outcome(result, heap))
     }

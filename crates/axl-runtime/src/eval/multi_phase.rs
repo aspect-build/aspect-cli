@@ -1245,7 +1245,6 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         let task_info_val = heap.alloc(task_info);
         // Keep the args Value: the claim record is read back off it before every
         // Bazel invocation and once more after `_impl` returns.
-        crate::settings::note_write_target(&task_group, &task_kind, |name| task_args.get(name));
         let task_args_val = heap.alloc(task_args);
         let bazel = heap.alloc(Bazel {
             active_rc: RefCell::new(None),

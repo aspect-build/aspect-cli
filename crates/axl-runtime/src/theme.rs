@@ -416,7 +416,7 @@ pub fn shown(env: &crate::engine::store::Env, show_colour: Option<bool>) -> Arc<
 /// `palette`, not the process's: this runs while that is being resolved.
 /// Each is printed once a run (`crate::config_json::not_yet_warned`); what
 /// is wrong with `config.json`'s shape the run prints itself
-/// (`crate::config_json::warn_file`).
+/// (`crate::config_json::queue_warning`).
 fn warn_once(palette: &Palette, warnings: Vec<String>) {
     let palette = crate::color::console_supports_color().then_some(palette);
     for w in warnings {
@@ -463,14 +463,14 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     let mut warnings = Vec::new();
     const SOURCE: &str = "~/.aspect/config.json";
     // What is wrong with the file's shape is the run's to print, once, with
-    // every other reader's (`crate::config_json::warn_file`).
+    // every other reader's (`crate::config_json::queue_warning`).
     let keys = match &inputs.home {
         Some(home) => {
             let path = home.join(".aspect").join("config.json");
             crate::config_json::theme(&path).unwrap_or_else(|e| {
-                crate::config_json::warn_file(crate::config_json::FileWarning {
+                crate::config_json::queue_warning(crate::config_json::Warning {
                     path,
-                    shape_of: Some(String::new()),
+                    breaks_at: Some(crate::config_json::Shape::File),
                     text: format!("{e}; ignoring it"),
                 });
                 Default::default()
@@ -479,7 +479,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         None => Default::default(),
     };
     for w in &keys.warnings {
-        crate::config_json::warn_file(w.clone());
+        crate::config_json::queue_warning(w.clone());
     }
     let color_depth = keys.color_depth.as_ref().and_then(|v| {
         aspect_theme::parse_depth(v)
@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Theme);
         assert_eq!(w.len(), 4, "{w:?}");
         // What is wrong with the file is the run's to print, with every
-        // reader's (`crate::config_json::warn_file`), not the theme's.
+        // reader's (`crate::config_json::queue_warning`), not the theme's.
         let dir = home("[]");
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), no_system);
         assert_eq!(p.theme().name, "aspect-dark");

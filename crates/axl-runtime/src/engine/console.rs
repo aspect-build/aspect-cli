@@ -189,8 +189,12 @@ fn file_hyperlink_format(
         None => Ok(None),
         // One wording for a bad value wherever it is given
         // (`crate::out::parse_link_format`).
-        Some(value) => crate::out::parse_link_format(value, false)
-            .map_err(|e| format!("Console file_hyperlink_format: {e}")),
+        Some(value) => crate::out::parse_link_format(value, false).map_err(|e| {
+            format!(
+                "Console file_hyperlink_format: {e}{}",
+                crate::suggest::did_you_mean(value, crate::out::link_format_names())
+            )
+        }),
     };
     if args.is_explicit_key("file_hyperlink_format") {
         return arg();

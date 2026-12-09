@@ -90,7 +90,12 @@ fn update_warning(
     }
     // From disk, never the run's snapshot: a concurrent edit is kept.
     let mut object = crate::config_json::parse_from_disk(&target)
-        .map_err(|e| anyhow::anyhow!("{e}; nothing written"))?
+        .map_err(|e| crate::config_json::ShapeError {
+            path: path.to_path_buf(),
+            breaks_at: crate::config_json::Shape::File,
+            text: format!("{e}; nothing written"),
+            brief: format!("{} cannot be read", crate::config_json::tilde(path)),
+        })?
         .unwrap_or_default();
     if !change(&mut object)? {
         return Ok(false);
@@ -152,7 +157,17 @@ pub(crate) fn update_setting(
     update_locked_by(path, lock_of, |object| {
         let current = crate::config_json::setting(object, key)
             .map_err(|e| {
-                anyhow::anyhow!("{} {e}; nothing written", crate::config_json::tilde(path))
+                let breaks_at = crate::config_json::shape_key(object, key);
+                crate::config_json::ShapeError {
+                    path: path.to_path_buf(),
+                    text: format!("{} {e}; nothing written", crate::config_json::tilde(path)),
+                    brief: format!(
+                        "{} {} is not an object",
+                        crate::config_json::tilde(path),
+                        crate::config_json::shape_spelled(&breaks_at)
+                    ),
+                    breaks_at,
+                }
             })?
             .cloned();
         let new = change(current.as_ref())?;
@@ -396,7 +411,7 @@ pub(crate) fn tips_silence(path: &Path) -> Result<Vec<String>, String> {
 pub(crate) struct ConfigSilence {
     pub user: Vec<String>,
     pub repo: Vec<String>,
-    pub warnings: Vec<crate::config_json::FileWarning>,
+    pub warnings: Vec<crate::config_json::Warning>,
 }
 
 pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> ConfigSilence {
@@ -405,9 +420,9 @@ pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> Config
         let Some(path) = path else {
             return Vec::new();
         };
-        let warning = |shape_of, text| crate::config_json::FileWarning {
+        let warning = |breaks_at, text| crate::config_json::Warning {
             path: path.to_path_buf(),
-            shape_of,
+            breaks_at,
             text,
         };
         match read_silence(path) {
@@ -473,12 +488,25 @@ pub(crate) fn edit_list(
         let mut list = match current {
             None => Vec::new(),
             Some(Value::Array(list)) => list.clone(),
-            Some(other) => anyhow::bail!(
-                "{} {} is {other}, not a list{}; nothing written",
-                crate::config_json::tilde(path),
-                crate::config_json::spelled(key),
-                if key == SILENCE { " of tip ids" } else { "" }
-            ),
+            Some(other) => {
+                let what = if key == SILENCE {
+                    "a list of tip ids"
+                } else {
+                    "a list"
+                };
+                let at = format!(
+                    "{} {}",
+                    crate::config_json::tilde(path),
+                    crate::config_json::spelled(key)
+                );
+                return Err(crate::config_json::ShapeError {
+                    path: path.to_path_buf(),
+                    breaks_at: crate::config_json::Shape::Setting(key.to_owned()),
+                    text: format!("{at} is {other}, not {what}; nothing written"),
+                    brief: format!("{at} is not {what}"),
+                }
+                .into());
+            }
         };
         for id in ids {
             let listed = list.iter().any(|i| i.as_str() == Some(id));
