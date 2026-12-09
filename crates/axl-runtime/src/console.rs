@@ -589,11 +589,11 @@ const FULL: Preset = Preset {
 /// In a log group's title, on Buildkite and GitHub Actions alike, a phase
 /// takes its own emoji after the glyph (`▸ 🔨 Build`; `▸ Setup` for a phase
 /// without one) and a task's own section, which has no glyph, its icon
-/// (`🚀 Runner metadata`; a section without an icon has none). The header,
-/// which titles a group only on Buildkite, is `:aspect: Running <label>`
-/// there: the Aspect logo has no Unicode emoji, and Buildkite draws the
-/// shortcode. As a GitHub Actions title it would be `▸ Running <label>`,
-/// as GitHub draws no shortcode. The outcome takes the shared title
+/// (`🚀 Runner metadata`; a section without an icon has none). No host but
+/// Buildkite titles a group with the header; there it is
+/// `:aspect: Running <label>`, as the Aspect logo has no Unicode emoji and
+/// Buildkite draws the shortcode. Elsewhere, GitHub Actions included, the
+/// header prints in view, `▸ 🎬 Running <label>`. The outcome takes the shared title
 /// (`✓ Passed`). As under every preset, a phase that runs Bazel and the
 /// outcome open expanded (`+++`); the markers are the runtime's, not the
 /// templates'.
@@ -602,12 +602,8 @@ const EMOJI: Preset = Preset {
     verbose: true,
     banner: FULL.banner,
     header: concat!(
-        "{% if group_title %}",
-        "{% if buildkite %}:aspect: ",
+        "{% if group_title %}:aspect: ",
         task_heading_text!(),
-        "{% else %}",
-        task_heading!(),
-        "{% endif %}",
         "{% else %}",
         task_heading!("🎬 "),
         "{% endif %}"
@@ -2024,26 +2020,22 @@ mod tests {
         }
     }
 
-    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions,
-    /// but for the header: a phase with its own emoji takes it after the
-    /// glyph (`▸ 🔨 Build`), one without the glyph alone (`▸ Setup`), a
-    /// task's own section with an icon leads with it (`🚀 Runner metadata`)
-    /// and one without is plain. The header is `:aspect: Running` on
-    /// Buildkite and `▸ Running` as a GitHub Actions title. The outcome takes
-    /// the shared title for each verdict, whatever shortcode the context
-    /// carries.
+    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions:
+    /// a phase with its own emoji takes it after the glyph (`▸ 🔨 Build`),
+    /// one without the glyph alone (`▸ Setup`), a task's own section with an
+    /// icon leads with it (`🚀 Runner metadata`) and one without is plain.
+    /// The header, which titles a group on Buildkite alone, is
+    /// `:aspect: Running` there. The outcome takes the shared title for each
+    /// verdict, whatever shortcode the context carries.
     #[test]
     fn emoji_titles_phases_and_sections_by_their_own_emoji_on_both_hosts() {
         for (buildkite, github) in [(true, false), (false, true)] {
             let host = if buildkite { "buildkite" } else { "github" };
             let c = console("emoji", &Overrides::default(), buildkite);
             let render = |slot, context| c.render(slot, with_group_title(context, github));
-            let want_header = if buildkite {
-                ":aspect: Running test task"
-            } else {
-                "▸ Running test task"
-            };
-            assert_eq!(render(Slot::Header, header()), want_header, "{host}");
+            if buildkite {
+                assert_eq!(render(Slot::Header, header()), ":aspect: Running test task");
+            }
             assert_eq!(
                 render(Slot::Phase, phase_title_context(false)),
                 "▸ 🔨 Build",
@@ -2090,9 +2082,10 @@ mod tests {
     }
 
     /// No built-in preset puts a shortcode in a log group's title, on
-    /// Buildkite or GitHub Actions, but `emoji`'s `:aspect:` on its
-    /// Buildkite header: the Aspect logo has no Unicode emoji. Every other
-    /// emoji in a title is Unicode, whatever the slot, verdict or host.
+    /// Buildkite or GitHub Actions, or in the header GitHub Actions prints in
+    /// view, but `emoji`'s `:aspect:` on its Buildkite header: the Aspect logo
+    /// has no Unicode emoji. Every other emoji in a title is Unicode, whatever
+    /// the slot, verdict or host.
     #[test]
     fn no_preset_titles_a_group_with_a_shortcode_but_the_aspect_logo() {
         let verdicts = [
@@ -2106,7 +2099,8 @@ mod tests {
                 let c = console(preset.name, &Overrides::default(), buildkite);
                 let render = |slot, context| c.render(slot, with_group_title(context, github));
                 let mut titles = vec![
-                    (Slot::Header, render(Slot::Header, header())),
+                    // The header titles no GitHub Actions group: it prints in view.
+                    (Slot::Header, c.render(Slot::Header, header())),
                     (Slot::Phase, render(Slot::Phase, phase_title_context(false))),
                     (
                         Slot::Phase,

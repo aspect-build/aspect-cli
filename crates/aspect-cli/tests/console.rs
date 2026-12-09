@@ -2728,11 +2728,12 @@ fn without_workflow_command(line: &str) -> &str {
         .map_or(line, |(_, text)| text)
 }
 
-/// No line Aspect prints for a run, under any preset, on Buildkite or on
-/// GitHub Actions with groups on, holds a shortcode but `emoji`'s Buildkite
-/// header, `--- :aspect: Running <task>`: the Aspect logo has no Unicode
-/// emoji, and every other emoji the CLI prints is Unicode, a phase's, a
-/// task's own section's icon and the named icons included.
+/// No line the console prints for the [`RUNS`], under any preset, on
+/// Buildkite or on GitHub Actions with groups on, holds a shortcode but
+/// `emoji`'s Buildkite header, `--- :aspect: Running <task>`, the Aspect logo
+/// having no Unicode emoji: not its group titles (a phase with an emoji, a
+/// section with an icon), named icons, tips or verdict. The Workflows
+/// runner sections' own icons are checked where they are opened.
 #[test]
 fn no_preset_prints_a_shortcode_but_the_aspect_logo() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -2759,6 +2760,28 @@ fn no_preset_prints_a_shortcode_but_the_aspect_logo() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The Workflows runner sections, which open only on a Workflows runner,
+/// take Unicode icons: `🚀` on the runner metadata, `🌡️` on the health
+/// check. A shortcode in a `log_section` call of either file fails.
+#[test]
+fn the_workflows_runner_sections_take_unicode_icons() {
+    for (source, call) in [
+        (
+            include_str!("../src/builtins/aspect/private/lib/environment.axl"),
+            r#"log_section(ctx, "🚀", "Workflows runner metadata")"#,
+        ),
+        (
+            include_str!("../src/builtins/aspect/private/lib/health_check.axl"),
+            r#"log_section(ctx, "🌡️", "Workflows runner health check")"#,
+        ),
+    ] {
+        assert!(source.contains(call), "{call}");
+        for line in source.lines().filter(|l| l.contains("log_section(ctx,")) {
+            assert!(!has_shortcode(line), "{line}");
         }
     }
 }
