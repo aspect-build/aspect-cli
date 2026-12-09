@@ -275,7 +275,9 @@ macro_rules! tip_line {
     };
 }
 
-/// The header after its icon.
+/// `emoji`'s terminal header after its icon, `Running <label>` in the
+/// highlight: the text of [`task_heading_text`], styled as `emoji`'s
+/// terminal lines are rather than in the theme's `task` roles.
 macro_rules! header_text {
     () => {
         "{{ highlight_style }}Running{{ highlight_reset }} {{ label }}"
@@ -429,8 +431,10 @@ macro_rules! update_line {
     };
 }
 
-/// The task's header after its glyph, `Running <label>`.
-macro_rules! running_label {
+/// The task's header after its glyph, or after `emoji`'s `:aspect:` on
+/// Buildkite: `Running <label>`, in the theme's `task` and `task.label`
+/// roles. [`header_text`] is the same text in `emoji`'s terminal highlight.
+macro_rules! task_heading_text {
     () => {
         concat!(
             styled!("task_style", "Running"),
@@ -447,30 +451,30 @@ macro_rules! phase_title {
     };
 }
 
-/// The task's header, `▸ Running <label>`, with no emoji or shortcode:
-/// `full`'s on a terminal and as a log group's title. It and its siblings
-/// ([`group_phase`], [`group_section`], [`group_outcome`]) are the one title
-/// each kind of log group takes under `full`, `compact` and `agent`, so they
-/// never drift apart. The task's and each phase's title lead with the
-/// heading glyph, as `full`'s terminal headings do, so a phase stands out
-/// from a task's own sections, which have none. `emoji` takes the siblings
-/// on GitHub Actions; on Buildkite it leads its header and phases with an
-/// emoji instead of the glyph. A preset uses them where `group_title` holds
-/// (a Buildkite section, unless `buildkite_groups` is off, or a GitHub
-/// Actions group; the header titles only the former) and keeps its own form
-/// elsewhere.
-macro_rules! group_header {
+/// The task's heading, `▸ Running <label>`, with no emoji or shortcode:
+/// `full`'s header on a terminal and as a log group's title. It and its
+/// siblings ([`group_phase`], [`group_section`], [`group_outcome`]) are the
+/// one title each kind of log group takes under `full`, `compact` and
+/// `agent`, so they never drift apart. The task's and each phase's title
+/// lead with the heading glyph, as `full`'s terminal headings do, so a
+/// phase stands out from a task's own sections, which have none. `emoji`
+/// takes the siblings on GitHub Actions; on Buildkite it leads its header
+/// and phases with an emoji in place of the glyph, and a task's own section
+/// with its icon. A preset uses them where `group_title` holds (a Buildkite
+/// section, unless `buildkite_groups` is off, or a GitHub Actions group;
+/// the header titles only the former) and keeps its own form elsewhere.
+macro_rules! task_heading {
     () => {
         concat!(
             styled!("task_style", heading_glyph!()),
             " ",
-            running_label!(),
+            task_heading_text!(),
         )
     };
 }
 
 /// A phase's heading, `▸ <title>`: `full`'s on a terminal and its group
-/// title (see [`group_header`]).
+/// title (see [`task_heading`]).
 macro_rules! phase_heading {
     () => {
         concat!(
@@ -481,7 +485,7 @@ macro_rules! phase_heading {
     };
 }
 
-/// A phase's group title (see [`group_header`]): its heading, `▸ <title>`,
+/// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`,
 /// or nothing for a phase without a title, so it opens no group. A phase's
 /// first update is no part of it: it is the phase's first progress line,
 /// inside the group, rather than its name.
@@ -491,7 +495,7 @@ macro_rules! group_phase {
     };
 }
 
-/// A task's own section's group title (see [`group_header`]): its title
+/// A task's own section's group title (see [`task_heading`]): its title
 /// alone, with no glyph.
 macro_rules! group_section {
     () => {
@@ -499,7 +503,7 @@ macro_rules! group_section {
     };
 }
 
-/// The outcome's group title (see [`group_header`]): `✓ Passed`,
+/// The outcome's group title (see [`task_heading`]): `✓ Passed`,
 /// `✓ Flagged`, `✗ Failed` or `■ Cancelled`.
 macro_rules! group_outcome {
     () => {
@@ -514,7 +518,7 @@ macro_rules! group_outcome {
 /// its heading, `▸ Title`, set off by a blank line; its text and every later
 /// update are `▹ …` lines. They are not indented: indented lines after a
 /// progress row are taken for Bazel's progress area. On CI the log groups
-/// take the shared titles ([`group_header`], [`group_phase`],
+/// take the shared titles ([`task_heading`], [`group_phase`],
 /// [`group_section`], [`group_outcome`]), the header and a phase titled by
 /// the same headings as on a terminal, and a phase's updates are `▹ …`
 /// lines in its group.
@@ -522,7 +526,7 @@ const FULL: Preset = Preset {
     name: "full",
     verbose: true,
     banner: "{{ line }}\n\n",
-    header: group_header!(),
+    header: task_heading!(),
     phase: concat!(
         "{% if group_title %}",
         group_phase!(),
@@ -549,11 +553,11 @@ const FULL: Preset = Preset {
 /// and every later one are `→ …` lines under it. Under it a task's own lines take
 /// their `ctx.console.icon` icons.
 ///
-/// On Buildkite its header and sections lead with an emoji, in place of
-/// `full`'s heading glyph: the header with `:aspect:`
-/// (`:aspect: Running <label>`), a phase with its own (`🔨 Build`, or
-/// `:aspect: <Title>` for a phase without one) and a task's own section
-/// with its icon, if it has one (`:rocket: Runner metadata`). The outcome
+/// On Buildkite it leads its header and phases with an emoji in place of
+/// `full`'s heading glyph, and a task's own section with its icon: the
+/// header with `:aspect:` (`:aspect: Running <label>`), a phase with its
+/// own (`🔨 Build`, or `:aspect: <Title>` for a phase without one) and a
+/// section with its icon, if it has one (`:rocket: Runner metadata`). The outcome
 /// takes the shared title (`✓ Passed`); on GitHub Actions, which shows no
 /// shortcode, every group does (`▸ Build`). As under every preset, a
 /// phase that runs Bazel and the outcome open expanded (`+++`); the markers
@@ -565,7 +569,7 @@ const EMOJI: Preset = Preset {
     banner: "{{ line }}\n\n",
     header: concat!(
         "{% if group_title %}:aspect: ",
-        running_label!(),
+        task_heading_text!(),
         "{% else %}→ 🎬 ",
         header_text!(),
         "{% endif %}"
@@ -609,7 +613,7 @@ const COMPACT: Preset = Preset {
     name: "compact",
     verbose: false,
     banner: "",
-    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    header: concat!("{% if group_title %}", task_heading!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_mark!(), " ", verdict_text!()),
@@ -625,7 +629,7 @@ const AGENT: Preset = Preset {
     name: "agent",
     verbose: false,
     banner: "",
-    header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
+    header: concat!("{% if group_title %}", task_heading!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
     verdict: concat!("→ ", verdict_text!()),
@@ -1905,6 +1909,9 @@ mod tests {
     /// Buildkite and for a line that titles a GitHub Actions group, where
     /// `emoji`'s are the same too. On a terminal `compact` and `agent` print
     /// no header or phase line; `answer` and `bare` title no group anywhere.
+    /// A phase without a title titles no group under any preset, on
+    /// Buildkite or GitHub Actions, the glyph or `emoji`'s emoji
+    /// notwithstanding.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
@@ -1969,39 +1976,19 @@ mod tests {
                 assert_eq!(c.render(Slot::Header, header()), "", "{preset}");
             }
         }
-    }
-
-    /// The task's and a phase's log group titles lead with the heading glyph,
-    /// `▸ `, on Buildkite and GitHub Actions, and a task's own section's
-    /// never does, so a phase stands out from the sections in it. A phase
-    /// without a title still titles no group. `emoji` leads with an emoji on
-    /// Buildkite instead, so only its GitHub Actions titles are checked.
-    #[test]
-    fn ci_titles_lead_the_task_and_phases_with_the_heading_glyph() {
-        let untitled = |github: bool| {
-            with_group_title(
-                minijinja::context! { title => "", emoji => "🔨", text => "Building" },
-                github,
-            )
-        };
-        for preset in ["full", "compact", "agent", "emoji"] {
-            let hosts: &[(bool, bool)] = if preset == "emoji" {
-                &[(false, true)]
-            } else {
-                &[(true, false), (false, true)]
-            };
-            for &(buildkite, github) in hosts {
-                let c = console(preset, &Overrides::default(), buildkite);
-                let at = format!("{preset} (buildkite {buildkite}, github {github})");
-                let phase = c.render(Slot::Phase, phase_title_context(github));
-                assert!(phase.starts_with("▸ "), "{at}: {phase:?}");
-                let section = c.render(Slot::Section, section_title_context(github));
-                assert!(!section.contains('▸'), "{at}: {section:?}");
-                assert_eq!(c.render(Slot::Phase, untitled(github)), "", "{at}");
-                if buildkite {
-                    let header = c.render(Slot::Header, header());
-                    assert!(header.starts_with("▸ Running "), "{at}: {header:?}");
-                }
+        for preset in PRESETS {
+            for (buildkite, github) in [(true, false), (false, true)] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                let untitled = with_group_title(
+                    minijinja::context! { title => "", emoji => "🔨", text => "Building" },
+                    github,
+                );
+                assert_eq!(
+                    c.render(Slot::Phase, untitled),
+                    "",
+                    "{} (buildkite {buildkite}, github {github})",
+                    preset.name
+                );
             }
         }
     }

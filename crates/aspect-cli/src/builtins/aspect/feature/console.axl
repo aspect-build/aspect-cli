@@ -80,10 +80,11 @@ a phase's heading `▸ <Title>`, a task's own section's title alone, and the
 outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so a phase
 stands out from the sections in it. `emoji` takes the same titles on
 GitHub Actions, which shows no shortcodes, and the same outcome on
-Buildkite; there its header and sections lead with an emoji in place of
-the glyph (`--- :aspect: Running <task>`, `--- 🔨 Build`,
-`--- :aspect: <Title>` for a phase without one,
-`--- :rocket: Runner metadata` for a section with an icon). No built-in
+Buildkite; there it leads its header and phases with an emoji in place of
+the glyph, and a task's own section with its icon
+(`--- :aspect: Running <task>`, `--- 🔨 Build`, `--- :aspect: <Title>`
+for a phase without one, `--- :rocket: Runner metadata` for a section
+with an icon). No built-in
 preset marks a verdict with anything but `✓` (passed or flagged), `✗`
 (failed) or `■` (cancelled). A phase's first update is no part
 of its title: it is the phase's first progress line, inside the group. On

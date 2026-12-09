@@ -698,8 +698,9 @@ and `task_presets` or `task_templates` adjust one.
 
 **Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
 `agent`'s header is `--- ▸ Running <task>` and a phase's `--- ▸ <Title>`,
-with the heading glyph a task's own sections leave out, and only `emoji`
-titles a section with an emoji or a shortcode, in place of the glyph.
+with the heading glyph a task's own sections leave out. Only `emoji` puts
+an emoji or a shortcode in a title: it leads its header and phases with an
+emoji in place of the glyph, and a task's own section with its icon.
 `CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl` next
 to `Console`, holds every built-in preset's templates, preset name to slot
 to template, read-only.
