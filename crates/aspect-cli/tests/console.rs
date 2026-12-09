@@ -2718,6 +2718,15 @@ fn no_preset_prints_an_emoji_pass_or_fail_mark() {
     }
 }
 
+/// `line` after its GitHub Actions workflow command (`::group::`,
+/// `::error file=a.rs::`), whose colons are no shortcode; `line` itself if
+/// it carries none.
+fn without_workflow_command(line: &str) -> &str {
+    line.strip_prefix("::")
+        .and_then(|rest| rest.split_once("::"))
+        .map_or(line, |(_, text)| text)
+}
+
 /// No line Aspect prints for a run, under any preset, on Buildkite or on
 /// GitHub Actions with groups on, holds a shortcode but `emoji`'s Buildkite
 /// header, `--- :aspect: Running <task>`: the Aspect logo has no Unicode
@@ -2741,7 +2750,7 @@ fn no_preset_prints_a_shortcode_but_the_aspect_logo() {
                 for line in err.lines() {
                     let rest = match line.strip_prefix("--- :aspect: Running ") {
                         Some(rest) if preset == "emoji" && buildkite => rest,
-                        _ => line,
+                        _ => without_workflow_command(line),
                     };
                     assert!(
                         !has_shortcode(rest),
