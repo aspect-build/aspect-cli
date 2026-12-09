@@ -7,15 +7,20 @@
 //! `aspect axl add` writes one ([`archive_dep_call`]), with
 //! `auto_use_generate_languages = True`.
 //!
-//! [`fetch`] downloads the archive once for every language. Its integrity is
-//! its SHA-512, and its top directory is read from its own entries, which
-//! `strip_prefix` is matched against, where `aspect axl add`, which cannot
-//! read them, reads GitHub's response headers or the tag.
+//! [`fetch`] downloads the archive once for every language, over HTTPS alone
+//! and up to [`MAX_ARCHIVE_BYTES`], and asks for none for a development
+//! build. Its integrity is its SHA-512, and its top directory is read from
+//! its own entries, which `strip_prefix` is matched against, where `aspect
+//! axl add`, which cannot read them, reads GitHub's response headers or the
+//! tag.
 //!
 //! `ASPECT_TEST_CLI_ARCHIVES_URL` replaces the base of the archive URLs, for
-//! tests that serve archives of their own.
+//! tests that serve archives of their own: it must name this machine
+//! (`localhost` or a loopback address), which may be served over plain
+//! HTTP, so the variable cannot point setup at code from elsewhere.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::path::{Component, Path};
 
 use flate2::read::GzDecoder;
@@ -26,8 +31,12 @@ use crate::module::{AutoUse, AxlArchiveDep, UseKind};
 /// Where GitHub serves the source archives of aspect-cli's tags.
 const ARCHIVES_URL: &str = "https://github.com/aspect-build/aspect-cli/archive/refs/tags";
 
-/// Replaces [`ARCHIVES_URL`], for tests.
+/// Replaces [`ARCHIVES_URL`], for tests, with a base on this machine.
 const ARCHIVES_URL_VAR: &str = "ASPECT_TEST_CLI_ARCHIVES_URL";
+
+/// The most bytes an archive may have: many times the size of aspect-cli's,
+/// so a server that sends without end cannot fill memory.
+const MAX_ARCHIVE_BYTES: u64 = 256 << 20;
 
 /// The folder of the repository that holds the generate languages.
 pub(super) const EXTENSIONS_DIR: &str = "orion/extensions";
@@ -48,6 +57,9 @@ pub(super) struct Release {
 /// What [`fetch`] found.
 pub(super) enum Fetched {
     Release(Release),
+    /// The CLI is a development build, which no release has, so nothing
+    /// was downloaded.
+    Unreleased,
     /// GitHub has an archive of none of `tags`.
     NoRelease {
         tags: Vec<String>,
@@ -65,19 +77,77 @@ pub(super) fn dep_name(folder: &str) -> String {
     format!("generate_{folder}")
 }
 
-/// The release of aspect-cli `version`, downloaded with `client`: the
-/// archive of the tag `v<version>`, or of `v<version>-pre` when GitHub has
-/// none of the former, which is how a pre-release is tagged. Anything but
-/// a 404 for the first stops there.
-pub(super) async fn fetch(client: &reqwest::Client, version: &str) -> Fetched {
-    let base = std::env::var(ARCHIVES_URL_VAR)
-        .ok()
-        .filter(|b| !b.is_empty());
-    fetch_from(client, base.as_deref().unwrap_or(ARCHIVES_URL), version).await
+/// The release of aspect-cli `version`: the archive of the tag
+/// `v<version>`, or of `v<version>-pre` when GitHub has none of the former,
+/// which is how a pre-release is tagged. Anything but a 404 for the first
+/// stops there. [`Fetched::Unreleased`] for [`aspect_telemetry::DEV_VERSION`]
+/// unless [`ARCHIVES_URL_VAR`] is set, and [`Fetched::Failed`] when that
+/// names a host other than this machine.
+pub(super) async fn fetch(version: &str) -> Fetched {
+    fetch_with(std::env::var(ARCHIVES_URL_VAR).ok(), version).await
 }
 
-/// [`fetch`] from the archives under `base`.
-async fn fetch_from(client: &reqwest::Client, base: &str, version: &str) -> Fetched {
+/// [`fetch`] with `base` the value of [`ARCHIVES_URL_VAR`].
+async fn fetch_with(base: Option<String>, version: &str) -> Fetched {
+    match base.filter(|b| !b.is_empty()) {
+        Some(base) if !on_this_machine(&base) => Fetched::Failed {
+            url: base,
+            error: format!(
+                "{ARCHIVES_URL_VAR}, a variable for tests, names a host other than this machine; unset it"
+            ),
+        },
+        Some(base) => fetch_from(&base, version, MAX_ARCHIVE_BYTES).await,
+        None if version == aspect_telemetry::DEV_VERSION => Fetched::Unreleased,
+        None => fetch_from(ARCHIVES_URL, version, MAX_ARCHIVE_BYTES).await,
+    }
+}
+
+/// Whether `url` is an HTTPS URL or one on this machine, the URLs [`fetch`]
+/// takes an archive from.
+fn trusted(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" || on_this_machine(url.as_str())
+}
+
+/// Whether `url` is an `http` or `https` URL whose host is `localhost` or a
+/// loopback address.
+fn on_this_machine(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("");
+    matches!(url.scheme(), "http" | "https")
+        && (host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()))
+}
+
+/// [`fetch`] from the archives under `base`, refusing a redirect to a URL
+/// that is not [`trusted`] and an archive of more than `max_bytes`.
+async fn fetch_from(base: &str, version: &str, max_bytes: u64) -> Fetched {
+    let client = crate::engine::http::Http::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("it redirects more than 10 times")
+            } else if trusted(attempt.url()) {
+                attempt.follow()
+            } else {
+                let error = format!("it redirects to {}, which is not HTTPS", attempt.url());
+                attempt.error(error)
+            }
+        }))
+        .build();
+    let client = match client {
+        Ok(c) => c,
+        Err(e) => {
+            return Fetched::Failed {
+                url: base.to_owned(),
+                error: error_chain(e),
+            };
+        }
+    };
     let tags = vec![format!("v{version}"), format!("v{version}-pre")];
     for tag in &tags {
         let url = format!("{}/{tag}.tar.gz", base.trim_end_matches('/'));
@@ -91,12 +161,12 @@ async fn fetch_from(client: &reqwest::Client, base: &str, version: &str) -> Fetc
             Err(e) => return failed(error_chain(e)),
         };
         let archive = match response.error_for_status() {
-            Ok(r) => r.bytes().await,
-            Err(e) => Err(e),
+            Ok(r) => read_body(r, max_bytes).await,
+            Err(e) => Err(error_chain(e)),
         };
         let archive = match archive {
-            Ok(a) => a.to_vec(),
-            Err(e) => return failed(error_chain(e)),
+            Ok(a) => a,
+            Err(e) => return failed(e),
         };
         return match read_archive(&archive) {
             Ok((top, folders)) => Fetched::Release(Release {
@@ -114,6 +184,23 @@ async fn fetch_from(client: &reqwest::Client, base: &str, version: &str) -> Fetc
         };
     }
     Fetched::NoRelease { tags }
+}
+
+/// The body of `response`, failing when it has more than `max_bytes`: at
+/// once when its declared length says so, else once that many are read.
+async fn read_body(mut response: reqwest::Response, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let too_large = || format!("it has more than {max_bytes} bytes, the most setup downloads");
+    if response.content_length().is_some_and(|n| n > max_bytes) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(error_chain)? {
+        if (body.len() + chunk.len()) as u64 > max_bytes {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// `e` and each error under it, joined by `: `, without the URL, which the
@@ -336,7 +423,8 @@ mod tests {
     }
 
     /// Serves each request with the status and body `answer` gives its
-    /// path, and returns the base URL.
+    /// path, and returns the base URL. A 3xx status's body is the
+    /// `location` it redirects to, and the response has none.
     async fn serve(answer: fn(&str) -> (u16, Vec<u8>)) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -354,11 +442,22 @@ mod tests {
                 }
                 let line = String::from_utf8_lossy(&request);
                 let path = line.split(' ').nth(1).unwrap_or("").to_owned();
-                let (status, body) = answer(&path);
+                let (status, mut body) = answer(&path);
                 let mut response = Vec::new();
+                if (300..400).contains(&status) {
+                    write!(
+                        response,
+                        "HTTP/1.1 {status} X\r\nlocation: {}\r\n",
+                        String::from_utf8_lossy(&body)
+                    )
+                    .unwrap();
+                    body.clear();
+                } else {
+                    write!(response, "HTTP/1.1 {status} X\r\n").unwrap();
+                }
                 write!(
                     response,
-                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "content-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 )
                 .unwrap();
@@ -367,10 +466,6 @@ mod tests {
             }
         });
         format!("http://{addr}")
-    }
-
-    fn client() -> reqwest::Client {
-        reqwest::Client::builder().no_proxy().build().unwrap()
     }
 
     /// A pre-release is found under its `-pre` tag when the plain one is
@@ -389,7 +484,7 @@ mod tests {
             _ => (404, Vec::new()),
         })
         .await;
-        let Fetched::Release(release) = fetch_from(&client(), &base, "1.2.3").await else {
+        let Fetched::Release(release) = fetch_from(&base, "1.2.3", MAX_ARCHIVE_BYTES).await else {
             panic!("no release");
         };
         assert_eq!(release.tag, "v1.2.3-pre");
@@ -426,12 +521,12 @@ mod tests {
             _ => (404, Vec::new()),
         })
         .await;
-        match fetch_from(&client(), &base, "0.0.0-dev").await {
+        match fetch_from(&base, "0.0.0-dev", MAX_ARCHIVE_BYTES).await {
             Fetched::NoRelease { tags } => assert_eq!(tags, ["v0.0.0-dev", "v0.0.0-dev-pre"]),
             _ => panic!("not NoRelease"),
         }
         for (version, error) in [("1.0.0", "500"), ("2.0.0", "no GitHub source archive")] {
-            match fetch_from(&client(), &base, version).await {
+            match fetch_from(&base, version, MAX_ARCHIVE_BYTES).await {
                 Fetched::Failed { url, error: e } => {
                     assert_eq!(url, format!("{base}/v{version}.tar.gz"));
                     assert!(e.contains(error), "{e}");
@@ -439,9 +534,82 @@ mod tests {
                 _ => panic!("{version} did not fail"),
             }
         }
-        match fetch_from(&client(), "http://127.0.0.1:0", "1.0.0").await {
+        match fetch_from("http://127.0.0.1:0", "1.0.0", MAX_ARCHIVE_BYTES).await {
             Fetched::Failed { url, .. } => assert_eq!(url, "http://127.0.0.1:0/v1.0.0.tar.gz"),
             _ => panic!("no answer did not fail"),
+        }
+    }
+
+    /// A redirect to a URL that is neither HTTPS nor on this machine is
+    /// refused before any request goes to it, one on this machine is
+    /// followed, and an archive larger than the limit fails.
+    #[tokio::test]
+    async fn refuses_a_plain_redirect_and_a_large_archive() {
+        let base = serve(|path| match path {
+            "/v1.0.0.tar.gz" => (302, b"http://example.invalid/a.tar.gz".to_vec()),
+            "/v2.0.0.tar.gz" => (302, b"/v3.0.0.tar.gz".to_vec()),
+            _ => (200, tarball(&[("top/MODULE.aspect", "")])),
+        })
+        .await;
+        match fetch_from(&base, "1.0.0", MAX_ARCHIVE_BYTES).await {
+            Fetched::Failed { error, .. } => assert!(
+                error.contains(
+                    "it redirects to http://example.invalid/a.tar.gz, which is not HTTPS"
+                ),
+                "{error}"
+            ),
+            _ => panic!("a plain redirect was followed"),
+        }
+        let Fetched::Release(release) = fetch_from(&base, "2.0.0", MAX_ARCHIVE_BYTES).await else {
+            panic!("a redirect on this machine was not followed");
+        };
+        let size = release.archive.len() as u64;
+        assert!(matches!(
+            fetch_from(&base, "3.0.0", size).await,
+            Fetched::Release(_)
+        ));
+        match fetch_from(&base, "3.0.0", size - 1).await {
+            Fetched::Failed { error, .. } => {
+                assert!(error.contains("more than"), "{error}")
+            }
+            _ => panic!("a large archive was taken"),
+        }
+    }
+
+    /// A development build asks for no archive, and the variable for tests
+    /// is refused unless it names this machine, before any request.
+    #[tokio::test]
+    async fn asks_nothing_for_a_development_build_or_another_host() {
+        assert!(matches!(
+            fetch_with(None, aspect_telemetry::DEV_VERSION).await,
+            Fetched::Unreleased
+        ));
+        assert!(matches!(
+            fetch_with(Some(String::new()), aspect_telemetry::DEV_VERSION).await,
+            Fetched::Unreleased
+        ));
+        for base in [
+            "https://example.com",
+            "http://localhost.example.com",
+            "http://10.0.0.1:8080",
+            "file:///tmp",
+            "127.0.0.1",
+        ] {
+            match fetch_with(Some(base.to_owned()), "1.0.0").await {
+                Fetched::Failed { url, error } => {
+                    assert_eq!(url, base);
+                    assert!(error.contains(ARCHIVES_URL_VAR), "{error}");
+                }
+                _ => panic!("{base} was taken"),
+            }
+        }
+        for base in [
+            "http://localhost:1",
+            "http://127.0.0.1:1",
+            "http://127.1.2.3",
+            "https://[::1]:1",
+        ] {
+            assert!(on_this_machine(base), "{base}");
         }
     }
 }

@@ -1655,12 +1655,15 @@ A dependency's languages are used only when the root declares it with
   languages, checks the edit as the CLI loads the file (only the appended
   dependencies may change), and the order it writes counts their languages at the
   end of declaration order. It writes nothing, and prints an `axl_local_dep` line
-  per language on a checkout at `<aspect-cli>` to add by hand, when GitHub has no
-  archive of either tag (a development build), when the download fails, or when the
-  release has no folder of the language; it stops too when a folder does not load,
-  does not declare its language, or would add one another module declares.
+  per language on a checkout at `<aspect-cli>` to add by hand, when the CLI is a
+  development build (`0.0.0-dev`, for which it asks GitHub for nothing), when GitHub
+  has no archive of either tag, when the download fails, or when the release has no
+  folder of the language; it stops too when a folder does not load, does not declare
+  its language, or would add one another module declares. The download follows
+  HTTPS redirects alone and stops past 256 MiB.
   `ASPECT_TEST_CLI_ARCHIVES_URL` replaces the archives' base URL, for tests that
-  serve archives of their own.
+  serve archives of their own; it must name `localhost` or a loopback address, so
+  the variable cannot point setup at code from elsewhere.
 - `aspect axl add` writes the flag when the added module's `MODULE.aspect` calls
   `use_generate_language`, and, when the root `MODULE.aspect` has a
   `generate_language_order`, says to add the module's languages to it.

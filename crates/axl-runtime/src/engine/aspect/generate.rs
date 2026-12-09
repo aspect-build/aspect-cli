@@ -1008,13 +1008,13 @@ struct Added {
 ///
 /// It does nothing to `declared` and `text` but returns the problems
 /// instead when the root declares a dependency of the name it would add
-/// (one that does not provide the language), when GitHub has no archive of
-/// the release, as for a development build, when the download fails, when
-/// the release has no folder of a language, when a folder does not load or
-/// does not declare its language, when it would add a language a module in
-/// use, or another folder it adds, declares too, or when the edited
-/// `MODULE.aspect` does not pass [`check_edit`]. Each problem but the
-/// first says how to declare the languages by hand.
+/// (one that does not provide the language), when the CLI is a development
+/// build, when GitHub has no archive of the release, when the download
+/// fails, when the release has no folder of a language, when a folder does
+/// not load or does not declare its language, when it would add a language
+/// a module in use, or another folder it adds, declares too, or when the
+/// edited `MODULE.aspect` does not pass [`check_edit`]. Each problem says
+/// how to go on.
 /// Fails only when the task is cancelled during the download, with the
 /// task's exit, or when no directory can be made to unpack in.
 fn add_release_deps(
@@ -1067,12 +1067,18 @@ fn add_release_deps(
             return Ok(out);
         }
     }
-    let http = crate::engine::http::Http::new();
-    let fetched = env
-        .signals
-        .block(release::fetch(http.client(), &env.cli_version))?;
+    let fetched = env.signals.block(release::fetch(&env.cli_version))?;
     let release = match fetched {
         release::Fetched::Release(r) => r,
+        release::Fetched::Unreleased => {
+            out.problems.push(format!(
+                "{}. {from}, but this aspect is a development build, {}, which has no release; {}",
+                runs(missing),
+                env.cli_version,
+                by_hand(missing)
+            ));
+            return Ok(out);
+        }
         release::Fetched::NoRelease { tags } => {
             out.problems.push(format!(
                 "{}. {from}, {}, but GitHub has no archive of its tag {}, as for a development build; {}",
@@ -1174,14 +1180,7 @@ fn add_release_deps(
     }
     let mut edited = text.clone();
     for (dep, _, _) in &adding {
-        if !edited.is_empty() {
-            if !edited.ends_with('\n') {
-                edited.push('\n');
-            }
-            edited.push('\n');
-        }
-        edited.push_str(&release::archive_dep_call(dep));
-        edited.push('\n');
+        edited = orion_core::gazelle::with_call_appended(&edited, &release::archive_dep_call(dep));
     }
     let names: Vec<&str> = adding.iter().map(|(d, _, _)| d.name.as_str()).collect();
     let edit = Edit {

@@ -1011,10 +1011,11 @@ fn setup_generate_adds_a_built_in_language_from_the_release() {
 }
 
 /// Setup writes nothing, and says how to add the language by hand, when
-/// GitHub has no archive of the running CLI's tag, under either spelling
-/// (as for a development build), and when the release has no folder of the
-/// language. It downloads nothing when the root declares a dependency of
-/// the name it would add, which then provides another language.
+/// the CLI is a development build, for which it asks GitHub for nothing,
+/// when GitHub has no archive of the running CLI's tag, under either
+/// spelling, and when the release has no folder of the language. It
+/// downloads nothing when the root declares a dependency of the name it
+/// would add, which then provides another language.
 #[test]
 fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
     let line = "    axl_local_dep(name = \"generate_visibility\", path = \"<aspect-cli>/orion/extensions/visibility\", auto_use_generate_languages = True)\n";
@@ -1025,6 +1026,29 @@ fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
     ];
     let read = ["MODULE.aspect", "BUILD.bazel"];
     let unchanged = [Some(String::new()), Some(GAZELLE_BUILD.to_owned())];
+
+    // The tests run an unstamped CLI; a proxy no connection can be made to
+    // fails any request that would reach GitHub.
+    let (output, contents) = run_linked(
+        &files,
+        &[],
+        &["setup", "generate", "//:gazelle"],
+        &read,
+        &[
+            (ARCHIVES_URL, ""),
+            ("HTTPS_PROXY", NO_ARCHIVES),
+            ("NO_PROXY", ""),
+        ],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, but this aspect is a development build, 0.0.0-dev, which has no release; add it to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:\n{line}")),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(contents, unchanged);
 
     let none = serve_archives(|_| (404, Vec::new()));
     let (output, contents) = run_linked(

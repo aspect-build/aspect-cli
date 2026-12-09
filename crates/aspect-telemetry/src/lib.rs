@@ -36,19 +36,22 @@ pub static LLVM_TRIPLE: &str = env!("LLVM_TRIPLE");
 
 static TELURL: &str = "https://telemetry.aspect.build/ingest";
 
+/// The version of an unstamped build, which no release has.
+pub const DEV_VERSION: &str = "0.0.0-dev";
+
 /// Pull the version of the currently running rust binary from CARGO_PKG_VERSION env.  This env
 /// is injected into the rust build artifacts with the version_key attribute on rust_library & rust_binary
-/// and is set for release builds with stamping. Defaults to "0.0.0-dev" on unstamped builds.
+/// and is set for release builds with stamping. Defaults to [`DEV_VERSION`] on unstamped builds.
 pub fn cargo_pkg_version() -> String {
     option_env!("CARGO_PKG_VERSION")
         .map(|label| {
             if label == "{CARGO_PKG_VERSION}" {
-                "0.0.0-dev"
+                DEV_VERSION
             } else {
                 label
             }
         })
-        .unwrap_or("0.0.0-dev")
+        .unwrap_or(DEV_VERSION)
         .into()
 }
 

@@ -44,7 +44,8 @@
 //! directives it already sets a value of that wins, [`missing_directives`]
 //! are those of the rest it lacks, which [`with_directives`] adds,
 //! [`with_language_order`] writes the run order into the root
-//! `MODULE.aspect`, and [`with_auto_use_generate_languages`] sets
+//! `MODULE.aspect`, [`with_call_appended`] adds a call at its end, and
+//! [`with_auto_use_generate_languages`] sets
 //! `auto_use_generate_languages` on a dependency it declares. The parity
 //! harness derives its reference invocations from the same reading.
 
@@ -2621,6 +2622,12 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
         let (start, end) = (start.byte as usize, end.byte as usize);
         return Ok(Some(format!("{}{call}{}", &text[..start], &text[end..])));
     }
+    Ok(Some(with_call_appended(text, &call)))
+}
+
+/// `text`, a root `MODULE.aspect`, with `call` added at its end, after a
+/// blank line unless `text` is empty, and ending its last line.
+pub fn with_call_appended(text: &str, call: &str) -> String {
     let mut out = text.to_owned();
     if !out.is_empty() {
         if !out.ends_with('\n') {
@@ -2628,9 +2635,9 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
         }
         out.push('\n');
     }
-    out.push_str(&call);
+    out.push_str(call);
     out.push('\n');
-    Ok(Some(out))
+    out
 }
 
 /// The `MODULE.aspect` functions that declare an AXL module dependency.
