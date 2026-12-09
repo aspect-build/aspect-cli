@@ -71,6 +71,7 @@ load(
     "flavor_allows",
     "print_repro_and_fix",
     "repro_prefix",
+    "whole_run_commands",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
@@ -4306,8 +4307,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # emits the "🔁 Reproduce" / "🛠️ Fix" sections. Per-failure entries
         # (target != "") render inline beneath their snippet, so the combined
         # sections show only whole-run (target == "") commands.
-        "repro_commands": [c for c in (data.get("repro_commands", []) or []) if not _cmd_field(c, "target")],
-        "fix_commands": [c for c in (data.get("fix_commands", []) or []) if not _cmd_field(c, "target")],
+        "repro_commands": whole_run_commands(data.get("repro_commands")),
+        "fix_commands": whole_run_commands(data.get("fix_commands")),
         # Derived failures (dep broke, no own action error); collapsed list under
         # Build Failures. Count stringified (Jinja2 can't compare AXL ints).
         "derived_failures": _derived_table["rows"],
