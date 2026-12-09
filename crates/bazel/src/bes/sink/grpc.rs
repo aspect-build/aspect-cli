@@ -2236,7 +2236,8 @@ mod tests {
     }
 
     /// A failed trimmed upload counts the trimmed stream: the successful
-    /// action the trim drops is not part of what the backend is missing.
+    /// action the trim drops after the failure is not part of what the
+    /// backend is missing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_trimmed_upload_counts_the_trimmed_stream() {
         let endpoint = start_server(ServerMode::AckThenShed(1)).await;
@@ -2244,17 +2245,36 @@ mod tests {
             max_retries: 0,
             ..Default::default()
         };
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            "test-invocation".to_string(),
+            retry,
+            true,
+        ));
+        broadcaster.send(envelope(progress_event(1)));
+        // The server acks it, then sheds the stream; no retry follows.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let mut last = progress_event(1);
         last.last_message = true;
-        let events = vec![
+        for event in [
             announcing(progress_event(1), &["ok", "bad"]),
             action("ok", true),
             action("bad", false),
             last,
-        ];
-        let (stats, outcome) = work_against_trimmed(endpoint, events, retry, true).await;
+        ] {
+            broadcaster.send(envelope(event));
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
         assert!(outcome.is_err());
-        assert_eq!(stats, SinkStats { sent: 3, acked: 1 });
+        assert_eq!(stats, SinkStats { sent: 4, acked: 1 });
     }
 
     /// The backend pod is terminated mid-stream: tonic maps the h2 protocol
