@@ -86,6 +86,16 @@ fn is_tiers(map: &serde_json::Map<String, Value>) -> bool {
 }
 
 impl RoleSpec {
+    /// The roles this value names: a reference's, and a style's colour
+    /// references (`fg`, `bg`, and its `sixteen` style's).
+    pub(crate) fn names(&self) -> Vec<&str> {
+        match self {
+            RoleSpec::Ref(role) => vec![role.as_str()],
+            RoleSpec::None => Vec::new(),
+            RoleSpec::Style(style) => style.names(),
+        }
+    }
+
     pub(crate) fn parse(value: &Value) -> Result<RoleSpec, String> {
         match value {
             Value::String(s) if s.starts_with('@') => Ok(RoleSpec::Ref(reference(s)?)),
@@ -116,6 +126,22 @@ impl RoleSpec {
 }
 
 impl StyleSpec {
+    /// The roles this style's colours name (`fg`, `bg`), its `sixteen`
+    /// style's included.
+    fn names(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = [&self.fg, &self.bg]
+            .into_iter()
+            .filter_map(|c| match c {
+                Some(ColourSpec::Ref(role)) => Some(role.as_str()),
+                _ => None,
+            })
+            .collect();
+        if let Some(sixteen) = &self.sixteen {
+            out.extend(sixteen.names());
+        }
+        out
+    }
+
     fn parse(value: &Value) -> Result<StyleSpec, String> {
         let Value::Object(map) = value else {
             return Err(format!("a style is an object, got {value}"));

@@ -1180,7 +1180,8 @@ fn select_over_merged_roles_is_select_over_the_layers() {
     // run through no bucket: `go.target` to anything but itself, `go.cmd`
     // to anything (a broken reference, and `@go.target` before a layer sets
     // it, among it), and `go.chain` to `@go.cmd`, so a reference may reach
-    // a theme's role three steps on, or break across layers.
+    // a theme's role three steps on, or break across layers. The theme's
+    // roles may refer to `go.target` or to no role, broken ones included.
     let roles = [
         "error",
         "accent",
@@ -1391,4 +1392,197 @@ fn a_reference_to_a_role_given_back_to_nothing_breaks() {
     );
     assert_eq!(params(&b, "error", 256), params(&theme, "error", 256));
     assert_eq!(params(&a, "go.target", 256), "");
+}
+
+/// `select` over `layers` (lowest first) under `seen`.
+fn laid(layers: &[Value], seen: Seen) -> Theme {
+    let separate: Vec<Layer> = layers
+        .iter()
+        .rev()
+        .map(|r| layer("l", None, r.clone()))
+        .collect();
+    select(None, &separate, &Library::default(), &mut || seen)
+}
+
+/// `select` over `layers` merged into one (`merged_roles`), under `seen`.
+fn laid_merged(layers: &[Value], seen: Seen) -> Theme {
+    let merged = merged_roles(layers.iter().map(|v| v.as_object().unwrap()));
+    laid(&[Value::Object(merged)], seen)
+}
+
+/// A theme's role that refers to a new role the level breaks keeps its
+/// inherited value, and both lose their own: two warnings, by name.
+#[test]
+fn a_theme_role_through_a_broken_new_role_keeps_its_own() {
+    let t = laid(&[json!({"muted": "@go.t", "go.t": "@nope"})], DARK);
+    assert_eq!(params(&t, "muted", 256), "38;5;247");
+    assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.t\""), "{:?}", t.warnings);
+    assert!(t.warnings[1].contains("role \"muted\""), "{:?}", t.warnings);
+}
+
+/// A style whose `fg` names a role that breaks gives way whole, its `bg`
+/// with it: the theme's value stands, in `select` and the merge alike.
+#[test]
+fn a_style_through_a_broken_role_gives_way_whole() {
+    let layers = [json!({"error": {"fg": "@go.a", "bg": "@go.b"}, "go.a": "@nope", "go.b": 46})];
+    let theme = select(None, &[], &Library::default(), &mut || DARK);
+    for t in [laid(&layers, DARK), laid_merged(&layers, DARK)] {
+        assert_eq!(params(&t, "error", 256), params(&theme, "error", 256));
+        assert_eq!(params(&t, "go.b", 256), "38;5;46");
+    }
+}
+
+/// A role that only refers into a cycle follows what the cycle settles to,
+/// with no warning of its own: one warning, however many refer into it.
+#[test]
+fn a_role_referring_into_a_cycle_follows_it() {
+    let mut roles = json!({"error": "@success", "success": "@error", "accent": "@error"});
+    let t = laid(&[roles.clone()], DARK);
+    let theme = select(None, &[], &Library::default(), &mut || DARK);
+    assert_eq!(params(&t, "accent", 256), params(&theme, "error", 256));
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"error\""), "{:?}", t.warnings);
+    for i in 0..100 {
+        roles[format!("go.r{i}")] = json!("@error");
+    }
+    assert_eq!(laid(&[roles], DARK).warnings.len(), 1);
+}
+
+/// A role the level breaks gives way to its inherited value, which may
+/// refer back through roles the level set: they settle on it.
+#[test]
+fn an_inherited_back_reference_settles() {
+    let layers = [
+        json!({"go.o": "@go.r", "go.r": 33, "go.p": 46}),
+        json!({"go.r": "@go.o", "go.o": "@go.p", "go.p": "@nope"}),
+    ];
+    let t = laid(&layers, DARK);
+    for role in ["go.o", "go.r", "go.p"] {
+        assert_eq!(params(&t, role, 256), "38;5;46", "{role}: {:?}", t.warnings);
+    }
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.p\""), "{:?}", t.warnings);
+}
+
+/// A level settles the same in every order of its keys, flat and in
+/// `dark`/`light`, warnings and all: chains, diamonds, `fg`, `bg` and
+/// `sixteen` references, broken ones, theme and plugin roles.
+#[test]
+fn a_level_settles_the_same_in_every_key_order() {
+    let roles = ["error", "accent", "muted", "go.a", "go.b", "go.c", "go.d"];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..1500 {
+        let value = |next: &mut dyn FnMut(usize) -> usize| -> Value {
+            let target = |next: &mut dyn FnMut(usize) -> usize| {
+                let pick = next(roles.len() + 2);
+                match pick {
+                    p if p < roles.len() => format!("@{}", roles[p]),
+                    p if p == roles.len() => "@nope".to_owned(),
+                    _ => "@go.z".to_owned(),
+                }
+            };
+            match next(6) {
+                0 => json!(next(250)),
+                1 => json!("bogus-colour"),
+                2 => json!({"fg": target(next), "bg": target(next)}),
+                3 => json!({"fg": 160, "sixteen": {"fg": target(next)}}),
+                _ => json!(target(next)),
+            }
+        };
+        let mut layers: Vec<Vec<(String, Value)>> = Vec::new();
+        for _ in 0..1 + next(3) {
+            let mut entries = Vec::new();
+            // Each key once: a shuffle must not pick which of two stands.
+            for _ in 0..next(8) {
+                let role = roles[next(roles.len())].to_owned();
+                let value = value(&mut next);
+                if !entries.iter().any(|(k, _)| *k == role) {
+                    entries.push((role, value));
+                }
+            }
+            let mut bucket: Vec<(String, Value)> = Vec::new();
+            for _ in 0..next(3) {
+                let role = roles[next(roles.len())].to_owned();
+                let value = value(&mut next);
+                if !bucket.iter().any(|(k, _)| *k == role) {
+                    bucket.push((role, value));
+                }
+            }
+            if !bucket.is_empty() {
+                entries.push((
+                    "dark".to_owned(),
+                    Value::Object(bucket.into_iter().collect()),
+                ));
+            }
+            layers.push(entries);
+        }
+        let mut seen_once: Option<(Vec<String>, Vec<String>)> = None;
+        for _ in 0..6 {
+            // The same layers, each one's keys, and its bucket's, shuffled.
+            let shuffled: Vec<Value> = layers
+                .iter()
+                .map(|entries| {
+                    let mut entries: Vec<(String, Value)> = entries
+                        .iter()
+                        .map(|(k, v)| {
+                            let v = match v {
+                                Value::Object(m) if k == "dark" => {
+                                    let mut inner: Vec<(String, Value)> =
+                                        m.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+                                    for i in (1..inner.len()).rev() {
+                                        inner.swap(i, next(i + 1));
+                                    }
+                                    Value::Object(inner.into_iter().collect())
+                                }
+                                v => v.clone(),
+                            };
+                            (k.clone(), v)
+                        })
+                        .collect();
+                    for i in (1..entries.len()).rev() {
+                        entries.swap(i, next(i + 1));
+                    }
+                    Value::Object(entries.into_iter().collect())
+                })
+                .collect();
+            let t = laid(&shuffled, DARK);
+            let styles: Vec<String> = roles
+                .iter()
+                .flat_map(|r| [24, 256, 16].map(|d| format!("{r}@{d}={}", params(&t, r, d))))
+                .collect();
+            let now = (styles, t.warnings.clone());
+            match &seen_once {
+                None => seen_once = Some(now),
+                Some(first) => assert_eq!(&now, first, "{shuffled:?}"),
+            }
+        }
+    }
+}
+
+/// A role removed makes culprits of the roles that name it in the same
+/// round: a broken chain of new roles warns once each, in order by name.
+#[test]
+fn a_broken_chain_gives_way_in_one_round() {
+    let t = laid(
+        &[json!({"go.c": "@nope", "go.b": "@go.c", "go.a": "@go.b"})],
+        DARK,
+    );
+    let named: Vec<&str> = t
+        .warnings
+        .iter()
+        .map(|w| {
+            ["go.a", "go.b", "go.c"]
+                .into_iter()
+                .find(|r| w.contains(&format!("role {r:?}")))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(named, ["go.a", "go.b", "go.c"], "{:?}", t.warnings);
 }
