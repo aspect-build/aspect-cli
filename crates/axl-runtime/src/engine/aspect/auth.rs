@@ -904,7 +904,7 @@ const REFRESH_DEADLINE: Duration = if cfg!(test) {
 };
 
 /// The least time before a renewal's [`REFRESH_DEADLINE`] that a refresh grant
-/// is sent with ([`grant_timeout`]). The issuer may rotate the refresh token as
+/// is sent with ([`time_for_grant`]). The issuer may rotate the refresh token as
 /// it answers, so a grant given up on after it was sent can lose the session;
 /// one that cannot be given a few times a grant's usual round trip is not sent,
 /// and the renewal fails with the stored credential intact for the next caller.
@@ -3534,10 +3534,11 @@ impl RefreshFailure {
 ///
 /// It fails at `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
 /// after it asked) however many requests it has left, and sends nothing past
-/// it. Each grant is sent only with [`MIN_GRANT_TIME`] left ([`grant_timeout`]):
-/// the issuer may rotate the refresh token as it answers, and a grant given up
-/// on after that loses the session. So a refresh that starts with less than
-/// that left sends nothing at all.
+/// it, as [`RefreshFailure::OutOfTime`] whichever request it cut. Each grant is
+/// sent only with [`MIN_GRANT_TIME`] left ([`time_for_grant`]): the issuer may
+/// rotate the refresh token as it answers, and a grant given up on after that
+/// loses the session. So a refresh that starts with less than that left sends
+/// nothing at all.
 ///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
@@ -3547,7 +3548,7 @@ async fn refresh_access_token(
     owner: Option<&Deployment>,
     deadline: Instant,
 ) -> Result<CredentialsEntry, RefreshFailure> {
-    grant_timeout(Some(deadline)).map_err(out_of_time)?;
+    time_for_grant(Some(deadline)).map_err(out_of_time)?;
     tokio::time::timeout_at(
         deadline.into(),
         refresh_with_requests(entry, owner, deadline),
@@ -3584,8 +3585,8 @@ async fn refresh_with_requests(
     let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let issuer_kind = entry.issuer_kind.or(endpoints.issuer_kind);
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let timeout = grant_timeout(Some(deadline)).map_err(out_of_time)?;
-    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id, timeout)
+    time_for_grant(Some(deadline)).map_err(out_of_time)?;
+    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id)
         .await
         .map_err(failed)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
@@ -3758,7 +3759,7 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// attempt continues from the latest one, since the grant rotates the refresh
 /// token. Gives up after [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a
 /// re-login rather than run against another organization. Its grants are sent
-/// by `deadline` ([`grant_timeout`]).
+/// by `deadline` ([`time_for_grant`]).
 async fn restore_default_tenant(
     client: &reqwest::Client,
     wanted: &CredentialsEntry,
@@ -3814,13 +3815,12 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
 /// The standard OAuth refresh grant against `token_url`: the issuer's token
 /// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
 /// login recorded ([`CredentialsEntry::recorded_token_endpoint`]). Sent with
-/// `client` within `timeout` ([`grant_timeout`]).
+/// `client` within [`REFRESH_TIMEOUT`].
 async fn refresh_with_grant(
     client: &reqwest::Client,
     entry: &CredentialsEntry,
     token_url: &str,
     client_id: &str,
-    timeout: Duration,
 ) -> anyhow::Result<CredentialsEntry> {
     let form = [
         ("grant_type", "refresh_token"),
@@ -3828,28 +3828,28 @@ async fn refresh_with_grant(
         ("client_id", client_id),
     ];
     let token_resp: TokenResponse = send_json(
-        client.post(token_url).timeout(timeout).form(&form),
+        client.post(token_url).timeout(REFRESH_TIMEOUT).form(&form),
         "token refresh",
     )
     .await?;
     entry.renewed(token_resp)
 }
 
-/// How long a refresh grant may take: [`REFRESH_TIMEOUT`], cut to what is left
-/// before `deadline` when there is one, so the grant's own timeout ends it. An
-/// error, for a grant not to be sent, when less than [`MIN_GRANT_TIME`] is left.
-fn grant_timeout(deadline: Option<Instant>) -> Result<Duration, String> {
+/// Whether a refresh grant may be sent before `deadline`, when there is one: an
+/// error, for it not to be sent, when less than [`MIN_GRANT_TIME`] is left. A
+/// grant that is sent keeps its whole [`REFRESH_TIMEOUT`]; the deadline that cuts
+/// it short is the caller's ([`refresh_access_token`]).
+fn time_for_grant(deadline: Option<Instant>) -> Result<(), String> {
     let Some(deadline) = deadline else {
-        return Ok(REFRESH_TIMEOUT);
+        return Ok(());
     };
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left < MIN_GRANT_TIME {
+    if deadline.saturating_duration_since(Instant::now()) < MIN_GRANT_TIME {
         return Err(format!(
             "token refresh not sent: less than {MIN_GRANT_TIME:?} of the renewal's \
              {REFRESH_DEADLINE:?} was left"
         ));
     }
-    Ok(left.min(REFRESH_TIMEOUT))
+    Ok(())
 }
 
 /// Set the user's default tenant at the issuer, the one its login and refresh
@@ -3878,7 +3878,7 @@ async fn set_default_tenant(
 /// Set `tenant_id` as the account's default with `current`'s bearer, then run the
 /// refresh grant, which now mints for it. The caller checks the result's tenant:
 /// the default can move again between the two calls. Nothing is sent when the
-/// grant could not be by `deadline` ([`grant_timeout`]).
+/// grant could not be by `deadline` ([`time_for_grant`]).
 async fn switch_and_refresh(
     client: &reqwest::Client,
     current: &CredentialsEntry,
@@ -3888,10 +3888,10 @@ async fn switch_and_refresh(
     client_id: &str,
     deadline: Option<Instant>,
 ) -> anyhow::Result<CredentialsEntry> {
-    grant_timeout(deadline).map_err(anyhow::Error::msg)?;
+    time_for_grant(deadline).map_err(anyhow::Error::msg)?;
     set_default_tenant(client, auth_domain, &current.access_token, tenant_id).await?;
-    let timeout = grant_timeout(deadline).map_err(anyhow::Error::msg)?;
-    refresh_with_grant(client, current, token_url, client_id, timeout).await
+    time_for_grant(deadline).map_err(anyhow::Error::msg)?;
+    refresh_with_grant(client, current, token_url, client_id).await
 }
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
@@ -9765,6 +9765,30 @@ mod tests {
         };
         assert_eq!(why, "token refresh request timed out");
         assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// A grant sent with less than [`REFRESH_TIMEOUT`] of the deadline left, that
+    /// never answers, is cut at the deadline and runs out of time: the stored
+    /// credential is kept, so it is worth another try.
+    #[test]
+    fn a_grant_cut_at_the_deadline_runs_out_of_time() {
+        let provider = StalledServer::start(true);
+        let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+        let budget = (MIN_GRANT_TIME + REFRESH_TIMEOUT) / 2;
+
+        let (failure, elapsed) = run_stalled(
+            budget,
+            refresh_access_token(&entry, None, Instant::now() + budget),
+        );
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(
+            why,
+            format!("it did not finish within {REFRESH_DEADLINE:?}")
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
     }
 
     #[test]
