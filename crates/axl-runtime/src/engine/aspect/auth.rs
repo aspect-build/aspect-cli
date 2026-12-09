@@ -3546,8 +3546,8 @@ impl RefreshFailure {
 /// sent only with [`MIN_GRANT_TIME`] left ([`time_for_grant`]): the issuer may
 /// rotate the refresh token as it answers, and a grant given up on after that
 /// loses the session. So a refresh that starts with less than that left sends
-/// nothing at all. When time runs out in a tenant restore, the refresh token the
-/// first grant rotated to goes with the failure, for the caller to store.
+/// nothing at all. When time runs out in a tenant restore, the refresh token its
+/// grants last rotated to goes with the failure, for the caller to store.
 ///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
@@ -3688,8 +3688,8 @@ fn refresh_filed(
 /// counts: a writer that takes no lock (an older CLI) may have spent the token,
 /// and stored its successor, first. A successor still current is used; one that
 /// has expired too is refreshed, once. A refresh that ran out of time after its
-/// grant rotated the refresh token ([`RefreshFailure::OutOfTime`]'s `rotated`)
-/// stores that token in place of the spent one, over the same credential only,
+/// grants rotated the refresh token ([`RefreshFailure::OutOfTime`]'s `rotated`)
+/// stores the latest in place of the spent one, over the same credential only,
 /// so the next caller's renewal can still use it.
 ///
 /// All of it, the wait for the renewal lock included, ends at
