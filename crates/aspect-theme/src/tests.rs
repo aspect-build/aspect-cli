@@ -1633,17 +1633,12 @@ fn roles_naming_each_other_at_different_depths_make_no_cycle() {
 /// none; every role left resolves at 24, 256 and 16 colours. The values
 /// name each other through `fg`, `bg` and `16` styles, so a cycle at one
 /// depth need not be one at another, and some are the same as below. The
-/// same holds of some of the roles then following the terminal.
+/// same holds of some of the roles then following the terminal, and each
+/// role lost had to be: its own value put back alone does not resolve. Over
+/// several seeds, and `ASPECT_THEME_SEED` for one more.
 #[test]
 fn each_role_a_level_loses_warns_once() {
     let roles = ["error", "accent", "go.a", "go.b", "go.c"];
-    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
-    let mut next = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
     let value = |next: &mut dyn FnMut(usize) -> usize| -> Value {
         let target = |next: &mut dyn FnMut(usize) -> usize| -> Value {
             match next(roles.len() + 2) {
@@ -1715,40 +1710,70 @@ fn each_role_a_level_loses_warns_once() {
         }
         lost
     }
+    // Several seeds, and one more from `ASPECT_THEME_SEED` to try another.
+    let mut seeds: Vec<u64> = vec![
+        0x2545_f491_4f6c_dd1d,
+        0x9e37_79b9_7f4a_7c15,
+        0xbf58_476d_1ce4_e5b9,
+        0x94d0_49bb_1331_11eb,
+        0xd6e8_feb8_6659_fd93,
+        0xa076_1d64_78bd_642f,
+        0xe703_7ed1_a0b4_28db,
+        0x8ebc_6af0_9c88_c6e3,
+        0x5899_65cc_7537_4cc3,
+        0x1d8e_4e27_c47d_124f,
+        0x0123_4567_89ab_cdef,
+        0xfedc_ba98_7654_3210,
+    ];
+    if let Some(seed) = std::env::var("ASPECT_THEME_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+    {
+        seeds.push(seed);
+    }
     let (mut lost_laid, mut lost_following) = (0, 0);
-    for _ in 0..20000 {
-        let below = level(&mut next);
-        let inherited = overlay("below", BTreeMap::new(), &below, &mut Vec::new());
-        // Some of the level's values the same as below: a role given back
-        // its inherited value then keeps its own.
-        let mut own = level(&mut next);
-        for (role, value) in &below {
-            if next(3) == 0 {
-                own.insert(role.clone(), value.clone());
+    for start in seeds {
+        let mut seed = start;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..4000 {
+            let below = level(&mut next);
+            let inherited = overlay("below", BTreeMap::new(), &below, &mut Vec::new());
+            // Some of the level's values the same as below: a role given back
+            // its inherited value then keeps its own.
+            let mut own = level(&mut next);
+            for (role, value) in &below {
+                if next(3) == 0 {
+                    own.insert(role.clone(), value.clone());
+                }
             }
+            let specs = own
+                .iter()
+                .map(|(role, value)| (role.clone(), RoleSpec::parse(value).unwrap()))
+                .collect();
+            let mut warnings = Vec::new();
+            let out = overlay("l", inherited.clone(), &own, &mut warnings);
+            lost_laid += assert_settled("l", &inherited, &specs, &out, &warnings);
+            // Some of the roles then follow the terminal (`Seen::Unknown`).
+            let swapped: BTreeMap<String, RoleSpec> = out
+                .iter()
+                .filter(|_| next(2) == 0)
+                .map(|(role, spec)| (role.clone(), spec.following_terminal()))
+                .collect();
+            let mut warnings = Vec::new();
+            let followed = settle(
+                &|_| "f".to_owned(),
+                out.clone(),
+                swapped.clone(),
+                "k",
+                &mut warnings,
+            );
+            lost_following += assert_settled("f", &out, &swapped, &followed, &warnings);
         }
-        let specs = own
-            .iter()
-            .map(|(role, value)| (role.clone(), RoleSpec::parse(value).unwrap()))
-            .collect();
-        let mut warnings = Vec::new();
-        let out = overlay("l", inherited.clone(), &own, &mut warnings);
-        lost_laid += assert_settled("l", &inherited, &specs, &out, &warnings);
-        // Some of the roles then follow the terminal (`Seen::Unknown`).
-        let swapped: BTreeMap<String, RoleSpec> = out
-            .iter()
-            .filter(|_| next(2) == 0)
-            .map(|(role, spec)| (role.clone(), spec.following_terminal()))
-            .collect();
-        let mut warnings = Vec::new();
-        let followed = settle(
-            &|_| "f".to_owned(),
-            out.clone(),
-            swapped.clone(),
-            "k",
-            &mut warnings,
-        );
-        lost_following += assert_settled("f", &out, &swapped, &followed, &warnings);
     }
     assert!(lost_laid > 1000, "{lost_laid}");
     assert!(lost_following > 100, "{lost_following}");
@@ -1805,6 +1830,79 @@ fn a_cycle_breaks_where_giving_way_ends_it() {
     for role in ["go.a", "go.b", "go.c"] {
         assert_eq!(params(&t, role, 256), "38;5;2", "{role}");
     }
+}
+
+/// The roles of a level and which of them warn, `go.*` and `accent`.
+fn warned(t: &Theme) -> Vec<&str> {
+    let mut out: Vec<&str> = ["accent", "go.a", "go.b", "go.c", "go.d"]
+        .into_iter()
+        .filter(|r| {
+            t.warnings
+                .iter()
+                .any(|w| w.contains(&format!("role {r:?}")))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Of overlapping cycles, the role all of them pass through gives way
+/// alone: `go.a` would leave its own cycle but not `go.b`'s with `go.c`, so
+/// `go.a` takes its own value back once `go.b` gave way.
+#[test]
+fn overlapping_cycles_break_at_the_role_they_share() {
+    let t = laid(
+        &[
+            json!({"go.a": 5, "go.b": 7, "go.c": 8}),
+            json!({"go.a": "@go.b", "go.b": {"fg": "@go.a", "bg": "@go.c"}, "go.c": "@go.b"}),
+        ],
+        DARK,
+    );
+    assert_eq!(warned(&t), ["go.b"], "{:?}", t.warnings);
+    for role in ["go.a", "go.b", "go.c"] {
+        assert_eq!(params(&t, role, 256), "38;5;7", "{role}");
+    }
+}
+
+/// A new role in a cycle gives way to nothing, which takes the roles naming
+/// it with it; once the cycle's other roles gave way as they had to, it and
+/// they take their own values back: `go.b` and `go.d` alone warn.
+#[test]
+fn roles_a_removal_took_down_take_their_own_back() {
+    let t = laid(
+        &[
+            json!({"go.b": {"fg": 1, "16": {"fg": "@go.d"}}, "go.d": 5}),
+            json!({
+                "accent": "@go.c",
+                "go.a": "@go.c",
+                "go.b": "@go.c",
+                "go.c": "@go.b",
+                "go.d": {"fg": 5, "16": {"fg": "@go.c"}},
+            }),
+        ],
+        DARK,
+    );
+    assert_eq!(warned(&t), ["go.b", "go.d"], "{:?}", t.warnings);
+    for role in ["accent", "go.a", "go.c"] {
+        assert_eq!(params(&t, role, 256), "38;5;1", "{role}");
+    }
+}
+
+/// With no role whose giving way leaves it in no cycle at every depth, one
+/// whose giving way leaves it in none at its cycle's depth gives way:
+/// `go.b`, whose inherited `16` style makes a cycle with `go.d` there,
+/// which then gives way too; not `go.a`, whose inherited value names
+/// `go.c`, which names `go.a` back.
+#[test]
+fn a_cycle_breaks_at_its_depth_before_a_role_naming_none_of_it() {
+    let t = laid(
+        &[
+            json!({"go.c": 3, "go.d": 5, "go.a": {"fg": "@go.c"}, "go.b": {"fg": 1, "16": {"fg": "@go.d"}}}),
+            json!({"go.a": "@go.b", "go.b": "@go.a", "go.c": "@go.a", "go.d": {"fg": 5, "16": {"fg": "@go.b"}}}),
+        ],
+        DARK,
+    );
+    assert_eq!(warned(&t), ["go.b", "go.d"], "{:?}", t.warnings);
 }
 
 /// A role whose inherited value would make the cycle again at another
