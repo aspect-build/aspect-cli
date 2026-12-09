@@ -874,9 +874,9 @@ fn settle(
 /// level as it stands: given its inherited value, it is still in a cycle at
 /// a depth where a role that value names there reaches it: it reaches a
 /// role of its own cycle at that depth, or, in none there, the role itself.
-/// A value naming a role of its own cycle is in one at once; else what
-/// reaches a cycle is walked once, backwards along the roles that name
-/// each other.
+/// A role whose inherited value names a role of its own cycle at that
+/// depth stays in it, unwalked; else what reaches the cycle is walked once
+/// per round, backwards along the roles that name each other.
 struct OutOfCycles<'a> {
     out: &'a BTreeMap<String, RoleSpec>,
     inherited: &'a BTreeMap<String, RoleSpec>,
@@ -884,7 +884,7 @@ struct OutOfCycles<'a> {
     cycle_of: &'a BTreeMap<String, [Option<usize>; 2]>,
     /// Who names each role at each depth (`[richer, 16-colour]`), indexed
     /// when first asked.
-    named_at_depth: Option<[std::collections::HashMap<&'a str, Vec<&'a str>>; 2]>,
+    named_by_at_depth: Option<[std::collections::HashMap<&'a str, Vec<&'a str>>; 2]>,
     /// The roles that reach each cycle, by its index.
     reaching_cycle: std::collections::HashMap<usize, std::collections::HashSet<&'a str>>,
     /// What [`OutOfCycles::after_giving_way`] found, by role.
@@ -903,7 +903,7 @@ impl<'a> OutOfCycles<'a> {
             inherited,
             cycles,
             cycle_of,
-            named_at_depth: None,
+            named_by_at_depth: None,
             reaching_cycle: Default::default(),
             found: Default::default(),
         }
@@ -911,13 +911,13 @@ impl<'a> OutOfCycles<'a> {
 
     /// The roles that reach any of `to` at a depth, `to` included.
     fn reaching(
-        named_by: &std::collections::HashMap<&'a str, Vec<&'a str>>,
+        named_by_at_depth: &std::collections::HashMap<&'a str, Vec<&'a str>>,
         to: impl IntoIterator<Item = &'a str>,
     ) -> std::collections::HashSet<&'a str> {
         let mut seen: std::collections::HashSet<&str> = to.into_iter().collect();
         let mut next: Vec<&str> = seen.iter().copied().collect();
         while let Some(role) = next.pop() {
-            for by in named_by.get(role).into_iter().flatten() {
+            for by in named_by_at_depth.get(role).into_iter().flatten() {
                 if seen.insert(by) {
                     next.push(by);
                 }
@@ -952,29 +952,32 @@ impl<'a> OutOfCycles<'a> {
                 continue;
             }
             let out = self.out;
-            let named_by = &self.named_at_depth.get_or_insert_with(|| {
-                let mut named_by: [std::collections::HashMap<&str, Vec<&str>>; 2] =
+            let named_by_at_depth = &self.named_by_at_depth.get_or_insert_with(|| {
+                let mut named_by_at_depth: [std::collections::HashMap<&str, Vec<&str>>; 2] =
                     Default::default();
                 for (role, spec) in out {
                     for at16 in [false, true] {
                         for target in spec.referenced_roles(at16) {
-                            named_by[usize::from(at16)]
+                            named_by_at_depth[usize::from(at16)]
                                 .entry(target)
                                 .or_default()
                                 .push(role.as_str());
                         }
                     }
                 }
-                named_by
+                named_by_at_depth
             })[d];
             let reaches = match cycle {
                 Some(id) => {
                     let cycles = self.cycles;
                     self.reaching_cycle.entry(id).or_insert_with(|| {
-                        Self::reaching(named_by, cycles[id].iter().map(|(m, _)| m.as_str()))
+                        Self::reaching(
+                            named_by_at_depth,
+                            cycles[id].iter().map(|(m, _)| m.as_str()),
+                        )
                     })
                 }
-                None => &Self::reaching(named_by, [role.as_str()]),
+                None => &Self::reaching(named_by_at_depth, [role.as_str()]),
             };
             out_of[d] = !targets.iter().any(|t| reaches.contains(t));
         }
