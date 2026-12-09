@@ -1,0 +1,10 @@
+"""Queries each `.json` file with a malformed jq query, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_json_test = generate.language(
+    name = "bad_json_test",
+    api = 0,
+    sources = {"json": generate.match.extensions(".json")},
+    extract = {"x": generate.extract.json("{")},
+)

@@ -1,0 +1,2 @@
+# gazelle:js_asset_files *.svg
+# gazelle:js_validate_import_statements warn

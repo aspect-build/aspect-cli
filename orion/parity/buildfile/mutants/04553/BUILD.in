@@ -1,0 +1,22 @@
+load("@rules_go//go:def.bzl",  # TODO: x
+ "go_library") 
+
+# keep   
+go_library(
+    deps = [
+        "//starlark/utils",
+          
+
+"@net_starlark_go//starlark",  #   
+
+    ],  
+    visibility = ["//visibility:public"],
+    srcs  # #
+ =  # c95
+ ["path.go"],
+    importpath  # TODO: x
+ = "github.com/aspect-build/aspect-gazelle/language/orion/starlark/stdlib",
+    name = "stdlib",  
+)  
+y: int
+z: typing.Mapping[str, typing.Sequence[int]] = {}

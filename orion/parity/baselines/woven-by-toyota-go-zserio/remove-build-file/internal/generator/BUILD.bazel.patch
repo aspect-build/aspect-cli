@@ -1,0 +1,14 @@
+--- a/internal/generator/BUILD.bazel
++++ b/internal/generator/BUILD.bazel
+@@ -54,11 +54,7 @@
+ go_test(
+     name = "generator_test",
+     srcs = ["gen_test.go"],
+-    data = ["//testdata:examples"],
+     embed = [":generator"],
+-    env = {
+-        "TEST_ZSERIO_EXAMPLES": "$(rootpaths //testdata:examples)",
+-    },
+     deps = [
+         "//internal/ast",
+         "//internal/model",

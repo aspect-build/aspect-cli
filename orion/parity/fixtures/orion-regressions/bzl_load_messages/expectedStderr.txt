@@ -1,0 +1,2 @@
+gazelle: //a: ":missing.bzl" (//a:missing.bzl) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention.
+gazelle: //a: import of ":né/u20c1.bzl" is invalid: label parse error: name has invalid characters: ":né/u20c1.bzl"

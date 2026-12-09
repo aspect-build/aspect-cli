@@ -1,0 +1,51 @@
+# A `spec_suite` named `unit` in each package under `pkgs/` with a `suite.config.mjs`,
+# and one named `slow` in each with a `suite.slow.config.mjs`. Both keep their names
+# whether or not the other exists, so adding or dropping one config never renames
+# the other rule and loses its hand-kept attributes.
+
+MAIN_CONFIG = "suite.config.mjs"
+SLOW_CONFIG = "suite.slow.config.mjs"
+
+aspect.gazelle_rule_kind("spec_suite", {
+    "From": "@acme_test//:suite.bzl",
+    "MergeableAttrs": ["data"],
+    "ResolveAttrs": [],
+})
+
+def _data(pkg, group):
+    return [
+        "//pkgs:shared_setup",
+        "//{}:lib".format(pkg),
+        "//{}/tests:{}".format(pkg, group),
+    ]
+
+def declare(ctx):
+    if ctx.rel.split("/")[0] != "pkgs":
+        return
+    configs = [s.path for s in ctx.sources]
+    if len(configs) == 0:
+        ctx.targets.remove("unit", "spec_suite")
+        ctx.targets.remove("slow", "spec_suite")
+        return
+    if MAIN_CONFIG in configs:
+        ctx.targets.add(
+            name = "unit",
+            kind = "spec_suite",
+            attrs = {"config": MAIN_CONFIG, "data": _data(ctx.rel, "unit_files")},
+        )
+    else:
+        ctx.targets.remove("unit", "spec_suite")
+    if SLOW_CONFIG in configs:
+        ctx.targets.add(
+            name = "slow",
+            kind = "spec_suite",
+            attrs = {"config": SLOW_CONFIG, "data": _data(ctx.rel, "slow_files"), "tags": ["slow"]},
+        )
+    else:
+        ctx.targets.remove("slow", "spec_suite")
+
+aspect.orion_extension(
+    id = "spec_suites",
+    prepare = lambda _: aspect.PrepareResult(sources = [aspect.SourceFiles(MAIN_CONFIG, SLOW_CONFIG)]),
+    declare = declare,
+)

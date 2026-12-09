@@ -1,0 +1,1 @@
+gazelle: @test//bracket:bracket_test: header file found in external library not declared in MODULE.bazel - '#include <boost/thread.hpp>' at bracket/my_test.cc:5 resolved to @boost.thread//:boost.thread, but 'bazel_dep(name = "boost.thread")' is missing

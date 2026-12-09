@@ -1,0 +1,24 @@
+kt_jvm_library(
+    name =  # keep
+        "ignore_config_files",  #
+    srcs =
+        [
+            "r2.kt",
+            # c3
+            "main.kt",
+        ],  #
+    # #
+)
+
+E = [
+]  # empty
+
+G = {
+    # keep
+}
+
+H = [
+    # TODO: x
+
+    # empty with comment
+]

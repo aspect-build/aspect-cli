@@ -1,0 +1,13 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Pinned srcs that list the imported logo.svg as a label can take it, also
+# when assets names it as a label.
+# gazelle:js_files **/*.ts
+
+js_library(
+    name = "pinned_label",
+    srcs = [
+        "index.d.ts",
+        ":logo.svg",
+    ],  # keep
+)

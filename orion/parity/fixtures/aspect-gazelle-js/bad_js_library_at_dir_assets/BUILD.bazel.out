@@ -1,0 +1,12 @@
+# @icons/logo.svg is a path in an @-named directory, still imported, and the
+# pinned srcs don't list it.
+# gazelle:generation_mode update_only
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_at_dir_assets",
+    srcs = ["index.d.ts"],  # keep
+    assets = ["@icons/logo.svg"],
+)

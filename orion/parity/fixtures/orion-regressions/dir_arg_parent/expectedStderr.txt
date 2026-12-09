@@ -1,0 +1,1 @@
+gazelle: ..: not a subdirectory of repo root %WORKSPACEPATH%

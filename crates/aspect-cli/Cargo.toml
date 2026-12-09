@@ -60,6 +60,8 @@ signal-hook-registry = "1"
 backtrace = "0.3"
 
 [dev-dependencies]
+flate2 = "1.1.2"
+tar = "0.4.44"
 tempfile = "3"
 vt100 = "0.15.2"
 opentelemetry_sdk = { version = "0.33.0", features = ["testing"] }

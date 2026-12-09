@@ -1,0 +1,3 @@
+# The target's own l10n.yml is the nearest provider, which satisfies the
+# import, so //foo:l10n_yaml is not added.
+# gazelle:js_files **/*.{ts,yml}

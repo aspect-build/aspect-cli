@@ -1,0 +1,527 @@
+--- a/code_browser/BUILD.bazel
++++ b/code_browser/BUILD.bazel
+@@ -31,32 +31,71 @@
+     deps = [":api_proto"],
+ )
+ 
+-cc_library(
+-    name = "sqlite_util",
+-    srcs = ["sqlite_util.cpp"],
+-    hdrs = ["sqlite_util.h"],
+-    copts = CODE_BROWSER_COPTS,
+-    implementation_deps = ["@sqlite3"],
++# The API over an index of two languages (a .proto, the C++ generated from it,
++# its users), put together and linked as `cpp_format --merge-index` does.
++
++# The pages, embedded so the binary is self-contained.  --assets-dir serves
++# web/ from disk instead while they are being edited.
++[
++    genrule(
++        name = "web_" + name.replace(".", "_") + "_cc",
++        srcs = ["web/" + name],
++        outs = ["web_" + name.replace(".", "_") + ".cc"],
++        cmd = "$(execpath //cpp_formatting:embed_file) $(location web/" + name + ") $@ " + symbol,
++        tools = ["//cpp_formatting:embed_file"],
++    )
++    for name, symbol in [
++        ("index.html", "kWebIndexHtml"),
++        ("app.js", "kWebAppJs"),
++        ("app.css", "kWebAppCss"),
++    ]
++]
++
++sh_test(
++    name = "smoke_test",
++    size = "medium",
++    srcs = ["smoke_test.sh"],
++    data = [
++        ":code_browser",
++        ":index_import",
++        "//bazel/testdata:budget.h",
++        "//bazel/testdata:demo.cpp",
++        "//bazel/testdata:demo.h",
++        "//bazel/testdata:demo_main.cpp",
++        "//bazel/testdata:demo_test.cpp",
++        "//bazel/testdata:demo_testing.h",
++        "//bazel/testdata:index.pb",
++        "//bazel/testdata:inventory_index.pb",
++        "//bazel/testdata:inventory_user.cpp",
++        "//bazel/testdata:proto/inventory.proto",
++        "//bazel/testdata:proto/unit.proto",
++        "//code_browser/tools:http_get",
++        "//cpp_formatting:cpp_format",
++    ],
+ )
+ 
+-cc_library(
+-    name = "index_schema",
+-    srcs = ["index_schema.cpp"],
+-    hdrs = ["index_schema.h"],
+-    copts = CODE_BROWSER_COPTS,
+-    implementation_deps = [
+-        ":sqlite_util",
++cc_binary(
++    name = "code_browser",
++    srcs = ["code_browser.cpp"],
++    deps = [
++        ":api",
++        ":coverage",
++        ":file_cache",
++        ":http_server",
++        ":index_db",
++        ":index_schema",
++        ":repo",
++        ":static_assets",
++        ":text_index",
++        "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+-        "@sqlite3",
++        "@llvm-project//llvm:Support",
+     ],
+ )
+ 
+ cc_binary(
+     name = "index_import",
+     srcs = ["index_import.cpp"],
+-    copts = CODE_BROWSER_COPTS,
+-    linkstatic = True,
+-    visibility = ["//visibility:public"],
+     deps = [
+         ":index_schema",
+         "//cpp_formatting:cpp_index_merge",
+@@ -66,10 +105,55 @@
+ )
+ 
+ cc_library(
++    name = "api",
++    srcs = ["api.cpp"],
++    hdrs = ["api.h"],
++    implementation_deps = [
++        "//code_browser:api_cc_proto",
++        "//cpp_formatting:cpp_index_merge",
++        "//cpp_formatting:index_cc_proto",
++    ],
++    deps = [
++        ":coverage",
++        ":file_cache",
++        ":index_db",
++        ":repo",
++        ":text_index",
++        "@protobuf",
++    ],
++)
++
++cc_library(
++    name = "coverage",
++    srcs = ["coverage.cpp"],
++    hdrs = ["coverage.h"],
++)
++
++cc_library(
++    name = "file_cache",
++    srcs = ["file_cache.cpp"],
++    hdrs = ["file_cache.h"],
++    deps = [":repo"],
++)
++
++cc_library(
++    name = "http_server",
++    srcs = ["http_server.cpp"],
++    hdrs = ["http_server.h"],
++    implementation_deps = [
++        "@boost.asio",
++        "@boost.beast",
++    ],
++    deps = [
++        ":api",
++        ":static_assets",
++    ],
++)
++
++cc_library(
+     name = "index_db",
+     srcs = ["index_db.cpp"],
+     hdrs = ["index_db.h"],
+-    copts = CODE_BROWSER_COPTS,
+     implementation_deps = [
+         ":sqlite_util",
+         "@sqlite3",
+@@ -80,16 +164,14 @@
+     ],
+ )
+ 
+-cc_test(
+-    name = "index_db_test",
+-    size = "small",
+-    srcs = ["index_db_test.cpp"],
+-    copts = TEST_COPTS,
+-    deps = [
+-        ":index_db",
+-        "//cpp_formatting:cpp_index_merge",
++cc_library(
++    name = "index_schema",
++    srcs = ["index_schema.cpp"],
++    hdrs = ["index_schema.h"],
++    implementation_deps = [
++        ":sqlite_util",
+         "//cpp_formatting:index_cc_proto",
+-        "@googletest//:gtest_main",
++        "@sqlite3",
+     ],
+ )
+ 
+@@ -97,120 +179,74 @@
+     name = "repo",
+     srcs = ["repo.cpp"],
+     hdrs = ["repo.h"],
+-    copts = CODE_BROWSER_COPTS,
+     deps = ["//cpp_formatting:index_cc_proto"],
+ )
+ 
+ cc_library(
+-    name = "file_cache",
+-    srcs = ["file_cache.cpp"],
+-    hdrs = ["file_cache.h"],
+-    copts = CODE_BROWSER_COPTS,
+-    deps = [":repo"],
++    name = "sqlite_util",
++    srcs = ["sqlite_util.cpp"],
++    hdrs = ["sqlite_util.h"],
++    implementation_deps = ["@sqlite3"],
+ )
+ 
+-cc_test(
+-    name = "repo_test",
+-    size = "small",
+-    srcs = ["repo_test.cpp"],
+-    copts = TEST_COPTS,
+-    deps = [
+-        ":file_cache",
+-        ":repo",
+-        "@googletest//:gtest_main",
+-    ],
++cc_library(
++    name = "static_assets",
++    srcs = ["static_assets.cpp"],
++    hdrs = ["static_assets.h"],
+ )
+ 
+ cc_library(
+     name = "suffix_array",
+     srcs = ["suffix_array.cpp"],
+     hdrs = ["suffix_array.h"],
+-    copts = CODE_BROWSER_COPTS,
+     implementation_deps = ["@libsais"],
+ )
+ 
+-cc_test(
+-    name = "suffix_array_test",
+-    size = "small",
+-    srcs = ["suffix_array_test.cpp"],
+-    copts = TEST_COPTS,
+-    deps = [
+-        ":suffix_array",
+-        "@googletest//:gtest_main",
+-    ],
+-)
+-
+ cc_library(
+     name = "text_index",
+     srcs = ["text_index.cpp"],
+     hdrs = ["text_index.h"],
+-    copts = CODE_BROWSER_COPTS,
+     implementation_deps = [":suffix_array"],
+ )
+ 
+ cc_test(
+-    name = "text_index_test",
+-    size = "small",
+-    srcs = ["text_index_test.cpp"],
+-    copts = TEST_COPTS,
++    name = "api_test",
++    srcs = ["api_test.cpp"],
+     deps = [
++        ":api",
++        ":coverage",
++        ":file_cache",
++        ":index_db",
++        ":index_schema",
++        ":repo",
+         ":text_index",
++        "//code_browser:api_cc_proto",
++        "//cpp_formatting:cpp_index_merge",
++        "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
++        "@protobuf",
+     ],
+ )
+ 
+-cc_library(
+-    name = "coverage",
+-    srcs = ["coverage.cpp"],
+-    hdrs = ["coverage.h"],
+-    copts = CODE_BROWSER_COPTS,
+-)
+-
+ cc_test(
+     name = "coverage_test",
+-    size = "small",
+     srcs = ["coverage_test.cpp"],
+-    copts = TEST_COPTS,
+     deps = [
+         ":coverage",
+         "@googletest//:gtest_main",
+     ],
+ )
+ 
+-cc_library(
+-    name = "api",
+-    srcs = ["api.cpp"],
+-    hdrs = ["api.h"],
+-    copts = CODE_BROWSER_COPTS,
+-    implementation_deps = [
+-        ":api_cc_proto",
+-        "//cpp_formatting:cpp_index_merge",
+-        "//cpp_formatting:index_cc_proto",
+-    ],
+-    deps = [
+-        ":coverage",
+-        ":file_cache",
+-        ":index_db",
+-        ":repo",
+-        ":text_index",
+-        "@protobuf",
+-    ],
+-)
+-
+ cc_test(
+-    name = "api_test",
+-    size = "small",
+-    srcs = ["api_test.cpp"],
+-    copts = TEST_COPTS,
++    name = "cross_language_test",
++    srcs = ["cross_language_test.cpp"],
+     deps = [
+         ":api",
+-        ":api_cc_proto",
+-        ":coverage",
+         ":file_cache",
+         ":index_db",
+         ":index_schema",
+         ":repo",
+-        ":text_index",
++        "//code_browser:api_cc_proto",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+@@ -218,134 +254,60 @@
+     ],
+ )
+ 
+-# The API over an index of two languages (a .proto, the C++ generated from it,
+-# its users), put together and linked as `cpp_format --merge-index` does.
+ cc_test(
+-    name = "cross_language_test",
+-    size = "small",
+-    srcs = ["cross_language_test.cpp"],
+-    copts = TEST_COPTS,
++    name = "http_server_test",
++    srcs = ["http_server_test.cpp"],
+     deps = [
+         ":api",
+-        ":api_cc_proto",
+         ":file_cache",
++        ":http_server",
+         ":index_db",
+         ":index_schema",
+         ":repo",
++        ":static_assets",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+-        "@googletest//:gtest_main",
+-        "@protobuf",
+-    ],
+-)
+-
+-# The pages, embedded so the binary is self-contained.  --assets-dir serves
+-# web/ from disk instead while they are being edited.
+-[
+-    genrule(
+-        name = "web_" + name.replace(".", "_") + "_cc",
+-        srcs = ["web/" + name],
+-        outs = ["web_" + name.replace(".", "_") + ".cc"],
+-        cmd = "$(execpath //cpp_formatting:embed_file) $(location web/" + name + ") $@ " + symbol,
+-        tools = ["//cpp_formatting:embed_file"],
+-    )
+-    for name, symbol in [
+-        ("index.html", "kWebIndexHtml"),
+-        ("app.js", "kWebAppJs"),
+-        ("app.css", "kWebAppCss"),
+-    ]
+-]
+-
+-cc_library(
+-    name = "static_assets",
+-    srcs = [
+-        "static_assets.cpp",
+-        # Generated by the comprehension above, which Gazelle cannot read.
+-        ":web_app_css_cc",  # keep
+-        ":web_app_js_cc",  # keep
+-        ":web_index_html_cc",  # keep
+-    ],
+-    hdrs = ["static_assets.h"],
+-    copts = CODE_BROWSER_COPTS,
+-)
+-
+-cc_library(
+-    name = "http_server",
+-    srcs = ["http_server.cpp"],
+-    hdrs = ["http_server.h"],
+-    copts = CODE_BROWSER_COPTS,
+-    implementation_deps = [
+         "@boost.asio",
+         "@boost.beast",
+-    ],
+-    deps = [
+-        ":api",
+-        ":static_assets",
++        "@googletest//:gtest_main",
+     ],
+ )
+ 
+-cc_binary(
+-    name = "code_browser",
+-    srcs = ["code_browser.cpp"],
+-    copts = CODE_BROWSER_COPTS,
+-    linkstatic = True,
+-    visibility = ["//visibility:public"],
++cc_test(
++    name = "index_db_test",
++    srcs = ["index_db_test.cpp"],
+     deps = [
+-        ":api",
+-        ":coverage",
+-        ":file_cache",
+-        ":http_server",
+         ":index_db",
+-        ":index_schema",
+-        ":repo",
+-        ":static_assets",
+-        ":text_index",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+-        "@llvm-project//llvm:Support",
++        "@googletest//:gtest_main",
+     ],
+ )
+ 
+ cc_test(
+-    name = "http_server_test",
+-    size = "small",
+-    srcs = ["http_server_test.cpp"],
+-    copts = TEST_COPTS,
++    name = "repo_test",
++    srcs = ["repo_test.cpp"],
+     deps = [
+-        ":api",
+         ":file_cache",
+-        ":http_server",
+-        ":index_db",
+-        ":index_schema",
+         ":repo",
+-        ":static_assets",
+-        "//cpp_formatting:cpp_index_merge",
+-        "//cpp_formatting:index_cc_proto",
+-        "@boost.asio",
+-        "@boost.beast",
+         "@googletest//:gtest_main",
+     ],
+ )
+ 
+-sh_test(
+-    name = "smoke_test",
+-    size = "medium",
+-    srcs = ["smoke_test.sh"],
+-    data = [
+-        ":code_browser",
+-        ":index_import",
+-        "//bazel/testdata:budget.h",
+-        "//bazel/testdata:demo.cpp",
+-        "//bazel/testdata:demo.h",
+-        "//bazel/testdata:demo_main.cpp",
+-        "//bazel/testdata:demo_test.cpp",
+-        "//bazel/testdata:demo_testing.h",
+-        "//bazel/testdata:index.pb",
+-        "//bazel/testdata:inventory_index.pb",
+-        "//bazel/testdata:inventory_user.cpp",
+-        "//bazel/testdata:proto/inventory.proto",
+-        "//bazel/testdata:proto/unit.proto",
+-        "//code_browser/tools:http_get",
+-        "//cpp_formatting:cpp_format",
++cc_test(
++    name = "suffix_array_test",
++    srcs = ["suffix_array_test.cpp"],
++    deps = [
++        ":suffix_array",
++        "@googletest//:gtest_main",
++    ],
++)
++
++cc_test(
++    name = "text_index_test",
++    srcs = ["text_index_test.cpp"],
++    deps = [
++        ":text_index",
++        "@googletest//:gtest_main",
+     ],
+ )
+--- a/cpp_formatting/BUILD
++++ b/cpp_formatting/BUILD
+@@ -437,7 +437,7 @@
+     hdrs = ["cpp_index_merge.h"],
+     visibility = ["//code_browser:__pkg__"],
+     deps = [
+-        ":index_cc_proto",
++        "//cpp_formatting:index_cc_proto",
+         "@llvm-project//llvm:Support",
+         "@protobuf",
+     ],
+@@ -468,7 +468,7 @@
+         "@protobuf",
+     ],
+     deps = [
+-        ":index_cc_proto",
++        "//cpp_formatting:index_cc_proto",
+         "@protobuf//src/google/protobuf/compiler:importer",
+     ],
+ )
+@@ -481,8 +481,8 @@
+     ],
+     deps = [
+         ":cpp_index_merge",
+-        ":index_cc_proto",
+         ":proto_index_lib",
++        "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+         "@protobuf",
+         "@protobuf//src/google/protobuf/compiler:importer",
+@@ -506,9 +506,9 @@
+         "@protobuf",
+     ],
+     deps = [
+-        ":index_cc_proto",
+         ":rename_variables_lib",
+         ":tu_driver",
++        "//cpp_formatting:index_cc_proto",
+         "@llvm-project//clang:frontend",
+         "@llvm-project//clang:index",
+         "@llvm-project//clang:tooling",
+@@ -529,7 +529,7 @@
+     deps = [
+         ":cpp_index_lib",
+         ":cpp_index_merge",
+-        ":index_cc_proto",
++        "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+         "@llvm-project//clang:tooling",
+         "@llvm-project//llvm:Support",

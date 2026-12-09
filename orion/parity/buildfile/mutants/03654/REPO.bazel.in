@@ -1,0 +1,16 @@
+def g[T, U  # c10
+](a: T, *args: U, b: (int)  # note
+ = 1, **kwargs: dict[str, U]) -> T | None:
+    return a
+type Pair[K   
+    , V] = dict[K, list[V]  # TODO: x
+] | None
+# gazelle:resolve p ext-lib //vendor:ext
+# gazelle:resolve p local-lib :local-dep
+
+ro_consumer( 
+    name = "consumer",
+    # 
+dep = "//vendor:ext",
+    local_dep = ":local-de\345p",
+)

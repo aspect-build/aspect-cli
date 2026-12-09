@@ -1,0 +1,2 @@
+# gazelle:java_maven_install_file third_party/maven_install.json
+# aspect:resolve kotlin com.override //third_party:override

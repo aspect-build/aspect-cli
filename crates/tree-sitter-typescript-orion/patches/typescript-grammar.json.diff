@@ -1,0 +1,130 @@
+diff --git a/typescript/src/grammar.json b/typescript/src/grammar.json
+index 3ac060d..5557564 100644
+--- a/typescript/src/grammar.json
++++ b/typescript/src/grammar.json
+@@ -184,19 +184,55 @@
+               "type": "STRING",
+               "value": "type"
+             },
+-            {
+-              "type": "SYMBOL",
+-              "name": "export_clause"
+-            },
+             {
+               "type": "CHOICE",
+               "members": [
+                 {
+-                  "type": "SYMBOL",
+-                  "name": "_from_clause"
++                  "type": "SEQ",
++                  "members": [
++                    {
++                      "type": "SYMBOL",
++                      "name": "export_clause"
++                    },
++                    {
++                      "type": "CHOICE",
++                      "members": [
++                        {
++                          "type": "SYMBOL",
++                          "name": "_from_clause"
++                        },
++                        {
++                          "type": "BLANK"
++                        }
++                      ]
++                    }
++                  ]
+                 },
+                 {
+-                  "type": "BLANK"
++                  "type": "SEQ",
++                  "members": [
++                    {
++                      "type": "STRING",
++                      "value": "*"
++                    },
++                    {
++                      "type": "SYMBOL",
++                      "name": "_from_clause"
++                    }
++                  ]
++                },
++                {
++                  "type": "SEQ",
++                  "members": [
++                    {
++                      "type": "SYMBOL",
++                      "name": "namespace_export"
++                    },
++                    {
++                      "type": "SYMBOL",
++                      "name": "_from_clause"
++                    }
++                  ]
+                 }
+               ]
+             },
+@@ -11158,6 +11194,18 @@
+       "class_static_block",
+       "_property_name"
+     ],
++    [
++      "call_expression",
++      "_type_query_call_expression"
++    ],
++    [
++      "call_expression",
++      "_type_query_call_expression_in_type_annotation"
++    ],
++    [
++      "member_expression",
++      "_type_query_member_expression_in_type_annotation"
++    ],
+     [
+       "call_expression",
+       "instantiation_expression",
+@@ -11739,16 +11787,6 @@
+         "name": "member_expression"
+       }
+     ],
+-    [
+-      {
+-        "type": "SYMBOL",
+-        "name": "member_expression"
+-      },
+-      {
+-        "type": "SYMBOL",
+-        "name": "_type_query_member_expression_in_type_annotation"
+-      }
+-    ],
+     [
+       {
+         "type": "SYMBOL",
+@@ -11849,26 +11887,6 @@
+         "name": "pattern"
+       }
+     ],
+-    [
+-      {
+-        "type": "SYMBOL",
+-        "name": "call_expression"
+-      },
+-      {
+-        "type": "SYMBOL",
+-        "name": "_type_query_call_expression"
+-      }
+-    ],
+-    [
+-      {
+-        "type": "SYMBOL",
+-        "name": "call_expression"
+-      },
+-      {
+-        "type": "SYMBOL",
+-        "name": "_type_query_call_expression_in_type_annotation"
+-      }
+-    ],
+     [
+       {
+         "type": "SYMBOL",

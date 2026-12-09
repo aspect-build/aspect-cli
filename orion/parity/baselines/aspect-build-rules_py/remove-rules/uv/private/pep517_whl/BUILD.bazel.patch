@@ -1,0 +1,76 @@
+--- a/uv/private/pep517_whl/BUILD.bazel
++++ b/uv/private/pep517_whl/BUILD.bazel
+@@ -5,16 +5,30 @@
+ ])
+ 
+ bzl_library(
+-    name = "pep517_whl",
+-    srcs = ["pep517_whl.bzl"],
++    name = "cc_layer",
++    srcs = ["cc_layer.bzl"],
+     deps = [
+-        ":common",
+-        "//py/private/toolchain:types",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc/common:cc_common",
++    ],
++)
++
++bzl_library(
++    name = "common",
++    srcs = ["common.bzl"],
++    deps = [
++        "//uv/private:source_built_wheel",
+         "@bazel_lib//lib:resource_sets",
+     ],
+ )
+ 
+ bzl_library(
++    name = "frontend",
++    srcs = ["frontend.bzl"],
++    deps = ["@rules_py_uv_host//:defs"],
++)
++
++bzl_library(
+     name = "pep517_native_whl",
+     srcs = ["pep517_native_whl.bzl"],
+     deps = [
+@@ -23,31 +37,18 @@
+         "//py/private/interpreter:versions",
+         "//py/private/toolchain:types",
+         "@bazel_lib//lib:resource_sets",
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc/common",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "cc_layer",
+-    srcs = ["cc_layer.bzl"],
+-    deps = [
+-        "@rules_cc//cc:action_names_bzl",
+-        "@rules_cc//cc/common",
++        "@bazel_skylib//rules:common_settings",
++        "@rules_cc//cc:action_names",
++        "@rules_cc//cc/common:cc_common",
+     ],
+ )
+ 
+ bzl_library(
+-    name = "frontend",
+-    srcs = ["frontend.bzl"],
+-    deps = ["@rules_py_uv_host//:defs"],
+-)
+-
+-bzl_library(
+-    name = "common",
+-    srcs = ["common.bzl"],
++    name = "pep517_whl",
++    srcs = ["pep517_whl.bzl"],
+     deps = [
+-        "//uv/private:source_built_wheel",
++        ":common",
++        "//py/private/toolchain:types",
+         "@bazel_lib//lib:resource_sets",
+     ],
+ )

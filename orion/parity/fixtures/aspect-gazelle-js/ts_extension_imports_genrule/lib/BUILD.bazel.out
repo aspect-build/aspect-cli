@@ -1,0 +1,11 @@
+genrule(
+    name = "gen",
+    outs = [
+        "gen.js",
+        "gen.d.ts",
+    ],
+    cmd = " && ".join([
+        "echo 'export const gen = 1' > $(RULEDIR)/gen.js",
+        "echo 'export declare const gen: number' > $(RULEDIR)/gen.d.ts",
+    ]),
+)

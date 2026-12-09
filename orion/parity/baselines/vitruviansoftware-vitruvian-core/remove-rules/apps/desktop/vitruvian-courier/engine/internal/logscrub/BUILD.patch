@@ -1,0 +1,10 @@
+--- a/apps/desktop/vitruvian-courier/engine/internal/logscrub/BUILD
++++ b/apps/desktop/vitruvian-courier/engine/internal/logscrub/BUILD
+@@ -17,7 +17,6 @@
+         "logscrub_test.go",
+         "stack_test.go",
+     ],
+-    data = ["//apps/desktop/vitruvian-courier/protocol:logscrub_cases"],  # keep
+     embed = [":logscrub"],
+     deps = [
+         "//apps/desktop/vitruvian-courier/engine/internal/actions",

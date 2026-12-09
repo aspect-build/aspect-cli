@@ -1,0 +1,8 @@
+load("//tools:jest.bzl", "jest_test")
+
+jest_test(
+    name = "app_tests",
+    testonly = True,
+    srcs = ["app.spec.ts"],
+    deps = ["//lib_mapped"],
+)

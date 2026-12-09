@@ -1,0 +1,47 @@
+--- a/pkg/sat/BUILD.bazel
++++ b/pkg/sat/BUILD.bazel
+@@ -1,5 +1,7 @@
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# gazelle:go_test file
++
+ go_library(
+     name = "sat",
+     srcs = [
+@@ -20,16 +22,15 @@
+     ],
+ )
+ 
+-# gazelle:go_test file
+-
+ go_test(
+-    name = "sat_test",
+-    srcs = ["sat_test.go"],
++    name = "loader_test",
++    srcs = ["loader_test.go"],
+     data = glob(["testdata/**"]),
+     embed = [":sat"],
+     deps = [
+         "//pkg/api",
+         "//pkg/api/bazeldnf",
++        "@com_github_crillab_gophersat//bf",
+         "@com_github_onsi_gomega//:gomega",
+     ],
+ )
+@@ -47,14 +48,13 @@
+ )
+ 
+ go_test(
+-    name = "loader_test",
+-    srcs = ["loader_test.go"],
++    name = "sat_test",
++    srcs = ["sat_test.go"],
+     data = glob(["testdata/**"]),
+     embed = [":sat"],
+     deps = [
+         "//pkg/api",
+         "//pkg/api/bazeldnf",
+-        "@com_github_crillab_gophersat//bf",
+         "@com_github_onsi_gomega//:gomega",
+     ],
+ )

@@ -1,0 +1,23 @@
+# An isolated extension usage does not share any tags with any other usage and results in a
+# completely separate set of repos. We explicitly use different directives and patches here to
+# verify that they do not interfere with those of the root test module.
+go_deps = use_extension(
+    "@gazelle//:extensions.bzl",
+    "go_deps",
+    isolate =
+        True,  # #
+)
+go_deps.module(
+    # c386
+    path =
+        "github.com/stretchr/testify",  # c422
+
+    #
+    # keep
+    sum =
+        "h1:pSgiaMZlXftHpm5L7V1+rVB+AZJydKsMxsQBIJw4PKk=",
+    version =
+        "v1.8.0",  # #
+    # c450
+)
+# TODO: x

@@ -1,0 +1,6 @@
+F = lambda x, y = 1: x + y
+
+workspace(  # TODO: x
+
+        name   =   "rules-cc")
+ 

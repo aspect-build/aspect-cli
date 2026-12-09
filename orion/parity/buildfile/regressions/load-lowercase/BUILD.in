@@ -1,0 +1,2 @@
+load("//aσ/a.bzl", "a")
+load("//AΣ/b.bzl", "b")

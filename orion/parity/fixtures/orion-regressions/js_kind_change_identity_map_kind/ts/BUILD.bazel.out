@@ -1,0 +1,10 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Only js_library's mapping keeps assets: a ts_project mapped to itself
+# loses them when it becomes a js_library.
+# gazelle:map_kind ts_project ts_project //:my.bzl
+
+js_library(
+    name = "ts",
+    srcs = ["index.d.ts"],
+)

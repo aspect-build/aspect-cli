@@ -120,6 +120,7 @@ fn root_help_lists_builtin_and_repo_commands_by_category() {
         // One name column for every section, set by `output-bases`; each
         // group's members follow its own description.
         "Code:\n  format        ",
+        "\n  generate      Generate and update BUILD files\n  lint          ",
         "  lint-docs     Lint the docs.\n",
         "Account:\n  auth          Sign in and manage credentials · configure, login, logout, remove, status, use\n  github        Use the Aspect GitHub App · token\n",
         "Release:\n  deploy        Ship services · canary\n",

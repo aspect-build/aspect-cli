@@ -1,0 +1,7 @@
+load("//:my.bzl", "my_kt")
+
+my_kt(
+    name = "app",
+    srcs = ["Helper.kt"],
+    deps = ["//lib"],
+)

@@ -1,0 +1,10 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# A js_library of the tests group's name becomes a jest_test, and its load,
+# now unused, goes.
+
+js_library(
+    name = "from_js_library_tests",
+    testonly = True,
+    srcs = ["a.spec.ts"],
+)

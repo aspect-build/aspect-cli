@@ -1,0 +1,27 @@
+"""A `ro_consumer` where `.cons` files are, with optional imports that only `resolve` directives provide."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.cons:
+        ctx.targets.add(
+            "ro_consumer",
+            "consumer",
+            attrs = {
+                "dep": generate.Import("p", "ext-lib", optional = True),
+                "local_dep": generate.Import("p", "local-lib", optional = True),
+            },
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+p = generate.language(
+    name = "p",
+    api = 0,
+    kinds = [generate.kind(name = "ro_consumer", loaded_from = "@resoverride-test//:rules.bzl", resolve = ["dep", "local_dep"])],
+    sources = {"cons": generate.match.extensions(".cons")},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,27 @@
+--- a/pkg/storage/BUILD.bazel
++++ b/pkg/storage/BUILD.bazel
+@@ -2,10 +2,11 @@
+ 
+ go_library(
+     name = "storage",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "cache.go",
++        "mutation.go",
++        "storage.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/storage",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -17,7 +18,7 @@
+ 
+ go_test(
+     name = "storage_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = ["cache_test.go"],
+     embed = [":storage"],
+     deps = [
+         "//pkg/core",

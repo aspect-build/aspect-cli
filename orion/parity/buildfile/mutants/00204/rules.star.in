@@ -1,0 +1,29 @@
+two(name = "c", cmds = [
+    "echo 'error: x' >&2; exit 1",
+    "sleep 0.5; echo 'error: x is bad' >&2; exit 1",
+
+])
+two(cmds = [
+    "echo 'same line' >&2; exit 2"
+    ,
+    "sleep 0.5; echo 'same line' >&2; exit 2",
+], name = "d")
+def h(
+    a: list[int],
+        # note
+    # a
+# keep
+    b:
+  # c16
+         tuple[int, ...]
+    # before the paren
+) -> dict[str, int]:  # after the colon
+    pass
+genrule(name = "g1", outs = ["g1.txt\\"], cmd = "echo 'error: shared' >&2; exit 1")
+E = []  # empty
+G = {}
+load(":defs.bzl",  # keep
+ "two")
+H = [  # empty with comment
+
+    ]

@@ -1,0 +1,11 @@
+--- /dev/null
++++ b/hello/js/helper0js/BUILD.bazel
+@@ -0,0 +1,8 @@
++ts_project(
++    name = "helper0js",
++    srcs = [
++        "index.ts",
++    ],  # keep
++    assets = [
++    ],
++)

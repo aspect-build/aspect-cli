@@ -1,0 +1,48 @@
+--- a/runtimes/glibc/BUILD.bazel
++++ b/runtimes/glibc/BUILD.bazel
+@@ -139,6 +139,12 @@
+ )
+ 
+ bzl_library(
++    name = "glibc_dynamic_linker",
++    srcs = ["glibc_dynamic_linker.bzl"],
++    visibility = ["//visibility:public"],
++)
++
++bzl_library(
+     name = "glibc_linker_script",
+     srcs = ["glibc_linker_script.bzl"],
+     visibility = ["//visibility:public"],
+@@ -151,17 +157,7 @@
+     visibility = ["//visibility:public"],
+     deps = [
+         "//toolchain/runtimes:cc_runtime_shared_library",
+-        "@rules_cc//cc:core_rules",
+-    ],
+-)
+-
+-bzl_library(
+-    name = "libc_aware_target_triple",
+-    srcs = ["libc_aware_target_triple.bzl"],
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        "//constraints/libc:libc_versions",
+-        "//platforms:common",
++        "@rules_cc//cc:cc_library",
+     ],
+ )
+ 
+@@ -173,7 +169,11 @@
+ )
+ 
+ bzl_library(
+-    name = "glibc_dynamic_linker",
+-    srcs = ["glibc_dynamic_linker.bzl"],
++    name = "libc_aware_target_triple",
++    srcs = ["libc_aware_target_triple.bzl"],
+     visibility = ["//visibility:public"],
++    deps = [
++        "//constraints/libc:libc_versions",
++        "//platforms:common",
++    ],
+ )

@@ -1,0 +1,24 @@
+"""A `tool_runner` per .tool file of a package, named after the file, providing its path, so two files of one base name in different subdirectories give two rules of one name."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.tool:
+        name = src.path.split("/")[-1].removesuffix(".tool")
+        ctx.targets.add("tool_runner", name, attrs = {"srcs": [src.path]}, provides = [generate.Symbol("tool", src.path)])
+
+tool_runners = generate.language(
+    name = "tool_runners",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "tool_runner",
+            loaded_from = "@acme_tools//:runner.bzl",
+            match_attrs = ["srcs"],
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"tool": generate.match.extensions(".tool")},
+    generate_rules = _generate_rules,
+)

@@ -1,0 +1,49 @@
+"""A `vitest_test` per directory with test files, its `data` the js rules of those tests and its `config` the directory's `vitest.config.mjs`."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+VITEST_CONFIG_FILE = "vitest.config.mjs"
+
+_TEST_EXTENSIONS = [
+    "%s.%s" % (kind, ext)
+    for kind in [".test", ".spec"]
+    for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+]
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    tests = ctx.sources.tests
+    if not tests:
+        existing = [r for r in ctx.build_file.rules if r.name == "vitest"] if ctx.build_file else []
+        for r in existing:
+            ctx.targets.empty(r.kind, r.name)
+        return
+    package_name = paths.base(ctx.rel)
+    ctx.targets.add(
+        "vitest_test",
+        "vitest",
+        attrs = {
+            "config": generate.Import("js", paths.join(package_name, VITEST_CONFIG_FILE), optional = True),
+            "data": [generate.Import("js", paths.join(package_name, src.path.replace(".ts", ""))) for src in tests],
+        },
+    )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+vitest_test = generate.language(
+    name = "vitest_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "vitest_test",
+            loaded_from = "//bazel:defs.bzl",
+            non_empty = ["config"],
+            resolve = ["config", "data"],
+        ),
+    ],
+    sources = {"tests": generate.match.extensions(*_TEST_EXTENSIONS)},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,9 @@
+"""Claims sources with a malformed glob, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_sourceglob_test = generate.language(
+    name = "bad_sourceglob_test",
+    api = 0,
+    sources = {"srcs": generate.match.globs("**/[")},
+)

@@ -1,0 +1,8 @@
+load("@acme_web//rules:bundle.bzl", "bundle")
+
+# gazelle:bundle_group snapshots **/*.snap
+
+bundle(
+    name = "snapshots",
+    srcs = ["cases/one.snap"],
+)

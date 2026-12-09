@@ -1,0 +1,17 @@
+def _with_replaced_or_new_fields_test_impl(ctx):  # last
+    env = unittest.begin(ctx)
+    asserts.equals(env, _EXPECT_REPLACED_STRUCT, with_replaced_or_new_fields(
+        _BEFORE_STRUCT,
+        replace = "path/to/add/replace",
+        version = "v1.2.2",
+    ))
+    return unittest.end(env)
+
+with_replaced_or_new_fields_test = unittest.make(_with_replaced_or_new_fields_test_impl)
+
+def utils_test_suite(name: (dict[int, int], bool)):
+    unittest.suite(
+        # note
+        name,
+        with_replaced_or_new_fields_test,
+    )

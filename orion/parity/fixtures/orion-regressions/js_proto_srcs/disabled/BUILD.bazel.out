@@ -1,0 +1,19 @@
+load("@aspect_rules_ts//ts:proto.bzl", "ts_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+
+# gazelle:proto disable
+
+proto_library(
+    name = "lib_proto",
+    srcs = [
+        "lib.proto",
+        EXTRA,
+    ],
+)
+
+ts_proto_library(
+    name = "lib_proto_ts",
+    node_modules = "//:node_modules",
+    proto = ":lib_proto",
+    proto_srcs = ["lib.proto"],
+)

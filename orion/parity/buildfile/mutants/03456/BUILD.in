@@ -1,0 +1,34 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+def f(a, *args, b = 1, **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+
+    # c2
+# keep
+    # keep
+# gazelle:prefix example.com/use
+
+# buildifier: leave-alone
+go_library(
+    visibility = ["//visibility:public"],
+    srcs = ["use.go"],
+    importpath = "example.com/use",
+    name = "use",
+    deps = [
+        "@gazelle//v2/label",
+        "@gazelle//label",
+    ],
+)

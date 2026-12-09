@@ -1,0 +1,5 @@
+Failed to validate dependencies for target "@validate_import_statements":
+
+Import "bad-import" from "main.ts" is an unknown js dependency
+
+Import "bad-import2" from "main.ts" is an unknown js dependency

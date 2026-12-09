@@ -1,0 +1,481 @@
+"""Generates `buf_lint_test` and `buf_breaking_test` rules for the `proto_library` rules of buf modules: a port of rules_buf v0.6.1's Gazelle plugin (`gazelle/buf`, Apache 2.0).
+
+Configuration. Each directory reads its `buf.yaml` (else `buf.mod`), as rules_buf
+decodes it: as JSON when it is a JSON document, matching keys to fields as Go's
+`encoding/json` does (`"Version"` is `version`) and decoding each occurrence of a
+repeated key in turn, else as YAML, whose keys match exactly;
+a JSON value of the wrong type for its field sends the file through the YAML decoding
+too, over what JSON set. It reads `version`, v1's `build.excludes` and v2's `modules`
+(each a `path` and its `excludes`). The nearest one applies below it. A directory is a
+buf module's root when its own config declares no `modules` (any v1 config), or when a
+`modules` entry of the nearest v2 config names it. At a module root other than the
+repository root, the proto language's `proto_strip_import_prefix` becomes the
+directory (`/<rel>`) unless it already has a value, which is logged when it differs,
+so the module's protos import as buf compiles them. The value reaches the module root
+and the directories below it only, as under Gazelle when proto runs before buf (the
+order rules_buf's own binary uses), whatever the order here. When buf runs before
+proto, Gazelle's rules_buf writes it into the configuration of the module root's
+parent instead, so the parent, the module root, every later sibling (module root or
+not) and their subtrees get the first module root's value, and each later sibling
+module root keeps that value and logs the mismatch. This port does not reproduce that
+(see `ctx.set_other_config`).
+
+Generation. For each `proto_library` a language before this one generated in the
+directory, a `<name>_lint` `buf_lint_test`; in `package` breaking mode with a
+`buf_breaking_against` image, also a `<name>_breaking` `buf_breaking_test` with
+`limit_to_input_files`. In the default `module` mode, a module root with an image
+gets one `buf_breaking` test whose `targets` resolve to the `proto_library` rules
+providing every `.proto` file the walk lists below the root. Existing buf rules that
+no longer match a `proto_library` are removed, and in `module` mode every existing
+`buf_breaking_test` is replaced. Directories a config excludes generate nothing.
+
+Resolution. A proto import that the index does not have resolves, through this
+language's `find`, to the conventional rule of the `buf_dependencies` repository of
+the nearest config (`@buf_deps_<path>//<dir>:<dir>_proto`), unless a
+`# gazelle:resolve buf <import> <label>` directive names its rule.
+
+`update-repos` (generating `buf_dependencies` from `buf.lock`) is not ported, as
+`aspect generate` does not edit WORKSPACE files; the `buf_dependencies` kind is declared for its
+merge and load."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/naming.axl", "naming")
+load("@aspect//generate/paths.axl", "paths")
+
+LINT = "buf_lint_test"
+BREAKING = "buf_breaking_test"
+DEPENDENCIES = "buf_dependencies"
+
+# The config files a directory may hold, in the order they are tried.
+_CONFIG_FILES = ["buf.yaml", "buf.mod"]
+
+# The private data key of a module `buf_breaking_test`: the import paths of its protos.
+_IMPORTS_KEY = "_buf_imports"
+
+_BREAKING_MODES = ["module", "package"]
+
+def _parse_bool(s: str) -> bool | None:
+    """Go's `strconv.ParseBool`."""
+    if s in ["1", "t", "T", "TRUE", "true", "True"]:
+        return True
+    if s in ["0", "f", "F", "FALSE", "false", "False"]:
+        return False
+    return None
+
+# The non-ASCII runes Go's `encoding/json` folds onto an ASCII letter when it matches a key to a field name.
+_JSON_FOLD = {0x17f: "S", 0x212a: "K"}
+
+# A Go slice as the decoders hold it: its first `len` elements of the backing `array`.
+_NIL_SLICE = {"len": 0, "array": []}
+
+_EMPTY_MODULE_CONFIG = {"path": "", "excludes": _NIL_SLICE}
+
+_EMPTY_BUF_MODULE = {"version": "", "name": "", "build": {"excludes": _NIL_SLICE}, "modules": _NIL_SLICE}
+
+def _unmarshal_error(value: typing.Any, go_type: str) -> str:
+    """yaml.v3's error for a value that does not decode into `go_type`, without its line number."""
+    tag = {"dict": "!!map", "list": "!!seq"}.get(type(value), "!!str")
+    shown = " `%s`" % value if type(value) == "string" else ""
+    return "yaml: unmarshal errors:\n  cannot unmarshal %s%s into %s" % (tag, shown, go_type)
+
+def _json_fold(key: str) -> str:
+    """Go's `encoding/json` key folding, for comparison with an ASCII field name."""
+    return "".join([chr(c).upper() if c < 128 else _JSON_FOLD.get(c, chr(c)) for c in key.codepoints()])
+
+def _field(dec: dict[str, typing.Any], key: str, names: list[str]) -> str | None:
+    """The field of `names` a mapping key decodes into: the exact name, else for JSON the one it equals with case folded."""
+    if key in names:
+        return key
+    if dec["json"]:
+        folded = _json_fold(key)
+        for name in names:
+            if _json_fold(name) == folded:
+                return name
+    return None
+
+def _mismatch(dec: dict[str, typing.Any], value: typing.Any, go_type: str, have: typing.Any) -> tuple:
+    """A value of the wrong type for `go_type`: JSON notes the error and keeps `have`, YAML fails."""
+    if dec["json"]:
+        dec["type_error"] = True
+        return (have, None)
+    return (None, _unmarshal_error(value, go_type))
+
+def _string(dec: dict[str, typing.Any], value: typing.Any, have: str) -> tuple:
+    """A value decoded into a Go string field holding `have`, as `(text, error)`; a null keeps it."""
+    if value == None:
+        return (have, None)
+    if type(value) == "string":
+        return (value, None)
+    return _mismatch(dec, value, "string", have)
+
+def _list(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, item: typing.Callable, empty: typing.Any) -> tuple:
+    """A value decoded into a Go slice field holding the slice `have`, as `(slice, error)`; a null or an empty list makes a new, empty one.
+
+    JSON decodes element `i` into element `i` of `have`'s backing array, past its length
+    too, and appends past the array's end, as Go's decoder reslices within the capacity:
+    an element an earlier key's longer list left there reappears, and a null element
+    keeps it. YAML decodes into new elements and drops null ones."""
+    if value == None:
+        return (_NIL_SLICE, None)
+    if type(value) != "list":
+        return _mismatch(dec, value, go_type, have)
+    if not value:
+        return (_NIL_SLICE, None)
+    if not dec["json"]:
+        array = []
+        for v in value:
+            if v == None:
+                continue
+            decoded, err = item(dec, v, empty)
+            if err != None:
+                return (None, err)
+            array.append(decoded)
+        return ({"len": len(array), "array": array}, None)
+    array = list(have["array"])
+    for i, v in enumerate(value):
+        if i == len(array):
+            array.append(empty)
+        array[i], _ = item(dec, v, array[i])
+    return ({"len": len(value), "array": array}, None)
+
+def _items(slice: dict[str, typing.Any]) -> list:
+    """A Go slice's elements."""
+    return slice["array"][:slice["len"]]
+
+def _json_object(value: typing.Any) -> bool:
+    """Whether a `json_document` value is an object, a struct of its `entries` (a number that is not an int is a struct of its `number` text)."""
+    return type(value) == "struct" and hasattr(value, "entries")
+
+def _entries(dec: dict[str, typing.Any], value: typing.Any) -> list | None:
+    """A mapping's `(key, value)` entries in file order, every occurrence of a repeated key for JSON and its last for YAML, or None when `value` is not a mapping."""
+    if dec["json"]:
+        return value.entries if _json_object(value) else None
+    return list(value.items()) if type(value) == "dict" else None
+
+def _struct(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any], go_type: str, fields: dict[str, typing.Callable]) -> tuple:
+    """A mapping decoded into a Go struct holding `have`, as `(fields, error)`: each entry whose key names a field decodes into it, in file order, so a JSON key's later occurrence decodes into what an earlier one set; a null keeps `have`."""
+    if value == None:
+        return (have, None)
+    entries = _entries(dec, value)
+    if entries == None:
+        return _mismatch(dec, value, go_type, have)
+    out = dict(have)
+    for key, v in entries:
+        name = _field(dec, key, list(fields.keys()))
+        if name == None:
+            continue
+        decoded, err = fields[name](dec, v, out[name])
+        if err != None:
+            return (None, err)
+        out[name] = decoded
+    return (out, None)
+
+def _strings(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into a Go `[]string` field."""
+    return _list(dec, value, have, "[]string", _string, "")
+
+def _build_config(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into rules_buf's `BuildConfig`."""
+    return _struct(dec, value, have, "buf.BuildConfig", {"excludes": _strings})
+
+def _module_config(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into rules_buf's `ModuleConfig`."""
+    return _struct(dec, value, have, "buf.ModuleConfig", {"path": _string, "excludes": _strings})
+
+def _module_configs(dec: dict[str, typing.Any], value: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """A value decoded into a `[]ModuleConfig` field."""
+    return _list(dec, value, have, "[]buf.ModuleConfig", _module_config, _EMPTY_MODULE_CONFIG)
+
+def _buf_module(is_json: bool, doc: typing.Any, have: dict[str, typing.Any]) -> tuple:
+    """rules_buf's `BufModule` decoded from a config document over `have`, as `(module, error, type_error)`: by encoding/json's rules for JSON (keys matched case-insensitively, a value of the wrong type noted in `type_error` and skipped), else yaml.v3's (keys matched exactly, a value of the wrong type an error)."""
+    dec = {"json": is_json, "type_error": False}
+    module, err = _struct(dec, doc, have, "buf.BufModule", {
+        "version": _string,
+        "name": _string,
+        "build": _build_config,
+        "modules": _module_configs,
+    })
+    return (module, err, dec["type_error"])
+
+def _repeats(value: typing.Any) -> list[str]:
+    """yaml.v3's error for each later occurrence of a key the JSON object `value` repeats, without its line numbers."""
+    if not _json_object(value):
+        return []
+    keys = [key for key, _ in value.entries]
+    return [
+        "mapping key %s already defined" % generate.go_quote(key)
+        for i, key in enumerate(keys)
+        for later in keys[i + 1:]
+        if later == key
+    ]
+
+def _repeated_keys(doc: typing.Any) -> list[str]:
+    """yaml.v3's errors for the keys repeated in the mappings of the JSON document `doc` that it decodes into rules_buf's `BufModule`: the root and, when the root repeats none, its `build` and each of its `modules`, as yaml.v3 refuses such a mapping before decoding it."""
+    errors = _repeats(doc)
+    if errors or not _json_object(doc):
+        return errors
+    for key, value in doc.entries:
+        if key == "build":
+            errors += _repeats(value)
+        elif key == "modules" and type(value) == "list":
+            for m in value:
+                errors += _repeats(m)
+    return errors
+
+def _parse_config(ctx: generate.ConfigureContext, path: str) -> tuple | None:
+    """rules_buf's `parseJsonOrYaml` of the config file `path`, as `(module, error)`, or None when it does not exist.
+
+    The file decodes as JSON when it is a JSON document. When it is not, or when a JSON
+    value has the wrong type for its field, the YAML decoding of the file goes over
+    whatever JSON decoded, as Go decodes both into one struct. yaml.v3 refuses a mapping
+    that repeats a key; `yaml_document` keeps the key's last value, so for a JSON
+    document the repeats come from its JSON entries."""
+    as_json = ctx.extract("json", path)
+    if as_json == None:
+        return None
+    module = _EMPTY_BUF_MODULE
+    if not as_json.error:
+        module, _, type_error = _buf_module(True, as_json.value, module)
+        if not type_error:
+            return (module, None)
+    as_yaml = ctx.extract("yaml", path)
+    if as_yaml.error:
+        return (None, as_yaml.error)
+    repeated = [] if as_json.error else _repeated_keys(as_json.value)
+    if repeated:
+        return (None, "yaml: unmarshal errors:\n  " + "\n  ".join(repeated))
+    module, err, _ = _buf_module(False, as_yaml.value, module)
+    return (module, err)
+
+def _load_module(ctx: generate.ConfigureContext) -> tuple:
+    """rules_buf's `loadDefaultBufModule`: the directory's first config file that exists, as `(module, file name, error)`, the module with `version`, v1's `build.excludes` as `excludes`, and v2's `modules`."""
+    for name in _CONFIG_FILES:
+        parsed = _parse_config(ctx, paths.join(ctx.rel, name))
+        if parsed == None:
+            continue
+        module, err = parsed
+        if err != None:
+            return (None, "", "buf: unable to parse buf config file at %s, err: %s" % (name, err))
+        modules = [{"path": m["path"], "excludes": _items(m["excludes"])} for m in _items(module["modules"])]
+        return ({"version": module["version"], "excludes": _items(module["build"]["excludes"]), "modules": modules}, name, None)
+    return (None, "", None)
+
+def _set_strip_import_prefix(ctx: generate.ConfigureContext) -> None:
+    """At a module root, makes the directory the proto language's `proto_strip_import_prefix` unless it has one, as rules_buf's `loadConfig` sets it."""
+    proto = ctx.other_config("proto")
+    if proto == None:
+        ctx.report("info", "buf: proto language is not enabled; skipping strip_import_prefix configuration")
+        return
+    want = "/" + ctx.rel
+    have = proto.proto_strip_import_prefix or ""
+    if have == "":
+        ctx.set_other_config("proto", "proto_strip_import_prefix", want)
+        have = want
+    if have != want:
+        ctx.report("info", "strip_import_prefix at %s should be %s but is %s" % (ctx.rel, want, have))
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    """rules_buf's `loadConfig`: the nearest config, whether the directory is a module root, and the breaking directives."""
+    module_root = False
+    module, name, err = _load_module(ctx)
+    if err != None:
+        ctx.report("info", "error trying to load default config" + err)
+    if module != None:
+        ctx.data["module"] = module
+        ctx.data["config_pkg"] = ctx.rel
+        ctx.data["config_file"] = labels.new("", ctx.rel, name)
+        module_root = len(module["modules"]) == 0
+    module = ctx.data.get("module")
+    if module != None and module["version"] == "v2":
+        for m in module["modules"]:
+            path = "" if m["path"] == "." else m["path"]
+            if paths.join(ctx.data["config_pkg"], path) == ctx.rel:
+                module_root = True
+                ctx.data["module_config"] = {"path": path, "excludes": m["excludes"]}
+                break
+    ctx.data["module_root"] = module_root
+    if module_root and ctx.rel != "":
+        _set_strip_import_prefix(ctx)
+    for d in ctx.directives:
+        if d.key == "buf_breaking_against":
+            ctx.data["against"] = d.value
+        elif d.key == "buf_breaking_exclude_imports":
+            value = _parse_bool(d.value.strip())
+            if value == None:
+                ctx.report("info", "buf_breaking_exclude_imports directive should be a boolean got: %s" % d.value)
+                value = False
+            ctx.data["exclude_imports"] = value
+        elif d.key == "buf_breaking_mode":
+            mode = d.value.strip().lower() or "module"
+            if mode not in _BREAKING_MODES:
+                ctx.report("info", "error parsing buf_breaking_mode: unknown breaking mode: %s" % generate.go_quote(mode))
+                mode = ""
+            ctx.data["mode"] = mode
+
+def _within_excludes(data: typing.Any, path: str) -> bool:
+    """rules_buf's `isWithinExcludes`: whether a v1 `build.excludes` entry is in `path`, or `path` starts with a v2 module's `excludes` entry."""
+    module = data.get("module")
+    if module == None:
+        return False
+    for exclude in module["excludes"]:
+        if exclude in path:
+            return True
+    for m in module["modules"]:
+        for exclude in m["excludes"]:
+            if path.startswith(exclude):
+                return True
+    return False
+
+def _common_attrs(data: typing.Any, attrs: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    """`attrs` with the `config` and `module` attributes of both kinds."""
+    if data.get("module") != None:
+        attrs["config"] = data["config_file"]
+    module_config = data.get("module_config")
+    if module_config != None and module_config["path"] != "":
+        attrs["module"] = module_config["path"]
+    return attrs
+
+def _breaking_attrs(data: typing.Any, target: str) -> dict[str, typing.Any]:
+    """rules_buf's `generateBreakingRule`."""
+    attrs = {"targets": [":" + target], "against": data.get("against", "")}
+    if not data.get("exclude_imports", True):
+        attrs["exclude_imports"] = False
+    if data.get("mode", "module") == "package":
+        attrs["limit_to_input_files"] = True
+    return _common_attrs(data, attrs)
+
+def _proto_import_paths(ctx: generate.GenerateRulesContext, data: typing.Any) -> list[str]:
+    """rules_buf's `getProtoImportPaths`: the `.proto` files the walk lists at and below the module root, relative to it, depth first in name order, less those a config excludes."""
+    out = []
+    stack = [""]
+    for _ in range(1 << 30):
+        if not stack:
+            break
+        sub = stack.pop()
+        d = ctx.dir(paths.join(ctx.rel, sub))
+        if d == None:
+            continue
+        for f in d.regular:
+            if not f.endswith(".proto"):
+                continue
+            imp = paths.join(sub, f)
+            if not _within_excludes(data, imp):
+                out.append(imp)
+        stack.extend(reversed([paths.join(sub, s) for s in d.subdirs]))
+    return out
+
+def _should_remove(protos: dict[str, bool], rule: generate.Rule) -> bool:
+    """rules_buf's `shouldRemoveSingleTargetBufRule`: whether an existing buf rule of at most one target names no generated `proto_library`."""
+    value = rule.attr("targets")
+    targets = [t for t in value if type(t) == "string"] if type(value) == "list" else []
+    if len(targets) > 1:
+        return False
+    return not (len(targets) == 1 and targets[0].removeprefix(":") in protos)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    """rules_buf's `GenerateRules`: lint and breaking tests for the `proto_library` rules of earlier languages, a module root's breaking test, and stale buf rules emptied."""
+    data = ctx.data
+    if _within_excludes(data, ctx.rel):
+        return
+    mode = data.get("mode", "module")
+    against = data.get("against", "")
+    protos = {}
+    for rule in ctx.other_gen:
+        if rule.kind != "proto_library":
+            continue
+        protos[rule.name] = True
+        ctx.targets.add(LINT, rule.name + "_lint", attrs = _common_attrs(data, {"targets": [":" + rule.name]}))
+        if against == "" or mode == "module":
+            continue
+        ctx.targets.add(BREAKING, rule.name + "_breaking", attrs = _breaking_attrs(data, rule.name))
+    if data.get("module_root", False) and against != "" and mode == "module":
+        ctx.targets.add(
+            BREAKING,
+            "buf_breaking",
+            attrs = _breaking_attrs(data, "buf"),
+            private = {_IMPORTS_KEY: _proto_import_paths(ctx, data)},
+        )
+    if ctx.build_file == None:
+        return
+    for rule in ctx.build_file.rules:
+        if rule.kind == BREAKING and mode == "module":
+            ctx.targets.empty(rule.kind, rule.name)
+        elif rule.kind in [LINT, BREAKING] and _should_remove(protos, rule):
+            ctx.targets.empty(rule.kind, rule.name)
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    """rules_buf's `Resolve`: a module `buf_breaking_test`'s `targets` are the rules that provide its protos, found as the proto language finds them."""
+    if rule.kind != BREAKING or ctx.data.get("mode", "module") != "module":
+        return
+    imports = rule.private(_IMPORTS_KEY)
+    if imports == None:
+        return
+    targets = {}
+    for imp in imports:
+        found = ctx.find("proto", imp, provider = "proto")
+        if not found:
+            found = ctx.finders("proto", imp, provider = "proto")
+        if not found:
+            ctx.report("info", "unable to resolve proto dependency: %s" % imp)
+        for f in found:
+            targets[ctx.relative(f.label)] = True
+    rule.set_attr("targets", sorted(targets.keys()))
+
+def _dependencies_repo(pkg: str) -> str:
+    """rules_buf's `getRepoNameForPath`: the `buf_dependencies` repository of the config in `pkg`."""
+    if pkg == ".":
+        pkg = ""
+    return ("buf_deps_" + pkg.replace("/", "_")).removesuffix("_")
+
+def _find(ctx: generate.RuleContext, lang: str, imp: generate.ImportSpec) -> list[generate.FindResult]:
+    """rules_buf's `CrossResolve`: for a proto import of a proto rule, the label a `resolve` directive of language `buf` gives it, else the conventional rule of the nearest config's `buf_dependencies` repository."""
+    if lang != "proto" or imp.lang != "proto":
+        return []
+    override = ctx.override("buf", imp.imp)
+    if override != None:
+        return [generate.FindResult(override)]
+    d = paths.dir(imp.imp)
+    repo = _dependencies_repo(ctx.data.get("config_pkg", ""))
+    return [generate.FindResult(labels.new(repo, d, naming.rule_name([d], "_proto")))]
+
+_LOAD = "@rules_buf//buf:defs.bzl"
+
+buf = generate.language(
+    name = "buf",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = LINT,
+            loaded_from = _LOAD,
+            match_attrs = ["targets"],
+            non_empty = ["targets"],
+            mergeable = ["config"],
+        ),
+        generate.kind(
+            name = BREAKING,
+            loaded_from = _LOAD,
+            match_attrs = ["targets"],
+            non_empty = ["targets"],
+            mergeable = ["against", "exclude_imports", "limit_to_input_files"],
+            resolve = ["targets"],
+        ),
+        generate.kind(
+            name = DEPENDENCIES,
+            loaded_from = _LOAD,
+            match_attrs = ["name"],
+            non_empty = ["modules"],
+            mergeable = ["modules"],
+        ),
+    ],
+    directives = {
+        "buf_breaking_mode": generate.directive.string(gazelle_prefix = True),
+        "buf_breaking_against": generate.directive.string(gazelle_prefix = True),
+        "buf_breaking_exclude_imports": generate.directive.string(gazelle_prefix = True),
+    },
+    extract = {"json": generate.extract.json_document(), "yaml": generate.extract.yaml_document()},
+    configure = _configure,
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+    find = _find,
+)

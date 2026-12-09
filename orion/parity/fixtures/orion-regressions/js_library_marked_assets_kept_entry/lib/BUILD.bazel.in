@@ -1,0 +1,16 @@
+# The js_library form of js_kind_change_marked_assets_kept_entry: no kind
+# change, but a js_library loses its assets the same way. aspect-gazelle
+# drops the imported, kept other.css; Orion fails (a known difference).
+
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "lib",
+    srcs = ["index.d.ts"],  # keep
+    assets =
+        # keep
+        [
+            "other.css",  # keep
+            "gone.css",
+        ],
+)

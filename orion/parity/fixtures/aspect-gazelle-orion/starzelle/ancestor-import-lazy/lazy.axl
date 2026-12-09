@@ -1,0 +1,44 @@
+"""A `cfg_provider` where `.cfg` files are and a `cfg_consumer` where `.consume` files are, importing the nearest `config` up the tree."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "lazy-cfg"
+
+def _provides(rel: str, files: list[str]) -> list[generate.Symbol]:
+    """What the `config` rule of directory `rel` provides, given the directory's regular files."""
+    if not [f for f in files if f.endswith(".cfg")]:
+        return []
+    return [generate.Symbol(_PROVIDER, paths.join(rel, "config"))]
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.provider:
+        ctx.targets.add("cfg_provider", "config", attrs = {}, provides = _provides(ctx.rel, ctx.files.regular))
+    if ctx.sources.consumer:
+        ctx.targets.add("cfg_consumer", "consumer", attrs = {"cfg": generate.Import(_PROVIDER, "config", ancestor = True)})
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> generate.Indexed | None:
+    """Indexes an existing `config` rule as generating it would."""
+    if rule.kind != "cfg_provider" or rule.name != "config":
+        return None
+    return generate.Indexed(imports = [generate.ImportSpec(s.lang, s.imp) for s in _provides(ctx.rel, ctx.files)])
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ancestor_import_lazy = generate.language(
+    name = "ancestor_import_lazy",
+    api = 0,
+    kinds = [
+        generate.kind(name = "cfg_provider", loaded_from = "@ancestor-lazy-test//:rules.bzl"),
+        generate.kind(name = "cfg_consumer", loaded_from = "@ancestor-lazy-test//:rules.bzl", resolve = ["cfg"]),
+    ],
+    sources = {
+        "provider": generate.match.extensions(".cfg"),
+        "consumer": generate.match.extensions(".consume"),
+    },
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+)

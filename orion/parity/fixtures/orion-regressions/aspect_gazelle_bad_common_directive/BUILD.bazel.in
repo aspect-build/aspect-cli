@@ -1,0 +1,2 @@
+# gazelle:alias_kind //:
+# gazelle:map_kind ts_project my_ts //:my.bzl

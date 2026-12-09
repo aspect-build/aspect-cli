@@ -1,0 +1,14 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# index.ts was removed, so this mapped ts_project becomes a js_library, and
+# the assets gazelle generated for it are removed.
+
+load("//:my.bzl", "my_ts_project")
+
+js_library(
+    name = "lib",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

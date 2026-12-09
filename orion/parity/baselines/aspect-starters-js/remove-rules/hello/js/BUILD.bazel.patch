@@ -1,0 +1,57 @@
+--- a/hello/js/BUILD.bazel
++++ b/hello/js/BUILD.bazel
+@@ -2,6 +2,19 @@
+ load("@aspect_rules_swc//swc:defs.bzl", "swc")
+ load("@aspect_rules_ts//ts:defs.bzl", "ts_config", "ts_project")
+ 
++js_binary(
++    name = "hello",
++    data = [":js"],
++    entry_point = "hello.js",
++    visibility = ["//visibility:public"],
++)
++
++js_test(
++    name = "hello_test",
++    data = [":js_tests"],
++    entry_point = "greet.test.js",
++)
++
+ ts_project(
+     name = "js",
+     srcs = [
+@@ -9,8 +22,6 @@
+         "hello.ts",
+     ],
+     declaration = True,
+-    # SWC transpiles to JS (fast); tsc still type-checks and emits .d.ts.
+-    transpiler = swc,
+     tsconfig = ":tsconfig",
+ )
+ 
+@@ -19,7 +30,6 @@
+     testonly = True,
+     srcs = ["greet.test.ts"],
+     declaration = True,
+-    transpiler = swc,
+     tsconfig = ":tsconfig",
+     deps = [":js"],
+ )
+@@ -28,17 +38,4 @@
+     name = "tsconfig",
+     src = "tsconfig.json",
+     visibility = [":__subpackages__"],
+-)
+-
+-js_binary(
+-    name = "hello",
+-    data = [":js"],
+-    entry_point = "hello.js",
+-    visibility = ["//visibility:public"],
+-)
+-
+-js_test(
+-    name = "hello_test",
+-    data = [":js_tests"],
+-    entry_point = "greet.test.js",
+ )

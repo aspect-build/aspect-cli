@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+EXTRA = ["c.ts"]
+
+ts_project(
+    name = "list_plus_name",
+    srcs = ["a.ts"] + EXTRA,
+)

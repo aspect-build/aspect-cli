@@ -1,0 +1,9 @@
+# Kept assets can't be removed from a ts_project that becomes a js_library.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "b",
+    srcs = ["index.ts"],
+    assets = ["logo.svg"],  # keep
+)

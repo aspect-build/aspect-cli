@@ -1,0 +1,15 @@
+--- a/test/reference/BUILD.bazel
++++ b/test/reference/BUILD.bazel
+@@ -11,12 +11,6 @@
+ go_test(
+     name = "reference_test",
+     srcs = ["reference_test.go"],
+-    data = [
+-        ":testdata",
+-    ],
+-    env = {
+-        "TESTDATA_BIN": "$(rootpath :testdata)",
+-    },
+     deps = [
+         "//:go-zserio",
+         "//testdata/reference_modules:go_core_instantiations",

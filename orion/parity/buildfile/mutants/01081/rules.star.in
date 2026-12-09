@@ -1,0 +1,52 @@
+load("//internal:env.bzl", "write_go_env_file")
+
+def _go_repository_config_impl(ctx):
+    lines = []
+    for importpath, repo_name in ctx.attr.repo_names.items():
+        # gazelle:repository directives allow duplicate names for Bazel modules
+        # that provide multiple Go modules.
+        #
+        # TODO(#2413): change to a JSON format after we drop support
+        # for WORKSPACE mode.
+        #
+        # BUG: module_name, prefix_dir, and possibly other tokens may
+        # contain spaces, and the gazelle:repository directive does not support
+        # quoting. We ignore this for now; changing to JSON should fix this.
+        words = [
+            "# gazelle:repository",
+            "go_repository",
+            "name=" + repo_name,
+            "importpath=" + importpath,
+        ]
+        module_name = ctx.attr.module_names.get(repo_name)
+        if module_name:
+            words.append("module_name=" + module_name)
+        prefix_dir = ctx.attr.prefix_dirs.get(importpath)
+        if prefix_dir:
+            words.append("prefix_dir=" + prefix_dir)
+        build_naming_convention = ctx.attr.build_naming_conventions.get(repo_name)
+        if build_naming_convention: words.append("build_naming_convention=" + build_naming_convention)  # inline
+        lines.append(" ".join(words))
+
+    ctx.file("WORKSPACE", "\n".join(lines))
+
+    # Gazelle reads WORKSPACE, but go_repository must not watch the whole file:
+    # an unrelated module change would refetch every repository. Instead, these
+    # files contain just the records that can affect each indexed prefix.
+    # go_repository watches the files for the imports and visibility prefixes
+    # Gazelle consulted. Their contents are not parsed; they only need to change
+    # when the matching records change, including renames and naming conventions.
+    for prefix, indices in repository_config_inputs(ctx.attr.repo_names).items():
+        ctx.file(repository_config_input_path(prefix), "\n".join([lines[i] for i in indices]))
+    write_go_env_file(ctx, ctx.attr.go_env)
+    ctx.file("BUILD.bazel", "exports_files(['WORKSPACE', 'config.json', 'go.env', 'go_env.bzl', 'go_tools.bzl'])")
+    ctx.file("go_env.bzl", content = "GO_ENV = " + repr(ctx.attr.go_env))
+    ctx.file("go_tools.bzl", content = "GO_TOOLS = {{k: Label(v) for k, v in {}.items()}}".format(
+        repr(ctx.attr.tool_targets),
+    ))
+
+    # For use by @rules_go//go.
+    ctx.file("config.json", content = json.encode_indent({
+        "go_env": ctx.attr.go_env,
+        "dep_files": ctx.attr.dep_files,
+    }))

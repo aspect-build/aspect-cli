@@ -1,0 +1,33 @@
+﻿
+std_package_list = rule(
+    implementation = _std_package_list_impl,
+
+    
+    attrs = {
+        "out": attr.output(mandatory = True),
+        "_gen_std_package_list"  # note
+: attr.label(
+            default  # #
+ = "//language/go/gen_std_package_list",
+            cfg = "exec",
+            executable = True,
+        ),
+        "_go_context_data"  # TODO: x
+: attr.label(
+            default  # c375
+ = "@io_bazel_rules_go//:go_context_data",
+        ),
+
+    
+    } | CGO_ATTRS,
+    fragments = CGO_FRAGMENTS,
+    toolchains = ["@io_bazel_rules_go//go:toolchain"] + CGO_TOOLCHAINS,
+)
+load(
+    "@io_bazel_rules_go//go/private:context.bzl",
+    "CGO_ATTRS",
+    "CGO_FRAGMENTS",
+    "CGO_TOOLCHAINS",
+)
+
+

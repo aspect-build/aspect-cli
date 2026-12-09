@@ -65,10 +65,21 @@ const DEFAULT_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::f
 const QUERY_METHOD: &str = "QUERY";
 
 impl Http {
-    /// The client behind `ctx.http()`. It honours the proxy environment
-    /// variables, except in this crate's tests, whose requests go to local
-    /// servers whatever proxy the host sets.
+    /// The client behind `ctx.http()`, as [`Http::builder`] sets it up.
     pub fn new() -> Self {
+        Self {
+            client: Self::builder()
+                .build()
+                .expect("failed to build the http client"),
+        }
+    }
+
+    /// A builder of the client behind `ctx.http()`, for requests made from
+    /// Rust: it follows up to 10 redirects and has the read and connect
+    /// timeouts above. It honours the proxy environment variables, except
+    /// in this crate's tests, whose requests go to local servers whatever
+    /// proxy the host sets.
+    pub(crate) fn builder() -> reqwest::ClientBuilder {
         let builder = reqwest::Client::builder()
             .user_agent("AXL-Runtime")
             // This is the default but lets be explicit.
@@ -77,9 +88,7 @@ impl Http {
             .connect_timeout(DEFAULT_HTTP_CONNECT_TIMEOUT);
         #[cfg(test)]
         let builder = builder.no_proxy();
-        Self {
-            client: builder.build().expect("failed to build the http client"),
-        }
+        builder
     }
 }
 

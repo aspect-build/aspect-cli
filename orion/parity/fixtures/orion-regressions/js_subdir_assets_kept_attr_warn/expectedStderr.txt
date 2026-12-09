@@ -1,0 +1,3 @@
+Warning: Failed to validate dependencies for target "//:root":
+
+Import "./img/logo.svg" from "main.ts": //:root's kept assets don't hold img/logo.svg; add it to //:root's assets

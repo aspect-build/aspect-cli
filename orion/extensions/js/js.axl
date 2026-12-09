@@ -1,0 +1,2053 @@
+"""Generates `ts_project`, `js_library`, `ts_config`, `npm_package`, `npm_link_all_packages` and `ts_proto_library` rules and resolves their imports: a port of aspect-gazelle's JS language (Apache 2.0).
+
+State that aspect-gazelle keeps for the whole run lives here in four places:
+
+- `ctx.data`, inherited top-down: the directory's configuration (`cfg`), the
+  configurations of its package and every package above it, root first
+  (`package_cfgs`), the pnpm projects of the lockfiles read so far (`pnpm`),
+  the tsconfig files registered in the directory and above it (`tsconfigs`),
+  the nearest `package.json` (`pkg`) and every directory above with one
+  (`pkg_dirs`).
+- The index: each source rule provides its files' import paths and its
+  `declare module` names (`js_module_types`), each symbol naming its file,
+  so a rule that the merge leaves without the file does not provide it
+  (`generate.Symbol(..., file = ...)`), and an import of the file fails
+  validation naming that rule (`ctx.find_lacking`); every file of a directory
+  provides its own import paths (`js_files`), so a raw file reference
+  resolves to the file's label, and each `package_json` library provides its
+  file's (`js_package_json`).
+- Contributions to the package above: the `package.json` libraries a
+  package's `ts_config` rules need (`package_json_request`), and the
+  directories this run regenerates (`tsconfig_regenerated`), where aspect-gazelle
+  keeps `usedPackageJsonDirs` and `tsConfigRegeneratedRels`.
+- Private rule data (`_js`): what `resolve` needs of a generated rule.
+
+Each import records its class, decided from its spelling before any lookup
+(`_specifier_class`: a file path, a package, or a `package.json` subpath
+import), and its origin: parsed from the target's own sources, declared by a
+directive, or read from a configuration file. Each class resolves through a
+chain of its own (`_resolve_import`), and asks for the directories that chain
+looks in to be indexed: a file path is never read as an npm package. Its
+identity is its class, mode, origin and name, and the statements of one
+identity merge into one import whatever their order (`_add_import`). Only an
+import parsed from the target's own sources makes a file of the package one
+of the target's sources, a file of a subdirectory that is not a package too
+(`_package_subdir_file`) unless another rule of the package holds it
+(`_held_files`). Such an import of a file of another package resolves only
+to a rule there that holds it, never to the raw file, which `deps` do not
+take (`_OTHER_PACKAGE`), and is reported unless the merge keeps the
+importer's `deps` as they are (`_deps_kept`) or the importer keeps an
+entry naming the file (`_keeps_file`). A `js_import ... nearest`
+import is a path relative to each directory from the rule's package up to
+the root, and resolves to the nearest provider.
+
+Each rule asks for the directories its imports may live in with
+`ctx.index_dirs`, as aspect-gazelle's `RelsToIndex`, so lazy indexing reaches
+pnpm workspace references, `package.json` subpath and self-reference targets
+and tsconfig `paths`.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", _chain = "resolution")
+load(
+    "./config.axl",
+    "DIRECTIVES",
+    "LIBRARY",
+    "PROTO_VAR",
+    "REFLECTED_ATTRS",
+    "ROOT_DIR_VAR",
+    "TESTS",
+    "asset_globs",
+    "child",
+    "go_quote",
+    "is_import_ignored",
+    "render_npm_package_name",
+    "render_source_target_name",
+    "render_tsconfig_name",
+    "resolution",
+    "source_globs",
+    "tsconfig_enabled",
+    "tsconfig_ignored",
+    _apply_directives = "apply_directives",
+    _root_config = "root",
+)
+load("./node.axl", "node")
+load("./pnpm.axl", "pnpm")
+load("./tsconfig.axl", "tsconfig")
+
+LANG = "js"
+FILES_LANG = "js_files"
+MODULE_TYPES_LANG = "js_module_types"
+PACKAGE_JSON_LANG = "js_package_json"
+PACKAGE_JSON_REQUEST = "package_json_request"
+TSCONFIG_REGENERATED = "tsconfig_regenerated"
+INFO_KEY = "_js"
+PACKAGE_JSON = "package.json"
+SOURCE_KINDS = ["ts_project", "js_library", "ts_proto_library"]
+
+def _is_transpiled_ext(ext: str) -> bool:
+    return ext in [".ts", ".cts", ".mts", ".tsx", ".jsx"]
+
+def _is_source_ext(ext: str) -> bool:
+    return ext in [".ts", ".cts", ".mts", ".tsx", ".jsx", ".js", ".cjs", ".mjs"]
+
+def _is_implicit_ext(ext: str) -> bool:
+    return ext in [".ts", ".tsx", ".js", ".jsx"]
+
+def _is_tsx_ext(ext: str) -> bool:
+    return ext in [".tsx", ".jsx"]
+
+def _is_declaration(f: str) -> bool:
+    return f.endswith(".d.ts") or f.endswith(".d.mts") or f.endswith(".d.cts")
+
+def _is_transpiled_file(f: str) -> bool:
+    return _is_transpiled_ext(paths.ext(f)) and not _is_declaration(f)
+
+def _is_data_ext(ext: str) -> bool:
+    return ext == ".json"
+
+def _js_ext(ext: str) -> str:
+    if ext in [".ts", ".tsx", ".jsx"]:
+        return ".js"
+    if ext == ".cts":
+        return ".cjs"
+    if ext == ".mts":
+        return ".mjs"
+    if ext in [".js", ".cjs", ".mjs", ".json"]:
+        return ext
+    return ".js"
+
+def _dts_ext(ext: str) -> str:
+    if ext == ".cts":
+        return ".d.cts"
+    if ext == ".mts":
+        return ".d.mts"
+    return ".d.ts"
+
+def _import_paths(p: str) -> list[str]:
+    """`toImportPaths`: every path the file `p` can be imported as. A transpiled source `x.ts` is importable by its own path, as TypeScript's `allowImportingTsExtensions`, Node.js type stripping and bundlers accept, and by the paths of the files it emits: `x.js`, `x.d.ts` and, where the extension is implicit, `x`. A declaration file `x.d.ts` is importable by its own path and by those of the JavaScript it declares. An index file is also importable by its directory."""
+    ext = paths.ext(p)
+    no_ext = p[:len(p) - len(ext)]
+    out = []
+    if _is_declaration(p):
+        no_ext = no_ext[:len(no_ext) - 2]
+        out.append(p)
+        out.append(no_ext + _js_ext(ext))
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    elif _is_transpiled_ext(ext):
+        out.append(p)
+        out.append(no_ext + _js_ext(ext))
+        out.append(no_ext + _dts_ext(ext))
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    elif _is_source_ext(ext):
+        out.append(p)
+        if _is_implicit_ext(ext):
+            out.append(no_ext)
+        if no_ext.endswith("/index"):
+            out.append(no_ext[:len(no_ext) - len("/index")])
+    else:
+        out.append(p)
+    return out
+
+def _strip_query(imp: str) -> str:
+    for i in range(1, len(imp)):
+        if imp[i] in "?#":
+            return imp[:i]
+    return imp
+
+def _import_spec_path(absolute_base: str, import_from: str, imp: str) -> str:
+    """`toImportSpecPath`: an import as a path relative to the repository root, or as written for a package."""
+    imp = _strip_query(imp)
+    if imp == "":
+        return imp
+    if "://" in imp:
+        return imp
+    import_dir = import_from[:import_from.rfind("/") + 1]
+    if imp[0] == "/":
+        trimmed = imp.lstrip("/")
+        if absolute_base == ".":
+            return paths.clean(import_dir + trimmed)
+        if absolute_base != "":
+            return paths.join(absolute_base, trimmed)
+        return paths.clean(trimmed)
+    if imp[0] == "." or absolute_base == ".":
+        return paths.clean(import_dir + imp)
+    return paths.clean(imp)
+
+# An import is a list `[imp, path, src, tag]` (`_new_import`), indexed by these. Every rule keeps its imports in its private data until it resolves, so an import is as small as it can be: its class, origin, mode and flags share one int, the `tag`.
+_IMP = 0
+_PATH = 1
+_SRC = 2
+_TAG = 3
+
+# Specifier classes, the low bits of a tag: what an import names, decided from its spelling before any lookup (see `_specifier_class`).
+FILE = 0
+PACKAGE = 1
+SUBPATH = 2
+_CLASS_BITS = 3
+
+# Import origins: where an import comes from. Only a `SOURCE` import, parsed from the target's own sources, may make a file of the package one of the target's sources.
+SOURCE = 0
+CONFIG = 4
+DECLARED = 8
+_ORIGIN_BITS = 12
+
+# A `js_import ... nearest` import: a path relative to each directory tried.
+_NEAREST = 16
+
+# The bits that make an import's identity, laid out so that their value orders imports as aspect-gazelle does: a `nearest` import after a plain one, then by origin, then by class.
+_IDENTITY_BITS = 31
+
+# The statements an import comes from, one bit each: an import or require, JSX or a `url()` reference; `js_assets` names each. An import from no statement, such as the `react` a tsconfig's `jsx` implies, has none.
+_IMPORT = 32
+_JSX = 64
+_URL = 128
+_KIND_BITS = 224
+
+# An import that may resolve to nothing without an error.
+_OPTIONAL = 256
+
+# A tsconfig `types` entry, which adds only its `@types` package when it has one.
+_TYPES_ONLY = 512
+
+# A `SOURCE` import of a file that would be one of the target's sources were it in the target's package, but that is in another (`_package_subdir_file`): only a rule there can provide it.
+_OTHER_PACKAGE = 1024
+
+# What a `js_import` declaration names as its importer in messages.
+DECLARED_SOURCE = "# gazelle:js_import"
+
+def _specifier_class(written: str, absolute_base: str = "") -> int:
+    """The class of an import written as `written` and read as `_import_spec_path` reads it with `absolute_base`: `FILE` for a path, relative (`./x`, `../x`, `.x`), absolute (`/x`), or any reference read relative to the importer (`absolute_base` `"."`); `SUBPATH` for a `package.json` subpath import (`#x`); `PACKAGE` for anything else, a bare specifier naming an npm package, a module a tsconfig maps or an ambient module, and a URL, which aspect-gazelle also looks up as a bare specifier."""
+    if "://" in written:
+        return PACKAGE
+    if absolute_base == "." or written.startswith(".") or written.startswith("/"):
+        return FILE
+    if node.is_subpath_import(written):
+        return SUBPATH
+    return PACKAGE
+
+def _new_import(imp: str, import_path: str, source_path: str, tag: int) -> list:
+    """An import: `imp`, what it names (a workspace path for a `FILE`, the specifier for a `PACKAGE` or `SUBPATH`, a path relative to each directory tried for a `nearest` one); `path`, the spelling written, which messages and tsconfig mappings see; `src`, the file or directive it comes from; and `tag`, its class, origin and flags, or'd together."""
+    return [imp, import_path, source_path, tag]
+
+def _class_of(i: list) -> int:
+    return i[_TAG] & _CLASS_BITS
+
+def _collects_file(cfg: dict[str, typing.Any], i: list, f: str) -> bool:
+    """Whether import `i`, parsed from the target's own sources, makes `f`, a file it names that is not a source of the package, one of the target's sources: a data file always, any other when `_collects_asset`."""
+    return _is_data_ext(paths.ext(f)) or _collects_asset(cfg, i)
+
+def _collects_asset(cfg: dict[str, typing.Any], i: list) -> bool:
+    """Whether import `i` makes a data file it names one of the target's sources: it comes from a statement whose kind `js_assets` allows, or from no statement."""
+    kinds = i[_TAG] & _KIND_BITS
+    if not kinds:
+        return True
+    for bit, name in ((_IMPORT, "import"), (_JSX, "jsx"), (_URL, "url")):
+        if kinds & bit and cfg["assets"][name]:
+            return True
+    return False
+
+def _add_import(imports: dict[typing.Any, list], i: list) -> None:
+    """Adds `i` to `imports`, keyed by its identity: its class, mode, origin and name. A name alone collapses distinct imports: a parsed `./jquery` at the root and a parsed `jquery` both name `jquery`. Imports of one identity merge whatever their order: the import comes from every statement either comes from, and is optional or types-only only when both are. It keeps the first one's spelling and importer."""
+    k = (i[_TAG] & _IDENTITY_BITS, i[_IMP])
+    first = imports.get(k)
+    if first == None:
+        imports[k] = i
+        return
+    a, b = first[_TAG], i[_TAG]
+    tag = ((a | b) & (_IDENTITY_BITS | _KIND_BITS)) | (a & b & (_OPTIONAL | _TYPES_ONLY))
+    if tag != a:
+        imports[k] = _new_import(first[_IMP], first[_PATH], first[_SRC], tag)
+
+def _sorted_imports(imports: dict[typing.Any, list]) -> list[list]:
+    """`imports` in resolution order: by name, then by the identity bits of the tag (`_IDENTITY_BITS`)."""
+    return sorted(imports.values(), key = lambda i: (i[_IMP], i[_TAG] & _IDENTITY_BITS))
+
+# Configuration
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    parent = ctx.data.get("cfg")
+    cfg = _root_config() if parent == None else child(parent, ctx.rel)
+    _apply_directives(ctx, cfg, ctx.directives)
+    cfg["build_file_names"] = list(ctx.build_file_names)
+    ctx.data["cfg"] = cfg
+    ctx.data["package_cfgs"] = ctx.data.get("package_cfgs", []) + [cfg]
+    rel = ctx.rel
+    if rel == cfg["lock_rel"] and ctx.has_file(paths.join(cfg["lock_rel"], cfg["lock_path"])):
+        lockfile = paths.join(cfg["lock_rel"], cfg["lock_path"])
+        lock = ctx.extract("lock", lockfile)
+        if lock == None:
+            fail("failed to read lockfile %s: no such file" % go_quote(lockfile), code = "lockfile-unreadable")
+        if lock.error:
+            fail("failed to read lockfile %s: %s" % (go_quote(lockfile), lock.error), code = "lockfile-unreadable")
+        state = dict(ctx.data.get("pnpm", {}))
+        pnpm.add_lockfile(state, lockfile, lock.projects, "", cfg["npm_link_all_name"])
+        ctx.data["pnpm"] = state
+    if ctx.has_file(paths.join(rel, PACKAGE_JSON)):
+        doc = ctx.extract("json", paths.join(rel, PACKAGE_JSON))
+        parsed = {"error": doc.error} if doc.error else node.parse_package_json(doc.value)
+        ctx.data["pkg"] = {"rel": rel, "json": parsed}
+        ctx.data["pkg_dirs"] = ctx.data.get("pkg_dirs", []) + [rel]
+    registered = []
+    for group in sorted(cfg["group_tsconfigs"].keys()):
+        tc = cfg["group_tsconfigs"][group]
+        if tc["file"] == "" or not ctx.has_file(paths.join(rel, tc["file"])):
+            continue
+        config = _load_tsconfig(ctx, paths.join(rel, tc["file"]))
+        registered.append({"rel": rel, "group": group, "file": tc["file"], "config": config})
+    if registered:
+        ctx.data["tsconfigs"] = ctx.data.get("tsconfigs", []) + registered
+
+def _load_tsconfig(ctx, path: str) -> typing.Any:
+    state = ctx.data.get("pnpm", {})
+
+    def resolver(dir, ext):
+        possible = []
+        if tsconfig.is_relative(ext):
+            possible.append(paths.join(dir, ext))
+        project = pnpm.project_of(state, "" if dir == "." else dir)
+        if project != None:
+            pkg, sub = node.parse_import_path(ext)
+            if pkg != "":
+                ref = pnpm.local_references(state, project).get(pkg)
+                if ref != None:
+                    possible.append(paths.join(ref, sub))
+        return possible
+
+    config, err = tsconfig.parse(lambda p: ctx.extract("json", p), resolver, path)
+    if config == None:
+        ctx.report("info", "Failed to parse tsconfig file %s: %s" % (path, err), path = path, code = "tsconfig-unparsable", plain = True)
+    return config
+
+def _within(rel: str, dir: str) -> bool:
+    """Whether `rel` is `dir` or above it."""
+    return rel == "" or rel == dir or dir.startswith(rel + "/")
+
+def _find_config(data: dict[str, typing.Any], group: str, dir: str | None = None) -> tuple:
+    """`FindConfig` from `dir`, the directory or one above it: `(anchor_rel, config_rel, config)`, the nearest tsconfig of the group, else the nearest default."""
+    if dir == None:
+        dir = data["cfg"]["rel"]
+    found = None
+    default = None
+    for r in reversed(data.get("tsconfigs", [])):
+        if r["config"] == None or not _within(r["rel"], dir):
+            continue
+        if group != "" and r["group"] == group:
+            found = r
+            break
+        if r["group"] == "" and default == None:
+            default = r
+            if group == "":
+                break
+    if found == None:
+        found = default
+    if found == None:
+        return "", "", None
+    config_rel = found["rel"]
+    anchor = config_rel
+    for p in reversed(data.get("pkg_dirs", [])):
+        if _within(p, dir):
+            if _within(config_rel, p):
+                anchor = p
+            break
+    return anchor, config_rel, found["config"]
+
+def _expand_paths(data: dict[str, typing.Any], group: str, from_path: str, written: str) -> list[str]:
+    """`TsWorkspace.ExpandPaths`: the workspace paths the tsconfig of the directory of `from_path` maps `written`, an import as written in that file, to, each read as a path (`toExpandedImportSpecPath`): a leading `.` is part of a name such as `.gen`, never relative to the importer."""
+    _, _, c = _find_config(data, group, _rel_dir(from_path))
+    if c == None:
+        return []
+    return [_import_spec_path("", "", p) for p in tsconfig.expand_paths(c, from_path, written)]
+
+# Generation
+
+def _parse_result(ctx, extracted: typing.Any, cfg: dict[str, typing.Any], source_path: str, state: dict[str, typing.Any], origin: int = SOURCE) -> dict[str, typing.Any]:
+    """`collectImports`: a file's imports as statements of `origin`, its `declare module` names and its syntax errors."""
+    result = {"imports": [], "modules": [], "errors": []}
+    if extracted == None:
+        return result
+    result["modules"] = list(extracted.modules)
+    result["errors"] = list(extracted.errors)
+
+    def process(imports, absolute_base, kind):
+        for raw in imports:
+            imp = _strip_query(raw)
+            if imp == "" or is_import_ignored(cfg, imp):
+                continue
+            result["imports"].append(_new_import(_import_spec_path(absolute_base, source_path, imp), imp, source_path, _specifier_class(imp, absolute_base) | origin | kind))
+
+    process(extracted.imports, "", _IMPORT)
+    if cfg["assets"]["jsx"]:
+        base = ""
+        project = pnpm.project_of(state, source_path)
+        if project != None:
+            base = project
+        process(extracted.jsx_imports, base, _JSX)
+    if cfg["assets"]["url"]:
+        process(extracted.url_imports, ".", _URL)
+    return result
+
+def _classifier(cfg: dict[str, typing.Any], group_configs: dict[str, typing.Any], globs_of: typing.Callable) -> list[typing.Any]:
+    entries = []
+    for g in reversed(cfg["targets"]):
+        sources = globs_of(g)
+        if not sources:
+            continue
+        root_dir = "."
+        c = group_configs[g["name"]]["config"]
+        if c != None:
+            root_dir = tsconfig.root_dir_relative(c["config_dir"], c["root_dir"], cfg["rel"])
+        for expr in sources:
+            if ROOT_DIR_VAR in expr:
+                expr = paths.clean(expr.replace(ROOT_DIR_VAR, root_dir, 1))
+            entries.append((g, expr))
+    return entries
+
+def _classify(entries: list[typing.Any], f: str) -> typing.Any:
+    for g, expr in entries:
+        if generate.glob.matches(expr, f):
+            return g
+    return None
+
+def _existing(ctx: generate.GenerateRulesContext, name: str) -> generate.Rule | None:
+    if ctx.build_file == None:
+        return None
+    for r in ctx.build_file.rules:
+        if r.name == name:
+            return r
+    return None
+
+def _package_name(ctx: generate.GenerateRulesContext) -> str:
+    """`toDefaultTargetName`: the directory's name, or the repository's at the root."""
+    if ctx.rel == "":
+        return ctx.repo_name or "root"
+    return paths.base(ctx.rel)
+
+def _relative_label(rel: str, pkg: str, name: str) -> str:
+    """A label of package `pkg` as written in package `rel`."""
+    if pkg == rel:
+        return ":" + name
+    if name == paths.base(pkg) and pkg != "":
+        return "//" + pkg
+    return "//%s:%s" % (pkg, name)
+
+def _provide_files(ctx: generate.GenerateRulesContext) -> None:
+    """`collectFileLabels`: index every file of the directory by the paths it can be imported as. A declaration file keeps a path; otherwise the last file wins."""
+    owner = {}
+    for f in list(ctx.files.generated) + list(ctx.files.regular):
+        for imp in _import_paths(paths.join_pkg(ctx.rel, f)):
+            existing = owner.get(imp)
+            if existing != None and _is_declaration(existing):
+                if _is_declaration(f) and existing != f:
+                    fail("Duplicate file label %s from %s and %s" % (go_quote(imp), existing, f), code = "duplicate-file-label")
+                continue
+            owner[imp] = f
+    by_file = {}
+    for imp, f in owner.items():
+        by_file.setdefault(f, []).append(generate.Symbol(FILES_LANG, imp))
+    for f in sorted(by_file.keys()):
+        ctx.targets.provide(f, by_file[f])
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    _provide_files(ctx)
+    cfg = ctx.data["cfg"]
+    if not cfg["enabled"]:
+        return
+    state = ctx.data.get("pnpm", {})
+    if pnpm.is_project(state, ctx.rel):
+        ctx.targets.add("npm_link_all_packages", cfg["npm_link_all_name"])
+        _index_dirs(ctx, [cfg["lock_rel"]] + sorted(pnpm.local_references(state, ctx.rel).values()))
+    source_rules = _add_source_rules(ctx, cfg, state)
+    _add_tsconfig_rules(ctx, cfg, source_rules)
+    if cfg["proto_mode"] == "enabled":
+        _add_ts_proto_rules(ctx, cfg, state)
+
+def _matching_files(files: list[str]) -> typing.Callable:
+    """`expandGlob` over `files`: a function of a `generate.Expr`'s `glob` giving the files it matches, as doublestar matches its patterns and excludes."""
+
+    def expand(g):
+        return [f for f in files if [p for p in g.patterns if generate.glob.matches(p, f)] and not [p for p in g.excludes if generate.glob.matches(p, f)]]
+
+    return expand
+
+def _bazel_glob(ctx) -> typing.Callable:
+    """A function of a `generate.Expr`'s `glob` giving the files Bazel's `glob()` expands it to in the package (`ctx.glob`): its whole tree, a subdirectory with no BUILD file included, or None for a pattern Bazel rejects."""
+    return lambda g: ctx.glob(g.patterns, exclude = g.excludes)
+
+def _expand_srcs(value: typing.Any, expand_glob: typing.Callable) -> list[str] | None:
+    """`ExpandSrcs`: the files a `srcs` value names, lists and `+` expanded and each `glob()` by `expand_glob` (`_matching_files`, `_bazel_glob`), label references left out; or None for another value, which aspect-gazelle logs only at its Info and Debug levels, hidden by default, or a glob `expand_glob` can't expand."""
+    out = []
+    work = [value]
+    for _ in range(100000):
+        if not work:
+            return out
+        v = work.pop(0)
+        if type(v) == "generate.Expr":
+            if v.list != None:
+                v = v.list
+            elif v.concat != None:
+                work = v.concat + work
+                continue
+            elif v.glob != None:
+                matched = expand_glob(v.glob)
+                if matched == None:
+                    return None
+                out.extend(matched)
+                continue
+            else:
+                return None
+        if type(v) != "list":
+            return None
+        for s in v:
+            if type(s) != "string" or s.startswith(":") or s.startswith("//") or (s.startswith("@") and "//" in s):
+                continue
+            out.append(s)
+    return out
+
+def _attr_strings(rule: generate.Rule, key: str) -> list[str] | None:
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or None for any other value."""
+    value = rule.expr(key)
+    if type(value) == "generate.Expr":
+        value = value.list
+    if type(value) != "list":
+        return None
+    return [v for v in value if type(v) == "string"]
+
+def _srcs_pinned(r: generate.Rule) -> bool:
+    """`srcsArePinned`: `srcs` is not a list expression, or its assignment is marked `# keep`. Stricter than the merge, which replaces a name such as `SRCS` and merges platform `select()`s."""
+    o = r.ownership("srcs")
+    if o == None:
+        return False
+    return o.kept_by == "attr" or r.expr("srcs").list == None
+
+def _kept_srcs(r: generate.Rule) -> list[str]:
+    """`keptSrcs`: the strings marked `# keep` of `srcs`, a list unless pinned."""
+    o = r.ownership("srcs")
+    return [e for e in o.kept_entries if type(e) == "string"] if o != None else []
+
+def _group_map_key(group: dict[str, typing.Any] | None) -> str | None:
+    """The `map_kind_key` of a group's rules: the key of the group `map_kind` in effect, or None when none maps it or a reset does."""
+    m = group["kind_map"] if group != None else None
+    return m["key"] if m != None and m["kind"] != None else None
+
+def _group_kinds(ctx: generate.GenerateRulesContext, group: dict[str, typing.Any] | None) -> list[str]:
+    """Every kind a group `map_kind` of `group` named here or above, and the kind the `map_kind` chain in effect renames each to, whose existing rules of the group's name are the group's."""
+    if group == None or group["kind_map"] == None:
+        return []
+    out = []
+    for kind in group["kind_map"]["kinds"]:
+        out.extend(_kind_chain(ctx, kind))
+    return out
+
+def _kind_chain(ctx: generate.GenerateRulesContext, kind: str) -> list[str]:
+    """`kind`, then each kind the `map_kind` chain in effect renames it to in turn, up to the chain's end or the first kind it repeats."""
+    out = []
+    for _ in range(100):
+        if kind in out:
+            break
+        out.append(kind)
+        kind = ctx.map_kind(kind) or kind
+    return out
+
+def _remove_rule(ctx: generate.GenerateRulesContext, name: str, group: dict[str, typing.Any] | None = None) -> None:
+    """`RemoveRule`: mark an existing rule named `name` empty when its kind is a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included, as `_check_collision` reads it. The empty rule follows the whole chain (`change_kind`, whose kind-change step leaves the rule as it is, as it already merges as the chain's end), so it matches the rule `map_kind` renames to that end. aspect-gazelle takes only the first step, so under a chain of two or more steps it leaves the rule in place. A rule of one of `group`'s kinds (`_group_kinds`) is emptied as the group's rule, renamed by the group's key, after the kind-change step gives it the group's kind when the group maps to another now."""
+    r = _existing(ctx, name)
+    if r == None:
+        return
+    if r.kind in _group_kinds(ctx, group):
+        ctx.targets.empty("ts_project", name, map_kind_key = _group_map_key(group), change_kind = True)
+        return
+    for kind in sorted(SOURCE_KINDS):
+        chain = _kind_chain(ctx, kind)
+        if r.kind in (chain[1:] or chain):
+            ctx.targets.empty(kind, name, change_kind = True)
+            return
+
+def _add_source_rules(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> dict[str, str]:
+    """`addSourceRules`: a source rule for each group with sources, and the `npm_package` target when the package has one; returns the name of each group's rule, by group."""
+    group_configs = {}
+    for g in cfg["targets"]:
+        anchor, config_rel, c = _find_config(ctx.data, g["name"])
+        group_configs[g["name"]] = {"rel": anchor if cfg["tsconfig_package_deps"] else config_rel, "config": c}
+    classify_file = _classifier(cfg, group_configs, source_globs)
+    classify_asset = _classifier(cfg, group_configs, asset_globs)
+    source_groups = {}
+    generated_groups = {}
+    asset_groups = {}
+    data_files = []
+
+    def process(groups, f):
+        if f not in cfg["build_file_names"]:
+            g = _classify(classify_file, f)
+            if g != None:
+                groups.setdefault(g["name"], {})[f] = True
+                return
+            g = _classify(classify_asset, f)
+            if g != None:
+                asset_groups.setdefault(g["name"], {})[f] = True
+                return
+        data_files.append(f)
+
+    for f in ctx.files.regular:
+        process(source_groups, f)
+    for f in ctx.files.generated:
+        process(generated_groups, f)
+
+    is_package = pnpm.is_project(state, ctx.rel)
+    mode = cfg["npm_package_mode"]
+    has_package_target = is_package and (mode == "enabled" or (mode == "referenced" and pnpm.is_referenced(state, ctx.rel)))
+    package_name = _package_name(ctx)
+    walkable = {f: True for f in ctx.files.regular}
+    sources_by_path = {s.path: s for s in ctx.sources.js}
+    names = {g["name"]: render_source_target_name(cfg, g["name"], package_name, has_package_target) for g in cfg["targets"]}
+    held = {"own": names.values(), "files": None}
+    grouped = {}
+    for g in cfg["targets"]:
+        if source_groups.get(g["name"]) or generated_groups.get(g["name"]):
+            for groups in (source_groups, generated_groups, asset_groups):
+                grouped.update(groups.get(g["name"], {}))
+    source_rules = {}
+    for g in cfg["targets"]:
+        name = names[g["name"]]
+        existing = _existing(ctx, name)
+        managed = existing != None and (existing.kind in SOURCE_KINDS or existing.kind in _group_kinds(ctx, g))
+        pinned = managed and _srcs_pinned(existing)
+        srcs = []
+        gen_srcs = []
+        if pinned:
+            srcs = [s for s in _expand_srcs(existing.attr("srcs"), _matching_files(ctx.files.regular)) or [] if s in walkable]
+        else:
+            src_set = dict(source_groups.get(g["name"], {}))
+            gen_set = generated_groups.get(g["name"], {})
+            if managed:
+                for kept in _kept_srcs(existing):
+                    if kept not in src_set and kept not in gen_set and kept in walkable:
+                        src_set[kept] = True
+            srcs = sorted(src_set.keys())
+            gen_srcs = sorted(gen_set.keys())
+        if not srcs:
+            if not pinned:
+                _remove_rule(ctx, name, g)
+            continue
+        gc = group_configs[g["name"]]
+        rule_name = _add_project_rule(ctx, cfg, state, gc["rel"], gc["config"], g, name, srcs, gen_srcs, sorted(asset_groups.get(g["name"], {}).keys()), data_files, held, grouped, sources_by_path)
+        source_rules[g["name"]] = rule_name
+    if has_package_target:
+        src_label = None
+        if LIBRARY in source_rules:
+            src_label = ":" + source_rules[LIBRARY]
+        _add_package_rule(ctx, cfg, package_name, data_files, src_label)
+    return source_rules
+
+def _held_files(ctx: generate.GenerateRulesContext, held: dict[str, typing.Any]) -> dict[str, bool]:
+    """The workspace paths of the files the package's rules hold, kept in `held["files"]` and filled in on first use, as only an import of a subdirectory's file asks: what each existing rule the index reads as a `ts_project` or `js_library` is indexed as providing (`_rule_provides`), but for the rules named in `held["own"]`, those the run generates here, whose contents it decides. The index reads a rule by the kind the merge renames it to (`_merged_kind`, `_indexed_as_source`), so a rule holds a file here exactly when the index records it as holding the file, on this run and the next. The merge leaves the others as they are, so the index holds what they list. `_add_project_rule` adds what each group's rule collects and holds once merged."""
+    if held["files"] != None:
+        return held["files"]
+    files = {}
+    held["files"] = files
+    if ctx.build_file == None:
+        return files
+    own = {n: True for n in held["own"]}
+    for r in ctx.build_file.rules:
+        if r.name not in own and _indexed_as_source(ctx, _merged_kind(ctx, r.kind)):
+            for p in _rule_provides(ctx, r) or []:
+                files[p.imp] = True
+    return files
+
+def _merged_kind(ctx: generate.GenerateRulesContext, kind: str) -> str:
+    """The kind the merge renames an existing rule of `kind` to, as the core's `lookup_map_kind` follows the chain of `map_kind` steps: its end, or `kind` itself when no directive maps it or the chain loops (a kind mapped to itself after the first step included), which leaves the rule as it is."""
+    seen = {}
+    k = kind
+    for _ in range(1000):
+        m = ctx.map_kind(k)
+        if m == None:
+            return k
+        if m in seen:
+            return kind
+        seen[m] = True
+        if m == k:
+            return k
+        k = m
+    return kind
+
+def _indexed_as_source(ctx: generate.GenerateRulesContext, kind: str) -> bool:
+    """Whether the index reads a rule of `kind`, the kind the merge gives it (`_merged_kind`), as a `ts_project` or `js_library`, and so through `_imports`: the kind itself, an `alias_kind` wrapper of it, or a kind one `map_kind` step maps either to, as Gazelle's meta-resolver reads a mapped kind. A kind two or more steps down a chain is read as the kind one step before it, which no language indexes."""
+    kind = ctx.alias_kind(kind) or kind
+    return kind in ["ts_project", "js_library"] or kind in [ctx.map_kind(k) for k in ["ts_project", "js_library"]]
+
+def _merged_rule_holds(ctx: generate.GenerateRulesContext, existing: generate.Rule | None, attr: str, f: str) -> bool:
+    """Whether the rule a target merges into, `existing` (None for a new rule), holds file `f`, by path from the package, once merged, when the target lists it in `attr`, as the index records the merged rule's files. A rule marked `# keep` holds what `_imports` indexes it as providing, from its `srcs`. Otherwise the merge sets the target's value where it owns `attr` or the rule has none, and a value it leaves as it is holds what it names (`_value_entries`), or any file when it holds something else, as the core then keeps the file's symbol."""
+    if existing == None:
+        return True
+    if existing.keep:
+        return paths.join_pkg(ctx.rel, f) in [p.imp for p in _rule_provides(ctx, existing) or []]
+    o = existing.ownership(attr)
+    if o == None or o.state in ["owned", "partial"]:
+        return True
+    strings, globs, readable = _value_entries(existing.expr(attr))
+    if not readable or [e for e in strings if _entry_names(ctx.rel, e, ctx.rel, f)]:
+        return True
+    return len([g for g in globs if f in (ctx.glob(g.patterns, exclude = g.excludes) or [])]) > 0
+
+def _keeps_file(ctx: generate.GenerateRulesContext, existing: generate.Rule | None, file: list[str] | None) -> bool:
+    """Whether `existing`, the rule a target merges into, names the file `file`, `[pkg, name]` (`_package_of`), in a string of `assets`, `srcs` or `data` that the merge keeps (`_entry_names`), by a path from its package or a label of the main repository, under any name Bazel gives it (`ctx.main_repo_names`): the whole value where the merge leaves it as it is, else an entry marked `# keep`. No generated value names a file of another package, so such an entry is the user's, and satisfies an import of the file that no rule provides."""
+    if existing == None or file == None:
+        return False
+    repo_names = ctx.main_repo_names
+    for attr in ["assets", "srcs", "data"]:
+        o = existing.ownership(attr)
+        if o == None:
+            continue
+        if o.state in ["kept", "unmanaged"]:
+            strings, _, _ = _value_entries(existing.expr(attr))
+        else:
+            strings = [e for e in o.kept_entries if type(e) == "string"]
+        if [e for e in strings if _entry_names(ctx.rel, e, file[0], file[1], repo_names)]:
+            return True
+    return False
+
+def _value_entries(value: typing.Any) -> tuple:
+    """`(strings, globs, readable)`: the strings and the `glob()` calls (each a `generate.Expr`'s `glob`) of an attribute's value as `rule.expr` gives it (a `generate.Expr`, a plain value a callback set, or None), through lists, `+` and parentheses. `readable` is False when it holds anything else, such as a name, a `select()` or another call."""
+    strings = []
+    globs = []
+    work = [value] if value != None else []
+    for _ in range(100000):
+        if not work:
+            break
+        v = work.pop(0)
+        if type(v) == "string":
+            strings.append(v)
+        elif type(v) == "list":
+            work = list(v) + work
+        elif type(v) != "generate.Expr":
+            return strings, globs, False
+        elif v.literal != None and type(v.literal) == "string":
+            strings.append(v.literal)
+        elif v.list != None:
+            work = list(v.list) + work
+        elif v.concat != None:
+            work = v.concat + work
+        elif v.paren != None:
+            work = [v.paren] + work
+        elif v.glob != None:
+            globs.append(v.glob)
+        else:
+            return strings, globs, False
+    return strings, globs, True
+
+def _entry_names(rel: str, entry: str, pkg: str, name: str, repo_names: list[str] = []) -> bool:
+    """Whether `entry`, a string of an attribute of a rule of package `rel`, names the file `name` of package `pkg`: as a path or relative label in `rel`, or as a label of the main repository, written with no repository, as `@//` or `@@//`, or with one of `repo_names` after a single `@`."""
+    l = labels.parse(entry)
+    if l == None:
+        return False
+    if l.relative:
+        return rel == pkg and l.name == name
+    main = l.repo in ["", "@"] or (not l.canonical and l.repo in repo_names)
+    return main and l.pkg == pkg and l.name == name
+
+def _mapped_kind(ctx: generate.GenerateRulesContext, kind: str) -> str:
+    """`kind` as the `map_kind` directive in effect renames it."""
+    return ctx.map_kind(kind) or kind
+
+def _check_collision(ctx: generate.GenerateRulesContext, name: str, group: dict[str, typing.Any]) -> None:
+    """Fails when an existing rule named `name` is of a kind the group's rule can't take over: neither one of `group`'s kinds (`_group_kinds`) nor a source kind or, for a source kind a `map_kind` maps, a kind its chain renames it to at any step (`_kind_chain`), the end included. aspect-gazelle takes only the first step, so under a chain of two or more steps its own output clashes on the next run."""
+    existing = _existing(ctx, name)
+    if existing == None or existing.kind in _group_kinds(ctx, group):
+        return
+    for k in SOURCE_KINDS:
+        chain = _kind_chain(ctx, k)
+        if existing.kind in (chain[1:] or chain):
+            return
+    key = _group_map_key(group)
+    fail(("failed to generate target %s of kind %s: a target of kind %s with the same name already exists. " +
+          "Use the '# aspect:js_project_naming_convention' directive to change the naming convention.\n\n" +
+          "For example:\n\t# aspect:js_project_naming_convention {dirname}_js\n\t# aspect:js_tests_naming_convention {dirname}_js_tests") % (
+        go_quote("//%s:%s" % (ctx.rel, name)),
+        go_quote(ctx.map_kind(key) if key != None else _mapped_kind(ctx, "ts_project")),
+        go_quote(existing.kind),
+    ), code = "name-clash")
+
+def _source_provides(rel: str, sources: list[str], out_dir: str, decl_dir: str, root_dir: str) -> list[typing.Any]:
+    """`sourceFileImports`: what a source rule's files can be imported as, once per source, each symbol naming the source it comes from."""
+    out = []
+    seen = {}
+    for src in sources:
+        src_paths = [paths.join_pkg(rel, src)]
+        if out_dir != "." or root_dir != ".":
+            o = _out_dir_path(root_dir, out_dir, src)
+            if o != src:
+                src_paths.append(paths.join_pkg(rel, o))
+        if (decl_dir != "." or root_dir != ".") and decl_dir != out_dir:
+            d = _out_dir_path(root_dir, decl_dir, src)
+            if d != src:
+                src_paths.append(paths.join_pkg(rel, d))
+        for n, s in enumerate(src_paths):
+            for imp in _import_paths(s):
+                # out_dir, root_dir and declaration_dir paths hold what a source emits, never the source itself.
+                if n > 0 and imp == s and _is_transpiled_file(s):
+                    continue
+                if (imp, src) not in seen:
+                    seen[(imp, src)] = True
+                    out.append(generate.Symbol(LANG, imp, file = src))
+    return out
+
+def _out_dir_path(root_dir: str, out_dir: str, src: str) -> str:
+    if root_dir != "." and src.startswith(root_dir) and len(src) > len(root_dir) and src[len(root_dir)] == "/":
+        src = src[len(root_dir) + 1:]
+    if out_dir != ".":
+        src = paths.join_pkg(out_dir, src)
+    return src
+
+def _add_project_rule(ctx, cfg, state, tsconfig_rel, tsc, group, name, srcs, gen_srcs, assets, data_files, held, grouped, sources_by_path) -> str:
+    """`addProjectRule`: a `ts_project`, or a `js_library` when nothing needs transpiling. Its imports are those parsed from its sources, which may make a data file of the package one of its sources, in this directory or, imported by a name with an extension that is no source's, a subdirectory that is no package (`_package_subdir_file`), and mark an import of such a file of another package (`_OTHER_PACKAGE`), optional when the rule the target merges into keeps an entry naming the file (`_keeps_file`). A data file goes to the first group's rule that imports it, and a later group's import resolves to that rule: a file of this directory leaves `data_files`, and one of a subdirectory joins the files the package's rules hold (`_held_files`, from `held`) when the rule holds it once merged (`_merged_rule_holds`). A subdirectory's file a rule of the package already holds is not collected, nor one in `grouped`, the package's files that a group with sources claims as a source or an asset (by `js_files` or `js_asset_files`), whose rule the import resolves to. Then come those `js_import` declares on its group (`DECLARED`), which only add deps and are optional, since a declaration reaches every package below, most with no provider. A group `map_kind` renames it by the group's key (`_group_map_key`). An existing rule of the target's name takes the generated kind (`change_kind`), and a `js_library` lacks the tsconfig attributes and, unless the rule keeps them (`_keeps_assets`), `assets`, whose values the core removes or refuses (`lacks`); `assets` must be removable and leave no current file behind first (`_check_assets_removable`, `_check_pinned_assets`). Only the sources it lists are parsed: `sources_by_path` maps each source to its `generate.Source`, whose `.extracted` runs on first read."""
+    _check_collision(ctx, name, group)
+    sources = {}
+    for f in srcs + gen_srcs + assets:
+        sources[f] = True
+    custom_assets = {f: True for f in assets}
+    imports = {}
+    errors = []
+    modules = []
+    for f in srcs:
+        if not _is_source_ext(paths.ext(f)):
+            continue
+        source_path = paths.join_pkg(ctx.rel, f)
+        src = sources_by_path.get(f)
+        r = _parse_result(ctx, src.extracted.module if src != None else None, cfg, source_path, state)
+        for e in r["errors"]:
+            errors.append((source_path, "%s: syntax error: %s" % (source_path, e)))
+        for i in r["imports"]:
+            _add_import(imports, i)
+        modules.extend([(m, f) for m in r["modules"]])
+    for path, e in sorted(errors, key = lambda pe: pe[1]):
+        ctx.report("info", e, path = path, code = "source-parse-error", plain = True)
+    if tsc != None and tsconfig.is_react(tsc["jsx"]) and [s for s in sources if _is_tsx_ext(paths.ext(s))]:
+        _add_import(imports, _new_import("react", tsc["jsx"], paths.join_pkg(tsc["config_dir"], tsc["config_name"]), PACKAGE | SOURCE))
+    data_paths = {paths.join_pkg(ctx.rel, d): d for d in data_files}
+    existing = _existing(ctx, name)
+    subdir_files = []
+    for i in _sorted_imports(imports):
+        if (i[_TAG] & _ORIGIN_BITS) != SOURCE:
+            continue
+        d = data_paths.get(i[_IMP])
+        if d != None:
+            if _collects_file(cfg, i, d):
+                sources[d] = True
+                if d in data_files:
+                    data_files.remove(d)
+            continue
+        ext = paths.ext(i[_IMP])
+        if _class_of(i) != FILE or ext == "" or _is_source_ext(ext) or not _collects_file(cfg, i, i[_IMP]):
+            continue
+        f, other_package = _package_subdir_file(ctx, i[_IMP])
+        if f != None:
+            if f not in grouped and i[_IMP] not in _held_files(ctx, held):
+                sources[f] = True
+                subdir_files.append((i[_IMP], f))
+        elif other_package:
+            tag = i[_TAG] | _OTHER_PACKAGE
+            if _keeps_file(ctx, existing, _package_of(ctx, i[_IMP])):
+                tag |= _OPTIONAL
+            imports[(i[_TAG] & _IDENTITY_BITS, i[_IMP])] = _new_import(i[_IMP], i[_PATH], i[_SRC], tag)
+    for d in group["imports"]:
+        if not is_import_ignored(cfg, d["spec"]):
+            tag = (FILE | _NEAREST) if d["nearest"] else _specifier_class(d["spec"])
+            _add_import(imports, _new_import(d["id"], d["id"], DECLARED_SOURCE, tag | DECLARED | _OPTIONAL))
+    kind = "ts_project" if [s for s in sources if _is_transpiled_file(s)] else "js_library"
+    attrs = {}
+    all_sources = sorted(sources.keys())
+    for imp, f in subdir_files:
+        if _merged_rule_holds(ctx, existing, "srcs" if kind == "js_library" or _is_data_ext(paths.ext(f)) else "assets", f):
+            _held_files(ctx, held)[imp] = True
+    keeps_assets = False
+    if kind == "js_library" and existing != None:
+        keeps_assets = _keeps_assets(ctx, existing)
+        if not keeps_assets and "assets" in existing.attrs:
+            _check_assets_removable(ctx, existing, name)
+            _check_pinned_assets(ctx, existing, name, all_sources, custom_assets)
+    if kind == "ts_project":
+        src_files = [s for s in all_sources if s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s)))]
+        asset_files = [s for s in all_sources if not (s not in custom_assets and (_is_source_ext(paths.ext(s)) or _is_data_ext(paths.ext(s))))]
+        attrs["srcs"] = src_files
+        if asset_files:
+            attrs["assets"] = asset_files
+    else:
+        if custom_assets and existing != None and (existing.keep or _srcs_pinned(existing) or (keeps_assets and "assets" in existing.attrs)):
+            fail("Source rule generation error: target %s has no transpiled sources and resolves to %s, and its existing rule is kept, has pinned \"srcs\" or has \"assets\", so the %s matches %s can't be added to its \"srcs\"; narrow the %s glob so it doesn't match here, or let gazelle own the rule by removing its \"# keep\", pinned \"srcs\" or \"assets\"" % (
+                go_quote(name),
+                "js_library",
+                go_quote("js_asset_files"),
+                ", ".join(sorted(custom_assets.keys())),
+                go_quote("js_asset_files"),
+            ), code = "asset-files-not-addable")
+        attrs["srcs"] = all_sources
+    if group["testonly"]:
+        attrs["testonly"] = True
+    if group["visibility"]:
+        attrs["visibility"] = group["visibility"]
+    if kind == "ts_project" and tsc != None and tsc["isolated_declarations"] != None:
+        attrs["isolated_typecheck"] = tsc["isolated_declarations"]
+    gname = group["name"]
+    if kind == "ts_project" and tsconfig_enabled(cfg, gname):
+        _reflect_tsconfig(ctx, cfg, gname, tsconfig_rel, tsc, attrs)
+    elif kind == "ts_project" and existing != None:
+        for a in REFLECTED_ATTRS:
+            if not tsconfig_ignored(cfg, gname, a) and a in existing.attrs:
+                attrs[a] = existing.expr(a)
+    out_dir = attrs.get("out_dir") if type(attrs.get("out_dir")) == "string" else "."
+    decl_dir = attrs.get("declaration_dir") if type(attrs.get("declaration_dir")) == "string" else out_dir
+    root_dir = attrs.get("root_dir") if type(attrs.get("root_dir")) == "string" else "."
+    provides = _source_provides(ctx.rel, all_sources, paths.clean(out_dir), paths.clean(decl_dir), paths.clean(root_dir))
+    for m, f in modules:
+        provides.append(generate.Symbol(MODULE_TYPES_LANG, m, file = f))
+    info = {
+        "group": gname,
+        "imports": _sorted_imports(imports),
+        "sources": all_sources,
+        "static_deps": [],
+        "package": False,
+        "source": None,
+        "deps_kept": _deps_kept(existing),
+    }
+    lacks = []
+    if kind == "js_library":
+        lacks = REFLECTED_ATTRS + ([] if keeps_assets else ["assets"])
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info}, change_kind = True, lacks = lacks, map_kind_key = _group_map_key(group))
+    _index_dirs(ctx, _rels_to_index(ctx, state, info))
+    return name
+
+def _deps_kept(existing: generate.Rule | None) -> bool:
+    """Whether the merge after resolution leaves the `deps` of `existing`, the rule a target merges into, as they are: the rule or the attribute is marked `# keep`, or the value is one the merge can't merge, so no dep resolution adds lands."""
+    if existing == None:
+        return False
+    if existing.keep:
+        return True
+    o = existing.ownership("deps", phase = "resolve")
+    return o != None and o.state == "kept"
+
+def _package_subdir_file(ctx: generate.GenerateRulesContext, path: str) -> tuple:
+    """`(f, other_package)` for the file at workspace path `path`, which a source of this directory imports. `f` is its path relative to this directory when it is a regular file the walk lists in a subdirectory that belongs to this package: no directory from here down to it is a package, one in which the run generates a rule, so it has or gets a BUILD file (`ctx.generates_rules`), or holding a BUILD file the walk finds (`ctx.dir`) or Bazel reads (`BUILD` or `BUILD.bazel`, whatever `build_file_name` says). A directory the run generates a rule in is known without listing it, so a cycle of a watch session reading back the BUILD file the run wrote there does not generate this directory again. `other_package` is whether the file is in another package: outside this directory, or below a subdirectory that is a package. Neither for a file of this directory, below a directory the walk leaves out or cannot list, or whose path from here Bazel would not read as a file of this package (`@icons/x.svg` names a repository, `a:b.svg` a target `b.svg`)."""
+    prefix = ctx.rel + "/" if ctx.rel else ""
+    if not path.startswith(prefix):
+        return None, True
+    f = path[len(prefix):]
+    parts = f.split("/")
+    if len(parts) == 1 or ".." in parts:
+        return None, False
+    rel = ctx.rel
+    d = None
+    for name in parts[:-1]:
+        rel = paths.join_pkg(rel, name)
+        if ctx.generates_rules(rel):
+            return None, True
+        d = ctx.dir(rel)
+        if d == None:
+            return None, False
+        if _has_build_file(d):
+            return None, True
+    if parts[-1] not in d.regular or f.startswith("@") or ":" in f:
+        return None, False
+    return f, False
+
+def _has_build_file(d: typing.Any) -> bool:
+    """Whether directory `d`, as `ctx.dir` lists it, holds a BUILD file the walk finds or Bazel reads (`BUILD`, `BUILD.bazel`), whatever `build_file_name` says."""
+    return d.build_file_name != None or "BUILD" in d.regular or "BUILD.bazel" in d.regular
+
+def _package_of(ctx: generate.GenerateRulesContext, path: str) -> list[str] | None:
+    """`[pkg, name]` for the file at workspace path `path`, a file of another package that a source of this directory imports: the nearest directory above it that is a package, this one, one below it that the run generates a rule in (`ctx.generates_rules`) or one holding a BUILD file (`_has_build_file`), and the file's path from there. A directory outside this one that only the run makes a package, which `ctx.generates_rules` can't tell, is not counted. None when no directory up to the root is a package."""
+    prefix = ctx.rel + "/" if ctx.rel else ""
+    parts = path.split("/")
+    for n in range(len(parts) - 1, -1, -1):
+        rel = "/".join(parts[:n])
+        if rel == ctx.rel or (rel.startswith(prefix) and rel != "" and ctx.generates_rules(rel)):
+            return [rel, "/".join(parts[n:])]
+        d = ctx.dir(rel)
+        if d != None and _has_build_file(d):
+            return [rel, "/".join(parts[n:])]
+    return None
+
+def _keeps_assets(ctx, existing: generate.Rule) -> bool:
+    """Whether `existing`, the rule a target generated as `js_library` merges into, keeps its `assets`: a rule of the kind a `map_kind` maps `js_library` to, itself included, may accept them, even when `ts_project` maps to the same kind. Every other rule loses them, through `lacks` (`dropJsLibraryAssets`)."""
+    return existing.kind == ctx.map_kind("js_library")
+
+def _check_assets_removable(ctx, existing: generate.Rule, name: str) -> None:
+    """Fails unless the kind change removes `existing`'s `assets`, as `dropJsLibraryAssets` does: the core must own the value (`ownership(phase = "kind_change")`; a rule, attribute or entry `# keep`, or a value the merge can't merge, survives it), and the value must be a plain list, whose entries `_check_pinned_assets` reads. Any other value, such as a name, a tuple or `None`, could hold a file the target still needs, so it fails the run rather than go."""
+    if existing.ownership("assets", phase = "kind_change").state == "owned" and existing.expr("assets").list != None:
+        return
+    fail("Source rule generation error: target %s in %s has no transpiled sources and resolves to a js_library, which has no \"assets\" attribute, and gazelle can't remove its \"assets\" because they are kept or not a plain list; move them into \"srcs\" marked # keep, or remove them" % (
+        go_quote(name),
+        go_quote("//" + ctx.rel),
+    ), code = "assets-not-removable")
+
+def _check_pinned_assets(ctx, existing: generate.Rule, name: str, sources: list[str], custom_assets: dict[str, bool]) -> None:
+    """Fails when `existing` pins its `srcs` and they don't hold an entry of its `assets`, a plain list the core removes whole, that is still one of the target's `sources`, so the file is not silently dropped (`dropJsLibraryAssets`). `js_asset_files` matches are left to that directive's own check."""
+    if not _srcs_pinned(existing):
+        return
+    current = []
+    for e in existing.expr("assets").list or []:
+        if type(e) != "string":
+            continue
+        f, in_package, _ = _package_file(ctx.rel, e)
+        if in_package and f in sources and f not in custom_assets:
+            current.append(f)
+    if not current:
+        return
+    pinned = _pinned_src_files(ctx.rel, existing.expr("srcs"))
+    unplaced = sorted({f: True for f in current if f not in pinned}.keys())
+    if unplaced:
+        fail("Source rule generation error: target %s in %s has no transpiled sources and resolves to a js_library, which has no \"assets\" attribute, and its pinned \"srcs\" don't list its assets %s; add them to \"srcs\", or remove the imports that need them" % (
+            go_quote(name),
+            go_quote("//" + ctx.rel),
+            ", ".join(unplaced),
+        ), code = "pinned-srcs-lack-assets")
+
+def _pinned_src_files(rel: str, srcs: generate.Expr) -> dict[str, bool]:
+    """`pinnedSrcFiles`: the files pinned `srcs` certainly hold, the entries of its plain lists, through `+` and parentheses, that name a file of package `rel` in the main repository. A glob, a `select()` or a variable holds nothing, since Gazelle cannot evaluate them exactly as Bazel does."""
+    files = {}
+    work = [srcs]
+    for _ in range(100000):
+        if not work:
+            break
+        e = work.pop()
+        if e.list != None:
+            for item in e.list:
+                if type(item) == "string":
+                    f, in_package, main_repo = _package_file(rel, item)
+                    if in_package and main_repo:
+                        files[f] = True
+        elif e.concat != None:
+            work.extend(e.concat)
+        elif e.paren != None:
+            work.append(e.paren)
+    return files
+
+def _package_file(rel: str, s: str) -> tuple:
+    """`packageFile`: `(name, in_package, main_repo)` for `s`, an entry of `srcs` or `assets`, read by its structure, not with a label parser, which rejects names Bazel accepts. `name` is the package-relative file `s` names; `in_package` whether that is a file of package `rel`, whatever the repository: a path (`@icons/logo.svg`, with no `//`, is one), `:name`, or `//pkg:name` and `//pkg` with `pkg` this package. `main_repo` whether `s` is certainly in the main repository: no repository, or the empty one (`@//`, `@@//`)."""
+    repo = ""
+    rest = s
+    if s.startswith("@"):
+        i = s.find("//")
+        if i < 0:
+            return (s, True, True)
+        repo = s[1:i].removeprefix("@")
+        rest = s[i:]
+    main_repo = repo == ""
+    if rest.startswith(":"):
+        return (rest[1:], True, main_repo)
+    if rest.startswith("//"):
+        parts = rest[2:].split(":", 1)
+        pkg = parts[0]
+        target = parts[1] if len(parts) == 2 else paths.base(pkg)
+        return (target, pkg == rel, main_repo)
+    return (s, True, True)
+
+def _reflect_tsconfig(ctx, cfg, group: str, tsconfig_rel: str, tsc: typing.Any, attrs: dict[str, typing.Any]) -> None:
+    """The tsconfig options a `ts_project` reflects, unless a `js_tsconfig_ignore` opts out; an unset option removes the attribute."""
+
+    def reflect(attr, value):
+        if tsconfig_ignored(cfg, group, attr):
+            return
+        attrs[attr] = value
+
+    reflect("tsconfig", _relative_label(ctx.rel, tsconfig_rel, render_tsconfig_name(tsc["config_name"])) if tsc != None else None)
+    for attr, field in [
+        ("allow_js", "allow_js"),
+        ("composite", "composite"),
+        ("declaration", "declaration"),
+        ("declaration_map", "declaration_map"),
+        ("emit_declaration_only", "declaration_only"),
+        ("source_map", "source_map"),
+        ("incremental", "incremental"),
+    ]:
+        reflect(attr, tsc[field] if tsc != None else None)
+    reflect("ts_build_info_file", tsc["ts_build_info_file"] if tsc != None and tsc["ts_build_info_file"] != "" else None)
+    reflect("no_emit", tsc["no_emit"] if tsc != None else None)
+    reflect("resolve_json_module", tsc["resolve_json_module"] if tsc != None else None)
+    reflect("preserve_jsx", tsc["jsx"] == "preserve" if tsc != None and tsc["jsx"] != "none" else None)
+    reflect("out_dir", tsc["out_dir"] if tsc != None and tsc["out_dir"] not in ["", "."] else None)
+    reflect("declaration_dir", tsc["declaration_dir"] if tsc != None else None)
+    root_dir = tsconfig.root_dir_relative(tsc["config_dir"], tsc["root_dir"], ctx.rel) if tsc != None else "."
+    reflect("root_dir", root_dir if root_dir not in ["", "."] else None)
+
+def _add_package_rule(ctx, cfg, package_name: str, data_files: list[str], src_label: str | None) -> None:
+    """`addPackageRule`: the `npm_package` (or `js_library`) of a pnpm project."""
+    sources = {}
+    imports = {}
+    pkg_path = paths.join(ctx.rel, PACKAGE_JSON)
+    pkg = ctx.data.get("pkg")
+    entries = []
+    files = []
+    if pkg != None and pkg["rel"] == ctx.rel:
+        parsed = pkg["json"]
+        if parsed["error"]:
+            fail("Failed to parse %s: %s" % (go_quote(pkg_path), parsed["error"]), code = "package-json-unparsable")
+        if "entries" in parsed:
+            entries = parsed["entries"]
+            files = parsed["files"]
+    elif PACKAGE_JSON not in ctx.files.generated:
+        print("No package.json found for pnpm project %s" % go_quote(ctx.rel))
+    for e in entries:
+        if is_import_ignored(cfg, e):
+            continue
+        if e in data_files:
+            sources[e] = True
+        elif "*" not in e:
+            _add_file_import(imports, ctx.rel, e)
+    _add_package_json_files(ctx, cfg, files, data_files, sources, imports)
+
+    # A package is not publishable without its package.json: a source when this rule owns it, else a dep on the rule that does, such as one of a `js_files` group. A testonly owner (a test group) fails Bazel analysis, since the package target is not testonly.
+    if PACKAGE_JSON in data_files:
+        sources[PACKAGE_JSON] = True
+    else:
+        _add_file_import(imports, ctx.rel, PACKAGE_JSON)
+    kind = "js_library" if cfg["package_target_kind"] == "js_library" else "npm_package"
+    name = render_npm_package_name(cfg, package_name)
+    info = {
+        "group": "",
+        "imports": _sorted_imports(imports),
+        "sources": sorted(sources.keys()),
+        "static_deps": [],
+        "package": True,
+        "source": src_label,
+    }
+    attrs = {"srcs": sorted(sources.keys()), "visibility": ["//%s:__pkg__" % cfg["lock_dir"]]}
+    provides = []
+    if kind == "js_library":
+        provides = _source_provides(ctx.rel, info["sources"], ".", ".", ".")
+    ctx.targets.add(kind, name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+    _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
+
+def _add_file_import(imports: dict[typing.Any, list], rel: str, f: str) -> None:
+    """`addFileImport`: an import of `f`, relative to the package directory `rel`, for a file the package target references through its `package.json` but that is not one of its data files: an entry such as `main` or `exports`, a `files` entry, or the `package.json` itself. It resolves to the rule that owns the file, and is optional because `package.json` references are experimental, and a referenced file may not exist anywhere, in which case npm does not publish it."""
+    _add_import(imports, _new_import(paths.join(rel, f), f, paths.join(rel, PACKAGE_JSON), FILE | CONFIG | _OPTIONAL))
+
+def _add_package_json_files(ctx, cfg, patterns, data_files, sources, imports) -> None:
+    """`addPackageJsonFiles`: the files a `package.json` publishes."""
+    if not patterns:
+        return
+
+    includes = []
+    excludes = []
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        pattern = pattern.removeprefix("!")
+        if is_import_ignored(cfg, pattern):
+            continue
+        if negated:
+            excludes.extend([pattern, pattern + "/**"])
+            continue
+        is_data = pattern in data_files
+        if not is_data:
+            includes.append(pattern + "/**")
+        if not [c for c in "*?[{".elems() if c in pattern] and not is_data:
+            _add_file_import(imports, ctx.rel, pattern)
+        else:
+            includes.append(pattern)
+    if not includes:
+        return
+
+    def matches(f):
+        return [p for p in includes if generate.glob.matches(p, f)] and not [p for p in excludes if generate.glob.matches(p, f)]
+
+    for f in data_files:
+        if matches(f) and not is_import_ignored(cfg, f):
+            sources[f] = True
+    for f in ctx.files.generated:
+        if matches(f) and not is_import_ignored(cfg, f):
+            _add_file_import(imports, ctx.rel, f)
+
+def _add_tsconfig_rules(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
+    """`addTsConfigRules`: a `ts_config` per tsconfig file of the directory, and forwarding ones beside a `package.json`.
+
+    With `js_tsconfig_package_deps`, each depends on the `package.json` files of the package, and, when the directory has none of its own, on the `package_json` `js_library` of the package that holds the nearest one above (`_package_scope_label`), which it asks that package for. Before them come the libraries this package generates for packages below (`_add_package_json_libraries`). A directory without its own `package.json` tells the package holding the nearest one above that this run regenerates it (`TSCONFIG_REGENERATED`), as aspect-gazelle's `tsConfigRegeneratedRels` records it, so that package's walk below reads only the BUILD files this run leaves as they are.
+    """
+    _add_package_json_libraries(ctx, cfg, source_rules)
+    has_base = PACKAGE_JSON in ctx.files.regular
+    scope = None if has_base else _package_json_scope(ctx)
+    if scope != None:
+        pkg_cfg = _package_cfg(ctx, scope)
+        if pkg_cfg["enabled"] and pkg_cfg["tsconfig_package_deps"]:
+            ctx.contribute(pkg_cfg["rel"], TSCONFIG_REGENERATED, True)
+    package_json_deps = []
+    if cfg["tsconfig_package_deps"]:
+        package_json_deps = [_relative_label(ctx.rel, ctx.rel, f) for f in ctx.files.regular if paths.base(f) == PACKAGE_JSON]
+    has_local_package_json = len(package_json_deps) > 0
+    tsconfigs = ctx.data.get("tsconfigs", [])
+    pending = []
+    emitted = {}
+    for group in sorted(cfg["group_tsconfigs"].keys()):
+        if not tsconfig_enabled(cfg, group):
+            continue
+        tsc = None
+        for r in tsconfigs:
+            if r["rel"] == ctx.rel and r["group"] == group:
+                tsc = r["config"]
+        has_local = tsc != None
+        if not has_local and not has_local_package_json:
+            continue
+        if not has_local:
+            _, _, tsc = _find_config(ctx.data, group)
+            if tsc == None:
+                continue
+        name = render_tsconfig_name(tsc["config_name"])
+        if name in emitted:
+            continue
+        emitted[name] = True
+        attrs = {"visibility": [":__subpackages__"]}
+        imports = {}
+        if has_local:
+            for i in _tsconfig_imports(ctx, cfg, tsc):
+                _add_import(imports, i)
+            src = paths.join(tsc["config_dir"], tsc["config_name"])
+            if ctx.rel != "":
+                src = src.removeprefix(ctx.rel + "/")
+            attrs["src"] = src
+        else:
+            parent = paths.dir(ctx.rel)
+            anchor, _, _ = _find_config(ctx.data, group, "" if parent == "." else parent)
+            attrs["src"] = _relative_label(ctx.rel, anchor, name)
+        info = {
+            "group": group,
+            "imports": _sorted_imports(imports),
+            "sources": [],
+            "static_deps": package_json_deps,
+            "package": False,
+            "source": None,
+        }
+        pending.append((name, attrs, info))
+
+    # Ask only once a ts_config is emitted, so the package above generates no library that nothing uses.
+    if cfg["tsconfig_package_deps"] and not has_base and pending and scope != None:
+        label, err = _package_scope_label(ctx, scope)
+        if label != None:
+            for _, _, info in pending:
+                info["static_deps"] = info["static_deps"] + [label]
+        else:
+            print("//%s cannot include %s in its ts_config: %s" % (ctx.rel, paths.join(scope, PACKAGE_JSON), err))
+    for name, attrs, info in pending:
+        provides = [generate.Symbol(LANG, paths.join(ctx.rel, attrs["src"]), file = attrs["src"])]
+        ctx.targets.add("ts_config", name, attrs = attrs, provides = provides, private = {INFO_KEY: info})
+        _index_dirs(ctx, _rels_to_index(ctx, ctx.data.get("pnpm", {}), info))
+
+def _package_json_scope(ctx: generate.GenerateRulesContext) -> str | None:
+    """`tsPackageJsonDir`: the directory of the nearest `package.json` strictly above this one, the one tsc consults for its files, including one in a directory without a BUILD file that a package above holds; None when none is above, or no package of the chain enables `js_tsconfig_package_deps`, so nothing above asks."""
+    if ctx.rel == "" or not any([c["tsconfig_package_deps"] for c in ctx.data["package_cfgs"]]):
+        return None
+    d = ctx.rel
+    for _ in range(d.count("/") + 1):
+        d = _rel_dir(d)
+        if ctx.has_file(paths.join(d, PACKAGE_JSON)):
+            return d
+    return None
+
+def _rel_dir(p: str) -> str:
+    """`relDir`: Go's `path.Dir`, `""` rather than `"."` for a path at the top."""
+    d = paths.dir(p)
+    return "" if d == "." else d
+
+def _package_json_target_name(dir: str) -> str:
+    """`packageJsonTargetName`: the `js_library` of the `package.json` in `dir`, relative to its package (`""` for the package's own directory)."""
+    if dir == "":
+        return "package_json"
+    return dir.replace("/", "_") + "_package_json"
+
+def _package_cfg(ctx: generate.GenerateRulesContext, dir: str) -> dict[str, typing.Any]:
+    """The configuration of the package that holds `dir`, this directory or one above it: the nearest configured directory at or above it, since under `generation_mode update_only` a directory without a BUILD file belongs to its parent's package."""
+    for c in reversed(ctx.data["package_cfgs"]):
+        if _within(c["rel"], dir):
+            return c
+    fail("no package holds %s" % go_quote(dir), code = "no-package")
+
+def _package_json_library_src(r: generate.Rule, library_kinds: list[str]) -> str | None:
+    """`packageJsonLibrarySrc`: the `package.json` `r` carries when it is a rule of one of `library_kinds` whose only src is a `package.json`."""
+    if r.kind not in library_kinds:
+        return None
+    srcs = _attr_strings(r, "srcs")
+    if srcs == None or len(srcs) != 1 or paths.base(srcs[0]) != PACKAGE_JSON:
+        return None
+    return srcs[0]
+
+def _is_package_json_library(r: generate.Rule, library_kinds: list[str]) -> bool:
+    """`isPackageJsonLibrary`: whether `r` has the shape and name of a library `_add_package_json_libraries` generates."""
+    src = _package_json_library_src(r, library_kinds)
+    return src != None and r.name == _package_json_target_name(_rel_dir(src))
+
+def _library_kinds(ctx: generate.GenerateRulesContext) -> list[str]:
+    """`js_library` and the kind a `map_kind` maps it to: aspect-gazelle's `isKind` of a rule of a BUILD file, which carries its mapped kind."""
+    return ["js_library", _mapped_kind(ctx, "js_library")]
+
+def _package_build_file(ctx: generate.GenerateRulesContext, rel: str) -> generate.BuildFile | None:
+    """The BUILD file of directory `rel` as aspect-gazelle reads it again (`GetDirInfo`), or None when it has none or the directory or its file can't be read: the one the walk found, by the `build_file_name` directives in effect there, except at the root, which is looked up by the root's own directives, so a root file that renames itself is not found."""
+    d = ctx.dir(rel)
+    if d == None:
+        return None
+    name = d.build_file_name
+    if rel == "":
+        names = [n for n in ctx.data["package_cfgs"][0]["build_file_names"] if n in d.regular]
+        name = names[0] if names else None
+    if name == None:
+        return None
+    return ctx.read_build_file(paths.join(rel, name))
+
+def _package_scope_label(ctx: generate.GenerateRulesContext, scope: str) -> tuple:
+    """`packageScopeLabel`: `(label, None)` for the `js_library` carrying the `package.json` of directory `scope` in the package that holds it, or `(None, reason)` when that package has none.
+
+    A package that generates its libraries is asked for this one with a `PACKAGE_JSON_REQUEST` contribution. One that disables JS or `js_tsconfig_package_deps` manages none, but a hand-written `js_library` of the file serves just as well.
+    """
+    pkg_cfg = _package_cfg(ctx, scope)
+    pkg_rel = pkg_cfg["rel"]
+    dir = scope.removeprefix(pkg_rel).removeprefix("/")
+    reason = None
+    if not pkg_cfg["enabled"]:
+        reason = "js generation is disabled there"
+    elif not pkg_cfg["tsconfig_package_deps"]:
+        reason = "enable '# gazelle:js_tsconfig_package_deps' there"
+    if reason != None:
+        src = paths.join(dir, PACKAGE_JSON)
+        f = _package_build_file(ctx, pkg_rel)
+        for r in f.rules if f != None else []:
+            if _package_json_library_src(r, _library_kinds(ctx)) == src:
+                return "//%s:%s" % (pkg_rel, r.name), None
+        return None, "//%s does not provide it; %s" % (pkg_rel, reason)
+    ctx.contribute(pkg_rel, PACKAGE_JSON_REQUEST, scope)
+    return "//%s:%s" % (pkg_rel, _package_json_target_name(dir)), None
+
+def _add_package_json_libraries(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], source_rules: dict[str, str]) -> None:
+    """`addPackageJsonLibraries`: a `js_library` for each `package.json` of the package that a package below needs, and the removal of those no longer needed.
+
+    A `ts_config` may only copy source files of its own package into the output tree, so a package below depends on this library, whose file is already there. One is needed when a package below asked for it in this run (`PACKAGE_JSON_REQUEST`), or when a BUILD file below that this run does not regenerate already depends on it (`_unregenerated_descendant_uses`). The library is indexed under `PACKAGE_JSON_LANG` (see `_find_indexed`). Without the directive a rule of this shape is hand-written, not stale, and stays.
+
+    A needed library named like the rule of a source group (`source_rules`), such as a `js_files` group named `package_json`, fails the run (`_check_package_json_library_name`).
+    """
+    if not cfg["tsconfig_package_deps"]:
+        return
+    requested = {c.value: True for c in ctx.contributions(PACKAGE_JSON_REQUEST)}
+    regenerated = {c.rel: True for c in ctx.contributions(TSCONFIG_REGENERATED)}
+    emitted = {}
+    for f in ctx.files.regular:
+        if paths.base(f) != PACKAGE_JSON:
+            continue
+        dir = _rel_dir(f)
+        scope = paths.join(ctx.rel, dir)
+        name = _package_json_target_name(dir)
+        if scope not in requested and not _unregenerated_descendant_uses(ctx, scope, name, regenerated):
+            continue
+        _check_package_json_library_name(ctx, f, name, source_rules)
+        provides = [generate.Symbol(PACKAGE_JSON_LANG, imp, file = f) for imp in _import_paths(paths.join_pkg(ctx.rel, f))]
+        ctx.targets.add("js_library", name, attrs = {"srcs": [f], "visibility": [":__subpackages__"]}, provides = provides)
+        emitted[name] = True
+    for r in ctx.build_file.rules if ctx.build_file != None else []:
+        if r.name not in emitted and _is_package_json_library(r, _library_kinds(ctx)):
+            ctx.targets.empty("js_library", r.name)
+
+def _check_package_json_library_name(ctx: generate.GenerateRulesContext, f: str, name: str, source_rules: dict[str, str]) -> None:
+    """Fail the run when the rule of a source group in `source_rules` has the name `name` of the library of `package.json` file `f` that a package below needs.
+
+    aspect-gazelle writes both rules, a BUILD file Bazel rejects, and exits 0; this language fails, saying how to rename the group's rule or turn the library off (plan.md, Known differences).
+    """
+    for group, rule in source_rules.items():
+        if rule != name:
+            continue
+        if group == LIBRARY:
+            owner, fix = "the package's source target", "Rename it with '# gazelle:js_project_naming_convention'"
+        elif group == TESTS:
+            owner, fix = "the package's test target", "Rename it with '# gazelle:js_tests_naming_convention'"
+        else:
+            owner, fix = "the target of js_files group %s" % go_quote(group), "Rename the group in its '# gazelle:js_files' directive"
+        fail("failed to generate target %s, the js_library of %s that a package below depends on with '# gazelle:js_tsconfig_package_deps': %s has the same name. %s, or turn the dependency off with '# gazelle:js_tsconfig_package_deps disabled'" % (
+            go_quote("//%s:%s" % (ctx.rel, name)),
+            paths.join(ctx.rel, f),
+            owner,
+            fix,
+        ), code = "package-library-name-clash")
+
+def _unregenerated_descendant_uses(ctx: generate.GenerateRulesContext, rel: str, name: str, regenerated: dict[str, bool]) -> bool:
+    """`unregeneratedDescendantUses`: whether a BUILD file below `rel` that this run does not regenerate already lists this package's target `name` in a `deps` attribute, as when only an ancestor is generated.
+
+    Directories with their own `package.json` are skipped with what is below them, since tsc resolves everything there to that file, and so is `node_modules`, which holds no BUILD files of the repository but may be large. The walk can't stop at `regenerated` directories: a run that does not recurse may regenerate a directory but not its subdirectories.
+    """
+    work = [rel]
+    for _ in range(1000000):
+        if not work:
+            return False
+        d_rel = work.pop()
+        d = ctx.dir(d_rel)
+        if d == None:
+            continue
+        for sub in d.subdirs:
+            if sub == "node_modules":
+                continue
+            sub_rel = paths.join(d_rel, sub)
+            sd = ctx.dir(sub_rel)
+            if sd == None or PACKAGE_JSON in sd.regular:
+                continue
+            if sub_rel not in regenerated and _build_file_depends_on(ctx, sub_rel, name):
+                return True
+            work.append(sub_rel)
+    fail("more than 1000000 directories below %s" % go_quote(rel), code = "too-many-directories")
+
+def _build_file_depends_on(ctx: generate.GenerateRulesContext, rel: str, name: str) -> bool:
+    """`fileDependsOn`: whether a rule of the BUILD file the walk found in directory `rel` lists this package's target `name` in its `deps`, written in any form that names it in the main repository."""
+    f = _package_build_file(ctx, rel)
+    if f == None:
+        return False
+    for r in f.rules:
+        for dep in _attr_strings(r, "deps") or []:
+            if not dep.endswith(name):
+                continue
+            l = labels.parse(dep)
+            if l == None:
+                continue
+            pkg = rel if l.relative else l.pkg
+            if pkg == ctx.rel and l.name == name and l.repo in ["", "@", ctx.repo_name]:
+                return True
+    return False
+
+def _tsconfig_imports(ctx, cfg, tsc) -> list[list]:
+    """`collectTsConfigImports`: a tsconfig's `extends`, `types` and `references`."""
+    out = []
+    source = paths.join(tsc["config_dir"], tsc["config_name"])
+    for ext in tsc["extends"]:
+        if not is_import_ignored(cfg, ext):
+            out.append(_new_import(_import_spec_path("", source, ext), ext, source, _specifier_class(ext) | CONFIG))
+    for t in tsc["types"]:
+        if is_import_ignored(cfg, t):
+            continue
+        local = len(t) > 0 and (t[0] == "." or t[0] == "/")
+        imp = _import_spec_path("", source, t) if local else t
+        out.append(_new_import(imp, t, source, (FILE if local else PACKAGE) | CONFIG | _TYPES_ONLY))
+        if local:
+            r = _parse_result(ctx, ctx.extract("module", imp), cfg, imp, ctx.data.get("pnpm", {}), origin = CONFIG)
+            out.extend(r["imports"])
+    for ref in tsc["references"]:
+        f, d = ("tsconfig.json", ".")
+        if ref.endswith(".json"):
+            f = ref
+        else:
+            d = ref
+        imp = paths.join(d, f)
+        if is_import_ignored(cfg, imp):
+            continue
+        out.append(_new_import(imp, ref, source, FILE | CONFIG))
+    return out
+
+# The proto modes in which the proto language generates no `proto_library` rules.
+_PROTO_NO_RULES_MODES = ["disable", "disable_global", "legacy"]
+
+def _proto_libraries(ctx: generate.GenerateRulesContext) -> list[generate.Rule]:
+    """`GetProtoLibraries`: the `proto_library` rules the proto language generated, or, where its mode generates none, those of the BUILD file."""
+    mode = ctx.config.proto or "default"
+    if mode == "default" and paths.base(ctx.rel) == "vendor":
+        mode = "disable"
+    if mode in _PROTO_NO_RULES_MODES:
+        rules = ctx.build_file.rules if ctx.build_file != None else []
+    else:
+        rules = ctx.other_gen
+    return [r for r in rules if r.kind == "proto_library"]
+
+def _add_ts_proto_rules(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], state: dict[str, typing.Any]) -> None:
+    """`addTsProtoRules`: a `ts_proto_library` per `proto_library`, and empty ones for emptied protos."""
+    protos = _proto_libraries(ctx)
+    proto_files = {s.path: s.extracted.proto for s in ctx.sources.proto}
+    for p in protos:
+        name = cfg["ts_proto_name"].replace(PROTO_VAR, p.name)
+        attrs = {"proto": ":" + p.name}
+        project = pnpm.project_of(state, ctx.rel)
+        if project != None:
+            attrs["node_modules"] = _relative_label(ctx.rel, project, cfg["npm_link_all_name"])
+        srcs = _attr_strings(p, "srcs") or []
+        attrs["proto_srcs"] = srcs
+        imports = {}
+        for src in srcs:
+            info = proto_files.get(src)
+            if info == None:
+                fail("Proto import collection error: Error parsing .proto file %s: no such file" % go_quote(src), code = "proto-file-missing")
+            for imp in info.imports:
+                if imp.startswith("google/protobuf/") or is_import_ignored(cfg, imp):
+                    continue
+                spec = _import_spec_path("", src, imp).removesuffix(".proto") + "_pb"
+                _add_import(imports, _new_import(spec, imp, src, FILE | SOURCE))
+        info = {
+            "group": "",
+            "imports": _sorted_imports(imports),
+            "sources": [],
+            "static_deps": [],
+            "package": False,
+            "source": None,
+        }
+        ctx.targets.add("ts_proto_library", name, attrs = attrs, provides = _proto_provides(ctx.rel, srcs, _existing(ctx, name)), private = {INFO_KEY: info})
+        _index_dirs(ctx, [i[_IMP] for i in info["imports"]])
+    for r in ctx.other_empty:
+        if r.kind == "proto_library":
+            _remove_rule(ctx, cfg["ts_proto_name"].replace(PROTO_VAR, r.name))
+
+def _rels_to_index(ctx: generate.GenerateRulesContext, state: dict[str, typing.Any], info: dict[str, typing.Any]) -> list[str]:
+    """`tsPackageInfoToRelsToIndex`: the directories a rule's imports may live in, by class, each as its chain looks it up: the workspace references of its pnpm project; each import as a path, or each path a `nearest` import tries, and its tsconfig mappings; the targets of a `SUBPATH` import and of a `PACKAGE` import that names the package itself."""
+    rels = []
+    project = pnpm.project_of(state, ctx.data["cfg"]["rel"])
+    if project != None:
+        rels.extend(sorted(pnpm.local_references(state, project).values()))
+    pkg = ctx.data.get("pkg")
+    if pkg != None and (pkg["json"]["error"] or "entries" not in pkg["json"]):
+        pkg = None
+    for i in info["imports"]:
+        imp = i[_IMP]
+        if i[_TAG] & _NEAREST:
+            rels.extend(_nearest_candidates(ctx.data["cfg"]["rel"], imp))
+            continue
+        rels.append(imp)
+        rels.extend(_expand_paths(ctx.data, info["group"], i[_SRC], i[_PATH]))
+        cls = _class_of(i)
+        if pkg == None or cls == FILE:
+            continue
+        if cls == SUBPATH:
+            rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_import(pkg["json"], imp) if t.startswith("./")])
+        else:
+            name, sub = node.parse_import_path(imp)
+            if name != "" and name == pkg["json"]["name"]:
+                rels.extend([paths.join(pkg["rel"], t) for t in node.resolve_export(pkg["json"], sub)])
+    return rels
+
+def _index_dirs(ctx: generate.GenerateRulesContext, rels: list[str]) -> None:
+    """Asks for `rels` to be indexed, less the paths that cannot name a directory of the repository."""
+    ctx.index_dirs([r for r in rels if r and not r.startswith("/") and not paths.clean(r).startswith("..")])
+
+def _proto_provides(rel: str, proto_srcs: list[str], r: generate.Rule | None) -> list[typing.Any]:
+    """`protoLibraryImports`: the modules a `ts_proto_library` generates, by its `gen_connect_es` and `gen_connect_query` attributes, each naming the `.proto` file of `proto_srcs` it comes from."""
+    out = []
+    connect = r != None and r.attr("gen_connect_es") == True
+    query = {}
+    if r != None and r.attr("gen_connect_query") == True and type(r.attr("gen_connect_query_service_mapping")) == "dict":
+        query = r.attr("gen_connect_query_service_mapping")
+    for src in proto_srcs:
+        base = paths.join(rel, src).removesuffix(".proto")
+        outputs = [base + "_pb"]
+        if connect:
+            outputs.append(base + "_connect")
+        for proto, services in query.items():
+            if type(services) == "list":
+                outputs.extend([paths.join(rel, "%s-%s_connectquery" % (proto.removesuffix(".proto"), s)) for s in services if type(s) == "string"])
+        for o in outputs:
+            out.extend([generate.Symbol(LANG, o + ext, file = src) for ext in ["", ".js", ".d.ts"]])
+    return out
+
+# Indexing existing rules
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule):
+    """`Imports`: what an existing rule can be imported as. A `package_json` library of a package with `js_tsconfig_package_deps` provides its file under `PACKAGE_JSON_LANG` (see `_find_indexed`)."""
+    if rule.kind == "ts_proto_library":
+        srcs = _attr_strings(rule, "proto_srcs")
+        if srcs == None:
+            return None
+        return generate.Indexed(imports = [generate.ImportSpec(s.lang, s.imp) for s in _proto_provides(ctx.rel, srcs, rule)])
+    if rule.kind == "ts_config":
+        src = rule.attr("src")
+        return generate.Indexed(imports = [generate.ImportSpec(LANG, paths.join(ctx.rel, src if type(src) == "string" else ""))])
+    if rule.kind in ["ts_project", "js_library"]:
+        provides = _rule_provides(ctx, rule)
+        if not provides:
+            return None
+        lang = LANG
+        if ctx.data["cfg"]["tsconfig_package_deps"] and _is_package_json_library(rule, ["js_library"]):
+            lang = PACKAGE_JSON_LANG
+        return generate.Indexed(imports = [generate.ImportSpec(lang, imp) for imp in {s.imp: True for s in provides}])
+    return None
+
+def _rule_provides(ctx, rule: generate.Rule) -> list[typing.Any] | None:
+    """What `rule`, an existing `ts_project` or `js_library` of package `ctx.rel`, is indexed as providing (`_imports`): its `srcs`, expanded, at their paths and under its `out_dir`, `declaration_dir` and `root_dir`. A `glob()` holds what Bazel's would (`_bazel_glob`), a file of a subdirectory with no BUILD file too, as aspect-gazelle expands one over the package's files and those of such subdirectories. None when `srcs` is a value `_expand_srcs` can't read."""
+    srcs = _expand_srcs(rule.attr("srcs"), _bazel_glob(ctx))
+    if srcs == None:
+        return None
+
+    def string_attr(key):
+        v = rule.attr(key)
+        return paths.clean(v) if type(v) == "string" else "."
+
+    out_dir = string_attr("out_dir")
+    decl_dir = string_attr("declaration_dir") if "declaration_dir" in rule.attrs else out_dir
+    return _source_provides(ctx.rel, srcs, out_dir, decl_dir, string_attr("root_dir"))
+
+# Resolution
+
+def _find(ctx: generate.RuleContext, imp: str) -> list[generate.FindResult]:
+    """`FindRulesByImportWithConfig`: the index, else what the `find` callbacks of the languages enabled here report, this language's `_find_for` among them, in run order."""
+    return _find_indexed(ctx, imp) or ctx.finders(LANG, imp)
+
+def _find_indexed(ctx: generate.RuleContext, imp: str, provider: str | None = None) -> list[generate.FindResult]:
+    """The index's rules that provide `imp`, else the `package_json` libraries that do.
+
+    aspect-gazelle leaves a library `_add_package_json_libraries` generates out of the index when another source rule of its package lists its file, since an import of the file would otherwise be ambiguous, and indexes it otherwise, as the only rule that can satisfy a `require('../package.json')`. Indexing it under `PACKAGE_JSON_LANG` and looking there only when no rule provides the import under `LANG` gives the same answer: the rules that list a package's file in their sources are its package's.
+    """
+    return ctx.find(LANG, imp, provider = provider) or ctx.find(PACKAGE_JSON_LANG, imp, provider = provider)
+
+def _find_for(ctx: generate.RuleContext, lang: str, imp: generate.ImportSpec) -> list[generate.FindResult]:
+    """`CrossResolve`: a `js` import of any language through `_cross_resolve`, and for another language also the rules this language indexed under it."""
+    if imp.lang != LANG:
+        return []
+    results = [generate.FindResult(l) for l in _cross_resolve(ctx, imp.imp)]
+    if lang != LANG:
+        results.extend([generate.FindResult(f.label, embeds = f.embeds) for f in _find_indexed(ctx, imp.imp, provider = LANG)])
+    return results
+
+def _cross_resolve(ctx: generate.RuleContext, imp: str) -> list[str]:
+    """`CrossResolve`: npm packages, self-references and `package.json` subpath imports (`_find_named`), and proto modules."""
+    return _find_named(ctx, imp) + [f.label for f in _find_proto(ctx, imp)]
+
+def _find_named(ctx: generate.RuleContext, imp: str) -> list[str]:
+    """The npm packages, self-references and `package.json` subpath imports `imp` names, read as a specifier."""
+    if node.is_subpath_import(imp):
+        return _find_subpath_import(ctx, imp)
+    pkg, sub = node.parse_import_path(imp)
+    if pkg != "":
+        return _find_package_import(ctx, pkg, sub)
+    return []
+
+def _find_proto(ctx: generate.RuleContext, imp: str) -> list[generate.FindResult]:
+    """`findProtoImport`: with `js_proto aspect`, the `proto_library` rules of the `.proto` file a generated module (`x_pb`, `x_pb.js`, `x_pb.d.ts`) comes from."""
+    cfg = ctx.data["cfg"]
+    if not cfg["enabled"] or cfg["proto_mode"] != "aspect":
+        return []
+    base = imp.removesuffix(".d.ts") if imp.endswith(".d.ts") else imp.removesuffix(".js")
+    if not base.endswith("_pb"):
+        return []
+    return ctx.find("proto", base.removesuffix("_pb") + ".proto", provider = "proto")
+
+def _package_scope(ctx: generate.RuleContext) -> typing.Any:
+    pkg = ctx.data.get("pkg")
+    if pkg == None or pkg["json"]["error"] or "entries" not in pkg["json"]:
+        return None
+    return pkg
+
+def _find_subpath_import(ctx: generate.RuleContext, imp: str) -> list[str]:
+    pkg = _package_scope(ctx)
+    if pkg == None:
+        return []
+    results = []
+    for target in node.resolve_import(pkg["json"], imp):
+        if target.startswith("./"):
+            results.extend([f.label for f in _find_indexed(ctx, paths.join(pkg["rel"], target), provider = LANG)])
+        else:
+            name, sub = node.parse_import_path(target)
+            if name != "":
+                results.extend(_find_package_import(ctx, name, sub))
+    return results
+
+def _find_package_import(ctx: generate.RuleContext, name: str, sub: str) -> list[str]:
+    pkg = _package_scope(ctx)
+    if pkg != None and pkg["json"]["name"] == name:
+        results = []
+        for f in node.resolve_export(pkg["json"], sub):
+            results.extend([r.label for r in _find_indexed(ctx, paths.join(pkg["rel"], f), provider = LANG)])
+        if results:
+            return results
+    label = _find_package(ctx, name)
+    return [label] if label != None else []
+
+def _find_package(ctx: generate.RuleContext, name: str) -> str | None:
+    state = ctx.data.get("pnpm", {})
+    project = pnpm.project_of(state, ctx.rel)
+    if project == None:
+        return None
+    return pnpm.package_label(state, project, name)
+
+def _matches(ctx: generate.RuleContext, found: list[generate.FindResult], i: list) -> tuple:
+    """`resolveIndexMatches`: `("label", labels)` for the rules `found` for import `i`, at its path or at a spelling or mapping of it, `("none", [])` when one is the rule itself, or `("not_found", [])` for none. Several rules for an import other than a subpath import fail the run, advising a `gazelle:resolve` directive for the import's name, which an override is looked up by."""
+    if not found:
+        return "not_found", []
+    for f in found:
+        if f.self_import:
+            return "none", []
+    if len(found) > 1 and not node.is_subpath_import(i[_IMP]):
+        fail("Resolution Error: Import %s from %s resolved to multiple targets (%s) - %s" % (
+            go_quote(i[_PATH]),
+            go_quote(i[_SRC]),
+            ", ".join([f.label for f in found]),
+            _override_advice(i),
+        ), code = "ambiguous-import")
+    return "label", [f.label for f in found]
+
+def _override_advice(i: list) -> str:
+    """`overrideAdvice`: how to choose among the rules import `i` resolved to. A directive for an emitted file such as `pkg/x.js` also applies to a relative import of the source that emits it (`_emitted`), so the advice says so for a relative import of one."""
+    imp = i[_IMP]
+    advice = "choose one with a \"# gazelle:resolve %s %s <target>\" directive" % (LANG, imp)
+    if paths.ext(imp) in [".js", ".mjs", ".cjs"] and tsconfig.is_relative(i[_PATH]):
+        advice += ", which also applies to relative imports of the source file that emits " + imp + " unless they have a directive of their own"
+    return advice
+
+def _file_label(ctx: generate.RuleContext, imp: str) -> str | None:
+    """The file a raw reference names, as `collectFileLabels` recorded it."""
+    found = ctx.find(FILES_LANG, imp)
+    if not found:
+        return None
+    decls = [f for f in found if _is_declaration(f.label)]
+    return (decls[0] if decls else found[-1]).label
+
+def _names_file(label: str, path: str) -> bool:
+    """Whether `label`, a raw file `_file_label` found, is the file at workspace path `path` itself, not one that `path` imports by an implicit extension or as its directory's index."""
+    l = labels.parse(label)
+    return l != None and paths.join_pkg(l.pkg, l.name) == path
+
+def _override(ctx: generate.RuleContext, imp: str) -> list[str] | None:
+    """`findOverride`: the label a `gazelle:resolve` or `js_resolve` directive gives `imp`, as a list, empty for the rule itself; None when no directive does."""
+    found = _chain.override(ctx, generate.Import(LANG, imp))
+    if found != None:
+        return found
+    res = resolution(ctx.data["cfg"], imp)
+    return [res] if res != None else None
+
+def _resolve_named(ctx: generate.RuleContext, i: list, group: str) -> tuple:
+    """`resolveImportSpecifier` for a `PACKAGE` or `SUBPATH` import: the index, else what the `find` callbacks report (`_find`: npm packages, self-references, subpath imports, proto modules), then the rules at the paths the tsconfig maps the import to, each a path (`_find_file`), then a raw file of that name, then a Node.js builtin."""
+    kind, labels = _matches(ctx, _find(ctx, i[_IMP]), i)
+    if kind != "not_found":
+        return kind, labels
+    for p in _expand_paths(ctx.data, group, i[_SRC], i[_PATH]):
+        kind, labels = _matches(ctx, _find_file(ctx, p), i)
+        if kind != "not_found":
+            return kind, labels
+    f = _file_label(ctx, i[_IMP])
+    if f != None:
+        return "file", [f]
+    if node.is_builtin(i[_IMP]):
+        return "native", []
+    return "not_found", []
+
+def _emitted(i: list) -> tuple:
+    """`toEmittedImportSpec`: `(imp, path)` of the file a relative import of a transpiled source, such as `./x.ts`, emits (`pkg/x.js`, `./x.js`), or `(None, None)` for any other import. Only a relative spelling is mapped, as tsc's `rewriteRelativeImportExtensions` maps only those."""
+    imp, path = i[_IMP], i[_PATH]
+    if i[_TAG] & _NEAREST or not tsconfig.is_relative(path) or not _is_transpiled_file(imp):
+        return None, None
+    ext = paths.ext(imp)
+    js = _js_ext(ext)
+    return imp[:len(imp) - len(ext)] + js, path[:len(path) - len(paths.ext(path))] + js
+
+def _resolve_file(ctx: generate.RuleContext, i: list, group: str) -> tuple:
+    """`resolveImport` for a `FILE` import: the rules that provide the path (`_find_file`), then those at the paths the tsconfig maps the spelling to, then the rules generated to provide it that lack its file once merged (`_find_lacking`), then the raw file. A path is never read as an npm package, a Node.js builtin or an ambient module, as aspect-gazelle reads one when nothing provides it (docs/orion/plan.md, Known differences).
+
+    A rule generated to provide the file whose `srcs` or `assets` lack it once merged makes the import `("lacking", results)`, for `_resolve` to report: not the raw file, which a `deps` taking no files rejects, nor the rule, as aspect-gazelle resolves it, which does not hold the file (docs/orion/plan.md, Known differences).
+
+    A relative import of a transpiled source, such as `./x.ts`, is also looked up by the spelling of the file it emits (`_emitted`), as tsc falls back from `x.ts` to `x.d.ts` and `x.js`: each step tries the spelling written and then the emitted one, and the first match wins. So a rule that lists `x.ts` names the target with it alone, a rule beside the importer beats one `rootDirs` finds in another root, and a raw `x.ts` no rule lists is the answer only when no rule provides `x.js` either.
+    """
+    spellings = [(i[_IMP], i[_PATH])]
+    emitted_imp, emitted_path = _emitted(i)
+    if emitted_imp != None:
+        spellings.append((emitted_imp, emitted_path))
+    for imp, _ in spellings:
+        kind, labels = _matches(ctx, _find_file(ctx, imp), i)
+        if kind != "not_found":
+            return kind, labels
+    for _, written in spellings:
+        for p in _expand_paths(ctx.data, group, i[_SRC], written):
+            kind, labels = _matches(ctx, _find_file(ctx, p), i)
+            if kind != "not_found":
+                return kind, labels
+    for imp, _ in spellings:
+        lacking = _find_lacking(ctx, imp)
+        if lacking:
+            return "lacking", lacking
+    for imp, _ in spellings:
+        f = _file_label(ctx, imp)
+        if f != None:
+            return "file", [f]
+    return "not_found", []
+
+def _find_lacking(ctx: generate.RuleContext, path: str) -> list[generate.FindResult]:
+    """The generated rules declared to provide the file at workspace path `path` that lack it once merged, under `LANG` and else under `PACKAGE_JSON_LANG`, as `_find_indexed` looks them up."""
+    return ctx.find_lacking(LANG, path) or ctx.find_lacking(PACKAGE_JSON_LANG, path)
+
+def _lacking_error(i: list, f: generate.FindResult) -> str:
+    """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its attributes `f.lacks_in` lack once merged. An attribute marked `# keep`, or of a rule marked `# keep`, reads "kept srcs"; any other, whose value the merge cannot merge or does not merge, is named with its value (`_sketch`), such as "srcs glob(...)". The fix is for the first attribute: a value of `glob()`s only must match the file, and any other must list it.
+
+    The rule is named as `//pkg` or `//pkg:name`, without the main repository's module name the index records: only rules of this repository lack a file."""
+    l = labels.parse(f.label)
+    rule = labels.new("", l.pkg, l.name) if l != None else f.label
+    named = []
+    for a in f.lacks_in:
+        named.append("kept " + a.attr if _kept_by_mark(a) else a.attr + " " + _sketch(a.value))
+    first = f.lacks_in[0]
+    verb = "don't" if len(named) > 1 or _kept_by_mark(first) else "doesn't"
+    if not _kept_by_mark(first) and not [t for t in _terms(first.value) if t.glob == None]:
+        fix = "make %s match %s" % ("it" if len(named) == 1 else "%s's %s" % (rule, first.attr), f.lacks)
+    else:
+        fix = "add it to %s's %s" % (rule, first.attr)
+    return "Import %s from %s: %s's %s %s hold %s; %s" % (
+        go_quote(i[_PATH]),
+        go_quote(i[_SRC]),
+        rule,
+        " and ".join(named),
+        verb,
+        f.lacks,
+        fix,
+    )
+
+def _kept_by_mark(a: typing.Any) -> bool:
+    """Whether `a`, an entry of `generate.FindResult.lacks_in`, is kept by a `# keep` on the attribute or the rule rather than by its value."""
+    return a.kept_by == "attr" or a.kept_by == "rule"
+
+def _terms(e: generate.Expr) -> list[generate.Expr]:
+    """The operands of the `+`s of attribute value `e`, through parentheses, in order; `[e]` for a value with no `+`."""
+    out = []
+    work = [e]
+    for _ in range(100000):
+        if not work:
+            break
+        t = work.pop(0)
+        if t.concat != None:
+            work = t.concat + work
+        elif t.paren != None:
+            work.insert(0, t.paren)
+        else:
+            out.append(t)
+    return out
+
+def _sketch(e: generate.Expr) -> str:
+    """A short spelling of attribute value `e` for a message: its `_terms` joined by `+`, each `glob(...)` for a `glob()`, `[...]` for a list, and as written otherwise."""
+    return " + ".join(["glob(...)" if t.glob != None else "[...]" if t.list != None else t.source for t in _terms(e)])
+
+def _find_file(ctx: generate.RuleContext, path: str) -> list[generate.FindResult]:
+    """`FindRulesByImportWithConfig` for the file at workspace path `path`: the index, else what the `find` callbacks of the languages enabled here report, the `proto_library` this language finds for a generated module among them, less what this language's reads `path` as when it is a specifier (`_find_named`): a path is never an npm package."""
+    found = _find_indexed(ctx, path)
+    if found:
+        return found
+    found = ctx.finders(LANG, path)
+    named = _find_named(ctx, path) if found else []
+    return [f for f in found if f.label not in named] if named else found
+
+def _find_indexed_file(ctx: generate.RuleContext, path: str) -> list[generate.FindResult]:
+    """The rules the index has for the file at workspace path `path`, else the `proto_library` it is generated from (`_find_proto`): what a `nearest` import's candidate resolves to, as aspect-gazelle consults no `find` callback for one."""
+    return _find_indexed(ctx, path) or _find_proto(ctx, path)
+
+def _ancestor_rels(rel: str) -> list[str]:
+    """`ancestorRels`: `rel` and each directory above it, ending with the root, `""`."""
+    out = [rel]
+    for _ in range(rel.count("/") + 1 if rel else 0):
+        rel = _rel_dir(rel)
+        out.append(rel)
+    return out
+
+def _nearest_candidates(rel: str, imp: str) -> list[str]:
+    """The paths a `nearest` import of `imp` tries from package `rel`: `imp` in each directory from `rel` up to the root."""
+    return [paths.join_pkg(d, imp) for d in _ancestor_rels(rel)]
+
+def _resolve_nearest(ctx: generate.RuleContext, i: list) -> tuple:
+    """`resolveNearestImport`: the nearest provider of a `nearest` import, trying `_nearest_candidates` in order. As node_modules lookup does, the walk tries directories, not only packages. In each, an override of the candidate (`_override`), checked per candidate, else the rules that provide it (`_find_indexed_file`), else the raw file. The rule itself satisfies the import and ends the walk."""
+    for candidate in _nearest_candidates(ctx.rel, i[_IMP]):
+        override = _override(ctx, candidate)
+        if override != None:
+            return "label", override
+        kind, labels = _matches(ctx, _find_indexed_file(ctx, candidate), _new_import(candidate, candidate, i[_SRC], i[_TAG]))
+        if kind != "not_found":
+            return kind, labels
+        f = _file_label(ctx, candidate)
+        if f != None:
+            return "file", [f]
+    return "not_found", []
+
+def _resolve_import(ctx: generate.RuleContext, i: list, group: str) -> tuple:
+    """Import `i` resolved by the chain of its class and mode: `("label", labels)`, `("file", [label])` for a raw file, `("native", [])` for a Node.js builtin, `("none", [])` for the rule itself, `("lacking", results)` for a `FILE` import whose generated providers lack its file (`_resolve_file`), or `("not_found", [])`. Only a `nearest` import's chain checks overrides, once per candidate; the caller checks every other import's first."""
+    if i[_TAG] & _NEAREST:
+        return _resolve_nearest(ctx, i)
+    if _class_of(i) == FILE:
+        return _resolve_file(ctx, i, group)
+    return _resolve_named(ctx, i, group)
+
+def _resolve_types(ctx: generate.RuleContext, kind: str, i: list) -> list[str]:
+    """`resolveImportTypes`: the `@types` package of a package or Node.js builtin import, else, for an unresolved one, the rules whose `declare module` names it. A `declare module` name matches only an import of exactly that name, never as a pattern such as `"*.svg"`, and a `FILE` import names no package and no ambient module of an exact name, so it has none."""
+    if _class_of(i) == FILE:
+        return []
+    if kind == "native":
+        types_pkg = "@types/node"
+    else:
+        pkg, _ = node.parse_import_path(i[_IMP])
+        if pkg == "":
+            return []
+        types_pkg = node.types_package(pkg)
+    matches = _find(ctx, types_pkg)
+    if matches:
+        return [matches[0].label]
+    if kind == "not_found":
+        return [f.label for f in ctx.find(MODULE_TYPES_LANG, i[_IMP])]
+    return []
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    info = rule.private(INFO_KEY)
+    if info == None:
+        return
+    cfg = ctx.data["cfg"]
+    own = ctx.relative(ctx.label)
+    deps = {}
+    file_deps = {}
+    errors = []
+
+    def add(target, label):
+        if label.startswith("//"):
+            pkg, _, name = label[2:].partition(":")
+            label = _relative_label(ctx.rel, pkg, name or paths.base(pkg))
+        rel = label if label.startswith("//") or label.startswith(":") else ctx.relative(label)
+        if rel != own:
+            target[rel] = True
+
+    for i in info["imports"]:
+        nearest = i[_TAG] & _NEAREST
+        override = None
+        if not nearest:
+            override = _override(ctx, i[_IMP])
+            emitted, _ = _emitted(i)
+            if override == None and emitted != None:
+                override = _override(ctx, emitted)
+        if override != None:
+            for l in override:
+                add(deps, l)
+            continue
+        kind, labels = _resolve_import(ctx, i, info["group"])
+        if kind == "lacking":
+            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off":
+                errors.extend([("provider-lacks-file", _lacking_error(i, f)) for f in labels])
+            continue
+        if kind == "file" and i[_TAG] & _OTHER_PACKAGE and _names_file(labels[0], i[_IMP]):
+            if not i[_TAG] & _OPTIONAL and cfg["validate"] != "off" and not info.get("deps_kept"):
+                errors.append(("file-in-other-package", "Import %s from %s: no rule provides %s, a file of another package, and deps take no files; list it in the srcs of a js_library in its package" % (go_quote(i[_PATH]), go_quote(i[_SRC]), i[_IMP])))
+            continue
+        types = [] if nearest else _resolve_types(ctx, kind, i)
+        for t in types:
+            add(deps, t)
+        if not i[_TAG] & _TYPES_ONLY or not types:
+            target = file_deps if kind == "file" and info["package"] and rule.kind != "npm_package" else deps
+            for l in labels:
+                add(target, l)
+        if kind == "not_found" and not types:
+            if i[_TAG] & _OPTIONAL:
+                continue
+            if cfg["validate"] != "off":
+                errors.append(("unknown-dependency", "Import %s from %s is an unknown %s dependency" % (go_quote(i[_PATH]), go_quote(i[_SRC]), LANG)))
+    if errors:
+        joined = "".join(["\n\n" + e for _, e in errors])
+        if cfg["validate"] == "error":
+            fail("Failed to validate dependencies for target %s:%s\n" % (go_quote(ctx.label), joined), code = [c for c, _ in errors])
+        ctx.report("info", "Warning: Failed to validate dependencies for target %s:%s" % (go_quote(ctx.label), joined), code = [c for c, _ in errors], plain = True)
+    for d in info["static_deps"]:
+        add(deps, d)
+    if rule.kind == "ts_project":
+        _, _, tsc = _find_config(ctx.data, info["group"])
+        if tsc != None and tsc["import_helpers"]:
+            tslib = _find_package(ctx, "tslib")
+            if tslib != None:
+                add(deps, tslib)
+    if rule.kind == "npm_package":
+        srcs = list(info["sources"]) + sorted(deps.keys())
+        if info["source"] != None:
+            srcs.append(info["source"])
+        if srcs:
+            rule.set_attr("srcs", srcs)
+        return
+    if info["package"]:
+        if info["source"] != None:
+            add(deps, info["source"])
+        srcs = list(info["sources"]) + sorted(file_deps.keys())
+        if srcs:
+            rule.set_attr("srcs", srcs)
+    if deps:
+        rule.set_attr("deps", sorted(deps.keys()))
+
+js = generate.language(
+    name = LANG,
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "ts_project",
+            loaded_from = "@aspect_rules_ts//ts:defs.bzl",
+            non_empty = ["srcs"],
+            substitute = ["tsconfig"],
+            mergeable = [
+                "srcs",
+                "assets",
+                "isolated_typecheck",
+                "tsconfig",
+                "allow_js",
+                "composite",
+                "declaration",
+                "declaration_dir",
+                "declaration_map",
+                "emit_declaration_only",
+                "source_map",
+                "incremental",
+                "ts_build_info_file",
+                "resolve_json_module",
+                "preserve_jsx",
+                "out_dir",
+                "root_dir",
+            ],
+            resolve = ["deps"],
+            # A source group maps by `ts_project:<group>` (config.axl, `_apply_group_map_kind`).
+            qualified_map_kind = True,
+        ),
+        generate.kind(
+            name = "js_library",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+        generate.kind(
+            name = "js_binary",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["entry_point"],
+            resolve = ["data"],
+        ),
+        generate.kind(
+            name = "js_run_binary",
+            loaded_from = "@aspect_rules_js//js:defs.bzl",
+            non_empty = ["tool"],
+            resolve = ["srcs", "tool"],
+        ),
+        generate.kind(
+            name = "ts_config",
+            loaded_from = "@aspect_rules_ts//ts:defs.bzl",
+            match_attrs = ["src"],
+            non_empty = ["src"],
+            resolve = ["deps"],
+        ),
+        generate.kind(
+            name = "ts_proto_library",
+            loaded_from = "@aspect_rules_ts//ts:proto.bzl",
+            non_empty = ["proto"],
+            resolve = ["deps", "proto"],
+        ),
+        generate.kind(
+            name = "npm_link_all_packages",
+            loaded_from = "@npm//:defs.bzl",
+            match_any = True,
+        ),
+        generate.kind(
+            name = "npm_package",
+            loaded_from = "@aspect_rules_js//npm:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["srcs"],
+        ),
+    ],
+    # `proto` is the proto language's mode, read to find the `proto_library` rules; `map_kind`, the core's, is read for the groups it maps.
+    directives = {d: generate.directive.string(gazelle_prefix = True) for d in DIRECTIVES + ["proto", "map_kind"]},
+    sources = {
+        "js": generate.match.extensions(".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
+        "proto": generate.match.extensions(".proto"),
+    },
+    extract = {
+        "module": generate.extract.js_module(filter = "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"),
+        "proto": generate.extract.proto_file(filter = "*.proto"),
+        "json": generate.extract.jsonc(filter = "*.json"),
+        "lock": generate.extract.pnpm_lock(filter = "*.yaml"),
+    },
+    configure = _configure,
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+    find = _find_for,
+)

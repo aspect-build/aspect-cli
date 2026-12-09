@@ -1,0 +1,4 @@
+# A nearest import of a proto-generated file finds the proto_library() when
+# js_proto=aspect, as a source import of it would.
+# gazelle:js_proto aspect
+# gazelle:js_import ./lib_pb nearest

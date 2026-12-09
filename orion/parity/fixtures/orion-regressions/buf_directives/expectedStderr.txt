@@ -1,0 +1,5 @@
+aspect-gazelle: error parsing buf_breaking_mode: unknown breaking mode: "sideways"
+aspect-gazelle: buf_breaking_exclude_imports directive should be a boolean got: maybe
+aspect-gazelle: error trying to load default configbuf: unable to parse buf config file at buf.yaml, err: yaml: line 1: did not find expected ',' or ']'
+aspect-gazelle: error trying to load default configbuf: unable to parse buf config file at buf.yaml, err: yaml: unmarshal errors:
+  line 1: cannot unmarshal !!str `oops` into []buf.ModuleConfig

@@ -1,0 +1,30 @@
+"""A `lib` in `a` providing `t`, a provider of `s` named by label in `far`, a deferred provider of `s` in `n` with whatever `t` resolves to, and a `use` in `n/c` importing `s`.
+
+No rule provides `s`, so the providers `ctx.targets.provide` declared rank by nearness, named by label or deferred alike: the deferred one in `n`, which encloses `n/c`, beats `//far:thing`."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel == "a":
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("x", "t")])
+    if ctx.rel == "far":
+        ctx.targets.provide("//far:thing", [generate.Symbol("y", "s")])
+    if ctx.rel == "n":
+        ctx.targets.provide(generate.Import("x", "t"), [generate.Symbol("y", "s")])
+    if ctx.rel == "n/c":
+        ctx.targets.add("use", "use", attrs = {"dep": generate.Import("y", "s")})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+rep = generate.language(
+    name = "rep",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lib", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "use", loaded_from = "@t//:r.bzl", resolve = ["dep"]),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,1 @@
+package scalar_over_glob

@@ -1,0 +1,39 @@
+"""A `py_library` per `.py` file, with a `@pypi` dependency for each module it imports."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.py:
+        ctx.targets.add(
+            "py_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": ["@pypi//:{}".format(m.captures["module"][0].text) for m in src.extracted.imports],
+            },
+        )
+
+python_test = generate.language(
+    name = "python_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "py_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"py": generate.match.extensions(".py")},
+    extract = {
+        "imports": generate.extract.ast(
+            "python",
+            """
+                (import_statement
+                    name: (dotted_name (identifier) @module))
+            """,
+            filter = "*.py",
+        ),
+    },
+    generate_rules = _generate_rules,
+)

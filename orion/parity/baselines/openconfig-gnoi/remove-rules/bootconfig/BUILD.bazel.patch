@@ -1,0 +1,40 @@
+--- a/bootconfig/BUILD.bazel
++++ b/bootconfig/BUILD.bazel
+@@ -23,6 +23,18 @@
+     licenses = ["notice"],
+ )
+ 
++cc_proto_library(
++    name = "bootconfig_cc_proto",
++    deps = [":bootconfig_proto"],
++)
++
++cc_grpc_library(
++    name = "bootconfig_cc_grpc_proto",
++    srcs = [":bootconfig_proto"],
++    grpc_only = True,
++    deps = [":bootconfig_cc_proto"],
++)
++
+ proto_library(
+     name = "bootconfig_proto",
+     srcs = ["bootconfig.proto"],
+@@ -34,18 +46,6 @@
+         "@openconfig_gnsi//certz:certz_proto",
+         "@openconfig_gnsi//pathz:pathz_proto",
+     ],
+-)
+-
+-cc_proto_library(
+-    name = "bootconfig_cc_proto",
+-    deps = [":bootconfig_proto"],
+-)
+-
+-cc_grpc_library(
+-    name = "bootconfig_cc_grpc_proto",
+-    srcs = [":bootconfig_proto"],
+-    grpc_only = True,
+-    deps = [":bootconfig_cc_proto"],
+ )
+ 
+ go_proto_library(

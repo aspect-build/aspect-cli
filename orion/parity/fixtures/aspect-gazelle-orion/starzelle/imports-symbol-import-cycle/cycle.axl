@@ -1,0 +1,22 @@
+"""Two deferred providers at the root whose imports lead back to each other, and a `cycle_consumer` importing one: an import cycle, a critical error naming it."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.provide(generate.Import("p", "pong"), [generate.Symbol("p", "ping")])
+    ctx.targets.provide(generate.Import("p", "ping"), [generate.Symbol("p", "pong")])
+    ctx.targets.add("cycle_consumer", "consumer", attrs = {"deps": [generate.Import("p", "ping")]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+symbol_import_cycle = generate.language(
+    name = "symbol_import_cycle",
+    api = 0,
+    kinds = [generate.kind(name = "cycle_consumer", loaded_from = "@symbol-import-cycle-test//:rules.bzl", resolve = ["deps"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

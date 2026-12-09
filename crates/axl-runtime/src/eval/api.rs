@@ -1,51 +1,33 @@
 use crate::engine;
 use starlark::environment::GlobalsBuilder;
-use starlark::environment::LibraryExtension;
-use starlark::syntax::{Dialect, DialectTypes};
+use starlark::syntax::Dialect;
 
-/// Returns a GlobalsBuilder for AXL globals, extending various Starlark library extensions
-/// with custom top-level functions registered from the engine module.
+/// The globals of task files and `config.axl`: AXL's base globals
+/// ([`axl_types::base::globals`]) and, on top of them, the task runtime's own
+/// (`ctx` types, tasks, traits, features, `args`, `std`, ...).
 pub fn get_globals() -> GlobalsBuilder {
-    let mut globals = GlobalsBuilder::extended_by(&[
-        LibraryExtension::Breakpoint,
-        LibraryExtension::CallStack,
-        LibraryExtension::Debug,
-        LibraryExtension::EnumType,
-        LibraryExtension::Filter,
-        // NB: `LibraryExtension::Json` is intentionally skipped — we
-        // register a custom `json` namespace below that adds `try_decode`
-        // alongside `encode`/`decode`. Calling `globals.namespace("json",
-        // ...)` after the stdlib extension would *replace* the namespace
-        // rather than merge, so we own it here in full.
-        LibraryExtension::Map,
-        LibraryExtension::NamespaceType,
-        LibraryExtension::Partial,
-        LibraryExtension::Pprint,
-        LibraryExtension::Prepr,
-        LibraryExtension::Print,
-        LibraryExtension::Pstr,
-        LibraryExtension::RecordType,
-        LibraryExtension::SetType,
-        LibraryExtension::StructType,
-        LibraryExtension::Typing,
-    ]);
-    engine::builtins::register_json(&mut globals);
+    let mut globals = axl_types::base::globals();
     engine::register_globals(&mut globals);
     crate::trace::register_globals(&mut globals);
     globals
 }
 
+/// The dialect of task files and `config.axl`, AXL's
+/// ([`axl_types::base::dialect`]).
 pub fn dialect() -> Dialect {
-    Dialect {
-        enable_def: true,
-        enable_lambda: true,
-        enable_load: true,
-        enable_load_reexport: false,
-        enable_keyword_only_arguments: true,
-        enable_positional_only_arguments: true,
-        enable_types: DialectTypes::Enable,
-        enable_f_strings: true,
-        enable_top_level_stmt: true,
-        ..Default::default()
+    axl_types::base::dialect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Task files see every one of AXL's base globals, which the generate
+    /// engine's languages see too.
+    #[test]
+    fn task_globals_hold_the_base_globals() {
+        let task = super::get_globals().build();
+        let task: Vec<String> = task.names().map(|n| n.to_string()).collect();
+        for name in axl_types::base::globals().build().names() {
+            assert!(task.contains(&name.to_string()), "{name}");
+        }
     }
 }

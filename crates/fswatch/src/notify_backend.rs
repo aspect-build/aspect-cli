@@ -380,6 +380,10 @@ impl Subscription for NotifySubscription {
             .and_then(non_empty))
     }
 
+    fn idle(&self) -> bool {
+        self.pending.lock().unwrap().is_empty()
+    }
+
     fn drain(&mut self) {
         if self.fsevents {
             // Keeps the stream: restarting it loses what it had not

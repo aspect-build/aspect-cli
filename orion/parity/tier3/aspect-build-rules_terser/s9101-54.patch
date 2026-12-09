@@ -1,0 +1,4 @@
+--- /dev/null
++++ b/terser/private/common0.ts
+@@ -0,0 +1,1 @@
++import x0 from './runner';

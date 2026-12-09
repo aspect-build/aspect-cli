@@ -1,0 +1,1 @@
+use_generate_language("codegen.axl", "graphql_ts_codegen")

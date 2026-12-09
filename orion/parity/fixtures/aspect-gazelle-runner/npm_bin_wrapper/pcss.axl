@@ -1,0 +1,34 @@
+"""A `postcss` named `css` of each directory's `.css` files, in directories with a `postcss.config.mjs`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.config:
+        ctx.targets.empty("postcss", "css")
+        return
+    ctx.targets.add(
+        "postcss",
+        "css",
+        attrs = {
+            "config": "//:postcss_config",
+            "srcs": [s.path for s in ctx.sources.css],
+        },
+    )
+
+postcss = generate.language(
+    name = "orion",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "postcss",
+            loaded_from = "//:pcss.bzl",
+            non_empty = ["config", "srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {
+        "config": generate.match.files("postcss.config.mjs"),
+        "css": generate.match.extensions(".css"),
+    },
+    generate_rules = _generate_rules,
+)

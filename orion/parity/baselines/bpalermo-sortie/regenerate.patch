@@ -1,0 +1,187 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -36,26 +36,6 @@
+ # gazelle:exclude engine
+ gazelle(name = "gazelle")
+ 
+-go_library(
+-    name = "sortie_lib",
+-    srcs = ["main.go"],
+-    importpath = "github.com/bpalermo/sortie",
+-    visibility = ["//visibility:private"],
+-    deps = ["//internal/cli"],
+-)
+-
+-go_binary(
+-    name = "sortie",
+-    embed = [":sortie_lib"],
+-    visibility = ["//visibility:public"],
+-    # Without this the binary reports "dev" and cannot say what it is, which is
+-    # the first question asked of a load generator that produced a surprising
+-    # number. STABLE_GIT_VERSION is `git describe --tags --always --dirty`, the
+-    # same value the chart stamps into appVersion, so a running pod and the
+-    # release it came from agree. `build --stamp` is set in .bazelrc.
+-    x_defs = {"github.com/bpalermo/sortie.version": "{STABLE_GIT_VERSION}"},
+-)
+-
+ # The image is declared beside the binary it contains, which is now the root.
+ go_image(
+     name = "image",
+@@ -125,4 +105,18 @@
+     size = "small",
+     srcs = [":starlark"],
+     tags = ["lint"],
++)
++
++go_library(
++    name = "sortie_lib",
++    srcs = ["main.go"],
++    importpath = "github.com/bpalermo/sortie",
++    visibility = ["//visibility:private"],
++    deps = ["//internal/cli"],
++)
++
++go_binary(
++    name = "sortie",
++    embed = [":sortie_lib"],
++    visibility = ["//visibility:public"],
+ )
+--- a/bazel/chartconfig/BUILD.bazel
++++ b/bazel/chartconfig/BUILD.bazel
+@@ -19,7 +19,6 @@
+ 
+ go_test(
+     name = "chartconfig_test",
+-    size = "small",
+     srcs = ["chartconfig_test.go"],
+     embed = [":chartconfig_lib"],
+ )
+--- a/bazel/deps/BUILD.bazel
++++ b/bazel/deps/BUILD.bazel
+@@ -2,16 +2,5 @@
+ 
+ go_test(
+     name = "deps_test",
+-    size = "small",
+     srcs = ["floor_test.go"],
+-    # readRepoFile() reads these by relative path, not by Go import, so
+-    # Gazelle cannot infer the dependency.
+-    # keep
+-    data = [
+-        "//:MODULE.bazel",
+-        "//:go.mod",
+-        # The hand-written Bazel files, so the test can check that every
+-        # bazel-only requirement is still named by one.
+-        "//:starlark",
+-    ],
+ )
+--- a/bazel/stamp/BUILD.bazel
++++ b/bazel/stamp/BUILD.bazel
+@@ -2,16 +2,5 @@
+ 
+ go_test(
+     name = "stamp_test",
+-    size = "small",
+     srcs = ["stamp_test.go"],
+-    # Read by relative path rather than imported, so Gazelle cannot infer these.
+-    # keep
+-    data = [
+-        "//:.bazelrc",
+-        "//:BUILD.bazel",
+-        "//:main.go",
+-        "//bazel:workspace_status.sh",
+-        "//bazel/image:defs.bzl",
+-        "//engine:BUILD",
+-    ],
+ )
+--- a/internal/compile/BUILD.bazel
++++ b/internal/compile/BUILD.bazel
+@@ -26,7 +26,6 @@
+ 
+ go_test(
+     name = "compile_test",
+-    size = "small",
+     srcs = [
+         "compile_test.go",
+         "stats_test.go",
+--- a/internal/metric/BUILD.bazel
++++ b/internal/metric/BUILD.bazel
+@@ -13,7 +13,6 @@
+ 
+ go_test(
+     name = "metric_test",
+-    size = "small",
+     srcs = ["resolve_test.go"],
+     embed = [":metric"],
+     deps = [
+--- a/internal/plan/BUILD.bazel
++++ b/internal/plan/BUILD.bazel
+@@ -24,7 +24,6 @@
+ 
+ go_test(
+     name = "plan_test",
+-    size = "small",
+     srcs = [
+         "dns_test.go",
+         "plan_test.go",
+--- a/internal/report/BUILD.bazel
++++ b/internal/report/BUILD.bazel
+@@ -16,7 +16,6 @@
+ 
+ go_test(
+     name = "report_test",
+-    size = "small",
+     srcs = [
+         "report_test.go",
+         "summary_internal_test.go",
+--- a/internal/result/BUILD.bazel
++++ b/internal/result/BUILD.bazel
+@@ -15,7 +15,6 @@
+ 
+ go_test(
+     name = "result_test",
+-    size = "small",
+     srcs = ["result_test.go"],
+     embed = [":result"],
+     deps = [
+--- a/internal/run/BUILD.bazel
++++ b/internal/run/BUILD.bazel
+@@ -22,7 +22,6 @@
+ 
+ go_test(
+     name = "run_test",
+-    size = "small",
+     srcs = [
+         "cap_test.go",
+         "deadline_internal_test.go",
+--- a/internal/threshold/BUILD.bazel
++++ b/internal/threshold/BUILD.bazel
+@@ -13,7 +13,6 @@
+ 
+ go_test(
+     name = "threshold_test",
+-    size = "small",
+     srcs = ["threshold_test.go"],
+     embed = [":threshold"],
+     deps = [
+--- a/test/e2e/BUILD.bazel
++++ b/test/e2e/BUILD.bazel
+@@ -2,18 +2,9 @@
+ 
+ go_test(
+     name = "e2e_test",
+-    size = "large",
+     srcs = [
+         "cap_test.go",
+         "e2e_test.go",
+-    ],
+-    # The binaries under test, reached through runfiles rather than Go imports,
+-    # so Gazelle cannot infer them.
+-    # keep
+-    data = [
+-        "//:sortie",
+-        "//engine:nighthawk_service",
+-        "//engine:nighthawk_test_server",
+     ],
+     deps = [
+         "@org_golang_google_grpc//:grpc",

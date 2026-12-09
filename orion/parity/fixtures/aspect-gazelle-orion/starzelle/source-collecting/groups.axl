@@ -1,0 +1,23 @@
+"""A `filegroup` each of a package's `.js` files, its `.txt` files, and both."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    js = [s.path for s in ctx.sources.js]
+    txt = [s.path for s in ctx.sources.txt]
+    if js:
+        ctx.targets.add("filegroup", "the-dict-js", attrs = {"srcs": js})
+    if txt:
+        ctx.targets.add("filegroup", "the-dict-txt", attrs = {"srcs": txt})
+    if js or txt:
+        ctx.targets.add("filegroup", "the-dict-all", attrs = {"srcs": sorted(js + txt)})
+
+fg_groups = generate.language(
+    name = "fg_groups",
+    api = 0,
+    sources = {
+        "js": generate.match.globs("**/*.js"),
+        "txt": generate.match.globs("**/*.txt"),
+    },
+    generate_rules = _generate_rules,
+)

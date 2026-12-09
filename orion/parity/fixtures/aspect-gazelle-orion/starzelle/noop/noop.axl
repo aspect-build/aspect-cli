@@ -1,0 +1,19 @@
+"""Two languages that generate nothing: one with no callbacks, one whose callbacks return None."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    return None
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    return None
+
+nothing = generate.language(name = "nothing", api = 0)
+
+empties = generate.language(
+    name = "empties",
+    api = 0,
+    directives = {},
+    configure = _configure,
+    generate_rules = _generate_rules,
+)

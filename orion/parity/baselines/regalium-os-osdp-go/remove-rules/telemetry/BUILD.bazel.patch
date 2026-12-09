@@ -1,0 +1,32 @@
+--- a/telemetry/BUILD.bazel
++++ b/telemetry/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The architecture test reads these as data; without them it would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "telemetry",
+     srcs = [
+@@ -14,14 +22,6 @@
+         "tracer.go",
+     ],
+     importpath = "github.com/regalium-os/osdp-go/telemetry",
+-    visibility = ["//visibility:public"],
+-)
+-
+-# The architecture test reads these as data; without them it would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+     visibility = ["//visibility:public"],
+ )
+ 

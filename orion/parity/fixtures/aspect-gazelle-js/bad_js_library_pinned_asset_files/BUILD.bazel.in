@@ -1,0 +1,11 @@
+# The js_asset_files match logo.svg can't go in the pinned srcs; the
+# js_asset_files error reports it.
+# gazelle:js_asset_files *.svg
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "bad_js_library_pinned_asset_files",
+    srcs = ["index.d.ts"],  # keep
+    assets = ["logo.svg"],
+)

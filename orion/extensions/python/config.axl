@@ -1,0 +1,222 @@
+"""The Python language's per-directory configuration and directives, a port of rules_python's `gazelle/pythonconfig` and `gazelle/python/configure.go` (Apache 2.0).
+
+A directory's configuration is a dict in `ctx.data["cfg"]`, its parent's
+with the directory's own directives applied in file order. Every directive
+is read as a string and interpreted here, with the plugin's quirks:
+`python_visibility` appends its whole value as one label, and the manifest
+of a directory is only looked for where there is a BUILD file.
+
+What the plugin logs is reported as `info`, its `log.Print` line. Where it
+then exits (`log.Fatal`), `fatal` fails the run after the report, so the run
+exits non-zero and writes nothing, as the plugin's does.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+MANIFEST_FILE_NAME = "gazelle_python.yaml"
+
+PACKAGE_NAME = "$package_name$"
+PROTO_NAME = "$proto_name$"
+DISTRIBUTION_NAME = "$distribution_name$"
+PYTHON_ROOT = "$python_root$"
+
+DIRECTIVE_NAMES = [
+    "python_extension",
+    "python_root",
+    "python_manifest_file_name",
+    "python_ignore_files",
+    "python_ignore_dependencies",
+    "python_validate_import_statements",
+    "python_generation_mode",
+    "python_generation_mode_per_file_include_init",
+    "python_generation_mode_per_package_require_test_entry_point",
+    "python_library_naming_convention",
+    "python_binary_naming_convention",
+    "python_test_naming_convention",
+    "python_proto_naming_convention",
+    "python_default_visibility",
+    "python_visibility",
+    "python_test_file_pattern",
+    "python_label_convention",
+    "python_label_normalization",
+    "python_generate_pyi_deps",
+    "python_generate_pyi_srcs",
+    "python_experimental_allow_relative_imports",
+    "python_generate_proto",
+    "python_resolve_sibling_imports",
+    "python_include_ancestor_conftest",
+]
+
+DIRECTIVES = {name: generate.directive.string(gazelle_prefix = True) for name in DIRECTIVE_NAMES}
+
+def root() -> dict[str, typing.Any]:
+    """`pythonconfig.New`: the repository root's configuration."""
+    return {
+        "enabled": True,
+        "project_root": "",
+        "manifests": [],
+        "ignore_files": {},
+        "ignore_dependencies": {},
+        "validate": True,
+        "coarse": False,
+        "parent_coarse": False,
+        "per_file": False,
+        "per_file_include_init": False,
+        "require_test_entry_point": True,
+        "library_naming": PACKAGE_NAME,
+        "binary_naming": PACKAGE_NAME + "_bin",
+        "test_naming": PACKAGE_NAME + "_test",
+        "proto_naming": PROTO_NAME + "_py_pb2",
+        "default_visibility": ["//:__subpackages__"],
+        "visibility": [],
+        "test_patterns": ["*_test.py", "test_*.py"],
+        "label_convention": DISTRIBUTION_NAME,
+        "label_normalization": "snake_case",
+        "allow_relative_imports": False,
+        "pyi_deps": True,
+        "pyi_srcs": True,
+        "generate_proto": False,
+        "resolve_sibling_imports": False,
+        "include_ancestor_conftest": True,
+    }
+
+def _parse_bool(value: str) -> bool | None:
+    """Go's `strconv.ParseBool`: None for a value it refuses."""
+    if value in ["1", "t", "T", "TRUE", "true", "True"]:
+        return True
+    if value in ["0", "f", "F", "FALSE", "false", "False"]:
+        return False
+    return None
+
+def fatal(ctx: typing.Any, code: str | list[str], message: str) -> None:
+    """The plugin's `log.Fatal`: reports `message` as the line it logs, then fails the run with the failure code `code`, or the codes of the errors it joins."""
+    ctx.report("info", message)
+    fail("rules_python's plugin exits after: " + message, code = code)
+
+def _require_bool(ctx: generate.ConfigureContext, value: str) -> bool:
+    """A boolean directive the plugin reads with `log.Fatal` on a bad value."""
+    v = _parse_bool(value)
+    if v == None:
+        fatal(ctx, "invalid-directive", "strconv.ParseBool: parsing %s: invalid syntax" % generate.go_quote(value))
+    return v
+
+def configure(ctx: generate.ConfigureContext) -> None:
+    """`Configurer.Configure`: the parent's configuration with this directory's directives applied."""
+    parent = ctx.data.get("cfg") or root()
+    cfg = dict(parent)
+    cfg["parent_coarse"] = parent["coarse"] if "cfg" in ctx.data else False
+    cfg["ignore_files"] = dict(parent["ignore_files"])
+    cfg["ignore_dependencies"] = dict(parent["ignore_dependencies"])
+    cfg["visibility"] = list(parent["visibility"])
+    ctx.data["cfg"] = cfg
+    if ctx.build_file == None:
+        return
+    manifest = MANIFEST_FILE_NAME
+    for d in ctx.directives:
+        key = d.key
+        value = d.value
+        trimmed = value.strip()
+        if key == "python_extension":
+            if value == "enabled":
+                cfg["enabled"] = True
+            elif value == "disabled":
+                cfg["enabled"] = False
+            else:
+                fatal(ctx, "invalid-directive", 'invalid value for directive "python_extension": %s: possible values are enabled/disabled' % value)
+        elif key == "python_root":
+            cfg["project_root"] = ctx.rel
+            cfg["default_visibility"] = ["//%s:__subpackages__" % ctx.rel]
+        elif key == "python_manifest_file_name":
+            manifest = trimmed
+        elif key == "python_ignore_files":
+            for f in value.split(","):
+                cfg["ignore_files"][f.strip()] = True
+        elif key == "python_ignore_dependencies":
+            for dep in value.split(","):
+                cfg["ignore_dependencies"][dep.strip()] = True
+        elif key == "python_validate_import_statements":
+            cfg["validate"] = _require_bool(ctx, trimmed)
+        elif key == "python_generation_mode":
+            if trimmed == "package":
+                cfg["coarse"] = False
+                cfg["per_file"] = False
+            elif trimmed == "file":
+                cfg["coarse"] = False
+                cfg["per_file"] = True
+            elif trimmed == "project":
+                cfg["coarse"] = True
+                cfg["per_file"] = False
+            else:
+                fatal(ctx, "invalid-directive", 'invalid value for directive "python_generation_mode": %s' % value)
+        elif key == "python_generation_mode_per_file_include_init":
+            cfg["per_file_include_init"] = _require_bool(ctx, trimmed)
+        elif key == "python_generation_mode_per_package_require_test_entry_point":
+            v = _parse_bool(trimmed)
+            if v == None:
+                ctx.report("info", 'invalid value for gazelle:%s in "%s": "%s"' % (key, ctx.rel, value))
+            else:
+                cfg["require_test_entry_point"] = v
+        elif key == "python_library_naming_convention":
+            cfg["library_naming"] = trimmed
+        elif key == "python_binary_naming_convention":
+            cfg["binary_naming"] = trimmed
+        elif key == "python_test_naming_convention":
+            cfg["test_naming"] = trimmed
+        elif key == "python_proto_naming_convention":
+            cfg["proto_naming"] = trimmed
+        elif key == "python_default_visibility":
+            if trimmed == "NONE":
+                cfg["default_visibility"] = []
+            elif trimmed == "DEFAULT":
+                cfg["default_visibility"] = ["//%s:__subpackages__" % cfg["project_root"]]
+            else:
+                cfg["default_visibility"] = trimmed.replace(PYTHON_ROOT, cfg["project_root"]).split(",")
+        elif key == "python_visibility":
+            cfg["visibility"].append(trimmed.replace(PYTHON_ROOT, cfg["project_root"]))
+        elif key == "python_test_file_pattern":
+            if trimmed == "":
+                fatal(ctx, "invalid-directive", "directive 'python_test_file_pattern' requires a value")
+            patterns = trimmed.split(",")
+            for g in patterns:
+                if not generate.glob.valid(g):
+                    fatal(ctx, "invalid-directive", "invalid glob pattern '%s'" % g)
+            cfg["test_patterns"] = patterns
+        elif key == "python_label_convention":
+            if trimmed == "":
+                fatal(ctx, "invalid-directive", "directive '%s' requires a value" % key)
+            cfg["label_convention"] = trimmed
+        elif key == "python_label_normalization":
+            norm = trimmed.lower()
+            cfg["label_normalization"] = norm if norm in ["pep503", "none", "snake_case"] else "snake_case"
+        elif key == "python_experimental_allow_relative_imports":
+            v = _parse_bool(trimmed)
+            if v == None:
+                ctx.report("info", 'invalid value for gazelle:%s in "%s": "%s"' % (key, ctx.rel, value))
+            cfg["allow_relative_imports"] = v == True
+        elif key == "python_generate_pyi_deps":
+            cfg["pyi_deps"] = _require_bool(ctx, trimmed)
+        elif key == "python_generate_pyi_srcs":
+            cfg["pyi_srcs"] = _require_bool(ctx, trimmed)
+        elif key == "python_generate_proto":
+            cfg["generate_proto"] = _require_bool(ctx, trimmed)
+        elif key == "python_resolve_sibling_imports":
+            cfg["resolve_sibling_imports"] = _require_bool(ctx, trimmed)
+        elif key == "python_include_ancestor_conftest":
+            cfg["include_ancestor_conftest"] = _require_bool(ctx, trimmed)
+    cfg["manifests"] = parent["manifests"] + [paths.join(ctx.rel, manifest)]
+
+def ignores_file(cfg: dict[str, typing.Any], name: str) -> bool:
+    """`IgnoresFile`."""
+    return name.strip() in cfg["ignore_files"]
+
+def ignores_dependency(cfg: dict[str, typing.Any], dep: str) -> bool:
+    """`IgnoresDependency`."""
+    return dep.strip() in cfg["ignore_dependencies"]
+
+def visibility(cfg: dict[str, typing.Any]) -> list[str]:
+    """`Visibility`: the default visibility, then the appended labels."""
+    return cfg["default_visibility"] + cfg["visibility"]
+
+def render(convention: str, placeholder: str, value: str) -> str:
+    return convention.replace(placeholder, value)

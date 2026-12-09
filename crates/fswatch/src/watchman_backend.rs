@@ -299,6 +299,10 @@ impl Subscription for WatchmanSubscription {
             .and_then(non_empty))
     }
 
+    fn idle(&self) -> bool {
+        self.pending.lock().unwrap().is_empty()
+    }
+
     fn drain(&mut self) {
         // Closing and joining the old subscription fences its reader. The new
         // subscription snapshots a synchronized clock, so changes preceding

@@ -1,0 +1,15 @@
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_buf//buf:defs.bzl", "buf_lint_test")
+
+proto_library(
+    name = "y_proto",
+    srcs = ["y.proto"],
+    strip_import_prefix = "/y",
+    visibility = ["//visibility:public"],
+)
+
+buf_lint_test(
+    name = "y_proto_lint",
+    config = "//y:buf.yaml",
+    targets = [":y_proto"],
+)

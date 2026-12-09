@@ -1,0 +1,97 @@
+--- a/pkl/private/BUILD.bazel
++++ b/pkl/private/BUILD.bazel
+@@ -66,6 +66,12 @@
+ )
+ 
+ bzl_library(
++    name = "constants",
++    srcs = ["constants.bzl"],
++    visibility = ["//pkl:__subpackages__"],
++)
++
++bzl_library(
+     name = "pkl",
+     srcs = ["pkl.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+@@ -89,16 +95,20 @@
+     name = "pkl_codegen_java",
+     srcs = ["pkl_codegen_java.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+-    # keep
+     deps = [
+-        ":java_single_jar_bzl",
+-        "@rules_java//java:rules",
+-        "@rules_java//java/private:proto_support",
++        "@rules_java//java:defs",
++        "@rules_java//java:java_single_jar",
+         "@rules_pkl//pkl/private:providers",
+     ],
+ )
+ 
+ bzl_library(
++    name = "pkl_doc",
++    srcs = ["pkl_doc.bzl"],
++    visibility = ["//pkl:__subpackages__"],
++)
++
++bzl_library(
+     name = "pkl_library",
+     srcs = ["pkl_library.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+@@ -113,6 +123,12 @@
+ )
+ 
+ bzl_library(
++    name = "pkl_package_names",
++    srcs = ["pkl_package_names.bzl"],
++    visibility = ["//pkl:__subpackages__"],
++)
++
++bzl_library(
+     name = "pkl_project",
+     srcs = ["pkl_project.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+@@ -144,6 +160,12 @@
+ )
+ 
+ bzl_library(
++    name = "providers",
++    srcs = ["providers.bzl"],
++    visibility = ["//pkl:__subpackages__"],
++)
++
++bzl_library(
+     name = "remote_pkl_package",
+     srcs = ["remote_pkl_package.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+@@ -155,30 +177,6 @@
+     srcs = ["repositories.bzl"],
+     visibility = ["//pkl:__subpackages__"],
+     deps = [":providers"],
+-)
+-
+-bzl_library(
+-    name = "constants",
+-    srcs = ["constants.bzl"],
+-    visibility = ["//pkl:__subpackages__"],
+-)
+-
+-bzl_library(
+-    name = "pkl_doc",
+-    srcs = ["pkl_doc.bzl"],
+-    visibility = ["//pkl:__subpackages__"],
+-)
+-
+-bzl_library(
+-    name = "pkl_package_names",
+-    srcs = ["pkl_package_names.bzl"],
+-    visibility = ["//pkl:__subpackages__"],
+-)
+-
+-bzl_library(
+-    name = "providers",
+-    srcs = ["providers.bzl"],
+-    visibility = ["//pkl:__subpackages__"],
+ )
+ 
+ bzl_library(

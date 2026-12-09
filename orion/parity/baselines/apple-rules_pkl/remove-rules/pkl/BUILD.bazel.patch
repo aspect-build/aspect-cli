@@ -1,0 +1,44 @@
+--- a/pkl/BUILD.bazel
++++ b/pkl/BUILD.bazel
+@@ -93,6 +93,20 @@
+     visibility = ["//visibility:public"],
+ )
+ 
++java_binary(
++    name = "pkl_codegen_java_cli",
++    main_class = "org.pkl.codegen.java.Main",
++    visibility = [
++        "//visibility:public",
++    ],
++    runtime_deps = [
++        artifact(
++            "org.pkl-lang:pkl-tools",
++            repository_name = "rules_pkl_deps",
++        ),
++    ],
++)
++
+ bzl_library(
+     name = "defs",
+     srcs = ["defs.bzl"],
+@@ -105,20 +119,6 @@
+         "//pkl/private:pkl_package",
+         "//pkl/private:pkl_test_suite",
+         "//pkl/private:toolchain",
+-    ],
+-)
+-
+-java_binary(
+-    name = "pkl_codegen_java_cli",
+-    main_class = "org.pkl.codegen.java.Main",
+-    visibility = [
+-        "//visibility:public",
+-    ],
+-    runtime_deps = [
+-        artifact(
+-            "org.pkl-lang:pkl-tools",
+-            repository_name = "rules_pkl_deps",
+-        ),
+     ],
+ )
+ 

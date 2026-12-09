@@ -1,0 +1,55 @@
+def parse_go_deps_test_case(
+        s  # last
+):
+    """
+    Parses a JSON test case spec into a test case struct.
+
+    Args:
+        s: JSON string describing the test case. Default values are applied
+            to all fields after decoding.
+    """
+    d = json.decode(s)
+    return struct(
+        name = d["name"],
+        modules = [_parse_module(m) for m in d["modules"]],
+        files = d.get("files", {}),
+        downloads = {
+            url: _parse_download_entry(entry)
+            for url, entry in d.get("downloads", {}).items()
+        },
+        facts = d.get("facts", {}),
+        executions = d.get("executions", {}),
+        go_version_output = d.get("go_version_output", ""),
+        want = {
+            key: _parse_want(value)
+            for key, value in d["want"].items()
+        },
+    )
+
+def _parse_download_entry(d):
+    return struct(
+        content = d["content"],
+        sha256 = d["sha256"],
+    )
+
+def _parse_want(d):  # TODO: x
+    return struct(
+        repos = [_parse_want_repo(w) for w in d.get("repos", [])],  # c35
+        root_module_direct_deps = d.get("root_module_direct_deps", []),
+        root_module_direct_dev_deps = d.get("root_module_direct_dev_deps", []),
+        downloads = d.get("downloads"),
+        facts = d.get("facts"),
+        print = d.get("print", []),
+        fail = d.get("fail", []),
+    )
+
+def _parse_module(d):
+    return struct(
+        name = d["name"],
+        is_root = d.get("is_root", False),
+        no_go_deps_usage = d.get("no_go_deps_usage", False),
+        version = d.get("version", ""),
+        tags = _parse_tags(d.get("tags", {})),
+        tags_dev = _parse_tags(d.get("tags_dev", {})),
+        tags_isolate = _parse_tags(d.get("tags_isolate", {})),
+    )

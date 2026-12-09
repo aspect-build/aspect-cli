@@ -1,0 +1,35 @@
+        # note 
+Y = [x * 2 for x in range(10) if x % 2 == 0]  # comprehension
+def _gazelle_compilation_tests_impl(module_ctx,  # last
+):
+    generated_repos = []
+
+    for module in module_ctx.modules:   
+        if not module.is_root:
+            fail("gazelle_compilation_tests extension should only be used with dev_dependency=True in the root module")
+
+        for discover_tag in module.tags.discover:
+            abs_base_dir = _get_module_path(module_ctx, module).get_child(discover_tag.base_dir)
+            for test_dir in abs_base_dir.readdir(watch = "yes"):
+                if not _is_test_dir(test_dir):   
+                    continue
+
+                generated_repo_name = _generated_repo_name(test_dir.basename)
+                generated_repos.append(generated_repo_name)
+
+                _compilation_test_repo(
+                    name = generated_repo_name,  
+                    source_dir = str(test_dir),
+                ) 
+        # c22
+
+    return module_ctx.extension_metadata(
+        root_module_direct_deps = [],
+        # Some of the discovered test directories might not be compilable by design, but we include them here anyway for
+        # convenient `bazel mod tidy` updates.
+        root_module_direct_dev_deps = generated_repos,
+        # Generated repos are deterministic based on the file structure of the test data, thus they are reproducible.
+        reproducible
+ = True,
+    )
+V = not A and (B or C) and D in E and F not in G

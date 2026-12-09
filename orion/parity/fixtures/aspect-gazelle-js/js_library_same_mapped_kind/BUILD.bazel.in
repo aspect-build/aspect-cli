@@ -1,0 +1,3 @@
+# gazelle:map_kind ts_project my_lib //:my.bzl
+# gazelle:map_kind js_library my_lib //:my.bzl
+# gazelle:js_files **/*.ts

@@ -1,0 +1,2 @@
+shadowed/child
+only/child

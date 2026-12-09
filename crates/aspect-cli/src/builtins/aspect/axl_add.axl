@@ -2,8 +2,9 @@
 Add AXL dependencies to MODULE.aspect from GitHub releases.
 
 The added `axl_archive_dep` sets `auto_use_tasks = True` when the module's own
-`MODULE.aspect` calls `use_task`, and `auto_use_features = True` when it calls
-`use_feature`, so the workspace takes what the module declares.
+`MODULE.aspect` calls `use_task`, `auto_use_features = True` when it calls
+`use_feature`, and `auto_use_generate_languages = True` when it calls
+`use_generate_language`, so the workspace takes what the module declares.
 
 Usage:
   aspect axl add gh:owner/repo          # adds latest release
@@ -318,9 +319,14 @@ def _has_call(code: str, function: str) -> bool:
             return True
     return False
 
+def _code(module_aspect: str) -> str:
+    """`module_aspect` without its comment lines."""
+    return "\n".join([line for line in module_aspect.splitlines() if not line.lstrip().startswith("#")])
+
 def module_auto_use(module_aspect: str) -> dict:
     """The `auto_use_*` flags a dependency's `MODULE.aspect` calls for:
-    `tasks` when it calls `use_task`, `features` when it calls `use_feature`.
+    `tasks` when it calls `use_task`, `features` when it calls `use_feature`,
+    `generate_languages` when it calls `use_generate_language`.
 
     It reads the text rather than evaluating it, skipping only lines that
     are comments, so it errs towards setting a flag: a call spelt inside a
@@ -328,21 +334,33 @@ def module_auto_use(module_aspect: str) -> dict:
     nothing. The flags it picks are written into the workspace's
     `MODULE.aspect`, where they can be edited.
     """
-    code = "\n".join([line for line in module_aspect.splitlines() if not line.lstrip().startswith("#")])
+    code = _code(module_aspect)
     return {
         "tasks": _has_call(code, "use_task"),
         "features": _has_call(code, "use_feature"),
+        "generate_languages": _has_call(code, "use_generate_language"),
     }
+
+_AUTO_USE_FLAGS = [
+    ("tasks", "auto_use_tasks"),
+    ("features", "auto_use_features"),
+    ("generate_languages", "auto_use_generate_languages"),
+]
 
 def auto_use_flags(auto_use: dict) -> list:
     """The `auto_use_*` flag names `auto_use` (from `module_auto_use`) sets."""
-    return [flag for flag, on in [("auto_use_tasks", auto_use["tasks"]), ("auto_use_features", auto_use["features"])] if on]
+    return [flag for key, flag in _AUTO_USE_FLAGS if auto_use[key]]
+
+def _and_list(items: list) -> str:
+    """`items` joined as prose: `a`, `a and b`, `a, b and c`."""
+    if len(items) < 2:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 def generate_axl_archive_dep(name: str, url: str, integrity: str, strip_prefix: str, auto_use: dict) -> str:
     """Generate the axl_archive_dep() call to add to MODULE.aspect. It sets
-    `auto_use_tasks = True` when `auto_use["tasks"]` and
-    `auto_use_features = True` when `auto_use["features"]`, as
-    `module_auto_use` returns them. Strings are written as JSON string
+    each flag of `auto_use_flags(auto_use)` to True, `auto_use` as
+    `module_auto_use` returns it. Strings are written as JSON string
     literals, which Starlark reads back unchanged, so a `"` in a tag cannot
     end one early."""
     lines = [
@@ -454,7 +472,7 @@ def _impl(ctx: TaskContext) -> int:
         print(ansi.style("   Version   ", ansi.MUTED, color) + ansi.style(tag_name, ansi.STRONG, color))
         print(ansi.style("   Author    ", ansi.MUTED, color) + author_login + (ansi.style(" <" + author_url + ">", ansi.ACCENT, color) if author_url else ""))
         print(ansi.style("   Integrity ", ansi.MUTED, color) + ansi.style(integrity, ansi.MUTED, color))
-        print(ansi.style("   Auto-use  ", ansi.MUTED, color) + (", ".join(auto_use_flags(auto_use)) or "nothing: it declares no tasks or features"))
+        print(ansi.style("   Auto-use  ", ansi.MUTED, color) + (", ".join(auto_use_flags(auto_use)) or "nothing: it declares no tasks, features or generate languages"))
         print("")
         if not confirm(ctx, ansi.style("?", ansi.PROMPT, ctx.std.io.stdout.color) + " Add this dependency to MODULE.aspect"):
             print(ansi.style("Cancelled.", ansi.MUTED, color))
@@ -473,8 +491,10 @@ def _impl(ctx: TaskContext) -> int:
     # Clear progress and show success
     clear_progress(ctx, len(phases) + 1)
     flags = auto_use_flags(auto_use)
-    uses = " with " + " and ".join(flags) if flags else "; it declares no tasks or features to auto-use"
+    uses = " with " + _and_list(flags) if flags else "; it declares no tasks, features or generate languages to auto-use"
     print(ctx.console.icon("dependency") + "Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
+    if auto_use["generate_languages"] and _has_call(_code(current_content), "generate_language_order"):
+        print("MODULE.aspect sets generate_language_order, which must name every generate language: add those of " + module_name + " to it. `aspect generate --mode=languages` names the ones it leaves out.")
     return 0
 
 add = task(

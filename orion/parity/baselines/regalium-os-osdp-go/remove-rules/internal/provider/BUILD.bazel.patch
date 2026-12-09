@@ -1,0 +1,32 @@
+--- a/internal/provider/BUILD.bazel
++++ b/internal/provider/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "provider",
+     srcs = [
+@@ -16,14 +24,6 @@
+     importpath = "github.com/regalium-os/osdp-go/internal/provider",
+     visibility = ["//:__subpackages__"],
+     deps = ["//internal/cmd"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(

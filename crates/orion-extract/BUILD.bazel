@@ -1,0 +1,49 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "orion-extract",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = [
+        "//crates/axl-runtime:__pkg__",
+        "//crates/orion-axl:__pkg__",
+        "//crates/orion-core:__pkg__",
+        "//crates/orion-parity:__pkg__",
+    ],
+    deps = [
+        "//crates/starlark-cst",
+        "//crates/tree-sitter-typescript-orion",
+        "@crates//bincode",
+        "@crates//blake3",
+        "@crates//oxc_allocator",
+        "@crates//oxc_ast",
+        "@crates//oxc_ast_visit",
+        "@crates//oxc_parser",
+        "@crates//oxc_span",
+        "@crates//regex",
+        "@crates//serde",
+        "@crates//serde_json",
+        "@crates//streaming-iterator",
+        "@crates//toml",
+        "@crates//tree-sitter",
+        "@crates//tree-sitter-c",
+        "@crates//tree-sitter-cpp",
+        "@crates//tree-sitter-go",
+        "@crates//tree-sitter-hcl",
+        "@crates//tree-sitter-java",
+        "@crates//tree-sitter-javascript",
+        "@crates//tree-sitter-json",
+        "@crates//tree-sitter-kotlin",
+        "@crates//tree-sitter-python",
+        "@crates//tree-sitter-ruby",
+        "@crates//tree-sitter-rust",
+        "@crates//tree-sitter-starlark",
+        "@crates//yaml-rust",
+    ],
+)
+
+rust_test(
+    name = "orion-extract_test",
+    size = "small",
+    crate = ":orion-extract",
+    deps = ["@crates//tempfile"],
+)

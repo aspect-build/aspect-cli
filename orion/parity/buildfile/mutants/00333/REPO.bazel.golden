@@ -1,0 +1,10 @@
+ts_project(
+    # note
+    name = "now_dts_only",
+    srcs = [":lib.ts"],
+)
+for x in y:
+    pass
+# after a one-line for
+# keep
+# note

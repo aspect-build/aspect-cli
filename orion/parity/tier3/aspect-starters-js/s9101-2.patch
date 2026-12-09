@@ -1,0 +1,19 @@
+--- /dev/null
++++ b/hello/js/data1js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "data1js",
++    srcs = [
++        "types.d.ts",
++    ],  # keep
++)
+--- /dev/null
++++ b/hello/js/data1js/data.json
+--- /dev/null
++++ b/hello/js/data1js/index.ts
+--- /dev/null
++++ b/hello/js/data1js/types.d.ts
+@@ -0,0 +1,1 @@
++import "./data.json";
+--- /dev/null
++++ b/hello/js/data1js/{a}.svg

@@ -1,0 +1,26 @@
+"""A `mark_target` where the `mark` directive is true: `local-mark` where the directory's own BUILD file sets it, `inherited-mark` below."""
+
+load("@aspect//generate/api.axl", "generate")
+
+_MARK = "mark"
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    """Records whether this directory's own BUILD file sets the directive."""
+    ctx.data["mark_is_local"] = bool([d for d in ctx.directives if d.key == _MARK])
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not getattr(ctx.config, _MARK):
+        return
+    if ctx.data["mark_is_local"]:
+        ctx.targets.add("mark_target", "local-mark", attrs = {})
+    else:
+        ctx.targets.add("mark_target", "inherited-mark", attrs = {})
+
+is_local = generate.language(
+    name = "is_local",
+    api = 0,
+    kinds = [generate.kind(name = "mark_target", loaded_from = "@is-local-test//:rules.bzl")],
+    directives = {_MARK: generate.directive.bool(gazelle_prefix = True)},
+    configure = _configure,
+    generate_rules = _generate_rules,
+)

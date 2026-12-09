@@ -1,0 +1,281 @@
+"""`aspect generate`: generate and update BUILD files with the generate languages the modules declare.
+
+`aspect setup generate` moves a repository's Gazelle target to it once: the
+arguments its rule passes become `# aspect:` directives in the root BUILD file,
+and the order it runs its languages in a `generate_language_order` call in the
+root MODULE.aspect, which also gets `auto_use_generate_languages = True` on a
+dependency that declares a language the target runs, and a dependency on the
+running CLI's release for each built-in language the target runs that no
+module declares (`ctx.aspect.generate.setup`).
+
+`--mode=languages` prints the languages in run order with where each is
+declared, and whether the order comes from `generate_language_order` or from
+declaration order (`ctx.aspect.generate.languages`); it generates nothing.
+
+With `--watch` the task keeps a watch session (`ctx.aspect.generate.watch`)
+and runs a cycle per settled batch of file changes from the workspace watcher
+(`private/lib/watch.axl`); each cycle redoes only what the changes reach and
+leaves the tree as a one-shot run would. A watcher can lose events without
+saying so, so while idle the session also rescans (`session.rescan()`, which
+reads no file) every 60 seconds by default and after the machine wakes from
+sleep, seen as the wall clock moving further than the monotonic clock, which
+stops while the machine sleeps. Ctrl-C ends the session with the last
+cycle's exit code.
+"""
+
+load("@aspect//starlark_format/profiles.axl", "profiles")
+load("@std//time.axl", "monotonic", "now_ms", "sleep_iter")
+load("./private/lib/watch.axl", "watch")
+
+_TICK_MS = 100
+
+_RESCAN_S = 60
+
+# How much further the wall clock must move than the monotonic clock across
+# a tick for the machine to count as having slept.
+_SLEPT_MS = 2000
+
+def _flags(ctx: TaskContext) -> dict:
+    return dict(
+        mode = ctx.args.mode,
+        index = ctx.args.index,
+        recursive = ctx.args.recursive,
+        lang = ctx.args.lang,
+        strict = ctx.args.strict,
+        fix = ctx.args.fix,
+        gitignore = ctx.args.gitignore,
+        dirs = ctx.args.dirs,
+        format_profile = profiles.DEFAULT,
+    )
+
+def _rescan_ms(value: str) -> int | None:
+    """The rescan interval `--watch=<value>` asks for, in milliseconds, 0
+    for none; None when the value is not one `--watch` takes."""
+    if value == "true":
+        return _RESCAN_S * 1000
+    if value == "no-rescan":
+        return 0
+    if value.isdigit() and int(value) > 0:
+        return int(value) * 1000
+    return None
+
+def _languages(ctx: TaskContext) -> int | TaskConclusion:
+    """Prints the languages in run order, one per line with the module and
+    file that declare it, after a line saying where the order comes from."""
+    err, r = catch(ctx.aspect.generate.languages, lang = ctx.args.lang)
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    if r.explicit:
+        lines = ["Run order, from generate_language_order in the root MODULE.aspect:"]
+    else:
+        lines = ["Run order, from declaration order (the root MODULE.aspect has no generate_language_order):"]
+    width = max([len(l.name) for l in r.languages] + [0])
+    for l in r.languages:
+        module = "the root module" if l.module == "root" else "module " + l.module
+        lines.append("  %s%s  %s, %s" % (l.name, " " * (width - len(l.name)), module, l.file))
+    ctx.std.io.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+def _impl(ctx: TaskContext) -> int | TaskConclusion:
+    if ctx.args.mode == "languages":
+        if ctx.args.watch != "false":
+            return TaskConclusion(
+                exit_code = 1,
+                message = "--mode=languages prints the run order once; drop --watch",
+            )
+        return _languages(ctx)
+    if ctx.args.watch != "false":
+        rescan_ms = _rescan_ms(ctx.args.watch)
+        if rescan_ms == None:
+            return TaskConclusion(
+                exit_code = 1,
+                message = "--watch=%s: pass true, false, no-rescan or a number of seconds" % ctx.args.watch,
+            )
+        return _watch(ctx, rescan_ms)
+    err, result = catch(ctx.aspect.generate.run, **_flags(ctx))
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    if result.stderr:
+        ctx.std.io.stderr.write(result.stderr)
+    if result.stdout:
+        ctx.std.io.stdout.write(result.stdout)
+    return result.exit_code
+
+def _files(paths: list[str]) -> str:
+    if len(paths) == 1:
+        return paths[0]
+    if len(paths) <= 3:
+        return ", ".join(paths)
+    return "%s and %d more files" % (", ".join(paths[:2]), len(paths) - 2)
+
+def _summary(c) -> str:
+    """One line for cycle `c`: the directories generated again out of those
+    the run updates, the files written, and how long it took."""
+    text = "Regenerated %d of %d directories" % (len(c.regenerated), c.updated)
+    if c.written:
+        text += ", wrote " + _files(c.written)
+    elif c.exit_code == 0:
+        text += ", no changes"
+    if c.exit_code != 0:
+        text += ", failed (exit %d)" % c.exit_code
+    return text + " in %d ms" % c.millis
+
+def _quiet(c, last) -> bool:
+    """Whether cycle `c` only read back the session's own writes and changed
+    nothing: it wrote no file and ended as the cycle before, `last`, did."""
+    return c.own and not c.written and last != None and c.exit_code == last.exit_code
+
+def _report(ctx: TaskContext, c, last) -> None:
+    """Prints what cycle `c` printed that the cycle before, `last`, did not,
+    then its summary, unless the cycle is quiet (`_quiet`)."""
+    if c.stderr and (last == None or c.stderr != last.stderr):
+        ctx.std.io.stderr.write(c.stderr)
+    if c.stdout and (last == None or c.stdout != last.stdout):
+        ctx.std.io.stdout.write(c.stdout)
+    if _quiet(c, last):
+        return
+    print(_summary(c))
+
+def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
+    """Runs a cycle per settled batch of changes until Ctrl-C, and, when
+    `rescan_ms` is not 0, a rescan whenever that long has passed since the
+    last one or the machine woke from sleep, once no change is pending. A
+    rescan reports only a cycle that wrote files or ended otherwise than the
+    cycle before. Returns the exit code of the last cycle that ran, so a
+    session whose last cycle failed ends failed."""
+
+    # Watch before the first cycle so edits made during it aren't missed.
+    ws = watch.new(ctx)
+    err, session = catch(ctx.aspect.generate.watch, **_flags(ctx))
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    last = session.cycle()
+    _report(ctx, last, None)
+    print("Watching for changes; stop with Ctrl-C.")
+    tick_mono, tick_wall = monotonic(), now_ms()
+    rescanned = tick_mono
+    woke = False
+    for _tick in sleep_iter(_TICK_MS):
+        if ws.cancellation.cancelled:
+            break
+        mono, wall = monotonic(), now_ms()
+        if (wall - tick_wall) - (mono - tick_mono) * 1000 > _SLEPT_MS:
+            woke = True
+        tick_mono, tick_wall = mono, wall
+        batch = watch.take_pending(ws)
+        if batch != None:
+            c = session.cycle(changed = [e.path for e in batch.events], rescan = batch.rescan)
+            if c.ran:
+                _report(ctx, c, last)
+                last = c
+            continue
+        if not rescan_ms or not (woke or (mono - rescanned) * 1000 >= rescan_ms) or not ws.idle():
+            continue
+        woke = False
+        c = session.rescan()
+        rescanned = monotonic()
+        if c != None and c.ran and (c.written or c.exit_code != last.exit_code):
+            _report(ctx, c, last)
+            last = c
+    return last.exit_code
+
+def _setup_impl(ctx: TaskContext) -> int | TaskConclusion:
+    err, r = catch(ctx.aspect.generate.setup, target = ctx.args.target[0])
+    if err:
+        return TaskConclusion(exit_code = 1, message = err.message)
+    for note in r.notes:
+        print("NOTE: " + note)
+    if r.problems:
+        for p in r.problems:
+            print("ERROR: " + p)
+        return TaskConclusion(exit_code = 1, message = "Nothing was written; fix the above and run it again.")
+    if r.directives:
+        print("Wrote to %s:\n%s" % (r.build_file, "\n".join(["# aspect:" + d for d in r.directives])))
+    elif r.build_file:
+        print("%s has the target's directives already." % r.build_file)
+    for d in r.auto_used:
+        print("Set auto_use_generate_languages = True on %s in MODULE.aspect, which runs its generate languages %s." % (d.dependency, ", ".join(d.languages)))
+    for d in r.added:
+        print("Added %s to MODULE.aspect from aspect-cli %s, which runs its generate languages %s." % (d.dependency, d.tag, ", ".join(d.languages)))
+    if r.order_written:
+        print("Wrote to %s: generate_language_order([%s])" % (r.order_written, ", ".join(['"%s"' % n for n in r.order])))
+    elif r.order:
+        print("MODULE.aspect sets this run order already.")
+    command = " ".join(["aspect generate"] + r.flags)
+    print("Run `%s`, or `%s --mode=diff` to check." % (command, command))
+    return 0
+
+generate_setup = task(
+    group = ["setup"],
+    kind = "generate",
+    summary = "Move a Gazelle target's arguments to directives for aspect generate",
+    description = """Read a Gazelle target's rule (a `gazelle` or `gazelle_test` rule, or an `aspect_gazelle` macro or the `aspect_gazelle_runner` it creates) and write the `# aspect:` directives that replace the arguments it passes Gazelle (`args`, `extra_args`, `prefix`, `external`, `build_tags`) into the root BUILD file the target reads under its `-build_file_name`, since `aspect generate` reads directives, not rule arguments, but for the rule's value of a key the root BUILD file sets already, which wins over it in Gazelle; it prints a note for each such key, and lists the directives it adds. It then prints the `aspect generate` command that replaces the rest, such as `--fix` for a `fix` command.
+
+It also writes a `generate_language_order` call into the root MODULE.aspect that runs the languages in the target's order (its `gazelle_binary`'s languages, or the languages aspect-gazelle's runner runs for it, an `aspect_gazelle` rule's `languages` or another rule's `ENABLE_LANGUAGES`, with its extensions where it lists `orion`, or else after them), replacing one that differs, so the root MODULE.aspect says the order in one place. Languages the target does not run keep their places. A language the target runs that only a dependency of the root MODULE.aspect declares, one without `auto_use_generate_languages = True`, is used by setting that flag on the dependency's `axl_local_dep` or `axl_archive_dep` call, which it reports, and the order counts the dependency's languages. It never chooses between two dependencies that declare one language, nor overturns an explicit `auto_use_generate_languages = False`. A language the target runs that no module declares is added from the generate languages built into aspect, the folders of `orion/extensions/` in the aspect-cli repository: it appends to the root MODULE.aspect, and reports, an `axl_archive_dep` named `generate_<folder>` on GitHub's source archive of the running aspect's release tag, with `strip_prefix` naming the folder, its integrity, `auto_use_generate_languages = True` and `dev = True`, and the order counts its languages.
+
+It writes nothing and exits 1 when an argument has no equivalent (an attribute it reads that is not written out literally, such as a constant of the repository's own, an argument with a `$(...)` Bazel expands, or a `-build_file_name` under which the target reads another root BUILD file than `aspect generate`, which reads a root BUILD.bazel or BUILD, among them), when `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a `gazelle_binary`, which ignores them, when a rule that runs aspect-gazelle's runner, or a binary it cannot tell, sets no `ENABLE_LANGUAGES` or an empty one, on which the runner runs the defaults of its version, when the rule runs its generator's default languages (an `aspect_gazelle` rule with no `languages`, empty ones or `DEFAULT_LANGUAGES`; bazel-gazelle's own binary, or a `gazelle_binary` naming its `DEFAULT_LANGUAGES`) and the root MODULE.bazel does not take a release whose defaults it knows (aspect_gazelle_prebuilt 0.0.9, gazelle 0.46.0 or later, with no `git_override`, `local_path_override` or `archive_override`, and no `single_version_override` to an older version), when a language the target runs is declared by no module and cannot be added from the running aspect's release (a development build has none, the download fails, or the release has no folder of the language: it then prints the `axl_local_dep` lines that add them from a checkout of aspect-cli), or when an aspect-gazelle extension file it runs (an `aspect_gazelle` macro's `extensions`, or `ORION_EXTENSIONS` in another rule's `env`) is not rewritten in place and declared: a port at another path does not count. An extension of another repository, or one that names a rule it cannot follow to one file (it follows an `alias`, or a `filegroup` of one source), has no equivalent. Running it again writes only what is missing.""",
+    implementation = _setup_impl,
+    args = {
+        "target": args.positional(
+            minimum = 1,
+            maximum = 1,
+            description = "The Gazelle target CI runs, as an absolute label, such as //:gazelle.",
+        ),
+    },
+)
+
+generate = task(
+    category = "code",
+    summary = "Generate and update BUILD files",
+    description = """Generate and update BUILD files from source code, with generate languages written in AXL that load as Aspect CLI modules. A module declares its languages in its MODULE.aspect with `use_generate_language("<file>.axl", "<language>")`; a dependency's run when the root MODULE.aspect declares it with `auto_use_generate_languages = True`. They run in the order a `generate_language_order(["<language>", ...])` call in the root MODULE.aspect lists, which must name each language once; without one, in declaration order: the root MODULE.aspect from top to bottom, each dependency's languages where it is declared. `--mode=languages` prints the run order and where it comes from. Configuration otherwise lives in `# gazelle:` and `# aspect:` directives in BUILD files; `aspect setup generate` moves a Gazelle target's arguments there once. Bzlmod and the Go repositories come from MODULE.bazel (or the WORKSPACE file without one), and a root `# aspect:format_profile <name>` directive pins the formatting profile, the latest buildifier release's by default. What `.gitignore` files in the workspace match is left out unless `--gitignore=false` is given, except what git tracks, as git ignores files (aspect-gazelle leaves out tracked files too, and Gazelle reads both); `.bazelignore` and `REPO.bazel`'s `ignore_directories` always leave theirs out.
+
+With `--mode=diff` the task prints a unified diff and exits 1 when a file would change. It exits 1 when a language fails, or, with `--strict`, reports an error; such a run writes nothing. A language can also report an error that fails the run only after every file is written or diffed, as the C/C++ language does for an include nothing provides under `# gazelle:cc_unresolved_deps error`.
+
+With `--watch` it stays running: after each settled batch of file changes it updates the BUILD files as a fresh run would, redoing only what the changes reach, and prints a line per cycle, with messages and output that differ from the cycle before; Ctrl-C ends it with the last cycle's result. While idle it also rescans for changes the file watcher did not report (macOS's FSEvents can lose events under heavy I/O): every 60 seconds and after the machine wakes from sleep, by default. A rescan reads no file, only the status times of what the repository lists, and prints nothing unless it writes. Every `--mode` but `languages` works with `--watch`.""",
+    implementation = _impl,
+    args = {
+        "mode": args.string(
+            default = "fix",
+            values = ["fix", "diff", "print", "languages"],
+            description = "What to do with the generated BUILD files: 'fix' writes them, 'diff' prints a diff against the files on disk, 'print' prints them. 'languages' generates nothing and prints the languages in run order, each with the module and file that declare it, and whether the order comes from generate_language_order in the root MODULE.aspect or from declaration order.",
+        ),
+        "index": args.string(
+            default = "lazy",
+            values = ["all", "lazy", "none"],
+            description = "Which directories' rules are indexed to resolve imports: 'all' indexes every directory in the repository, 'lazy' only the directories updated and those that language directives ask for, 'none' none, so imports resolve only through overrides and finders.",
+        ),
+        "recursive": args.string(
+            default = "auto",
+            values = ["auto", "true", "false"],
+            bare = "true",
+            description = "Whether to descend into subdirectories of the directories given. 'auto' is recursive only when no directories are given.",
+        ),
+        "lang": args.string_list(
+            description = "Run only these languages. Repeat to name several; by default every configured language runs.",
+        ),
+        "strict": args.boolean(
+            default = False,
+            description = "Exit non-zero when a language reports an error. Warnings never fail the run.",
+        ),
+        "fix": args.boolean(
+            default = False,
+            description = "Allow destructive fixes, such as deleting rules whose sources are gone.",
+        ),
+        "gitignore": args.boolean(
+            default = True,
+            description = "Leave out the files and directories the workspace's .gitignore files match, other than files git tracks and the directories that hold them, as git ignores files; --gitignore=false reads them too, as Gazelle does. .bazelignore and REPO.bazel's ignore_directories always leave theirs out.",
+        ),
+        "watch": args.string(
+            default = "false",
+            bare = "true",
+            description = "Stay running and update after each settled batch of file changes, redoing only what the changes reach; stop with Ctrl-C. While idle it also rescans for changes the file watcher did not report, without reading files: every 60 seconds and after the machine wakes from sleep with 'true' (a bare --watch), every N seconds with a number N, never with 'no-rescan'. 'false' does not watch.",
+        ),
+        "dirs": args.positional(
+            minimum = 0,
+            maximum = 4096,
+            description = "Directories to update. By default the whole repository.",
+        ),
+    },
+)
+
+testonly_quiet = _quiet

@@ -1,0 +1,34 @@
+--- a/pkg/service/coordinator/BUILD.bazel
++++ b/pkg/service/coordinator/BUILD.bazel
+@@ -2,10 +2,14 @@
+ 
+ go_library(
+     name = "coordinator",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = [
++        "allocation.go",
++        "consumer.go",
++        "coordinator.go",
++        "messages.go",
++        "observer.go",
++        "tracking.go",
++    ],
+     importpath = "go.atoms.co/splitter/pkg/service/coordinator",
+     visibility = ["//visibility:public"],
+     deps = [
+@@ -40,7 +44,11 @@
+ 
+ go_test(
+     name = "coordinator_test",
+-    srcs = glob(["*_test.go"]),
++    srcs = [
++        "allocation_test.go",
++        "coordinator_test.go",
++        "tracking_test.go",
++    ],
+     embed = [":coordinator"],
+     deps = [
+         "//pkg/allocation",

@@ -1,0 +1,40 @@
+"""An `x_lib` per `.js`, `.json`, `.yaml` and `.toml` file, failing the run when an extraction whose prefilter no file contains delivers a result."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+_NEVER = "never-matches-any-file"
+
+_GATED = ["ast", "regex", "raw"]
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.src:
+        if src.path.endswith(".js"):
+            for key in _GATED:
+                result = getattr(src.extracted, key)
+                if result != None:
+                    fail("prefilter gate failed: %s extraction ran on %s and returned %r" % (key, src.path, result))
+        ctx.targets.add(
+            "x_lib",
+            paths.base(src.path).replace(".", "_"),
+            attrs = {"srcs": [src.path]},
+        )
+
+content_filter_empty_results_test = generate.language(
+    name = "content_filter_empty_results_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"src": generate.match.extensions(".js", ".json", ".yaml", ".toml")},
+    extract = {
+        "ast": generate.extract.ast("typescript", "(identifier) @id", filter = "**/*.js", prefilter = _NEVER),
+        "regex": generate.extract.regex("(?P<id>.*)", filter = "**/*.js", prefilter = _NEVER),
+        "raw": generate.extract.raw(filter = "**/*.js", prefilter = _NEVER),
+    },
+    generate_rules = _generate_rules,
+)

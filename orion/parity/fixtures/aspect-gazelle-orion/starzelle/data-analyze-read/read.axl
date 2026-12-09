@@ -1,0 +1,38 @@
+"""A `probe_lib` that provides the symbol id `configure` stores in `ctx.data`, and a `probe_consumer` that imports it, at the root."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "probe"
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    if ctx.rel == "":
+        ctx.data["symbol_id"] = "analyzed-symbol"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for _ in ctx.sources.probe:
+        ctx.targets.provide("lib", [generate.Symbol(_PROVIDER, ctx.data["symbol_id"])])
+    if ctx.rel != "":
+        return
+    ctx.targets.add("probe_lib", "lib")
+    ctx.targets.add(
+        "probe_consumer",
+        "consumer",
+        attrs = {"dep": generate.Import(_PROVIDER, "analyzed-symbol")},
+    )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+data_analyze_read = generate.language(
+    name = "data_analyze_read",
+    api = 0,
+    kinds = [
+        generate.kind(name = "probe_lib", loaded_from = "@data-analyze-read-test//:rules.bzl"),
+        generate.kind(name = "probe_consumer", loaded_from = "@data-analyze-read-test//:rules.bzl", resolve = ["dep"]),
+    ],
+    sources = {"probe": generate.match.extensions(".probe")},
+    configure = _configure,
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

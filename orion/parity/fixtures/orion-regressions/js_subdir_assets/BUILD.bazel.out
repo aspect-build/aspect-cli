@@ -1,0 +1,16 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "root",
+    srcs = [
+        "img/data.json",
+        "main.tsx",
+    ],
+    assets = [
+        "img/data.bin",
+        "img/deep/dot.svg",
+        "img/logo.svg",
+        "img/photo.png",
+        "local.svg",
+    ],
+)

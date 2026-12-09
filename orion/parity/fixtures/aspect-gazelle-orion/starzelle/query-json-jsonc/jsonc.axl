@@ -1,0 +1,22 @@
+"""A `cfg` per `.json` file, tagged with its `name` field; the files may hold comments and trailing commas, and one that is empty or does not parse gets no tags."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.json:
+        doc = src.extracted.doc.value
+        name = doc.get("name") if type(doc) == "dict" else None
+        ctx.targets.add(
+            "cfg",
+            src.path[:src.path.rindex(".")],
+            attrs = {"tags": [name] if name != None else None},
+        )
+
+jsonc = generate.language(
+    name = "jsonc",
+    api = 0,
+    kinds = [generate.kind(name = "cfg", loaded_from = "@jsonc-test//:rules.bzl")],
+    sources = {"json": generate.match.extensions(".json")},
+    extract = {"doc": generate.extract.jsonc(filter = "*.json")},
+    generate_rules = _generate_rules,
+)

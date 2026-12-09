@@ -1,0 +1,17 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("//tools:jest.bzl", "jest_test")
+
+# b.spec.ts moves to the unmapped slow group.
+# gazelle:js_test_files slow b.spec.ts
+
+jest_test(
+    name = "regrouped_tests",
+    testonly = True,
+    srcs = ["a.spec.ts"],
+)
+
+ts_project(
+    name = "slow",
+    testonly = True,
+    srcs = ["b.spec.ts"],
+)

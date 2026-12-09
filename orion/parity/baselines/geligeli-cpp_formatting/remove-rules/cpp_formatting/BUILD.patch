@@ -1,0 +1,896 @@
+--- a/code_browser/BUILD.bazel
++++ b/code_browser/BUILD.bazel
+@@ -183,7 +183,7 @@
+     hdrs = ["api.h"],
+     copts = CODE_BROWSER_COPTS,
+     implementation_deps = [
+-        ":api_cc_proto",
++        "//code_browser:api_cc_proto",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+     ],
+@@ -204,13 +204,13 @@
+     copts = TEST_COPTS,
+     deps = [
+         ":api",
+-        ":api_cc_proto",
+         ":coverage",
+         ":file_cache",
+         ":index_db",
+         ":index_schema",
+         ":repo",
+         ":text_index",
++        "//code_browser:api_cc_proto",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+@@ -227,11 +227,11 @@
+     copts = TEST_COPTS,
+     deps = [
+         ":api",
+-        ":api_cc_proto",
+         ":file_cache",
+         ":index_db",
+         ":index_schema",
+         ":repo",
++        "//code_browser:api_cc_proto",
+         "//cpp_formatting:cpp_index_merge",
+         "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+--- a/cpp_formatting/BUILD
++++ b/cpp_formatting/BUILD
+@@ -11,141 +11,17 @@
+ # library it touches public in a package that declares no default.
+ package(default_visibility = ["//visibility:private"])
+ 
+-cc_library(
+-    name = "output_mode",
+-    hdrs = ["output_mode.h"],
+-)
+-
+-cc_library(
+-    name = "lint_lib",
+-    srcs = ["lint_lib.cpp"],
+-    hdrs = ["lint_lib.h"],
+-    deps = ["@llvm-project//llvm:Support"],
+-)
+-
+-cc_test(
+-    name = "lint_lib_test",
+-    srcs = ["lint_lib_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    deps = [
+-        ":lint_lib",
+-        "@googletest//:gtest_main",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+-
+ # The state a rename pass shares across translation units (dependent-token
+ # resolutions, vetoes, reported conflicts) and the merge semantics the TU
+ # driver relies on.  No Clang dependency.
+-cc_library(
+-    name = "rename_state",
+-    srcs = ["rename_state.cpp"],
+-    hdrs = ["rename_state.h"],
+-    deps = [
+-        ":lint_lib",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+ 
+-cc_test(
+-    name = "rename_state_test",
+-    srcs = ["rename_state_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    deps = [
+-        ":rename_state",
+-        "@googletest//:gtest_main",
+-    ],
+-)
+-
+ # Runs a tool's per-TU action over every source on a pool of worker threads
+ # (one ClangTool per TU), exchanging cross-TU state at barriers so the result
+ # is deterministic and independent of the thread count.  Used by all three
+ # binaries.
+-cc_library(
+-    name = "tu_driver",
+-    srcs = ["tu_driver.cpp"],
+-    hdrs = ["tu_driver.h"],
+-    implementation_deps = ["@llvm-project//clang:serialization"],
+-    deps = [
+-        ":lint_lib",
+-        ":rename_state",
+-        "@llvm-project//clang:basic",
+-        "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:tooling",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+ 
+-cc_test(
+-    name = "tu_driver_test",
+-    srcs = ["tu_driver_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    deps = [
+-        ":tu_driver",
+-        "@googletest//:gtest_main",
+-        "@llvm-project//clang:tooling",
+-    ],
+-)
+-
+ # Shared library: the rewrite callback + the test-friendly rewriteToTrailingReturnTypes() helper.
+-cc_library(
+-    name = "trailing_return_types_lib",
+-    srcs = ["trailing_return_types_lib.cpp"],
+-    hdrs = ["trailing_return_types_lib.h"],
+-    implementation_deps = [
+-        "@llvm-project//clang:lex",
+-        "@llvm-project//clang:tooling",
+-    ],
+-    deps = [
+-        ":lint_lib",
+-        ":output_mode",
+-        ":tu_driver",
+-        "@llvm-project//clang:ast",
+-        "@llvm-project//clang:ast_matchers",
+-        "@llvm-project//clang:basic",
+-        "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:rewrite",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+ 
+-cc_binary(
+-    name = "trailing_return_types",
+-    srcs = ["trailing_return_types.cpp"],
+-    linkstatic = True,
+-    deps = [
+-        ":embedded_clang_resource",
+-        ":lint_lib",
+-        ":output_mode",
+-        ":trailing_return_types_lib",
+-        ":tu_driver",
+-        "@llvm-project//clang:tooling",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+-
+-cc_test(
+-    name = "trailing_return_types_test",
+-    srcs = ["trailing_return_types_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    data = HERMETIC_STD_DATA,
+-    # The fixtures' #include <...> must resolve to the same headers on every
+-    # machine, a remote worker included; see //tools/hermetic_std.
+-    env = HERMETIC_STD_ENV,
+-    deps = [
+-        ":trailing_return_types_lib",
+-        "@googletest//:gtest_main",
+-    ],
+-)
+-
+ sh_test(
+     name = "trailing_return_types_integration_test",
+     srcs = ["trailing_return_types_integration_test.sh"],
+@@ -174,57 +50,7 @@
+ 
+ # The east-const / west-const rewrite: moves a type specifier's cv-qualifiers
+ # to the configured side.  Purely local to one TU -- no cross-TU state.
+-cc_library(
+-    name = "const_placement_lib",
+-    srcs = ["const_placement_lib.cpp"],
+-    hdrs = ["const_placement_lib.h"],
+-    implementation_deps = [
+-        "@llvm-project//clang:basic",
+-        "@llvm-project//clang:lex",
+-        "@llvm-project//clang:tooling",
+-    ],
+-    deps = [
+-        ":lint_lib",
+-        ":output_mode",
+-        ":tu_driver",
+-        "@llvm-project//clang:ast",
+-        "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:rewrite",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+ 
+-cc_test(
+-    name = "const_placement_test",
+-    srcs = ["const_placement_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    data = HERMETIC_STD_DATA,
+-    # The fixtures' #include <...> must resolve to the same headers on every
+-    # machine, a remote worker included; see //tools/hermetic_std.
+-    env = HERMETIC_STD_ENV,
+-    deps = [
+-        ":const_placement_lib",
+-        "@googletest//:gtest_main",
+-    ],
+-)
+-
+-cc_binary(
+-    name = "const_placement",
+-    srcs = ["const_placement.cpp"],
+-    linkstatic = True,
+-    deps = [
+-        ":const_placement_lib",
+-        ":embedded_clang_resource",
+-        ":lint_lib",
+-        ":output_mode",
+-        ":tu_driver",
+-        "@llvm-project//clang:tooling",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+-
+ sh_test(
+     name = "const_placement_integration_test",
+     srcs = ["const_placement_integration_test.sh"],
+@@ -240,62 +66,6 @@
+     ],
+ )
+ 
+-cc_library(
+-    name = "naming_convention",
+-    srcs = ["naming_convention.cpp"],
+-    hdrs = ["naming_convention.h"],
+-)
+-
+-cc_test(
+-    name = "naming_convention_test",
+-    srcs = ["naming_convention_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    deps = [
+-        ":naming_convention",
+-        "@googletest//:gtest_main",
+-    ],
+-)
+-
+-cc_library(
+-    name = "rename_variables_lib",
+-    srcs = ["rename_variables_lib.cpp"],
+-    hdrs = ["rename_variables_lib.h"],
+-    implementation_deps = [
+-        "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:rewrite",
+-        "@llvm-project//clang:serialization",
+-        "@llvm-project//clang:tooling",
+-    ],
+-    deps = [
+-        ":lint_lib",
+-        ":output_mode",
+-        ":rename_state",
+-        ":tu_driver",
+-        "@llvm-project//clang:ast",
+-        "@llvm-project//clang:basic",
+-        "@llvm-project//clang:lex",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+-
+-cc_binary(
+-    name = "normalize_variables",
+-    srcs = ["normalize_variables.cpp"],
+-    linkstatic = True,
+-    deps = [
+-        ":embedded_clang_resource",
+-        ":lint_lib",
+-        ":naming_convention",
+-        ":output_mode",
+-        ":rename_variables_lib",
+-        ":tu_driver",
+-        "@llvm-project//clang:tooling",
+-        "@llvm-project//llvm:Support",
+-    ],
+-)
+-
+ sh_test(
+     name = "normalize_variables_integration_test",
+     srcs = ["normalize_variables_integration_test.sh"],
+@@ -366,27 +136,108 @@
+ 
+ # Combined single-pass library used by the cpp_format binary: runs every
+ # normalize_variables rule plus the trailing-return-type rewrite on one AST.
+-cc_library(
+-    name = "cpp_format_lib",
+-    srcs = ["cpp_format_lib.cpp"],
+-    hdrs = ["cpp_format_lib.h"],
+-    implementation_deps = [
+-        "@llvm-project//clang:ast",
+-        "@llvm-project//clang:ast_matchers",
+-        "@llvm-project//clang:basic",
+-        "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:lex",
+-        "@llvm-project//clang:rewrite",
+-        "@llvm-project//clang:tooling",
++
++# The symbol index schema: one IndexUnit per translation unit
++# (`cpp_format --emit-index`), merged into one Index for the repository
++# (`cpp_format --merge-index`).  Public so a consumer can read the files.
++proto_library(
++    name = "index_proto",
++    srcs = ["index.proto"],
++    visibility = ["//visibility:public"],
++)
++
++cc_proto_library(
++    name = "index_cc_proto",
++    visibility = ["//visibility:public"],
++    deps = [":index_proto"],
++)
++
++# The Clang-free half of the index: normalizing, merging and serializing the
++# messages.  `cpp_format --merge-index` / `--dump-index` run on this alone.
++
++# The protobuf producer of the index: `cpp_format --emit-proto-index`.  Clang-
++# free like cpp_index_merge; the parser is protoc's own front end.
++
++# The per-TU half of the index: an IndexDataConsumer for Clang's own indexing
++# library, the TU driver client behind `cpp_format --emit-index`, and the
++# in-memory test helper.
++
++# Exercises `cpp_format --emit-index` (per-file, with --owned-files, as the
++# aspect runs it), `--merge-index` (incl. --records-from and an index as an
++# input) and `--dump-index` (text, JSON, --lookup across files).
++sh_test(
++    name = "index_integration_test",
++    srcs = ["index_integration_test.sh"],
++    args = [
++        "$(location //cpp_formatting:cpp_format)",
+     ],
++    data = [
++        "//cpp_formatting:cpp_format",
++    ],
++)
++
++# Aggregates per-TU edit-record files (from --emit-edits) into one repository
++# change: resolves template-dependent tokens across TUs, merges edits per file,
++# and prints a unified diff or applies in place.  No Clang/LLVM tooling needed —
++# it only reads records and files.
++
++# Exercises `cpp_format --emit-edits` + `cpp_format --aggregate` (the single
++# published binary's aggregation mode) and its equivalence with the standalone
++# aggregate_edits binary, including the cross-TU dependent-token path.
++sh_test(
++    name = "aggregate_integration_test",
++    srcs = ["aggregate_integration_test.sh"],
++    args = [
++        "$(location //cpp_formatting:cpp_format)",
++        "$(location //cpp_formatting:aggregate_edits)",
++    ],
++    data = [
++        "//cpp_formatting:aggregate_edits",
++        "//cpp_formatting:cpp_format",
++    ],
++)
++
++pkg_tar(
++    name = "clang_include_headers",
++    srcs = ["@llvm-project//clang:builtin_headers_gen"],
++    extension = "tar.gz",
++    strip_prefix = "/external/+llvm+llvm-project/clang/staging",
++)
++
++# Host tool that converts a binary file into a C++ source file embedding its
++# bytes as a const array.  Used instead of `xxd -i` so the genrule below works
++# on any platform.
++
++# Convert clang_include_headers.tar.gz into a C++ source file embedding the
++# bytes as a const array.  Built into binaries so they can extract the headers
++# at runtime without depending on a system-installed clang.
++genrule(
++    name = "clang_include_headers_embed_cc",
++    srcs = [":clang_include_headers"],
++    outs = ["clang_include_headers_embed.cc"],
++    cmd = "$(execpath :embed_file) $(location :clang_include_headers) $@ kClangIncludeHeadersTarGz",
++    tools = [":embed_file"],
++)
++
++cc_binary(
++    name = "aggregate_edits",
++    srcs = ["aggregate_edits.cpp"],
+     deps = [
++        ":lint_lib",
++        "@llvm-project//llvm:Support",
++    ],
++)
++
++cc_binary(
++    name = "const_placement",
++    srcs = ["const_placement.cpp"],
++    deps = [
+         ":const_placement_lib",
++        ":embedded_clang_resource",
+         ":lint_lib",
+         ":output_mode",
+-        ":rename_state",
+-        ":rename_variables_lib",
+-        ":trailing_return_types_lib",
+         ":tu_driver",
++        "@llvm-project//clang:tooling",
+         "@llvm-project//llvm:Support",
+     ],
+ )
+@@ -394,8 +245,6 @@
+ cc_binary(
+     name = "cpp_format",
+     srcs = ["cpp_format.cpp"],
+-    linkstatic = True,
+-    visibility = ["//visibility:public"],
+     deps = [
+         ":const_placement_lib",
+         ":cpp_format_lib",
+@@ -414,51 +263,146 @@
+     ],
+ )
+ 
+-# The symbol index schema: one IndexUnit per translation unit
+-# (`cpp_format --emit-index`), merged into one Index for the repository
+-# (`cpp_format --merge-index`).  Public so a consumer can read the files.
+-proto_library(
+-    name = "index_proto",
+-    srcs = ["index.proto"],
+-    visibility = ["//visibility:public"],
++cc_binary(
++    name = "embed_file",
++    srcs = ["embed_file.cpp"],
+ )
+ 
+-cc_proto_library(
+-    name = "index_cc_proto",
+-    visibility = ["//visibility:public"],
+-    deps = [":index_proto"],
++cc_binary(
++    name = "normalize_variables",
++    srcs = ["normalize_variables.cpp"],
++    deps = [
++        ":embedded_clang_resource",
++        ":lint_lib",
++        ":naming_convention",
++        ":output_mode",
++        ":rename_variables_lib",
++        ":tu_driver",
++        "@llvm-project//clang:tooling",
++        "@llvm-project//llvm:Support",
++    ],
+ )
+ 
+-# The Clang-free half of the index: normalizing, merging and serializing the
+-# messages.  `cpp_format --merge-index` / `--dump-index` run on this alone.
++cc_binary(
++    name = "trailing_return_types",
++    srcs = ["trailing_return_types.cpp"],
++    deps = [
++        ":embedded_clang_resource",
++        ":lint_lib",
++        ":output_mode",
++        ":trailing_return_types_lib",
++        ":tu_driver",
++        "@llvm-project//clang:tooling",
++        "@llvm-project//llvm:Support",
++    ],
++)
++
+ cc_library(
+-    name = "cpp_index_merge",
+-    srcs = ["cpp_index_merge.cpp"],
+-    hdrs = ["cpp_index_merge.h"],
+-    visibility = ["//code_browser:__pkg__"],
++    name = "const_placement_lib",
++    srcs = ["const_placement_lib.cpp"],
++    hdrs = ["const_placement_lib.h"],
++    implementation_deps = [
++        "@llvm-project//clang:basic",
++        "@llvm-project//clang:lex",
++        "@llvm-project//clang:tooling",
++    ],
+     deps = [
+-        ":index_cc_proto",
++        ":lint_lib",
++        ":output_mode",
++        ":tu_driver",
++        "@llvm-project//clang:ast",
++        "@llvm-project//clang:frontend",
++        "@llvm-project//clang:rewrite",
+         "@llvm-project//llvm:Support",
+-        "@protobuf",
+     ],
+ )
+ 
+-cc_test(
+-    name = "cpp_index_merge_test",
+-    srcs = ["cpp_index_merge_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
++cc_library(
++    name = "cpp_format_lib",
++    srcs = ["cpp_format_lib.cpp"],
++    hdrs = ["cpp_format_lib.h"],
++    implementation_deps = [
++        "@llvm-project//clang:ast",
++        "@llvm-project//clang:ast_matchers",
++        "@llvm-project//clang:basic",
++        "@llvm-project//clang:frontend",
++        "@llvm-project//clang:lex",
++        "@llvm-project//clang:rewrite",
++        "@llvm-project//clang:tooling",
+     ],
+     deps = [
++        ":const_placement_lib",
++        ":lint_lib",
++        ":output_mode",
++        ":rename_state",
++        ":rename_variables_lib",
++        ":trailing_return_types_lib",
++        ":tu_driver",
++        "@llvm-project//llvm:Support",
++    ],
++)
++
++cc_library(
++    name = "cpp_index_lib",
++    srcs = ["cpp_index_lib.cpp"],
++    hdrs = ["cpp_index_lib.h"],
++    implementation_deps = [
+         ":cpp_index_merge",
+-        "@googletest//:gtest_main",
++        ":lint_lib",
++        "@llvm-project//clang:ast",
++        "@llvm-project//clang:basic",
++        "@llvm-project//clang:lex",
++        "@llvm-project//clang:serialization",
++        "@protobuf",
++    ],
++    deps = [
++        ":rename_variables_lib",
++        ":tu_driver",
++        "//cpp_formatting:index_cc_proto",
++        "@llvm-project//clang:frontend",
++        "@llvm-project//clang:index",
++        "@llvm-project//clang:tooling",
+         "@llvm-project//llvm:Support",
+     ],
+ )
+ 
+-# The protobuf producer of the index: `cpp_format --emit-proto-index`.  Clang-
+-# free like cpp_index_merge; the parser is protoc's own front end.
+ cc_library(
++    name = "cpp_index_merge",
++    srcs = ["cpp_index_merge.cpp"],
++    hdrs = ["cpp_index_merge.h"],
++    deps = [
++        "//cpp_formatting:index_cc_proto",
++        "@llvm-project//llvm:Support",
++        "@protobuf",
++    ],
++)
++
++cc_library(
++    name = "embedded_clang_resource",
++    srcs = ["embedded_clang_resource.cpp"],
++    hdrs = ["embedded_clang_resource.h"],
++    implementation_deps = ["@zlib"],
++)
++
++cc_library(
++    name = "lint_lib",
++    srcs = ["lint_lib.cpp"],
++    hdrs = ["lint_lib.h"],
++    deps = ["@llvm-project//llvm:Support"],
++)
++
++cc_library(
++    name = "naming_convention",
++    srcs = ["naming_convention.cpp"],
++    hdrs = ["naming_convention.h"],
++)
++
++cc_library(
++    name = "output_mode",
++    hdrs = ["output_mode.h"],
++)
++
++cc_library(
+     name = "proto_index_lib",
+     srcs = ["proto_index_lib.cpp"],
+     hdrs = ["proto_index_lib.h"],
+@@ -468,68 +412,105 @@
+         "@protobuf",
+     ],
+     deps = [
+-        ":index_cc_proto",
++        "//cpp_formatting:index_cc_proto",
+         "@protobuf//src/google/protobuf/compiler:importer",
+     ],
+ )
+ 
+-cc_test(
+-    name = "proto_index_test",
+-    srcs = ["proto_index_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
++cc_library(
++    name = "rename_state",
++    srcs = ["rename_state.cpp"],
++    hdrs = ["rename_state.h"],
+     deps = [
+-        ":cpp_index_merge",
+-        ":index_cc_proto",
+-        ":proto_index_lib",
+-        "@googletest//:gtest_main",
+-        "@protobuf",
+-        "@protobuf//src/google/protobuf/compiler:importer",
++        ":lint_lib",
++        "@llvm-project//llvm:Support",
+     ],
+ )
+ 
+-# The per-TU half of the index: an IndexDataConsumer for Clang's own indexing
+-# library, the TU driver client behind `cpp_format --emit-index`, and the
+-# in-memory test helper.
+ cc_library(
+-    name = "cpp_index_lib",
+-    srcs = ["cpp_index_lib.cpp"],
+-    hdrs = ["cpp_index_lib.h"],
++    name = "rename_variables_lib",
++    srcs = ["rename_variables_lib.cpp"],
++    hdrs = ["rename_variables_lib.h"],
+     implementation_deps = [
+-        ":cpp_index_merge",
++        "@llvm-project//clang:frontend",
++        "@llvm-project//clang:rewrite",
++        "@llvm-project//clang:serialization",
++        "@llvm-project//clang:tooling",
++    ],
++    deps = [
+         ":lint_lib",
++        ":output_mode",
++        ":rename_state",
++        ":tu_driver",
+         "@llvm-project//clang:ast",
+         "@llvm-project//clang:basic",
+         "@llvm-project//clang:lex",
+-        "@llvm-project//clang:serialization",
+-        "@protobuf",
++        "@llvm-project//llvm:Support",
+     ],
++)
++
++cc_library(
++    name = "trailing_return_types_lib",
++    srcs = ["trailing_return_types_lib.cpp"],
++    hdrs = ["trailing_return_types_lib.h"],
++    implementation_deps = [
++        "@llvm-project//clang:lex",
++        "@llvm-project//clang:tooling",
++    ],
+     deps = [
+-        ":index_cc_proto",
+-        ":rename_variables_lib",
++        ":lint_lib",
++        ":output_mode",
+         ":tu_driver",
++        "@llvm-project//clang:ast",
++        "@llvm-project//clang:ast_matchers",
++        "@llvm-project//clang:basic",
+         "@llvm-project//clang:frontend",
+-        "@llvm-project//clang:index",
++        "@llvm-project//clang:rewrite",
++        "@llvm-project//llvm:Support",
++    ],
++)
++
++cc_library(
++    name = "tu_driver",
++    srcs = ["tu_driver.cpp"],
++    hdrs = ["tu_driver.h"],
++    implementation_deps = ["@llvm-project//clang:serialization"],
++    deps = [
++        ":lint_lib",
++        ":rename_state",
++        "@llvm-project//clang:basic",
++        "@llvm-project//clang:frontend",
+         "@llvm-project//clang:tooling",
+         "@llvm-project//llvm:Support",
+     ],
+ )
+ 
+ cc_test(
++    name = "const_placement_test",
++    srcs = ["const_placement_test.cpp"],
++    deps = [
++        ":const_placement_lib",
++        "@googletest//:gtest_main",
++    ],
++)
++
++cc_test(
++    name = "cpp_index_merge_test",
++    srcs = ["cpp_index_merge_test.cpp"],
++    deps = [
++        ":cpp_index_merge",
++        "@googletest//:gtest_main",
++        "@llvm-project//llvm:Support",
++    ],
++)
++
++cc_test(
+     name = "cpp_index_test",
+     srcs = ["cpp_index_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    data = HERMETIC_STD_DATA,
+-    # The fixtures' #include <...> must resolve to the same headers on every
+-    # machine, a remote worker included; see //tools/hermetic_std.
+-    env = HERMETIC_STD_ENV,
+     deps = [
+         ":cpp_index_lib",
+         ":cpp_index_merge",
+-        ":index_cc_proto",
++        "//cpp_formatting:index_cc_proto",
+         "@googletest//:gtest_main",
+         "@llvm-project//clang:tooling",
+         "@llvm-project//llvm:Support",
+@@ -537,61 +518,50 @@
+     ],
+ )
+ 
+-# Exercises `cpp_format --emit-index` (per-file, with --owned-files, as the
+-# aspect runs it), `--merge-index` (incl. --records-from and an index as an
+-# input) and `--dump-index` (text, JSON, --lookup across files).
+-sh_test(
+-    name = "index_integration_test",
+-    srcs = ["index_integration_test.sh"],
+-    args = [
+-        "$(location //cpp_formatting:cpp_format)",
+-    ],
+-    data = [
+-        "//cpp_formatting:cpp_format",
++cc_test(
++    name = "lint_lib_test",
++    srcs = ["lint_lib_test.cpp"],
++    deps = [
++        ":lint_lib",
++        "@googletest//:gtest_main",
++        "@llvm-project//llvm:Support",
+     ],
+ )
+ 
+-# Aggregates per-TU edit-record files (from --emit-edits) into one repository
+-# change: resolves template-dependent tokens across TUs, merges edits per file,
+-# and prints a unified diff or applies in place.  No Clang/LLVM tooling needed —
+-# it only reads records and files.
+-cc_binary(
+-    name = "aggregate_edits",
+-    srcs = ["aggregate_edits.cpp"],
+-    linkstatic = True,
+-    visibility = ["//visibility:public"],
++cc_test(
++    name = "naming_convention_test",
++    srcs = ["naming_convention_test.cpp"],
+     deps = [
+-        ":lint_lib",
+-        "@llvm-project//llvm:Support",
++        ":naming_convention",
++        "@googletest//:gtest_main",
+     ],
+ )
+ 
+-# Exercises `cpp_format --emit-edits` + `cpp_format --aggregate` (the single
+-# published binary's aggregation mode) and its equivalence with the standalone
+-# aggregate_edits binary, including the cross-TU dependent-token path.
+-sh_test(
+-    name = "aggregate_integration_test",
+-    srcs = ["aggregate_integration_test.sh"],
+-    args = [
+-        "$(location //cpp_formatting:cpp_format)",
+-        "$(location //cpp_formatting:aggregate_edits)",
++cc_test(
++    name = "proto_index_test",
++    srcs = ["proto_index_test.cpp"],
++    deps = [
++        ":cpp_index_merge",
++        ":proto_index_lib",
++        "//cpp_formatting:index_cc_proto",
++        "@googletest//:gtest_main",
++        "@protobuf",
++        "@protobuf//src/google/protobuf/compiler:importer",
+     ],
+-    data = [
+-        "//cpp_formatting:aggregate_edits",
+-        "//cpp_formatting:cpp_format",
++)
++
++cc_test(
++    name = "rename_state_test",
++    srcs = ["rename_state_test.cpp"],
++    deps = [
++        ":rename_state",
++        "@googletest//:gtest_main",
+     ],
+ )
+ 
+ cc_test(
+     name = "rename_variables_test",
+     srcs = ["rename_variables_test.cpp"],
+-    copts = [
+-        "-DGTEST_HAS_RTTI=0",
+-    ],
+-    data = HERMETIC_STD_DATA,
+-    # The fixtures' #include <...> must resolve to the same headers on every
+-    # machine, a remote worker included; see //tools/hermetic_std.
+-    env = HERMETIC_STD_ENV,
+     deps = [
+         ":naming_convention",
+         ":rename_variables_lib",
+@@ -600,39 +570,21 @@
+     ],
+ )
+ 
+-pkg_tar(
+-    name = "clang_include_headers",
+-    srcs = ["@llvm-project//clang:builtin_headers_gen"],
+-    extension = "tar.gz",
+-    strip_prefix = "/external/+llvm+llvm-project/clang/staging",
+-)
+-
+-# Host tool that converts a binary file into a C++ source file embedding its
+-# bytes as a const array.  Used instead of `xxd -i` so the genrule below works
+-# on any platform.
+-cc_binary(
+-    name = "embed_file",
+-    srcs = ["embed_file.cpp"],
+-    visibility = ["//code_browser:__pkg__"],
+-)
+-
+-# Convert clang_include_headers.tar.gz into a C++ source file embedding the
+-# bytes as a const array.  Built into binaries so they can extract the headers
+-# at runtime without depending on a system-installed clang.
+-genrule(
+-    name = "clang_include_headers_embed_cc",
+-    srcs = [":clang_include_headers"],
+-    outs = ["clang_include_headers_embed.cc"],
+-    cmd = "$(execpath :embed_file) $(location :clang_include_headers) $@ kClangIncludeHeadersTarGz",
+-    tools = [":embed_file"],
++cc_test(
++    name = "trailing_return_types_test",
++    srcs = ["trailing_return_types_test.cpp"],
++    deps = [
++        ":trailing_return_types_lib",
++        "@googletest//:gtest_main",
++    ],
+ )
+ 
+-cc_library(
+-    name = "embedded_clang_resource",
+-    srcs = [
+-        "embedded_clang_resource.cpp",
+-        ":clang_include_headers_embed_cc",  # keep
++cc_test(
++    name = "tu_driver_test",
++    srcs = ["tu_driver_test.cpp"],
++    deps = [
++        ":tu_driver",
++        "@googletest//:gtest_main",
++        "@llvm-project//clang:tooling",
+     ],
+-    hdrs = ["embedded_clang_resource.h"],
+-    implementation_deps = ["@zlib"],
+ )

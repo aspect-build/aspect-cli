@@ -1,0 +1,46 @@
+"""`cc_library` and `cc_binary` rules from C++ sources: one per `.cc` file, a binary when it defines `main()`, with its sibling header and `deps` from its local `#include "..."` lines."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    headers = [s.path for s in ctx.sources.cc if s.path.endswith(".h")]
+    for src in ctx.sources.cc:
+        if not src.path.endswith(".cc"):
+            continue
+        basename = src.path.removesuffix(".cc")
+        deps = [
+            generate.Import("cc", inc.named["include"], src = src.path)
+            for inc in src.extracted.includes
+            if inc.named["include"] != basename
+        ]
+        hdrs = [h for h in headers if h == basename + ".h"]
+        ctx.targets.add(
+            "cc_binary" if src.extracted.main else "cc_library",
+            basename,
+            attrs = {
+                "srcs": [src.path],
+                "hdrs": hdrs or None,
+                "deps": deps,
+            },
+            provides = [generate.Symbol("cc", "/".join([ctx.rel, basename]) if ctx.rel else basename)],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+rules_cc = generate.language(
+    name = "rules_cc",
+    api = 0,
+    kinds = [
+        generate.kind(name = "cc_library", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+        generate.kind(name = "cc_binary", loaded_from = "@rules_cc//cc:defs.bzl", mergeable = ["srcs"], resolve = ["deps"]),
+    ],
+    sources = {"cc": generate.match.extensions(".cc", ".h")},
+    extract = {
+        "includes": generate.extract.regex("#include\\s+\"(?P<include>[^\"]+)\\.h\"", filter = "*.cc"),
+        "main": generate.extract.regex("\\bint\\s+main\\s*\\(", filter = "*.cc"),
+    },
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

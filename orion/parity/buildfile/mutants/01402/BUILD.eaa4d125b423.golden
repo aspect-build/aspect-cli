@@ -1,0 +1,23 @@
+# The use of 'lib-a' without any @types or npm package
+# will fallback to ALL `declare module 'lib-a'` definitions
+
+js_library(
+    name = "\313b",
+    srcs = ["lib-b.d.ts"],
+    deps = select({
+        # keep
+        ":op\x74": [
+            "//addon/a",
+            "//lib/a",
+        ],
+        "//conditions:default": [
+            "//addon/a",
+            "//lib/a",
+        ],
+    }),
+)
+
+type Pair[K, V] = dict[
+    K,
+    list[V]
+] | None

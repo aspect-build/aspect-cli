@@ -1,0 +1,2 @@
+# Renamed back, the group keeps the nearer vitest_test mapping.
+# gazelle:js_tests_naming_convention {dirname}_tests

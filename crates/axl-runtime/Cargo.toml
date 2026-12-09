@@ -72,6 +72,11 @@ minijinja = "2.12.0"
 
 aspect-telemetry = { path = "../aspect-telemetry" }
 axl-types = { path = "../axl-types" }
+bazel-starlark = { path = "../bazel-starlark" }
+bazel-starlark-profile = { path = "../bazel-starlark-profile" }
+orion-axl = { path = "../orion-axl" }
+orion-core = { path = "../orion-core" }
+orion-extract = { path = "../orion-extract" }
 axl-proto = { path = "../axl-proto" }
 starbuf-derive = { path = "../starbuf-derive" }
 fswatch = { path = "../fswatch" }
@@ -92,6 +97,7 @@ ssri = "9.2.0"
 base64 = "0.22.1"
 include_dir = { version = "0.7", features = ["glob"] }
 tar = "0.4.44"
+tempfile = "3"
 tonic = "0.14.2"
 tracing = "0.1.41"
 uuid = { version = "1.18.1", features = ["v4"] }
@@ -111,6 +117,5 @@ security-framework = "3"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile = "3"
 rcgen = "0.13"
 vt100 = "0.15.2"

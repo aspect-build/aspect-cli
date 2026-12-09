@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "a",
+    srcs = ["main.ts"],
+    no_emit = True,
+    tsconfig = "//:tsconfig",
+    deps = [
+        "//b",
+        "//c",
+        "//d",
+        "//e",
+    ],
+)

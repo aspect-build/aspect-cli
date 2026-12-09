@@ -1,0 +1,22 @@
+"""An `x_lib` providing the directory's `generated` module to js imports, and a `js_library` of a file the js language should index."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add("x_lib", "a", provides = [generate.Symbol("js", paths.join(ctx.rel, "generated"))])
+    ctx.targets.add("js_library", "b", attrs = {"srcs": ["file-served-by-js_library.js"]})
+
+def _find(ctx: generate.RuleContext, lang: str, imp: generate.ImportSpec) -> list[generate.FindResult]:
+    """The `x_lib` rules providing a `js` import, for languages that resolve through other languages' finders."""
+    if imp.lang != "js":
+        return []
+    return [generate.FindResult(f.label) for f in ctx.find("js", imp.imp, provider = "js_imports_test")]
+
+js_imports_test = generate.language(
+    name = "js_imports_test",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
+    generate_rules = _generate_rules,
+    find = _find,
+)

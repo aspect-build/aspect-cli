@@ -1,0 +1,19 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "a",
+    srcs = ["a.cc"],
+    implementation_deps = [
+        "//lib:old",
+    ] + select({
+        "//platforms/linux_x86": [
+            "//lib:old_linux",
+            "//lib:pinned",  # keep
+        ],
+        "@platforms//os:windows": [
+            "//lib:win",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+)

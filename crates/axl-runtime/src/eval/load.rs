@@ -98,6 +98,13 @@ impl<'m> AxlLoader<'m> {
         }
     }
 
+    /// The loader, with `languages` as the generate languages the run's
+    /// modules declare ([`Mod::generate_languages`]).
+    pub fn with_generate_languages(mut self, languages: orion_axl::Declarations) -> Self {
+        self.env.generate_languages = Arc::new(languages);
+        self
+    }
+
     /// Run `body` while files reachable from `roots` are parsed ahead of
     /// their evaluation on other threads; see [`super::prefetch`].
     pub(crate) fn with_prefetch<T>(
@@ -311,8 +318,46 @@ impl<'m> FileLoader for AxlLoader<'m> {
 /// Resolve `load_path`, loaded from `parent` under module `scope`, to the file
 /// it names and how to evaluate it. Shared by [`AxlLoader`]'s `load()` and
 /// [`super::prefetch`], so the two cannot disagree about which file a
-/// load means.
+/// load means. Refuses a file of the generate engine's AXL under
+/// `@aspect//generate/` ([`refuse_generate_library`]).
 pub(super) fn resolve<'m>(
+    modules: &'m [Mod],
+    load_path: &LoadPath,
+    scope: Option<&'m Mod>,
+    parent: Option<&Path>,
+) -> anyhow::Result<(PathBuf, Target<'m>)> {
+    let (path, target) = resolve_path(modules, load_path, scope, parent)?;
+    if let Target::Module(m) = &target {
+        refuse_generate_library(m, &path)?;
+    }
+    Ok((path, target))
+}
+
+/// The directory of the builtin `@aspect//` module that holds the generate
+/// engine's AXL: the API module `api.axl`, which the engine provides, and its
+/// library.
+const GENERATE_LIBRARY_DIR: &str = "generate";
+
+/// Fails when `path`, a file of module `m`, is under `@aspect//generate/`:
+/// those files are the generate languages' API and library, which only the
+/// languages `aspect generate` runs load. Task files and `config.axl` reach
+/// the engine through `ctx.aspect.generate` instead.
+fn refuse_generate_library(m: &Mod, path: &Path) -> anyhow::Result<()> {
+    if m.name != crate::module::AXL_BUILTIN_MODULE_NAME {
+        return Ok(());
+    }
+    let Ok(rel) = path.strip_prefix(m.root.join(GENERATE_LIBRARY_DIR)) else {
+        return Ok(());
+    };
+    Err(anyhow!(
+        "`@aspect//{GENERATE_LIBRARY_DIR}/{}` belongs to the generate language API, which only the languages `aspect generate` runs can load; task files and config.axl reach `aspect generate` through `ctx.aspect.generate`",
+        rel.display()
+    ))
+}
+
+/// [`resolve`], which checks the generate library again on a path it
+/// resolved relative to the loading file.
+fn resolve_path<'m>(
     modules: &'m [Mod],
     load_path: &LoadPath,
     scope: Option<&'m Mod>,
@@ -340,6 +385,8 @@ pub(super) fn resolve<'m>(
                 .find(|m| &m.name == module)
                 .ok_or_else(|| anyhow!("module '{}' is not declared.", module))?;
             let path = join_confined(&dep.root, subpath)?;
+            // Before the file check: `api.axl` is not a file.
+            refuse_generate_library(dep, &path)?;
             if !path.is_file() {
                 return Err(anyhow!(
                     "path {:?} does not exist in module `{}`.",
@@ -410,6 +457,80 @@ mod tests {
             .unwrap()
             .value()
             .to_repr()
+    }
+
+    /// The task runtime refuses every file under `@aspect//generate/`, the
+    /// generate languages' API and library, however the load names it, and
+    /// only there: the rest of `@aspect//`, and a `generate/` directory of
+    /// any other module, load as usual.
+    #[test]
+    fn task_code_cannot_load_the_generate_language_api() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in [
+            "aspect/bazel.axl",
+            "aspect/generate/paths.axl",
+            "root/generate/mine.axl",
+        ] {
+            let path = dir.path().join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "X = 1\n").unwrap();
+        }
+        let aspect = dir.path().join("aspect");
+        let root = dir.path().join("root");
+        let modules = [
+            Mod::new(
+                root.clone(),
+                crate::module::AXL_BUILTIN_MODULE_NAME.to_owned(),
+                aspect.clone(),
+            ),
+            Mod::new(
+                root.clone(),
+                crate::module::AXL_ROOT_MODULE_NAME.to_owned(),
+                root.clone(),
+            ),
+        ];
+        let resolve_from = |load: &str, scope: &Mod, parent: &Path| {
+            let load_path: LoadPath = load.try_into().unwrap();
+            resolve(&modules, &load_path, Some(scope), Some(parent)).map(|(p, _)| p)
+        };
+        let config = root.join("config.axl");
+        let refused = |load: &str, scope: &Mod, parent: &Path, shown: &str| {
+            let err = resolve_from(load, scope, parent).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "`@aspect//generate/{shown}` belongs to the generate language API, which only the languages `aspect generate` runs can load; task files and config.axl reach `aspect generate` through `ctx.aspect.generate`"
+                ),
+                "{load}"
+            );
+        };
+        refused("@aspect//generate/api.axl", &modules[1], &config, "api.axl");
+        refused(
+            "@aspect//generate/paths.axl",
+            &modules[1],
+            &config,
+            "paths.axl",
+        );
+        refused(
+            "./generate/paths.axl",
+            &modules[0],
+            &aspect.join("bazel.axl"),
+            "paths.axl",
+        );
+        refused(
+            "generate/paths.axl",
+            &modules[0],
+            &aspect.join("bazel.axl"),
+            "paths.axl",
+        );
+        assert_eq!(
+            resolve_from("@aspect//bazel.axl", &modules[1], &config).unwrap(),
+            aspect.join("bazel.axl")
+        );
+        assert_eq!(
+            resolve_from("./generate/mine.axl", &modules[1], &config).unwrap(),
+            root.join("generate/mine.axl")
+        );
     }
 
     /// Freezing a module releases the compiled body of each `def` and

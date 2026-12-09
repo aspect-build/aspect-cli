@@ -1,0 +1,26 @@
+load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+proto_library(
+    name = "dir_proto",
+    srcs = ["a.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "dir_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":dir_proto"],
+)
+
+cc_binary(
+    name = "main",
+    srcs = ["main.cc"],
+    deps = [
+        ":dir_cc_proto",
+        "//dir/with_import_prefix:b_cc_proto",
+        "//stripped_abs_prefix/subpackage:c_cc_proto",
+        "//stripped_abs_prefix/subpackage/with_import_prefix:d_cc_proto",
+    ],
+)

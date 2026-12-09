@@ -256,13 +256,16 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
             // command. They hold only what module-level code built, which has
             // no `ctx` and so owns no file or child; process exit releases
             // them. The task heap, which can, is still dropped.
-            let loader = std::mem::ManuallyDrop::new(Loader::new(
-                cli_version.clone(),
-                aspect_root.clone(),
-                bazel_root.clone(),
-                git_root.clone(),
-                &modules,
-            ));
+            let loader = std::mem::ManuallyDrop::new(
+                Loader::new(
+                    cli_version.clone(),
+                    aspect_root.clone(),
+                    bazel_root.clone(),
+                    git_root.clone(),
+                    &modules,
+                )
+                .with_generate_languages(Mod::generate_languages(&root_mod, &modules)),
+            );
             let mut mpe = MultiPhaseEval::new(env, &loader);
             mpe.load_internal_tasks(tui_may_open());
 

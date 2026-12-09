@@ -1,0 +1,31 @@
+"""Removes the rule `deleteme` of each directory's BUILD file whatever its kind, and `deleteme-filegroup` and `deleteme-copy_to_bin` when they have those kinds."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _remove(ctx: generate.GenerateRulesContext, name: str, kind: str | None = None) -> None:
+    """Marks rule `name` of the BUILD file empty, as a rule of `kind`, or of its own kind when `kind` is None."""
+    if ctx.build_file == None:
+        return
+    for rule in ctx.build_file.rules:
+        if rule.name == name:
+            ctx.targets.empty(kind or rule.kind, name)
+            return
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    _remove(ctx, "deleteme")
+    _remove(ctx, "deleteme-filegroup", kind = "filegroup")
+    _remove(ctx, "deleteme-copy_to_bin", kind = "copy_to_bin")
+
+rm_test = generate.language(
+    name = "rm_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "copy_to_bin",
+            loaded_from = "@bazel_lib//lib:copy_to_bin.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    generate_rules = _generate_rules,
+)

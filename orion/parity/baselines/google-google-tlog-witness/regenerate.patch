@@ -1,0 +1,84 @@
+--- a/internal/flagutil/BUILD.bazel
++++ b/internal/flagutil/BUILD.bazel
+@@ -18,5 +18,5 @@
+     name = "flagutil",
+     srcs = ["flagutil.go"],
+     importpath = "github.com/google/google-tlog-witness/internal/flagutil",
+-    visibility = ["//tools:__subpackages__"],
++    visibility = ["//:__subpackages__"],
+ )
+--- a/internal/section/BUILD.bazel
++++ b/internal/section/BUILD.bazel
+@@ -18,5 +18,5 @@
+     name = "section",
+     srcs = ["section.go"],
+     importpath = "github.com/google/google-tlog-witness/internal/section",
+-    visibility = ["//tools:__subpackages__"],
++    visibility = ["//:__subpackages__"],
+ )
+--- a/policycheck/BUILD.bazel
++++ b/policycheck/BUILD.bazel
+@@ -16,6 +16,7 @@
+ 
+ # Publicly visible: relying parties outside this repository check their own
+ # corpora of tlog-proofs against candidate policies using this package.
++
+ go_library(
+     name = "policycheck",
+     srcs = [
+--- a/tools/gen_log_list/BUILD.bazel
++++ b/tools/gen_log_list/BUILD.bazel
+@@ -25,7 +25,5 @@
+ go_binary(
+     name = "gen_log_list",
+     embed = [":gen_log_list_lib"],
+-    # Only used by the log-list genrules in this repository; not part of the
+-    # public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+--- a/tools/gen_tlog_policy/BUILD.bazel
++++ b/tools/gen_tlog_policy/BUILD.bazel
+@@ -28,14 +28,10 @@
+ go_binary(
+     name = "gen_tlog_policy",
+     embed = [":gen_tlog_policy_lib"],
+-    # Only used by the tlog-policy genrules in this repository; not part of
+-    # the public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "gen_tlog_policy_test",
+     srcs = ["gen_tlog_policy_test.go"],
+-    args = ["--binary=$(rootpath :gen_tlog_policy)"],
+-    data = [":gen_tlog_policy"],
+ )
+--- a/tools/gen_witness_list/BUILD.bazel
++++ b/tools/gen_witness_list/BUILD.bazel
+@@ -28,14 +28,10 @@
+ go_binary(
+     name = "gen_witness_list",
+     embed = [":gen_witness_list_lib"],
+-    # Only used by the witness-list genrules in this repository; not part of
+-    # the public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "gen_witness_list_test",
+     srcs = ["gen_witness_list_test.go"],
+-    args = ["--binary=$(rootpath :gen_witness_list)"],
+-    data = [":gen_witness_list"],
+ )
+--- a/witnesses/BUILD.bazel
++++ b/witnesses/BUILD.bazel
+@@ -30,6 +30,5 @@
+ go_test(
+     name = "witnesses_test",
+     srcs = ["witness_files_test.go"],
+-    data = glob(["*.txt"]),
+     deps = ["//internal/vkey"],
+ )

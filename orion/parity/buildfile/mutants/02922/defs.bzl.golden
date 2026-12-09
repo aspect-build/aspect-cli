@@ -1,0 +1,4 @@
+def _parse_want_repo(d):  # last
+    return struct(
+        **d  # note
+    )

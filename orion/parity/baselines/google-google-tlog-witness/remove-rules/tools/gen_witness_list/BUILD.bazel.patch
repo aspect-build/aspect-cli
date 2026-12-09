@@ -1,0 +1,18 @@
+--- a/tools/gen_witness_list/BUILD.bazel
++++ b/tools/gen_witness_list/BUILD.bazel
+@@ -28,14 +28,10 @@
+ go_binary(
+     name = "gen_witness_list",
+     embed = [":gen_witness_list_lib"],
+-    # Only used by the witness-list genrules in this repository; not part of
+-    # the public API.
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+     name = "gen_witness_list_test",
+     srcs = ["gen_witness_list_test.go"],
+-    args = ["--binary=$(rootpath :gen_witness_list)"],
+-    data = [":gen_witness_list"],
+ )

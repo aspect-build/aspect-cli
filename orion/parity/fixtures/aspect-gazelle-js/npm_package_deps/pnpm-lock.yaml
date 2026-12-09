@@ -1,0 +1,59 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  custom-group-no-package-json-ref: {}
+
+  exports-array: {}
+
+  exports-custom-group: {}
+
+  exports-gen: {}
+
+  exports-ignore: {}
+
+  exports-extensionless: {}
+
+  exports-js: {}
+
+  exports-npm: {}
+
+  exports-raw: {}
+
+  exports-single: {}
+
+  exports-ts: {}
+
+  exports-ts-source: {}
+
+  main-custom_ts: {}
+
+  main-js: {}
+
+  main-js-gen: {}
+
+  main-ts: {}
+
+  main-ts-source: {}
+
+  mixed-refs: {}
+
+  not-found-references: {}
+
+  package-json-only: {}
+
+  types-js: {}
+
+  types-non-rootDir: {}
+
+  types-js-gen: {}
+
+  typings-js: {}
+
+  typings-js-gen: {}

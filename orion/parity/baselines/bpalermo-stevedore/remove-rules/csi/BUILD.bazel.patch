@@ -1,0 +1,43 @@
+--- a/csi/BUILD.bazel
++++ b/csi/BUILD.bazel
+@@ -2,6 +2,18 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":csi",
++    load_tag = "localhost/stevedore-csi:e2e",
++    path = "/stevedore-csi",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("csi"),
++    # Mounts into kubelet pod directories from a privileged DaemonSet.
++    user = "0",
++)
++
+ go_library(
+     name = "csi_lib",
+     srcs = ["main.go"],
+@@ -24,21 +36,6 @@
+ 
+ go_binary(
+     name = "csi",
+-    basename = "stevedore-csi",
+     embed = [":csi_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":csi",
+-    load_tag = "localhost/stevedore-csi:e2e",
+-    path = "/stevedore-csi",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("csi"),
+-    # Mounts into kubelet pod directories from a privileged DaemonSet.
+-    user = "0",
+ )

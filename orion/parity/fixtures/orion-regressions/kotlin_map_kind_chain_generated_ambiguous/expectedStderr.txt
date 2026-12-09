@@ -1,0 +1,2 @@
+{"level":"warn","_c":"maven-resolver","error":"open %WORKSPACEPATH%/maven_install.json: no such file or directory","message":"not loading maven dependencies"}
+aspect-gazelle: Error running gazelle: Resolution error Import "x.lib" from "Helper.kt" resolved to multiple targets (//lib, //other) - this must be fixed using the "gazelle:resolve" directive

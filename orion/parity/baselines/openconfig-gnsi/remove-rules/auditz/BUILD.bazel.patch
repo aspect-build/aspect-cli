@@ -1,0 +1,50 @@
+--- a/auditz/BUILD.bazel
++++ b/auditz/BUILD.bazel
+@@ -6,18 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "auditz_proto",
+-    srcs = [
+-        "auditz.proto",
+-    ],
+-    import_prefix = "github.com/openconfig/gnsi",
+-    deps = [
+-        "@com_google_protobuf//:timestamp_proto",
+-        "@openconfig_gnmi//proto/gnmi:gnmi_proto",
+-    ],
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -36,6 +24,17 @@
+ ##############################################################################
+ # Go
+ ##############################################################################
++
++proto_library(
++    name = "auditz_proto",
++    srcs = ["auditz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++    deps = [
++        "@com_google_protobuf//:timestamp_proto",
++        "@openconfig_gnmi//proto/gnmi:gnmi_proto",
++    ],
++)
++
+ go_proto_library(
+     name = "auditz_go_proto",
+     compilers = [
+@@ -44,9 +43,7 @@
+     ],
+     importpath = "github.com/openconfig/gnsi/auditz",
+     proto = ":auditz_proto",
+-    deps = [
+-        "@openconfig_gnmi//proto/gnmi",
+-    ],
++    deps = ["@openconfig_gnmi//proto/gnmi"],
+ )
+ 
+ go_library(

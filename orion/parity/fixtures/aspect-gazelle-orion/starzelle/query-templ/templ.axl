@@ -1,0 +1,32 @@
+"""A `templ_library` per `.templ` file, tagged with each Go package it imports, read with the `go` grammar."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.templ:
+        ctx.targets.add(
+            "templ_library",
+            src.path[:src.path.rindex(".")] + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "tags": ["imports-{}".format(m.captures["import_path"][0].text.strip("\"")) for m in src.extracted.imports],
+            },
+        )
+
+templ_test = generate.language(
+    name = "templ_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "templ_library",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"templ": generate.match.extensions(".templ")},
+    extract = {
+        "imports": generate.extract.ast("go", "(import_spec path: (interpreted_string_literal) @import_path)", filter = "*.templ"),
+    },
+    generate_rules = _generate_rules,
+)

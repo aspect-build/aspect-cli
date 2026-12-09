@@ -1,0 +1,56 @@
+"""A toy generate language for tests: an `example_library` of each directory's `.ex` files and an `example_test` of its `*_test.ex` files."""
+
+load("@aspect//generate/api.axl", "generate")
+load("./naming.axl", "library_name")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    srcs = sorted([s.path for s in ctx.sources.ex if not s.path.endswith("_test.ex")])
+    tests = sorted([s.path for s in ctx.sources.ex if s.path.endswith("_test.ex")])
+    name = library_name(ctx.rel)
+    if srcs:
+        ctx.targets.add(
+            "example_library",
+            name,
+            attrs = {
+                "srcs": srcs,
+                "visibility": ["//visibility:public"],
+            },
+            provides = [generate.Symbol("example", ctx.rel)],
+        )
+    if tests:
+        ctx.targets.add(
+            "example_test",
+            name + "_test",
+            attrs = {
+                "srcs": tests,
+                "deps": [generate.Import("example", ctx.rel)] if srcs else [],
+            },
+        )
+
+example = generate.language(
+    name = "example",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "example_library",
+            loaded_from = "@example_rules//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+        generate.kind(
+            name = "example_test",
+            loaded_from = "@example_rules//:defs.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    directives = {
+        "example_visibility": generate.directive.list(),
+        "example_tests": generate.directive.bool(default = True),
+    },
+    sources = {"ex": generate.match.extensions(".ex")},
+    extract = {"header": generate.extract.regex("^// ex: (.*)$", filter = "*.ex")},
+    generate_rules = _generate_rules,
+)

@@ -1,0 +1,10 @@
+"""Extracts the content of each `.r` file with a malformed filter glob, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_glob_test = generate.language(
+    name = "bad_glob_test",
+    api = 0,
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.raw(filter = "[")},
+)

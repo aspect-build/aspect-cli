@@ -1,0 +1,11 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# The target's own l10n.yml is the nearest provider, which satisfies the
+# import, so //foo:l10n_yaml is not added.
+# gazelle:js_files **/*.{ts,yml}
+
+ts_project(
+    name = "own",
+    srcs = ["w.ts"],
+    assets = ["l10n.yml"],
+)

@@ -1,0 +1,1 @@
+workspace(name = "bad_js_library_nonascii_label_assets")

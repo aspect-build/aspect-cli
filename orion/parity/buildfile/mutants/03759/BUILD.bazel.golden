@@ -1,0 +1,9 @@
+# gazelle:js_ignore_imports extra-ignore
+
+ts_project(
+    name = "subproject",
+    # keep
+    srcs = ["//language/js/tests/ignore_import_directive/subproject:a.ts"],
+)
+
+U = SOME[1:2] + SOME[::2] + SOME[-1:]  # note

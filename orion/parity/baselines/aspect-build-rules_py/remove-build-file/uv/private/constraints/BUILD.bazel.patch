@@ -1,0 +1,18 @@
+--- a/uv/private/constraints/BUILD.bazel
++++ b/uv/private/constraints/BUILD.bazel
+@@ -3,13 +3,11 @@
+ bzl_library(
+     name = "defs",
+     srcs = ["defs.bzl"],
+-    visibility = ["//:__subpackages__"],
+-    deps = ["@bazel_skylib//lib:selects"],
++    visibility = ["//uv:__subpackages__"],
+ )
+ 
+ bzl_library(
+     name = "repository",
+     srcs = ["repository.bzl"],
+-    visibility = ["//:__subpackages__"],
+-    deps = [],
++    visibility = ["//uv:__subpackages__"],
+ )

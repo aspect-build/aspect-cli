@@ -1,0 +1,10 @@
+gazelle: %WORKSPACEPATH%/differs/BUILD.bazel:5.12-5.27: srcs: the merge drops a.txt, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/dropped/BUILD.bazel:5.12-5.38: srcs: the merge drops b.md, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/empty_glob/BUILD.bazel:5.12-5.27: srcs: the merge drops a.txt, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/excluded_dotfiles/BUILD.bazel:5.12-8.6: srcs: the merge drops BUILD.bazel, c.cc, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/hidden/BUILD.bazel:5.12-5.23: srcs: the merge drops .config, BUILD.bazel, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/list/BUILD.bazel:5.12-5.31: srcs: the merge drops sub/B.java, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/parens/BUILD.bazel:5.12-10.7: srcs: the merge drops (a), paq, x(.foo), x(y).z, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/recursive/BUILD.bazel:5.12-5.30: srcs: the merge drops deep/b.txt, deep/er/c.txt, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/removed/BUILD.bazel:5.12-5.27: srcs: the merge drops a.txt, which this glob matched; mark srcs # keep to keep the glob
+gazelle: %WORKSPACEPATH%/unreadable/BUILD.bazel:7.12-7.22: srcs: the merge changes a glob whose arguments are not literals, so files it matched may drop out; mark srcs # keep to keep the glob

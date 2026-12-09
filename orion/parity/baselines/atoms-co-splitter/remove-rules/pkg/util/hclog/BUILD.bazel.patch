@@ -1,0 +1,14 @@
+--- a/pkg/util/hclog/BUILD.bazel
++++ b/pkg/util/hclog/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "hclog",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["hclog.go"],
+     importpath = "go.atoms.co/splitter/pkg/util/hclog",
+     visibility = ["//visibility:public"],
+     deps = [

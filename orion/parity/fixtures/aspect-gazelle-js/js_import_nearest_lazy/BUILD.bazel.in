@@ -1,0 +1,3 @@
+# Under lazy indexing, a nearest import asks for each directory its walk tries to
+# be indexed, so a/b finds a/shared rather than the root's shared.
+# gazelle:js_import ./shared nearest

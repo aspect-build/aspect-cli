@@ -1,0 +1,77 @@
+--- a/v2alpha/lib/entityrelationship/BUILD
++++ b/v2alpha/lib/entityrelationship/BUILD
+@@ -18,37 +18,6 @@
+     default_visibility = ["//visibility:public"],
+ )
+ 
+-go_library(
+-    name = "entityrelationship",
+-    srcs = [
+-        "collection.go",
+-        "collection_builder.go",
+-        "entity.go",
+-        "fragments.go",
+-        "relationship.go",
+-    ],
+-    importpath = "outernetcouncil.org/nmts/v2alpha/lib/entityrelationship",
+-    deps = [
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+-go_test(
+-    name = "entityrelationship_test",
+-    srcs = [
+-        "entity_test.go",
+-        "fragments_test.go",
+-    ],
+-    deps = [
+-        ":entityrelationship",
+-        "//v2alpha/proto:nmts_go_proto",
+-        "@org_golang_google_protobuf//encoding/prototext",
+-        "@org_golang_google_protobuf//proto",
+-    ],
+-)
+-
+ # Benchmarks-only sibling of :entityrelationship_test, routed to the Pool=bench
+ # Buildbarn executors and published to Bencher. Written out longhand rather
+ # than via //bazel/bench:defs.bzl because nmts is a separate Bazel module
+@@ -82,5 +51,36 @@
+         ":entityrelationship",
+         "//v2alpha/proto:nmts_go_proto",
+         "@org_golang_google_protobuf//encoding/prototext",
++    ],
++)
++
++go_library(
++    name = "entityrelationship",
++    srcs = [
++        "collection.go",
++        "collection_builder.go",
++        "entity.go",
++        "fragments.go",
++        "relationship.go",
++    ],
++    importpath = "outernetcouncil.org/nmts/v2alpha/lib/entityrelationship",
++    deps = [
++        "//v2alpha/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
++    ],
++)
++
++go_test(
++    name = "entityrelationship_test",
++    srcs = [
++        "entity_test.go",
++        "fragments_test.go",
++    ],
++    deps = [
++        ":entityrelationship",
++        "//v2alpha/proto:nmts_go_proto",
++        "@org_golang_google_protobuf//encoding/prototext",
++        "@org_golang_google_protobuf//proto",
+     ],
+ )

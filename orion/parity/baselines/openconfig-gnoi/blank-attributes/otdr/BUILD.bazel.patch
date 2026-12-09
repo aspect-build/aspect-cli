@@ -1,0 +1,47 @@
+--- a/otdr/BUILD.bazel
++++ b/otdr/BUILD.bazel
+@@ -23,13 +23,6 @@
+     licenses = ["notice"],
+ )
+ 
+-proto_library(
+-    name = "otdr_proto",
+-    srcs = ["otdr.proto"],
+-    import_prefix = "github.com/openconfig/gnoi",
+-    deps = ["//types:types_proto"],
+-)
+-
+ cc_proto_library(
+     name = "otdr_cc_proto",
+     deps = [":otdr_proto"],
+@@ -42,6 +35,18 @@
+     deps = [":otdr_cc_proto"],
+ )
+ 
++go_library(
++    name = "otdr",
++    embed = [":otdr_go_proto"],
++    importpath = "github.com/openconfig/gnoi/otdr",
++)
++
++proto_library(
++    name = "otdr_proto",
++    srcs = ["otdr.proto"],
++    import_prefix = "github.com/openconfig/gnoi",
++)
++
+ go_proto_library(
+     name = "otdr_go_proto",
+     compilers = [
+@@ -50,11 +55,4 @@
+     ],
+     importpath = "github.com/openconfig/gnoi/otdr",
+     proto = ":otdr_proto",
+-    deps = ["//types"],
+-)
+-
+-go_library(
+-    name = "otdr",
+-    embed = [":otdr_go_proto"],
+-    importpath = "github.com/openconfig/gnoi/otdr",
+ )

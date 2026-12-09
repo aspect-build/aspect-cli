@@ -1,0 +1,10 @@
+--- a/pkg/importer/std/csvimp/BUILD.bazel
++++ b/pkg/importer/std/csvimp/BUILD.bazel
+@@ -30,7 +30,6 @@
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":csvimp"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/core/printer",

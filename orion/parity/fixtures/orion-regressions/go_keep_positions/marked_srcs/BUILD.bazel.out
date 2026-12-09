@@ -1,0 +1,18 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "marked_srcs",
+    srcs =
+        [
+            "a.go",
+            "b.go",
+        ],
+    importpath = "example.com/m/marked_srcs",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "marked_srcs_test",
+    srcs = ["a_test.go"],
+    embed = [":marked_srcs"],
+)

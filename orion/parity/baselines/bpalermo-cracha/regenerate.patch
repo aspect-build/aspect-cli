@@ -1,0 +1,556 @@
+--- a/access/BUILD.bazel
++++ b/access/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":access",
++    load_tag = "localhost/cracha-access:e2e",
++    path = "/cracha-access",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("access"),
++)
++
+ go_library(
+     name = "access_lib",
+     srcs = [
+@@ -38,21 +48,8 @@
+ 
+ go_binary(
+     name = "access",
+-    basename = "cracha-access",
+     embed = [":access_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":access",
+-    load_tag = "localhost/cracha-access:e2e",
+-    path = "/cracha-access",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("access"),
+ )
+ 
+ go_test(
+--- a/agent/BUILD.bazel
++++ b/agent/BUILD.bazel
+@@ -2,6 +2,23 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":agent",
++    # The cracha-cni plugin rides in the agent image, at the path
++    # `cracha-agent cni-install` copies it from (DefaultPlugin of
++    # agent/internal/cni/install).
++    files = {"/opt/cracha/cni/cracha-cni": "//agent/cni"},
++    load_tag = "localhost/cracha-agent:e2e",
++    path = "/cracha-agent",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("agent"),
++    # Root: setns into a pod's network namespace needs CAP_SYS_ADMIN, which
++    # the runtime grants the container's process only as uid 0.
++    user = "0",
++)
++
+ go_library(
+     name = "agent_lib",
+     srcs = [
+@@ -38,26 +55,6 @@
+ 
+ go_binary(
+     name = "agent",
+-    basename = "cracha-agent",
+     embed = [":agent_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":agent",
+-    # The cracha-cni plugin rides in the agent image, at the path
+-    # `cracha-agent cni-install` copies it from (DefaultPlugin of
+-    # agent/internal/cni/install).
+-    files = {"/opt/cracha/cni/cracha-cni": "//agent/cni"},
+-    load_tag = "localhost/cracha-agent:e2e",
+-    path = "/cracha-agent",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("agent"),
+-    # Root: setns into a pod's network namespace needs CAP_SYS_ADMIN, which
+-    # the runtime grants the container's process only as uid 0.
+-    user = "0",
+ )
+--- a/agent/cni/BUILD.bazel
++++ b/agent/cni/BUILD.bazel
+@@ -1,5 +1,9 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library")
+ 
++# cracha-cni, the chained plugin (design 7.2). Not an image of its own: the
++# agent image carries it at /opt/cracha/cni/cracha-cni (//agent:image), and
++# `cracha-agent cni-install` copies it onto the node.
++
+ go_library(
+     name = "cni_lib",
+     srcs = ["main.go"],
+@@ -13,16 +17,8 @@
+     ],
+ )
+ 
+-# cracha-cni, the chained plugin (design 7.2). Not an image of its own: the
+-# agent image carries it at /opt/cracha/cni/cracha-cni (//agent:image), and
+-# `cracha-agent cni-install` copies it onto the node.
+ go_binary(
+     name = "cni",
+-    basename = "cracha-cni",
+     embed = [":cni_lib"],
+-    # Pure Go and static: the runtime execs it on the host, outside any
+-    # image, so it can depend on nothing of the node.
+-    pure = "on",
+-    static = "on",
+-    visibility = ["//agent:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+--- a/bazel/spicedb/BUILD.bazel
++++ b/bazel/spicedb/BUILD.bazel
+@@ -69,15 +69,6 @@
+ go_test(
+     name = "spicedb_test",
+     srcs = ["spicedb_test.go"],
+-    data = [
+-        ":spicedb",
+-        "//:go.mod",
+-    ],
+-    env = {
+-        "GO_MOD_RLOCATIONPATH": "$(rlocationpath //:go.mod)",
+-        "SPICEDB_RLOCATIONPATH": "$(rlocationpath :spicedb)",
+-        "SPICEDB_VERSION": SPICEDB_VERSION,
+-    },
+     deps = [
+         "@com_github_authzed_authzed_go//proto/authzed/api/v1:api",
+         "@com_github_authzed_authzed_go//v1:authzed-go",
+--- a/bazel/spicedb/healthprobe/BUILD.bazel
++++ b/bazel/spicedb/healthprobe/BUILD.bazel
+@@ -1,5 +1,13 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library")
+ 
++# Pure Go, so it runs on the image's distroless static base.
++go_binary(
++    name = "grpc_health_probe",
++    embed = [":healthprobe_lib"],
++    pure = "on",
++    visibility = ["//bazel/spicedb:__pkg__"],
++)
++
+ go_library(
+     name = "healthprobe_lib",
+     srcs = ["main.go"],
+@@ -10,12 +18,4 @@
+         "@org_golang_google_grpc//credentials/insecure",
+         "@org_golang_google_grpc//health/grpc_health_v1",
+     ],
+-)
+-
+-# Pure Go, so it runs on the image's distroless static base.
+-go_binary(
+-    name = "grpc_health_probe",
+-    embed = [":healthprobe_lib"],
+-    pure = "on",
+-    visibility = ["//bazel/spicedb:__pkg__"],
+ )
+--- a/broker/BUILD.bazel
++++ b/broker/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":broker",
++    load_tag = "localhost/cracha-broker:e2e",
++    path = "/cracha-broker",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("broker"),
++)
++
+ go_library(
+     name = "broker_lib",
+     srcs = [
+@@ -43,21 +53,8 @@
+ 
+ go_binary(
+     name = "broker",
+-    basename = "cracha-broker",
+     embed = [":broker_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":broker",
+-    load_tag = "localhost/cracha-broker:e2e",
+-    path = "/cracha-broker",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("broker"),
+ )
+ 
+ go_test(
+--- a/charts/cracha/BUILD.bazel
++++ b/charts/cracha/BUILD.bazel
+@@ -192,35 +192,6 @@
+     ]
+ ]
+ 
+-go_test(
+-    name = "cracha_test",
+-    size = "small",
+-    srcs = [
+-        "access_test.go",
+-        "agent_test.go",
+-        "assignments_test.go",
+-        "rbac_test.go",
+-        "render_test.go",
+-        "spicedb_test.go",
+-        "volumes_test.go",
+-    ],
+-    data = [
+-        ":rendered_access",
+-        ":rendered_cni",
+-        ":rendered_defaults",
+-        ":rendered_overrides",
+-        ":rendered_pod_labels",
+-        ":rendered_published",
+-        ":rendered_spicedb_memory",
+-        ":rendered_spicedb_mysql_spiffe",
+-        ":rendered_spicedb_postgres",
+-    ],
+-    deps = [
+-        "@in_gopkg_yaml_v3//:yaml_v3",
+-        "@rules_go//go/runfiles",
+-    ],
+-)
+-
+ # The chart packs the pins the way a publish workflow relies on: every
+ # component's repository is exactly bazel/registry.bzl's and is followed by a
+ # sha256 digest, and the version is the VERSION file's: the release, a
+@@ -242,4 +213,21 @@
+         "EXPECT_CHART_REPOSITORY": chart_registry_url("cracha"),
+     },
+     deps = ["@bazel_tools//tools/bash/runfiles"],
++)
++
++go_test(
++    name = "cracha_test",
++    srcs = [
++        "access_test.go",
++        "agent_test.go",
++        "assignments_test.go",
++        "rbac_test.go",
++        "render_test.go",
++        "spicedb_test.go",
++        "volumes_test.go",
++    ],
++    deps = [
++        "@in_gopkg_yaml_v3//:yaml_v3",
++        "@rules_go//go/runfiles",
++    ],
+ )
+--- a/common/version/BUILD.bazel
++++ b/common/version/BUILD.bazel
+@@ -5,10 +5,6 @@
+     srcs = ["version.go"],
+     importpath = "github.com/bpalermo/cracha/common/version",
+     visibility = ["//visibility:public"],
+-    # Every binary linking this package gets the version of the commit it is
+-    # built from. Stamping is on by default (.bazelrc), so a binary links
+-    # again on every commit; nothing else rebuilds.
+-    x_defs = {"Version": "{STABLE_GIT_VERSION}"},
+ )
+ 
+ go_test(
+--- a/e2e/BUILD.bazel
++++ b/e2e/BUILD.bazel
+@@ -1,6 +1,12 @@
+ load("@rules_go//go:def.bzl", "go_test")
+ load("@rules_shell//shell:sh_library.bzl", "sh_library")
+ 
++# For the shellcheck aspect (--config=lint); nothing depends on it.
++sh_library(
++    name = "scripts",
++    srcs = glob(["*.sh"]),
++)
++
+ go_test(
+     name = "e2e_test",
+     srcs = [
+@@ -16,34 +22,6 @@
+         "webhook_test.go",
+         "write_path_test.go",
+     ],
+-    # What e2e/run.sh deploys beside the chart and runs: the manifests, the
+-    # values files, the grant sources it compiles into the bundle,
+-    # spire.sh, run.sh itself, the kind node image it creates the cluster
+-    # from, the grant compiler, the reconciler, which writes SpiceDB's
+-    # schema in spicedb mode, and cracha-access's CLI, which the access
+-    # tests call it with. They are its data so that a change to any of
+-    # them impacts the test in the Bazel graph, which is how CI decides
+-    # whether to run the kind job (bazel/ci-impacted-targets.sh). The test
+-    # copies the grant sources and runs grantc on the copy
+-    # (published_test.go); the rest it never opens.
+-    data = glob([
+-        "grants/**",
+-        "manifests/*",
+-        "*.sh",
+-        "*.yaml",
+-    ]) + [
+-        "kind-node-image",
+-        "//access",
+-        "//grantc",
+-        "//reconciler",
+-    ],
+-    # Needs a cluster: excluded from `bazel test //...` by the e2e tag (see
+-    # .bazelrc) and run unsandboxed by e2e/run.sh, so it can read the
+-    # kubeconfig KUBECONFIG names.
+-    tags = [
+-        "e2e",
+-        "local",
+-    ],
+     deps = [
+         "//common/grant",
+         "//common/idenc",
+@@ -68,10 +46,4 @@
+         "@org_golang_google_grpc//status",
+         "@rules_go//go/runfiles",
+     ],
+-)
+-
+-# For the shellcheck aspect (--config=lint); nothing depends on it.
+-sh_library(
+-    name = "scripts",
+-    srcs = glob(["*.sh"]),
+ )
+--- a/e2e/client/BUILD.bazel
++++ b/e2e/client/BUILD.bazel
+@@ -1,6 +1,17 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++# The workload of the end-to-end suite: an AWS SDK user with no configuration
++# of its own. Loaded into the kind node by e2e/run.sh; never published, hence
++# no registry.
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":client",
++    load_tag = "localhost/cracha-e2e-client:e2e",
++    path = "/client",
++)
++
+ go_library(
+     name = "client_lib",
+     srcs = ["main.go"],
+@@ -15,20 +26,6 @@
+ 
+ go_binary(
+     name = "client",
+-    basename = "client",
+     embed = [":client_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-# The workload of the end-to-end suite: an AWS SDK user with no configuration
+-# of its own. Loaded into the kind node by e2e/run.sh; never published, hence
+-# no registry.
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":client",
+-    load_tag = "localhost/cracha-e2e-client:e2e",
+-    path = "/client",
+ )
+--- a/e2e/stsstub/BUILD.bazel
++++ b/e2e/stsstub/BUILD.bazel
+@@ -1,6 +1,16 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++# The STS stand-in the end-to-end suite points the broker at. Loaded into the
++# kind node by e2e/run.sh; never published, hence no registry.
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":stsstub",
++    load_tag = "localhost/cracha-e2e-stsstub:e2e",
++    path = "/stsstub",
++)
++
+ go_library(
+     name = "stsstub_lib",
+     srcs = ["main.go"],
+@@ -10,21 +20,8 @@
+ 
+ go_binary(
+     name = "stsstub",
+-    basename = "stsstub",
+     embed = [":stsstub_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-# The STS stand-in the end-to-end suite points the broker at. Loaded into the
+-# kind node by e2e/run.sh; never published, hence no registry.
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":stsstub",
+-    load_tag = "localhost/cracha-e2e-stsstub:e2e",
+-    path = "/stsstub",
+ )
+ 
+ go_test(
+--- a/grantc/BUILD.bazel
++++ b/grantc/BUILD.bazel
+@@ -1,38 +1,6 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary", "go_library", "go_test")
+ load("@rules_shell//shell:sh_test.bzl", "sh_test")
+ 
+-go_library(
+-    name = "grantc_lib",
+-    srcs = ["main.go"],
+-    importpath = "github.com/bpalermo/cracha/grantc",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//common/grant",
+-        "//common/version",
+-        "@com_github_aws_aws_sdk_go_v2//aws",
+-        "@com_github_aws_aws_sdk_go_v2_config//:config",
+-        "@com_github_aws_aws_sdk_go_v2_service_accessanalyzer//:accessanalyzer",
+-        "@com_github_aws_aws_sdk_go_v2_service_kms//:kms",
+-        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
+-    ],
+-)
+-
+-go_binary(
+-    name = "grantc",
+-    basename = "cracha-grantc",
+-    embed = [":grantc_lib"],
+-    # Pure Go, like the other binaries; grantc runs in CI, not in an image.
+-    pure = "on",
+-    visibility = ["//visibility:public"],
+-)
+-
+-go_test(
+-    name = "grantc_test",
+-    srcs = ["main_test.go"],
+-    embed = [":grantc_lib"],
+-    deps = ["//common/grant"],
+-)
+-
+ # The release binaries (publish.yml attaches them to the GitHub Release of a
+ # v* tag as grantc_<version>_<os>_<arch>, with a signed checksums.txt), for
+ # the grants repository's CI, which runs grantc without building Crachá
+@@ -72,4 +40,33 @@
+         ":grantc_linux_arm64",
+     ],
+     deps = ["@bazel_tools//tools/bash/runfiles"],
++)
++
++go_library(
++    name = "grantc_lib",
++    srcs = ["main.go"],
++    importpath = "github.com/bpalermo/cracha/grantc",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//common/grant",
++        "//common/version",
++        "@com_github_aws_aws_sdk_go_v2//aws",
++        "@com_github_aws_aws_sdk_go_v2_config//:config",
++        "@com_github_aws_aws_sdk_go_v2_service_accessanalyzer//:accessanalyzer",
++        "@com_github_aws_aws_sdk_go_v2_service_kms//:kms",
++        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
++    ],
++)
++
++go_binary(
++    name = "grantc",
++    embed = [":grantc_lib"],
++    visibility = ["//visibility:public"],
++)
++
++go_test(
++    name = "grantc_test",
++    srcs = ["main_test.go"],
++    embed = [":grantc_lib"],
++    deps = ["//common/grant"],
+ )
+--- a/reconciler/BUILD.bazel
++++ b/reconciler/BUILD.bazel
+@@ -19,11 +19,7 @@
+ 
+ go_binary(
+     name = "reconciler",
+-    basename = "cracha-reconciler",
+     embed = [":reconciler_lib"],
+-    # Pure Go, like the other binaries; the reconciler runs from CI or an
+-    # operator's machine, not in an image.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+ )
+ 
+--- a/webhook/BUILD.bazel
++++ b/webhook/BUILD.bazel
+@@ -2,6 +2,16 @@
+ load("//bazel:registry.bzl", "IMAGE_REGISTRY", "image_repository")
+ load("//bazel/image:defs.bzl", "go_image")
+ 
++go_image(
++    name = "image",
++    base = "@distroless_static",
++    binary = ":webhook",
++    load_tag = "localhost/cracha-webhook:e2e",
++    path = "/cracha-webhook",
++    registry = IMAGE_REGISTRY,
++    repository = image_repository("webhook"),
++)
++
+ go_library(
+     name = "webhook_lib",
+     srcs = ["main.go"],
+@@ -27,19 +37,6 @@
+ 
+ go_binary(
+     name = "webhook",
+-    basename = "cracha-webhook",
+     embed = [":webhook_lib"],
+-    # Pure Go: the image binary is cross-built for linux with cgo off.
+-    pure = "on",
+     visibility = ["//visibility:public"],
+-)
+-
+-go_image(
+-    name = "image",
+-    base = "@distroless_static",
+-    binary = ":webhook",
+-    load_tag = "localhost/cracha-webhook:e2e",
+-    path = "/cracha-webhook",
+-    registry = IMAGE_REGISTRY,
+-    repository = image_repository("webhook"),
+ )

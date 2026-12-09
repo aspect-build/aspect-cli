@@ -1,0 +1,14 @@
+# Pinned srcs whose list part names logo.svg can take it, whatever the
+# select() adds.
+# gazelle:js_files **/*.ts
+
+load("//:my.bzl", "my_ts_project")
+
+my_ts_project(
+    name = "select",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ] + select({"//conditions:default": []}),  # keep
+    assets = ["logo.svg"],
+)

@@ -1,0 +1,1 @@
+{"compilerOptions": {"types": ["jquery", "./local.d.ts"]}}

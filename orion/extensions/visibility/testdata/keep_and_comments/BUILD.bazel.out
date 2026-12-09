@@ -1,0 +1,7 @@
+# gazelle:default_visibility //visibility:public
+
+# The package.
+package(
+    default_visibility = ["//visibility:private"],  # keep
+    features = ["a"],
+)

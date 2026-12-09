@@ -1,0 +1,10 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "assets_glob",
+    srcs = [
+        "a.ts",
+        "b.ts",
+    ],
+    assets = glob(["*.png"]),
+)

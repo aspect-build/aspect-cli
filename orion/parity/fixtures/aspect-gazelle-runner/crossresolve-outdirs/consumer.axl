@@ -1,0 +1,38 @@
+"""An `outdirs_consumer` at the root depending on a `ts_project`'s compiled outputs and declarations by their paths."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel != "":
+        return
+    ctx.targets.add(
+        "outdirs_consumer",
+        "consumer",
+        attrs = {
+            "deps": [
+                generate.Import("js", "lib/dist/lib"),
+                generate.Import("js", "lib/dist/lib.js"),
+                generate.Import("js", "lib/types/lib"),
+                generate.Import("js", "lib/types/lib.d.ts"),
+            ],
+        },
+    )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+outdirs_consumer = generate.language(
+    name = "outdirs_consumer",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "outdirs_consumer",
+            loaded_from = "//bazel:defs.bzl",
+            non_empty = ["deps"],
+            resolve = ["deps"],
+        ),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

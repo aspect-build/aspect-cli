@@ -1,0 +1,32 @@
+"""A `marker_set` named `markers` at the root of each app under `apps/`, and one named `sub_markers` in every existing Bazel package below it; an app that is a native crate only (a `native.toml` and no `manifest.json`) loses its `markers`.
+
+Only directories that already have a BUILD file get one, as declaring anywhere else
+would create the file. `ctx.has_file` takes a path from the repository root.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+def _app_depth(rel):
+    """Directories below apps/<name>, or -1 outside an app."""
+    parts = rel.split("/")
+    if len(parts) < 2 or parts[0] != "apps":
+        return -1
+    return len(parts) - 2
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    has = lambda name: ctx.has_file(paths.join(ctx.rel, name))
+    depth = _app_depth(ctx.rel)
+    if depth < 0 or not has("BUILD.bazel"):
+        return
+    if depth == 0 and has("native.toml") and not has("manifest.json"):
+        ctx.targets.empty("marker_set", "markers")
+        return
+    ctx.targets.add("marker_set", "markers" if depth == 0 else "sub_markers", attrs = {})
+
+marker_sets = generate.language(
+    name = "marker_sets",
+    api = 0,
+    kinds = [generate.kind(name = "marker_set", loaded_from = "@acme_lint//:markers.bzl", non_empty = [], mergeable = [], resolve = [])],
+    generate_rules = _generate_rules,
+)

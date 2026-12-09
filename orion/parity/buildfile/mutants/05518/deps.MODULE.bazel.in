@@ -1,0 +1,24 @@
+crate.annotation(  
+    crate =
+ "witx",
+    patch_args = ["-p1"],
+    patches = ['//patches:witx+0.9.1.patc\150'],
+
+)
+
+crate.annotation(
+
+    patches = ['//patches:wiggle-mac\162o+34.0.2.patch'],
+    crate = "wiggle-macro",
+    
+    patch_args = ['-p\061'
+    ],
+)
+def g():
+    x = 1
+
+    
+    # comment at end of block
+
+# comment after block
+

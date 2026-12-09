@@ -1,0 +1,20 @@
+load("@rules_buf//buf:defs.bzl", "buf_breaking_test", "buf_lint_test")
+
+buf_lint_test(
+    name = "gone_proto_lint",
+    targets = [":gone_proto"],
+)
+
+buf_lint_test(
+    name = "pair_lint",
+    targets = [
+        ":one_proto",
+        ":two_proto",
+    ],
+)
+
+buf_breaking_test(
+    name = "old_breaking",
+    against = "//:old.bin",
+    targets = [":a_proto"],
+)

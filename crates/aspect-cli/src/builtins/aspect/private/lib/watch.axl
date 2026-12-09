@@ -455,9 +455,10 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
     `ignored_paths` and `ignored_patterns`, and with `local_repositories` on
     the local repositories (`_local_repository_watch`). `watch_directory` is
     `fs.watch`, `report(message)` warns, and `on_batch()` runs when the
-    workspace watch has a batch. Returns `struct(try_pop,
-    update_repositories)`, where `update_repositories(output_base)` lists
-    the local repositories again."""
+    workspace watch has a batch. Returns `struct(try_pop, idle,
+    update_repositories)`, where `idle()` says whether no workspace change
+    is pending and `update_repositories(output_base)` lists the local
+    repositories again."""
     w = watch_directory(root, ignore = ignored_paths)
     canonical_root = _canonical(fs, root)
 
@@ -494,7 +495,7 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
         if repositories != None:
             repositories.update(output_base)
 
-    return struct(try_pop = try_pop, update_repositories = update_repositories)
+    return struct(try_pop = try_pop, idle = w.idle, update_repositories = update_repositories)
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
     """End the task with exit 1 in CI (`detect_ci`), where a watch session
@@ -516,6 +517,8 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
       try_pop() → None | WatchChanges: non-blocking; the changes that
           settled since the last call.
+      idle() → bool: whether no workspace change is pending, settled or
+          not.
       root: the watched workspace root.
       ignored_paths: absolute path prefixes excluded from the workspace
           watch.
@@ -595,6 +598,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
+        idle = session.idle,
         ignored_paths = ignored_paths,
         ignored_patterns = ignored_patterns,
         try_pop = session.try_pop,
@@ -602,6 +606,26 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
     )
 
 _TICK_MS = 100
+
+def _take_pending(ws: struct) -> WatchChanges | None:
+    """Every settled batch already queued, merged into one: their events and
+    external changes in order, and `rescan` when any batch had it. None when
+    no batch is ready."""
+    events = []
+    external_changes = []
+    rescan = False
+    ready = False
+    for _ in range(1000):
+        batch = ws.try_pop()
+        if batch == None:
+            break
+        ready = True
+        events.extend(batch.events)
+        external_changes.extend(batch.external_changes)
+        rescan = rescan or batch.rescan
+    if not ready:
+        return None
+    return WatchChanges(events = events, external_changes = external_changes, rescan = rescan)
 
 def _run(run_cycle) -> None:
     """Run one cycle. Ctrl-C can land while the cycle starts Bazel, which
@@ -633,11 +657,8 @@ def _run_pending(ws: struct, run_cycle) -> bool:
     """Run one cycle (see `_run`) when a settled batch is ready, coalescing
     batches that were already queued before the cycle starts. Returns whether
     it ran."""
-    if ws.try_pop() == None:
+    if _take_pending(ws) == None:
         return False
-    for _ in range(1000):
-        if ws.try_pop() == None:
-            break
     _run(run_cycle)
     return True
 
@@ -681,5 +702,6 @@ watch = namespace(
     repository_listing = _repository_listing,
     run_pending = _run_pending,
     session = _session,
+    take_pending = _take_pending,
     watch_plan = _watch_plan,
 )

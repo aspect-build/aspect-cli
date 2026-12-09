@@ -1,0 +1,6 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(  # keep
+    name = "rule_open",
+    srcs = ["a.ts"],
+)

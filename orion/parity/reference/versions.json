@@ -1,0 +1,108 @@
+{
+  "bazel": "9.3.3",
+  "references": {
+    "gazelle": {
+      "target": "//:gazelle",
+      "kind": "built from source: gazelle_binary(version = 2)",
+      "languages": ["go", "proto", "visibility", "bzl_library", "python", "cc"],
+      "go_sdk": "1.24.12",
+      "rules_go": "0.59.0",
+      "components": [
+        {
+          "name": "gazelle",
+          "bcr_module": "gazelle",
+          "version": "2.0.0-beta.2",
+          "source": "https://github.com/bazel-contrib/bazel-gazelle",
+          "tag": "v2.0.0-beta.2",
+          "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+          "archive_integrity": "sha256-55v5jRBsLUPQzNrTXIuajWyb2vIWV2H4GhsRqCZIiKI=",
+          "languages": ["go", "proto", "visibility"],
+          "extensions": [
+            "@bazel_gazelle//language/go",
+            "@bazel_gazelle//language/proto",
+            "@bazel_gazelle//language/bazel/visibility (built as //language/defaults, its v2 replacement)"
+          ],
+          "api": "v2",
+          "declared_buildtools": "v0.0.0-20250930140053-2eb4fccefb52"
+        },
+        {
+          "name": "bazel_skylib_gazelle_plugin",
+          "bcr_module": "bazel_skylib_gazelle_plugin",
+          "version": "1.9.2",
+          "source": "https://github.com/bazelbuild/bazel-skylib",
+          "tag": "1.9.2",
+          "commit": "3de43ed45e1c7923d53c4db56ca3de3e46601580",
+          "archive_integrity": "sha256-68v3vEkbKDMsQLLbUk0KN+Lo/uu/CZrVFWFTHB77ukc=",
+          "languages": ["bzl_library"],
+          "extensions": ["@bazel_skylib_gazelle_plugin//bzl"],
+          "api": "v1, wrapped by v2/compat",
+          "declared_buildtools": "v0.0.0-20220531122519-a43aed7014c8"
+        },
+        {
+          "name": "rules_python_gazelle_plugin",
+          "bcr_module": "rules_python_gazelle_plugin",
+          "version": "2.5.2",
+          "source": "https://github.com/bazel-contrib/rules_python",
+          "tag": "2.5.2",
+          "commit": "0efa53f123715ab68cab13ad4435966f863a5cd9",
+          "archive_integrity": "sha256-ROmIsBKHO0fHEPU7/NVh4CP5BBfrKZHaYc+SBeLxb2o=",
+          "languages": ["python"],
+          "extensions": ["@rules_python_gazelle_plugin//python"],
+          "api": "v1, wrapped by v2/compat",
+          "declared_buildtools": "v0.0.0-20250930140053-2eb4fccefb52"
+        },
+        {
+          "name": "gazelle_cc",
+          "bcr_module": "gazelle_cc",
+          "version": "0.6.0",
+          "source": "https://github.com/EngFlow/gazelle_cc",
+          "tag": "v0.6.0",
+          "commit": "50dbcbcfd9199c19a50522695c568b9380caabe5",
+          "archive_integrity": "sha256-QTqo+3Xcuf9iGN4+RqM8QQocrgB6DkG3AYCt/GM4Guw=",
+          "languages": ["cc"],
+          "extensions": ["@gazelle_cc//language/cc"],
+          "api": "v1, wrapped by v2/compat",
+          "declared_buildtools": "v0.0.0-20250930140053-2eb4fccefb52"
+        }
+      ],
+      "buildtools": {
+        "version": "v0.0.0-20250930140053-2eb4fccefb52",
+        "commit": "2eb4fccefb52eeea5cbae46bd145afc0dc625ad5",
+        "resolved_by": "Go MVS in the go_deps extension over every component's go.mod; build.sh checks it against the go_repository that Bazel resolves"
+      }
+    },
+    "aspect_gazelle": {
+      "target": "//:aspect_gazelle",
+      "kind": "release binary, pinned by sha256",
+      "languages": ["js", "kotlin", "orion"],
+      "version": "prebuilt-v0.0.30",
+      "source": "https://github.com/aspect-build/aspect-gazelle",
+      "tag": "prebuilt-v0.0.30",
+      "commit": "310e3c8456fed827fb99b7e4b10e969c9d0f70ca",
+      "gazelle_core": "github.com/bazelbuild/bazel-gazelle v0.54.0 (v1 core), from runner/go.mod",
+      "binaries": {
+        "darwin_amd64": {
+          "url": "https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-darwin_amd64",
+          "sha256": "6dc53bea3ee02c7ed84548feab21f4f6fbffc845c2691f195964d7ac17afe3d6"
+        },
+        "darwin_arm64": {
+          "url": "https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-darwin_arm64",
+          "sha256": "d9a8e3f0c0c8ec0c21cfeb23f10f66400931d20dbb1d65205f88127343880421"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-linux_amd64",
+          "sha256": "febf9de2244e4250c02593f6f1eeb7f5407696a094eeac5063dfb278c2892b83"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-linux_arm64",
+          "sha256": "1fbdf32b83a9e5263e6abbf73a232b270e9fec7b571643005082439a3b0b02da"
+        }
+      },
+      "buildtools": {
+        "version": "v0.0.0-20260904073137-eaa4d125b423",
+        "commit": "eaa4d125b4237660202c4c4624863e0de67a4d44",
+        "resolved_by": "the require in every aspect-gazelle go.mod at the commit (common, runner, language/js, language/kotlin, language/orion)"
+      }
+    }
+  }
+}

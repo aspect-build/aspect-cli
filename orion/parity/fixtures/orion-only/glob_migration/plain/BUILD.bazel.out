@@ -1,0 +1,8 @@
+# aspect:test_glob_srcs glob *.txt
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["*.txt"]) + [
+        ":gen",  # keep
+    ],
+)

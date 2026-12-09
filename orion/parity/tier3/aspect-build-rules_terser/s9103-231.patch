@@ -1,0 +1,4 @@
+--- /dev/null
++++ b/terser/private/v22/util2.spec.ts
+@@ -0,0 +1,1 @@
++export * from '../runner';

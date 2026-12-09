@@ -1,0 +1,10 @@
+--- a/tools/network_infrastructure_maintenance/internal/netbox/BUILD.bazel
++++ b/tools/network_infrastructure_maintenance/internal/netbox/BUILD.bazel
+@@ -13,7 +13,6 @@
+ 
+ go_test(
+     name = "netbox_test",
+-    size = "small",
+     srcs = [
+         "client_test.go",
+         "snapshot_test.go",

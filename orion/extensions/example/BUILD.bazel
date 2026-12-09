@@ -1,0 +1,12 @@
+filegroup(
+    name = "files",
+    srcs = [
+        "MODULE.aspect",
+        "example.axl",
+        "naming.axl",
+    ],
+    visibility = [
+        "//crates/aspect-cli:__pkg__",
+        "//crates/orion-axl:__pkg__",
+    ],
+)

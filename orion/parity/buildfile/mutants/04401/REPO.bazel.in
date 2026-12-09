@@ -1,0 +1,23 @@
+P = (
+  1,)
+
+    
+
+
+Q = (
+)
+R = 1, 2
+genrule(name
+         =
+     "d",
+srcs
+ = [
+        "//p1:a"],
+   outs = ["d.txt"], cmd = 'true')
+
+
+
+
+
+
+    

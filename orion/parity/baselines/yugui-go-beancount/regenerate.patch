@@ -1,0 +1,318 @@
+--- a/cmd/beancount-lsp/BUILD.bazel
++++ b/cmd/beancount-lsp/BUILD.bazel
+@@ -72,19 +72,7 @@
+         "symbol_test.go",
+         "watch_test.go",
+     ],
+-    # The ok .so fixture is added on platforms that support Go plugins; on
+-    # others the data dep is dropped and the plugin integration test self-skips
+-    # at runtime via the same GOOS check pkg/ext/goplug uses.
+-    data = select({
+-        "@platforms//os:linux": ["//pkg/ext/goplug/testdata/ok"],
+-        "@platforms//os:macos": ["//pkg/ext/goplug/testdata/ok"],
+-        "@platforms//os:freebsd": ["//pkg/ext/goplug/testdata/ok"],
+-        "//conditions:default": [],
+-    }),
+     embed = [":beancount-lsp_lib"],
+-    # testhelpers exposes postproc.ResetForTest and compiles
+-    # plugins_fixture_test.go, which probes the registry after loading the .so.
+-    gotags = ["testhelpers"],
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/core/syntax",
+--- a/cmd/beanfmt/BUILD.bazel
++++ b/cmd/beanfmt/BUILD.bazel
+@@ -1,6 +1,14 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library")
+ load("@rules_shell//shell:sh_test.bzl", "sh_test")
+ 
++# keep
++sh_test(
++    name = "beanfmt_e2e_test",
++    srcs = ["beanfmt_e2e_test.sh"],
++    args = ["$(rootpath :beanfmt)"],
++    data = [":beanfmt"],
++)
++
+ go_library(
+     name = "beanfmt_lib",
+     srcs = ["main.go"],
+@@ -16,12 +24,4 @@
+     name = "beanfmt",
+     embed = [":beanfmt_lib"],
+     visibility = ["//visibility:public"],
+-)
+-
+-# keep
+-sh_test(
+-    name = "beanfmt_e2e_test",
+-    srcs = ["beanfmt_e2e_test.sh"],
+-    args = ["$(rootpath :beanfmt)"],
+-    data = [":beanfmt"],
+ )
+--- a/cmd/beanimport/BUILD.bazel
++++ b/cmd/beanimport/BUILD.bazel
+@@ -1,5 +1,10 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++# The staticimporter .so fixture is added on platforms that support
++# Go plugins; on others the data dep is dropped and the plugin
++# integration test self-skips at runtime via the same GOOS check
++# pkg/ext/goplug uses.
++
+ go_library(
+     name = "beanimport_lib",
+     srcs = [
+@@ -31,26 +36,13 @@
+     visibility = ["//visibility:public"],
+ )
+ 
+-# The staticimporter .so fixture is added on platforms that support
+-# Go plugins; on others the data dep is dropped and the plugin
+-# integration test self-skips at runtime via the same GOOS check
+-# pkg/ext/goplug uses.
+ go_test(
+     name = "beanimport_test",
+     srcs = [
+         "fixture_test.go",
+         "main_test.go",
+     ],
+-    data = glob(
+-        ["testdata/**"],
+-        exclude = ["testdata/staticimporter/**"],
+-    ) + select({
+-        # keep
+-        "@platforms//os:linux": ["//cmd/beanimport/testdata/staticimporter"],
+-        "@platforms//os:macos": ["//cmd/beanimport/testdata/staticimporter"],
+-        "@platforms//os:freebsd": ["//cmd/beanimport/testdata/staticimporter"],
+-        "//conditions:default": [],
+-    }),
++    data = glob(["testdata/**"]),
+     embed = [":beanimport_lib"],
+     deps = [
+         "//pkg/core/ast",
+--- a/cmd/beanprice/BUILD.bazel
++++ b/cmd/beanprice/BUILD.bazel
+@@ -1,5 +1,10 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++# The staticquoter .so fixture is added on platforms that support
++# Go plugins; on others the data dep is dropped and the plugin
++# integration test self-skips at runtime via the same GOOS check
++# pkg/ext/goplug uses.
++
+ go_library(
+     name = "beanprice_lib",
+     srcs = ["main.go"],
+@@ -24,22 +29,10 @@
+     visibility = ["//visibility:public"],
+ )
+ 
+-# The staticquoter .so fixture is added on platforms that support
+-# Go plugins; on others the data dep is dropped and the plugin
+-# integration test self-skips at runtime via the same GOOS check
+-# pkg/ext/goplug uses.
+ go_test(
+     name = "beanprice_test",
+     srcs = ["main_test.go"],
+-    data = glob(
+-        ["testdata/**"],
+-        exclude = ["testdata/staticquoter/**"],
+-    ) + select({
+-        "@platforms//os:linux": ["//cmd/beanprice/testdata/staticquoter"],
+-        "@platforms//os:macos": ["//cmd/beanprice/testdata/staticquoter"],
+-        "@platforms//os:freebsd": ["//cmd/beanprice/testdata/staticquoter"],
+-        "//conditions:default": [],
+-    }),
++    data = glob(["testdata/**"]),
+     embed = [":beanprice_lib"],
+     deps = [
+         "//pkg/core/ast",
+--- a/internal/compat/beancompat/BUILD.bazel
++++ b/internal/compat/beancompat/BUILD.bazel
+@@ -2,6 +2,14 @@
+ 
+ # gazelle:go_test file
+ 
++# The gotags = ["beancompat_fixtures"] attribute on the fixture test
++# targets below activates the //go:build beancompat_fixtures constraint on
++# the corresponding sources. The tag exists to keep `go test ./...` from
++# loading these files (go test cannot fetch the @beancompat archive on its
++# own); bazel test //... still exercises them because the gotag is set
++# explicitly here. Do not remove the tag thinking it gates these targets
++# from bazel — it does not.
++
+ go_library(
+     name = "beancompat",
+     srcs = [
+@@ -12,7 +20,7 @@
+         "serialize.go",
+     ],
+     importpath = "github.com/yugui/go-beancount/internal/compat/beancompat",
+-    visibility = ["//visibility:public"],
++    visibility = ["//:__subpackages__"],
+     deps = [
+         "//pkg/core/ast",
+         "@com_github_cockroachdb_apd_v3//:apd",
+@@ -21,44 +29,28 @@
+     ],
+ )
+ 
+-# The gotags = ["beancompat_fixtures"] attribute on the fixture test
+-# targets below activates the //go:build beancompat_fixtures constraint on
+-# the corresponding sources. The tag exists to keep `go test ./...` from
+-# loading these files (go test cannot fetch the @beancompat archive on its
+-# own); bazel test //... still exercises them because the gotag is set
+-# explicitly here. Do not remove the tag thinking it gates these targets
+-# from bazel — it does not.
+-
+ go_test(
+     name = "check_fixtures_test",
+-    size = "medium",  # keep
+     srcs = ["check_fixtures_test.go"],
+-    data = ["@beancompat//:check_fixtures"],  # keep
+     embed = [":beancompat"],
+-    gotags = ["beancompat_fixtures"],  # keep
+     deps = ["//pkg/ledger/loader"],
+ )
+ 
+ go_test(
+     name = "match_test",
+-    size = "small",  # keep
+     srcs = ["match_test.go"],
+     embed = [":beancompat"],
+ )
+ 
+ go_test(
+     name = "parse_fixtures_test",
+-    size = "medium",  # keep
+     srcs = ["parse_fixtures_test.go"],
+-    data = ["@beancompat//:parse_fixtures"],  # keep
+     embed = [":beancompat"],
+-    gotags = ["beancompat_fixtures"],  # keep
+     deps = ["//pkg/core/ast"],
+ )
+ 
+ go_test(
+     name = "serialize_test",
+-    size = "small",  # keep
+     srcs = ["serialize_test.go"],
+     embed = [":beancompat"],
+     deps = [
+--- a/pkg/ext/goplug/BUILD.bazel
++++ b/pkg/ext/goplug/BUILD.bazel
+@@ -17,18 +17,7 @@
+         "goplug_test.go",
+         "loadall_test.go",
+     ],
+-    data = [
+-        "//pkg/ext/goplug/testdata/badapiversion",
+-        "//pkg/ext/goplug/testdata/badinitsig",
+-        "//pkg/ext/goplug/testdata/badmanifest",
+-        "//pkg/ext/goplug/testdata/emptyname",
+-        "//pkg/ext/goplug/testdata/initerrors",
+-        "//pkg/ext/goplug/testdata/noinit",
+-        "//pkg/ext/goplug/testdata/nomanifest",
+-        "//pkg/ext/goplug/testdata/ok",
+-    ],
+-    gotags = ["testhelpers"],
+-    target_compatible_with = PLUGIN_COMPATIBLE_PLATFORMS,
++    data = glob(["testdata/**"]),
+     deps = [
+         ":goplug",
+         "//pkg/core/ast",
+--- a/pkg/importer/BUILD.bazel
++++ b/pkg/importer/BUILD.bazel
+@@ -23,7 +23,6 @@
+         "kind_registry_test.go",
+     ],
+     embed = [":importer"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "@com_github_google_go_cmp//cmp",
+--- a/pkg/importer/hook/BUILD.bazel
++++ b/pkg/importer/hook/BUILD.bazel
+@@ -24,7 +24,6 @@
+         "kind_registry_test.go",
+     ],
+     embed = [":hook"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "@com_github_google_go_cmp//cmp",
+--- a/pkg/importer/hook/std/classify/BUILD.bazel
++++ b/pkg/importer/hook/std/classify/BUILD.bazel
+@@ -24,7 +24,6 @@
+         "config_test.go",
+         "factory_test.go",
+     ],
+-    race = "on",
+     deps = [
+         ":classify",
+         "//pkg/core/ast",
+--- a/pkg/importer/importerutil/BUILD.bazel
++++ b/pkg/importer/importerutil/BUILD.bazel
+@@ -21,7 +21,6 @@
+         "balancewith_test.go",
+         "stampmetadata_test.go",
+     ],
+-    race = "on",
+     deps = [
+         ":importerutil",
+         "//pkg/core/ast",
+--- a/pkg/importer/std/csvbase/BUILD.bazel
++++ b/pkg/importer/std/csvbase/BUILD.bazel
+@@ -36,7 +36,6 @@
+         "steps_test.go",
+     ],
+     embed = [":csvbase"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/importer",
+--- a/pkg/importer/std/csvimp/BUILD.bazel
++++ b/pkg/importer/std/csvimp/BUILD.bazel
+@@ -30,7 +30,6 @@
+     ],
+     data = glob(["testdata/**"]),
+     embed = [":csvimp"],
+-    race = "on",
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/core/printer",
+--- a/pkg/ledger/loader/internal/booking/BUILD.bazel
++++ b/pkg/ledger/loader/internal/booking/BUILD.bazel
+@@ -4,7 +4,7 @@
+     name = "booking",
+     srcs = ["plugin.go"],
+     importpath = "github.com/yugui/go-beancount/pkg/ledger/loader/internal/booking",
+-    visibility = ["//visibility:public"],
++    visibility = ["//pkg/ledger/loader:__subpackages__"],
+     deps = [
+         "//pkg/core/ast",
+         "//pkg/ledger/inventory",
+--- a/pkg/ledger/postproc/BUILD.bazel
++++ b/pkg/ledger/postproc/BUILD.bazel
+@@ -5,6 +5,7 @@
+ # `gotags = ["testhelpers"]`. rules_go's build-mode transition
+ # propagates the tag to this library transitively, so production builds
+ # — which never set the tag — omit the file and the symbol.
++
+ go_library(
+     name = "postproc",
+     srcs = [
+--- a/pkg/quote/std/ecb/BUILD.bazel
++++ b/pkg/quote/std/ecb/BUILD.bazel
+@@ -18,10 +18,7 @@
+ 
+ go_test(
+     name = "ecb_test",
+-    srcs = [
+-        "ecb_live_test.go",  # keep
+-        "ecb_test.go",
+-    ],
++    srcs = ["ecb_test.go"],
+     data = glob(["testdata/**"]),
+     embed = [":ecb"],
+     deps = [

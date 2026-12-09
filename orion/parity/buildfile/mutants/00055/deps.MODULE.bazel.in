@@ -1,0 +1,7 @@
+include(
+  "//bazel:lang.MODULE.bazel")
+
+bazel_dep(
+    name = "rules_foo", # #
+    repo_name = "my_rules_foo",
+   version = "1.2.3" )

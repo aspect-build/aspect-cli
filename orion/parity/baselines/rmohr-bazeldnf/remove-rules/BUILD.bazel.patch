@@ -1,0 +1,16 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -87,11 +87,11 @@
+     srcs = ["//:something_libs/usr/lib64"],
+ )
+ 
++# gazelle:exclude deps.bzl
++
+ bzl_library(
+     name = "def",
+     srcs = ["def.bzl"],
+     visibility = ["//visibility:public"],
+     deps = ["@bazeldnf//bazeldnf:defs"],
+ )
+-
+-# gazelle:exclude deps.bzl

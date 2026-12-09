@@ -1,0 +1,27 @@
+"""A `widget_library` providing `widget` where `.widget` files are, and at the root a `collect_all` of every widget."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "demo"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.widget:
+        ctx.targets.add("widget_library", "widget", attrs = {}, provides = [generate.Symbol(_PROVIDER, "widget")])
+    if ctx.rel == "":
+        ctx.targets.add("collect_all", "all-widgets", attrs = {"srcs": [generate.Import(_PROVIDER, "widget", multiple = True)]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_index = generate.language(
+    name = "multiple_index",
+    api = 0,
+    kinds = [
+        generate.kind(name = "widget_library", loaded_from = "@multiple-index-test//:rules.bzl"),
+        generate.kind(name = "collect_all", loaded_from = "@multiple-index-test//:rules.bzl", resolve = ["srcs"]),
+    ],
+    sources = {"widget": generate.match.extensions(".widget")},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

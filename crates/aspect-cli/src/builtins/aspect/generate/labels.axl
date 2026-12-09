@@ -1,0 +1,139 @@
+"""Bazel labels as Gazelle's `label` package reads and writes them: parsed loosely, printed in their shortest form, made absolute in a package and written relative to one."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+Label = record(
+    # The repository without `@`: `""` for the main repository, `"@"` for one spelled `@//`.
+    repo = field(str, default = ""),
+    pkg = field(str, default = ""),
+    name = field(str, default = ""),
+    # Written without a repository or package, as `:name` or `name`.
+    relative = field(bool, default = False),
+    # Written with `@@`.
+    canonical = field(bool, default = False),
+)
+
+def _is_repo_char(c: str) -> bool:
+    """An ASCII letter or digit, or one of `_.~+-`, as Gazelle accepts in a repository name; `isalnum` would accept any Unicode letter."""
+    return ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or ("0" <= c and c <= "9") or c in "_.~+-"
+
+def _is_pkg_char(c: str) -> bool:
+    """Printable ASCII except `:` and `\\`, as Gazelle accepts in a package or a name."""
+    return " " <= c and c <= "~" and c != ":" and c != "\\"
+
+def _all(s: str, pred) -> bool:
+    for c in s.elems():
+        if not pred(c):
+            return False
+    return True
+
+def _parse_checked(s: str, unicode: str = "15.0.0") -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`."""
+    orig = s
+    relative = True
+    canonical = False
+    repo = ""
+    if s.startswith("@@"):
+        s = s[1:]
+        canonical = True
+    if s.startswith("@"):
+        relative = False
+        rest = s[1:]
+        end = rest.find("//")
+        if end == 0:
+            repo = "@"
+            s = rest
+        elif end > 0:
+            repo = rest[:end]
+            s = rest[end:]
+        else:
+            repo = rest
+            s = "//:" + rest
+        if repo != "@" and not _all(repo, _is_repo_char):
+            return ("label parse error: repository has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
+    pkg = ""
+    if s.startswith("//"):
+        relative = False
+        rest = s[2:]
+        end = rest.find(":")
+        if end < 0:
+            pkg = rest
+            s = ""
+        else:
+            pkg = rest[:end]
+            s = rest[end:]
+        if not _all(pkg, _is_pkg_char):
+            return ("label parse error: package has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
+    if s == ":":
+        return ("label parse error: empty name: %s" % generate.go_quote(orig, unicode = unicode), None)
+    name = s.removeprefix(":")
+    if not _all(name, _is_pkg_char):
+        return ("label parse error: name has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
+    if pkg == "" and name == "":
+        return ("label parse error: empty package and name: %s" % generate.go_quote(orig, unicode = unicode), None)
+    if name == "":
+        name = paths.base(pkg)
+    return (None, Label(repo = repo, pkg = pkg, name = name, relative = relative, canonical = canonical))
+
+def _parse(s: str) -> Label | None:
+    """Gazelle's `label.Parse`, or None when `s` is not a label."""
+    return _parse_checked(s)[1]
+
+def _parse_error(s: str, unicode: str = "15.0.0") -> str | None:
+    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label. `unicode` is the Unicode version `generate.go_quote` quotes `s` under."""
+    return _parse_checked(s, unicode)[0]
+
+def _format(label: Label) -> str:
+    """Gazelle's `Label.String`: `:name` when relative, else the shortest of `@repo//pkg:name`, `//pkg` and `@repo`."""
+    if label.relative:
+        return ":" + label.name
+    repo = label.repo
+    if repo != "" and repo != "@":
+        repo = "@" + repo
+    if label.canonical and repo.startswith("@"):
+        repo = "@" + repo
+    if paths.base(label.pkg) == label.name:
+        return "%s//%s" % (repo, label.pkg)
+    if label.pkg == "" and repo != "" and repo[1:] == label.name:
+        return repo
+    return "%s//%s:%s" % (repo, label.pkg, label.name)
+
+def _new(repo: str, pkg: str, name: str) -> str:
+    """The label of target `name` in package `pkg` of repository `repo` (`""` for the main one), in its shortest form."""
+    return _format(Label(repo = repo, pkg = pkg, name = name))
+
+def _absolute(label: str, repo: str, pkg: str) -> str:
+    """`label` made absolute in package `pkg` of repository `repo`: Gazelle's `Label.Abs`. A string that is not a label comes back unchanged."""
+    l = _parse(label)
+    if l == None or not l.relative:
+        return label
+    return _new(repo, pkg, l.name)
+
+def _relative(label: str, repo: str, pkg: str) -> str:
+    """`label` written as briefly as it can be from package `pkg` of repository `repo`: Gazelle's `Label.Rel`. A string that is not a label comes back unchanged."""
+    l = _parse(label)
+    if l == None or l.relative or l.repo != repo:
+        return label
+    if l.pkg == pkg:
+        return ":" + l.name
+    return _format(Label(pkg = l.pkg, name = l.name))
+
+def _same(a: str, b: str) -> bool:
+    """Whether two labels name the same target written the same way, ignoring `@@`."""
+    la = _parse(a)
+    lb = _parse(b)
+    if la == None or lb == None:
+        return a == b
+    return la.repo == lb.repo and la.pkg == lb.pkg and la.name == lb.name and la.relative == lb.relative
+
+labels = namespace(
+    Label = Label,
+    parse = _parse,
+    parse_error = _parse_error,
+    format = _format,
+    new = _new,
+    absolute = _absolute,
+    relative = _relative,
+    same = _same,
+)

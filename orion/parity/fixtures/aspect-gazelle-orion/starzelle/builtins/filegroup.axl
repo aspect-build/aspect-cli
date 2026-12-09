@@ -1,0 +1,17 @@
+"""An `all-files` filegroup of each directory's files with an extension, removing an existing one where there are none."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    srcs = [s.path for s in ctx.sources.files]
+    if not srcs:
+        ctx.targets.empty("filegroup", "all-files")
+        return
+    ctx.targets.add("filegroup", "all-files", attrs = {"srcs": srcs})
+
+fgs = generate.language(
+    name = "fgs",
+    api = 0,
+    sources = {"files": generate.match.globs("**/*.*")},
+    generate_rules = _generate_rules,
+)

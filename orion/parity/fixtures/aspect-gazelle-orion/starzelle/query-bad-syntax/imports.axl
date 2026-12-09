@@ -1,0 +1,40 @@
+"""An `x_lib` per `.js` file, with `deps` from a malformed tree-sitter query, so the extension fails to load and the BUILD file stays as it is."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.js:
+        stem = src.path[:src.path.rindex(".")]
+        ctx.targets.add(
+            "x_lib",
+            paths.base(stem) + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [generate.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
+            },
+            provides = [generate.Symbol("x", "/".join([ctx.rel, stem]) if ctx.rel else stem)],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+jsq_test = generate.language(
+    name = "jsq_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"js": generate.match.extensions(".js")},
+    extract = {
+        "imports": generate.extract.ast("typescript", "(import_ statement ( @foo", filter = "**/*.js"),
+    },
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

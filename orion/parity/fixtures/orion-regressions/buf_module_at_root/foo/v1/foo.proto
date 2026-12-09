@@ -1,0 +1,4 @@
+syntax = "proto3";
+
+package foo.v1;
+import "bar/v1/bar.proto";

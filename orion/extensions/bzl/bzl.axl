@@ -1,0 +1,181 @@
+"""Generates a `bzl_library` for each `.bzl` file and resolves its loads to `deps`: a port of bazel-skylib's Gazelle plugin (`gazelle/bzl`, Apache 2.0).
+
+The language is named `starlark`, as the plugin is, so `-lang`, `resolve`
+directives and the index see the same name; it declares no directives. Each
+`.bzl` file of the directory and each file its BUILD rules generate gets a
+`bzl_library` named after it, except `*_test.bzl` and `*_tests.bzl`. A rule
+is indexed under `//<package>:<src>` for each of its `srcs`, and a load
+resolves through that index; a load of another repository becomes a label
+guessed from the loaded file, and one of `@bazel_tools` stays the `.bzl`
+file itself, since `@bazel_tools` cannot depend on skylib. Indexing is
+assumed on: the resolve ctx does not say whether `-index=false` turned it
+off, where the plugin guesses every load's label as it does for another
+repository's.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+
+LANG = "starlark"
+KIND = "bzl_library"
+
+# The private data key the loaded modules travel under from generate to
+# resolve, as Gazelle's `GenerateResult.Imports`.
+IMPORTS_KEY = "_gazelle_imports"
+
+_IGNORED_SUFFIXES = ["_tests.bzl", "_test.bzl"]
+
+def _is_bzl_source(f: str) -> bool:
+    if not f.endswith(".bzl"):
+        return False
+    for s in _IGNORED_SUFFIXES:
+        if f.endswith(s):
+            return False
+    return True
+
+def _path_index(p: str, sub: str) -> int:
+    """Gazelle's `pathtools.Index` for a relative `sub`: where `sub` starts in `p` as whole path components, or -1."""
+    if p == "" or p == "/":
+        return -1
+    i = 1 if p.startswith("/") else 0
+    for _ in range(len(p) + 1):
+        suffix = p[i:]
+        if len(suffix) < len(sub):
+            return -1
+        if suffix.startswith(sub) and (len(suffix) == len(sub) or suffix[len(sub)] == "/"):
+            return i
+        j = suffix.find("/")
+        if j < 0:
+            return -1
+        i += j + 1
+        if i >= len(p):
+            return -1
+    return -1
+
+def _has_prefix(p: str, prefix: str) -> bool:
+    """Gazelle's `pathtools.HasPrefix`, by whole path components."""
+    p = p.rstrip("/")
+    prefix = prefix.rstrip("/")
+    return prefix == "" or p == prefix or p.startswith(prefix + "/")
+
+def _visibility(rel: str) -> str:
+    """The plugin's `checkInternalVisibility` of `//visibility:public`: an `internal` or `private` component past the first limits it to the packages under its parent, and one first to the repository."""
+    for sub in ["internal", "private"]:
+        i = _path_index(rel, sub)
+        if i > 0:
+            return "//%s:__subpackages__" % rel[:i - 1]
+    if _has_prefix(rel, "internal") or _has_prefix(rel, "private"):
+        return "//:__subpackages__"
+    return "//visibility:public"
+
+def _attr_strings(rule: generate.Rule, key: str) -> list[str] | None:
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or None for any other value."""
+    value = rule.expr(key)
+    if type(value) == "generate.Expr":
+        value = value.list
+    if type(value) != "list":
+        return None
+    return [v for v in value if type(v) == "string"]
+
+def _has_default_visibility(build_file: generate.BuildFile) -> bool:
+    for rule in build_file.rules:
+        if rule.kind == "package" and "default_visibility" in rule.attrs:
+            return True
+    return False
+
+def _empty_names(build_file: generate.BuildFile | None, files: list[str]) -> list[str]:
+    """The plugin's `generateEmpty`: every `bzl_library` of the BUILD file, as soon as any of its rules, of whatever kind, has no `srcs` among `files`.
+
+    The plugin pairs each `bzl_library` with each such rule, so a rule
+    without `srcs`, such as `package()`, empties them all; marking a rule
+    empty twice does nothing more, so each is named once.
+    """
+    if build_file == None:
+        return []
+    exists = {f: True for f in files}
+    for rule in build_file.rules:
+        if not [s for s in _attr_strings(rule, "srcs") or [] if s in exists]:
+            return [r.name for r in build_file.rules if r.kind == KIND]
+    return []
+
+def _loads(ctx: generate.GenerateRulesContext, extracted: dict[str, typing.Any], f: str) -> list[str]:
+    """The sorted modules file `f` loads, repeats kept; none when it is missing or does not parse."""
+    info = extracted.get(f)
+    path = ctx.rel + "/" + f if ctx.rel else f
+    if info == None:
+        info = ctx.extract("loads", path)
+    if info == None:
+        ctx.report("info", "contains syntax errors: the file does not exist", path = path)
+        return []
+    if info.error:
+        ctx.report("info", "contains syntax errors: %s" % info.error, path = path)
+        return []
+    return sorted([l.module for l in info.loads])
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    extracted = {s.path: s.extracted.loads for s in ctx.sources.bzl}
+    set_visibility = ctx.build_file == None or not _has_default_visibility(ctx.build_file)
+    files = ctx.files.regular + ctx.files.generated
+    for f in files:
+        if not _is_bzl_source(f):
+            continue
+        attrs = {"srcs": [f]}
+        if set_visibility:
+            attrs["visibility"] = [_visibility(ctx.rel)]
+        ctx.targets.add(KIND, f.removesuffix(".bzl"), attrs = attrs, private = {IMPORTS_KEY: _loads(ctx, extracted, f)})
+    for name in _empty_names(ctx.build_file, files):
+        ctx.targets.empty(KIND, name)
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
+    return generate.Indexed(imports = [generate.ImportSpec(LANG, "//%s:%s" % (ctx.rel, src)) for src in _attr_strings(rule, "srcs") or []])
+
+def _origin(label: str) -> tuple:
+    """The repository and package of the rule `label` names, split as text: the plugin reads Gazelle's label of the rule, not its string, so a name `labels.parse` refuses, such as a non-ASCII one, still resolves."""
+    repo = ""
+    if label.startswith("@"):
+        repo, label = label.lstrip("@").split("//", 1)
+    return repo, label.removeprefix("//").split(":", 1)[0]
+
+def _dep(ctx: generate.RuleContext, origin: tuple, imp: str) -> list[str]:
+    """The plugin's labels for loaded module `imp` of the rule in repository and package `origin`."""
+    err = labels.parse_error(imp)
+    if err != None:
+        ctx.report("info", "%s: import of %s is invalid: %s" % (ctx.label, generate.go_quote(imp), err))
+        return []
+    label = labels.parse(imp)
+    if label.relative:
+        label = labels.Label(repo = origin[0], pkg = origin[1], name = label.name)
+    if label.repo == "bazel_tools":
+        return [imp]
+    if label.repo != "":
+        return [imp.removesuffix(".bzl")]
+    key = labels.format(label)
+    found = ctx.find(LANG, key)
+    if not found:
+        ctx.report("info", "%s: %s (%s) was not found in dependency index. Skipping. This may result in an incomplete deps section and require manual BUILD file intervention." % (ctx.label, generate.go_quote(imp), key), code = "unresolved-import")
+    return [ctx.relative(m.label) for m in found]
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    origin = _origin(ctx.label)
+    deps = []
+    for imp in rule.private(IMPORTS_KEY, []):
+        deps.extend(_dep(ctx, origin, imp))
+    rule.set_attr("deps", sorted(deps) if deps else None)
+
+bzl = generate.language(
+    name = LANG,
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = KIND,
+            loaded_from = "@bazel_skylib//:bzl_library.bzl",
+            non_empty = ["srcs", "deps"],
+            mergeable = ["srcs"],
+        ),
+    ],
+    sources = {"bzl": generate.match.extensions(".bzl")},
+    extract = {"loads": generate.extract.starlark_loads()},
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+)

@@ -1,0 +1,11 @@
+# An alias_kind wrapper of ts_project is no kind the JS language generates,
+# so a rule of it named as the target is a collision: its kind never changes,
+# though index.ts was removed.
+
+load("//:wrap.bzl", "my_wrap")
+
+my_wrap(
+    name = "lib",
+    srcs = ["index.ts"],
+    declaration = True,
+)

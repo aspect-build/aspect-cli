@@ -1,0 +1,9 @@
+--- /dev/null
++++ b/packages/server1js/BUILD.bazel
+@@ -0,0 +1,4 @@
++# keep
++js_library(
++    name = "server1js",
++)
+--- /dev/null
++++ b/packages/server1js/index.ts

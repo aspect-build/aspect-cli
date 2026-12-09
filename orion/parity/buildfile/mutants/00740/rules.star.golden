@@ -1,0 +1,48 @@
+load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
+load("//internal:env.bzl", "compute_env", "host_network_env", "resolve_go_env")
+
+def _resolve_go_env_test_impl(ctx):
+    env = unittest.begin(ctx)
+
+    cache_env = {"GOPROXY": "https://proxy.example.com,direct"}
+    resolved = {
+        "GOCACHE": "/cache/gocache",
+        "GOPATH": "/cache",
+        "GOPROXY": "https://proxy.example.com,direct",
+    }
+
+    # On other platforms, Go falls back to /tmp, so no temporary directory is
+    # needed.
+    asserts.equals(
+        env,
+        resolved,
+        resolve_go_env(_mock_ctx({}, _GO_ENV), cache_env, "/cache/go.env"),
+    )
+
+    # On Windows, the command gets a temporary directory in the cache repo,
+    # like GOCACHE. The host environment must not be consulted.
+    for environ in [{}, {"TMP": "C:/Temp", "TEMP": "C:/Temp"}]:
+        asserts.equals(
+            env,
+            resolved | {"TEMP": "/cache/tmp", "TMP": "/cache/tmp"},
+            resolve_go_env(
+                _mock_ctx(environ, _GO_ENV, os_name = "windows 11"),
+                cache_env,
+                "/cache/go.env",
+            ),
+        )
+
+    # Like GOPATH and GOCACHE, a setting from go.env wins, for both variables.
+    for temp_var in ["TMP", "TEMP"]:
+        asserts.equals(
+            env,
+            resolved | {"TEMP": "D:/tmp", "TMP": "D:/tmp"},
+            resolve_go_env(
+                # note
+                _mock_ctx({}, _GO_ENV, os_name = "windows 11"),
+                cache_env | {temp_var: "D:/tmp"},
+                "/cache/go.env",
+            ),
+        )
+
+    return unittest.end(env)

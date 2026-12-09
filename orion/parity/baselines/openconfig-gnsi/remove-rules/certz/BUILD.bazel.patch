@@ -1,0 +1,32 @@
+--- a/certz/BUILD.bazel
++++ b/certz/BUILD.bazel
+@@ -6,15 +6,6 @@
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
+-proto_library(
+-    name = "certz_proto",
+-    srcs = ["certz.proto"],
+-    import_prefix = "github.com/openconfig/gnsi",
+-    deps = [
+-        "@com_google_protobuf//:any_proto",
+-    ],
+-)
+-
+ ##############################################################################
+ # C++
+ ##############################################################################
+@@ -33,6 +24,13 @@
+ ##############################################################################
+ # Go
+ ##############################################################################
++
++proto_library(
++    name = "certz_proto",
++    srcs = ["certz.proto"],
++    import_prefix = "github.com/openconfig/gnsi",
++    deps = ["@com_google_protobuf//:any_proto"],
++)
+ 
+ go_proto_library(
+     name = "certz_go_proto",

@@ -1,0 +1,9 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+# gazelle:js_tsconfig_package_deps enabled
+# gazelle:js_files package_json package.json
+# gazelle:js_files **/*.ts
+
+js_library(
+    name = "package_json",
+    srcs = ["package.json"],
+)

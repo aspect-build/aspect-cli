@@ -1,0 +1,5 @@
+syntax = "proto3";
+
+package a;
+
+option go_package = "example.com/m/a";

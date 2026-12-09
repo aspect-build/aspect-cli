@@ -1,0 +1,11 @@
+--- a/examples/py/tests/BUILD.bazel
++++ b/examples/py/tests/BUILD.bazel
+@@ -1,8 +0,0 @@
+-load("//tools/pytest:defs.bzl", "py_test")
+-
+-py_test(
+-    name = "test_foo",
+-    srcs = ["test_foo.py"],
+-    imports = [".."],
+-    deps = ["//examples/py:foo"],
+-)

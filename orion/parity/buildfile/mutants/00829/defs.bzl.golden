@@ -1,0 +1,19 @@
+load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+npm_link_all_packages(name = "node_modules")
+
+npm_package(
+    name = "pkg",  # note
+    srcs = [
+        SOME[0],  # keep
+        "README.md",
+        "//language/js/tests/npm_package_files/files-data:package.json",
+        "docs/usage.md",
+    ],
+    visibility =  # TODO: x
+        [
+            # keep
+            "//:__pkg__",
+        ],
+)

@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: Source rule generation error: target "lib" in "//lib" has no transpiled sources and resolves to a js_library, which has no "assets" attribute, and its pinned "srcs" don't list its assets logo.svg; add them to "srcs", or remove the imports that need them

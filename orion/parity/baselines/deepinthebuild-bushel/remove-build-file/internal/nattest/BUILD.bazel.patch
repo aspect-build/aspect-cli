@@ -1,0 +1,9 @@
+--- a/internal/nattest/BUILD.bazel
++++ b/internal/nattest/BUILD.bazel
+@@ -19,5 +19,5 @@
+ go_binary(
+     name = "nattest",
+     embed = [":nattest_lib"],
+-    visibility = ["//visibility:public"],
++    visibility = ["//:__subpackages__"],
+ )

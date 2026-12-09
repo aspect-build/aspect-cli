@@ -1,0 +1,8 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# gazelle:index true
+
+ts_project(
+    name = "root",
+    srcs = ["a.ts"],
+)

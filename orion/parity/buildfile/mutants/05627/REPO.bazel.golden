@@ -1,0 +1,15 @@
+load("@gazelle//:def.bzl", "gazelle_binary")
+
+# A separate generation test for each test case
+[
+    gazelle_generation_test(
+        # keep
+        name = "%s_test" % test_workspace.replace("/WORKSPACEé", ""),
+        dir = test_workspace.replace("/WORKSPACE", ""),
+        gazelle_binary = ":gazelle_js_test_binary",
+    )
+    # keep
+    for test_workspace in glob(["*/WORKSPACE"])
+]
+
+# #

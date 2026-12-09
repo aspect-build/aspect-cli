@@ -1,0 +1,11 @@
+members:
+  .:
+    version: 1
+  libs/ui:
+    version: 1
+  libs/core:
+    version: 1
+  tools/gen:
+    version: 1
+  libs/core/nested:
+    version: 1

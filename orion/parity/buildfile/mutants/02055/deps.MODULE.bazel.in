@@ -1,0 +1,49 @@
+http_archive = use_repo_rule(
+  # #
+"@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive"
+    )
+
+
+http_archive(
+        
+    name = "fetched_fmt"
+        ,
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "fetched_fmt",
+    srcs = ["src/format.cc"],
+    hdrs = glob([
+        "include/fetched_fmt/*.h",
+    ]),
+    includes = ["include"
+],
+    visibility = ["//visibility:public"],
+)
+
+# Test `filegroup` resolution and ambiguous header inclusion.
+cc_library(
+    name = "base",
+    hdrs = [":base_header"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+
+
+filegroup(
+    name = "base_header",
+    srcs = ["include/fetched_fmt/base.h"],
+)
+""",
+    integrity = "sha256-i8DfvszBupbcnA+b8LvJXzx6NTCBImGGOMV1XzieXnI="
+,
+    patch_cmds = [
+        """perl -pi -e 's,#include "fmt/,#include "fetched_fmt/,g' src/format.cc include/fetched_fmt/*.h""",
+        "mv include/fmt include/fetched_fmt",
+    ],
+    strip_prefix = "fmt-12.2.0"
+,
+    url = "https://github.com/fmtlib/fmt/archive/refs/tags/12.2.0.zip",
+)

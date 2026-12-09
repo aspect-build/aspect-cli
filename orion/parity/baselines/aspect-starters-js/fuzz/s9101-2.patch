@@ -1,0 +1,9 @@
+--- /dev/null
++++ b/hello/js/data1js/BUILD.bazel
+@@ -0,0 +1,6 @@
++ts_project(
++    name = "data1js",
++    srcs = [
++        "types.d.ts",
++    ],  # keep
++)

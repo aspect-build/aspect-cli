@@ -1,0 +1,11 @@
+for (a, b) in c:
+    pass
+
+my_custom_macro(
+    name = "go_default_library",
+
+    visibility = ["//visibility:public"],
+    # keep
+        srcs = ["file.go"] + select({ "//conditions:default": ["file.go"], "@platforms//os:linux": ["file.go"]}),
+    importpath = "example.com/aliaskind",
+) 

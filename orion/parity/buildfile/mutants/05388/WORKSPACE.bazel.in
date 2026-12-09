@@ -1,0 +1,9 @@
+load("@gazelle//:def.bzl", "gazelle", "gazelle")
+
+
+[
+    gazelle(name = "gazelle-{}".format(x))
+
+    for x in BAR + FOO
+]
+

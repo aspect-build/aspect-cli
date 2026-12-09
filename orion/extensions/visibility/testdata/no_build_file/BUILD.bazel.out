@@ -1,0 +1,3 @@
+# gazelle:default_features f
+
+package(features = ["f"])

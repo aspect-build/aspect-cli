@@ -1,0 +1,99 @@
+"""Two languages in one file: `bundle_groups`, a `bundle` per `bundle_group` directive value of the files its globs match, and `lock_members`, a `bundle` in `web` of the manifests of the `libs/<name>` members its lockfile lists.
+
+`# gazelle:bundle_group <name> <glob> [<glob> ...]` names a group and its globs; a
+directory's own lines replace those it inherits. Orion's source groups are static, so
+`configure` keeps the groups in `ctx.data` and `generate_rules` filters a group that claims
+every file.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+BUNDLE_GROUP = "bundle_group"
+
+def _configure_groups(ctx: generate.ConfigureContext) -> None:
+    """Keeps this directory's own `bundle_group` lines in `ctx.data` as `{name: [globs]}`; without any, the inherited groups stay."""
+    lines = [d.value for d in ctx.directives if d.key == BUNDLE_GROUP]
+    if not lines:
+        return
+    groups = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            fail("Syntax # gazelle:{} name glob [glob ...]".format(BUNDLE_GROUP))
+        groups[parts[0]] = groups.get(parts[0], []) + parts[1:]
+    ctx.data[BUNDLE_GROUP] = groups
+
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name, kind)` did: only when the file has one, since an empty rule also deletes a rule of its name generated in the same run."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)
+
+def _generate_groups(ctx: generate.GenerateRulesContext) -> None:
+    """Each group, in name order, bundles the package's files any of its globs matches; a directory where no group matches a file is left alone.
+
+    A group that matches none is removed and added again with no `srcs` (the old
+    extension added its empty list, which aspect-gazelle left out): where the file had
+    the rule it goes, and where it did not a bare one is added.
+    """
+    groups = ctx.data.get(BUNDLE_GROUP)
+    if not groups:
+        return
+    files = [s.path for s in ctx.sources.all]
+    matched = {
+        name: [f for f in files if [g for g in globs if generate.glob.matches(g, f)]]
+        for name, globs in groups.items()
+        if name != "default"
+    }
+    if not [name for name in matched if matched[name]]:
+        return
+    for name in sorted(matched):
+        if not matched[name]:
+            _remove(ctx, "bundle", name)
+        ctx.targets.add("bundle", name, attrs = {"srcs": matched[name] or None})
+
+bundle_groups = generate.language(
+    name = "bundle_groups",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "bundle",
+            loaded_from = "@acme_web//rules:bundle.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    directives = {BUNDLE_GROUP: generate.directive.string(gazelle_prefix = True)},
+    sources = {"all": generate.match.globs("**")},
+    configure = _configure_groups,
+    generate_rules = _generate_groups,
+)
+
+LOCKFILE = "workspace.lock.yaml"
+
+def _is_member(key):
+    """Whether a lockfile member is `libs/<name>`, the old query's `test("^libs/[^/]+$")`."""
+    name = key.removeprefix("libs/")
+    return name != key and name != "" and "/" not in name
+
+def _generate_members(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel != "web":
+        return
+    manifests = []
+    for src in ctx.sources.lock:
+        if src.path == LOCKFILE and src.extracted.doc:
+            members = src.extracted.doc.value.get("members") or {}
+            manifests = ["//web/{}:manifest".format(m) for m in members if _is_member(m)]
+    ctx.targets.add(
+        "bundle",
+        "all_manifests",
+        attrs = {"srcs": manifests, "visibility": ["//visibility:public"]},
+    )
+
+lock_members = generate.language(
+    name = "lock_members",
+    api = 0,
+    sources = {"lock": generate.match.files(LOCKFILE)},
+    extract = {"doc": generate.extract.yaml_document(filter = LOCKFILE)},
+    generate_rules = _generate_members,
+)

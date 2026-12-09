@@ -1,0 +1,14 @@
+# Pinned srcs that list the imported logo.svg as a main-repository label can
+# take it.
+# gazelle:js_files **/*.ts
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "pinned_repo_label",
+    srcs = [
+        "index.d.ts",
+        "@//pinned_repo_label:logo.svg",
+    ],  # keep
+    assets = ["logo.svg"],
+)

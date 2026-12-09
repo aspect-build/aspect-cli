@@ -1,0 +1,17 @@
+load("@data-analyze-read-test//:rules.bzl", "probe_consumer", "probe_lib")
+
+probe_lib(name = "lib")
+
+probe_consumer(
+    name = "consumer",
+    #
+    dep = "lib",
+)
+D = {
+    "b": 1,  # b
+    # before a
+    "a": 2,
+}
+for x in y:
+    pass
+# after a one-line for

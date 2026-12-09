@@ -1,0 +1,10 @@
+load("//:my2.bzl", "my_kt2")
+
+# gazelle:map_kind kt_jvm_library my_kt //:my.bzl
+# gazelle:map_kind my_kt my_kt2 //:my2.bzl
+
+my_kt2(
+    name = "app",
+    srcs = ["Helper.kt"],
+    deps = ["//lib"],
+)

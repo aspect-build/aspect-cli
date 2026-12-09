@@ -1,0 +1,9 @@
+# The nearest walk tries directories, not only packages, so sub/l10n.yml is
+# the nearest l10n.yml for sub/deep even though sub has no BUILD file.
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "l10n_yaml",
+    srcs = ["sub/l10n.yml"],
+    visibility = ["//visibility:public"],
+)

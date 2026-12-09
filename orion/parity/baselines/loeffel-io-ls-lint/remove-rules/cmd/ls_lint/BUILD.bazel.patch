@@ -1,0 +1,46 @@
+--- a/cmd/ls_lint/BUILD.bazel
++++ b/cmd/ls_lint/BUILD.bazel
+@@ -2,21 +2,6 @@
+ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+ load(":target.bzl", "targets")
+ 
+-go_library(
+-    name = "ls_lint_lib",
+-    srcs = ["main.go"],
+-    importpath = "github.com/loeffel-io/ls-lint/v2/cmd/ls_lint",
+-    visibility = ["//visibility:private"],
+-    deps = [
+-        "//internal/config",
+-        "//internal/debug",
+-        "//internal/flag",
+-        "//internal/linter",
+-        "//internal/rule",
+-        "@in_yaml_go_yaml_v3//:yaml",
+-    ],
+-)
+-
+ go_binary(
+     name = "ls-lint",
+     embed = [":ls_lint_lib"],
+@@ -66,6 +51,21 @@
+     cmd = "$(location //:coreutils) sha256sum $(SRCS) > $(OUTS)",
+     tools = ["//:coreutils"],
+     visibility = ["//visibility:public"],
++)
++
++go_library(
++    name = "ls_lint_lib",
++    srcs = ["main.go"],
++    importpath = "github.com/loeffel-io/ls-lint/v2/cmd/ls_lint",
++    visibility = ["//visibility:private"],
++    deps = [
++        "//internal/config",
++        "//internal/debug",
++        "//internal/flag",
++        "//internal/linter",
++        "//internal/rule",
++        "@in_yaml_go_yaml_v3//:yaml",
++    ],
+ )
+ 
+ go_test(

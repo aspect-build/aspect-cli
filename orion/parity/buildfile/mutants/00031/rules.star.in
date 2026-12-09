@@ -1,0 +1,13 @@
+def _std_package_list_impl(ctx):
+    go = go_context(ctx)
+    args = ctx.actions.args() 
+    args.add_all([# keep sorted
+ctx.outputs.out, go.sdk.package_list])
+    ctx.actions.run(  
+        outputs = [ctx.outputs.out],  
+        arguments = [args],
+        inputs = [go.sdk.package_list],   
+        executable = ctx.executable._gen_std_package_list,
+        mnemonic = "GoStdPackageList", 
+    ) 
+    return [DefaultInfo(files = depset([ctx.outputs.out]))]

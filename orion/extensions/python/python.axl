@@ -1,0 +1,817 @@
+"""Generates `py_library`, `py_binary`, `py_test` and `py_proto_library` rules and resolves their imports: a port of rules_python's Gazelle plugin (`gazelle/python`, Apache 2.0).
+
+The language is named `py`, as the plugin names it, so `-lang py`, the
+`resolve py ...` directives and the index all use that name.
+
+Where the plugin reads the file system itself, this port asks the walk for
+the directories of `project` generation mode (`ctx.files`, and `ctx.dir`
+with `ignore_errors`, since a BUILD file above that does not parse stops no
+`filepath.WalkDir`), `ctx.list_dir` where it calls `os.Stat` (`.pyi`
+siblings, `__init__.py` and ancestor `conftest.py` files, which the walk's
+exclusions and listing errors do not hide), and `ctx.extract` for files
+outside the directory's own sources, for whether `__init__.py` is empty
+(`file` generation mode) and for the `gazelle_python.yaml` manifests, which
+resolution reads up the directory chain.
+
+What `generate_rules` hands `resolve` rides on each rule as private data: the
+modules its sources import (`_gazelle_imports`, each a dict with `name`,
+`lineno`, `filepath`, `from` and `tc`, type-checking only) and the labels
+already resolved (`_gazelle_python_resolved_deps`).
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+load(
+    "./config.axl",
+    "DIRECTIVES",
+    "DISTRIBUTION_NAME",
+    "PACKAGE_NAME",
+    "PROTO_NAME",
+    "fatal",
+    "ignores_dependency",
+    "ignores_file",
+    "render",
+    "visibility",
+    _configure = "configure",
+    _root_config = "root",
+)
+load("./stdlib.axl", "STDLIB_MODULES")
+
+LANG = "py"
+IMPORTS_KEY = "_gazelle_imports"
+RESOLVED_KEY = "_gazelle_python_resolved_deps"
+
+PY_BINARY = "py_binary"
+PY_LIBRARY = "py_library"
+PY_TEST = "py_test"
+PY_PROTO_LIBRARY = "py_proto_library"
+
+LIBRARY_ENTRYPOINT = "__init__.py"
+BINARY_ENTRYPOINT = "__main__.py"
+TEST_ENTRYPOINT = "__test__.py"
+TEST_ENTRYPOINT_TARGET = "__test__"
+CONFTEST = "conftest.py"
+CONFTEST_TARGET = "conftest"
+BUILD_FILE_NAMES = ["BUILD", "BUILD.bazel"]
+
+def _cfg(data: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    return data.get("cfg") or _root_config()
+
+def import_spec(project_root: str, pkg: str, src: str) -> str:
+    """`importSpecFromSrc`: the module a source of package `pkg` is imported as, relative to the Python project root."""
+    rel = paths.rel(project_root, paths.join(pkg, paths.dir(src)))
+    if rel == ".":
+        rel = ""
+    python_pkg = rel.replace("/", ".")
+    filename = paths.base(src)
+    if filename == LIBRARY_ENTRYPOINT and python_pkg != "":
+        return python_pkg
+    module = filename.removesuffix(".py")
+    return module if python_pkg == "" else python_pkg + "." + module
+
+def _mapped_kind(ctx: generate.GenerateRulesContext, kind: str) -> str:
+    """`kind` as the `map_kind` directive in effect renames it."""
+    return ctx.map_kind(kind) or kind
+
+def _kind_matches(ctx: generate.GenerateRulesContext, kind: str, expected: str) -> bool:
+    """`kindMatches`: whether a rule of `kind` is the plugin's `expected` kind, through `map_kind` or `alias_kind`."""
+    return kind == _mapped_kind(ctx, expected) or ctx.alias_kind(kind) == expected
+
+def _attr_strings(rule: generate.Rule, key: str) -> list[str]:
+    """`AttrStrings`: the strings of a list expression, whatever else it holds, or none."""
+    value = rule.expr(key)
+    if type(value) == "generate.Expr":
+        value = value.list
+    if type(value) != "list":
+        return []
+    return [v for v in value if type(v) == "string"]
+
+def _is_bazel_package(files: typing.Any) -> bool:
+    """`isBazelPackage`: whether a directory holds a `BUILD` or `BUILD.bazel` file."""
+    return files != None and any([f in files.regular for f in BUILD_FILE_NAMES])
+
+def _matches_any(name: str, patterns: list[str]) -> bool:
+    return any([generate.glob.matches(p, name) for p in patterns])
+
+def _add_module(modules: dict[str, typing.Any], mod: dict[str, typing.Any]) -> None:
+    """`addModuleToTreeSet`: a module keyed by name, a type-checking-only import never replacing one already there."""
+    if mod["tc"] and mod["name"] in modules:
+        return
+    modules[mod["name"]] = mod
+
+def _annotations(ctx: generate.GenerateRulesContext, comments: list[str]) -> struct:
+    """`annotationsFromComments`: the `# gazelle:` annotations of one file."""
+    ignore = {}
+    include_deps = []
+    conftest = None
+    for c in comments:
+        uncommented = c.lstrip("# ")
+        if not uncommented.startswith("gazelle:"):
+            continue
+        parts = uncommented.removeprefix("gazelle:").split(" ", 1)
+        if len(parts) < 2:
+            fatal(ctx, "invalid-annotation", "ERROR: failed to parse annotations: `%s` requires a value\n" % c)
+        kind, value = parts[0], parts[1]
+        if kind == "ignore":
+            for m in value.split(","):
+                if m != "":
+                    ignore[m.strip()] = True
+        elif kind == "include_dep":
+            for t in value.split(","):
+                if t != "":
+                    include_deps.append(t.strip())
+        elif kind == "include_pytest_conftest":
+            if value in ["1", "t", "T", "TRUE", "true", "True"]:
+                conftest = True
+            elif value in ["0", "f", "F", "FALSE", "false", "False"]:
+                conftest = False
+            else:
+                ctx.report("info", 'WARNING: unable to cast "%s" to bool in "%s". Ignoring annotation' % (value, c))
+    return struct(ignore = ignore, include_deps = include_deps, conftest = conftest)
+
+def _module_info(ctx: generate.GenerateRulesContext, own: dict[str, typing.Any], src: str) -> typing.Any:
+    """The `python_module` extraction of `src`, a path relative to the directory."""
+    info = own.get(src)
+    if info == None:
+        info = ctx.extract("module", paths.join(ctx.rel, src))
+    if info == None:
+        fatal(ctx, "source-missing", "ERROR: open %s: no such file or directory\n" % paths.join(ctx.rel, src))
+    if info.has_error:
+        ctx.report("info", 'WARNING: failed to parse "%s". The resulting BUILD target may be incorrect.' % paths.join(ctx.rel, src))
+    return info
+
+def _parse(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], own: dict[str, typing.Any], srcs: list[str]) -> struct:
+    """`python3Parser.parse`: the modules `srcs` import, the per-file modules of those with a main block, and their annotations.
+
+    The plugin merges files in the order its parallel parses finish; files
+    merge here in sorted order, which decides only which file's
+    `include_pytest_conftest` annotation (or its absence) wins.
+    """
+    modules = {}
+    mains = {}
+    include_deps = {}
+    conftest = None
+    for src in sorted(srcs):
+        info = _module_info(ctx, own, src)
+        ann = _annotations(ctx, info.comments)
+        if info.has_main:
+            mains[src] = {}
+        for m in info.modules:
+            if m.name in ann.ignore or m.from_module in ann.ignore:
+                continue
+            if ignores_dependency(cfg, m.name) or ignores_dependency(cfg, m.from_module):
+                continue
+            mod = {
+                "name": m.name,
+                "lineno": m.lineno,
+                "filepath": paths.join(ctx.rel, src),
+                "from": m.from_module,
+                "tc": m.type_checking_only,
+            }
+            _add_module(modules, mod)
+            if info.has_main:
+                _add_module(mains[src], mod)
+        for d in ann.include_deps:
+            include_deps[d] = True
+        conftest = ann.conftest
+    return struct(modules = modules, mains = mains, include_deps = sorted(include_deps.keys()), conftest = conftest)
+
+def _target(kind: str, name: str, ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], siblings: dict[str, bool], sibling_imports: bool) -> dict[str, typing.Any]:
+    """`newTargetBuilder`: a rule being built, as a dict."""
+    return {
+        "kind": kind,
+        "name": name,
+        "rel": ctx.rel,
+        "project_root": cfg["project_root"],
+        "siblings": siblings,
+        "sibling_imports": sibling_imports,
+        "srcs": {},
+        "pyi_srcs": {},
+        "deps": {},
+        "resolved": {},
+        "visibility": {},
+        "main": None,
+        "imports": None,
+        "testonly": False,
+        "conftest": None,
+    }
+
+def _add_dependency(t: dict[str, typing.Any], mod: dict[str, typing.Any]) -> None:
+    """`addModuleDependency`: with sibling imports on, an import of a sibling module becomes its absolute import."""
+    file_name = (mod["from"] or mod["name"]) + ".py"
+    if t["sibling_imports"] and file_name in t["siblings"] and file_name != paths.base(mod["filepath"]):
+        mod = dict(mod)
+        mod["name"] = import_spec(t["project_root"], t["rel"], file_name)
+    _add_module(t["deps"], mod)
+
+def _add_dependencies(t: dict[str, typing.Any], modules: dict[str, typing.Any]) -> None:
+    for name in sorted(modules.keys()):
+        _add_dependency(t, modules[name])
+
+def _set_imports_attr(t: dict[str, typing.Any]) -> None:
+    """`generateImportsAttribute`: the path from the package up to the Python project root, when they differ."""
+    if t["project_root"] == "":
+        return
+    p = paths.clean(paths.rel(t["rel"], t["project_root"]))
+    if p != ".":
+        t["imports"] = [p]
+
+def _finish(t: dict[str, typing.Any], parsed: struct, pyi_srcs: list[str]) -> None:
+    for p in pyi_srcs:
+        t["pyi_srcs"][p] = True
+    _add_dependencies(t, parsed.modules)
+    for d in parsed.include_deps:
+        t["resolved"][d] = True
+    t["conftest"] = parsed.conftest
+
+def _build(t: dict[str, typing.Any]) -> struct:
+    """`targetBuilder.build`: the rule's attributes and private data."""
+    attrs = {}
+    if t["srcs"]:
+        attrs["srcs"] = sorted(t["srcs"].keys())
+    if t["pyi_srcs"]:
+        attrs["pyi_srcs"] = sorted(t["pyi_srcs"].keys())
+    if t["visibility"]:
+        attrs["visibility"] = sorted(t["visibility"].keys())
+    if t["main"] != None:
+        attrs["main"] = t["main"]
+    if t["imports"] != None:
+        attrs["imports"] = t["imports"]
+    if t["testonly"]:
+        attrs["testonly"] = True
+    private = {RESOLVED_KEY: sorted(t["resolved"].keys())}
+    if t["deps"]:
+        private[IMPORTS_KEY] = [t["deps"][k] for k in sorted(t["deps"].keys())]
+    return struct(kind = t["kind"], name = t["name"], attrs = attrs, private = private)
+
+def _emit(ctx: generate.GenerateRulesContext, t: dict[str, typing.Any]) -> None:
+    r = _build(t)
+    ctx.targets.add(r.kind, r.name, attrs = r.attrs, private = r.private)
+
+def _stat(ctx: generate.GenerateRulesContext, path: str, listings: dict[str, typing.Any]) -> bool:
+    """Whether `os.Stat` finds `path`, relative to the repository root: an entry of that name in its directory on disk, a directory included, whatever the walk leaves out or failed to list. `listings` keeps each directory's `ctx.list_dir` across calls."""
+    d = paths.dir(path)
+    if d not in listings:
+        listings[d] = ctx.list_dir(d)
+    listing = listings[d]
+    name = paths.base(path)
+    return listing != None and (name in listing.files or name in listing.dirs)
+
+def _pyi_srcs(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], srcs: list[str]) -> list[str]:
+    """`getPyiFilenames`: the `.pyi` files beside `srcs`."""
+    if not cfg["pyi_srcs"]:
+        return []
+    listings = {}
+    return [s + "i" for s in sorted(srcs) if _stat(ctx, paths.join(ctx.rel, s + "i"), listings)]
+
+def _collision(ctx: generate.GenerateRulesContext, name: str, kind: str) -> str | None:
+    """`ensureNoCollision`: why a rule `name` of `kind` cannot be generated, or None."""
+    if ctx.build_file == None:
+        return None
+    for r in ctx.build_file.rules:
+        if r.name == name and not _kind_matches(ctx, r.kind, kind):
+            return 'a target of kind "%s" with the same name already exists' % r.kind
+    return None
+
+def _label(rel: str, name: str) -> str:
+    return "//%s:%s" % (rel, name)
+
+def _project_files(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], libs: dict[str, bool], tests: dict[str, bool]) -> None:
+    """The plugin's walk of the subdirectories in `project` generation mode: every `.py` file below that is not in another Bazel package.
+
+    Directories are visited in the plugin's order, depth first and by name,
+    and a Bazel package is a boundary for every later path that starts with
+    its path, as the plugin compares them. What `exclude` leaves out comes
+    from the walk's listings; the plugin matches its `exclude` patterns
+    against file paths alone, so a pattern naming only a directory leaves
+    that directory's files in there and out here.
+    """
+    for d in ctx.files.subdirs:
+        boundaries = []
+        stack = [(d, True)]
+        for _ in range(1000000):
+            if not stack:
+                break
+            path, is_dir = stack.pop()
+            full = paths.join(ctx.rel, path)
+            if any([full.startswith(b) for b in boundaries]):
+                continue
+            if is_dir:
+                listing = ctx.dir(full, ignore_errors = True)
+                if _is_bazel_package(listing):
+                    boundaries.append(full)
+                    continue
+                if listing == None:
+                    continue
+                entries = [(f, False) for f in listing.regular] + [(s, True) for s in listing.subdirs]
+                for name, sub in sorted(entries, reverse = True):
+                    stack.append((path + "/" + name, sub))
+            elif paths.ext(path) == ".py":
+                if _matches_any(paths.base(path), cfg["test_patterns"]):
+                    tests[path] = True
+                else:
+                    libs[path] = True
+
+def _generate_protos(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], vis: list[str]) -> None:
+    """`generateProtoLibraries`: a `py_proto_library` for each `proto_library` generated here, keeping existing names."""
+    protos = sorted([r.name for r in ctx.other_gen if r.kind == "proto_library"])
+    existing = {}
+    for_proto = {}
+    if ctx.build_file != None:
+        for r in ctx.build_file.rules:
+            if _kind_matches(ctx, r.kind, PY_PROTO_LIBRARY):
+                existing[r.name] = False
+                for p in _attr_strings(r, "deps"):
+                    for_proto[p.removeprefix(":")] = r.name
+    for proto in protos:
+        name = for_proto.get(proto) or render(cfg["proto_naming"], PROTO_NAME, proto.removesuffix("_proto"))
+        t = _target(PY_PROTO_LIBRARY, name, ctx, cfg, {}, False)
+        for v in vis:
+            t["visibility"][v] = True
+        t["resolved"][":" + proto] = True
+        _set_imports_attr(t)
+        _emit(ctx, t)
+        existing[name] = True
+    for name, generated in existing.items():
+        if not generated:
+            ctx.targets.empty(PY_PROTO_LIBRARY, name)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    """`GenerateRules`."""
+    cfg = _cfg(ctx.data)
+    if not cfg["enabled"]:
+        return
+    if not _is_bazel_package(ctx.files) and cfg["coarse"] and cfg["parent_coarse"]:
+        return
+    package_name = ctx.dir_name
+    own = {s.path: s.extracted.module for s in ctx.sources.py}
+
+    libs = {}
+    tests = {}
+    py_files = {}
+    has_main_file = False
+    has_test_file = False
+    has_test_target = False
+    has_conftest = False
+    for f in ctx.files.regular:
+        if ignores_file(cfg, paths.base(f)):
+            continue
+        if paths.ext(f) != ".py":
+            continue
+        py_files[f] = True
+        if not has_main_file and f == BINARY_ENTRYPOINT:
+            has_main_file = True
+        elif not has_test_file and f == TEST_ENTRYPOINT:
+            has_test_file = True
+        elif f == CONFTEST:
+            has_conftest = True
+        elif _matches_any(f, cfg["test_patterns"]):
+            tests[f] = True
+        else:
+            libs[f] = True
+    if not has_test_file and ctx.build_file != None:
+        has_test_target = any([r.name == TEST_ENTRYPOINT_TARGET for r in ctx.build_file.rules])
+    if cfg["coarse"]:
+        _project_files(ctx, cfg, libs, tests)
+
+    vis = visibility(cfg)
+    sibling_imports = cfg["resolve_sibling_imports"]
+    if cfg["generate_proto"]:
+        _generate_protos(ctx, cfg, vis)
+
+    collisions = []
+    valid_files = {}
+    has_populated_init = False
+    auto_include_init = False
+    if cfg["per_file"] and _stat(ctx, paths.join(ctx.rel, LIBRARY_ENTRYPOINT), {}):
+        has_populated_init = ctx.extract("init", paths.join(ctx.rel, LIBRARY_ENTRYPOINT)) != ""
+        auto_include_init = cfg["per_file_include_init"] and has_populated_init
+
+    def new_target(kind, name):
+        return _target(kind, name, ctx, cfg, py_files, sibling_imports)
+
+    def append_library(srcs, name):
+        parsed = _parse(ctx, cfg, own, list(srcs.keys()))
+        for f in parsed.mains:
+            valid_files[f] = True
+        if not has_main_file:
+            for f in parsed.mains:
+                if cfg["per_file"]:
+                    srcs.pop(f, None)
+                    if auto_include_init:
+                        srcs.pop(LIBRARY_ENTRYPOINT, None)
+            for f in sorted(parsed.mains.keys()):
+                bin_name = paths.base(f).removesuffix(".py")
+                err = _collision(ctx, bin_name, PY_BINARY)
+                if err != None:
+                    ctx.report("info", 'failed to generate target "%s" of kind "%s": %s' % (_label(ctx.rel, bin_name), _mapped_kind(ctx, PY_BINARY), err), code = "name-clash")
+                    continue
+                t = new_target(PY_BINARY, bin_name)
+                for v in vis:
+                    t["visibility"][v] = True
+                t["srcs"][f] = True
+                _finish(t, struct(modules = parsed.mains[f], include_deps = parsed.include_deps, conftest = parsed.conftest), _pyi_srcs(ctx, cfg, [f]))
+                _set_imports_attr(t)
+                if auto_include_init:
+                    t["srcs"][LIBRARY_ENTRYPOINT] = True
+                _emit(ctx, t)
+        if not srcs:
+            if ctx.build_file == None:
+                return
+            if not any([r.name == name and _kind_matches(ctx, r.kind, PY_LIBRARY) for r in ctx.build_file.rules]):
+                return
+        pyi = _pyi_srcs(ctx, cfg, list(srcs.keys()))
+        err = _collision(ctx, name, PY_LIBRARY)
+        if err != None:
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_library_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_LIBRARY), err))
+        t = new_target(PY_LIBRARY, name)
+        for v in vis:
+            t["visibility"][v] = True
+        for s in srcs:
+            t["srcs"][s] = True
+        _finish(t, parsed, pyi)
+        _set_imports_attr(t)
+        if t["srcs"]:
+            _emit(ctx, t)
+        else:
+            ctx.targets.empty(PY_LIBRARY, name)
+
+    if cfg["per_file"]:
+        for f in sorted(libs.keys()):
+            if f == LIBRARY_ENTRYPOINT and not has_populated_init:
+                continue
+            srcs = {f: True}
+            if auto_include_init:
+                srcs[LIBRARY_ENTRYPOINT] = True
+            append_library(srcs, paths.base(f).removesuffix(".py"))
+    else:
+        append_library(dict(libs), render(cfg["library_naming"], PACKAGE_NAME, package_name))
+
+    if has_main_file:
+        parsed = _parse(ctx, cfg, own, [BINARY_ENTRYPOINT])
+        name = render(cfg["binary_naming"], PACKAGE_NAME, package_name)
+        err = _collision(ctx, name, PY_BINARY)
+        if err != None:
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_binary_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_BINARY), err))
+        t = new_target(PY_BINARY, name)
+        t["main"] = BINARY_ENTRYPOINT
+        for v in vis:
+            t["visibility"][v] = True
+        t["srcs"][BINARY_ENTRYPOINT] = True
+        _finish(t, parsed, _pyi_srcs(ctx, cfg, [BINARY_ENTRYPOINT]))
+        _set_imports_attr(t)
+        _emit(ctx, t)
+
+    if has_conftest:
+        parsed = _parse(ctx, cfg, own, [CONFTEST])
+        err = _collision(ctx, CONFTEST_TARGET, PY_LIBRARY)
+        if err != None:
+            collisions.append('failed to generate target "%s" of kind "%s": %s. ' % (_label(ctx.rel, CONFTEST_TARGET), _mapped_kind(ctx, PY_LIBRARY), err))
+        t = new_target(PY_LIBRARY, CONFTEST_TARGET)
+        t["srcs"][CONFTEST] = True
+        _finish(t, parsed, _pyi_srcs(ctx, cfg, [CONFTEST]))
+        for v in vis:
+            t["visibility"][v] = True
+        t["testonly"] = True
+        _set_imports_attr(t)
+        _emit(ctx, t)
+
+    def new_test(srcs, name):
+        parsed = _parse(ctx, cfg, own, list(srcs.keys()))
+        err = _collision(ctx, name, PY_TEST)
+        if err != None:
+            collisions.append("failed to generate target \"%s\" of kind \"%s\": %s. Use the '# gazelle:python_test_naming_convention' directive to change the naming convention." % (_label(ctx.rel, name), _mapped_kind(ctx, PY_TEST), err))
+        t = new_target(PY_TEST, name)
+        for s in srcs:
+            t["srcs"][s] = True
+        _finish(t, parsed, _pyi_srcs(ctx, cfg, list(srcs.keys())))
+        _set_imports_attr(t)
+        return t
+
+    def set_entrypoint(t, add_file_src):
+        if has_test_target:
+            target = ":" + TEST_ENTRYPOINT_TARGET
+            t["srcs"][target] = True
+            t["resolved"][target] = True
+            t["main"] = ":" + TEST_ENTRYPOINT
+        elif has_test_file:
+            if add_file_src:
+                t["srcs"][TEST_ENTRYPOINT] = True
+            t["main"] = TEST_ENTRYPOINT
+
+    test_targets = []
+    per_package = not cfg["require_test_entry_point"] or has_test_file or has_test_target or cfg["coarse"]
+    if per_package and not cfg["per_file"]:
+        if has_test_file:
+            tests[TEST_ENTRYPOINT] = True
+        if has_test_target or tests:
+            t = new_test(tests, render(cfg["test_naming"], PACKAGE_NAME, package_name))
+            set_entrypoint(t, False)
+            test_targets.append(t)
+    else:
+        for f in sorted(tests.keys()):
+            t = new_test({f: True}, paths.base(f).removesuffix(".py"))
+            set_entrypoint(t, True)
+            test_targets.append(t)
+
+    for t in test_targets:
+        if t["conftest"] != False:
+            for pkg in _conftest_packages(ctx, cfg):
+                _add_dependency(t, {
+                    "name": import_spec(cfg["project_root"], pkg, CONFTEST),
+                    "lineno": 0,
+                    "filepath": paths.join(pkg, CONFTEST),
+                    "from": "",
+                    "tc": False,
+                })
+        _emit(ctx, t)
+
+    for kind, name in _invalid_rules(ctx, valid_files):
+        ctx.targets.empty(kind, name)
+    if collisions:
+        for c in collisions[:-1]:
+            ctx.report("info", "ERROR: %s\n" % c)
+        fatal(ctx, "name-clash", "ERROR: %s\n" % collisions[-1])
+
+def _conftest_packages(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any]) -> list[str]:
+    """`findConftestPaths`: the packages holding a `conftest.py`, from this one up to the repository root, or this one alone."""
+    out = []
+    pkg = ctx.rel
+    listings = {}
+    for _ in range(len(ctx.rel.split("/")) + 1):
+        if _stat(ctx, paths.join(pkg, CONFTEST), listings):
+            out.append(pkg)
+        if not cfg["include_ancestor_conftest"] or pkg == "":
+            break
+        pkg = paths.dir(pkg)
+        if pkg == ".":
+            pkg = ""
+    return out
+
+def _invalid_rules(ctx: generate.GenerateRulesContext, valid_files: dict[str, bool]) -> list[typing.Any]:
+    """`getRulesWithInvalidSrcs`: existing Python rules none of whose literal sources exist or name a target.
+
+    A `py_binary`'s sources count only when they are main modules or
+    generated files; a `py_library`'s or `py_test`'s when they are any file
+    of the directory.
+    """
+    if ctx.build_file == None:
+        return []
+    valid = dict(valid_files)
+    for f in ctx.files.generated:
+        valid[f] = True
+    every = dict(valid)
+    for f in ctx.files.regular:
+        every[f] = True
+    out = []
+    for r in ctx.build_file.rules:
+        if _kind_matches(ctx, r.kind, PY_BINARY):
+            kind, files = PY_BINARY, valid
+        elif _kind_matches(ctx, r.kind, PY_LIBRARY):
+            kind, files = PY_LIBRARY, every
+        elif _kind_matches(ctx, r.kind, PY_TEST):
+            kind, files = PY_TEST, every
+        else:
+            continue
+        srcs = _attr_strings(r, "srcs")
+        if not srcs:
+            continue
+        if not any([s.startswith("@") or s.startswith("//") or s.startswith(":") or s in files for s in srcs]):
+            out.append((kind, r.name))
+    return out
+
+def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
+    """`Imports`: the modules each `.py` source makes importable; a per-file rule's `__init__.py` beside another source provides nothing."""
+    cfg = _cfg(ctx.data)
+    srcs = _attr_strings(rule, "srcs")
+    provides = []
+    for src in srcs:
+        if paths.ext(src) != ".py":
+            continue
+        if cfg["per_file"] and len(srcs) > 1 and src == LIBRARY_ENTRYPOINT:
+            continue
+        provides.append(generate.ImportSpec(LANG, import_spec(cfg["project_root"], ctx.rel, src)))
+    if not provides:
+        return None
+    return generate.Indexed(imports = provides)
+
+def _normalize(name: str, sep: str) -> str:
+    """Lower case, with every run of `-`, `_` and `.` replaced by `sep` and `sep` trimmed from both ends."""
+    out = []
+    in_run = False
+    for c in name.lower().elems():
+        if c in "-_.":
+            if not in_run:
+                out.append(sep)
+            in_run = True
+        else:
+            out.append(c)
+            in_run = False
+    return "".join(out).strip(sep)
+
+def _third_party_label(cfg: dict[str, typing.Any], repo: str, distribution: str) -> str:
+    """`FormatThirdPartyDependency`: the label of a distribution, by the label convention and normalization."""
+    name = cfg["label_convention"].replace(DISTRIBUTION_NAME, distribution)
+    norm = cfg["label_normalization"]
+    if norm == "snake_case":
+        name = _normalize(name, "_")
+    elif norm == "pep503":
+        name = _normalize(name, "-")
+    return labels.new(repo, name, name)
+
+def _manifest(ctx: generate.RuleContext, cache: dict[str, typing.Any], path: str) -> typing.Any:
+    """The `manifest` section of the `gazelle_python.yaml` at `path`, or None."""
+    if path not in cache:
+        found = ctx.extract("manifest", path)
+        section = None
+        if found != None:
+            if found.error:
+                fatal(ctx, "manifest-unparsable", 'failed to load Gazelle manifest at "%s": failed to decode manifest file: %s' % (path, found.error))
+            if type(found.value) == "dict":
+                section = found.value.get("manifest")
+        cache[path] = section if type(section) == "dict" else None
+    return cache[path]
+
+def _find_third_party(ctx: generate.RuleContext, cfg: dict[str, typing.Any], cache: dict[str, typing.Any], module: str) -> typing.Any:
+    """`FindThirdPartyDependency`: the label and distribution of `module` in the nearest manifest mapping it, or None."""
+    for path in reversed(cfg["manifests"]):
+        m = _manifest(ctx, cache, path)
+        if m == None:
+            continue
+        mapping = m.get("modules_mapping")
+        if type(mapping) != "dict" or module not in mapping:
+            continue
+        distribution = mapping[module] or ""
+        repo = m.get("pip_deps_repository_name") or ""
+        if repo == "":
+            pip = m.get("pip_repository")
+            if type(pip) == "dict":
+                repo = pip.get("name") or ""
+        return (_third_party_label(cfg, repo, distribution), distribution)
+    return None
+
+def _add_dep(dep: str, tc: bool, deps: dict[str, bool], pyi: dict[str, bool]) -> None:
+    """`addDependency`: a type-checking-only dependency goes to `pyi_deps` unless it is a regular one too."""
+    if tc:
+        if dep not in deps:
+            pyi[dep] = True
+    else:
+        deps[dep] = True
+        pyi.pop(dep, None)
+
+def _absolute_module(ctx: generate.RuleContext, mod: dict[str, typing.Any]) -> str | None:
+    """A relative import as an absolute module, from the rule's package, or None when it climbs above the root."""
+    frm = mod["from"]
+    depth = len(frm) - len(frm.lstrip("."))
+    imported = mod["name"].split(".")[-1]
+    from_path = frm.lstrip(".")
+    from_parts = from_path.split(".") if from_path else []
+    pkg_parts = ctx.rel.split("/")
+    if depth - 1 > len(pkg_parts):
+        ctx.report("info", 'ERROR: Invalid relative import "%s" in "%s": exceeds package root.' % (mod["name"], mod["filepath"]))
+        return None
+    base = pkg_parts if depth <= 1 else pkg_parts[:len(pkg_parts) - (depth - 1)]
+    return ".".join(base + from_parts + [imported])
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    """`Resolver.Resolve`: each import by `resolve` directive, manifest, index or standard library, in that order, trying the module and then each parent module."""
+    cfg = _cfg(ctx.data)
+    deps = {}
+    pyi = {}
+    manifests = {}
+    project_root = cfg["project_root"]
+    failed = []
+    for mod in rule.private(IMPORTS_KEY) or []:
+        name = mod["name"]
+        if mod["from"].startswith("."):
+            if not cfg["allow_relative_imports"]:
+                continue
+            name = _absolute_module(ctx, mod)
+            if name == None:
+                continue
+        parts = name.split(".")
+        candidates = [name]
+        for i in range(len(parts) - 1, 0, -1):
+            candidates.append(".".join(parts[:i]))
+        errs = []
+        done = False
+        for cand in candidates:
+            override = resolution.override(ctx, generate.Import(LANG, cand))
+            if override == []:
+                continue
+            if override != None:
+                _add_dep(ctx.relative(override[0]), mod["tc"], deps, pyi)
+                done = True
+                break
+            found = _find_third_party(ctx, cfg, manifests, cand)
+            if found != None:
+                label, distribution = found
+                _add_dep(label, mod["tc"], deps, pyi)
+                d = distribution.lower()
+                for stub in [d + "_stubs", d + "_types", "types_" + d, "stubs_" + d]:
+                    s = _find_third_party(ctx, cfg, manifests, stub)
+                    if s != None:
+                        _add_dep(s[0], True, deps, pyi)
+                done = True
+                break
+            matches = ctx.find(LANG, cand)
+            if not matches:
+                if cand in STDLIB_MODULES:
+                    done = True
+                    break
+                if cfg["validate"]:
+                    errs.append((
+                        "unknown-dependency",
+                        ('"%s", line %d: "%s" is an invalid dependency: possible solutions:\n' +
+                         "\t1. Add it as a dependency in the requirements.txt file.\n" +
+                         "\t2. Use the '# gazelle:resolve py %s TARGET_LABEL' BUILD file directive to resolve to a known dependency.\n" +
+                         "\t3. Ignore it with a comment '# gazelle:ignore %s' in the Python file.\n") %
+                        (mod["filepath"], mod["lineno"], cand, cand, cand),
+                    ))
+                    continue
+            if any([m.self_import for m in matches]):
+                done = True
+                break
+            if not matches:
+                continue
+            if len(matches) > 1:
+                same_root = [m for m in matches if labels.parse(m.label).pkg.startswith(project_root)]
+                if len(same_root) != 1:
+                    errs.append((
+                        "ambiguous-import",
+                        ('"%s", line %d: multiple targets (%s) may be imported with "%s": possible solutions:\n' +
+                         "\t1. Disambiguate the above multiple targets by removing duplicate srcs entries.\n" +
+                         "\t2. Use the '# gazelle:resolve py %s TARGET_LABEL' BUILD file directive to resolve to one of the above targets.\n") %
+                        (mod["filepath"], mod["lineno"], ", ".join([m.label for m in matches]), cand, cand),
+                    ))
+                    continue
+                matches = same_root
+            _add_dep(ctx.relative(matches[0].label), mod["tc"], deps, pyi)
+            done = True
+            break
+        if not done and errs:
+            failed.append(([c for c, _ in errs], 'ERROR: failed to validate dependencies for target "%s":\n\n%s' % (ctx.label, "".join([e + "\n" for _, e in errs]))))
+    if failed:
+        for _, f in failed[:-1]:
+            ctx.report("info", f)
+        fatal(ctx, sorted({c: True for codes, _ in failed for c in codes}.keys()), failed[-1][1])
+    for d in rule.private(RESOLVED_KEY) or []:
+        deps[d] = True
+    if cfg["pyi_deps"]:
+        rule.set_attr("deps", sorted(deps.keys()) or None)
+        rule.set_attr("pyi_deps", sorted(pyi.keys()) or None)
+    else:
+        combined = dict(deps)
+        combined.update(pyi)
+        rule.set_attr("deps", sorted(combined.keys()) or None)
+
+_RESOLVE_ATTRS = ["deps", "pyi_deps", "pyi_srcs"]
+
+python = generate.language(
+    name = LANG,
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = PY_BINARY,
+            loaded_from = "@rules_python//python:defs.bzl",
+            match_attrs = ["srcs"],
+            non_empty = ["deps", "main", "srcs"],
+            mergeable = ["srcs", "imports"],
+            resolve = _RESOLVE_ATTRS,
+        ),
+        generate.kind(
+            name = PY_LIBRARY,
+            loaded_from = "@rules_python//python:defs.bzl",
+            match_attrs = ["srcs"],
+            non_empty = ["deps", "srcs"],
+            mergeable = ["srcs"],
+            resolve = _RESOLVE_ATTRS,
+        ),
+        generate.kind(
+            name = PY_TEST,
+            loaded_from = "@rules_python//python:defs.bzl",
+            non_empty = ["deps", "main", "srcs"],
+            mergeable = ["srcs"],
+            resolve = _RESOLVE_ATTRS,
+        ),
+        generate.kind(
+            name = PY_PROTO_LIBRARY,
+            loaded_from = "@protobuf//bazel:py_proto_library.bzl",
+            non_empty = ["deps"],
+            resolve = ["deps"],
+        ),
+    ],
+    directives = DIRECTIVES,
+    sources = {"py": generate.match.extensions(".py")},
+    extract = {
+        "module": generate.extract.python_module(filter = "*.py"),
+        "init": generate.extract.raw(filter = LIBRARY_ENTRYPOINT),
+        "manifest": generate.extract.yaml_document(filter = "*.yaml"),
+    },
+    configure = _configure,
+    generate_rules = _generate_rules,
+    imports = _imports,
+    resolve = _resolve,
+)

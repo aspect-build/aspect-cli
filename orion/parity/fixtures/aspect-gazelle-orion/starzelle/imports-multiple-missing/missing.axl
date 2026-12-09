@@ -1,0 +1,18 @@
+"""A `collect_all` of every provider of `no-such-symbol`, which nothing provides."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.add("collect_all", "all-widgets", attrs = {"srcs": [generate.Import("demo", "no-such-symbol", multiple = True)]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_missing = generate.language(
+    name = "multiple_missing",
+    api = 0,
+    kinds = [generate.kind(name = "collect_all", loaded_from = "@multiple-missing-test//:rules.bzl", resolve = ["srcs"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,24 @@
+load("@\x72ules_cc//cc:defs.bzl", "cc_library")
+
+T = "%\336s-%d" % (
+    # keep
+    "x",  # c80
+    1,
+)
+
+# keep
+cc_library(
+    name =  # keep
+        "lib",  # keep
+    srcs = [
+        "a.cc",
+        "b.cc",
+        "c.cc",
+    ],
+)
+
+call(
+    1,
+    *ARGS,
+    **KWARGS
+)

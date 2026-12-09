@@ -1,0 +1,12 @@
+# aspect:test_glob_srcs glob *.txt
+
+glob_lib(
+    name = "lib",
+    srcs = glob(["*.txt"]) + [
+        "a.txt",  # keep
+        "//duplicate:b.txt",  # keep
+        "missing.txt",  # keep
+        ":gen",  # keep
+        "stale.txt",
+    ],
+)

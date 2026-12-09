@@ -1,0 +1,9 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# A kept rule keeps its kind and every attribute.
+
+ts_project(
+    name = "keep_rule_tests",
+    testonly = True,
+    srcs = ["old.spec.ts"],
+)  # keep

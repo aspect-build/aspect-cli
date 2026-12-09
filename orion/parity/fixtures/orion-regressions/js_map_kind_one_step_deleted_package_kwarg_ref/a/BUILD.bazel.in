@@ -1,0 +1,12 @@
+load("//:macros.bzl", "with_rule")
+load("//:my.bzl", "my_ts")
+
+with_rule(
+    name = "b",
+    rule = my_ts,
+)
+
+my_ts(
+    name = "a",
+    srcs = ["lib.ts"],
+)

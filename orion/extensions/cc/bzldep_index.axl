@@ -1,0 +1,5 @@
+"""gazelle_cc's built-in index of the headers Bazel Central Registry modules provide, header include path to label: `language/cc/bzldep-index.json` of gazelle_cc 0.6.0 (commit 50dbcbcfd919, Apache 2.0; sha256 2541ec16d0afb8c33639e647a5cb704d7d2cc7dffb3f46f190c3e048ed641e37), every entry kept, in key order, in `bzldep_index.json`. `# gazelle:cc_use_builtin_bzlmod_index` turns it off. A data file, so a run reads it only when resolution first falls back to it."""
+
+load("@aspect//generate/api.axl", "generate")
+
+BZLMOD_INDEX = generate.data_file("./bzldep_index.json")

@@ -1,0 +1,10 @@
+# A separate generation test for each tests/* test case
+[
+	gazelle_generation_test(
+        name = "%s_test" % test_workspace.replace("/WORKSPACE", ""),
+	    dir = test_workspace.replace("/WORKSPACE", ""),
+        gazelle_binary = ":gazelle_kotlin_test_binary",
+	)
+    for test_workspace in glob(["*/WORKSPACE",])
+]
+type Pair[K, V] = dict[K, list[V]] | None

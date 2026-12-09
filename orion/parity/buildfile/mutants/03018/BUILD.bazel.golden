@@ -1,0 +1,49 @@
+load("""@aspect_rules_ts//ts:defs.bzl""", "ts_project", "ts_project\"")
+
+﻿
+# gazelle:js_files pos *.po.ts
+# gazelle:js_test_files e2e *.e2e.ts
+
+ts_project(
+    name = "groups_add_remove_rules",
+    srcs =  # c131
+        ["main.ts"],
+)
+
+def f(
+        a,
+        *args,  #
+        b = 1,
+        **kwargs):
+    """Docstring.
+
+    More.
+    """
+    if a:
+        pass
+    elif b:  # elif
+        return
+    else:
+        # else comment
+        for x in args:
+            if x:
+                continue
+            break
+    return kwargs
+
+L = [
+    "b",
+    r"a",
+] + [
+    # tail
+    "d",
+    "c",  #
+]
+
+ts_project(
+    name = "groups_add_remove_rules_tests",
+    testonly = True,
+    srcs = [
+        "main.spec.ts",  # c630
+    ],
+)

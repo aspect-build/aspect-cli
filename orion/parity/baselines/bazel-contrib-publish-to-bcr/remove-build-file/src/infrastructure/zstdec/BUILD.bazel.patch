@@ -1,0 +1,19 @@
+--- a/src/infrastructure/zstdec/BUILD.bazel
++++ b/src/infrastructure/zstdec/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("//bazel/ts:defs.bzl", "ts_project")
++load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+ 
+ ts_project(
+     name = "zstdec",
+@@ -6,10 +6,6 @@
+     allow_js = True,
+     source_map = True,
+     tsconfig = "//:tsconfig",
+-    visibility = [
+-        "//src:__pkg__",
+-        "//src/domain:__subpackages__",
+-    ],
+     deps = [
+         "//:node_modules/@types/node",
+         "//:node_modules/fzstd",

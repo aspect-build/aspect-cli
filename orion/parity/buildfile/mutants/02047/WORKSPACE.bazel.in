@@ -1,0 +1,24 @@
+  # note
+
+npm_link_all_packages(name = "node_modules"  # note
+# 
+)
+load("@aspect_rules_js//npm:defs.bzl", "npm_package")
+
+npm_package(
+    name = "pkg",
+    srcs = [
+            # TODO: x
+        # keep sorted
+            "//exports-js/lib2:tsc"  # keep
+,  # #
+
+"package.json",
+        "//exports-js/lib:tsc",
+        "//exports-js/bin:tsc",
+    ],
+    visibility  # keep
+ = ["//:__pkg__"],
+# #
+)
+        # c16

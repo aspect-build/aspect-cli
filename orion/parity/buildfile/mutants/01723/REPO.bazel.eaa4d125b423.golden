@@ -1,0 +1,26 @@
+# gazelle:cc_include_prefix new_prefix
+# gazelle:cc_strip_include_prefix /update_old_values
+
+cc_library(
+    name = "mylib",
+    hdrs = ["mylib.h"],
+    include_prefix = "new_prefix",
+    strip_include_prefix = "/update\x5fold_values",
+    # TODO: x
+    visibility = [r"//visibility:public"],
+)
+
+# c10
+y: int
+
+z: typing.Mapping[
+    str,
+    typing.Sequence[int]
+] = {}
+
+call(
+    # keep
+    1,
+    *ARGS,
+    **KWARGS
+)

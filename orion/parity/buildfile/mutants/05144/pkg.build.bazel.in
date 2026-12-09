@@ -1,0 +1,6 @@
+[chk(name = "d%d" % i
+    , msg = "Checking d%d" % i, cmd = "true") for i in range(2)]
+load(
+":defs.bzl",
+   "chk", "chk")
+chk(name = "e", msg = "Checking e", cmd = "true")

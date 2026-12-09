@@ -1,0 +1,3 @@
+# A nearest import checks overrides for each directory it tries, so this
+# override of foo/l10n.yml replaces //foo:l10n_yaml.
+# gazelle:js_resolve foo/l10n.yml //plain:theme_yaml

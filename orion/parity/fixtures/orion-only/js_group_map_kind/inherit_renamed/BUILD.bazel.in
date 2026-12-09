@@ -1,0 +1,2 @@
+# The tests group is renamed here; the root's mapping still applies to it.
+# gazelle:js_tests_naming_convention {dirname}_unit

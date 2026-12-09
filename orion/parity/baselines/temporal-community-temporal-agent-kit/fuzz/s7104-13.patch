@@ -1,0 +1,22 @@
+--- a/python/tests/state/BUILD.bazel
++++ b/python/tests/state/BUILD.bazel
+@@ -2,19 +2,6 @@
+ load("//bazel:pytest.bzl", "agent_kit_pytest_test")
+ 
+ py_library(
+-    name = "bench_state",
+-    srcs = ["bench_state.py"],
+-    imports = ["../.."],
+-    visibility = ["//:__subpackages__"],
+-    deps = [
+-        ":models",
+-        ":support",
+-        "//python/temporal_agent_kit/state:__init__",
+-        "@pypi//pytest",
+-    ],
+-)
+-
+-py_library(
+     name = "models",
+     srcs = ["models.py"],
+     imports = ["../.."],

@@ -1,0 +1,18 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "glob_only_existing",
+    srcs = [
+        "a.go",
+        "b.go",
+    ],
+    embedsrcs = glob(["*.txt"]),
+    importpath = "example.com/m/glob_only_existing",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "glob_only_existing_test",
+    srcs = ["a_test.go"],
+    embed = [":glob_only_existing"],
+)

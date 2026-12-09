@@ -1,0 +1,2 @@
+aspect-gazelle: could not parse directive: fuzz!
+	expected gazelle:resolve source-language [import-language] import-string label

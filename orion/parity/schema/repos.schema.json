@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aspect-build/aspect-cli/orion/parity/schema/repos.schema.json",
+  "title": "Orion parity tier-2 repositories",
+  "description": "Open-source repositories whose CI enforces their BUILD generator, each pinned at a commit where that check passed. crates/orion-parity validates it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repos"],
+  "properties": {
+    "repos": {"type": "array", "items": {"$ref": "#/$defs/repo"}}
+  },
+  "$defs": {
+    "repo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "url", "commit", "languages", "generator", "evidence", "size"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[^/]+$", "description": "Unique; the prefix of the repository's tier-2 case ids."},
+        "url": {"type": "string", "pattern": "^https://"},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "languages": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "generator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reference", "version", "command"],
+          "properties": {
+            "reference": {"type": "string", "minLength": 1, "description": "Reference id as in corpus.json."},
+            "version": {"type": "string", "description": "The generator version the repository pins."},
+            "command": {"type": "string", "minLength": 1, "description": "The check-mode command its CI runs."}
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workflow", "job", "run_url", "check_conclusion"],
+          "properties": {
+            "workflow": {"type": "string"},
+            "job": {"type": "string"},
+            "run_url": {"type": "string", "pattern": "^https://"},
+            "check_conclusion": {"const": "success", "description": "From the GitHub checks API."}
+          }
+        },
+        "size": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["build_files", "source_files"],
+          "properties": {
+            "build_files": {"type": "integer", "minimum": 0},
+            "source_files": {"type": "integer", "minimum": 0}
+          }
+        },
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "holdout": {"type": "boolean", "default": false}
+      }
+    }
+  }
+}

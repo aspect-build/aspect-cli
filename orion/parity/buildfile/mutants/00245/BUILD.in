@@ -1,0 +1,5 @@
+"""
+Replace a parent tsconfig (without extending)
+"""
+def k() -> None: pass
+# after a one-line def

@@ -1,0 +1,3 @@
+-build_file_name=BUILD.old
+-go_prefix=example.com/repo
+-repo_root=.

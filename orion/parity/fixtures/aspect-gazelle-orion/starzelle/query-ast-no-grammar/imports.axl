@@ -1,0 +1,40 @@
+"""An `x_lib` per `.ts` file, with `deps` from its `import` statements read with the `typescript` grammar."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.ts:
+        stem = src.path[:src.path.rindex(".")]
+        ctx.targets.add(
+            "x_lib",
+            paths.base(stem) + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [generate.Import("x", m.captures["imp"][0].text, src = src.path) for m in src.extracted.imports],
+            },
+            provides = [generate.Symbol("x", stem)],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+ast_no_grammar_test = generate.language(
+    name = "ast_no_grammar_test",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "x_lib",
+            loaded_from = "@deps-test//my:rules.bzl",
+            mergeable = ["srcs"],
+            resolve = ["deps"],
+        ),
+    ],
+    sources = {"ts": generate.match.extensions(".ts")},
+    extract = {
+        "imports": generate.extract.ast("typescript", "(import_statement (string (string_fragment) @imp))", filter = "*.ts"),
+    },
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

@@ -1,0 +1,15 @@
+x = [
+    1,  # 
+
+    # trailing comment in list
+
+]
+
+filegroup(
+
+    name
+ =
+         """rules_conflicting_name_nojs"""
+  ,
+        
+)

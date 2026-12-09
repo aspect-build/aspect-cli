@@ -1,0 +1,11 @@
+"""Module docstring."""
+
+# gazelle:js disabled
+
+# Generated .ts - should be importable despite no generated ts_project()
+genrule(
+            cmd  # 
+   =   "echo 'export c\x6fnst d1 = 5' > $@",
+      outs = ['d\061.ts',],
+    name = r"gen-d",   
+)

@@ -1,0 +1,50 @@
+"""Pinned builds of the reference BUILD file generators for the Orion parity harness.
+
+Every pin here is also listed in versions.json, which build.sh keys its cache on, so a
+re-pin updates both. A cold build.sh run fails if they disagree on any pin that decides
+generator output: module versions, the resolved buildtools and the prebuilt binaries.
+"""
+
+module(name = "orion_parity_reference")
+
+bazel_dep(name = "gazelle", version = "2.0.0-beta.2", repo_name = "bazel_gazelle")
+bazel_dep(name = "rules_go", version = "0.59.0", repo_name = "io_bazel_rules_go")
+bazel_dep(name = "bazel_skylib_gazelle_plugin", version = "1.9.2")
+bazel_dep(name = "rules_python_gazelle_plugin", version = "2.5.2")
+bazel_dep(name = "gazelle_cc", version = "0.6.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.download(version = "1.24.12")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+# The aspect-gazelle prebuilt release binaries, prebuilt-v0.0.30 (commit 310e3c84).
+
+http_file(
+    name = "aspect_gazelle_darwin_amd64",
+    executable = True,
+    sha256 = "6dc53bea3ee02c7ed84548feab21f4f6fbffc845c2691f195964d7ac17afe3d6",
+    urls = ["https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-darwin_amd64"],
+)
+
+http_file(
+    name = "aspect_gazelle_darwin_arm64",
+    executable = True,
+    sha256 = "d9a8e3f0c0c8ec0c21cfeb23f10f66400931d20dbb1d65205f88127343880421",
+    urls = ["https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-darwin_arm64"],
+)
+
+http_file(
+    name = "aspect_gazelle_linux_amd64",
+    executable = True,
+    sha256 = "febf9de2244e4250c02593f6f1eeb7f5407696a094eeac5063dfb278c2892b83",
+    urls = ["https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-linux_amd64"],
+)
+
+http_file(
+    name = "aspect_gazelle_linux_arm64",
+    executable = True,
+    sha256 = "1fbdf32b83a9e5263e6abbf73a232b270e9fec7b571643005082439a3b0b02da",
+    urls = ["https://github.com/aspect-build/aspect-gazelle/releases/download/prebuilt-v0.0.30/aspect_gazelle-linux_arm64"],
+)

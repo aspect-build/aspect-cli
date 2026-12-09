@@ -1,0 +1,16 @@
+"""An `x_lib` per `.txt` file whose attributes are the file's extraction results, a struct rather than a dict, which fails the run."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.txt:
+        ctx.targets.add("x_lib", "bad", attrs = src.extracted)
+
+bad_attrs_test = generate.language(
+    name = "bad_attrs_test",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "@deps-test//my:rules.bzl")],
+    sources = {"txt": generate.match.extensions(".txt")},
+    extract = {"q": generate.extract.raw()},
+    generate_rules = _generate_rules,
+)

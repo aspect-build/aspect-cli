@@ -1,0 +1,21 @@
+--- /dev/null
++++ b/hello/js/helper0js/BUILD.bazel
+@@ -0,0 +1,8 @@
++ts_project(
++    name = "helper0js",
++    srcs = [
++        "index.ts",
++    ],  # keep
++    assets = [
++    ],
++)
+--- /dev/null
++++ b/hello/js/helper0js/a0.ts
+--- /dev/null
++++ b/hello/js/helper0js/data.json
+--- /dev/null
++++ b/hello/js/helper0js/index.ts
+@@ -0,0 +1,1 @@
++import "./data.json";
+--- /dev/null
++++ b/hello/js/helper0js/types.d.ts

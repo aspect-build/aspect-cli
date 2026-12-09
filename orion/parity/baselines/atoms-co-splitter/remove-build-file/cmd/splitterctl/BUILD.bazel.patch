@@ -1,0 +1,14 @@
+--- a/cmd/splitterctl/BUILD.bazel
++++ b/cmd/splitterctl/BUILD.bazel
+@@ -2,10 +2,7 @@
+ 
+ go_library(
+     name = "splitterctl_lib",
+-    srcs = glob(
+-        ["*.go"],
+-        exclude = ["*_test.go"],
+-    ),
++    srcs = ["main.go"],
+     importpath = "go.atoms.co/splitter/cmd/splitterctl",
+     visibility = ["//visibility:private"],
+     deps = ["//cmd/splitterctl/cmd"],

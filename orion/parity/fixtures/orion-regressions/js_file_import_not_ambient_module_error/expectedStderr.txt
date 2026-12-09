@@ -1,0 +1,3 @@
+aspect-gazelle: Error running gazelle: Failed to validate dependencies for target "//:root":
+
+Import "./lib/thing" from "main.ts" is an unknown js dependency

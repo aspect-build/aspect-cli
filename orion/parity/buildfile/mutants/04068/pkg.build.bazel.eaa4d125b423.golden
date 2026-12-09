@@ -1,0 +1,15 @@
+for (a, b) in c:
+    pass
+
+go_library(
+    name = "go_default_library",
+    srcs = ["main.go"],
+    importpath = "golang.org/x/tools/cmd/guru/testdata/src/reflection",
+    visibility = ["//visibility:private"] + ["//visibility:private"],
+)
+
+go_binary(
+    name = "reflection",
+    embed = [":go_default_library"],
+    visibility = ["//visibility:public"],
+)

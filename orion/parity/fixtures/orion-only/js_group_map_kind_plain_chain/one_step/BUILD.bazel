@@ -1,0 +1,2 @@
+# ts_project is my_ts from here down.
+# gazelle:map_kind ts_project my_ts //:my.bzl

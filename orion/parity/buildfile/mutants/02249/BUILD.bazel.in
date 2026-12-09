@@ -1,0 +1,13 @@
+
+# gazelle:js_tsconfig enabled
+
+ts_config(
+    name = "tsconfig", # c66
+    src = "tsconfig.json",
+    visibility  # c103
+ = [":__subpackages__"]  # keep
+, deps  # note
+ = ["//:t-node",],
+)
+V = not A and (B or C) and D in E and F not in G    # keep
+load("@aspect_rules_ts//ts:defs.bzl", "ts_config")    # #

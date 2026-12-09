@@ -1,0 +1,12 @@
+# index.ts was added, so this target becomes a ts_project and logo.svg moves
+# from its srcs to its assets.
+
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "was_js_library",
+    srcs = [
+        "index.d.ts",
+        "logo.svg",
+    ],
+)

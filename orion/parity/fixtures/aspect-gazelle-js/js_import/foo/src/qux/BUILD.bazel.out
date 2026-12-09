@@ -1,0 +1,14 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# A local declaration adds to the inherited one, so this target depends on
+# both //foo:l10n_yaml and plain/theme.yml.
+# gazelle:js_import ../../../plain/theme.yml
+
+ts_project(
+    name = "qux",
+    srcs = ["q.ts"],
+    deps = [
+        "//foo:l10n_yaml",
+        "//plain:theme_yaml",
+    ],
+)

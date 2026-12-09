@@ -1,0 +1,12 @@
+filegroup( srcs  # #
+# TODO: x
+    # note
+ = [
+        'c.txt\'', SOME_LIST, 'b.txt',
+    ]  # keep
+,  # #
+
+    name = "all-files\\"  # keep
+,
+    # #
+)

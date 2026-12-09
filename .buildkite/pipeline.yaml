@@ -1,5 +1,8 @@
+# The orion branch runs only the Orion jobs in GitHub Actions, so every step
+# here is skipped on it.
 steps:
   - key: runner-smoke
+    if: build.branch != "orion"
     label: ":aspect: Workflows Runner Smoke Test"
     agents:
       queue: aspect-default
@@ -50,6 +53,7 @@ steps:
         val=$$(printenv "$$var") && echo "  $$var=$$val" || true
       done
   - key: pre-build
+    if: build.branch != "orion"
     label: ":aspect: Pre-build CLI"
     agents:
       queue: aspect-default
@@ -60,6 +64,7 @@ steps:
           limit: 1
     command: echo ".buildkite/hooks/pre-command builds and uploads CLI to remote cache"
   - key: axl-tests
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":aspect: AXL Tests"
@@ -167,6 +172,7 @@ steps:
       # harmless here.
       $$LAUNCHER tests axl
   - key: bazelrc-e2e
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":bazel: bazelrc e2e (no server restart)"
@@ -212,6 +218,7 @@ steps:
   # Models the legacy Rosetta `buildifier` task using a Starlark-only
   # `format_multirun` target — see https://aspect.build/docs/cli/migration/buildifier
   - key: buildifier-task
+    if: build.branch != "orion"
     label: ":aspect: Buildifier Task"
     depends_on:
       - pre-build
@@ -228,6 +235,7 @@ steps:
       ASPECT_DEBUG=1 aspect buildifier --task:name buildifier-bk-debug
       aspect buildifier --task:name buildifier-bk
   - key: format-task
+    if: build.branch != "orion"
     label: ":aspect: Format Task"
     depends_on:
       - pre-build
@@ -246,6 +254,7 @@ steps:
       ASPECT_DEBUG=1 aspect format --task:name format-bk-debug
       aspect format --task:name format-bk
   - key: gazelle-task
+    if: build.branch != "orion"
     label: ":aspect: Gazelle Task"
     depends_on:
       - pre-build
@@ -262,6 +271,7 @@ steps:
       ASPECT_DEBUG=1 aspect gazelle --task:name gazelle-bk-debug
       aspect gazelle --task:name gazelle-bk
   - key: gazelle-from-source-task
+    if: build.branch != "orion"
     label: ":aspect: Gazelle Task (from-source)"
     depends_on:
       - pre-build
@@ -287,6 +297,7 @@ steps:
       ASPECT_DEBUG=1 aspect gazelle --gazelle-target=//tools/gazelle:gazelle_from_source --config=pure_go --task:name gazelle-from-source-bk-debug
       aspect gazelle --gazelle-target=//tools/gazelle:gazelle_from_source --config=pure_go --task:name gazelle-from-source-bk
   - key: build-task
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":aspect: Build Task"
@@ -303,6 +314,7 @@ steps:
       ASPECT_DEBUG=1 aspect build --task:name build-bk-debug
       aspect build --task:name build-bk
   - key: test-task
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":aspect: Test Task"
@@ -329,6 +341,7 @@ steps:
   # warning path in --coverage-report / --coverage-tool rather than an LCOV
   # payload.
   - key: test-flags-task
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":aspect: Test Task – new flags"
@@ -373,6 +386,7 @@ steps:
         //examples/test_states:always_pass
       rm -f $$REPORT
   - key: lint-task
+    if: build.branch != "orion"
     depends_on:
       - pre-build
     label: ":aspect: Lint Task"
@@ -400,7 +414,7 @@ steps:
   # into ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS. Non-UI builds skip the
   # input entirely so webhook/PR builds aren't blocked.
   - key: force-targets-input
-    if: build.source == "ui"
+    if: build.source == "ui" && build.branch != "orion"
     input: ":package: Delivery: force-target overrides (optional)"
     fields:
       - text: FORCE_TARGETS
@@ -416,6 +430,7 @@ steps:
         # lookaround, so that is what keeps `//a//b` from matching as two labels.
         format: ^\s*(?:(?:@{1,2}[\w.~-]*)?\/\/(?:[\w.@-]+\/)*[\w.@-]*(?::(?:[\w\[\]!%@^"#\$&'()*+,;<=>?{|}~.-]+\/)*[\w\[\]!%@^"#\$&'()*+,;<=>?{|}~.-]*)?(?:\s+|$))*$
   - key: delivery-task
+    if: build.branch != "orion"
     label: ":package: Delivery Task"
     # .aspect/config.axl keeps this repo's delivery state in Aspect Cloud; the
     # setup-aspect plugin logs in with the token.

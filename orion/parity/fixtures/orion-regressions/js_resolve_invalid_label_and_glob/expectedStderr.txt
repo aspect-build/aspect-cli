@@ -1,0 +1,1 @@
+aspect-gazelle: Error running gazelle: invalid label for directive "js_resolve": //: - label parse error: name has invalid characters: "//a:b:c"

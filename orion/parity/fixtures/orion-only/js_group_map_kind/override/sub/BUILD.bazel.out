@@ -1,0 +1,7 @@
+load("//tools:vitest.bzl", "vitest_test")
+
+vitest_test(
+    name = "sub_tests",
+    testonly = True,
+    srcs = ["sub.spec.ts"],
+)

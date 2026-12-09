@@ -1,0 +1,57 @@
+--- a/snapshots/go/cmd/snapshots/BUILD.bazel
++++ b/snapshots/go/cmd/snapshots/BUILD.bazel
+@@ -1,5 +1,26 @@
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++PLATFORMS = [
++    ("linux", "amd64"),
++    ("linux", "arm64"),
++    ("darwin", "amd64"),
++    ("darwin", "arm64"),
++]
++
++[
++    go_binary(
++        name = "snapshots-{goos}-{goarch}".format(
++            goarch = goarch,
++            goos = goos,
++        ),
++        embed = [":snapshots_lib"],
++        goarch = goarch,
++        goos = goos,
++        visibility = ["//visibility:public"],
++    )
++    for (goos, goarch) in PLATFORMS
++]
++
+ go_library(
+     name = "snapshots_lib",
+     srcs = [
+@@ -35,27 +56,6 @@
+     embed = [":snapshots_lib"],
+     visibility = ["//visibility:public"],
+ )
+-
+-PLATFORMS = [
+-    ("linux", "amd64"),
+-    ("linux", "arm64"),
+-    ("darwin", "amd64"),
+-    ("darwin", "arm64"),
+-]
+-
+-[
+-    go_binary(
+-        name = "snapshots-{goos}-{goarch}".format(
+-            goarch = goarch,
+-            goos = goos,
+-        ),
+-        embed = [":snapshots_lib"],
+-        goarch = goarch,
+-        goos = goos,
+-        visibility = ["//visibility:public"],
+-    )
+-    for (goos, goarch) in PLATFORMS
+-]
+ 
+ go_test(
+     name = "snapshots_test",

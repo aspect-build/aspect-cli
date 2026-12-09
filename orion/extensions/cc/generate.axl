@@ -1,0 +1,512 @@
+"""The C/C++ language's rule generation: a port of gazelle_cc's `language/cc/generate.go` and `proto.go` (Apache 2.0).
+
+`generate_rules` classifies the directory's C and C++ files, groups them by the
+`cc_group` mode, and emits `cc_binary` rules for files with `main`,
+`cc_library` rules for the groups, `cc_test` rules for tests, and
+`cc_proto_library` and `cc_grpc_library` rules for the `proto_library` rules
+the proto language generated. Each rule's includes travel as private data
+for `resolve`: `_imports` (`hdr` and `src` include lists), `_existing_deps`
+(the deps of the existing rule it replaces, absolute), `_test_runner` (the
+library with `main` a unit test links) and `_repo_name`.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/labels.axl", "labels")
+load("@aspect//generate/paths.axl", "paths")
+load("./config.axl", "config")
+load("./fileinfo.axl", "fileinfo")
+load("./groups.axl", "groups")
+
+CC_RULE_KINDS = ["cc_library", "cc_shared_library", "cc_static_library", "cc_import", "cc_binary", "cc_test"]
+
+IMPORTS_KEY = "_imports"
+EXISTING_DEPS_KEY = "_existing_deps"
+TEST_RUNNER_KEY = "_test_runner"
+REPO_NAME_KEY = "_repo_name"
+PROTO_HEADERS_KEY = "_proto_headers"
+
+def _go_list(values: list[str]) -> str:
+    return "[" + " ".join(values) + "]"
+
+def attr_strings(rule: generate.Rule, key: str) -> list[str]:
+    """Gazelle's `AttrStrings`: the strings of a list expression, whatever else it holds, or nothing."""
+    value = rule.expr(key)
+    if type(value) == "generate.Expr":
+        value = value.list
+    if type(value) != "list":
+        return []
+    return [v for v in value if type(v) == "string"]
+
+def resolve_kind(ctx: typing.Any, kind: str) -> str:
+    """`resolveCCRuleKind`: the kind an `alias_kind` wraps or a `map_kind` maps from, else the kind itself."""
+    aliased = ctx.alias_kind(kind)
+    if aliased != None:
+        return aliased
+    for k in CC_RULE_KINDS + ["cc_proto_library", "cc_grpc_library"]:
+        if k != kind and ctx.map_kind(k) == kind:
+            return k
+    return kind
+
+def _has_default_visibility(build_file: generate.BuildFile | None) -> bool:
+    if build_file == None:
+        return False
+    for rule in build_file.rules:
+        if rule.kind == "package" and "default_visibility" in rule.attrs:
+            return True
+    return False
+
+def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any]) -> bool:
+    """`shouldSkipSubdirectory`: a subdirectory without a BUILD file whose files a parent's `subdirectory` grouping takes."""
+    if ctx.rel == "" or cfg["group"] != "subdirectory" or ctx.build_file != None or ctx.other_gen:
+        return False
+    name = paths.base(ctx.rel)
+    return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
+
+def _subdir_kind(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
+    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all; a subdirectory with a BUILD file is a package of its own."""
+    if cfg["group"] != "subdirectory":
+        return ""
+    d = ctx.dir(paths.join(ctx.rel, subdir))
+    if d != None and [f for f in d.regular if f in cfg["build_file_names"]]:
+        return ""
+    kinds = []
+    if config.matches_src(cfg, subdir):
+        kinds.append("src")
+    if config.matches_include(cfg, subdir):
+        kinds.append("include")
+    if config.matches_test(cfg, subdir):
+        kinds.append("test")
+    if len(kinds) > 1:
+        ctx.report("info", "gazelle_cc: directory %s matches more than one of the cc_subdirectory_srcs, cc_subdirectory_hdrs, cc_subdirectory_test patterns. Make sure the patterns are unambiguous." % paths.join(ctx.rel, subdir))
+        return ""
+    return kinds[0] if kinds else ""
+
+def _collect_file_infos(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any]) -> list[dict[str, typing.Any]]:
+    """`collectFileInfos`: the directory's C and C++ files, and in `subdirectory` grouping those of the subdirectories it takes. A parse error, after the file's absolute path, is logged under `cc_parsing_errors warn` and reported at severity `failing` under `error`, as gazelle_cc's `handleReportedError` collects it for `AfterResolvingDeps`; the core logs those together after `on_finish`."""
+    envs = config.platform_envs(cfg)
+    infos = []
+
+    def add(name, info, subdir_kind):
+        if info == None:
+            return
+        path = paths.join(cfg["repo_root"], ctx.rel, name)
+        for e in info.errors:
+            if cfg["parsing_errors"] == "warn":
+                ctx.report("info", path + ":" + e, code = "source-parse-error")
+            elif cfg["parsing_errors"] == "error":
+                ctx.report("failing", "  " + path + ":" + e, code = "source-parse-error")
+        infos.append(fileinfo.file_info(cfg, envs, ctx.rel, name, info, subdir_kind))
+
+    extracted = {s.path: s.extracted.info for s in ctx.sources.cc}
+    for name in ctx.files.regular:
+        if fileinfo.is_cc_file(name) and name in extracted:
+            add(name, extracted[name], "")
+    if cfg["group"] == "subdirectory":
+        for subdir in ctx.files.subdirs:
+            kind = _subdir_kind(ctx, cfg, subdir)
+            if kind == "":
+                continue
+            d = ctx.dir(paths.join(ctx.rel, subdir))
+            if d == None:
+                continue
+            for name in d.regular:
+                if fileinfo.is_cc_file(name):
+                    add(paths.join(subdir, name), ctx.extract("info", paths.join(ctx.rel, subdir, name)), kind)
+    return infos
+
+def _rels_to_index(cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]]) -> list[str]:
+    """`listRelsToIndex`: the directories `cc_search` maps each include's directory to."""
+    rels = {}
+    for fi in infos:
+        for inc in fi["includes"]:
+            if inc["path"].startswith("/"):
+                continue
+            d = paths.dir(inc["path"])
+            if d == ".":
+                d = ""
+            for strip, prefix in cfg["search"]:
+                rels[groups.transform_include_path("", strip, prefix, d)] = True
+    return sorted(rels.keys())
+
+def _rules_info(ctx: generate.GenerateRulesContext) -> struct:
+    """`extractRulesInfo`: the existing rules by name, the sources assigned to each C/C++ rule, and the rule each file's group was assigned to."""
+    defined = {}
+    sources = {}
+    assignment = {}
+    if ctx.build_file != None:
+        for rule in ctx.build_file.rules:
+            defined[rule.name] = rule
+            kind = resolve_kind(ctx, rule.kind)
+            files = []
+            if kind == "cc_library":
+                files = attr_strings(rule, "srcs") + attr_strings(rule, "hdrs")
+            elif kind in ["cc_binary", "cc_test"]:
+                files = attr_strings(rule, "srcs")
+            for f in files:
+                sources.setdefault(rule.name, {})[f] = True
+                assignment[fileinfo.group_id(f)] = rule.name
+    return struct(
+        defined = defined,
+        sources = sources,
+        assignment = assignment,
+        gen_files = {f: True for f in ctx.files.generated},
+    )
+
+def _all_rule_deps(ctx: generate.GenerateRulesContext, rule: generate.Rule) -> list[str]:
+    """`getAllRuleDeps`: the rule's `implementation_deps` and `deps`, as gazelle_cc compares labels: a relative one in this package of this repository."""
+    out = {}
+    for d in attr_strings(rule, "implementation_deps") + attr_strings(rule, "deps"):
+        l = labels.parse(d)
+        if l == None:
+            continue
+        if l.relative:
+            out[label_key(ctx.repo_name, ctx.rel, l.name)] = True
+        else:
+            out[label_key(l.repo, l.pkg, l.name)] = True
+    return sorted(out.keys())
+
+def label_key(repo: str, pkg: str, name: str) -> str:
+    """A label as gazelle_cc's `label.Label` values compare: by repository, package and name."""
+    return "%s\n%s\n%s" % (repo, pkg, name)
+
+def _new_rule(kind: str, name: str) -> dict[str, typing.Any]:
+    return {"kind": kind, "name": name, "attrs": {}, "private": {}}
+
+def _new_or_existing(ctx: generate.GenerateRulesContext, kind: str, name: str, group_count: int, info: struct) -> dict[str, typing.Any]:
+    """`newOrExistingRule`: a rule named after the existing rule it replaces, the only one of its kind when there is one group, else the one of its name."""
+    r = _new_rule(kind, name)
+    existing = [e for _, e in sorted(info.defined.items()) if resolve_kind(ctx, e.kind) == kind]
+    match = None
+    if len(existing) == 1 and group_count == 1:
+        match = existing[0]
+    else:
+        for e in existing:
+            if e.name == name:
+                match = e
+                break
+    if match != None:
+        r["name"] = match.name
+        r["private"][EXISTING_DEPS_KEY] = _all_rule_deps(ctx, match)
+    return r
+
+def _gen_files_in_rule(info: struct, r: dict[str, typing.Any]) -> tuple:
+    """`genFilesInRule`: the generated files the existing rule of the same name and kind lists in `srcs` and `hdrs`."""
+    existing = info.defined.get(r["name"])
+    if existing == None or existing.kind != r["kind"]:
+        return [], []
+    srcs = [f for f in attr_strings(existing, "srcs") if f in info.gen_files]
+    hdrs = [f for f in attr_strings(existing, "hdrs") if f in info.gen_files]
+    return srcs, hdrs
+
+def _has_rule(name: str, gen: list[dict[str, typing.Any]]) -> bool:
+    return len([r for r in gen if r["name"] == name]) > 0
+
+def _imports(rel: str, sources: list[dict[str, typing.Any]]) -> dict[str, typing.Any]:
+    """`extractImports`: the includes of the group's headers and of its other files, less those of files in the group."""
+    own = {}
+    for fi in sources:
+        own[paths.join(rel, fi["name"])] = True
+    hdr = []
+    src = []
+    for fi in sources:
+        out = hdr if fileinfo.is_header(fi["name"]) else src
+        for inc in fi["includes"]:
+            if not inc["system"] and (inc["path"] in own or paths.join(rel, inc["path"]) in own):
+                continue
+            out.append(inc)
+    return {"hdr": hdr, "src": src}
+
+def _set_visibility(ctx: generate.GenerateRulesContext, r: dict[str, typing.Any]) -> None:
+    """`setVisibilityIfNeeded`."""
+    if not _has_default_visibility(ctx.build_file):
+        r["attrs"]["visibility"] = ["//visibility:public"]
+
+def _split_into_groups(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]]) -> dict[str, dict[str, typing.Any]]:
+    """`splitSourcesIntoGroups`."""
+    if cfg["group"] == "unit":
+        return groups.by_units(ctx.rel, cfg["strip_include_prefix"], cfg["include_prefix"], infos)
+    name = ctx.rel or ctx.repo_name or ctx.dir_name
+    return {name: {"sources": infos, "depends_on": [], "sub_groups": []}}
+
+def _adjust_to_existing(src_groups: dict[str, dict[str, typing.Any]], info: struct) -> dict[str, list[str]]:
+    """`adjustToExistingRules`: each group renamed after (or merged into) the one existing rule its files were assigned to; the groups whose files several rules had."""
+    ambiguous = {}
+    for id in sorted(src_groups.keys()):
+        group = src_groups.get(id)
+        if group == None:
+            continue
+        assigned = {}
+        for fi in group["sources"]:
+            r = info.assignment.get(fileinfo.group_id(fi["name"]))
+            if r != None:
+                assigned[r] = True
+        names = sorted(assigned.keys())
+        if len(names) == 1:
+            if id != names[0]:
+                groups.rename_or_merge(src_groups, id, names[0])
+        elif len(names) > 1:
+            ambiguous[id] = names
+    return ambiguous
+
+def _squash_list(src: list[str], dst: list[str]) -> list[str]:
+    return sorted({s: True for s in src + dst}.keys())
+
+def _squash(existing: generate.Rule, r: dict[str, typing.Any]) -> bool:
+    """Gazelle's `SquashRules` of an existing rule into a new one: attributes it lacks copied, lists of strings joined; False when a value cannot be squashed."""
+    for key in existing.attrs:
+        if key == "name":
+            continue
+        value = existing.attr(key)
+        if key not in r["attrs"]:
+            r["attrs"][key] = value if type(value) != "generate.Expr" else existing.expr(key)
+            continue
+        dst = r["attrs"][key]
+        if type(dst) in ["string", "bool", "int"]:
+            continue
+        if type(dst) == "list" and type(value) == "list" and all([type(v) == "string" for v in dst + value]):
+            r["attrs"][key] = _squash_list(value, dst)
+            continue
+        return False
+    return True
+
+def _handle_ambiguous(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], info: struct, r: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple], group: dict[str, typing.Any], names: list[str]) -> bool:
+    """`handleAmbigiousRulesAssignment`: rules whose files now form one group merged into the new rule, or, under `cc_group_unit_cycles warn`, kept and resolved as they are. True when the new rule is to be generated."""
+    sources = sorted([fi["name"] for fi in group["sources"]])
+    if cfg["unit_cycles"] == "merge":
+        reason = "create a cyclic dependency" if cfg["group"] == "unit" else "are invalidating the 'cc_group directive' setting"
+        ctx.report("info", "Rules %s defined in %s %s, their sources %s would be merged into a single rule '%s'. To prevent automatic merging of rules set `# gazelle:cc_group_unit_cycles warn`" % (_go_list(sorted(names)), ctx.rel or ".", reason, _go_list(sources), r["name"]))
+        for name in names:
+            existing = info.defined[name]
+            if not _squash(existing, r):
+                ctx.report("info", "Failed to join rules %s and %s defining a cyclic dependency: could not squash expression" % (name, r["name"]))
+                return False
+            if name != r["name"] and r["name"] in group["sub_groups"]:
+                empty.append((existing.kind, existing.name))
+        return True
+    ctx.report("info", "Existing cc_library rules %s defined in %s form a cyclic dependency. Possible resolutions:\n  - Set `# gazelle:cc_group_unit_cycles merge` to automatically merge targets to avoid cyclic dependencies.\n  - Manually combine targets to avoid cyclic dependencies.\n  - Remove `#include`s from source files that cause cyclic dependencies: %s" % (_go_list(sorted(names)), ctx.build_file.path if ctx.build_file else "", _go_list([fi["name"] for fi in group["sources"]])))
+    for sub in group["sub_groups"]:
+        existing = info.defined.get(sub)
+        if existing == None:
+            continue
+        kept = _new_rule(existing.kind, existing.name)
+        for key in existing.attrs:
+            if key != "name":
+                kept["attrs"][key] = existing.expr(key)
+        files = info.sources.get(sub, {})
+        kept["private"][IMPORTS_KEY] = _imports(ctx.rel, [fi for fi in group["sources"] if fi["name"] in files])
+        gen.append(kept)
+    return False
+
+def _generate_binaries(ctx: generate.GenerateRulesContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> None:
+    """`generateBinaryRules`: a `cc_binary` for each file with `main`."""
+    src_groups = groups.identity([fi for fi in infos if fi["kind"] == fileinfo.BIN_SRC])
+    for id in sorted(src_groups.keys()):
+        group = src_groups[id]
+        r = _new_or_existing(ctx, "cc_binary", paths.base(id), len(src_groups), info)
+        gen_srcs, _ = _gen_files_in_rule(info, r)
+        r["attrs"]["srcs"] = gen_srcs + [fi["name"] for fi in group["sources"]]
+        r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
+        gen.append(r)
+
+def _generate_libraries(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, excluded: dict[str, bool], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
+    """`generateLibraryRules`: a `cc_library` for each group of headers and library sources."""
+    lib = [fi for fi in infos if fi["name"] not in excluded and fi["kind"] in [fileinfo.LIB_SRC, fileinfo.LIB_HDR]]
+    if not lib:
+        return
+    src_groups = _split_into_groups(ctx, cfg, lib)
+    ambiguous = _adjust_to_existing(src_groups, info)
+    for id in sorted(src_groups.keys()):
+        group = src_groups[id]
+        name = paths.base(id)
+        if _has_rule(name, gen):
+            name = name + "_lib"
+        r = _new_or_existing(ctx, "cc_library", name, len(src_groups), info)
+        names = ambiguous.get(id, [])
+        if len(names) > 1 and not _handle_ambiguous(ctx, cfg, info, r, gen, empty, group, names):
+            continue
+        srcs, hdrs = _gen_files_in_rule(info, r)
+        for fi in group["sources"]:
+            if fi["kind"] == fileinfo.LIB_SRC:
+                srcs.append(fi["name"])
+            elif fi["kind"] == fileinfo.LIB_HDR:
+                hdrs.append(fi["name"])
+        if srcs:
+            r["attrs"]["srcs"] = srcs
+        if hdrs:
+            r["attrs"]["hdrs"] = hdrs
+        _set_visibility(ctx, r)
+        if cfg["include_prefix"] != "":
+            r["attrs"]["include_prefix"] = cfg["include_prefix"]
+        if cfg["strip_include_prefix"] != "":
+            r["attrs"]["strip_include_prefix"] = cfg["strip_include_prefix"]
+        r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
+        gen.append(r)
+
+def _generate_tests(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]], empty: list[tuple]) -> None:
+    """`generateTestRules`: `cc_test` rules, and in `unit` grouping `cc_library` rules for the test files other tests include and for a single test runner with `main`."""
+    tests = [fi for fi in infos if fi["kind"] == fileinfo.TEST_SRC]
+    if not tests:
+        return
+    src_groups = _split_into_groups(ctx, cfg, tests)
+    ambiguous = _adjust_to_existing(src_groups, info)
+    test_libs = {}
+    runner_id = None
+    test_ids = []
+    if cfg["group"] in ["directory", "subdirectory"]:
+        test_ids = sorted(src_groups.keys())
+    else:
+        runners = []
+        plain = []
+        for id in sorted(src_groups.keys()):
+            group = src_groups[id]
+            for dep in group["depends_on"]:
+                test_libs[dep] = True
+            if [fi for fi in group["sources"] if fi["has_main"]]:
+                runners.append(id)
+            else:
+                plain.append(id)
+        plain = [id for id in plain if id not in test_libs]
+        if len(runners) == 1 and plain:
+            runner_id = runners[0]
+            test_libs[runner_id] = True
+            test_ids = plain
+        elif len(runners) > 1 and plain:
+            ctx.report("info", "gazelle_cc: found mixed test sources with and without main method signatures in %s, these cannot be handled by gazelle. Under `cc_group unit` each file would be treated as standalone test" % (ctx.rel or "."))
+            test_ids = plain + runners
+        else:
+            test_ids = plain + runners
+    runner_label = None
+    for id in sorted(test_libs.keys()):
+        group = src_groups.get(id)
+        if group == None:
+            continue
+        r = _new_or_existing(ctx, "cc_library", paths.base(id), len(src_groups), info)
+        if id == runner_id:
+            runner_label = ":" + r["name"]
+        srcs, hdrs = _gen_files_in_rule(info, r)
+        for fi in group["sources"]:
+            if fileinfo.is_header(fi["name"]):
+                hdrs.append(fi["name"])
+            else:
+                srcs.append(fi["name"])
+        if hdrs:
+            r["attrs"]["hdrs"] = hdrs
+        if srcs:
+            r["attrs"]["srcs"] = srcs
+        r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
+        gen.append(r)
+    for id in sorted(test_ids):
+        group = src_groups[id]
+        name = paths.base(id)
+        if not (name.endswith("test") or name.startswith("test")):
+            name = name + "_test"
+        if _has_rule(name, gen):
+            name = name + "_test"
+        r = _new_or_existing(ctx, "cc_test", name, len(src_groups), info)
+        names = ambiguous.get(id, [])
+        if names and not _handle_ambiguous(ctx, cfg, info, r, gen, empty, group, names):
+            continue
+        gen_srcs, _ = _gen_files_in_rule(info, r)
+        r["attrs"]["srcs"] = gen_srcs + [fi["name"] for fi in group["sources"]]
+        if runner_label != None:
+            r["private"][TEST_RUNNER_KEY] = runner_label
+        r["private"][IMPORTS_KEY] = _imports(ctx.rel, group["sources"])
+        gen.append(r)
+
+def _proto_file_names(proto_file: str) -> struct:
+    base = proto_file.removesuffix(".proto")
+    return struct(pb_h = base + ".pb.h", pb_cc = base + ".pb.cc", grpc_h = base + ".grpc.pb.h", grpc_cc = base + ".grpc.pb.cc")
+
+def _generate_proto_rules(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], gen: list[dict[str, typing.Any]], empty: list[tuple]) -> dict[str, bool]:
+    """`generateProtoLibraryRules`: a `cc_proto_library`, and a `cc_grpc_library` for services, for each `proto_library` the proto language generated; the files they generate, which no `cc_library` takes."""
+    consumed = {}
+    if not config.should_generate_proto(cfg):
+        return consumed
+    for proto in ctx.other_gen:
+        pkg = proto.private("_package")
+        if pkg == None or proto.kind != "proto_library":
+            continue
+        pb_hdrs = []
+        grpc_hdrs = []
+        for f in sorted(pkg["files"].keys()):
+            names = _proto_file_names(f)
+            pb_hdrs.append(names.pb_h)
+            consumed[names.pb_h] = True
+            consumed[names.pb_cc] = True
+            if pkg["files"][f]["has_services"]:
+                grpc_hdrs.append(names.grpc_h)
+                consumed[names.grpc_h] = True
+                consumed[names.grpc_cc] = True
+        base = proto.name.removesuffix("_proto")
+        cc_proto = _new_rule("cc_proto_library", base + "_cc_proto")
+        cc_proto["attrs"]["deps"] = [":" + proto.name]
+        cc_proto["private"][PROTO_HEADERS_KEY] = pb_hdrs
+        _set_visibility(ctx, cc_proto)
+        gen.append(cc_proto)
+        if pkg["has_services"]:
+            grpc = _new_rule("cc_grpc_library", base + "_cc_grpc")
+            grpc["attrs"]["srcs"] = [":" + proto.name]
+            grpc["attrs"]["deps"] = [":" + cc_proto["name"]]
+            grpc["attrs"]["grpc_only"] = True
+            grpc["private"][PROTO_HEADERS_KEY] = grpc_hdrs
+            _set_visibility(ctx, grpc)
+            gen.append(grpc)
+    for proto in ctx.other_empty:
+        if proto.kind == "proto_library":
+            base = proto.name.removesuffix("_proto")
+            empty.append(("cc_proto_library", base + "_cc_proto"))
+            empty.append(("cc_grpc_library", base + "_cc_grpc"))
+    return consumed
+
+def _find_empty(ctx: generate.GenerateRulesContext, infos: list[dict[str, typing.Any]], info: struct, gen: list[dict[str, typing.Any]]) -> list[tuple]:
+    """`findEmptyRules`: existing C/C++ rules none of whose files exist any more."""
+    if ctx.build_file == None:
+        return []
+    names = {fi["name"]: True for fi in infos}
+    out = []
+    for rule in ctx.build_file.rules:
+        if _has_rule(rule.name, gen):
+            continue
+        if resolve_kind(ctx, rule.kind) not in CC_RULE_KINDS:
+            continue
+        files = info.sources.get(rule.name, {})
+        if [f for f in files if f in names or f in info.gen_files]:
+            continue
+        out.append((rule.kind, rule.name))
+    return out
+
+def generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    """gazelle_cc's `GenerateRules`."""
+    cfg = ctx.data["cc"]
+    if _should_skip_subdirectory(ctx, cfg):
+        return
+    infos = _collect_file_infos(ctx, cfg)
+    info = _rules_info(ctx)
+    ctx.index_dirs(_rels_to_index(cfg, infos))
+    if not cfg["generate"]:
+        return
+    gen = []
+    empty = []
+    consumed = _generate_proto_rules(ctx, cfg, gen, empty)
+    _generate_binaries(ctx, infos, info, gen)
+    _generate_libraries(ctx, cfg, infos, info, consumed, gen, empty)
+    _generate_tests(ctx, cfg, infos, info, gen, empty)
+    empty.extend(_find_empty(ctx, infos, info, gen))
+    for r in gen:
+        r["private"][REPO_NAME_KEY] = ctx.repo_name
+        ctx.targets.add(r["kind"], r["name"], attrs = r["attrs"], private = r["private"])
+    for kind, name in empty:
+        ctx.targets.empty(kind, name)
+
+generation = namespace(
+    CC_RULE_KINDS = CC_RULE_KINDS,
+    IMPORTS_KEY = IMPORTS_KEY,
+    EXISTING_DEPS_KEY = EXISTING_DEPS_KEY,
+    TEST_RUNNER_KEY = TEST_RUNNER_KEY,
+    REPO_NAME_KEY = REPO_NAME_KEY,
+    PROTO_HEADERS_KEY = PROTO_HEADERS_KEY,
+    attr_strings = attr_strings,
+    resolve_kind = resolve_kind,
+    label_key = label_key,
+    generate_rules = generate_rules,
+)

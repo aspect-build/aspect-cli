@@ -1,0 +1,11 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+# Pinned srcs in parentheses that name logo.svg can take it.
+# gazelle:js_files **/*.ts
+
+load("//:my.bzl", "my_ts_project")
+
+js_library(
+    name = "paren",
+    srcs = (["index.d.ts"] + ["logo.svg"]),  # keep
+)

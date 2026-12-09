@@ -1,0 +1,12 @@
+"""An `all-files` filegroup of each directory's files with an extension, from callbacks of files it loads."""
+
+load("@aspect//generate/api.axl", "generate")
+load("utils/declare.axl", "generate_rules")
+load("utils/prepare.axl", "sources")
+
+fgs = generate.language(
+    name = "fgs",
+    api = 0,
+    sources = sources,
+    generate_rules = generate_rules,
+)

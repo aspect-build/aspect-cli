@@ -1,0 +1,10 @@
+"""Extracts the content of each `.r` file with an argument `generate.extract.raw` does not take, so the extension fails to load."""
+
+load("@aspect//generate/api.axl", "generate")
+
+bad_test = generate.language(
+    name = "bad_test",
+    api = 0,
+    sources = {"r": generate.match.extensions(".r")},
+    extract = {"x": generate.extract.raw(f = "*.r")},
+)

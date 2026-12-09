@@ -1,0 +1,20 @@
+for x in y: pass
+# after a one-line for
+
+ts_project(
+    srcs = ["lib.ts"]  # c34
+,
+    name  # c21
+ = "absolute",  # 
+
+    deps = [
+        SOME_LIST, "//subproject-index",
+        "//:simple_imports_cjs",
+        "//subproject",
+    ] + glob(["*.py"]),  # TODO: x
+
+
+)
+load(
+   "@aspect_rules_ts//ts:defs.bzl",  # keep
+ "ts_project")

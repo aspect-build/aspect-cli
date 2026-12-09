@@ -1,0 +1,6 @@
+# TODO: x
+r_lib(
+    name = "l_lib", # #
+    srcs = ["l.r",] + glob(# #
+        ["*.h"],),
+)

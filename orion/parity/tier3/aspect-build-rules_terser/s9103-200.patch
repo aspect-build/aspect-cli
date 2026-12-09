@@ -1,0 +1,20 @@
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/BUILD.bazel
+@@ -0,0 +1,7 @@
++ts_project(
++    name = "alpha1js",
++    # keep
++    srcs = [
++        "index.ts",
++    ],
++)
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/data.json
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/index.ts
+@@ -0,0 +1,1 @@
++import "./data.json";
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/styles.css
+--- /dev/null
++++ b/.github/alpha0js/alpha1js/types.d.ts

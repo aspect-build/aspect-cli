@@ -1,0 +1,18 @@
+--- a/ocihook/internal/hook/BUILD.bazel
++++ b/ocihook/internal/hook/BUILD.bazel
+@@ -32,14 +32,7 @@
+         "process_test.go",
+         "upstream_test.go",
+     ],
+-    # The sources, which TestSpecKeysCoverWhatIsRead scans for the keys read.
+-    data = glob(
+-        [
+-            "testdata/**",
+-            "*.go",
+-        ],
+-        exclude = ["*_test.go"],
+-    ),
++    data = glob(["testdata/**"]),
+     embed = [":hook"],
+     deps = [
+         "//common/pidfd",

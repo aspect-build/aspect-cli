@@ -1,0 +1,381 @@
+--- a/internal/arch/BUILD.bazel
++++ b/internal/arch/BUILD.bazel
+@@ -3,6 +3,13 @@
+ 
+ load("@rules_go//go:def.bzl", "go_test")
+ 
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_test(
+     name = "arch_test",
+     srcs = [
+@@ -13,20 +20,4 @@
+         "size_test.go",
+         "support_test.go",
+     ],
+-    # These tests read the repository's source files rather than its build
+-    # graph, so the sources must be declared as inputs and the test must run
+-    # from the workspace root. Without both, they run against an empty tree.
+-    # The `keep` directives stop Gazelle from pruning them on regeneration --
+-    # it has already done so once.
+-    # keep
+-    data = ["//:all_go_sources"],
+-    # keep
+-    rundir = ".",
+-)
+-
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+--- a/internal/bus/BUILD.bazel
++++ b/internal/bus/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "bus",
+     srcs = [
+@@ -34,14 +42,6 @@
+         "//internal/transport",
+         "//telemetry",
+     ],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/internal/cmd/BUILD.bazel
++++ b/internal/cmd/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "cmd",
+     srcs = [
+@@ -26,14 +34,6 @@
+         "//internal/frame",
+         "//telemetry",
+     ],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/internal/driver/BUILD.bazel
++++ b/internal/driver/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "driver",
+     srcs = [
+@@ -21,14 +29,6 @@
+     importpath = "github.com/regalium-os/osdp-go/internal/driver",
+     visibility = ["//:__subpackages__"],
+     deps = ["//internal/transport"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/internal/frame/BUILD.bazel
++++ b/internal/frame/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "frame",
+     srcs = [
+@@ -31,12 +39,4 @@
+     ],
+     data = glob(["testdata/**"]),
+     deps = [":frame"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+--- a/internal/panel/BUILD.bazel
++++ b/internal/panel/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "panel",
+     srcs = [
+@@ -50,12 +58,4 @@
+         "//internal/secure",
+         "//internal/transport",
+     ],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+--- a/internal/pd/BUILD.bazel
++++ b/internal/pd/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "pd",
+     srcs = [
+@@ -68,12 +76,4 @@
+         "//internal/secure",
+         "//internal/transport",
+     ],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+--- a/internal/provider/BUILD.bazel
++++ b/internal/provider/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "provider",
+     srcs = [
+@@ -16,14 +24,6 @@
+     importpath = "github.com/regalium-os/osdp-go/internal/provider",
+     visibility = ["//:__subpackages__"],
+     deps = ["//internal/cmd"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/internal/secure/BUILD.bazel
++++ b/internal/secure/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "secure",
+     srcs = [
+@@ -20,14 +28,6 @@
+     ],
+     importpath = "github.com/regalium-os/osdp-go/internal/secure",
+     visibility = ["//:__subpackages__"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+ 
+ go_test(
+--- a/internal/transport/BUILD.bazel
++++ b/internal/transport/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library")
+ 
++# Read as data by the conformance tests; without it they would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "transport",
+     srcs = [
+@@ -11,12 +19,4 @@
+     ],
+     importpath = "github.com/regalium-os/osdp-go/internal/transport",
+     visibility = ["//:__subpackages__"],
+-)
+-
+-# Read as data by the conformance tests; without it they would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+-    visibility = ["//visibility:public"],
+ )
+--- a/telemetry/BUILD.bazel
++++ b/telemetry/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_library", "go_test")
+ 
++# The architecture test reads these as data; without them it would run blind.
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "telemetry",
+     srcs = [
+@@ -14,14 +22,6 @@
+         "tracer.go",
+     ],
+     importpath = "github.com/regalium-os/osdp-go/telemetry",
+-    visibility = ["//visibility:public"],
+-)
+-
+-# The architecture test reads these as data; without them it would run blind.
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+     visibility = ["//visibility:public"],
+ )
+ 
+--- a/tools/schemadrift/BUILD.bazel
++++ b/tools/schemadrift/BUILD.bazel
+@@ -3,6 +3,14 @@
+ 
+ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+ 
++# Read as data by the conformance tests. keep
++# keep
++filegroup(
++    name = "sources",
++    srcs = glob(["**/*.go"]),
++    visibility = ["//visibility:public"],
++)
++
+ go_library(
+     name = "schemadrift_lib",
+     srcs = [
+@@ -21,14 +29,6 @@
+ go_binary(
+     name = "schemadrift",
+     embed = [":schemadrift_lib"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-# Read as data by the conformance tests. keep
+-# keep
+-filegroup(
+-    name = "sources",
+-    srcs = glob(["**/*.go"]),
+     visibility = ["//visibility:public"],
+ )
+ 

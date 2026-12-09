@@ -1,0 +1,14 @@
+orion-extract: third-party notices
+
+src/js.rs lifts the JavaScript and TypeScript import extractor of
+aspect-gazelle's JS language:
+
+  repository: https://github.com/aspect-build/aspect-gazelle
+  commit:     c554c647597c5a31f20a934de4a1344a2954bde8
+  file:       language/js/crates/js-parser/src/lib.rs
+  copyright:  Copyright 2023 Aspect Build Systems, Inc.
+  license:    Apache License 2.0, in
+              orion/parity/fixtures/licenses/LICENSE.aspect-gazelle
+
+The visitor and the triple-slash reference handling are unchanged; the FFI
+layer is replaced by the extraction registry's `Run` interface.

@@ -1,0 +1,27 @@
+"""A `widget_library` where `.widget` files are, providing `widget` and depending on every provider of it."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+_PROVIDER = "demo"
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.widget:
+        ctx.targets.add(
+            "widget_library",
+            "widget",
+            attrs = {"deps": [generate.Import(_PROVIDER, "widget", multiple = True)]},
+            provides = [generate.Symbol(_PROVIDER, "widget")],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+multiple_self = generate.language(
+    name = "multiple_self",
+    api = 0,
+    kinds = [generate.kind(name = "widget_library", loaded_from = "@multiple-self-test//:rules.bzl", resolve = ["deps"])],
+    sources = {"widget": generate.match.extensions(".widget")},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

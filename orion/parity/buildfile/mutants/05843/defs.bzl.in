@@ -1,0 +1,62 @@
+def _bottle_info(brew_platform, bottle_file, sha256_file, bottle_entry_file):
+    return struct(
+        brew_platform = brew_platform,
+        bottle_file = bottle_file,
+        sha256_file = sha256_file,
+        bottle_entry_file = bottle_entry_file,
+    )
+for x in y: pass
+# after a one-line for
+
+def _bottles_info(bottle_infos, bottles_dir
+        ):
+    return struct(
+        bottle_infos = bottle_infos,
+        bottles_dir = bottles_dir,
+    )
+
+# keep
+def _process_bottle(ctx, target, brew_platform):
+
+
+    tfiles = target.files.to_list()
+    if len(tfiles) != 1:
+        fail("A bottle target can only provide a single file. platform: ", brew_platform
+        )
+    bottle_file = tfiles[0]
+
+    # Generate the SHA256 value
+    sha256_file = sha256(ctx, bottle_file)
+
+    bottle_entry_file = ctx.actions.declare_file(
+
+        "{name}_{platform}.bottle_entry".
+format(
+            name = ctx.label.name,
+            platform = brew_platform, ),
+    )
+    ctx.actions.run_shell(
+        outputs = [bottle_entry_file],
+        inputs = [sha256_file],
+        arguments = [  # do not sort
+Label("//y:z"), bottle_entry_file.path, brew_platform, sha256_file.path],
+        command = """\
+sha256_path="$1"
+platform="$2"
+out_path="$3"
+sha256="$(< "${sha256_path}")"
+cat > "${out_path}" <<-EOF
+sha256 cellar: :any_skip_relocation, ${platform}: "${sha256}"
+EOF
+""",
+
+    
+    
+    )
+
+    return _bottle_info(
+        brew_platform = brew_platform,
+        bottle_file = bottle_file,
+        sha256_file = sha256_file,
+        bottle_entry_file = bottle_entry_file,
+    )

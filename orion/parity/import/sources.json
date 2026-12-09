@@ -1,0 +1,313 @@
+{
+  "repos": {
+    "bazel-gazelle": {
+      "pin": "gazelle",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "rules_python": {
+      "pin": "rules_python_gazelle_plugin",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "bazel-skylib": {
+      "pin": "bazel_skylib_gazelle_plugin",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "gazelle_cc": {
+      "pin": "gazelle_cc",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "aspect-gazelle": {
+      "pin": "aspect_gazelle",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    },
+    "rules_buf": {
+      "url": "https://github.com/bufbuild/rules_buf",
+      "commit": "6837348be0acaad594ce841960dc58c102caa3a9",
+      "version": "0.6.1",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE"
+    }
+  },
+  "sources": [
+    {
+      "suite": "gazelle-tests",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "tests",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "reference": "gazelle-v2",
+      "gazelle_versions": true,
+      "languages": ["test_filegroup"],
+      "languages_by_case": [
+        {"contains": ["fix_load_for_packed_rules"], "languages": ["test_load_for_packed_rules"]},
+        {"contains": ["loads_from_flag"], "languages": ["test_loads_from_flag"]},
+        {"contains": ["fix_package_proto_name_match", "remove_noop_keep_comments"], "languages": ["proto", "go"]},
+        {"prefix": "go_", "languages": ["proto", "go"]},
+        {"contains": ["package_at_top", "package_rule"], "languages": ["visibility"]},
+        {"contains": ["same_kind"], "languages": ["test_same_kind_1", "test_same_kind_2"]}
+      ],
+      "retired": {
+        "go_fix_workspace_without_gazelle": "Tests that `fix` refuses to edit a WORKSPACE file that does not declare bazel_gazelle; Orion never edits WORKSPACE files (WORKSPACE and update-repos are non-goals).",
+        "loads_from_flag": "Tests a Gazelle test language whose rule kind and its load come from a command-line flag; an Orion language declares its kinds and loads in `generate.language`, and its flags only set directives, so no flag can change a kind."
+      },
+      "notes": "Case discovery, language sets and v1/v2 runs follow tests/BUILD.bazel and tests/tools.bzl."
+    },
+    {
+      "suite": "gazelle-go",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "language/go/testdata",
+      "converter": "generate_rules",
+      "reference": "gazelle-v2",
+      "languages": ["proto", "go"],
+      "arguments": ["-build_file_name=BUILD.old", "-go_prefix=example.com/repo", "-repo_root=."],
+      "notes": "TestGenerateRules in language/go/generate_test.go: the rules each directory generates, rendered alone and compared with its BUILD.want."
+    },
+    {
+      "suite": "gazelle-proto",
+      "dest": "",
+      "repo": "bazel-gazelle",
+      "subpath": "language/proto/testdata",
+      "converter": "generate_rules",
+      "reference": "gazelle-v2",
+      "languages": ["proto"],
+      "arguments": ["-build_file_name=BUILD.old", "-repo_root=."],
+      "notes": "TestGenerateRules in language/proto/generate_test.go."
+    },
+    {
+      "suite": "rules_python",
+      "dest": "",
+      "repo": "rules_python",
+      "subpath": "gazelle/python/testdata",
+      "converter": "suffix_strip",
+      "expect": "test_yaml",
+      "reference": "gazelle-v2",
+      "settled": {
+        "directive_python_generate_proto": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "directive_python_generate_proto_bzlmod_protobuf_renamed": "rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.",
+        "naming_convention": "rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.",
+        "remove_invalid_per_file": "The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them."
+      },
+      "languages": ["proto", "python"],
+      "arguments": ["-build_file_name=BUILD,BUILD.bazel"],
+      "notes": "testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml."
+    },
+    {
+      "suite": "skylib-bzl",
+      "dest": "",
+      "repo": "bazel-skylib",
+      "subpath": "gazelle/bzl/testdata",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "reference": "gazelle-v2",
+      "languages": ["bzl"],
+      "arguments": ["-build_file_name=BUILD"],
+      "notes": "testPath in gazelle/bzl/gazelle_test.go: requires exit code 0 and does not check stdout or stderr."
+    },
+    {
+      "suite": "gazelle_cc",
+      "dest": "",
+      "repo": "gazelle_cc",
+      "subpath": "language/cc/testdata",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "reference": "gazelle-v2",
+      "settled": {
+        "cc_parsing_errors_error": "gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file.",
+        "cc_unresolved_deps_error": "gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file."
+      },
+      "languages": ["proto", "cc"]
+    },
+    {
+      "suite": "aspect-gazelle-js",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "language/js/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "stderr_skew": {
+        "tsx_css_not-found": {"reason": "No statement of an import replaces another (a known difference): aspect-gazelle keeps one of the bare `styles.css` and the relative `./styles.css`, which name one path, and reports it as an unknown dependency, where Orion keeps and reports both; the BUILD file and exit code agree.", "classes": ["unresolved-import"]}
+      },
+      "languages": ["proto", "js"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    },
+    {
+      "suite": "aspect-gazelle-orion",
+      "dest": "starzelle",
+      "repo": "aspect-gazelle",
+      "subpath": "language/orion/tests/starzelle",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "reference_skew": {
+        "builtins": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "rule-kinds-builtin-filegroup": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "starlark_load": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established."
+      },
+      "stderr_skew": {
+        "query-bad-json": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]},
+        "query-bad-syntax": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]},
+        "query-bad-yaml": {"reason": "Orion checks an extension's extractions when it loads, so a query or an extractor it cannot use fails the load (core/load) where aspect-gazelle's host reports a per-file query error when it runs the query; the run fails before it writes either way.", "classes": ["extract"]}
+      },
+      "retired": {
+        "bad_axl": "Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.",
+        "context-attrs": "The expected output lists the attributes of the old API's callback contexts (`dir(ctx)`), which the AXL API's contexts do not reproduce.",
+        "deprecated_names": "Tests the old API's deprecated aliases `register_rule_kind` and `register_configure_extension`, which the AXL API has no counterpart of.",
+        "kind-from-load": "Tests that the old API refused `gazelle_rule_kind` in a file another plugin loads; AXL extensions declare kinds as values of the exported `generate.language`, wherever they are built.",
+        "load-error": "Tests that the old host logged and skipped an extension file that does not parse; Orion fails a run whose extension does not load.",
+        "query-bad-content-filter": "Tests the old API's regex `content_filter`; the AXL API's `prefilter` is plain text, so there is no malformed one to refuse.",
+        "register-from-load": "Tests that the old API refused `orion_extension` in a file another plugin loads; AXL extensions are the `generate.language` values `MODULE.aspect` names, wherever they are built."
+      },
+      "languages": ["orion"],
+      "tags": ["extensions-in-tree"],
+      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "."},
+      "notes": "Each case carries its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/starzelle/<case>); run from the case root, that is \".\"."
+    },
+    {
+      "suite": "aspect-gazelle-orion",
+      "dest": "kotlin",
+      "repo": "aspect-gazelle",
+      "subpath": "language/orion/tests/kotlin",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["kotlin"],
+      "tags": ["orion-extension"],
+      "env": {"ASPECT_LOG_DEBUG": "trace", "ORION_EXTENSIONS_DIR": "plugins"},
+      "exclude": {
+        "deep_import": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "gcsutil": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_file2": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_module": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)",
+        "simple_module_repo_name": "opted out in the reference suite (language/orion/tests/kotlin/BUILD.bazel)"
+      },
+      "notes": "The reference test loads the kotlin.axl and maven.axl extensions from language/orion/plugins in its runfiles; ORION_EXTENSIONS_DIR keeps that runfiles path, which names nothing below the case root."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["js", "bzl", "buf", "go", "proto", "python", "cc", "visibility", "orion"],
+      "tags": ["extensions-in-tree"],
+      "env": {
+        "ASPECT_LOG_DEBUG": "trace",
+        "ENABLE_LANGUAGES": "js,starlark,buf,go,proto,python,cc,visibility_extension",
+        "ORION_EXTENSIONS_DIR": "."
+      },
+      "retired": {
+        "cli-fix-cgo_library": "Tests Gazelle v1's Go language, which the runner builds in from bazel-gazelle 0.54: its fix that squashes a `cgo_library` into the `go_library`, and its load list naming `cgo_library`, which rules_go no longer has. Orion's Go extension ports Gazelle v2's Go language, which has neither, as the plan's Go reference.",
+        "rule-kinds-duplicate": "Tests that the runner refuses an orion extension declaring a kind a built-in language declares, as its resolver maps each kind to one language; Orion follows Gazelle v2, where languages may share a kind and each rule is merged, indexed and resolved by the language that generated it (gazelle-tests/same_kind)."
+      },
+      "notes": "Runs the prebuilt runner binary; each case may carry its own AXL extensions. The reference test sets ORION_EXTENSIONS_DIR to the case directory in its runfiles (tests/<case>); run from the case root, that is \".\"."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "vendored-bzl",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/vendored/bzl/tests",
+      "converter": "generation_test",
+      "discover": "recursive_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["proto", "bzl"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"},
+      "notes": "language/orion/tests/bzl is a symlink to this directory; its orion-plugin runs of the same trees are not imported twice."
+    },
+    {
+      "suite": "aspect-gazelle-runner",
+      "dest": "git",
+      "repo": "aspect-gazelle",
+      "subpath": "runner/pkg/git/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["js", "git_testing"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    },
+    {
+      "suite": "aspect-gazelle-kotlin",
+      "dest": "",
+      "repo": "aspect-gazelle",
+      "subpath": "language/kotlin/tests",
+      "converter": "generation_test",
+      "discover": "top_markers",
+      "dot_test_rename": true,
+      "reference": "aspect-gazelle",
+      "languages": ["kotlin"],
+      "env": {"ASPECT_LOG_DEBUG": "trace"}
+    }
+,
+    {
+      "suite": "rules_buf",
+      "dest": "",
+      "repo": "rules_buf",
+      "subpath": "gazelle/buf/testdata",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "add_workspace": true,
+      "reference": "aspect-gazelle",
+      "exclude": {
+        "imports": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "imports_toolchain_name": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "v2": "Not a case: it holds the buf.yaml v2 cases, imported by the gazelle/buf/testdata/v2 source."
+      },
+      "languages": ["proto", "buf"],
+      "arguments": ["-build_file_name=BUILD"],
+      "env": {"ENABLE_LANGUAGES": "proto,buf"},
+      "notes": "testRunGazelle in gazelle/buf/buf_test.go: a Gazelle 0.54 binary with the proto and buf languages, run in each case with -build_file_name=BUILD, an empty WORKSPACE added where the case has none. The pinned aspect_gazelle prebuilt builds in this rules_buf release and reproduces the expected output with ENABLE_LANGUAGES=proto,buf."
+    },
+    {
+      "suite": "rules_buf",
+      "dest": "v2",
+      "repo": "rules_buf",
+      "subpath": "gazelle/buf/testdata/v2",
+      "converter": "suffix_strip",
+      "expect": "exit_zero",
+      "add_workspace": true,
+      "reference": "aspect-gazelle",
+      "exclude": {
+        "imports": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals).",
+        "imports_toolchain_name": "Tests `update-repos`, which writes `buf_dependencies` repository rules from `buf.lock` files into a WORKSPACE macro; Orion does not port `update-repos` (WORKSPACE and update-repos are non-goals)."
+      },
+      "languages": ["proto", "buf"],
+      "arguments": ["-build_file_name=BUILD"],
+      "env": {"ENABLE_LANGUAGES": "proto,buf"},
+      "notes": "The buf.yaml v2 cases of gazelle/buf/buf_test.go, run as the other rules_buf cases are."
+    }
+  ],
+  "not_imported": [
+    {
+      "repo": "bazel-gazelle",
+      "path": "language/go (table-driven *_test.go)",
+      "reason": "Go table-driven unit tests; the agent loop converts them to fixtures."
+    },
+    {
+      "repo": "aspect-gazelle",
+      "path": "language/orion/tests/bzl",
+      "reason": "A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl."
+    },
+    {
+      "repo": "aspect-gazelle",
+      "path": "language/orion/tests/external/external-repo",
+      "reason": "Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree."
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# gazelle:js_resolve foo @foo
+# gazelle:js_resolve bar /bar
+# gazelle:js_resolve baz @baz//:baz
+# gazelle:js_resolve qux @@qux
+# gazelle:js_visibility //a @foo /b @@c//d:d

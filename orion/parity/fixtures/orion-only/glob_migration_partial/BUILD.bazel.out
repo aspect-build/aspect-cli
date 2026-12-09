@@ -1,0 +1,5 @@
+# Copyright header.
+
+load("@other//:defs.bzl", "macro")
+
+macro(name = "root")

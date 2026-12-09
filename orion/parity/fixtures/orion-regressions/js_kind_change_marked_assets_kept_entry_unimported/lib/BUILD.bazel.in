@@ -1,0 +1,15 @@
+# The kept other.css of a marked assets list is no file the target imports,
+# so the merge drops the list with nothing lost and pinned srcs need not hold
+# it, in aspect-gazelle and Orion alike.
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "lib",
+    srcs = ["index.d.ts"],  # keep
+    assets =
+        # keep
+        [
+            "other.css",  # keep
+        ],
+)

@@ -1,0 +1,12 @@
+load(":brew_artifacts.bzl", "brew_artifacts")
+load(":brew_bottle.bzl", "brew_bottle")  # note
+load(":brews.bzl", "brews")
+
+﻿call(
+    a = 1,  # c1
+    b = 2,  # c2
+)
+"""Implementation for `brew_release` macro.
+"""
+
+V = not A and (B or C) and D in E and F not in G
