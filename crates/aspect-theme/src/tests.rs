@@ -190,20 +190,23 @@ fn a_child_inherits_and_overrides_one_role_whole() {
 #[test]
 fn settings_inherit_unless_the_child_sets_them() {
     let lib = library(json!({
-        "quiet": {"extends": "aspect-dark", "bazel": "tool", "follow_terminal": ["error"]},
+        "quiet": {"extends": "aspect-dark", "bazel_colors": "bazel", "follow_terminal": ["error"]},
         "child": {"extends": "quiet"},
-        "loud": {"extends": "quiet", "bazel": "shared"},
-        "bad": {"extends": "aspect-dark", "bazel": "off", "follow_terminal": "error"},
+        "loud": {"extends": "quiet", "bazel_colors": "theme"},
+        "bad": {"extends": "aspect-dark", "bazel_colors": "off", "follow_terminal": "error"},
     }));
     let child = lib.load("child").unwrap();
-    assert_eq!(child.bazel, Some(Bazel::Tool));
+    assert_eq!(child.bazel_colors, Some(BazelColors::Bazel));
     assert_eq!(child.follow_terminal, ["error"]);
-    assert_eq!(lib.load("loud").unwrap().bazel, Some(Bazel::Shared));
+    assert_eq!(
+        lib.load("loud").unwrap().bazel_colors,
+        Some(BazelColors::Theme)
+    );
     let bad = lib.load("bad").unwrap();
-    assert_eq!(bad.bazel, Some(Bazel::Shared), "_base's");
+    assert_eq!(bad.bazel_colors, Some(BazelColors::Theme), "_base's");
     assert_eq!(bad.warnings.len(), 2, "{:?}", bad.warnings);
     assert!(
-        bad.warnings[0].contains("\"shared\" or \"tool\""),
+        bad.warnings[0].contains("\"theme\" or \"bazel\""),
         "{:?}",
         bad.warnings
     );
@@ -273,7 +276,7 @@ fn invalid_values_warn_and_keep_the_parents() {
         "error": "purple",
         "warning": {"fg": "yellow", "blink": true},
         "success": 999,
-        "bazel.warning": "tool",
+        "bazel.warning": "bazel",
         "acent": "red",
         "label.eror": "red",
         "go.command": "@highlight",
@@ -284,7 +287,7 @@ fn invalid_values_warn_and_keep_the_parents() {
         "role \"error\": \"purple\" is not a colour",
         "unknown style key \"blink\"",
         "0-255",
-        "role \"bazel.warning\": \"tool\" is not a colour",
+        "role \"bazel.warning\": \"bazel\" is not a colour",
         "\"acent\" is not a role; did you mean \"accent\"?",
         "\"label.eror\" is not a role; did you mean \"label.error\"?",
     ] {
@@ -557,17 +560,23 @@ fn an_unknown_name_falls_back_to_the_default_family_with_a_warning() {
 }
 
 #[test]
-fn the_bazel_setting() {
-    assert_eq!(DEFAULT_BAZEL, Bazel::Shared);
-    assert_eq!(Palette::aspect_dark(Depth::Ansi256).bazel(), Bazel::Shared);
-    let mut theme = Theme::aspect_dark();
-    theme.bazel = Some(Bazel::Tool);
+fn the_bazel_colors_setting() {
+    assert_eq!(DEFAULT_BAZEL_COLORS, BazelColors::Theme);
     assert_eq!(
-        Palette::new(theme, Some(Depth::Ansi256), false).bazel(),
-        Bazel::Tool
+        Palette::aspect_dark(Depth::Ansi256).bazel_colors(),
+        BazelColors::Theme
     );
-    assert_eq!(Bazel::parse(&json!("tool")), Ok(Bazel::Tool));
-    assert!(Bazel::parse(&json!("bazel")).is_err());
+    let mut theme = Theme::aspect_dark();
+    theme.bazel_colors = Some(BazelColors::Bazel);
+    assert_eq!(
+        Palette::new(theme, Some(Depth::Ansi256), false).bazel_colors(),
+        BazelColors::Bazel
+    );
+    assert_eq!(BazelColors::parse(&json!("bazel")), Ok(BazelColors::Bazel));
+    assert_eq!(BazelColors::parse(&json!("theme")), Ok(BazelColors::Theme));
+    for old in ["shared", "tool"] {
+        assert!(BazelColors::parse(&json!(old)).is_err(), "{old}");
+    }
 }
 
 #[test]
@@ -853,13 +862,13 @@ fn config_json_layers_in_every_shape() {
     let mut warnings = Vec::new();
     let from = |theme: Value,
                 appearance: Option<Value>,
-                bazel: Option<Value>,
+                bazel_colors: Option<Value>,
                 warnings: &mut Vec<String>| {
         Layer::from_config_json(
             "~/.aspect/config.json",
             Some(&theme),
             appearance.as_ref(),
-            bazel.as_ref(),
+            bazel_colors.as_ref(),
             BTreeMap::new(),
             warnings,
         )
@@ -867,14 +876,14 @@ fn config_json_layers_in_every_shape() {
     let named = from(
         json!("colorblind"),
         Some(json!("light")),
-        Some(json!("tool")),
+        Some(json!("bazel")),
         &mut warnings,
     );
     assert_eq!(named.theme, Some(json!("colorblind")));
     assert_eq!(named.appearance, Some(Some(Appearance::Light)));
-    assert_eq!(named.bazel, Some(Bazel::Tool));
+    assert_eq!(named.bazel_colors, Some(BazelColors::Bazel));
     let selection = from(
-        json!({"name": "aspect", "appearance": "dark", "bazel": "shared", "roles": {"error": 196}}),
+        json!({"name": "aspect", "appearance": "dark", "bazel_colors": "theme", "roles": {"error": 196}}),
         Some(json!("light")),
         None,
         &mut warnings,
@@ -885,7 +894,7 @@ fn config_json_layers_in_every_shape() {
         Some(Some(Appearance::Dark)),
         "the selection's own wins"
     );
-    assert_eq!(selection.bazel, Some(Bazel::Shared));
+    assert_eq!(selection.bazel_colors, Some(BazelColors::Theme));
     assert_eq!(selection.roles.get("error"), Some(&json!(196)));
     let only_roles = from(json!({"roles": {"error": 196}}), None, None, &mut warnings);
     assert_eq!(only_roles.theme, None, "overrides for the default family");

@@ -130,11 +130,12 @@ pub(crate) const KEYS: &[Key] = &[
         default: Some("auto"),
     },
     Key {
-        name: "bazel",
+        name: "bazel_colors",
         kind: Kind::Value,
         repo: Repo::UserOnly,
-        accepts: "shared or tool",
-        default: Some("shared"),
+        accepts: "theme (Bazel's colours take the theme's bazel.* roles) or bazel (Bazel's own \
+                  colours, untouched)",
+        default: Some("theme"),
     },
     Key {
         name: "color_depth",
@@ -172,7 +173,7 @@ fn choices(key: &str) -> Vec<&'static str> {
             .collect(),
         "tui" => vec!["off", "auto"],
         "appearance" => vec!["auto", "light", "dark"],
-        "bazel" => vec!["shared", "tool"],
+        "bazel_colors" => vec!["theme", "bazel"],
         "color_depth" => vec!["auto", "24", "256", "16", "0"],
         _ => Vec::new(),
     }
@@ -201,11 +202,22 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
 /// Why `name` is no setting of `names`: the closest named, then every one.
 /// Keys are snake_case, one spelling only, and a hyphen for an underscore
 /// is the likeliest slip, so the key it spells with `-` read as `_` is
-/// named however many edits away it is.
+/// named however many edits away it is, as is the one key whose name it
+/// starts (`bazel` for `bazel_colors`).
 fn unknown(name: &str, names: &[&str]) -> String {
     let every = names.join(", ");
     let snake = name.replace('-', "_");
-    let near = match names.iter().find(|n| **n == snake) {
+    // The key typed as it is spelled, or as the first word of one key's
+    // name (`bazel` for `bazel_colors`).
+    let prefixed: Vec<&&str> = names
+        .iter()
+        .filter(|n| n.starts_with(&format!("{snake}_")))
+        .collect();
+    let spelled = names
+        .iter()
+        .find(|n| **n == snake)
+        .or((prefixed.len() == 1).then(|| prefixed[0]));
+    let near = match spelled {
         Some(n) => format!("; did you mean {n:?}? The settings are {every}"),
         None => crate::suggest::did_you_mean_then(
             &snake,
@@ -282,7 +294,7 @@ fn check(
             _ => Err(format!("must be a name or an object, got {value}")),
         },
         "appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
-        "bazel" => aspect_theme::Bazel::parse(value).map(|_| ()),
+        "bazel_colors" => aspect_theme::BazelColors::parse(value).map(|_| ()),
         "color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
         "themes" => match value {
             Value::Object(_) => Ok(()),
@@ -359,7 +371,7 @@ pub(crate) enum Change<'a> {
 /// Make `change` to `key` in the `config.json` at `path`, under the lock of
 /// the one at `lock_of` (`crate::user_config::update_locked_by`): under
 /// `"settings"`, the top-level copy dropped. Setting `theme` over a
-/// selection (`{"name", "appearance", "bazel", "roles"}`) sets its `name`
+/// selection (`{"name", "appearance", "bazel_colors", "roles"}`) sets its `name`
 /// and keeps the rest, and unsetting it removes that `name` alone; setting
 /// it over a theme written in place fails, as that would drop the theme.
 /// Whether the file changed.
@@ -583,12 +595,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                 "appearance" => layer
                     .appearance
                     .map(|a| json!(a.map(|a| a.name()).unwrap_or("auto"))),
-                "bazel" => layer.bazel.map(|b| {
-                    json!(match b {
-                        aspect_theme::Bazel::Shared => "shared",
-                        aspect_theme::Bazel::Tool => "tool",
-                    })
-                }),
+                "bazel_colors" => layer.bazel_colors.map(|b| json!(b.name())),
                 "themes" if !layer.themes.is_empty() => {
                     Some(json!(layer.themes.keys().collect::<Vec<_>>()))
                 }
@@ -685,7 +692,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                 out.push(source);
             }
         }
-        "appearance" | "bazel" | "themes" => {
+        "appearance" | "bazel_colors" | "themes" => {
             file("user_config", cx.user, &mut out, &mut warnings);
             axl(&mut out);
         }
@@ -735,10 +742,11 @@ fn falls_back(sources: &mut [Value]) {
     }
 }
 
-/// For `theme`, `appearance` and `bazel`: the user's `theme` selection
-/// (`{"name", "appearance", "bazel", "roles"}`) in `object`, the
+/// For `theme`, `appearance` and `bazel_colors`: the user's `theme` selection
+/// (`{"name", "appearance", "bazel_colors", "roles"}`) in `object`, the
 /// `config.json` at `path`, sets them, its own winning over a plain
-/// `appearance` or `bazel` beside it (`aspect_theme::Layer::from_config_json`).
+/// `appearance` or `bazel_colors` beside it
+/// (`aspect_theme::Layer::from_config_json`).
 /// The source naming `theme.<field>`, if the selection has the field; a
 /// `name` that is no string is ignored, as that reader ignores it.
 fn selection_source(
@@ -749,7 +757,7 @@ fn selection_source(
 ) -> Option<Value> {
     let field = match key.name {
         "theme" => "name",
-        "appearance" | "bazel" => key.name,
+        "appearance" | "bazel_colors" => key.name,
         _ => return None,
     };
     let Ok(Some((Value::Object(theme), spelling))) = crate::config_json::setting(object, "theme")
@@ -858,7 +866,14 @@ mod tests {
         assert!(parse(get("color_depth"), "8", false, &lib()).is_err());
         assert!(parse(get("appearance"), "light", false, &lib()).is_ok());
         assert!(parse(get("appearance"), "dim", false, &lib()).is_err());
-        assert!(parse(get("bazel"), "tool", false, &lib()).is_ok());
+        assert!(parse(get("bazel_colors"), "bazel", false, &lib()).is_ok());
+        let err = parse(get("bazel_colors"), "tool", false, &lib()).unwrap_err();
+        assert!(
+            err.contains("\"bazel_colors\" is \"theme\" or \"bazel\""),
+            "{err}"
+        );
+        let err = key("bazel", false).unwrap_err();
+        assert!(err.contains("did you mean \"bazel_colors\"?"), "{err}");
         assert!(
             parse(get("theme"), "colorblind", false, &lib()).is_ok(),
             "a family"
@@ -1054,7 +1069,7 @@ mod tests {
         assert_eq!(found[0]["value"], "colorblind", "a good name decides");
     }
 
-    /// A `theme` selection's own `appearance` and `bazel` win over the plain
+    /// A `theme` selection's own `appearance` and `bazel_colors` win over the plain
     /// keys beside it, and its `name` is the theme.
     #[test]
     fn a_theme_selection_sets_its_fields_ahead_of_the_plain_keys() {
@@ -1423,14 +1438,14 @@ mod tests {
         let path = dir.path().join("config.json");
         std::fs::write(
             &path,
-            r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}, "appearance": "dark", "bazel": "tool"}}}"#,
+            r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}, "appearance": "dark", "bazel_colors": "bazel"}}}"#,
         )
         .unwrap();
         assert!(write(&path, &path, key("theme", false).unwrap(), Change::Unset).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         let roles = text.find("roles").unwrap();
         let appearance = text.find("appearance").unwrap();
-        let bazel = text.find("bazel").unwrap();
+        let bazel = text.find("bazel_colors").unwrap();
         assert!(roles < appearance && appearance < bazel, "{text}");
         assert!(!text.contains("name"), "{text}");
     }

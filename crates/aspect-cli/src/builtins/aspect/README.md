@@ -328,7 +328,7 @@ A setting at the top level of the file (the legacy spelling) is still read; the 
 |-----|-------|---------|---------|
 | `editor` | `auto`, `none`, an editor's name (`vscode`, `cursor`, `zed`, ...), or in your own file a URL template over `{path}`, `{line}`, `{column}`, `{host}`; never `file://` | `auto` | what a link to a file opens (the `Console` feature's `file_hyperlink_format`) |
 | `tui` | `off`, `auto` | `off` | whether a command opens the terminal UI |
-| `theme`, `appearance`, `bazel`, `color_depth` | as [`docs/themes.md`](../../../../../docs/themes.md) says | `aspect`, `auto`, `shared`, `auto` | the colour theme |
+| `theme`, `appearance`, `bazel_colors`, `color_depth` | as [`docs/themes.md`](../../../../../docs/themes.md) says | `aspect`, `auto`, `theme`, `auto` | the colour theme |
 | `themes` | an object of themes by name, written in the file itself | | the colour theme |
 | `tips.silence` | tip ids, through `add` and `remove` | | the `Tips` feature |
 

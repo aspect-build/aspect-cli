@@ -294,13 +294,13 @@ pub(crate) struct ThemeKeys {
     pub theme: Option<serde_json::Value>,
     pub appearance: Option<serde_json::Value>,
     pub themes: std::collections::BTreeMap<String, serde_json::Value>,
-    pub bazel: Option<serde_json::Value>,
+    pub bazel_colors: Option<serde_json::Value>,
     pub color_depth: Option<serde_json::Value>,
     /// What was wrong with a key that was dropped, the rest kept.
     pub warnings: Vec<String>,
 }
 
-/// The `theme`, `appearance`, `themes`, `bazel` and `color_depth` settings
+/// The `theme`, `appearance`, `themes`, `bazel_colors` and `color_depth` settings
 /// ([`setting`]) of the `config.json` at `path`: empty when the file or a
 /// key is missing, else the file's own error ([`object`]) or that its
 /// `"settings"` is not an object. A `themes` that is not an object is left
@@ -335,7 +335,7 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
         theme: take("theme"),
         appearance: take("appearance"),
         themes,
-        bazel: take("bazel"),
+        bazel_colors: take("bazel_colors"),
         color_depth: take("color_depth"),
     })
 }
@@ -449,7 +449,7 @@ mod tests {
             &path,
             r#"{"deployments": [], "editor": "zed", "theme": "colorblind",
                 "appearance": "light", "themes": {"mine-dark": {"extends": "aspect-dark"}},
-                "color_depth": 16, "bazel": "tool"}"#,
+                "color_depth": 16, "bazel_colors": "bazel"}"#,
         )
         .unwrap();
         let keys = theme(&path).unwrap();
@@ -457,10 +457,14 @@ mod tests {
         assert_eq!(keys.appearance, Some(serde_json::json!("light")));
         assert_eq!(keys.themes.keys().collect::<Vec<_>>(), ["mine-dark"]);
         assert_eq!(keys.color_depth, Some(serde_json::json!(16)));
-        assert_eq!(keys.bazel, Some(serde_json::json!("tool")));
+        assert_eq!(keys.bazel_colors, Some(serde_json::json!("bazel")));
         std::fs::write(&path, "[]").unwrap();
         assert!(theme(&path).unwrap_err().contains("is not a JSON object"));
-        std::fs::write(&path, r#"{"themes": [], "theme": "ansi", "bazel": "tool"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"themes": [], "theme": "ansi", "bazel_colors": "bazel"}"#,
+        )
+        .unwrap();
         let keys = theme(&path).unwrap();
         assert!(
             keys.warnings[0].contains("\"themes\" must be an object"),
@@ -468,7 +472,7 @@ mod tests {
         );
         assert!(keys.themes.is_empty());
         assert_eq!(keys.theme, Some(serde_json::json!("ansi")), "the rest kept");
-        assert_eq!(keys.bazel, Some(serde_json::json!("tool")));
+        assert_eq!(keys.bazel_colors, Some(serde_json::json!("bazel")));
         std::fs::write(&path, "{").unwrap();
         assert_eq!(theme(&path).unwrap_err(), object(&path).unwrap_err());
         std::fs::write(&path, " \n").unwrap();

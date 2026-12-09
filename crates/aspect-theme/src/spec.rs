@@ -316,7 +316,7 @@ mod tests {
             (json!("purple"), "is not a colour"),
             (json!(300), "0-255"),
             (json!("#12"), "#rrggbb"),
-            (json!("tool"), "is not a colour"),
+            (json!("bazel"), "is not a colour"),
             (
                 json!({"fg": "red", "blink": true}),
                 "unknown style key \"blink\"",

@@ -27,9 +27,9 @@
 //! # Theme format
 //!
 //! A theme is `{name, family, description, appearance, extends,
-//! syntax_theme, bazel, follow_terminal, roles}`. A theme without `extends`
+//! syntax_theme, bazel_colors, follow_terminal, roles}`. A theme without `extends`
 //! extends the hidden `_base`. A role in a child replaces the parent's whole
-//! role; `bazel`, `follow_terminal` and `syntax_theme` inherit unless the
+//! role; `bazel_colors`, `follow_terminal` and `syntax_theme` inherit unless the
 //! child sets them. A role value is a colour (the foreground), a style
 //! object (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `reverse`, each
 //! true, false or `"hyperlinks"`; `sgr`; and `16`, the style used at 16
@@ -152,24 +152,35 @@ pub enum Seen {
 
 /// Whether Bazel's own colours (its labels, status line, test headers and
 /// test summary words) take the theme's `bazel.*` roles. A theme sets it with
-/// `"bazel"`, and `config.json`'s top-level `"bazel"` overrides the theme.
+/// `"bazel_colors"`, and the `bazel_colors` setting in `config.json`
+/// overrides the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bazel {
-    /// `"shared"`: the CLI's vocabulary, the `bazel.*` roles.
-    Shared,
-    /// `"tool"`: Bazel's bytes, untouched.
-    Tool,
+pub enum BazelColors {
+    /// `"theme"`: Bazel's colours take the theme's `bazel.*` roles.
+    Theme,
+    /// `"bazel"`: Bazel's own colours, its bytes untouched.
+    Bazel,
 }
 
 /// What a theme that does not say gets.
-pub const DEFAULT_BAZEL: Bazel = Bazel::Shared;
+pub const DEFAULT_BAZEL_COLORS: BazelColors = BazelColors::Theme;
 
-impl Bazel {
-    pub fn parse(value: &Value) -> Result<Bazel, String> {
+impl BazelColors {
+    /// The setting's value as written: `theme` or `bazel`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BazelColors::Theme => "theme",
+            BazelColors::Bazel => "bazel",
+        }
+    }
+
+    pub fn parse(value: &Value) -> Result<BazelColors, String> {
         match value.as_str() {
-            Some("shared") => Ok(Bazel::Shared),
-            Some("tool") => Ok(Bazel::Tool),
-            _ => Err(format!("\"bazel\" is \"shared\" or \"tool\", got {value}")),
+            Some("theme") => Ok(BazelColors::Theme),
+            Some("bazel") => Ok(BazelColors::Bazel),
+            _ => Err(format!(
+                "\"bazel_colors\" is \"theme\" or \"bazel\", got {value}"
+            )),
         }
     }
 }
@@ -232,8 +243,8 @@ pub struct Theme {
     pub appearance: Appearance,
     /// A syntect built-in the peek uses instead of the `syntax.*` roles.
     pub syntax_theme: Option<String>,
-    /// None: [`DEFAULT_BAZEL`].
-    pub bazel: Option<Bazel>,
+    /// None: [`DEFAULT_BAZEL_COLORS`].
+    pub bazel_colors: Option<BazelColors>,
     /// The roles that take the terminal's own colours when the background is
     /// unknown.
     pub follow_terminal: Vec<String>,
@@ -413,7 +424,7 @@ impl Library {
                     | "appearance"
                     | "extends"
                     | "syntax_theme"
-                    | "bazel"
+                    | "bazel_colors"
                     | "follow_terminal"
                     | "roles"
             ) {
@@ -450,12 +461,12 @@ impl Library {
                 Appearance::Any
             }
         };
-        let bazel = match def.get("bazel").map(Bazel::parse) {
-            None => parent.as_ref().and_then(|p| p.bazel),
+        let bazel_colors = match def.get("bazel_colors").map(BazelColors::parse) {
+            None => parent.as_ref().and_then(|p| p.bazel_colors),
             Some(Ok(b)) => Some(b),
             Some(Err(e)) => {
                 warnings.push(format!("theme {name:?}: {e}"));
-                parent.as_ref().and_then(|p| p.bazel)
+                parent.as_ref().and_then(|p| p.bazel_colors)
             }
         };
         let follow_terminal = match def.get("follow_terminal") {
@@ -505,7 +516,7 @@ impl Library {
             appearance,
             syntax_theme: text("syntax_theme")
                 .or_else(|| parent.as_ref().and_then(|p| p.syntax_theme.clone())),
-            bazel,
+            bazel_colors,
             follow_terminal,
             follows_terminal: false,
             background: None,
@@ -894,8 +905,8 @@ impl Palette {
     }
 
     /// Whether Bazel's own colours take the `bazel.*` roles.
-    pub fn bazel(&self) -> Bazel {
-        self.theme.bazel.unwrap_or(DEFAULT_BAZEL)
+    pub fn bazel_colors(&self) -> BazelColors {
+        self.theme.bazel_colors.unwrap_or(DEFAULT_BAZEL_COLORS)
     }
 
     /// `role`, None for a role the theme does not have.
@@ -959,7 +970,7 @@ pub struct Layer {
     pub theme: Option<Value>,
     /// The family's variant: `Some(None)` is an explicit `auto`.
     pub appearance: Option<Option<Appearance>>,
-    pub bazel: Option<Bazel>,
+    pub bazel_colors: Option<BazelColors>,
     /// Role overrides for whichever theme is selected: role names to values,
     /// and `dark` and `light` to overrides for that appearance only.
     pub roles: serde_json::Map<String, Value>,
@@ -969,16 +980,16 @@ pub struct Layer {
 
 impl Layer {
     /// The keys of `config.json` that make a layer. `theme` is a name, a
-    /// selection (`{"name", "appearance", "bazel", "roles"}`, any of them),
+    /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of them),
     /// or a theme written in place (an object with `extends` or `family`);
-    /// `appearance` and `bazel` may also sit beside it, the selection's own
+    /// `appearance` and `bazel_colors` may also sit beside it, the selection's own
     /// winning. A value of the wrong shape is a warning in `warnings` and
     /// left out.
     pub fn from_config_json(
         source: &str,
         theme: Option<&Value>,
         appearance: Option<&Value>,
-        bazel: Option<&Value>,
+        bazel_colors: Option<&Value>,
         themes: BTreeMap<String, Value>,
         warnings: &mut Vec<String>,
     ) -> Layer {
@@ -1001,14 +1012,14 @@ impl Layer {
                     Err(e) => warnings.push(warned(e)),
                 }
             } else {
-                match Bazel::parse(v) {
-                    Ok(b) => layer.bazel = Some(b),
+                match BazelColors::parse(v) {
+                    Ok(b) => layer.bazel_colors = Some(b),
                     Err(e) => warnings.push(warned(e)),
                 }
             }
         }
         setting("appearance", appearance, &mut layer, warnings);
-        setting("bazel", bazel, &mut layer, warnings);
+        setting("bazel_colors", bazel_colors, &mut layer, warnings);
         match theme {
             None => {}
             Some(Value::String(name)) => layer.theme = Some(Value::String(name.clone())),
@@ -1027,7 +1038,9 @@ impl Layer {
                             )),
                         },
                         "appearance" => setting("theme.appearance", Some(v), &mut layer, warnings),
-                        "bazel" => setting("theme.bazel", Some(v), &mut layer, warnings),
+                        "bazel_colors" => {
+                            setting("theme.bazel_colors", Some(v), &mut layer, warnings)
+                        }
                         "roles" => match v {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
@@ -1036,7 +1049,7 @@ impl Layer {
                         },
                         other => warnings.push(format!(
                             "{source} \"theme\": unknown key {other:?}; a selection takes name, \
-                             appearance, bazel and roles, and a theme written in place needs \
+                             appearance, bazel_colors and roles, and a theme written in place needs \
                              \"extends\""
                         )),
                     }
@@ -1058,7 +1071,7 @@ impl Layer {
 ///   `appearance` of the first layer that sets one, an explicit `auto`
 ///   included; with `auto`, or none set, it is what `probe` sees
 ///   ([`Library::choose`]). `probe` is called at most once, and only then.
-/// * `bazel`: the first layer's that sets it, else the theme's.
+/// * `bazel_colors`: the first layer's that sets it, else the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
 ///   override wins and a lower one's applies to whatever theme is selected.
 ///   Each layer's overrides for every appearance come before those for the
@@ -1110,8 +1123,8 @@ pub fn select(
         }
         Some((source, other)) => fallback(probe, format!("{source}: {other} is not a theme")),
     };
-    if let Some(bazel) = layers.iter().find_map(|l| l.bazel) {
-        theme.bazel = Some(bazel);
+    if let Some(bazel_colors) = layers.iter().find_map(|l| l.bazel_colors) {
+        theme.bazel_colors = Some(bazel_colors);
     }
     for layer in layers.iter().rev() {
         let appearance_key = |k: &str| k == "dark" || k == "light";

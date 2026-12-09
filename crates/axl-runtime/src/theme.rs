@@ -9,9 +9,9 @@
 //! 2. The user's `~/.aspect/config.json`, its settings
 //!    (`crate::config_json::setting`: under `"settings"`, else at the top
 //!    level): `theme` (a name; a selection
-//!    `{"name", "appearance", "bazel", "roles"}`; or a theme written in
-//!    place, with `extends`), `appearance` (`auto`, `light`, `dark`), `bazel`
-//!    (`shared`, `tool`), `color_depth` (`auto`, 24, 256, 16, 0) and `themes`.
+//!    `{"name", "appearance", "bazel_colors", "roles"}`; or a theme written
+//!    in place, with `extends`), `appearance` (`auto`, `light`, `dark`),
+//!    `bazel_colors` (`theme`, `bazel`), `color_depth` (`auto`, 24, 256, 16, 0) and `themes`.
 //! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
 //! 4. The repository's `.aspect/config.axl`, the same way.
@@ -186,7 +186,7 @@ impl AxlLayers {
         [&self.user, &self.repo].iter().all(|l| {
             l.theme.is_none()
                 && l.appearance.is_none()
-                && l.bazel.is_none()
+                && l.bazel_colors.is_none()
                 && l.roles.is_empty()
                 && l.themes.is_empty()
         })
@@ -491,7 +491,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         SOURCE,
         keys.theme.as_ref(),
         keys.appearance.as_ref(),
-        keys.bazel.as_ref(),
+        keys.bazel_colors.as_ref(),
         keys.themes,
         &mut warnings,
     );
@@ -708,16 +708,16 @@ mod tests {
     }
 
     #[test]
-    fn config_json_chooses_family_appearance_depth_and_bazel() {
+    fn config_json_chooses_family_appearance_depth_and_bazel_colors() {
         let dir = home(
-            r#"{"theme": "colorblind", "appearance": "light", "color_depth": 16, "bazel": "tool"}"#,
+            r#"{"theme": "colorblind", "appearance": "light", "color_depth": 16, "bazel_colors": "bazel"}"#,
         );
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), never);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(p.theme().name, "colorblind-light");
         assert!(!p.theme().follows_terminal, "a forced appearance is known");
         assert_eq!(p.depth(), Some(Depth::Ansi16));
-        assert_eq!(p.bazel(), aspect_theme::Bazel::Tool);
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Bazel);
         let (p, _) = resolve(
             ON,
             env(&[("ASPECT_THEME", "high-contrast-dark")]),
@@ -751,12 +751,13 @@ mod tests {
 
     #[test]
     fn bad_config_values_warn_and_fall_back() {
-        let dir =
-            home(r#"{"theme": "nope", "appearance": "dim", "bazel": "off", "color_depth": 8}"#);
+        let dir = home(
+            r#"{"theme": "nope", "appearance": "dim", "bazel_colors": "off", "color_depth": 8}"#,
+        );
         let (p, w) = resolve(ON, env(&[("COLORFGBG", "15;0")]), Some(dir.path()), never);
         assert_eq!(p.theme().name, "aspect-dark");
         assert_eq!(p.depth(), Some(Depth::Ansi256));
-        assert_eq!(p.bazel(), aspect_theme::Bazel::Shared);
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Theme);
         assert_eq!(w.len(), 4, "{w:?}");
         let dir = home("[]");
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), no_system);
