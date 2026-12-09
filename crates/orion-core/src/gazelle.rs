@@ -39,14 +39,14 @@
 //! what has no equivalent (among it a rule that runs a generator's default
 //! languages, unless the root `MODULE.bazel` takes a release whose defaults
 //! setup knows; see [`defaults_problem`]), and notes where `aspect generate`
-//! behaves otherwise than the target's generator; [`root_build_file`] is the root
-//! BUILD file the target reads, [`not_overridden_by_root`] leaves out the
+//! behaves otherwise than the target's generator; [`root_build_file`] is the
+//! root BUILD file the target reads, [`not_overridden_by_root`] leaves out the
 //! directives it already sets a value of that wins, [`missing_directives`]
-//! are those of the rest it lacks, which [`with_directives`] adds, and
+//! are those of the rest it lacks, which [`with_directives`] adds,
 //! [`with_language_order`] writes the run order into the root
-//! `MODULE.aspect`, and [`with_auto_use_generate_languages`] uses the
-//! languages of a dependency it declares. The parity harness derives its reference invocations
-//! from the same reading.
+//! `MODULE.aspect`, and [`with_auto_use_generate_languages`] sets
+//! `auto_use_generate_languages` on a dependency it declares. The parity
+//! harness derives its reference invocations from the same reading.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1368,6 +1368,14 @@ impl Generator {
         }
     }
 
+    /// The Bazel module whose releases [`Generator::defaults_since`] numbers.
+    fn module(self) -> &'static str {
+        match self {
+            Generator::BazelGazelle => "gazelle",
+            Generator::AspectGazelle => "aspect_gazelle_prebuilt",
+        }
+    }
+
     /// The first release whose default languages are the ones setup reads
     /// ([`DEFAULT_LANGUAGES`], [`ASPECT_DEFAULT_LANGUAGES`]), which every
     /// later release keeps. bazel-gazelle's before v0.46.0 were proto and Go,
@@ -1397,11 +1405,13 @@ struct Defaults {
 }
 
 /// A `bazel_dep` of the root module: its module name, its `version` (None
-/// when it is not written out) and the apparent name of its repository.
+/// when it is not written out) and the apparent name of its repository
+/// (None when its `repo_name` is not written out, or is `None`, which makes
+/// no repository).
 struct BazelDep {
     name: String,
     version: Option<String>,
-    repo: String,
+    repo: Option<String>,
 }
 
 /// The root module's overrides that take a module from a source other than
@@ -1411,7 +1421,8 @@ const SOURCE_OVERRIDES: [&str; 3] = ["git_override", "local_path_override", "arc
 /// How the root module overrides a module's version: a source other than
 /// the registry (`git_override`, `local_path_override`, `archive_override`,
 /// named), or a `single_version_override` with the version it pins (None
-/// when it pins none, Some(None) when that is not written out).
+/// when it pins none, as with no `version` or an empty one, Some(None) when
+/// that is not written out).
 enum VersionOverride {
     Source(&'static str),
     Single(Option<Option<String>>),
@@ -1451,7 +1462,10 @@ fn root_module_deps(root: &Path) -> Result<Option<RootDeps>> {
                 Some("bazel_dep") => {
                     if let Some(name) = string("name") {
                         deps.push(BazelDep {
-                            repo: string("repo_name").unwrap_or_else(|| name.clone()),
+                            repo: match call.kwarg("repo_name") {
+                                Some(r) => r.as_str().map(str::to_owned),
+                                None => Some(name.clone()),
+                            },
                             version: string("version"),
                             name,
                         });
@@ -1459,7 +1473,10 @@ fn root_module_deps(root: &Path) -> Result<Option<RootDeps>> {
                 }
                 Some("single_version_override") => {
                     if let Some(module) = string("module_name") {
-                        let pinned = call.kwarg("version").map(|v| v.as_str().map(str::to_owned));
+                        let pinned = call
+                            .kwarg("version")
+                            .map(|v| v.as_str().map(str::to_owned))
+                            .filter(|v| v.as_deref() != Some(""));
                         overrides.insert(module, VersionOverride::Single(pinned));
                     }
                 }
@@ -1577,9 +1594,10 @@ fn default_languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Optio
 /// compared, and `git_override`, `local_path_override` and `archive_override`
 /// take a source whose release setup cannot tell. So setup stops when there
 /// is no `MODULE.bazel` (a WORKSPACE setup may fetch any release), no such
-/// `bazel_dep`, a version that is not written out or that it cannot compare,
-/// a version below the release, or such an override. Fails when a module
-/// file cannot be read or does not parse.
+/// `bazel_dep`, one on another module than [`Generator::module`] (whose
+/// releases are numbered otherwise), a version that is not written out or
+/// that it cannot compare, a version below the release, or such an override.
+/// Fails when a module file cannot be read or does not parse.
 fn defaults_problem(root: &Path, target: &str, defaults: &Defaults) -> Result<Option<String>> {
     let generator = defaults.generator;
     let since = generator.defaults_since();
@@ -1597,7 +1615,7 @@ fn defaults_problem(root: &Path, target: &str, defaults: &Defaults) -> Result<Op
         )));
     };
     let dep = match (&defaults.repo, generator) {
-        (Some(repo), _) => deps.iter().find(|d| &d.repo == repo),
+        (Some(repo), _) => deps.iter().find(|d| d.repo.as_ref() == Some(repo)),
         (None, Generator::BazelGazelle) => deps.iter().find(|d| d.name == "gazelle"),
         (None, Generator::AspectGazelle) => {
             return Ok(Some(why(
@@ -1612,6 +1630,13 @@ fn defaults_problem(root: &Path, target: &str, defaults: &Defaults) -> Result<Op
         ))));
     };
     let module = &dep.name;
+    if module != generator.module() {
+        return Ok(Some(why(format!(
+            "MODULE.bazel takes @{} from the module {module}, not {}, whose releases setup knows",
+            dep.repo.as_deref().unwrap_or(module),
+            generator.module()
+        ))));
+    }
     let (version, pinned) = match overrides.get(module) {
         Some(VersionOverride::Source(kind)) => {
             return Ok(Some(why(format!(
@@ -2607,7 +2632,7 @@ const DEP_CALLS: [&str; 2] = ["axl_local_dep", "axl_archive_dep"];
 
 /// The flag of a [`DEP_CALLS`] call that adds the dependency's generate
 /// languages to those `aspect generate` runs.
-pub const AUTO_USE_GENERATE_LANGUAGES: &str = "auto_use_generate_languages";
+const AUTO_USE_GENERATE_LANGUAGES: &str = "auto_use_generate_languages";
 
 /// `text`, a root `MODULE.aspect`, with `auto_use_generate_languages = True`
 /// added to the top-level `axl_local_dep` or `axl_archive_dep` call whose
@@ -4993,11 +5018,28 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
                 "{overridden}"
             );
         }
-        let patched = format!(
-            "{}single_version_override(module_name = \"gazelle\", patches = [\"//:p.patch\"])\n",
+        for patched in [
+            "single_version_override(module_name = \"gazelle\", patches = [\"//:p.patch\"])\n",
+            "single_version_override(module_name = \"gazelle\", version = \"\", patches = [\"//:p.patch\"])\n",
+        ] {
+            let module = format!("{}{patched}", dep("0.54.0"));
+            assert_eq!(defaults_stop(own, Some(&module)), None, "{patched}");
+        }
+        // A nodep bazel_dep (repo_name = None) makes no repository, so the
+        // one that does is the one compared.
+        let nodep = format!(
+            "bazel_dep(name = \"gazelle\", version = \"0.40.0\", repo_name = None)\n{}",
             dep("0.54.0")
         );
-        assert_eq!(defaults_stop(own, Some(&patched)), None);
+        assert_eq!(defaults_stop(own, Some(&nodep)), None);
+        assert!(
+            defaults_stop(
+                own,
+                Some("bazel_dep(name = \"gazelle_fork\", version = \"1.0.0\", repo_name = \"gazelle\")\n")
+            )
+            .unwrap()
+            .contains("and MODULE.bazel takes @gazelle from the module gazelle_fork, not gazelle, whose releases setup knows;")
+        );
 
         let renamed = "load(\"@bazel_gazelle//:def.bzl\", \"DEFAULT_LANGUAGES\", \"gazelle\", \"gazelle_binary\")\ngazelle_binary(name = \"bin\", languages = DEFAULT_LANGUAGES + [\"@rules_python_gazelle_plugin//python\"])\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
         let module = "include(\"//tools:deps.MODULE.bazel\")\n";
@@ -5056,6 +5098,15 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         }
         let listed = format!("{load}aspect_gazelle(languages = [\"js\"])\n");
         assert_eq!(defaults_stop(&listed, None), None);
+        // The source runner module's releases are not the prebuilt module's.
+        assert!(
+            defaults_stop(
+                "load(\"@aspect_gazelle_runner//:def.bzl\", \"aspect_gazelle\")\naspect_gazelle()\n",
+                Some("bazel_dep(name = \"aspect_gazelle_runner\", version = \"0.0.30\")\n")
+            )
+            .unwrap()
+            .contains("and MODULE.bazel takes @aspect_gazelle_runner from the module aspect_gazelle_runner, not aspect_gazelle_prebuilt, whose releases setup knows;")
+        );
         assert!(
             defaults_stop("aspect_gazelle()\n", Some(&dep("0.0.30")))
                 .unwrap()

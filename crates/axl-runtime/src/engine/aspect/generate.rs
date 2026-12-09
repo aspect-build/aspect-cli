@@ -1079,6 +1079,11 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             build_file = Some(rel);
         }
     }
+    let auto_used = if problems.is_empty() {
+        auto_used.deps
+    } else {
+        Vec::new()
+    };
     Ok(Setup {
         problems,
         notes,
@@ -1089,7 +1094,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         build_file,
         order,
         order_written,
-        auto_used: auto_used.deps,
+        auto_used,
         flags: m.flags,
         writes,
     })

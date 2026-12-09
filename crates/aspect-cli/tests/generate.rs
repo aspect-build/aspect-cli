@@ -1045,6 +1045,46 @@ fn setup_generate_does_not_choose_which_dependency_runs_a_language() {
     assert_eq!(read[0].as_deref(), Some(off));
 }
 
+/// `ctx.aspect.generate.setup` lists a dependency in `auto_used` only when
+/// it sets the flag on it: with another problem it writes nothing, so it
+/// lists none.
+#[test]
+fn setup_lists_no_dependency_it_would_set_the_flag_on_when_it_writes_nothing() {
+    let probe = r#"def _impl(ctx: TaskContext) -> int:
+    r = ctx.aspect.generate.setup(target = "//:gazelle")
+    print("problems=%d auto_used=%s" % (len(r.problems), [d.dependency for d in r.auto_used]))
+    return 0
+
+probe = task(implementation = _impl, summary = "Probe setup.")
+"#;
+    let module = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\")\n";
+    let build = |prefix: &str| {
+        format!(
+            "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\"])\n\ngazelle(name = \"gazelle\", gazelle = \":bin\", prefix = {prefix})\n"
+        )
+    };
+    for (prefix, says) in [
+        (
+            "\"example.com/m\"",
+            "problems=0 auto_used=[\"generate_visibility\"]\n",
+        ),
+        ("PREFIX", "problems=1 auto_used=[]\n"),
+    ] {
+        let build = build(prefix);
+        let mut files = vec![
+            ("MODULE.aspect", module),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", build.as_str()),
+            (".aspect/probe.axl", probe),
+        ];
+        files.extend_from_slice(VISIBILITY);
+        let output = run(&files, &["probe"]);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{err}");
+        assert!(err.contains(says), "{prefix}: {err}");
+    }
+}
+
 /// A rule that runs bazel-gazelle's own binary runs the default languages of
 /// the release the root module takes, which setup knows from v0.46.0 on: an
 /// older one stops it, naming the version, and it writes nothing.

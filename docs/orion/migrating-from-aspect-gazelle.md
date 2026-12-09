@@ -704,11 +704,12 @@ rule exactly as Bazel and the generator do:
   needs `gazelle` 0.46.0 or later (earlier releases ran proto and Go, without
   visibility). The `bazel_dep` version counts, since Bazel can only raise it; a
   `single_version_override` version replaces it, and a `git_override`,
-  `local_path_override` or `archive_override`, a missing `bazel_dep` or a
-  WORKSPACE setup stops setup. List the languages your release runs in the rule
-  instead: in the `aspect_gazelle` rule's `languages`, in the `gazelle_binary`'s
-  `languages` in place of `DEFAULT_LANGUAGES`, or in a `gazelle_binary` the rule
-  names;
+  `local_path_override` or `archive_override`, a missing `bazel_dep`, one on
+  another module (the macro loaded from the source `aspect_gazelle_runner`, say)
+  or a WORKSPACE setup stops setup. List the languages your release runs in the
+  rule instead: in the `aspect_gazelle` rule's `languages`, in the
+  `gazelle_binary`'s `languages` in place of `DEFAULT_LANGUAGES`, or in a
+  `gazelle_binary` the rule names;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
 - an `args` element of an `aspect_gazelle_runner` loaded from
   `@aspect_gazelle_prebuilt//:rules.bzl` that is empty or holds a space, a tab,
