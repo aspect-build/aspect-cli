@@ -866,11 +866,12 @@ fn auth_client() -> reqwest::Client {
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long one request of a token refresh (the grant, or a tenant switch) may
-/// take. A refresh runs under the credential store's lock ([`renew_stored`]),
+/// take. A refresh runs under the credential's renewal lock ([`renew_stored`]),
 /// so an unbounded request at a provider that stopped answering would hold
-/// every other caller on the machine for the OS connect timeout, minutes on
-/// macOS. The refresh as a whole is bounded by [`REFRESH_DEADLINE`]; this bound
-/// keeps one stalled request from taking all of it when the others were quick.
+/// every other caller renewing that credential for the OS connect timeout,
+/// minutes on macOS. The refresh as a whole is bounded by [`REFRESH_DEADLINE`];
+/// this bound keeps one stalled request from taking all of it when the others
+/// were quick.
 /// Tests use 1s, so one against a stalled provider waits out its requests
 /// quickly.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
@@ -880,9 +881,10 @@ const REFRESH_TIMEOUT: Duration = if cfg!(test) {
 };
 
 /// How long renewing a stored credential may take ([`renew_stored`]), from the
-/// moment a caller asks: waiting for the store's lock, which another caller's
-/// refresh may hold, then its own refresh ([`refresh_access_token`]) if it still
-/// needs one, from building its client to any tenant restore. A renewal runs in
+/// moment a caller asks: waiting for the credential's renewal lock, which
+/// another caller's refresh may hold, then its own refresh
+/// ([`refresh_access_token`]) if it still needs one, from building its client
+/// to any tenant restore. A renewal runs in
 /// Bazel's credential helper, which Bazel kills after
 /// `--credential_helper_timeout`, 10s by default, reporting only that the helper
 /// timed out. Within this deadline a stalled provider fails the renewal with its
@@ -897,6 +899,19 @@ const REFRESH_DEADLINE: Duration = if cfg!(test) {
     Duration::from_millis(3500)
 } else {
     Duration::from_secs(7)
+};
+
+/// The least time before a renewal's [`REFRESH_DEADLINE`] that a refresh grant
+/// is sent with ([`grant_timeout`]). The issuer may rotate the refresh token as
+/// it answers, so a grant given up on after it was sent can lose the session;
+/// one that cannot be given a few times a grant's usual round trip is not sent,
+/// and the renewal fails with the stored credential intact for the next caller.
+/// That is a caller that waited out most of its deadline behind a renewal that
+/// failed. Tests use 0.5s.
+const MIN_GRANT_TIME: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(2)
 };
 
 /// How long the API-token exchange may take ([`exchange_api_token`]). CI's API
@@ -2030,36 +2045,98 @@ struct StoreLock {
     _thread: std::sync::MutexGuard<'static, ()>,
 }
 
-static STORE_THREADS: Mutex<()> = Mutex::new(());
-
 fn lock_store(store: &CredentialStore) -> StoreLock {
-    let thread = STORE_THREADS
+    static THREADS: Mutex<()> = Mutex::new(());
+    let thread = THREADS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     StoreLock {
-        _file: store_lock_file(store, crate::user_config::lock),
+        _file: lock_beside(store.lock_anchor(), crate::user_config::lock),
         _thread: thread,
     }
 }
 
-/// [`lock_store`], giving up at `deadline`: `None` when another holder kept
-/// the lock until then. Polls, since neither the mutex nor `flock` takes a
-/// timeout.
-fn lock_store_by(store: &CredentialStore, deadline: Instant) -> Option<StoreLock> {
+/// `lock` applied to `anchor`, creating its directory first. `None` (traced)
+/// when no lock can be taken there, and the caller goes on without one.
+fn lock_beside<T>(
+    anchor: anyhow::Result<PathBuf>,
+    lock: impl FnOnce(&std::path::Path) -> Result<T, String>,
+) -> Option<T> {
+    anchor
+        .map_err(|e| e.to_string())
+        .and_then(|anchor| {
+            if let Some(dir) = anchor.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            lock(&anchor)
+        })
+        .inspect_err(|e| crate::trace!("credential store used without a lock: {e}"))
+        .ok()
+}
+
+/// A stored credential's renewal lock ([`lock_renewal_by`]), held until dropped:
+/// its key in a process-wide set, then an exclusive `flock` of a file of its own
+/// beside the store's ([`renewal_lock_anchor`]) for every other process. It
+/// serializes the renewals of one credential, which hold it over their requests
+/// to its provider, and no others: a renewal stalled at one deployment's
+/// provider holds up none of another's. Writes to the store still take
+/// [`StoreLock`].
+///
+/// The set serializes this process's threads where no `flock` can be taken, as
+/// the mutex in [`StoreLock`] does.
+struct RenewalLock {
+    key: RenewalKey,
+    file: Option<crate::user_config::FileLock>,
+}
+
+/// A credential's place: the store's lock anchor, its profile and deployment.
+type RenewalKey = (PathBuf, String, String);
+
+/// The credentials this process is renewing ([`RenewalLock`]).
+static RENEWING: Mutex<std::collections::BTreeSet<RenewalKey>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+fn renewing() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<RenewalKey>> {
+    RENEWING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Drop for RenewalLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        renewing().remove(&self.key);
+    }
+}
+
+/// Take `(profile, deployment)`'s [`RenewalLock`] in `store`, giving up at
+/// `deadline`: `None` when another renewal of it held the lock until then.
+/// Polls, since neither the set nor `flock` takes a timeout.
+fn lock_renewal_by(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    deadline: Instant,
+) -> Option<RenewalLock> {
     const POLL: Duration = Duration::from_millis(20);
+    let key = (
+        store.lock_anchor().unwrap_or_default(),
+        profile.to_string(),
+        deployment.to_string(),
+    );
     loop {
-        let thread = match STORE_THREADS.try_lock() {
-            Ok(thread) => Some(thread),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        if let Some(thread) = thread {
-            match store_lock_file(store, crate::user_config::try_lock) {
-                Some(None) => {}
+        if renewing().insert(key.clone()) {
+            let anchor = store
+                .lock_anchor()
+                .map(|anchor| renewal_lock_anchor(&anchor, profile, deployment));
+            match lock_beside(anchor, crate::user_config::try_lock) {
+                Some(None) => {
+                    renewing().remove(&key);
+                }
                 file => {
-                    return Some(StoreLock {
-                        _file: file.flatten(),
-                        _thread: thread,
+                    return Some(RenewalLock {
+                        key,
+                        file: file.flatten(),
                     });
                 }
             }
@@ -2071,24 +2148,15 @@ fn lock_store_by(store: &CredentialStore, deadline: Instant) -> Option<StoreLock
     }
 }
 
-/// `lock` applied to the store's [`CredentialStore::lock_anchor`], creating its
-/// directory first. `None` (traced) when no lock can be taken there, and the
-/// store is used without one.
-fn store_lock_file<T>(
-    store: &CredentialStore,
-    lock: impl FnOnce(&std::path::Path) -> Result<T, String>,
-) -> Option<T> {
-    store
-        .lock_anchor()
-        .map_err(|e| e.to_string())
-        .and_then(|anchor| {
-            if let Some(dir) = anchor.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            lock(&anchor)
-        })
-        .inspect_err(|e| crate::trace!("credential store used without a lock: {e}"))
-        .ok()
+/// The file whose lock serializes renewals of `(profile, deployment)`'s
+/// credential in the store locked at `anchor`: one beside `anchor`, named for
+/// the pair by a digest, which keeps whatever characters the names hold out of
+/// the path.
+fn renewal_lock_anchor(anchor: &std::path::Path, profile: &str, deployment: &str) -> PathBuf {
+    let digest = Sha256::digest(format!("{profile}\0{deployment}").as_bytes());
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name = anchor.file_name().unwrap_or_default().to_string_lossy();
+    anchor.with_file_name(format!("{name}.renewal-{id}"))
 }
 
 /// The credentials filed under `profile`, empty when it holds none.
@@ -3452,12 +3520,42 @@ impl RefreshFailure {
 /// `owner` is the deployment `entry` is filed under ([`token_endpoint_owner`]),
 /// whose token endpoint a recorded one must be.
 ///
+/// It fails at `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
+/// after it asked) however many requests it has left, and sends nothing past
+/// it. Each grant is sent only with [`MIN_GRANT_TIME`] left
+/// ([`refresh_with_grant`]): the issuer may rotate the refresh token as it
+/// answers, and a grant given up on after that loses the session.
+///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
 /// ([`auth_client`]).
 async fn refresh_access_token(
     entry: &CredentialsEntry,
     owner: Option<&Deployment>,
+    deadline: Instant,
+) -> Result<CredentialsEntry, RefreshFailure> {
+    let past_deadline = || {
+        crate::trace!("renewing the stored credential ran past {REFRESH_DEADLINE:?}");
+        Err(RefreshFailure::Failed(format!(
+            "it did not finish within {REFRESH_DEADLINE:?}"
+        )))
+    };
+    if Instant::now() >= deadline {
+        return past_deadline();
+    }
+    tokio::time::timeout_at(
+        deadline.into(),
+        refresh_with_requests(entry, owner, deadline),
+    )
+    .await
+    .unwrap_or_else(|_| past_deadline())
+}
+
+/// The requests of [`refresh_access_token`], which bounds them by `deadline`.
+async fn refresh_with_requests(
+    entry: &CredentialsEntry,
+    owner: Option<&Deployment>,
+    deadline: Instant,
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let failed = |cause: anyhow::Error| {
         crate::trace!("refreshing the stored credential failed: {cause:#}");
@@ -3471,7 +3569,7 @@ async fn refresh_access_token(
     let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let issuer_kind = entry.issuer_kind.or(endpoints.issuer_kind);
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id)
+    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id, Some(deadline))
         .await
         .map_err(failed)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
@@ -3481,9 +3579,16 @@ async fn refresh_access_token(
                 now,
             });
         }
-        refreshed =
-            restore_default_tenant(&client, entry, refreshed, auth_domain, token_url, client_id)
-                .await?;
+        refreshed = restore_default_tenant(
+            &client,
+            entry,
+            refreshed,
+            auth_domain,
+            token_url,
+            client_id,
+            deadline,
+        )
+        .await?;
     }
     refreshed.issuer_kind = issuer_kind;
     Ok(refreshed)
@@ -3511,7 +3616,7 @@ fn refresh_failure_reason(cause: &anyhow::Error) -> String {
 
 /// Refresh `entry`, filed under `deployment`, against the token endpoint that
 /// deployment vouches for ([`token_endpoint_owner`]), by `deadline`
-/// ([`refresh_access_token_by`]). Worked out from the entry being refreshed,
+/// ([`refresh_access_token`]). Worked out from the entry being refreshed,
 /// which under [`renew_stored`]'s lock may be a newer one than the caller first
 /// read.
 fn refresh_filed(
@@ -3521,29 +3626,7 @@ fn refresh_filed(
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let owner = token_endpoint_owner(entry, deployment)
         .map_err(|e| RefreshFailure::Failed(refresh_failure_reason(&e)))?;
-    block_on(refresh_access_token_by(entry, owner.as_ref(), deadline))
-}
-
-/// [`refresh_access_token`], failed at `deadline` (a [`renew_stored`] caller's,
-/// [`REFRESH_DEADLINE`] after it asked) however many requests it has left. Past
-/// the deadline already, nothing is sent.
-async fn refresh_access_token_by(
-    entry: &CredentialsEntry,
-    owner: Option<&Deployment>,
-    deadline: Instant,
-) -> Result<CredentialsEntry, RefreshFailure> {
-    let past_deadline = || {
-        crate::trace!("renewing the stored credential ran past {REFRESH_DEADLINE:?}");
-        Err(RefreshFailure::Failed(format!(
-            "it did not finish within {REFRESH_DEADLINE:?}"
-        )))
-    };
-    if Instant::now() >= deadline {
-        return past_deadline();
-    }
-    tokio::time::timeout_at(deadline.into(), refresh_access_token(entry, owner))
-        .await
-        .unwrap_or_else(|_| past_deadline())
+    block_on(refresh_access_token(entry, owner.as_ref(), deadline))
 }
 
 /// Renew `(profile, deployment)`'s expired credential in `store` once, however
@@ -3554,19 +3637,24 @@ async fn refresh_access_token_by(
 /// expired and each spent the same refresh token would all but one fail, and
 /// report a session that is in fact fine as expired. That is the first build
 /// after expiry, whose credential helpers Bazel runs in parallel, and an MCP
-/// server's parallel tool calls. So this holds the store's lock
-/// ([`lock_store_by`]) and reads the credential again under it: when another caller
-/// renewed it meanwhile, that credential is the answer and nothing is sent.
+/// server's parallel tool calls. So this holds the credential's renewal lock
+/// ([`lock_renewal_by`]) and reads the credential again under it: when another
+/// caller renewed it meanwhile, that credential is the answer and nothing is
+/// sent. The store's lock ([`lock_store`]) is held only to read and write the
+/// store, never over a request, so renewals of other credentials go on.
 ///
-/// A refused grant is checked against the store once more before it counts: a
-/// writer that takes no lock (an older CLI) may have spent the token, and stored
-/// its successor, first. A successor still current is used; one that has expired
-/// too is refreshed, once.
+/// What the refresh got is written back only over the credential it refreshed:
+/// one replaced meanwhile (a login) is newer, and is kept, and used when
+/// current. A refused grant is checked against the store once more before it
+/// counts: a writer that takes no lock (an older CLI) may have spent the token,
+/// and stored its successor, first. A successor still current is used; one that
+/// has expired too is refreshed, once.
 ///
-/// All of it, the wait for the lock included, ends at [`REFRESH_DEADLINE`] from
-/// the call, which `refresh` is given to fail at. So when a refresh against a
-/// stalled provider fails at its deadline, the callers queued behind it have
-/// spent theirs too, and fail rather than each run a refresh of its own.
+/// All of it, the wait for the renewal lock included, ends at
+/// [`REFRESH_DEADLINE`] from the call, which `refresh` is given to fail at. So
+/// when a refresh against a stalled provider fails at its deadline, the callers
+/// queued behind it have spent theirs too, and fail rather than each run a
+/// refresh of its own.
 ///
 /// `None` when the credential is gone (logged out meanwhile).
 fn renew_stored(
@@ -3576,13 +3664,17 @@ fn renew_stored(
     refresh: impl Fn(&CredentialsEntry, Instant) -> Result<CredentialsEntry, RefreshFailure>,
 ) -> anyhow::Result<Option<Result<CredentialsEntry, RefreshFailure>>> {
     let deadline = Instant::now() + REFRESH_DEADLINE;
-    let Some(_lock) = lock_store_by(store, deadline) else {
-        crate::trace!("the credential store stayed locked past {REFRESH_DEADLINE:?}");
+    let Some(_renewing) = lock_renewal_by(store, profile, deployment, deadline) else {
+        crate::trace!("another renewal of the credential ran past {REFRESH_DEADLINE:?}");
         return Ok(Some(Err(RefreshFailure::Failed(format!(
-            "another caller kept the credential store locked for {REFRESH_DEADLINE:?}"
+            "another caller was still renewing it after {REFRESH_DEADLINE:?}"
         )))));
     };
-    let Some(current) = credential_in(store, profile, deployment)? else {
+    let stored = || {
+        let _lock = lock_store(store);
+        credential_in(store, profile, deployment)
+    };
+    let Some(current) = stored()? else {
         return Ok(None);
     };
     match classify_token(&current) {
@@ -3598,13 +3690,26 @@ fn renew_stored(
     for retried in [false, true] {
         let failure = match refresh(&attempt, deadline) {
             Ok(fresh) => {
-                store_credential_in(store, profile, deployment, fresh.clone())?;
-                return Ok(Some(Ok(fresh)));
+                let _lock = lock_store(store);
+                return match credential_in(store, profile, deployment)? {
+                    None => Ok(None),
+                    Some(now) if now.refresh_token != attempt.refresh_token => {
+                        crate::trace!("the credential was replaced while it was renewed");
+                        match classify_token(&now) {
+                            TokenAction::Use => Ok(Some(Ok(now))),
+                            _ => Ok(Some(Ok(fresh))),
+                        }
+                    }
+                    Some(_) => {
+                        store_credential_in(store, profile, deployment, fresh.clone())?;
+                        Ok(Some(Ok(fresh)))
+                    }
+                };
             }
             Err(failure @ RefreshFailure::Failed(_)) if !retried => failure,
             Err(failure) => return Ok(Some(Err(failure))),
         };
-        let Some(now) = credential_in(store, profile, deployment)? else {
+        let Some(now) = stored()? else {
             return Ok(None);
         };
         if now.refresh_token == attempt.refresh_token {
@@ -3632,7 +3737,8 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// `wanted`'s tenant again. `current` is the credential the grant minted; each
 /// attempt continues from the latest one, since the grant rotates the refresh
 /// token. Gives up after [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a
-/// re-login rather than run against another organization.
+/// re-login rather than run against another organization. Its grants are sent
+/// by `deadline` ([`grant_timeout`]).
 async fn restore_default_tenant(
     client: &reqwest::Client,
     wanted: &CredentialsEntry,
@@ -3640,10 +3746,20 @@ async fn restore_default_tenant(
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
+    deadline: Instant,
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let was = wanted.tenant_id.as_str();
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
-        match switch_and_refresh(client, &current, was, auth_domain, token_url, client_id).await {
+        let restore = switch_and_refresh(
+            client,
+            &current,
+            was,
+            auth_domain,
+            token_url,
+            client_id,
+            Some(deadline),
+        );
+        match restore.await {
             Ok(restored) if restored.tenant_id == was => return Ok(restored),
             Ok(minted) => {
                 crate::trace!(
@@ -3678,24 +3794,43 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
 /// The standard OAuth refresh grant against `token_url`: the issuer's token
 /// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
 /// login recorded ([`CredentialsEntry::recorded_token_endpoint`]). Sent with
-/// `client` within [`REFRESH_TIMEOUT`].
+/// `client` within [`grant_timeout`] of `deadline`.
 async fn refresh_with_grant(
     client: &reqwest::Client,
     entry: &CredentialsEntry,
     token_url: &str,
     client_id: &str,
+    deadline: Option<Instant>,
 ) -> anyhow::Result<CredentialsEntry> {
+    let timeout = grant_timeout(deadline)?;
     let form = [
         ("grant_type", "refresh_token"),
         ("refresh_token", entry.refresh_token.as_str()),
         ("client_id", client_id),
     ];
     let token_resp: TokenResponse = send_json(
-        client.post(token_url).timeout(REFRESH_TIMEOUT).form(&form),
+        client.post(token_url).timeout(timeout).form(&form),
         "token refresh",
     )
     .await?;
     entry.renewed(token_resp)
+}
+
+/// How long a refresh grant may take: [`REFRESH_TIMEOUT`], cut to what is left
+/// before `deadline` when there is one, so the grant's own timeout ends it. An
+/// error, for a grant not to be sent, when less than [`MIN_GRANT_TIME`] is left.
+fn grant_timeout(deadline: Option<Instant>) -> anyhow::Result<Duration> {
+    let Some(deadline) = deadline else {
+        return Ok(REFRESH_TIMEOUT);
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left < MIN_GRANT_TIME {
+        anyhow::bail!(
+            "token refresh not sent: less than {MIN_GRANT_TIME:?} of the renewal's \
+             {REFRESH_DEADLINE:?} was left"
+        );
+    }
+    Ok(left.min(REFRESH_TIMEOUT))
 }
 
 /// Set the user's default tenant at the issuer, the one its login and refresh
@@ -3723,7 +3858,8 @@ async fn set_default_tenant(
 
 /// Set `tenant_id` as the account's default with `current`'s bearer, then run the
 /// refresh grant, which now mints for it. The caller checks the result's tenant:
-/// the default can move again between the two calls.
+/// the default can move again between the two calls. Nothing is sent when the
+/// grant could not be by `deadline` ([`grant_timeout`]).
 async fn switch_and_refresh(
     client: &reqwest::Client,
     current: &CredentialsEntry,
@@ -3731,9 +3867,11 @@ async fn switch_and_refresh(
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
+    deadline: Option<Instant>,
 ) -> anyhow::Result<CredentialsEntry> {
+    grant_timeout(deadline)?;
     set_default_tenant(client, auth_domain, &current.access_token, tenant_id).await?;
-    refresh_with_grant(client, current, token_url, client_id).await
+    refresh_with_grant(client, current, token_url, client_id, deadline).await
 }
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
@@ -3755,8 +3893,16 @@ async fn select_tenant(
     let client = auth_client();
     let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let refreshed =
-        switch_and_refresh(&client, entry, tenant_id, auth_domain, token_url, client_id).await?;
+    let refreshed = switch_and_refresh(
+        &client,
+        entry,
+        tenant_id,
+        auth_domain,
+        token_url,
+        client_id,
+        None,
+    )
+    .await?;
     if refreshed.tenant_id != tenant_id {
         return Err(anyhow::anyhow!(
             "the issuer minted a token for organization {} instead",
@@ -8768,7 +8914,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.refresh_token, "rotated");
@@ -8790,7 +8936,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap();
         assert_eq!(refreshed.issuer_kind, IssuerKind::TenantApi);
         assert_eq!(refreshed.tenant_id, "t1");
@@ -8838,7 +8984,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.refresh_token, "rotated");
@@ -8866,7 +9012,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8898,7 +9044,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8922,7 +9068,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8940,7 +9086,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap();
         assert_eq!(refreshed.issuer_kind, IssuerKind::Oidc);
 
@@ -9046,13 +9192,9 @@ mod tests {
         }
     }
 
-    /// Serializes the tests that renew a stored credential. The store's lock takes
-    /// a process-wide mutex ([`lock_store`]), so one test's stalled refresh holds
-    /// another test's renewal past its deadline. Poison is ignored.
-    static RENEW_GUARD: Mutex<()> = Mutex::new(());
-
-    fn renew_guard() -> std::sync::MutexGuard<'static, ()> {
-        RENEW_GUARD.lock().unwrap_or_else(|e| e.into_inner())
+    /// A renewal's deadline for a refresh starting now.
+    fn deadline() -> Instant {
+        Instant::now() + REFRESH_DEADLINE
     }
 
     /// A file store in a temp dir holding `entries` as the `default` profile.
@@ -9083,7 +9225,7 @@ mod tests {
                         barrier.wait();
                         renew_stored(store, "default", deployment, |e, deadline| {
                             current_thread_runtime()
-                                .block_on(refresh_access_token_by(e, None, deadline))
+                                .block_on(refresh_access_token(e, None, deadline))
                         })
                         .unwrap()
                         .expect("the credential is still stored")
@@ -9096,7 +9238,6 @@ mod tests {
 
     #[test]
     fn callers_that_find_the_token_expired_together_renew_it_once() {
-        let _serial = renew_guard();
         // The first build after expiry: Bazel runs the credential helper for many
         // requests at once, each finding the same expired token. With single-use
         // refresh tokens, every caller but the first used to be refused and
@@ -9121,7 +9262,6 @@ mod tests {
 
     #[test]
     fn renewals_of_two_deployments_keep_both_rotated_tokens() {
-        let _serial = renew_guard();
         // Each renewal rewrites the whole store. Unlocked, one deployment's write
         // could put back the other's spent refresh token, losing that session.
         let (a, b) = (
@@ -9159,7 +9299,6 @@ mod tests {
 
     #[test]
     fn a_refused_grant_uses_a_successor_stored_outside_the_lock() {
-        let _serial = renew_guard();
         // An older CLI, which takes no lock, spent the refresh token and stored
         // what it got: the refusal is the race, not a dead session.
         let dir = tempfile::tempdir().unwrap();
@@ -9185,7 +9324,6 @@ mod tests {
 
     #[test]
     fn a_refused_grant_with_nothing_newer_stored_fails_with_the_reason() {
-        let _serial = renew_guard();
         let dir = tempfile::tempdir().unwrap();
         let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
         let store = file_store(&dir, &[("acme", stale)]);
@@ -9205,9 +9343,45 @@ mod tests {
         assert_eq!(calls.into_inner(), 1, "the same token is not sent twice");
     }
 
+    /// The store's lock is not held over a refresh, so a login or logout can land
+    /// while one runs. What it wrote is newer than the refresh, and is kept.
+    #[test]
+    fn a_credential_replaced_or_removed_during_its_refresh_is_kept_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let mut fresh = stale.clone();
+        fresh.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
+        fresh.refresh_token = "r1".into();
+        let mut login = fresh.clone();
+        login.access_token = jwt_with_payload(r#"{"tenantId":"t2","exp":4102444800}"#);
+        login.refresh_token = "login".into();
+
+        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+            store_credential_in(&store, "default", "acme", login.clone()).unwrap();
+            Ok(fresh.clone())
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(renewed.refresh_token, "login");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "login");
+
+        store_credential_in(&store, "default", "acme", stale).unwrap();
+        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+            let mut all: AllCredentials = store.load_all().unwrap();
+            remove_credential(&mut all, "default", "acme");
+            store.save_all(&all).unwrap();
+            Ok(fresh.clone())
+        })
+        .unwrap();
+        assert!(renewed.is_none());
+        assert!(credential_in(&store, "default", "acme").unwrap().is_none());
+    }
+
     #[test]
     fn a_credential_renewed_or_removed_meanwhile_sends_no_grant() {
-        let _serial = renew_guard();
         let dir = tempfile::tempdir().unwrap();
         let mut current = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
         current.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
@@ -9354,17 +9528,18 @@ mod tests {
     }
 
     /// A refresh against a provider that accepts connections and never answers
-    /// fails at [`REFRESH_DEADLINE`], short of its requests' own timeouts. The
-    /// refresh runs under the store's lock and in Bazel's credential helper, so it
-    /// must end on its own, and before Bazel kills the helper.
+    /// fails at its deadline, short of its requests' own timeouts. The refresh
+    /// runs under the credential's renewal lock and in Bazel's credential
+    /// helper, so it must end on its own, and before Bazel kills the helper.
     #[test]
     fn a_provider_that_stops_answering_fails_the_refresh_at_its_deadline() {
         let provider = StalledServer::start(false);
         let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+        let budget = DISCOVERY_TIMEOUT / 2;
 
         let (failure, elapsed) = run_stalled(
-            REFRESH_DEADLINE,
-            refresh_access_token_by(&entry, None, Instant::now() + REFRESH_DEADLINE),
+            budget,
+            refresh_access_token(&entry, None, Instant::now() + budget),
         );
 
         let Err(RefreshFailure::Failed(why)) = failure else {
@@ -9374,7 +9549,106 @@ mod tests {
             why,
             format!("it did not finish within {REFRESH_DEADLINE:?}")
         );
-        assert!(elapsed >= REFRESH_DEADLINE, "took {elapsed:?}");
+        assert!(elapsed >= budget, "took {elapsed:?}");
+    }
+
+    /// A grant sent and then given up on may have rotated the refresh token, so
+    /// one with too little of its deadline left is not sent at all.
+    #[test]
+    fn a_grant_with_too_little_time_left_is_not_sent() {
+        let issuer = RotatingIssuer::start("refresh-token");
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+        let failure = current_thread_runtime().block_on(refresh_access_token(
+            &entry,
+            None,
+            Instant::now() + MIN_GRANT_TIME - Duration::from_millis(50),
+        ));
+
+        assert!(
+            matches!(failure, Err(RefreshFailure::Failed(_))),
+            "{failure:?}"
+        );
+        assert_eq!(issuer.grants(), 0);
+    }
+
+    /// Renewals of different credentials hold different locks: one stalled at its
+    /// provider leaves another deployment's renewal to go ahead at once.
+    #[test]
+    fn a_stalled_renewal_holds_up_no_other_credentials() {
+        let stalled = StalledServer::start(false);
+        let fine = RotatingIssuer::start("refresh-token");
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(
+            &dir,
+            &[
+                (
+                    "stalled",
+                    stored_entry(&stalled.url(), "t1", IssuerKind::Oidc),
+                ),
+                ("fine", stored_entry(&fine.url(), "t1", IssuerKind::Oidc)),
+            ],
+        );
+        let renew = |deployment| {
+            renew_stored(&store, "default", deployment, |e, deadline| {
+                current_thread_runtime().block_on(refresh_access_token(e, None, deadline))
+            })
+            .unwrap()
+            .expect("the credential is still stored")
+        };
+
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| renew("stalled"));
+            while !renewing()
+                .iter()
+                .any(|(_, _, deployment)| deployment == "stalled")
+            {
+                assert!(!held.is_finished(), "the stalled renewal ended early");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let started = Instant::now();
+            let renewed = renew("fine").expect("the other renewal goes ahead");
+            assert_eq!(renewed.refresh_token, "r1");
+            assert!(
+                started.elapsed() < DISCOVERY_TIMEOUT,
+                "waited {:?}",
+                started.elapsed()
+            );
+            assert!(!held.is_finished(), "the stalled renewal was still running");
+            assert!(held.join().unwrap().is_err());
+        });
+        let kept = credential_in(&store, "default", "fine").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "r1");
+    }
+
+    /// The renewal lock goes with its holder however it ends, a panic included,
+    /// so the next caller renews at once rather than wait out its deadline.
+    #[test]
+    fn a_renewal_that_panics_releases_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale)]);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            renew_stored(&store, "default", "acme", |_, _| panic!("refresh panicked"))
+        }));
+        assert!(panicked.is_err());
+
+        let started = Instant::now();
+        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+            Err(RefreshFailure::Failed("refused".into()))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            renewed.unwrap_err(),
+            RefreshFailure::Failed("refused".into())
+        );
+        assert!(
+            started.elapsed() < REFRESH_DEADLINE / 2,
+            "waited {:?}",
+            started.elapsed()
+        );
     }
 
     /// Bazel runs its credential helpers in parallel, so against a stalled
@@ -9383,7 +9657,6 @@ mod tests {
     /// running another: four in turn would take four deadlines.
     #[test]
     fn callers_queued_behind_a_stalled_refresh_fail_by_their_own_deadline() {
-        let _serial = renew_guard();
         let provider = StalledServer::start(false);
         let dir = tempfile::tempdir().unwrap();
         let stored = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
@@ -9402,8 +9675,7 @@ mod tests {
                     "default",
                     "acme",
                     |e, deadline| {
-                        current_thread_runtime()
-                            .block_on(refresh_access_token_by(e, None, deadline))
+                        current_thread_runtime().block_on(refresh_access_token(e, None, deadline))
                     },
                 );
                 let _ = done.send((renewed.unwrap(), started.elapsed()));
@@ -9432,7 +9704,10 @@ mod tests {
         let provider = StalledServer::start(true);
         let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
 
-        let (failure, elapsed) = run_stalled(REFRESH_DEADLINE, refresh_access_token(&entry, None));
+        let (failure, elapsed) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline()),
+        );
 
         let Err(RefreshFailure::Failed(why)) = failure else {
             panic!("expected a plain failure, got {failure:?}");
@@ -9553,7 +9828,7 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap_err();
         let RefreshFailure::Failed(why) = failure else {
             panic!("expected a plain failure, got {failure:?}");
@@ -10595,7 +10870,7 @@ mod tests {
         ] {
             entry.auth_token_endpoint = Some(recorded.to_string());
             let failure = current_thread_runtime()
-                .block_on(refresh_access_token(&entry, None))
+                .block_on(refresh_access_token(&entry, None, deadline()))
                 .unwrap_err();
             let RefreshFailure::TokenEndpoint(why) = &failure else {
                 panic!("{failure:?}");
@@ -10612,7 +10887,7 @@ mod tests {
         let mut entry = stored_entry(DEFAULT_ISSUER, "t1", IssuerKind::TenantApi);
         entry.auth_token_endpoint = Some("https://app.acme.example/auth/cli/token".to_string());
         assert!(matches!(
-            current_thread_runtime().block_on(refresh_access_token(&entry, None)),
+            current_thread_runtime().block_on(refresh_access_token(&entry, None, deadline())),
             Err(RefreshFailure::TokenEndpoint(_))
         ));
         let error = current_thread_runtime()
@@ -10730,7 +11005,7 @@ mod tests {
         let owner = proxy_owner(&proxy);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, Some(&owner)))
+            .block_on(refresh_access_token(&entry, Some(&owner), deadline()))
             .unwrap();
         assert_eq!(refreshed.refresh_token, "rotated");
         // Kept, so the next refresh goes there too.
@@ -10804,7 +11079,7 @@ mod tests {
         let owner = proxy_owner(&proxy);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, Some(&owner)))
+            .block_on(refresh_access_token(&entry, Some(&owner), deadline()))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.auth_token_endpoint.as_deref(), Some(&*proxy));
@@ -10860,7 +11135,7 @@ mod tests {
         let issuer = MockIssuer::start(2, |request| respond_to_grant(request, "t1"));
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(&entry, None, deadline()))
             .unwrap();
         assert_eq!(refreshed.auth_token_endpoint, None);
         let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
@@ -10896,7 +11171,7 @@ mod tests {
         ];
         for (case, owner) in &owners {
             let failure = current_thread_runtime()
-                .block_on(refresh_access_token(&entry, owner.as_ref()))
+                .block_on(refresh_access_token(&entry, owner.as_ref(), deadline()))
                 .unwrap_err();
             let RefreshFailure::TokenEndpoint(why) = &failure else {
                 panic!("{case}: {failure:?}");
