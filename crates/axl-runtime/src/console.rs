@@ -556,26 +556,6 @@ macro_rules! group_outcome {
     };
 }
 
-/// The `full` layout's `phase` slot: off CI a phase's heading, `▸ Title`
-/// (see [`phase_heading`]), set off by a blank line, and its text as an
-/// update line under it; on CI its group title ([`group_phase`]).
-macro_rules! full_phase {
-    () => {
-        concat!(
-            "{% if group_title %}",
-            group_phase!(),
-            "{% else %}",
-            "{% if not continued %}\n",
-            phase_heading!(),
-            "{% if text %}\n{% endif %}{% endif %}",
-            "{% if text %}",
-            update_line!(),
-            "{% endif %}",
-            "{% endif %}",
-        )
-    };
-}
-
 /// The default layout, without emojis. The same text on a terminal and in a
 /// plain CI log.
 ///
@@ -593,7 +573,18 @@ const FULL: Preset = Preset {
     // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
     header: task_heading!(),
-    phase: full_phase!(),
+    phase: concat!(
+        "{% if group_title %}",
+        group_phase!(),
+        "{% else %}",
+        "{% if not continued %}\n",
+        phase_heading!(),
+        "{% if text %}\n{% endif %}{% endif %}",
+        "{% if text %}",
+        update_line!(),
+        "{% endif %}",
+        "{% endif %}",
+    ),
     progress: update_line!(),
     verdict: full_verdict!(),
     outcome: group_outcome!(),
@@ -1375,9 +1366,9 @@ impl Console {
             .map_or("", String::as_str)
     }
 
-    /// Whether this console shows icons: under `emoji`, and wherever
-    /// [`Console::theme_shows_icons`]. The slots' `icons_on` context key and
-    /// the verdict's `timings`' phase emoji.
+    /// Whether this console shows icons: under `emoji`, and under any other
+    /// preset but `agent` where the theme sets `show_icons`. The slots'
+    /// `icons_on` context key and the verdict's `timings`' phase emoji.
     pub fn shows_icons(&self) -> bool {
         self.preset.name == EMOJI.name || self.theme_shows_icons()
     }

@@ -75,7 +75,8 @@ titles a log group, on Buildkite or GitHub Actions), as the built-in
 presets do.
 
 `full`, `compact` and `agent` title their log groups alike, whatever their
-terminal lines, with no emoji or shortcode: the header `▸ Running <task>`,
+terminal lines, with no emoji or shortcode unless a theme sets `show_icons`
+(never under `agent`): the header `▸ Running <task>`,
 a phase's heading `▸ <Title>`, a task's own section's title alone, and the
 outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so a phase
 stands out from the sections in it. `emoji` takes the same outcome; on
@@ -616,8 +617,8 @@ Console = feature(
                           "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
                           "group, on Buildkite or GitHub Actions), `task` (`kind`, `group`, " +
                           "`name`, `path`), `marks` (each verdict's mark by `passed`, `flagged`, `failed`, " +
-                          "`cancelled`) and `icons_on` (whether the theme shows icons outside `emoji`, " +
-                          "never under `agent`); all but \"section\", and a \"progress\" update that " +
+                          "`cancelled`) and `icons_on` (whether the console shows icons: under `emoji`, " +
+                          "or a theme with `show_icons` under any preset but `agent`); all but \"section\", and a \"progress\" update that " +
                           "names no phase or prints inside its phase's own group, get " +
                           "`highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +

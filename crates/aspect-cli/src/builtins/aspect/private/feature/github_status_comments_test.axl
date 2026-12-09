@@ -7,7 +7,7 @@ Dry-run style — we don't actually invoke the GitHub Issues API. We
 construct contribution-entry dicts (the per-task shape the coordination
 state holds), pass them through `_prepare_for_render` + `_bucket_entries`
 + `_render_body`, and print the resulting Markdown body for each scenario,
-failing on a shortcode GitHub draws no logo for (`GITHUB_SHORTCODES`).
+failing on a shortcode GitHub draws no logo for (`GITHUB_LOGO_SHORTCODES`).
 
 Coverage:
   - All-running, mixed running + failed, all-passed clean,
@@ -61,7 +61,7 @@ load(
 )
 load(
     "./test_fixtures.axl",
-    "GITHUB_SHORTCODES",
+    "GITHUB_LOGO_SHORTCODES",
     "make_build_failing_actions",
     "make_build_passed",
     "make_delivery_all_ok",
@@ -3168,9 +3168,9 @@ def _test_impl(ctx):
             DEFAULT_STATUS_BADGES,
             sections,
         )
-        stray = stray_shortcodes(body, GITHUB_SHORTCODES)
+        stray = stray_shortcodes(body, GITHUB_LOGO_SHORTCODES)
         if stray:
-            fail("%s: shortcodes other than %s: %s" % (label, GITHUB_SHORTCODES, stray))
+            fail("%s: shortcodes other than %s: %s" % (label, GITHUB_LOGO_SHORTCODES, stray))
 
         print(sep)
         print("SCENARIO: " + label)

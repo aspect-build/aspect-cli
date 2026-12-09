@@ -361,7 +361,7 @@ the `verdict.*` roles'.
 
 Under the `emoji` layout the icons always show, and `show_icons` adds no
 second one. With `show_icons`, the `full` layout shows them in the same
-places:
+places, but for `emoji`'s header and tips:
 
 ```
 ▸ Running ship task

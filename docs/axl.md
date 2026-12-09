@@ -727,9 +727,21 @@ The recipe assumes Buildkite's sections are on: with
 `emoji`'s other slots are `full`'s, but for its tips: a phase's emoji and
 a section's icon show where the console shows icons, which a template
 doesn't change; a theme's `show_icons` turns them on under `full` (see
-`docs/themes.md`). Setting
-`ctx.features[Console].args.template_preset = "emoji"` under the same
-condition takes all of `emoji` there instead. Neither reaches a task with
+`docs/themes.md`). So `emoji`'s look on Buildkite, under `full`, is
+`show_icons` and `emoji`'s header and tip:
+
+```python
+def config(ctx):
+    if ctx.std.env.var("BUILDKITE"):
+        ctx.theme.select(show_icons = True)
+        ctx.features[Console].args.templates = {
+            "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
+            "tip": CONSOLE_TEMPLATE_PRESETS["emoji"]["tip"],
+        }
+```
+
+Setting `ctx.features[Console].args.template_preset = "emoji"` under the
+same condition takes all of `emoji` there instead. Neither reaches a task with
 its own `task_presets` entry, nor a pinned one; `templates` also skip a
 task on the preset it declares, which `template_preset` replaces.
 
