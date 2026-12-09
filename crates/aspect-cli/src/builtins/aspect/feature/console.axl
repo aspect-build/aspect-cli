@@ -75,11 +75,13 @@ titles a log group, on Buildkite or GitHub Actions), as the built-in
 presets do.
 
 `full`, `compact` and `agent` title their log groups alike, whatever their
-terminal lines, with no emoji or shortcode: the header `Running <task>`, a
-phase's title alone, a task's own section's title, and the outcome,
+terminal lines, with no emoji or shortcode: the header `▸ Running <task>`,
+a phase's heading `▸ <Title>`, a task's own section's title alone, with no
+glyph, so a phase stands out from the sections in it, and the outcome,
 `✓ Passed` or `✗ Failed`. `emoji` takes the same titles on GitHub Actions,
 which shows no shortcodes, and the same outcome on Buildkite; there its
-header and sections lead with an emoji (`--- :aspect: Running <task>`,
+header and sections lead with an emoji in place of the glyph
+(`--- :aspect: Running <task>`,
 `--- 🔨 Build`, `--- :aspect: <Title>` for a phase without one,
 `--- :rocket: Runner metadata` for a section with an icon). No built-in
 preset marks a verdict with anything but `✓` (passed or flagged), `✗`
@@ -139,16 +141,16 @@ exit) re-expands the group it ended in, its last phase's or one it opened
 itself after it (a Workflows runner health check's), before the outcome's
 opens (`expand_last_phase_group_on_failure`, on by default here):
 
-    --- Running format task
-    --- Setup
+    --- ▸ Running format task
+    --- ▸ Setup
     ▹ Running setup
-    +++ Build
+    +++ ▸ Build
     ▹ Building formatter (//tools/format)
-    --- Detect
+    --- ▸ Detect
     ▹ Detecting changed files
-    --- Format
+    --- ▸ Format
     ▹ Formatting 3 files in scope
-    +++ Diff
+    +++ ▸ Diff
     ▹ Computing format diff
     3 files were modified:
     ^^^ +++
@@ -183,16 +185,16 @@ around an `aspect` command ends at Aspect's first, as GitHub's groups do not
 nest.
 
     ▸ Running format task
-    ::group::Setup
+    ::group::▸ Setup
     ▹ Running setup
     ::endgroup::
 
     ▸ Build
     ▹ Building formatter (//tools/format)
-    ::group::Detect
+    ::group::▸ Detect
     ▹ Detecting changed files
     ::endgroup::
-    ::group::Format
+    ::group::▸ Format
     ▹ Formatting 3 files in scope
     ::endgroup::
 
