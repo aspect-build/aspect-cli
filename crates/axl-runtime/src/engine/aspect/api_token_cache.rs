@@ -46,16 +46,25 @@ pub(super) fn dir() -> Option<PathBuf> {
 /// Files in it are opened by path, so no directory on that path may let
 /// another user rename what is in it and put their own in its place: `parent`
 /// is resolved to its real path, and no directory from it up to the root
-/// [`lets_others_replace`] what is in it.
+/// [`lets_others_replace`] what is in it. Inside a user namespace, the
+/// directories above `parent` may also be owned by the [`unmapped_uid`], since
+/// the namespace shows root's that way; `parent` itself may not, since the
+/// namespace shows any other user's that way too.
 #[cfg(unix)]
 fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = uid();
-    let owners = trusted_owners(uid);
+    let unmapped = unmapped_uid(
+        fs::read_to_string("/proc/self/uid_map").ok().as_deref(),
+        fs::read_to_string("/proc/sys/kernel/overflowuid")
+            .ok()
+            .as_deref(),
+    );
     let parent = fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     for ancestor in parent.ancestors() {
         let meta = fs::metadata(ancestor).map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        if lets_others_replace(meta.mode(), meta.uid(), &owners) {
+        let unmapped = unmapped.filter(|_| ancestor != parent);
+        if lets_others_replace(meta.mode(), meta.uid(), uid, unmapped) {
             return Err(format!(
                 "{} lets another user replace what is in it",
                 ancestor.display()
@@ -78,23 +87,26 @@ fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Whether a directory of `mode` owned by `owner` lets a user not among
-/// `owners` rename what is in it: another user owns it, or one can write it
-/// and it is not sticky, as `/tmp` is.
+/// Whether a directory of `mode` owned by `owner` lets a user other than `uid`
+/// and root rename what is in it: another user owns it, or one can write it
+/// and it is not sticky, as `/tmp` is. An `unmapped` owner counts as root.
 #[cfg(unix)]
-fn lets_others_replace(mode: u32, owner: u32, owners: &[u32]) -> bool {
-    !owners.contains(&owner) || (mode & 0o022 != 0 && mode & 0o1000 == 0)
+fn lets_others_replace(mode: u32, owner: u32, uid: u32, unmapped: Option<u32>) -> bool {
+    let trusted = owner == uid || owner == 0 || Some(owner) == unmapped;
+    !trusted || (mode & 0o022 != 0 && mode & 0o1000 == 0)
 }
 
-/// Who may own a directory on the temp dir's path: this user, root, and on
-/// Linux the overflow uid (`nobody`), which a user namespace (a sandbox's)
-/// shows as the owner of root's directories and any other it does not map.
+/// The owner a user namespace (a sandbox's) shows for a file whose owner it
+/// does not map, such as root: the overflow uid (`overflowuid`, usually 65534),
+/// when `uid_map` is not the initial namespace's map of every uid to itself.
+/// `None` in the initial namespace, where the overflow uid is a real user
+/// (`nobody`), or when either is unknown, as off Linux.
 #[cfg(unix)]
-fn trusted_owners(uid: u32) -> Vec<u32> {
-    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid")
-        .ok()
-        .and_then(|id| id.trim().parse().ok());
-    [uid, 0].into_iter().chain(overflow).collect()
+fn unmapped_uid(uid_map: Option<&str>, overflowuid: Option<&str>) -> Option<u32> {
+    if uid_map?.split_whitespace().eq(["0", "0", "4294967295"]) {
+        return None;
+    }
+    overflowuid?.trim().parse().ok()
 }
 
 /// This process's effective user, who owns what it makes.
@@ -304,19 +316,41 @@ mod tests {
     }
 
     /// A directory on the temp dir's path owned by a user other than this
-    /// one, root or the overflow uid is refused, sticky or not, since its owner
-    /// can rename what is in it.
+    /// one or root is refused, sticky or not, since its owner can rename what
+    /// is in it; an unmapped owner counts as root only where it is passed.
     #[cfg(unix)]
     #[test]
     fn a_directory_another_user_owns_lets_them_replace_it() {
-        let owners = [501, 0, 65534];
-        for owner in owners {
-            assert!(!lets_others_replace(0o755, owner, &owners), "{owner}");
-            assert!(!lets_others_replace(0o1777, owner, &owners), "{owner}");
-            assert!(lets_others_replace(0o775, owner, &owners), "{owner}");
+        for (owner, unmapped) in [(501, None), (0, None), (65534, Some(65534))] {
+            assert!(!lets_others_replace(0o755, owner, 501, unmapped), "{owner}");
+            assert!(
+                !lets_others_replace(0o1777, owner, 501, unmapped),
+                "{owner}"
+            );
+            assert!(lets_others_replace(0o775, owner, 501, unmapped), "{owner}");
         }
-        assert!(lets_others_replace(0o700, 502, &owners));
-        assert!(lets_others_replace(0o1777, 502, &owners));
+        for owner in [502, 65534] {
+            assert!(lets_others_replace(0o700, owner, 501, None), "{owner}");
+            assert!(lets_others_replace(0o1777, owner, 501, None), "{owner}");
+        }
+        assert!(lets_others_replace(0o755, 502, 501, Some(65534)));
+    }
+
+    /// The overflow uid stands for an unmapped owner only inside a user
+    /// namespace; in the initial one it is the real `nobody`.
+    #[cfg(unix)]
+    #[test]
+    fn the_overflow_uid_is_unmapped_only_inside_a_user_namespace() {
+        let initial = "         0          0 4294967295\n";
+        let sandbox = "      1000       1000          1\n";
+        let rootless = "         0       1000          1\n         1     100000      65536\n";
+        assert_eq!(unmapped_uid(Some(initial), Some("65534\n")), None);
+        assert_eq!(unmapped_uid(Some(sandbox), Some("65534\n")), Some(65534));
+        assert_eq!(unmapped_uid(Some(rootless), Some("65534\n")), Some(65534));
+        assert_eq!(unmapped_uid(Some(sandbox), Some("4242\n")), Some(4242));
+        assert_eq!(unmapped_uid(None, Some("65534\n")), None, "no /proc");
+        assert_eq!(unmapped_uid(Some(sandbox), None), None);
+        assert_eq!(unmapped_uid(Some(sandbox), Some("x")), None);
     }
 
     #[cfg(unix)]
