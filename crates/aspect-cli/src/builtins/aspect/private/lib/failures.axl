@@ -683,17 +683,16 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     whole run is kept is said once, as the task ends, by the Console
     feature, not after each build. Every line goes through `linked`
     (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
-    own lines on that terminal are. The `mono` theme (`NO_COLOR` too) draws
-    `x` and `|` for `✗` and `│`."""
+    own lines on that terminal are. An entry's `✗` is the failed verdict's
+    mark (`theme.mark`), in the `error` role on a terminal."""
     max_entries = max_entries or _SUMMARY_MAX
     bold = _c("strong") if tty else ""
     red = _c("error") if tty else ""
     muted = _c("muted") if tty else ""
     yellow = _c("warning") if tty else ""
     reset = _RESET if tty else ""
-    ascii = theme.info()["name"] == "mono"
-    cross = "x" if ascii else "✗"
-    bar = "|" if ascii else "│"
+    cross = theme.mark("failed")
+    bar = "│"
     show = (" · %s %s" % (history_command, task_id)) if task_id else ""
     state = dict(state, log_path = log_path or state.get("log_path", ""), building = False, excerpt = excerpt or state.get("excerpt"), excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, bazel_exit = bazel_exit if bazel_exit != None else state.get("bazel_exit"))
     found = failure_entries(state)

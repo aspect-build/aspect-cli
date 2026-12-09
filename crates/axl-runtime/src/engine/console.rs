@@ -416,6 +416,44 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
+    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and
+    /// a space under the `emoji` preset, the one `template_preset` names;
+    /// `""` under every other, so a line reads the same less its icon:
+    ///
+    /// ```python
+    /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
+    /// ```
+    ///
+    /// Names: `lint` (🧹, the linters that ran), `release` (📦, a release's
+    /// details), `dependency` (📐, a dependency added), `fix` (🛠️, commands that
+    /// fix what failed), `reproduce` (🔁, commands that reproduce the run).
+    /// An unknown name fails, naming the near miss.
+    fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {
+        crate::console::icon(downcast(this)?.0.preset(), name)
+            .map_err(|e| anyhow::anyhow!("console.icon: {e}"))
+    }
+
+    /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
+    /// `cancelled`): `✓`, `✓`, `✗` or `■`, in the theme's `verdict.success`,
+    /// `verdict.failure` or `verdict.cancelled` role when stderr takes colour.
+    /// The same under every preset, as the presets' own verdicts draw it, for
+    /// a task line that reports a pass or a failure:
+    ///
+    /// ```python
+    /// print(ctx.console.mark("passed") + " All BUILD files are up to date.")
+    /// ```
+    ///
+    /// Any other verdict fails, naming the near miss.
+    fn mark<'v>(
+        this: Value<'v>,
+        #[starlark(require = pos)] verdict: &str,
+    ) -> anyhow::Result<String> {
+        downcast(this)?
+            .0
+            .mark(verdict)
+            .map_err(|e| anyhow::anyhow!("console.mark: {e}"))
+    }
+
     /// Whether the layout prints a closing verdict for a run that ended with
     /// `conclusion`, a `TaskConclusion`: under `full` always, under `answer`
     /// only when it did not pass, under `bare` never. For a post-task hook

@@ -1111,8 +1111,8 @@ fn a_test_with_no_test_targets_says_so() {
     let dir = scenario_workspace("no_test_targets");
     for (preset, closing) in [
         ("full", "✗ Failed test task (exit 4) in "),
-        ("emoji", "→ ❌ Failed test task (exit 4) in "),
-        ("compact", "→ ❌ Failed test task (exit 4) in "),
+        ("emoji", "→ ✗ Failed test task (exit 4) in "),
+        ("compact", "→ ✗ Failed test task (exit 4) in "),
         ("agent", "→ Failed test task (exit 4) in "),
     ] {
         let out = aspect(dir.path(), "test")

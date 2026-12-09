@@ -664,11 +664,13 @@ preset is the task's `task_presets` entry or its own; `task_templates`
 always do. So a config that sets `template_preset` lays out every task alike,
 and `task_presets` or `task_templates` adjust one.
 
-**Copying a preset's slot.** `CONSOLE_TEMPLATE_PRESETS`, loaded from
-`@aspect//feature/console.axl` next to `Console`, holds every built-in
-preset's templates, preset name to slot to template, read-only. Assign one
-to `templates` to take that part of a preset alone. `emoji`'s phase titles
-on Buildkite, every other line `full`'s:
+**Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
+`agent`'s header is `--- Running <task>`, and only `emoji` titles a
+section with an emoji or a shortcode. `CONSOLE_TEMPLATE_PRESETS`, loaded
+from `@aspect//feature/console.axl` next to `Console`, holds every
+built-in preset's templates, preset name to slot to template, read-only.
+Assign one to `templates` to take that part of a preset alone. `emoji`'s
+phase titles on Buildkite, every other line `full`'s:
 
 ```python
 load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
@@ -680,12 +682,15 @@ def config(ctx):
         }
 ```
 
-The recipe assumes Buildkite's sections are on: with `buildkite_groups =
-False`, phase lines take `emoji`'s arrow form while progress lines stay
-`▹`. `ctx.features[Console].args.template_preset = "emoji"` under the same
+Copying the `header` slot the same way gives the header `emoji`'s
+Buildkite title, `--- :aspect: Running <task>`. The recipes assume
+Buildkite's sections are on: with `buildkite_groups = False`, phase lines
+take `emoji`'s arrow form while progress lines stay `▹`, and a copied
+header is `→ 🎬 Running <task>`. Setting
+`ctx.features[Console].args.template_preset = "emoji"` under the same
 condition takes all of `emoji` there instead. Neither reaches a task with
-its own `task_presets` entry, nor a pinned one; `templates` also skip a task
-on the preset it declares, which `template_preset` replaces.
+its own `task_presets` entry, nor a pinned one; `templates` also skip a
+task on the preset it declares, which `template_preset` replaces.
 
 **Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
 dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
@@ -733,4 +738,24 @@ def _post(ctx: TaskContext, outcome: TaskConclusion):
     if not ctx.console.shows_verdict(outcome):
         return
     print("ended with " + str(outcome.exit_code))
+```
+
+A task's own lines follow the preset the run renders with through two more
+`ctx.console` members. `ctx.console.icon(name)` is a named icon and a space
+under `emoji`, and `""` under every other preset, so a line reads the same
+less its icon. The names are `lint` (🧹, the linters that ran), `release`
+(📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
+commands that fix what failed) and `reproduce` (🔁, commands that reproduce
+the run); an unknown name fails, naming the near miss.
+`ctx.console.mark(verdict)` is the glyph every preset marks a verdict with,
+`✓` (`passed`, `flagged`), `✗` (`failed`) or `■` (`cancelled`), in its
+`verdict.*` theme role. Use it, not a literal, for a line that reports a
+pass or a failure. `theme.mark(verdict)`, from `@std//theme.axl`, is the
+same glyph unstyled, for code with no `ctx` at hand, which styles it
+itself:
+
+```python
+def _impl(ctx: TaskContext):
+    print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
+    print(ctx.console.mark("passed") + " All BUILD files are up to date.")
 ```

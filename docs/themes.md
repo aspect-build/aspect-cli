@@ -311,6 +311,7 @@ writes no SGR, so `True` gives `""` too.
 | `params(role, default = None)` | the SGR parameters (`"1;38;5;203"`), ungated |
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
 | `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel`, `hyperlinks`, `syntax_theme`, `roles` |
+| `mark(verdict)` | the verdict's glyph, unstyled: `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark")` | pins the run's theme to a built-in, its background known, for a test that asserts the escapes; only from a `*_test.axl` file, and it fails anywhere else |
 

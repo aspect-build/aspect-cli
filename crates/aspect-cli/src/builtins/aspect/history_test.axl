@@ -9,8 +9,12 @@ Run with:
 """
 
 load("@aspect//history.axl", "testonly_options")
+load("@std//theme.axl", "theme")
 load("./private/lib/history_query.axl", "history_query")
 load("./private/lib/history_records.axl", "command_parts", "list_lines", "show_lines", "when")
+
+# The failed verdict's mark, as the code under test draws it.
+_FAILED_MARK = theme.mark("failed")
 
 command = history_query.command
 outcome = history_query.outcome_text
@@ -117,9 +121,9 @@ def _test_show_lines(_ctx):
         "Link      Build Results: https://app.example.com/i/1",
         "Bazel 1   build //... · exit 1",
         "targets 3 built, 1 failed",
-        "✗ //a:b  Genrule",
+        _FAILED_MARK + " //a:b  Genrule",
         "~ //t:flaky  attempt 1  flaky, passed on a later attempt",
-        "✗ //t:fail  attempt 1",
+        _FAILED_MARK + " //t:fail  attempt 1",
         "test log not kept in the history",
         "Started   2026-11-21 15:39:39 +00:00",
         "/h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr",
@@ -130,7 +134,7 @@ def _test_show_lines(_ctx):
         "targets 3 built, 1 failed, 1 blocked, 1,234 skipped · tests 0 passed, 1 failed",
         "Builds    4 · summed: targets 3 built, 1,234 skipped · tests 0 passed",
         "Started   2026-11-21 15:39:39 +00:00 · ok · 2 failed · 1 blocked · 6.3s",
-        "          ✗ //t:fail  attempt 1\n              test log not kept in the history\n          ○ //a:bin  blocked by :b\n",
+        "          " + _FAILED_MARK + " //t:fail  attempt 1\n              test log not kept in the history\n          ○ //a:bin  blocked by :b\n",
     ]:
         if want not in text:
             fail("show_lines: %r missing from:\n%s" % (want, text))
@@ -190,7 +194,7 @@ def _test_show_lines(_ctx):
         "Builds    16 · summed: targets 8 built, 1,234 skipped · tests 0 passed\n",
         "· ok · 5 failed · 4 blocked · ",
         "Bazel 1-14 dropped (14 builds, 3 failed): a task keeps its newest 10 builds\nBazel 15   build //... · exit 1\n           targets 3 built",
-        "           ✗ //a:b  Genrule\n               /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
+        "           " + _FAILED_MARK + " //a:b  Genrule\n               /h/20261121T153939143Z-0123/bazel/1/actions/a/b/Genrule-1.stderr\n",
         "Bazel 16   test · ended by a signal\n",
     ]:
         if want not in text:

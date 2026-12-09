@@ -50,7 +50,7 @@ emit to supply rich `info` (exit_code, bazel_subcommand, targets,
 failed_targets, extras). The `_hooked` flag on each `ReproFixCommand`
 makes both paths idempotent.
 
-`print_repro_and_fix(std, data, status)` prints the same blocks to
+`print_repro_and_fix(ctx, data, status)` prints the same blocks to
 the CLI so a developer reading the raw CI log sees the actionable
 commands without opening the status surface.
 
@@ -727,7 +727,7 @@ def rehydrate_commands(commands):
 
 # ── CLI rendering ─────────────────────────────────────────────────────
 
-def print_repro_and_fix(std, data, status):
+def print_repro_and_fix(ctx, data, status):
     """Print the `data["fix_commands"]` and `data["repro_commands"]`
     blocks to the CLI as a plain-text counterpart to the
     `### 🛠️ Fix` / `### 🔁 Reproduce` Markdown sections that render on
@@ -746,9 +746,11 @@ def print_repro_and_fix(std, data, status):
       populate fixes on failure, so this is naturally pass-gated without
       an explicit `status` check.
 
-    No-op when neither block has anything to show. Caller passes
-    `ctx.std` for color detection and the terminal-state `data` dict;
-    safe to call from any task's terminal-emit path.
+    No-op when neither block has anything to show. Caller passes its
+    `TaskContext` (colour, the environment, and the preset that decides
+    whether the headers lead with an icon, `ctx.console.icon`) and the
+    terminal-state `data` dict; safe to call from any task's terminal-emit
+    path.
 
     The install-hint footer only renders on CI (any `CI` env var). The
     person running aspect locally already has `aspect` on PATH; the hint
@@ -756,6 +758,7 @@ def print_repro_and_fix(std, data, status):
     """
     repros = data.get("repro_commands", []) or []
     fixes = data.get("fix_commands", []) or []
+    std = ctx.std
     color = std.io.stderr.color
     on_ci = bool(std.env.var("CI"))
 
@@ -768,14 +771,14 @@ def print_repro_and_fix(std, data, status):
     # leads; the reproduce command (how CI ran it) follows.
     if fixes:
         print("")
-        print(_repro_header(color, "🛠️ Fix:"))
+        print(_repro_header(color, ctx.console.icon("fix") + "Fix:"))
         for i, entry in enumerate(fixes):
             if i > 0:
                 print("")
             _print_repro_entry(color, entry)
     if on_ci and repros:
         print("")
-        print(_repro_header(color, "🔁 Reproduce:"))
+        print(_repro_header(color, ctx.console.icon("reproduce") + "Reproduce:"))
         for i, entry in enumerate(repros):
             if i > 0:
                 print("")

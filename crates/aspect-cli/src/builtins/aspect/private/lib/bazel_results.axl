@@ -5196,7 +5196,7 @@ def _results_new(ctx, command, report_uploader = None):
             data = data,
             progress = _live_progress(data, command, final_status),
         ))
-        print_repro_and_fix(ctx.std, data, final_status)
+        print_repro_and_fix(ctx, data, final_status)
         return TaskConclusion(exit_code = code, text = bookend, flagged = final_status == "warning")
 
     return struct(

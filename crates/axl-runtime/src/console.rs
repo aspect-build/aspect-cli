@@ -131,9 +131,11 @@ pub enum Slot {
     /// (`passed` | `flagged` | `failed`; a cancelled run is `failed`),
     /// `cancelled` (the run was cancelled, as by Ctrl+C or SIGTERM, before it
     /// concluded, and exited non-zero, whatever the code: `verb` is then
-    /// `Cancelled`, `glyph` `⛔` and `shortcode` `:no_entry:`, and `full`
-    /// draws `■`, the TUI's mark for it, in `verdict.cancelled`), `glyph`,
-    /// `shortcode`, `verb`, `highlight_style`, `highlight_reset`, `label`,
+    /// `Cancelled`, `glyph` `■`, the TUI's mark for it, and `shortcode`
+    /// `:no_entry:`), `glyph` (`✓` passed or flagged, `✗` failed, which the
+    /// built-in presets draw in `verdict.*`), `shortcode` (a Buildkite
+    /// emoji, `:white_check_mark:`, `:warning:` or `:x:`, for a user's
+    /// template; no built-in preset prints it), `verb`, `highlight_style`, `highlight_reset`, `label`,
     /// `exit_code`, `exit`, `elapsed`, `elapsed_ms`, `timing`, `conclusion`,
     /// `breakdown` (` — 🔨 Build 1.0s`), `plain_breakdown` (the same without
     /// phase emojis), `timings` (` · Build 1.0s`) and `phases` (every recorded
@@ -280,9 +282,9 @@ macro_rules! header_text {
     };
 }
 
-/// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
-/// roles: the verdict line's start and the whole `outcome` heading.
-macro_rules! full_verdict_head {
+/// The verdict's glyph in its role, `✓` (passed or flagged), `✗` or `■`:
+/// every built-in preset that marks its verdict uses it.
+macro_rules! verdict_mark {
     () => {
         concat!(
             "{% if cancelled %}",
@@ -291,7 +293,18 @@ macro_rules! full_verdict_head {
             styled!("verdict_failure_style", failure_glyph!()),
             "{% else %}",
             styled!("verdict_success_style", success_glyph!()),
-            "{% endif %} ",
+            "{% endif %}",
+        )
+    };
+}
+
+/// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
+/// roles: the verdict line's start and the whole `outcome` heading.
+macro_rules! full_verdict_head {
+    () => {
+        concat!(
+            verdict_mark!(),
+            " ",
             styled!("verdict_verb_style", "{{ verb }}"),
         )
     };
@@ -307,6 +320,17 @@ macro_rules! full_verdict {
             "{% if conclusion %} · {{ conclusion }}{% endif %}{{ timings }}",
         )
     };
+}
+
+/// The error for a verdict [`verdict_mark`] doesn't know, naming the near
+/// miss and the known ones.
+pub fn unknown_verdict_error(verdict: &str) -> String {
+    const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
+    format!(
+        "unknown verdict {verdict:?}{} (known: {})",
+        crate::suggest::did_you_mean(verdict, VERDICTS),
+        VERDICTS.join(", ")
+    )
 }
 
 /// The theme roles the `full` layout styles its parts with: the task's line
@@ -364,6 +388,20 @@ macro_rules! cancelled_glyph {
     };
 }
 
+/// A verdict's glyph, from the glyph macros above, and the `<role>_style`
+/// key it is drawn in: `✓` `passed` or `flagged`, `✗` `failed`, `■`
+/// `cancelled`. With those macros, which the presets' verdicts use, the one
+/// place the marks are chosen: the `glyph` context key and
+/// `ctx.console.mark` read from it.
+pub fn verdict_mark(verdict: &str) -> Option<(&'static str, &'static str)> {
+    match verdict {
+        "passed" | "flagged" => Some((success_glyph!(), "verdict_success_style")),
+        "failed" => Some((failure_glyph!(), "verdict_failure_style")),
+        "cancelled" => Some((cancelled_glyph!(), "verdict_cancelled_style")),
+        _ => None,
+    }
+}
+
 /// `$text` in the role whose escape is the context key `$style`, closed only
 /// when the role has one.
 macro_rules! styled {
@@ -391,16 +429,18 @@ macro_rules! update_line {
     };
 }
 
-/// The one title each kind of log group takes under `full`, `compact` and
-/// `agent`, so they never drift apart, and under `emoji` for its header and
-/// on GitHub Actions (its other Buildkite sections lead with an emoji): the
-/// task's header line, `:aspect: Running <label>`. A preset uses it where
-/// `group_title` holds (a Buildkite section, unless `buildkite_groups` is
-/// off, or a GitHub Actions group) and keeps its own form elsewhere.
+/// The task's header as a log group's title, `Running <label>`, with no
+/// emoji or shortcode. It and its siblings ([`group_phase`],
+/// [`group_section`], [`group_outcome`]) are the one title each kind of log
+/// group takes under `full`, `compact` and `agent`, so they never drift
+/// apart; `emoji` takes the siblings on GitHub Actions and leads this one
+/// with `:aspect:`. A preset uses them where `group_title` holds (a
+/// Buildkite section, unless `buildkite_groups` is off, or a GitHub Actions
+/// group; the header titles only the former) and keeps its own form
+/// elsewhere.
 macro_rules! group_header {
     () => {
         concat!(
-            ":aspect: ",
             styled!("task_style", "Running"),
             " ",
             styled!("task_label_style", "{{ label }}"),
@@ -478,28 +518,28 @@ const FULL: Preset = Preset {
     tip: tip_line!(""),
 };
 
-/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
-/// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`).
-/// A phase's heading is set off by a blank line with its emoji inside the
-/// highlight; its first update and every later one are `→ …` lines under
-/// it.
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header
+/// and phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on
+/// the verdict (`→ ✗ Failed`). A phase's heading is set off by a blank
+/// line with its emoji inside the highlight; its first update and every
+/// later one are `→ …` lines under it. Under it a task's own lines take
+/// their `ctx.console.icon` icons.
 ///
-/// On Buildkite its header is the shared one ([`group_header`]) and its
-/// other sections lead with an emoji: a phase's (`🔨 Build`, or
-/// `:aspect: Setup` for a phase without one), a task's own section's icon
-/// (`:rocket: Runner metadata`) and the outcome's shortcode
-/// (`:white_check_mark: Passed`, `:x: Failed`, `:warning: Flagged`,
-/// `:no_entry: Cancelled`). A GitHub Actions group, which shows no
-/// shortcode, takes the shared titles. As under every preset, a phase that
-/// runs Bazel and the outcome open expanded (`+++`); the markers are the
-/// runtime's, not the templates'.
+/// On Buildkite its header and sections lead with an emoji: the header
+/// with `:aspect:` (`:aspect: Running <label>`), a phase with its own
+/// (`🔨 Build`, or `:aspect: Setup` for a phase without one) and a task's
+/// own section with its icon, if it has one (`:rocket: Runner metadata`).
+/// The outcome takes the shared title (`✓ Passed`), as every group does on
+/// GitHub Actions, which shows no shortcode. As under every preset, a
+/// phase that runs Bazel and the outcome open expanded (`+++`); the markers
+/// are the runtime's, not the templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
     // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
     header: concat!(
-        "{% if group_title %}",
+        "{% if group_title %}:aspect: ",
         group_header!(),
         "{% else %}→ 🎬 ",
         header_text!(),
@@ -518,14 +558,14 @@ const EMOJI: Preset = Preset {
         "{% endif %}",
     ),
     progress: "→ {% if title %}{{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}{{ title }}{{ highlight_reset }} · {% endif %}{{ text }}",
-    verdict: concat!("\n→ {{ glyph }} ", verdict_text!(), "{{ breakdown }}"),
-    outcome: concat!(
-        "{% if buildkite %}{{ shortcode }} ",
-        styled!("verdict_verb_style", "{{ verb }}"),
-        "{% else %}",
-        group_outcome!(),
-        "{% endif %}",
+    verdict: concat!(
+        "\n→ ",
+        verdict_mark!(),
+        " ",
+        verdict_text!(),
+        "{{ breakdown }}"
     ),
+    outcome: group_outcome!(),
     section: concat!(
         "{% if buildkite and icon and title %}{{ icon }} {% endif %}",
         group_section!()
@@ -533,7 +573,8 @@ const EMOJI: Preset = Preset {
     tip: tip_line!("{{ emoji }} "),
 };
 
-/// The verdict alone on a terminal, on one line. On CI it titles its log
+/// The verdict alone on a terminal, on one line, led by `full`'s glyph
+/// (`→ ✓ Passed …`). On CI it titles its log
 /// groups as `full` does, so its sections and the failing phase's expansion
 /// stay; none of those lines print elsewhere.
 const COMPACT: Preset = Preset {
@@ -543,7 +584,7 @@ const COMPACT: Preset = Preset {
     header: concat!("{% if group_title %}", group_header!(), "{% endif %}"),
     phase: concat!("{% if group_title %}", group_phase!(), "{% endif %}"),
     progress: "",
-    verdict: concat!("→ {{ glyph }} ", verdict_text!()),
+    verdict: concat!("→ ", verdict_mark!(), " ", verdict_text!()),
     outcome: group_outcome!(),
     section: group_section!(),
     tip: FULL.tip,
@@ -614,6 +655,36 @@ const ANSWER: Preset = Preset {
         "{% endif %}",
     ),
 };
+
+/// The icons a task's own lines can lead with, by what they mark, for
+/// `ctx.console.icon`: printed under the `emoji` preset alone. The names
+/// are public and stable. The one place that knows the characters, and
+/// where a theme's `icons` would hook in.
+pub const ICONS: [(&str, &str); 5] = [
+    ("lint", "🧹"),
+    ("release", "📦"),
+    ("dependency", "📐"),
+    ("fix", "🛠️"),
+    ("reproduce", "🔁"),
+];
+
+/// `ctx.console.icon(name)` under `preset`: the icon and a space under
+/// `emoji`, `""` under every other preset; an error naming the near miss for
+/// a name [`ICONS`] doesn't hold, under every preset.
+pub fn icon(preset: &str, name: &str) -> Result<String, String> {
+    let Some((_, icon)) = ICONS.iter().find(|(n, _)| *n == name) else {
+        return Err(format!(
+            "unknown icon {name:?}{} (known: {})",
+            crate::suggest::did_you_mean(name, ICONS.map(|(n, _)| n)),
+            ICONS.map(|(n, _)| n).join(", ")
+        ));
+    };
+    Ok(if preset == EMOJI.name {
+        format!("{icon} ")
+    } else {
+        String::new()
+    })
+}
 
 /// Built-in presets, in the order `--help` lists them.
 pub const PRESETS: [&Preset; 6] = [&FULL, &EMOJI, &COMPACT, &AGENT, &ANSWER, &BARE];
@@ -1138,6 +1209,18 @@ impl Console {
     /// Name of the selected preset.
     pub fn preset(&self) -> &'static str {
         self.preset.name
+    }
+
+    /// `ctx.console.mark(verdict)`: the verdict's glyph ([`verdict_mark`])
+    /// in its theme role when colour is on, the same under every preset; an
+    /// error naming the near miss for another verdict.
+    pub fn mark(&self, verdict: &str) -> Result<String, String> {
+        let Some((glyph, role)) = verdict_mark(verdict) else {
+            return Err(unknown_verdict_error(verdict));
+        };
+        let style = self.styles.get(role).map(String::as_str).unwrap_or("");
+        let reset = self.styles.get("reset").map(String::as_str).unwrap_or("");
+        Ok(format!("{style}{glyph}{reset}"))
     }
 
     /// Whether the run is on Buildkite ([`Host::buildkite`]).
@@ -1665,7 +1748,7 @@ mod tests {
     fn verdict(failed: bool) -> JinjaValue {
         minijinja::context! {
             verdict => if failed { "failed" } else { "passed" },
-            glyph => if failed { "❌" } else { "✅" },
+            glyph => if failed { "✗" } else { "✓" },
             shortcode => if failed { ":x:" } else { ":white_check_mark:" },
             verb => if failed { "Failed" } else { "Passed" },
             highlight_style => "", highlight_reset => "",
@@ -1688,7 +1771,7 @@ mod tests {
     fn cancelled_verdict() -> JinjaValue {
         minijinja::context! {
             exit_code => 8, exit => " (exit 8)", cancelled => true,
-            verb => "Cancelled", glyph => "⛔", shortcode => ":no_entry:",
+            verb => "Cancelled", glyph => "■", shortcode => ":no_entry:",
             ..verdict(true)
         }
     }
@@ -1710,10 +1793,10 @@ mod tests {
         minijinja::context! { text => t }
     }
 
-    /// `emoji` on a terminal: the arrow layout, with an emoji on the header,
-    /// phase and verdict lines (`→ 🎬 Running`, `→ 🔨 Build`, `→ ❌ Failed`);
-    /// a phase's updates, its first included, are `→ …` lines under its
-    /// heading.
+    /// `emoji` on a terminal: the arrow layout, with an emoji on the header
+    /// and phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on
+    /// the verdict (`→ ✗ Failed`); a phase's updates, its first included,
+    /// are `→ …` lines under its heading.
     #[test]
     fn emoji_renders_its_terminal_lines() {
         let c = console("emoji", &Overrides::default(), false);
@@ -1751,7 +1834,7 @@ mod tests {
         );
         assert_eq!(
             c.render(Slot::Verdict, verdict(true)),
-            "\n→ ❌ Failed test task (exit 3) in 1.2s · 4 tests — 🔨 Build 1.0s"
+            "\n→ ✗ Failed test task (exit 3) in 1.2s · 4 tests — 🔨 Build 1.0s"
         );
     }
 
@@ -1785,12 +1868,13 @@ mod tests {
     }
 
     /// `full`, `compact` and `agent` title their log groups alike, with
-    /// `full`'s titles from the shared fragments: the header, a phase's title
-    /// alone (no emoji, `:aspect:` or first update), a task's own section's
-    /// title alone (no icon) and the outcome; on Buildkite, and for a line
-    /// that titles a GitHub Actions group, where `emoji`'s are the same. On a
-    /// terminal `compact` and `agent` print no header or phase line; `answer`
-    /// and `bare` title no group anywhere.
+    /// `full`'s titles from the shared fragments: the header (no
+    /// `:aspect:`), a phase's title alone (no emoji, `:aspect:` or first
+    /// update), a task's own section's title alone (no icon) and the
+    /// outcome. They are the same on Buildkite and for a line that titles a
+    /// GitHub Actions group, where `emoji`'s are the same too. On a terminal
+    /// `compact` and `agent` print no header or phase line; `answer` and
+    /// `bare` title no group anywhere.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
@@ -1814,7 +1898,7 @@ mod tests {
         assert_eq!(
             full,
             [
-                ":aspect: Running test task",
+                "Running test task",
                 "Build",
                 "Runner metadata",
                 "✓ Passed",
@@ -1857,9 +1941,11 @@ mod tests {
         }
     }
 
-    /// `emoji` on Buildkite: the shared header, then sections that lead with
-    /// an emoji: a phase's own (`:aspect:` for one without), a task's own
-    /// section's icon, and the outcome's shortcode for each verdict.
+    /// `emoji` on Buildkite: its header and sections lead with an emoji: the
+    /// header with `:aspect:`, a phase with its own (`:aspect:` for one
+    /// without), a task's own section with its icon (none without one). The
+    /// outcome takes the shared title for each verdict, whatever shortcode
+    /// the context carries.
     #[test]
     fn emoji_leads_its_buildkite_sections_with_an_emoji() {
         let c = console("emoji", &Overrides::default(), true);
@@ -1900,17 +1986,11 @@ mod tests {
         };
         assert_eq!(
             outcome("passed", ":white_check_mark:", "Passed"),
-            ":white_check_mark: Passed"
+            "✓ Passed"
         );
-        assert_eq!(outcome("failed", ":x:", "Failed"), ":x: Failed");
-        assert_eq!(
-            outcome("flagged", ":warning:", "Flagged"),
-            ":warning: Flagged"
-        );
-        assert_eq!(
-            outcome("failed", ":no_entry:", "Cancelled"),
-            ":no_entry: Cancelled"
-        );
+        assert_eq!(outcome("failed", ":x:", "Failed"), "✗ Failed");
+        assert_eq!(outcome("flagged", ":warning:", "Flagged"), "✓ Flagged");
+        assert_eq!(outcome("failed", ":no_entry:", "Cancelled"), "■ Cancelled");
     }
 
     /// No built-in preset's phase heading carries the phase's first update,
@@ -1979,6 +2059,101 @@ mod tests {
                 "{preset}: a blank phase"
             );
             assert!(c.groups.lock().unwrap().open.is_none(), "{preset}");
+        }
+    }
+
+    /// Every preset marks a verdict, if it marks it at all, with `✓`
+    /// (passed, flagged), `✗` (failed) or `■` (cancelled), on a terminal and
+    /// on Buildkite, its verdict line and its outcome title alike; none
+    /// prints an emoji mark or a shortcode, whatever the context carries.
+    #[test]
+    fn every_preset_marks_a_verdict_with_full_s_glyphs() {
+        let flagged =
+            || minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) };
+        let cases = [
+            (verdict(false), "✓"),
+            (flagged(), "✓"),
+            (verdict(true), "✗"),
+            (cancelled_verdict(), "■"),
+        ];
+        for preset in PRESETS {
+            for buildkite in [false, true] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                for (context, glyph) in &cases {
+                    for slot in [Slot::Verdict, Slot::Outcome] {
+                        let line = c.render(slot, context.clone());
+                        let marked = !matches!(
+                            (preset.name, slot),
+                            ("agent", Slot::Verdict) | ("bare", _) | ("answer", _)
+                        );
+                        if marked {
+                            assert!(
+                                line.contains(glyph),
+                                "{} {slot:?} buildkite={buildkite}: {line:?}",
+                                preset.name
+                            );
+                        }
+                        for emoji in [
+                            "✅",
+                            "❌",
+                            "⛔",
+                            "⚠️",
+                            ":white_check_mark:",
+                            ":x:",
+                            ":warning:",
+                            ":no_entry:",
+                        ] {
+                            assert!(
+                                !line.contains(emoji),
+                                "{} {slot:?} buildkite={buildkite}: {line:?}",
+                                preset.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `icon` gives each named icon and a space under `emoji` alone, and
+    /// nothing under every other preset.
+    #[test]
+    fn icon_is_shown_under_emoji_alone() {
+        for (name, glyph) in ICONS {
+            assert_eq!(icon("emoji", name).unwrap(), format!("{glyph} "));
+            for preset in PRESETS.iter().filter(|p| p.name != "emoji") {
+                assert_eq!(
+                    icon(preset.name, name).unwrap(),
+                    "",
+                    "{} {name}",
+                    preset.name
+                );
+            }
+        }
+        assert_eq!(
+            ICONS,
+            [
+                ("lint", "🧹"),
+                ("release", "📦"),
+                ("dependency", "📐"),
+                ("fix", "🛠️"),
+                ("reproduce", "🔁"),
+            ]
+        );
+    }
+
+    /// An unknown icon name fails under every preset, naming the near miss
+    /// and the known names.
+    #[test]
+    fn an_unknown_icon_fails() {
+        for preset in PRESETS {
+            let err = icon(preset.name, "lnt").unwrap_err();
+            assert_eq!(
+                err,
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: lint, release, dependency, fix, reproduce)",
+                "{}",
+                preset.name
+            );
         }
     }
 
@@ -2056,16 +2231,13 @@ mod tests {
         }
     }
 
-    /// `full` on Buildkite: the task's section alone carries `:aspect:`, a
-    /// phase's section is titled by its heading alone with no glyph, and its
-    /// updates are `▹` lines inside it.
+    /// `full` on Buildkite: the task's section is `Running <label>` with no
+    /// `:aspect:`, a phase's section is titled by its heading alone with no
+    /// glyph, and its updates are `▹` lines inside it.
     #[test]
     fn full_on_buildkite_titles_its_sections() {
         let c = console("full", &Overrides::default(), true);
-        assert_eq!(
-            c.render(Slot::Header, header()),
-            ":aspect: Running test task"
-        );
+        assert_eq!(c.render(Slot::Header, header()), "Running test task");
         assert_eq!(
             c.render(Slot::Phase, phase("Running setup", false)),
             "Build"
@@ -2097,12 +2269,12 @@ mod tests {
             ),
             (
                 "emoji",
-                "\n→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
-                ":no_entry: Cancelled",
+                "\n→ ■ Cancelled test task (exit 8) in 1.2s · 4 tests — 🔨 Build 1.0s",
+                "■ Cancelled",
             ),
             (
                 "compact",
-                "→ ⛔ Cancelled test task (exit 8) in 1.2s · 4 tests",
+                "→ ■ Cancelled test task (exit 8) in 1.2s · 4 tests",
                 "■ Cancelled",
             ),
             (
@@ -2259,12 +2431,12 @@ mod tests {
         }
         assert_eq!(
             c.render(Slot::Verdict, verdict(true)),
-            "→ ❌ Failed test task (exit 3) in 1.2s · 4 tests"
+            "→ ✗ Failed test task (exit 3) in 1.2s · 4 tests"
         );
         let bk = console("compact", &Overrides::default(), true);
         assert_eq!(
             bk.render(Slot::Verdict, verdict(false)),
-            "→ ✅ Passed test task in 1.2s · 4 tests"
+            "→ ✓ Passed test task in 1.2s · 4 tests"
         );
         assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
     }
@@ -2285,10 +2457,7 @@ mod tests {
             "→ Passed test task in 1.2s · 4 tests"
         );
         assert_eq!(bk.render(Slot::Outcome, verdict(false)), "✓ Passed");
-        assert_eq!(
-            bk.render(Slot::Header, header()),
-            ":aspect: Running test task"
-        );
+        assert_eq!(bk.render(Slot::Header, header()), "Running test task");
         assert_eq!(
             bk.render(Slot::Phase, phase("Running setup", false)),
             "Build"

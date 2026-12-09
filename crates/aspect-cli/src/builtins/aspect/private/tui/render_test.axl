@@ -32,6 +32,9 @@ load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
 load("../lib/test_theme.axl", "test_theme")
 
+# The failed verdict's mark, as the code under test draws it.
+_FAILED_MARK = theme.mark("failed")
+
 stamp_ms = history_query.stamp_ms
 
 _NO_ENV = tui_testing.NO_ENV
@@ -235,14 +238,14 @@ def _narrow_failure_rows(ctx):
     last dropped first, never a field cut mid-word (`failed 1 of 2
     at…0.5s`); narrower than its label alone, the label cut in the middle."""
     details = ["test", "failed 1 of 2 attempts", "0.5s"]
-    whole = "✗ //t:flaky  test · failed 1 of 2 attempts · 0.5s"
-    for width, want in [(60, whole), (len(whole), whole), (len(whole) - 1, "✗ //t:flaky  test · failed 1 of 2 attempts"), (30, "✗ //t:flaky  test"), (12, "✗ //t:flaky")]:
-        _eq("headed at %d" % width, headed_row("✗", "//t:flaky", details, width)[0], want)
+    whole = _FAILED_MARK + " //t:flaky  test · failed 1 of 2 attempts · 0.5s"
+    for width, want in [(60, whole), (len(whole), whole), (len(whole) - 1, _FAILED_MARK + " //t:flaky  test · failed 1 of 2 attempts"), (30, _FAILED_MARK + " //t:flaky  test"), (12, _FAILED_MARK + " //t:flaky")]:
+        _eq("headed at %d" % width, headed_row(_FAILED_MARK, "//t:flaky", details, width)[0], want)
     for width in range(4, 70):
-        text, label = headed_row("✗", "//t:flaky", details, width)
+        text, label = headed_row(_FAILED_MARK, "//t:flaky", details, width)
         if text_width(text) > width or ("…" in text and label == "//t:flaky"):
             fail("headed_row at %d: %r" % (width, text))
-    _eq("too narrow for the label", headed_row("✗", "//pkg/sub:a_long_target_name", details, 16), ("✗ //pkg/su…_name", "//pkg/su…_name"))
+    _eq("too narrow for the label", headed_row(_FAILED_MARK, "//pkg/sub:a_long_target_name", details, 16), (_FAILED_MARK + " //pkg/su…_name", "//pkg/su…_name"))
 
 def _row_scan(ctx):
     """A frame's rows leave nothing open for the row below and hold
@@ -2370,7 +2373,7 @@ def _impl(ctx: TaskContext) -> int:
     report = _summary(done, "t-1", False)
     _eq("the summary", report, [
         "── Failures (1) ──",
-        "✗ //a:b  CppCompile · exit 1",
+        _FAILED_MARK + " //a:b  CppCompile · exit 1",
         "  │ a.cc:1: error: no x",
         "  log /history/CppCompile-1.stderr",
         "0 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: /out/console.log",
@@ -2447,18 +2450,18 @@ def _impl(ctx: TaskContext) -> int:
     got = [_visible(l) for l in failure_summary(tests, "t-7", False, excerpt = ctx.std.excerpt)]
     _eq("test entries", got[:-1], [
         "── Failures (5) ──",
-        "✗ //t:fails  test · failed 1 of 1 attempt · 0.4s",
+        _FAILED_MARK + " //t:fails  test · failed 1 of 1 attempt · 0.4s",
         "  │ assertion failed: want 2 got 3",
         "  log /out/t/fails/test.log",
         "",
-        "✗ //t:s  test · shard 1 of 3 · failed 1 of 1 attempt · 0.4s",
+        _FAILED_MARK + " //t:s  test · shard 1 of 3 · failed 1 of 1 attempt · 0.4s",
         "  │ running shard 0 of 3",
         "  │ test_parse (shard 0) ... FAILED",
         "  │ AssertionError: shard zero",
         "  log /out/t/s/shard_1_of_3/test.log",
         "  shard 3 of 3 also failed · log /out/t/s/shard_3_of_3/test.log",
         "",
-        "✗ //t:slow  test · timed out after 5.0s",
+        _FAILED_MARK + " //t:slow  test · timed out after 5.0s",
         "  │ waiting on the fixture server",
         "  │ -- Test timed out at 2026-11-26 23:14:08 UTC --",
         "  log /out/t/slow/test.log",
@@ -2585,7 +2588,7 @@ def _impl(ctx: TaskContext) -> int:
     # An analysis failure Bazel reports as its own (an Aborted
     # configured_label): what Bazel gave, when no error names it.
     analysed = dict(kinds, fails = [{"kind": "target", "label": "//anal:broken", "detail": "analysis", "description": "in genrule rule //anal:broken: missing srcs", "pattern": False, "files": [("error", ("in genrule rule //anal:broken: missing srcs", False))], "output": "", "success": False}], counts = new_counts(), root_causes = {})
-    _eq("analysis failed", [_visible(l) for l in failure_summary(analysed, "t-9", False)][:3], ["── Failures (1) ──", "✗ //anal:broken  analysis", "  │ in genrule rule //anal:broken: missing srcs"])
+    _eq("analysis failed", [_visible(l) for l in failure_summary(analysed, "t-9", False)][:3], ["── Failures (1) ──", _FAILED_MARK + " //anal:broken  analysis", "  │ in genrule rule //anal:broken: missing srcs"])
 
     # ] and [ step over the Failures list's rows in its order, Bazel's other
     # errors among them, round to the first again.
