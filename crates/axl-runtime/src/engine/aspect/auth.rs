@@ -2811,14 +2811,15 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// other than with [`SECRET_NOT_FOUND`], reads as [`SecretRead::Unread`]
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
-/// error. Its stderr is read on a thread as it runs, so a long log (its debug
-/// output, say) cannot fill the pipe and stall it.
+/// error, as is output that has not ended by then (a process the agent left
+/// running holds it open). Its stdout and stderr are read on threads as it
+/// runs ([`read_to_end_on_thread`]), so neither a long value nor a long log
+/// (its debug output, say) can fill a pipe and stall it.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,
     deadline: Deadline,
 ) -> anyhow::Result<SecretRead> {
-    use std::io::Read;
     use std::process::Stdio;
     const POLL: Duration = Duration::from_millis(10);
     let mut child = match std::process::Command::new(agent)
@@ -2834,15 +2835,14 @@ fn buildkite_secret(
             return Ok(SecretRead::Unread);
         }
     };
-    let stderr = child.stderr.take().map(|mut pipe| {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut err = String::new();
-            let _ = pipe.read_to_string(&mut err);
-            let _ = sender.send(err);
-        });
-        receiver
-    });
+    let stdout = child.stdout.take().map(read_to_end_on_thread);
+    let stderr = child.stderr.take().map(read_to_end_on_thread);
+    let out_of_time = || {
+        anyhow::anyhow!(
+            "reading {var} from the Buildkite secret store did not finish within {:?}",
+            deadline.budget
+        )
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -2850,10 +2850,7 @@ fn buildkite_secret(
         if deadline.left().is_zero() {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!(
-                "reading {var} from the Buildkite secret store did not finish within {:?}",
-                deadline.budget
-            );
+            return Err(out_of_time());
         }
         std::thread::sleep(POLL.min(deadline.left()));
     };
@@ -2861,6 +2858,7 @@ fn buildkite_secret(
         let err = stderr
             .and_then(|receiver| receiver.recv_timeout(deadline.left()).ok())
             .unwrap_or_default();
+        let err = String::from_utf8_lossy(&err);
         if err.contains(SECRET_NOT_FOUND) {
             return Ok(SecretRead::Undefined);
         }
@@ -2870,16 +2868,35 @@ fn buildkite_secret(
         );
         return Ok(SecretRead::Unread);
     }
-    let mut out = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout.read_to_string(&mut out)?;
-    }
+    let out = match stdout {
+        Some(receiver) => receiver
+            .recv_timeout(deadline.left())
+            .map_err(|_| out_of_time())?,
+        None => Vec::new(),
+    };
+    let out = String::from_utf8(out)
+        .map_err(|e| anyhow::anyhow!("reading {var} from the Buildkite secret store: {e}"))?;
     let token = out.trim();
     Ok(if token.is_empty() {
         SecretRead::Undefined
     } else {
         SecretRead::Value(token.to_string())
     })
+}
+
+/// Everything `pipe` yields until it ends, read on a thread of its own and
+/// sent once it ends, so the process writing it never waits on a full pipe
+/// and the caller waits for it only as long as it chooses.
+fn read_to_end_on_thread(
+    mut pipe: impl std::io::Read + Send + 'static,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// The length of the hex fingerprint that closes a Web UI personal token.
@@ -12267,6 +12284,11 @@ mod tests {
             read("[ \"$*\" = 'secret get ASPECT_API_TOKEN' ] && echo ' id:secret '"),
             SecretRead::Value("id:secret".to_string())
         );
+        assert_eq!(
+            read("head -c 300000 /dev/zero | tr '\\0' x"),
+            SecretRead::Value("x".repeat(300000)),
+            "more value than a pipe holds"
+        );
         assert_eq!(read(NOT_FOUND_BODY), SecretRead::Undefined, "not defined");
         assert_eq!(
             read(&format!(
@@ -12288,6 +12310,48 @@ mod tests {
             SecretRead::Unread,
             "no agent"
         );
+    }
+
+    /// An agent that exits leaving a process of its own with its output open
+    /// is read only until the deadline, since that output does not end.
+    #[test]
+    fn a_secret_store_read_left_open_ends_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let agent = fake_agent(
+            dir.path(),
+            &format!(
+                "sleep 60 &\necho $! > '{}'\necho id:secret",
+                pid_file.display()
+            ),
+        );
+        let budget = Duration::from_millis(500);
+
+        let (result, elapsed) = run_bounded(budget, move || {
+            buildkite_secret(
+                agent.as_os_str(),
+                "ASPECT_API_TOKEN",
+                Deadline::after(budget),
+            )
+        });
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "reading ASPECT_API_TOKEN from the Buildkite secret store did not finish \
+                 within {budget:?}"
+            )
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
     }
 
     /// The credential helper's first read of the store, which a keychain can
