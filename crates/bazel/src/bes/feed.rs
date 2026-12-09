@@ -734,6 +734,16 @@ mod tests {
                 .collect()
         }
 
+        /// The next `n` events' attempt and whether each ends the build.
+        fn recv_marks(&self, n: usize) -> Vec<(u32, bool)> {
+            (0..n)
+                .map(|_| {
+                    let envelope = self.sub.recv().expect("an event");
+                    (envelope.attempt, envelope.ends_build)
+                })
+                .collect()
+        }
+
         /// Join, then everything the subscriber has not taken yet.
         fn finish(mut self) -> (Result<(), String>, Vec<BuildEvent>, PathBuf) {
             let joined = self.stream.join().map_err(|e| e.to_string());
@@ -1231,6 +1241,23 @@ mod tests {
         nothing_left_of(&path, 2);
         events.extend(rest);
         events
+    }
+
+    /// Subscribers see which attempt each event belongs to, and only the last
+    /// attempt's `last_message` ends the build, even with bazel setting it on
+    /// the retried attempt's marker.
+    #[test]
+    fn subscribers_see_each_attempt_and_the_end_of_the_build() {
+        let client = sleeper();
+        let rig = Rig::new(client.id(), client.id());
+        rig.attempt(&attempt1(true));
+        let mut marks = rig.recv_marks(2);
+        rig.attempt(&attempt2());
+        marks.extend(rig.recv_marks(2));
+        let (joined, _, _) = rig.finish();
+        stop(client);
+        assert_eq!(joined, Ok(()));
+        assert_eq!(marks, [(1, false), (1, false), (2, false), (2, true)]);
     }
 
     #[test]

@@ -365,6 +365,7 @@ async fn work(
         outcome = uploads.run(&mut client, &mut attempts_rx, &endpoint, &retry) => Ok(outcome),
         timeout = build_end_deadline(retry.timeout, ended_rx) => Err(timeout),
     };
+    uploads.note_acked();
     let Uploads {
         mut event_rx,
         state,
@@ -426,6 +427,14 @@ struct Uploads {
 }
 
 impl Uploads {
+    /// List the attempt being uploaded with the build's IDs once the backend
+    /// acknowledged one of its events.
+    fn note_acked(&self) {
+        if self.state.max_acked > 0 {
+            self.ids.acked(self.attempt);
+        }
+    }
+
     /// Upload each attempt in turn, until the build's event stream closes or
     /// an upload fails. A failure ends the sink: the attempts after it are
     /// not uploaded.
@@ -452,6 +461,7 @@ impl Uploads {
             let Some((attempt, next)) = attempts_rx.recv().await else {
                 return Ok(());
             };
+            self.note_acked();
             let finished = SinkStats::from_counters(self.state.next_seq, self.state.max_acked);
             self.done.sent += finished.sent;
             self.done.acked += finished.acked;
@@ -543,7 +553,7 @@ async fn upload(
     // Consecutive reconnects without ack progress; see
     // `RetryConfig::max_retries` for the progress-reset contract.
     let mut reconnects: u32 = 0;
-    // Warn at most once per sink, and only for no-progress retries: a
+    // Warn at most once per attempt, and only for no-progress retries: a
     // flapping or slow backend gets an early user-facing signal, while
     // routine server-initiated stream sheds stay quiet.
     let mut warned_transient = false;
