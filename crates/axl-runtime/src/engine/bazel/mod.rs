@@ -1804,7 +1804,10 @@ fn register_build_events(globals: &mut GlobalsBuilder) {
     ///   costs replay coverage on a later reconnect but never fails the
     ///   upload. Unset uses `ASPECT_CLI_BES_RETRY_MAX_BUFFER_BYTES` if set,
     ///   otherwise 256 MiB.
-    /// * `timeout` - Overall upload deadline (default `"0s"` = no deadline).
+    /// * `timeout` - How long the upload may go on after the build ends, like
+    ///   Bazel's `--bes_timeout`: past it, the events not yet acknowledged
+    ///   are given up on with a warning, and `wait()` returns. Default `"0s"`:
+    ///   no deadline, the upload goes on while the backend keeps acking.
     /// * `max_event_bytes` - The largest message the backend accepts, at least
     ///   64 KiB; unset, 4 MiB, gRPC's default. The build's events are held,
     ///   once for the whole stream, to the smallest of the gRPC sinks it
