@@ -445,7 +445,11 @@ mod tests {
             ..Default::default()
         };
         let encoded = Bytes::from(event.encode_to_vec());
-        Arc::new(BuildEventEnvelope { event, encoded })
+        Arc::new(BuildEventEnvelope {
+            event,
+            encoded,
+            attempt: 1,
+        })
     }
 
     /// Runs `events` through [`consume`] under a `tracing` span named `parent`

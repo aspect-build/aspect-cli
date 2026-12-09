@@ -379,6 +379,7 @@ impl BuildEventStream {
             // Reused for the rare event redaction or the cap changes.
             let mut reencode_buf: Vec<u8> = Vec::with_capacity(1024);
             let mut reader = Reader::new(file);
+            let mut attempt = 1;
 
             for frame in &mut reader {
                 let frame = match frame {
@@ -391,6 +392,7 @@ impl BuildEventStream {
                 };
                 if frame.starts_retried_attempt() {
                     mirrors.restart();
+                    attempt += 1;
                 }
 
                 let payload = frame.payload_bytes();
@@ -417,7 +419,11 @@ impl BuildEventStream {
                 } else {
                     (payload.clone(), &frame.raw[..])
                 };
-                let envelope = Arc::new(BuildEventEnvelope { event, encoded });
+                let envelope = Arc::new(BuildEventEnvelope {
+                    event,
+                    encoded,
+                    attempt,
+                });
                 mirrors.write(frame_bytes, &envelope, redacted.then_some(&payload));
                 broadcaster.send(envelope);
             }

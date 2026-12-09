@@ -177,7 +177,9 @@ impl Reader {
     }
 }
 
-fn is_retry_marker(event: &BuildEvent) -> bool {
+/// Whether `event` ends an attempt bazel retries: its `BuildFinished` with
+/// `REMOTE_CACHE_EVICTED`.
+pub(crate) fn is_retry_marker(event: &BuildEvent) -> bool {
     matches!(
         &event.payload,
         Some(Payload::Finished(f)) if f.exit_code.as_ref().is_some_and(|c| c.code == REMOTE_CACHE_EVICTED)

@@ -215,10 +215,15 @@ impl Trim {
         if !envelope.event.children.iter().any(gone) {
             return envelope;
         }
+        let attempt = envelope.attempt;
         let mut event = BuildEventEnvelope::into_event(envelope);
         event.children.retain(|child| !gone(child));
         let encoded = Bytes::from(event.encode_to_vec());
-        Arc::new(BuildEventEnvelope { event, encoded })
+        Arc::new(BuildEventEnvelope {
+            event,
+            encoded,
+            attempt,
+        })
     }
 }
 

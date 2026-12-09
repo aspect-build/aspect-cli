@@ -31,6 +31,10 @@ pub struct BuildEventEnvelope {
     pub event: BuildEvent,
     /// The serialized `BuildEvent` message, without its length prefix.
     pub encoded: Bytes,
+    /// The attempt the event belongs to, from 1: bazel runs a build again in
+    /// the same invocation when a remote cache eviction failed it, and each
+    /// run is an attempt.
+    pub attempt: u32,
 }
 
 impl BuildEventEnvelope {

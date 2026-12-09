@@ -32,6 +32,7 @@ use starlark::values::Trace;
 use starlark::values::UnpackValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
+use starlark::values::list::AllocList;
 use starlark::values::none::NoneOr;
 use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
@@ -39,6 +40,7 @@ use starlark::values::starlark_value;
 use crate::engine::history::History;
 use crate::engine::task_record::BazelSlot;
 use axl_proto::build_event_stream::BuildEvent;
+use bazel::bes::sink::attempts::InvocationIds;
 use bazel::stream::Gate;
 use bazel::stream::file::Reservation;
 use bazel::stream::pid_pair::PidPair;
@@ -347,7 +349,7 @@ impl BuildEventSink {
         &self,
         rt: AsyncRuntime,
         stream: &BuildEventStream,
-        invocation_id: String,
+        ids: Arc<InvocationIds>,
         trim: bool,
     ) -> anyhow::Result<()> {
         let SinkConfig::Grpc {
@@ -376,7 +378,7 @@ impl BuildEventSink {
             stream.subscribe(),
             uri.clone(),
             metadata.clone(),
-            invocation_id,
+            ids,
             retry.clone(),
             trim,
         );
@@ -1171,11 +1173,12 @@ pub struct Build {
     #[allocative(skip)]
     has_frames: std::cell::Cell<Option<bool>>,
 
-    /// Shared UUID every gRPC sink indexes this invocation under. Minted
-    /// before bazel emits `build_started` so forwarders can start
-    /// immediately; distinct from Bazel's `build_started.uuid`.
+    /// The UUIDs every gRPC sink indexes this invocation's attempts under,
+    /// None without sinks. The first is minted before bazel emits
+    /// `build_started` so forwarders can start immediately; distinct from
+    /// Bazel's `build_started.uuid`.
     #[allocative(skip)]
-    sink_invocation_id: RefCell<Option<String>>,
+    sink_invocation_ids: Option<Arc<InvocationIds>>,
 
     #[allocative(skip)]
     child: RefCell<Child>,
@@ -2115,12 +2118,13 @@ impl Build {
                 }
             }
 
-            // One shared invocation_id across all gRPC sinks so every backend
-            // indexes this invocation under the same UUID.
+            // One shared list of invocation IDs across all gRPC sinks, one
+            // per attempt, so every backend indexes an attempt under the same
+            // UUID.
             let debug = std::env::var_os("ASPECT_DEBUG")
                 .map(|v| !v.is_empty())
                 .unwrap_or(false);
-            let sink_invocation_id: Option<String> = if !grpc_sinks.is_empty() {
+            let sink_invocation_ids: Option<Arc<InvocationIds>> = if !grpc_sinks.is_empty() {
                 let invocation_id = uuid::Uuid::new_v4().to_string();
                 if debug {
                     errln!(
@@ -2130,11 +2134,12 @@ impl Build {
                     );
                 }
                 let stream = build_event_stream.stream().unwrap();
+                let ids = Arc::new(InvocationIds::new(invocation_id));
                 for sink in grpc_sinks {
-                    sink.bind_grpc(rt.clone(), stream, invocation_id.clone(), trim_downstream)
+                    sink.bind_grpc(rt.clone(), stream, ids.clone(), trim_downstream)
                         .map_err(io::Error::other)?;
                 }
-                Some(invocation_id)
+                Some(ids)
             } else {
                 if debug {
                     let bes_backend = std::env::var("ASPECT_WORKFLOWS_BES_BACKEND")
@@ -2230,12 +2235,12 @@ impl Build {
             Ok((
                 workspace_event_stream,
                 execlog_stream,
-                sink_invocation_id,
+                sink_invocation_ids,
                 trace_sink,
                 keep_sink,
             ))
         })();
-        let (workspace_event_stream, execlog_stream, sink_invocation_id, trace_sink, keep_sink) =
+        let (workspace_event_stream, execlog_stream, sink_invocation_ids, trace_sink, keep_sink) =
             match parts {
                 Ok(parts) => parts,
                 Err(err) => {
@@ -2305,7 +2310,7 @@ impl Build {
             console_feed,
             last_frame: std::cell::Cell::new(None),
             has_frames: std::cell::Cell::new(None),
-            sink_invocation_id: RefCell::new(sink_invocation_id),
+            sink_invocation_ids,
             bound,
             signals,
             trace_sink: RefCell::new(trace_sink),
@@ -2333,12 +2338,22 @@ impl<'v> values::StarlarkValue<'v> for Build {
     fn get_attr(&self, attribute: &str, heap: values::Heap<'v>) -> Option<values::Value<'v>> {
         match attribute {
             // The shared invocation ID that every gRPC BES sink used when
-            // forwarding this build's events. Empty string when no BES sinks
-            // were configured. Differs from Bazel's build_started.uuid.
-            "sink_invocation_id" => {
-                let id = self.sink_invocation_id.borrow();
-                Some(heap.alloc_str(id.as_deref().unwrap_or("")).to_value())
-            }
+            // forwarding this build's first attempt. Empty string when no BES
+            // sinks were configured. Differs from Bazel's build_started.uuid.
+            "sink_invocation_id" => Some(heap.alloc_str(&self.sink_invocation_id()).to_value()),
+            // The invocation ID of every attempt the gRPC BES sinks streamed
+            // so far, the first attempt's first: bazel runs the build again
+            // in the same invocation when a remote cache eviction failed it,
+            // and the sinks stream each attempt as an invocation of its own.
+            // Empty without sinks. Complete once `wait()` returns.
+            "sink_invocation_ids" => Some(
+                heap.alloc(AllocList(
+                    self.sink_invocation_ids
+                        .as_ref()
+                        .map(|ids| ids.all())
+                        .unwrap_or_default(),
+                )),
+            ),
             // Whether a `fatal` stage of the `output` processor matched.
             // False without one.
             "output_fatal" => Some(Value::new_bool(
@@ -2410,6 +2425,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
         matches!(
             attribute,
             "sink_invocation_id"
+                | "sink_invocation_ids"
                 | "output_fatal"
                 | "output_fatal_line"
                 | "output_idle_ms"
@@ -2910,10 +2926,14 @@ impl Build {
         self.bound.token()
     }
 
-    /// The shared id every gRPC BES sink used for this build, `""` without
-    /// sinks: what the `sink_invocation_id` attribute reads.
+    /// The shared id every gRPC BES sink used for this build's first
+    /// attempt, `""` without sinks: what the `sink_invocation_id` attribute
+    /// reads.
     pub(super) fn sink_invocation_id(&self) -> String {
-        self.sink_invocation_id.borrow().clone().unwrap_or_default()
+        self.sink_invocation_ids
+            .as_ref()
+            .map(|ids| ids.get(1))
+            .unwrap_or_default()
     }
 
     /// What the `wait()` method does: release every iterator handle, wait for

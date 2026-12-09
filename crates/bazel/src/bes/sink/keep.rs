@@ -1463,6 +1463,7 @@ mod tests {
         let pass = |keep: Keep, payload: Payload| {
             (keep.filter())(&Arc::new(BuildEventEnvelope {
                 encoded: Default::default(),
+                attempt: 1,
                 event: BuildEvent {
                     payload: Some(payload),
                     ..Default::default()
