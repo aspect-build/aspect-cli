@@ -72,6 +72,8 @@ def _where(ctx: TaskContext, source: dict) -> str:
     if kind == "flag":
         return "%s on the command line" % source["name"]
     if kind == "env":
+        if source.get("unset"):
+            return "no %s in the environment" % source["name"]
         return "%s in the environment" % source["name"]
     if kind == "config_axl":
         return "%s in %s" % (source["name"], tilde(source.get("path") or "a config.axl", _home(ctx)))
@@ -354,12 +356,12 @@ _SETTINGS = aspect.setting_keys()
 
 _KEYS = join_series([k["name"] for k in _SETTINGS], "or")
 
-# What `--repo` takes: each setting the repository's file is read for, with
-# what it takes there.
-_REPO_KEYS = " ".join(["%s takes %s there." % (k["name"], k["repo_accepts"]) for k in _SETTINGS if k["repo"]])
+# For `--repo`'s help: each setting the repository's file takes less of
+# than the user's, and what it takes there.
+_REPO_KEYS = " ".join(["In the repository's file, %s takes only %s." % (k["name"], k["repo_accepts"]) for k in _SETTINGS if k["repo"] and k["repo_accepts"] != k["accepts"]])
 
-# The list settings, and each with what it takes, for `set`, `add` and
-# `remove`.
+# The list settings: their names for `set`'s help, and each with what it
+# takes for `add`'s and `remove`'s.
 _LIST_NAMES = join_series([k["name"] for k in _SETTINGS if k["kind"] == "list"], "or")
 _LISTS = " ".join(["%s takes %s." % (k["name"], k["accepts"]) for k in _SETTINGS if k["kind"] == "list"])
 
@@ -367,7 +369,7 @@ _KEY = args.positional(minimum = 1, maximum = 1, description = "The setting: " +
 
 _REPO = args.boolean(
     default = False,
-    description = "Write the repository's .aspect/config.json instead of your ~/.aspect/config.json, to commit for everyone. Only for the settings it is read for: " + join_series([k["name"] for k in _SETTINGS if k["repo"]]) + ". " + _REPO_KEYS,
+    description = "Write the repository's .aspect/config.json instead of your ~/.aspect/config.json, to commit for everyone. Only for the settings it is read for: " + join_series([k["name"] for k in _SETTINGS if k["repo"]]) + "." + (" " + _REPO_KEYS if _REPO_KEYS else ""),
 )
 
 settings_set = task(
@@ -411,7 +413,7 @@ settings_remove = task(
     group = ["settings"],
     console_template_preset = "answer",
     summary = "Remove from a list setting, such as tips.silence, in ~/.aspect/config.json.",
-    description = "Remove values from the list `<key>` in your ~/.aspect/config.json, or with --repo the repository's .aspect/config.json. A value another source still holds (the other config.json, a config.axl, a flag) stays; it says which.",
+    description = "Remove values from the list `<key>` in your ~/.aspect/config.json, or with --repo the repository's .aspect/config.json. A value another source still holds (the other config.json, a config.axl, a flag) stays; it says which. " + _LISTS,
     implementation = _remove_impl,
     args = {"key": _KEY, "value": _VALUES, "repo": _REPO},
 )
@@ -437,7 +439,7 @@ settings_show = task(
         "output": args.string(
             default = "text",
             values = ["text", "json"],
-            description = "stdout format. `text` (default) writes a report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, user_config_path, repo_config_path, settings: [{key, value, accepts, sources: [{source, value, path?, name?, top_level?, ignored?}], feature_enabled}]}`.",
+            description = "stdout format. `text` (default) writes a report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, user_config_path, repo_config_path, settings: [{key, value, accepts, sources: [{source, value, path?, name?, unset?, top_level?, ignored?}], feature_enabled}]}`. `unset` marks an environment variable that decides by being unset or empty, as an unset `TERM` does for color_depth.",
         ),
     },
 )

@@ -301,7 +301,7 @@ fn register_types(globals: &mut GlobalsBuilder) {
                 let mut entry = serde_json::json!({
                     "name": k.name,
                     "kind": k.kind.name(),
-                    "repo": k.in_repo(),
+                    "repo": k.repo_writable(),
                     "accepts": k.accepts(),
                 });
                 if let Some(text) = k.repo_accepts() {

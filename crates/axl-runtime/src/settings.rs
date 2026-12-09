@@ -42,12 +42,12 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repo {
     /// The user's alone.
-    No,
+    UserOnly,
     /// Read there, taking what the user's file takes.
-    Same,
+    SameAsUser,
     /// Read there, taking less (`editor`: no URL template); `{editors}`
     /// stands for the editors' names.
-    Takes(&'static str),
+    Narrower(&'static str),
 }
 
 /// A setting.
@@ -70,17 +70,17 @@ impl Key {
     }
 
     /// Whether `--repo` may write the key.
-    pub(crate) fn in_repo(&self) -> bool {
-        self.repo != Repo::No
+    pub(crate) fn repo_writable(&self) -> bool {
+        self.repo != Repo::UserOnly
     }
 
     /// What the key takes in a repository's file, `None` for one of the
     /// user's alone.
     pub(crate) fn repo_accepts(&self) -> Option<String> {
         match self.repo {
-            Repo::No => None,
-            Repo::Same => Some(self.accepts()),
-            Repo::Takes(text) => Some(with_editor_names(text)),
+            Repo::UserOnly => None,
+            Repo::SameAsUser => Some(self.accepts()),
+            Repo::Narrower(text) => Some(with_editor_names(text)),
         }
     }
 }
@@ -101,7 +101,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "editor",
         kind: Kind::Value,
-        repo: Repo::Takes("auto, none or an editor's name ({editors})"),
+        repo: Repo::Narrower("auto, none or an editor's name ({editors})"),
         accepts: "auto, none, an editor's name ({editors}) or, in your own file, a URL \
                   template over {path}, {line}, {column} and {host}, never a file:// one",
         default: Some("auto"),
@@ -109,14 +109,14 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "tui",
         kind: Kind::Value,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "off or auto",
         default: Some("off"),
     },
     Key {
         name: "theme",
         kind: Kind::Value,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "a theme or family name: aspect, high-contrast, colorblind, ansi, mono, a \
                   built-in theme such as aspect-light, or one defined in themes, \
                   ~/.aspect/themes/<name>.json or a config.axl",
@@ -125,36 +125,36 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "appearance",
         kind: Kind::Value,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "auto, light or dark",
         default: Some("auto"),
     },
     Key {
         name: "bazel",
         kind: Kind::Value,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "shared or tool",
         default: Some("shared"),
     },
     Key {
         name: "color_depth",
         kind: Kind::Value,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "auto, 24, 256, 16 or 0",
         default: Some("auto"),
     },
     Key {
         name: "themes",
         kind: Kind::Object,
-        repo: Repo::No,
+        repo: Repo::UserOnly,
         accepts: "an object of themes by name, written in ~/.aspect/config.json itself",
         default: None,
     },
     Key {
         name: crate::user_config::SILENCE,
         kind: Kind::List,
-        repo: Repo::Same,
-        accepts: "tip ids, as a tip prints its own (TIP[<id>])",
+        repo: Repo::SameAsUser,
+        accepts: "the id a tip prints as TIP[<id>]",
         default: None,
     },
 ];
@@ -192,7 +192,7 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
         let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
         return Err(unknown(name, &names));
     };
-    if repo && !key.in_repo() {
+    if repo && !key.repo_writable() {
         return Err(format!("{name} is yours alone; drop --repo"));
     }
     Ok(key)
@@ -474,7 +474,8 @@ pub(crate) struct Context<'a> {
 /// Where `key` is set for this run, each source a JSON object, highest
 /// precedence first: `source` (`flag`, `env`, `user_config`, `repo_config`,
 /// `config_axl`, `default`), `value`, and where it applies `path` (a
-/// file), `name` (the variable, flag or arg), `top_level` (a
+/// file), `name` (the variable, flag or arg), `unset` (an environment
+/// variable that decides by being unset or empty), `top_level` (a
 /// `config.json`'s top-level spelling, the legacy one) and `ignored` (why
 /// the reader skips it, so the next decides; for `theme`, a name that
 /// cannot be had hands it to the default). A file whose `"settings"` sets
@@ -651,7 +652,11 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                 None
             };
             if let Some(name) = off {
-                out.push(json!({"source": "env", "name": name, "value": 0}));
+                let mut source = json!({"source": "env", "name": name, "value": 0});
+                if name == "TERM" && (cx.var)("TERM").is_none() {
+                    source["unset"] = json!(true);
+                }
+                out.push(source);
             }
             file("user_config", cx.user, &mut out, &mut warnings);
             // An explicit `auto` decides nothing: the terminal does, below.
@@ -666,18 +671,18 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
             let colorterm = (cx.var)("COLORTERM").filter(|v| !v.is_empty());
             let term = (cx.var)("TERM").filter(|v| !v.is_empty());
             // The variable that decides `auto`'s depth: `COLORTERM` when it
-            // says 24-bit, else `TERM`, set or not (none is 256).
+            // says 24-bit, else `TERM`, set or not (none, or empty, is 256).
             let truecolor = colorterm
                 .as_deref()
                 .is_some_and(|c| c == "truecolor" || c == "24bit");
-            let name = match (truecolor, &term) {
-                (true, _) => "COLORTERM",
-                (false, Some(_)) => "TERM",
-                (false, None) => "TERM (unset)",
-            };
             if off.is_none() {
                 let depth = aspect_theme::Depth::detect(colorterm.as_deref(), term.as_deref());
-                out.push(json!({"source": "env", "name": name, "value": depth.number()}));
+                let name = if truecolor { "COLORTERM" } else { "TERM" };
+                let mut source = json!({"source": "env", "name": name, "value": depth.number()});
+                if !truecolor && term.is_none() {
+                    source["unset"] = json!(true);
+                }
+                out.push(source);
             }
         }
         "appearance" | "bazel" | "themes" => {
@@ -686,7 +691,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
         }
         _ => {
             file("user_config", cx.user, &mut out, &mut warnings);
-            if key.in_repo() {
+            if key.repo_writable() {
                 file("repo_config", cx.repo, &mut out, &mut warnings);
             }
         }
@@ -1331,7 +1336,7 @@ mod tests {
             .collect();
         assert_eq!(
             named,
-            [("TERM (unset)", &json!(256)), ("default", &json!("auto"))],
+            [("TERM", &json!(256)), ("default", &json!("auto"))],
             "CLICOLOR_FORCE wins over CLICOLOR=0; with no TERM the depth is 256: {found:?}"
         );
     }
@@ -1358,7 +1363,7 @@ mod tests {
     /// unless `CLICOLOR` or `CI` is set.
     #[cfg(not(windows))]
     #[test]
-    fn color_depth_with_no_term_is_off() {
+    fn color_depth_with_no_term() {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("user.json");
         let repo = dir.path().join("repo.json");
@@ -1370,6 +1375,7 @@ mod tests {
             (&found[0]["name"], &found[0]["value"]),
             (&json!("TERM"), &json!(0))
         );
+        assert_eq!(found[0]["unset"], true, "{found:?}");
         let var = |name: &str| match name {
             "COLORTERM" => Some("truecolor".to_owned()),
             "CI" => Some("true".to_owned()),
@@ -1378,12 +1384,34 @@ mod tests {
         let cx = context(&user, &repo, &var, &axl);
         let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
         assert_eq!(found[0]["value"], json!(24), "{found:?}");
+        assert!(
+            found[0].get("unset").is_none(),
+            "COLORTERM decides: {found:?}"
+        );
+        for term in [None, Some("")] {
+            let var = |name: &str| match name {
+                "CI" => Some("true".to_owned()),
+                "TERM" => term.map(str::to_owned),
+                _ => None,
+            };
+            let cx = context(&user, &repo, &var, &axl);
+            let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+            assert_eq!(found[0]["unset"], true, "TERM {term:?}: {found:?}");
+        }
+        let var = |name: &str| match name {
+            "CI" => Some("true".to_owned()),
+            "TERM" => Some("xterm".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
+        assert!(found[0].get("unset").is_none(), "{found:?}");
         let var = |name: &str| (name == "CI").then(|| "true".to_owned());
         let cx = context(&user, &repo, &var, &axl);
         let (found, _) = sources(key("color_depth", false).unwrap(), &cx);
         assert_eq!(
             (&found[0]["name"], &found[0]["value"]),
-            (&json!("TERM (unset)"), &json!(256)),
+            (&json!("TERM"), &json!(256)),
             "colour on with no TERM or COLORTERM: {found:?}"
         );
     }
