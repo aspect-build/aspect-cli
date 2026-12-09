@@ -859,7 +859,8 @@ fn discovery_client() -> reqwest::Client {
 /// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
 /// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
 /// fails with its own error rather than a killed helper. As much of that as
-/// allows a second to spare, for a token proxy in a busy deployment.
+/// allows a second to spare, for a token proxy in a busy deployment. Tests use
+/// 1s, so one against a stalled provider waits out its requests quickly.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
@@ -9116,20 +9117,19 @@ mod tests {
 
     /// A refresh against a provider that accepts connections and never answers
     /// fails once its requests time out. The refresh runs under the store's lock,
-    /// so an unbounded request would hold every other caller on the machine until
-    /// the OS gave up on it.
+    /// so an unbounded request would hold every other caller on the machine for as
+    /// long as the provider kept its connection open.
     ///
-    /// The provider holds both connections, discovery's and the grant's, so the
-    /// refresh takes at least [`DISCOVERY_TIMEOUT`] + [`REFRESH_TIMEOUT`], which
-    /// shows both requests reached it and waited out their timeouts. Beyond that
-    /// comes only work no timeout covers, mostly building each request's client,
-    /// which loads the system's root certificates: about 0.1s each when idle, and
-    /// a few seconds in all on a loaded machine running the whole suite. `SLACK`
-    /// allows for that with room to spare, since the test proves the refresh is
-    /// bounded, not that it is fast: without the timeouts it lasts as long as the
-    /// provider holds its connections, past the bound. The refresh runs under a
-    /// deadline at the bound, so one that does not end there fails the test
-    /// rather than hanging it.
+    /// The provider holds both connections, discovery's and the grant's, until the
+    /// test ends, so the refresh takes at least [`DISCOVERY_TIMEOUT`] +
+    /// [`REFRESH_TIMEOUT`], which shows both requests reached it and waited out
+    /// their timeouts. Beyond that comes only work no timeout covers, mostly
+    /// building each request's client, which loads the system's root
+    /// certificates: about 0.1s each when idle, and a few seconds in all on a
+    /// loaded machine running the whole suite. `SLACK` allows for that with room
+    /// to spare, since the test proves the refresh is bounded, not that it is
+    /// fast. The refresh runs under a deadline at the bound, so one that would
+    /// wait on the provider past it fails the test rather than hanging it.
     #[test]
     fn a_provider_that_stops_answering_fails_the_refresh_in_bounded_time() {
         const SLACK: Duration = Duration::from_secs(10);
@@ -9137,9 +9137,10 @@ mod tests {
         let bound = timeouts + SLACK;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let (_test_running, test_ended) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let _held: Vec<_> = listener.incoming().take(2).collect();
-            std::thread::sleep(bound);
+            let _ = test_ended.recv_timeout(bound);
         });
         let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
 
