@@ -169,16 +169,17 @@ def _print_deployment(d, header = True, show_use = False):
         if value:
             _row(kind, value)
 
-def _print_default_usage_hint(summary, others: int = 0):
+def default_remote_hint(summary, others: int = 0) -> list[str]:
     """How `--remote` wires the default deployment, naming only what that deployment
-    actually offers. `summary` is the default's own entry; `others` is how many
-    other deployments are configured. Leads with a blank line to set it apart.
+    actually offers, as lines to print: none, or a blank line to set it apart and
+    the hint. `summary` is the default's own entry; `others` is how many other
+    deployments are configured.
 
-    Everything here is conditional on what the user actually has. The
-    unconditional version told them to enable remote execution on deployments that
-    serve none, and to pick among deployments when there was only one — advice for
-    a capability or a choice that does not exist is worse than none, because it
-    reads as a supported option that silently does nothing.
+    Everything here is conditional on what the user actually has: advice for a
+    capability or a choice that does not exist, such as remote execution on a
+    deployment that serves none or picking among deployments when there is only
+    one, is worse than none, as it reads as a supported option that silently does
+    nothing.
 
     The subject is named rather than called "the default deployment": someone whose
     only deployment is Aspect Cloud has no default to reason about, and the word
@@ -187,54 +188,68 @@ def _print_default_usage_hint(summary, others: int = 0):
     if not caps and not others:
         # Nothing to say: the default serves no `--remote` capability and there is
         # no other deployment to point at.
-        return
-    print("")
+        return []
+    lines = [""]
     if caps:
         subject = "Aspect Cloud's" if summary.builtin else "the default deployment's"
-        print("A task on CI uses " + subject + " " + join_series(caps) + " with no flag;")
-        print("off CI, pass --remote (e.g. `aspect build --remote`) to use them.")
+        lines.append("A task on CI uses " + subject + " " + join_series(caps) + " with no flag;")
+        lines.append("off CI, pass --remote (e.g. `aspect build --remote`) to use them.")
         if summary.exec:
-            print("Remote execution is opt-in: use --remote=exec to enable it.")
+            lines.append("Remote execution is opt-in: use --remote=exec to enable it.")
     else:
         # Reachable before Aspect Cloud has been configured, when a deployment was
         # added first: `--remote` against the default would wire nothing.
-        print("The default deployment serves no remote cache or BES backend.")
+        lines.append("The default deployment serves no remote cache or BES backend.")
     if others:
-        print("Add --deployment <name> to target a specific deployment instead of the default.")
+        lines.append("Add --deployment <name> to target a specific deployment instead of the default.")
+    return lines
 
-def _print_aspect_cloud_usage_hint(ctx: TaskContext):
+def _print_default_remote_hint(summary, others: int = 0):
+    """Print [`default_remote_hint`]."""
+    for line in default_remote_hint(summary, others):
+        print(line)
+
+def _print_aspect_cloud_remote_hint(ctx: TaskContext):
     """The `--remote` hint for Aspect Cloud, read from the recorded entries so
     it names the endpoints Aspect Cloud actually has and mentions `--deployment` only
     when there is another deployment to name."""
     entries = ctx.aspect.auth.list()
     aspect_cloud = [d for d in entries if d.builtin]
     if aspect_cloud:
-        _print_default_usage_hint(aspect_cloud[0], len([d for d in entries if not d.builtin]))
+        _print_default_remote_hint(aspect_cloud[0], len([d for d in entries if not d.builtin]))
 
-def _print_configured_usage_hint(summary):
+def configured_remote_hint(summary) -> list[str]:
     """The `--remote` hint for a configured deployment, naming the remote
-    capabilities it actually advertises. Names `--remote=exec` only when the
-    deployment serves remote execution, since it is never wired by default.
-    One advertising only its web UI gets the hint to register `aspect mcp` (a
-    stdio server an AI tool launches, not a command to run here) instead, and
-    one serving nothing gets nothing. Leads with a blank line to set it apart."""
+    capabilities it actually advertises, as lines to print: none, or a blank
+    line to set it apart and the hint. Names `--remote=exec` only when the
+    deployment serves remote execution, since it is never wired by default. One
+    advertising only its web UI gets the hint to register `aspect mcp` (a stdio
+    server an AI tool launches, not a command to run here) instead, and one
+    serving nothing gets none."""
     caps = capability_labels(summary, only = REMOTE_DEFAULT_CAPS)
     if not caps and not summary.exec:
         if summary.results_url:
-            print("")
-            print("To give an AI tool this deployment's build results, add `aspect mcp --deployment=" + summary.name + "`")
-            print("as an MCP server in the tool's config (see `aspect mcp --help`).")
-            print("It advertises no remote cache, BES or remote executor, so --remote cannot use this deployment.")
-        return
+            return [
+                "",
+                "To give an AI tool this deployment's build results, add `aspect mcp --deployment=" + summary.name + "`",
+                "as an MCP server in the tool's config (see `aspect mcp --help`).",
+                "It advertises no remote cache, BES or remote executor, so --remote cannot use this deployment.",
+            ]
+        return []
     flag = ("--remote" if caps else "--remote=exec") + " --deployment=" + summary.name
-    print("")
-    print("Pass " + flag + " to a task (e.g. `aspect build " + flag + "`)")
+    lines = ["", "Pass " + flag + " to a task (e.g. `aspect build " + flag + "`)"]
     if caps:
-        print("to use this deployment's " + join_series(caps) + ".")
+        lines.append("to use this deployment's " + join_series(caps) + ".")
         if summary.exec:
-            print("Remote execution is opt-in: use --remote=exec to enable it.")
+            lines.append("Remote execution is opt-in: use --remote=exec to enable it.")
     else:
-        print("to use this deployment's remote executor.")
+        lines.append("to use this deployment's remote executor.")
+    return lines
+
+def _print_configured_remote_hint(summary):
+    """Print [`configured_remote_hint`]."""
+    for line in configured_remote_hint(summary):
+        print(line)
 
 def organization_label(org) -> str:
     """How an organization reads in a prompt or a list: its name with its id, or
@@ -356,9 +371,9 @@ def _print_login_summary(ctx: TaskContext, deployment: str, creds):
     if target == None:
         return
     if builtin:
-        _print_default_usage_hint(target, len([d for d in entries if not d.builtin]))
+        _print_default_remote_hint(target, len([d for d in entries if not d.builtin]))
     else:
-        _print_configured_usage_hint(target)
+        _print_configured_remote_hint(target)
 
 def _print_aspect_cloud_followups(ctx: TaskContext, info):
     """Anything still needed after an Aspect Cloud login, printed below its summary.
@@ -537,9 +552,9 @@ def _configure_impl(ctx: TaskContext) -> int:
     # is reached by `--remote` alone rather than `--deployment`.
     _print_deployment(summary, header = not is_aspect_cloud)
     if is_aspect_cloud:
-        _print_aspect_cloud_usage_hint(ctx)
+        _print_aspect_cloud_remote_hint(ctx)
     else:
-        _print_configured_usage_hint(summary)
+        _print_configured_remote_hint(summary)
     return 0
 
 configure = task(
@@ -683,7 +698,7 @@ def _status_impl(ctx: TaskContext) -> int:
         print("")
         print("● = what `--remote` uses by default. Switch with `aspect auth use <name>`.")
         default = ([d for d in deployments if d.default] + aspect_cloud)[0]
-        _print_default_usage_hint(default, len(deployments))
+        _print_default_remote_hint(default, len(deployments))
     else:
         print("No single-tenant Aspect Workflows deployments configured.")
         print("Run `aspect auth configure <host>` to add one.")
