@@ -267,7 +267,10 @@ fn theme_methods(registry: &mut MethodsBuilder) {
         crate::console::verdict_mark(verdict)
             .map(|(glyph, _)| glyph)
             .ok_or_else(|| {
-                anyhow::anyhow!("theme.mark: {}", crate::console::unknown_verdict(verdict))
+                anyhow::anyhow!(
+                    "theme.mark: {}",
+                    crate::console::unknown_verdict_error(verdict)
+                )
             })
     }
 

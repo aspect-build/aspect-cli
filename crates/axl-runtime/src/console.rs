@@ -324,7 +324,7 @@ macro_rules! full_verdict {
 
 /// The error for a verdict [`verdict_mark`] doesn't know, naming the near
 /// miss and the known ones.
-pub fn unknown_verdict(verdict: &str) -> String {
+pub fn unknown_verdict_error(verdict: &str) -> String {
     const VERDICTS: [&str; 4] = ["passed", "flagged", "failed", "cancelled"];
     format!(
         "unknown verdict {verdict:?}{} (known: {})",
@@ -658,8 +658,8 @@ const ANSWER: Preset = Preset {
 
 /// The icons a task's own lines can lead with, by what they mark, for
 /// `ctx.console.icon`: printed under the `emoji` preset alone. The names
-/// are public and stable. The one place
-/// that knows the characters, and where a theme's `icons` would hook in.
+/// are public and stable. The one place that knows the characters, and
+/// where a theme's `icons` would hook in.
 pub const ICONS: [(&str, &str); 5] = [
     ("lint", "🧹"),
     ("release", "📦"),
@@ -1216,7 +1216,7 @@ impl Console {
     /// error naming the near miss for another verdict.
     pub fn mark(&self, verdict: &str) -> Result<String, String> {
         let Some((glyph, role)) = verdict_mark(verdict) else {
-            return Err(unknown_verdict(verdict));
+            return Err(unknown_verdict_error(verdict));
         };
         let style = self.styles.get(role).map(String::as_str).unwrap_or("");
         let reset = self.styles.get("reset").map(String::as_str).unwrap_or("");
