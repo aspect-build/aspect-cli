@@ -72,14 +72,27 @@ impl Fixture {
 
     /// A fake `buildkite-agent` on the helpers' `PATH`, running the shell
     /// `body`. Run once first to no effect: the first run of a new executable
-    /// can wait on the system's security assessment (macOS).
+    /// can wait on the system's security assessment (macOS). That run is tried
+    /// again while it fails with `ETXTBSY` (Linux): a helper another test forks
+    /// while this one writes the agent holds it open for writing until it
+    /// execs.
     fn agent(&self, body: &str) {
         let agent = self.path("bin/buildkite-agent");
         let script = format!("#!/bin/sh\n[ \"$1\" = warm ] && exit 0\n{body}\n");
         std::fs::write(&agent, script).expect("fake agent");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        let warmed = Command::new(&agent).arg("warm").status();
-        assert!(warmed.expect("run the fake agent").success());
+        for _ in 0..50 {
+            match Command::new(&agent).arg("warm").status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                warmed => {
+                    assert!(warmed.expect("run the fake agent").success());
+                    return;
+                }
+            }
+        }
+        panic!("the fake agent stayed busy");
     }
 
     /// `aspect get` in this fixture, in Buildkite job `job` when given.

@@ -2811,7 +2811,8 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// other than with [`SECRET_NOT_FOUND`], reads as [`SecretRead::Unread`]
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
-/// error.
+/// error. Its stderr is read on a thread as it runs, so a long log (its debug
+/// output, say) cannot fill the pipe and stall it.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,
@@ -2833,6 +2834,15 @@ fn buildkite_secret(
             return Ok(SecretRead::Unread);
         }
     };
+    let stderr = child.stderr.take().map(|mut pipe| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut err = String::new();
+            let _ = pipe.read_to_string(&mut err);
+            let _ = sender.send(err);
+        });
+        receiver
+    });
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -2848,10 +2858,9 @@ fn buildkite_secret(
         std::thread::sleep(POLL.min(deadline.left()));
     };
     if !status.success() {
-        let mut err = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut err);
-        }
+        let err = stderr
+            .and_then(|receiver| receiver.recv_timeout(deadline.left()).ok())
+            .unwrap_or_default();
         if err.contains(SECRET_NOT_FOUND) {
             return Ok(SecretRead::Undefined);
         }
@@ -4387,7 +4396,7 @@ pub fn resolve_helper_token(
 
 /// [`resolve_access_token`], with every step ending by `helper`'s deadline
 /// when given ([`resolve_helper_token`]), including the first read of the
-/// credential store ([`on_thread_by`]).
+/// credential store ([`read_by_deadline`]).
 fn access_token(
     profile: &str,
     deployment: &str,
@@ -4400,7 +4409,7 @@ fn access_token(
     let stored = match helper {
         Some(deadline) => {
             let (profile, deployment) = (profile.to_owned(), deployment.to_owned());
-            on_thread_by(deadline, "reading the stored credential", move || {
+            read_by_deadline(deadline, "reading the stored credential", move || {
                 load_credential(&profile, &deployment)
             })?
         }
@@ -4437,7 +4446,7 @@ fn access_token(
 /// dialog, where nothing can cancel it. The thread is left to finish on its
 /// own, which only a short-lived process can afford: the helper exits right
 /// after, and a long-lived one (the MCP server) reads the store directly.
-fn on_thread_by<T: Send + 'static>(
+fn read_by_deadline<T: Send + 'static>(
     deadline: Deadline,
     what: &str,
     read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
@@ -11824,9 +11833,26 @@ mod tests {
         let script = format!("#!/bin/sh\n[ \"$1\" = warm ] && exit 0\n{body}\n");
         std::fs::write(&agent, script).unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let warmed = std::process::Command::new(&agent).arg("warm").status();
-        assert!(warmed.unwrap().success());
+        warm_up(&agent);
         agent
+    }
+
+    /// Run `program warm` until it starts. A process another test thread forks
+    /// while this one writes the program holds it open for writing until it
+    /// execs, and running it meanwhile fails with `ETXTBSY` (Linux).
+    fn warm_up(program: &std::path::Path) {
+        for _ in 0..50 {
+            match std::process::Command::new(program).arg("warm").status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                warmed => {
+                    assert!(warmed.unwrap().success());
+                    return;
+                }
+            }
+        }
+        panic!("{} stayed busy", program.display());
     }
 
     /// How many times the fake agent counting into `count` has run.
@@ -12242,6 +12268,13 @@ mod tests {
             SecretRead::Value("id:secret".to_string())
         );
         assert_eq!(read(NOT_FOUND_BODY), SecretRead::Undefined, "not defined");
+        assert_eq!(
+            read(&format!(
+                "head -c 300000 /dev/zero | tr '\\0' x >&2\n{NOT_FOUND_BODY}"
+            )),
+            SecretRead::Undefined,
+            "not defined, after more log than a pipe holds"
+        );
         assert_eq!(read("exit 0"), SecretRead::Undefined, "empty");
         assert_eq!(
             read("echo id:secret; echo 'fatal: 500 Internal Server Error' >&2; exit 1"),
@@ -12265,7 +12298,7 @@ mod tests {
         let (unblock, blocked) = std::sync::mpsc::channel::<()>();
 
         let (result, elapsed) = run_bounded(budget, move || {
-            on_thread_by(
+            read_by_deadline(
                 Deadline::after(budget),
                 "reading the stored credential",
                 move || {
@@ -12285,7 +12318,7 @@ mod tests {
         assert!(elapsed >= budget, "took {elapsed:?}");
         drop(unblock);
 
-        let read = on_thread_by(Deadline::after(budget), "reading", || Ok(7));
+        let read = read_by_deadline(Deadline::after(budget), "reading", || Ok(7));
         assert_eq!(read.unwrap(), 7);
     }
 }

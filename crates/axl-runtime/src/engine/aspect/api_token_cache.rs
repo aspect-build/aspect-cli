@@ -5,7 +5,8 @@
 //! again.
 //!
 //! A file per key in a directory of this user's under the temp dir ([`dir`]),
-//! which is used only while this user owns it and no one else can enter it.
+//! which is used only while this user owns it, no one else can enter it, and
+//! no other user can replace it in the temp dir.
 //! A file holds the exchanged token, short-lived, or that the job defines no
 //! token, never the API token itself, and is written `0600` under an exclusive
 //! `flock` of its own ([`lock`]): the first process holds it over its lookup,
@@ -32,8 +33,8 @@ struct Cached {
 }
 
 /// This user's directory for shared lookups under the temp dir, made if
-/// missing. `None` (traced) when it cannot be made, or is not a directory
-/// this user owns that no one else can enter, or off Unix.
+/// missing. `None` (traced) when it cannot be made, when it or the temp dir
+/// fails [`private_dir`]'s checks, or off Unix.
 pub(super) fn dir() -> Option<PathBuf> {
     private_dir(&std::env::temp_dir())
         .inspect_err(|e| crate::trace!("CI API token lookup not shared: {e}"))
@@ -42,10 +43,21 @@ pub(super) fn dir() -> Option<PathBuf> {
 
 /// `aspect-api-tokens-<uid>` under `parent`, made `0700` if missing, when it
 /// is a directory, not a link, that this user owns and no one else can enter.
+/// Files in it are opened by path, so `parent` must not let another user
+/// rename it and put their own in its place: it is owned by this user or
+/// root, and is writable by no one else unless it is sticky, as `/tmp` is.
 #[cfg(unix)]
 fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = uid();
+    let meta = fs::metadata(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+    if others_write || (meta.uid() != uid && meta.uid() != 0) {
+        return Err(format!(
+            "{} lets another user replace what is in it",
+            parent.display()
+        ));
+    }
     let dir = parent.join(format!("aspect-api-tokens-{uid}"));
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
@@ -87,14 +99,17 @@ pub(super) struct StillHeld;
 
 /// Take `key`'s lock in `dir`, polling until `deadline`, since `flock` takes no
 /// timeout. `Ok(None)` (traced) when no lock can be taken there, and the
-/// caller goes on without sharing.
+/// caller goes on without sharing. A lock taken on a file [`prune`] removed
+/// meanwhile is let go and taken again ([`is_current`]).
 pub(super) fn lock(dir: &Path, key: &str, deadline: Instant) -> Result<Option<Held>, StillHeld> {
     const POLL: Duration = Duration::from_millis(20);
     let path = dir.join(format!("{key}.json"));
     loop {
         match crate::user_config::try_lock(&path) {
-            Ok(Some(lock)) => return Ok(Some(Held { path, _lock: lock })),
-            Ok(None) => {}
+            Ok(Some(lock)) if is_current(&lock, &path) => {
+                return Ok(Some(Held { path, _lock: lock }));
+            }
+            Ok(_) => {}
             Err(e) => {
                 crate::trace!("CI API token lookup not shared: {e}");
                 return Ok(None);
@@ -106,6 +121,25 @@ pub(super) fn lock(dir: &Path, key: &str, deadline: Instant) -> Result<Option<He
         }
         std::thread::sleep(POLL.min(left));
     }
+}
+
+/// Whether `lock` is on the file now at `path`'s lock path. [`prune`] removes
+/// an old lock file while holding it, so a process that opened that file just
+/// before and locks it just after would hold a lock no other process can see,
+/// while the next one makes a new file there and locks that.
+#[cfg(unix)]
+fn is_current(lock: &crate::user_config::FileLock, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let linked = fs::symlink_metadata(crate::user_config::lock_path(path));
+    match (lock.metadata(), linked) {
+        (Ok(held), Ok(linked)) => held.dev() == linked.dev() && held.ino() == linked.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_current(_lock: &crate::user_config::FileLock, _path: &Path) -> bool {
+    true
 }
 
 impl Held {
@@ -151,7 +185,8 @@ fn replace(path: &Path, cached: &Cached) -> std::io::Result<()> {
 /// `written` and its lock: the lookups of jobs long finished, and their locks.
 /// A lock is never written, so one in use can be that old too (a token kept
 /// for weeks); it is removed only while this process holds it, so no other
-/// process loses a lock it holds to a fresh file in its place.
+/// process loses a lock it holds to a fresh file in its place, and one that
+/// locks it after it is gone takes the fresh one instead ([`lock`]).
 fn prune(dir: &Path, written: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -199,6 +234,29 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         let refused = private_dir(parent.path()).unwrap_err();
         assert!(refused.contains("only it can enter"), "{refused}");
+    }
+
+    /// A temp dir another user could rename the directory in is refused,
+    /// unless it is sticky, as `/tmp` is.
+    #[cfg(unix)]
+    #[test]
+    fn a_temp_dir_others_can_write_is_refused_unless_sticky() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        let refused = private_dir(parent.path()).unwrap_err();
+        assert!(refused.contains("another user"), "{refused}");
+        assert!(
+            !parent
+                .path()
+                .join(format!("aspect-api-tokens-{}", uid()))
+                .exists(),
+            "nothing is made there"
+        );
+
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(private_dir(parent.path()).is_ok());
     }
 
     #[cfg(unix)]
@@ -267,6 +325,24 @@ mod tests {
 
         drop(held);
         assert!(lock(dir.path(), "k", Instant::now()).unwrap().is_some());
+    }
+
+    /// A lock on a lock file that is gone, or that another file has replaced,
+    /// is not current: its holder shares it with no one ([`prune`]).
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_removed_lock_file_is_not_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.json");
+        let lock_file = crate::user_config::lock_path(&path);
+        let old = crate::user_config::try_lock(&path).unwrap().unwrap();
+        assert!(is_current(&old, &path));
+
+        fs::remove_file(&lock_file).unwrap();
+        assert!(!is_current(&old, &path), "removed");
+        let new = crate::user_config::try_lock(&path).unwrap().unwrap();
+        assert!(!is_current(&old, &path), "replaced");
+        assert!(is_current(&new, &path));
     }
 
     #[cfg(unix)]
