@@ -869,10 +869,24 @@ mod tests {
             err.contains("unknown setting \"zzzzzz\"; the settings are console.tui"),
             "{err}"
         );
+        let err = key("console.edtor", false).unwrap_err();
         assert!(
-            key("deployments", false)
+            err.starts_with(
+                "unknown setting \"console.edtor\"; did you mean \"console.editor\"? The \
+                 settings are console.tui, console.editor,"
+            ),
+            "{err}"
+        );
+        let err = key("deployments", false).unwrap_err();
+        assert!(
+            err.contains("deployments is not a setting") && err.contains("aspect auth"),
+            "{err}"
+        );
+        assert!(
+            key("theme", true)
                 .unwrap_err()
-                .contains("aspect auth")
+                .starts_with("theme is a personal setting"),
+            "a theme is each person's own"
         );
         assert_eq!(
             key("console.tui", true).unwrap_err(),
@@ -973,7 +987,10 @@ mod tests {
         );
         assert!(parse(get("theme.color_depth"), "8", false, &lib()).is_err());
         assert!(parse(get("theme.appearance"), "light", false, &lib()).is_ok());
-        assert!(parse(get("theme.appearance"), "dim", false, &lib()).is_err());
+        assert_eq!(
+            parse(get("theme.appearance"), "dim", false, &lib()),
+            Err("theme.appearance: \"dim\" is not auto, light or dark".into())
+        );
         assert!(parse(get("theme.bazel_colors"), "bazel", false, &lib()).is_ok());
         let err = parse(get("theme.bazel_colors"), "tool", false, &lib()).unwrap_err();
         assert!(
@@ -1005,10 +1022,20 @@ mod tests {
                 "{err}"
             );
         }
+        let err = parse(get("tips.silence"), "x", false, &lib()).unwrap_err();
         assert!(
-            parse(get("tips.silence"), "x", false, &lib())
-                .unwrap_err()
-                .contains("aspect settings add tips.silence")
+            err.starts_with(
+                "tips.silence is a list: add to it with `aspect settings add tips.silence <value>`"
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            parse(get("themes"), "{}", false, &lib()),
+            Err(
+                "themes is an object, which set does not write: edit \"settings\".\"themes\" \
+                 in ~/.aspect/config.json"
+                    .into()
+            )
         );
     }
 
@@ -1038,10 +1065,21 @@ mod tests {
             check_items(silence, &["a".into(), "b c".into()]),
             Err("\"b c\" is not a tip id".into())
         );
-        assert!(
-            check_items(key("console.editor", false).unwrap(), &["x".into()])
-                .unwrap_err()
-                .contains("aspect settings set console.editor")
+        assert_eq!(
+            check_items(key("console.editor", false).unwrap(), &["x".into()]),
+            Err(
+                "console.editor is not a list: set it with `aspect settings set console.editor \
+                 <value>`"
+                    .into()
+            )
+        );
+        assert_eq!(
+            check_items(key("theme.roles", false).unwrap(), &["x".into()]),
+            Err(
+                "theme.roles is an object, which add and remove do not edit: edit \
+                 \"settings\".\"theme\".\"roles\" in ~/.aspect/config.json"
+                    .into()
+            )
         );
     }
 
@@ -1316,6 +1354,26 @@ mod tests {
             json!({"settings": {"theme": {"bazel_colors": "bazel"}}}),
             "no name: an object"
         );
+        std::fs::write(&path, "{}").unwrap();
+        assert!(
+            write(
+                &path,
+                &path,
+                get("theme.color_depth"),
+                Change::Set(json!(256))
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            written(),
+            json!({"settings": {"theme": {"color_depth": 256}}}),
+            "a number, in the theme object"
+        );
+        std::fs::write(
+            &path,
+            r#"{"settings": {"theme": {"bazel_colors": "bazel"}}}"#,
+        )
+        .unwrap();
         assert!(write(&path, &path, get("theme"), Change::Set(json!("ansi"))).unwrap());
         assert!(write(&path, &path, get("theme.bazel_colors"), Change::Unset).unwrap());
         assert_eq!(written(), json!({"settings": {"theme": "ansi"}}));

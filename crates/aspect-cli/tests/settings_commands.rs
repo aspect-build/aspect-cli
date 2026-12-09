@@ -111,9 +111,13 @@ fn entry<'a>(doc: &'a Value, key: &str) -> &'a Value {
 
 /// `tips.silence` in `aspect settings show --output=json`, as `{id: [sources]}`.
 fn silenced(dir: &Path, extra: &[&str]) -> Value {
-    let doc = show_doc(dir, extra, &[]);
+    silenced_in(&show_doc(dir, extra, &[]))
+}
+
+/// `tips.silence` in a `show` document, as `{id: [sources]}`.
+fn silenced_in(doc: &Value) -> Value {
     let mut out = serde_json::Map::new();
-    for source in entry(&doc, "tips.silence")["sources"].as_array().unwrap() {
+    for source in entry(doc, "tips.silence")["sources"].as_array().unwrap() {
         for id in source["value"].as_array().unwrap() {
             let ids = out
                 .entry(id.as_str().unwrap().to_owned())
@@ -365,7 +369,7 @@ fn show_with_tips_off_says_so_and_reads_the_config_json_files() {
     assert_eq!(entry(&doc, "tips.silence")["feature_enabled"], false);
     assert_eq!(entry(&doc, "console.editor")["feature_enabled"], true);
     assert_eq!(
-        silenced(dir.path(), &["--tips=false"]),
+        silenced_in(&doc),
         json!({"mine": ["user_config"], "from-repo": ["repo_config"]})
     );
     let output = run(dir.path(), "cache", &["settings", "show", "--tips=false"]);
@@ -586,17 +590,6 @@ fn set_writes_under_settings_and_leaves_the_top_level_alone() {
         err.contains("console.tui is not set in ~/.aspect/config.json."),
         "{err}"
     );
-    let output = run(
-        dir.path(),
-        "cache",
-        &["settings", "set", "theme.color_depth", "256"],
-    );
-    ok(&output, "settings set theme.color_depth");
-    assert_eq!(
-        read_json(&user)["settings"]["theme"],
-        json!({"color_depth": 256}),
-        "a number, in the theme object"
-    );
 }
 
 /// A key under `"settings"` that no reader reads is warned about once a
@@ -692,36 +685,12 @@ fn unset_theme_removes_a_theme_of_any_shape() {
     }
 }
 
-/// An earlier build's name for a setting, typed as a key, names the
-/// setting it is now, and is no alias: nothing is written.
-#[test]
-fn an_earlier_name_names_the_setting_it_is_now() {
-    let dir = tempfile::tempdir().unwrap();
-    repo(dir.path(), "", None);
-    for (old, new) in [
-        ("editor", "console.editor"),
-        ("tui", "console.tui"),
-        ("appearance", "theme.appearance"),
-        ("color_depth", "theme.color_depth"),
-        ("bazel", "theme.bazel_colors"),
-        ("bazel_colors", "theme.bazel_colors"),
-    ] {
-        let error = refused(
-            &run(dir.path(), "cache", &["settings", "set", old, "auto"]),
-            old,
-        );
-        assert!(
-            error.contains(&format!(
-                "unknown setting \"{old}\"; did you mean \"{new}\"?"
-            )),
-            "{old}: {error}"
-        );
-    }
-    assert!(!user_file(dir.path()).exists(), "nothing written");
-}
-
-/// An unknown key or a bad value names the valid ones, with a "did you
-/// mean" for a near miss, and writes nothing.
+/// An unknown key, an earlier build's name or a bad value is refused, with
+/// a "did you mean" for a near miss, and writes nothing: one case per way
+/// the command words it (`set`'s key, a value said with a question and one
+/// without, `get`'s key, `add` to a setting that is no list). Which keys and
+/// values each setting takes, and every message's words, are
+/// `axl-runtime`'s `settings::tests`.
 #[test]
 fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -732,51 +701,17 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
             "unknown setting \"theme.color-depth\"; did you mean \"theme.color_depth\"?",
         ),
         (
-            &["settings", "set", "console.edtor", "none"][..],
-            "unknown setting \"console.edtor\"; did you mean \"console.editor\"? The settings \
-             are console.tui, console.editor,",
-        ),
-        (
             &["settings", "set", "console.tui", "aut"],
             "console.tui: \"aut\" is neither off nor auto; did you mean \"auto\"? Nothing \
              written.",
-        ),
-        (
-            &["settings", "set", "console.editor", "vscod"],
-            "did you mean \"vscode\"? Nothing written.",
         ),
         (
             &["settings", "set", "theme.appearance", "dim"],
             "theme.appearance: \"dim\" is not auto, light or dark; nothing written",
         ),
         (
-            &["settings", "set", "theme", "colorblnd"],
-            "did you mean \"colorblind\"? Nothing written.",
-        ),
-        (
-            &["settings", "set", "tips.silence", "x"],
-            "tips.silence is a list: add to it with `aspect settings add tips.silence <value>`",
-        ),
-        (
-            &["settings", "set", "themes", "{}"],
-            "themes is an object, which set does not write: edit \"settings\".\"themes\" in \
-             ~/.aspect/config.json; nothing written",
-        ),
-        (
-            &["settings", "set", "theme.bazel_colors", "tool"],
-            "theme.bazel_colors: \"tool\" is neither theme nor bazel; nothing written",
-        ),
-        (
-            &["settings", "set", "theme.roles", "{}"],
-            "theme.roles is an object",
-        ),
-        (
             &["settings", "add", "console.editor", "x"],
             "console.editor is not a list: set it with `aspect settings set console.editor <value>`",
-        ),
-        (
-            &["settings", "set", "deployments", "x"],
-            "deployments is not a setting",
         ),
         (
             &["settings", "get", "thme"],
@@ -848,30 +783,20 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
     assert_eq!(editor["sources"][0]["source"], "repo_config");
 
     let before = std::fs::read_to_string(&repo_file).unwrap();
-    for (args, wanted) in [
-        (
-            &["settings", "set", "--repo", "console.tui", "auto"][..],
-            "console.tui is a personal setting, which the repository's .aspect/config.json does \
-             not hold; drop --repo to set it in your ~/.aspect/config.json",
-        ),
-        (
-            &["settings", "set", "--repo", "theme", "ansi"],
-            "theme is a personal setting",
-        ),
-        (
-            &[
-                "settings",
-                "set",
-                "--repo",
-                "console.editor",
-                "myeditor://open?f={path}",
-            ],
-            "a URL template belongs in your own ~/.aspect/config.json",
-        ),
-    ] {
-        let error = refused(&run(dir.path(), "cache", args), &args.join(" "));
-        assert!(error.contains(wanted), "{}: {error}", args.join(" "));
-    }
+    // Which settings `--repo` takes is `axl-runtime`'s `settings::tests`;
+    // a refused value writes nothing.
+    let args = [
+        "settings",
+        "set",
+        "--repo",
+        "console.editor",
+        "myeditor://open?f={path}",
+    ];
+    let error = refused(&run(dir.path(), "cache", &args), &args.join(" "));
+    assert!(
+        error.contains("a URL template belongs in your own ~/.aspect/config.json"),
+        "{error}"
+    );
     assert_eq!(
         std::fs::read_to_string(&repo_file).unwrap(),
         before,
@@ -1090,10 +1015,11 @@ def config(ctx):
     );
 }
 
-/// `set theme` over a theme object sets its name, keeping the rest; a name
-/// alone is the string shorthand, which another field makes an object and
-/// removing all but the name makes the string again; `unset theme`
-/// removes the whole theme.
+/// `set theme` and `unset theme` say what they did and what the theme is
+/// now; `get` of a theme field prints it; `unset` of the last field but the
+/// name says so and leaves the string shorthand. How each write shapes the
+/// theme (the shorthand, an object kept, a theme written in place refused)
+/// is `axl-runtime`'s `settings::tests`.
 #[test]
 fn set_and_unset_theme_keep_the_shorthand_and_the_object() {
     let dir = tempfile::tempdir().unwrap();
@@ -1140,20 +1066,11 @@ fn set_and_unset_theme_keep_the_shorthand_and_the_object() {
         "{err}"
     );
 
-    let set = |key: &str, value: &str| {
-        ok(
-            &run(dir.path(), "cache", &["settings", "set", key, value]),
-            &format!("settings set {key} {value}"),
-        )
-    };
-    set("theme", "mono");
-    assert_eq!(read_json(&user), json!({"settings": {"theme": "mono"}}));
-    set("theme.appearance", "dark");
-    assert_eq!(
-        read_json(&user),
-        json!({"settings": {"theme": {"name": "mono", "appearance": "dark"}}}),
-        "expanded"
-    );
+    std::fs::write(
+        &user,
+        r#"{"settings": {"theme": {"name": "mono", "appearance": "dark"}}}"#,
+    )
+    .unwrap();
     let output = run(
         dir.path(),
         "cache",
@@ -1178,36 +1095,6 @@ fn set_and_unset_theme_keep_the_shorthand_and_the_object() {
         json!({"settings": {"theme": "mono"}}),
         "collapsed"
     );
-    set("theme.bazel_colors", "bazel");
-    set("theme", "ansi");
-    assert_eq!(
-        read_json(&user),
-        json!({"settings": {"theme": {"name": "ansi", "bazel_colors": "bazel"}}}),
-        "the name set, the object kept"
-    );
-    let err = refused(
-        &run(
-            dir.path(),
-            "cache",
-            &["settings", "set", "theme.roles", "{}"],
-        ),
-        "settings set theme.roles",
-    );
-    assert!(err.contains("theme.roles is an object"), "{err}");
-
-    // A theme written in place is the file's to edit.
-    let inline = r#"{"settings": {"theme": {"extends": "aspect-dark"}}}"#;
-    std::fs::write(&user, inline).unwrap();
-    let err = refused(
-        &run(
-            dir.path(),
-            "cache",
-            &["settings", "set", "theme.appearance", "dark"],
-        ),
-        "settings set over a theme written in place",
-    );
-    assert!(err.contains("a theme written in place"), "{err}");
-    assert_eq!(std::fs::read_to_string(&user).unwrap(), inline);
 }
 
 /// `show` gives what each setting takes, and the repository's file path
@@ -1379,24 +1266,11 @@ def config(ctx):
     let err = ok(&output, "settings get themes");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
     assert!(err.contains("not set anywhere"), "{err}");
-    let err = refused(
-        &run(
-            dir.path(),
-            "cache",
-            &["settings", "remove", "theme.roles", "x"],
-        ),
-        "settings remove theme.roles",
-    );
-    assert_eq!(
-        err,
-        "ERROR: theme.roles is an object, which add and remove do not edit: edit \
-         \"settings\".\"theme\".\"roles\" in ~/.aspect/config.json; nothing written"
-    );
 }
 
 /// A file of a shape its readers refuse is one warning, with colour forced,
-/// however many readers meet it (the theme's and `show`'s); `add` to a
-/// list of the wrong shape is one error, its words the warning's.
+/// however many readers meet it (the theme's and `show`'s). `add` to a list
+/// of the wrong shape is `a_writer_says_its_files_shape_once_in_every_mode`.
 #[test]
 fn a_bad_shape_is_said_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -1424,202 +1298,246 @@ fn a_bad_shape_is_said_once() {
         );
         assert_eq!(err.matches(said).count(), 1, "{text}:\n{err}");
     }
-    std::fs::write(
-        user_file(dir.path()),
-        r#"{"settings": {"tips": {"silence": "x"}}}"#,
-    )
-    .unwrap();
-    let output = run(
-        dir.path(),
-        "cache",
-        &["settings", "add", "tips.silence", "a"],
-    );
-    let err = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!(output.status.code(), Some(1), "{err}");
-    let said = r#"~/.aspect/config.json "settings"."tips"."silence" is "x", not a list of tip ids"#;
-    assert_eq!(err.matches(said).count(), 1, "said once in full:\n{err}");
-    // `add` reads the list's sources before it writes: the warning, then
-    // the error that refers back to it.
-    assert!(
-        err.contains(
-            r#"ERROR: nothing written: ~/.aspect/config.json "settings"."tips"."silence" is not a list of tip ids, as warned above"#
-        ),
-        "{err}"
-    );
 }
 
-/// A writer whose own file's shape stops it says so once in full: in its
-/// error, or in a warning before it that the error refers back to; never
-/// twice, never lost, piped, with colour forced, and on CI, with the Tips
-/// feature on or off. A write that fails on its value says that, and the
-/// shape's warning still shows; so does another file's, another part of
-/// this one's, and a bad entry.
-#[test]
-fn a_writer_says_its_files_shape_once() {
-    const TIPS_OFF: &str = r#"
+/// A `config.axl` that turns the Tips feature off.
+const TIPS_OFF: &str = r#"
 load("@aspect//feature/tips.axl", "Tips")
 
 def config(ctx):
     ctx.features[Tips].enabled = False
 "#;
-    let silence_x = r#"{"settings": {"tips": {"silence": "x"}}}"#;
-    let not_tips = r#""settings"."tips"."silence" is "x", not a list of tip ids"#;
-    // Each mode, and whether the theme reads the file (colour on).
-    let modes: [(&[(&str, &str)], bool); 3] = [
-        (&[], false),
-        (&[("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")], true),
-        (&[("CI", "true"), ("CLICOLOR_FORCE", "1")], true),
-    ];
-    for (env, coloured) in modes {
+
+/// Colour forced on a terminal that takes 256 colours.
+const COLOUR_FORCED: &[(&str, &str)] = &[("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")];
+
+/// A CI run with colour forced.
+const ON_CI: &[(&str, &str)] = &[("CI", "true"), ("CLICOLOR_FORCE", "1")];
+
+/// A user's file whose `tips.silence` is no list.
+const SILENCE_X: &str = r#"{"settings": {"tips": {"silence": "x"}}}"#;
+/// What is said in full of [`SILENCE_X`]'s list, the value named.
+const NOT_TIPS: &str = r#""settings"."tips"."silence" is "x", not a list of tip ids"#;
+/// What an error that refers back to the warning says of it, briefly.
+const NOT_TIPS_BRIEF: &str = r#""settings"."tips"."silence" is not a list of tip ids"#;
+
+/// The exit code and stderr of `aspect <args>` with `env`, in a repository
+/// in `dir` with `config_axl`, `user_json` as the user's file and, when
+/// given, `repo_json` as the repository's.
+fn writer_run(
+    dir: &Path,
+    env: &[(&str, &str)],
+    config_axl: &str,
+    user_json: &str,
+    repo_json: Option<&str>,
+    args: &[&str],
+) -> (Option<i32>, String) {
+    std::fs::create_dir_all(dir.join("home/.aspect")).unwrap();
+    std::fs::write(user_file(dir), user_json).unwrap();
+    let _ = std::fs::remove_file(dir.join(".aspect/config.json"));
+    repo(dir, config_axl, repo_json);
+    let output = run_env(dir, "cache", args, env);
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// How many of `err`'s lines hold `what`.
+fn lines_with(err: &str, what: &str) -> usize {
+    err.lines().filter(|l| l.contains(what)).count()
+}
+
+/// A writer stopped by its own file's shape says `said` once in full and
+/// errs once: with `back`, after one warning that the error refers back to
+/// (`brief`, as warned above); without, with neither.
+fn says_its_shape_once(err: &str, said: &str, brief: &str, back: bool, what: &str) {
+    assert_eq!(
+        lines_with(err, said),
+        1,
+        "{what}, said once in full:\n{err}"
+    );
+    assert_eq!(lines_with(err, "ERROR"), 1, "{what}:\n{err}");
+    if back {
+        assert_eq!(lines_with(err, "WARNING"), 1, "{what}:\n{err}");
+        let refer = format!("nothing written: ~/.aspect/config.json {brief}, as warned above");
+        assert_eq!(lines_with(err, &refer), 1, "{what}:\n{err}");
+        // The error is the line that refers back, after the warning.
+        let lines: Vec<&str> = err.lines().collect();
+        let at = |text: &str| lines.iter().position(|l| l.contains(text));
+        let referred = at(&refer).unwrap();
+        assert!(
+            lines[referred].contains("ERROR"),
+            "{what}, the error refers back:\n{err}"
+        );
+        assert!(
+            at("WARNING").unwrap() < referred,
+            "{what}, the warning first:\n{err}"
+        );
+    } else {
+        assert!(!err.contains("WARNING"), "{what}:\n{err}");
+        assert!(!err.contains("as warned above"), "{what}:\n{err}");
+    }
+}
+
+/// A write that fails on its value says that, once, and the file's shape
+/// still shows, once.
+fn says_its_value_and_shape(err: &str, shape: &str, what: &str) {
+    assert_eq!(lines_with(err, shape), 1, "{what}, the shape:\n{err}");
+    assert_eq!(lines_with(err, "ERROR"), 1, "{what}, the value:\n{err}");
+}
+
+/// A writer whose own file's shape stops it says so once in full: in its
+/// error, or in a warning before it that the error refers back to; never
+/// twice, never lost. In every mode (piped, colour forced, on CI, each with
+/// the Tips feature on and off), one case of each way: a shape a reader
+/// warned of at the task's start (`add`'s own sources), referred back to;
+/// the theme's, read for colour alone, said in full when piped and referred
+/// back to with colour on (Tips on alone, as the Tips feature never reads
+/// the theme); and a write that fails on its value, with the shape's
+/// warning still shown.
+#[test]
+fn a_writer_says_its_files_shape_once_in_every_mode() {
+    for (env, coloured) in [(&[][..], false), (COLOUR_FORCED, true), (ON_CI, true)] {
         for config_axl in ["", TIPS_OFF] {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
-            let user = user_file(dir.path());
-            let case = |user_json: &str, repo_json: Option<&str>, args: &[&str]| {
-                std::fs::write(&user, user_json).unwrap();
-                let _ = std::fs::remove_file(dir.path().join(".aspect/config.json"));
-                repo(dir.path(), config_axl, repo_json);
-                let output = run_env(dir.path(), "cache", args, env);
-                String::from_utf8_lossy(&output.stderr).into_owned()
-            };
-            let lines = |err: &str, what: &str| err.lines().filter(|l| l.contains(what)).count();
             let what = format!("{env:?} {config_axl:?}");
-            let settings = r#""settings" is not an object"#;
-            let console = r#""settings"."console" is not an object"#;
-            let silence = r#""settings"."tips"."silence" is not a list of tip ids"#;
-            // A shape a reader warned of at the task's start (the console's
-            // editor, the tips, `add`'s own sources) is referred back to; the
-            // theme's, read for colour alone, is said in full when piped.
-            for (user_json, args, said, brief, back) in [
-                (
-                    silence_x,
-                    &["settings", "add", "tips.silence", "a"][..],
-                    not_tips,
-                    silence,
-                    true,
-                ),
-                (
-                    silence_x,
-                    &["settings", "remove", "tips.silence", "a"],
-                    not_tips,
-                    silence,
-                    true,
-                ),
-                (
-                    r#"{"settings": 3}"#,
-                    &["settings", "set", "console.tui", "auto"],
-                    r#""settings" is 3, not an object"#,
-                    settings,
-                    true,
-                ),
-                (
-                    r#"{"settings": 3}"#,
-                    &["settings", "unset", "console.tui"],
-                    r#""settings" is 3, not an object"#,
-                    settings,
-                    true,
-                ),
-                (
-                    r#"{"settings": {"console": 1}}"#,
-                    &["settings", "set", "console.tui", "auto"],
-                    r#""settings"."console" is 1, not an object"#,
-                    console,
-                    true,
-                ),
-                (
-                    r#"{"settings": {"console": 1}}"#,
-                    &["settings", "unset", "console.editor"],
-                    r#""settings"."console" is 1, not an object"#,
-                    console,
-                    true,
-                ),
-                (
+            let case = |user_json: &str, args: &[&str]| {
+                writer_run(dir.path(), env, config_axl, user_json, None, args)
+            };
+            let (code, err) = case(SILENCE_X, &["settings", "add", "tips.silence", "a"]);
+            assert_eq!(code, Some(1), "{what} add:\n{err}");
+            let full = format!("~/.aspect/config.json {NOT_TIPS}");
+            says_its_shape_once(&err, &full, NOT_TIPS_BRIEF, true, &format!("{what} add"));
+            if config_axl.is_empty() {
+                let (_, err) = case(
                     r#"{"settings": {"theme": 5}}"#,
                     &["settings", "set", "theme.appearance", "dark"],
+                );
+                says_its_shape_once(
+                    &err,
                     r#""settings"."theme" is 5, not a theme name, a family name or an object"#,
                     r#""settings"."theme" is not a theme name, a family name or an object"#,
                     coloured,
-                ),
-            ] {
-                let err = case(user_json, None, args);
-                assert_eq!(
-                    lines(&err, said),
-                    1,
-                    "{what} {args:?}, said once in full:\n{err}"
-                );
-                assert_eq!(lines(&err, "ERROR"), 1, "{what} {args:?}:\n{err}");
-                if back {
-                    assert_eq!(lines(&err, "WARNING"), 1, "{what} {args:?}:\n{err}");
-                    let refer =
-                        format!("nothing written: ~/.aspect/config.json {brief}, as warned above");
-                    assert_eq!(lines(&err, &refer), 1, "{what} {args:?}:\n{err}");
-                } else {
-                    assert!(!err.contains("WARNING"), "{what} {args:?}:\n{err}");
-                    assert!(!err.contains("as warned above"), "{what} {args:?}:\n{err}");
-                }
-            }
-            // A write that fails on its value: that, and the shape's warning.
-            for (user_json, args, shape) in [
-                (
-                    r#"{"settings": 3}"#,
-                    &["settings", "set", "console.tui", "bogus"][..],
-                    r#""settings" is 3, not an object"#,
-                ),
-                (
-                    r#"{"settings": {"tips": 3}}"#,
-                    &["settings", "add", "tips.silence", "bad id!"],
-                    r#""settings"."tips" is 3, not an object"#,
-                ),
-                (
-                    r#"{"settings": {"console": {"editor": 5}}}"#,
-                    &["settings", "set", "console.editor", "vscod"],
-                    r#""settings"."console"."editor" is 5, not a string"#,
-                ),
-            ] {
-                let err = case(user_json, None, args);
-                assert_eq!(lines(&err, shape), 1, "{what} {args:?}, the shape:\n{err}");
-                assert_eq!(
-                    lines(&err, "ERROR"),
-                    1,
-                    "{what} {args:?}, the value:\n{err}"
+                    &format!("{what} the theme"),
                 );
             }
-            // Another file's shape, another part of the file, a bad entry.
-            let err = case(
-                silence_x,
-                None,
-                &["settings", "add", "--repo", "tips.silence", "b"],
+            let (_, err) = case(
+                r#"{"settings": 3}"#,
+                &["settings", "set", "console.tui", "bogus"],
             );
-            assert_eq!(lines(&err, not_tips), 1, "{what}: {err}");
-            let err = case(
-                "{}",
-                Some(silence_x),
-                &["settings", "add", "tips.silence", "a"],
+            says_its_value_and_shape(
+                &err,
+                r#""settings" is 3, not an object"#,
+                &format!("{what} a bad value"),
             );
-            assert_eq!(lines(&err, not_tips), 1, "{what}: {err}");
-            let err = case(
-                r#"{"settings": {"tips": {"silence": [1, "a"]}}}"#,
-                None,
-                &["settings", "add", "tips.silence", "b"],
-            );
-            assert_eq!(lines(&err, "1 is not a tip id"), 1, "{what}: {err}");
-            let err = case(
-                r#"{"settings": {"console": 1, "theme": 5}}"#,
-                None,
-                &["settings", "set", "theme.appearance", "dark"],
-            );
-            assert_eq!(
-                lines(&err, r#""settings"."console" is 1"#),
-                1,
-                "{what}: {err}"
-            );
-            assert_eq!(
-                lines(&err, r#""settings"."theme" is 5"#),
-                1,
-                "{what}: {err}"
-            );
-            assert_eq!(err.contains("as warned above"), coloured, "{what}: {err}");
         }
+    }
+}
+
+/// The other cases, piped with the Tips feature on: each verb a shape
+/// stops, referred back to; the other writes that fail on their value; and
+/// another file's shape, another part of this one's and a bad entry, each
+/// said once. The last, the console's and the theme's shapes together, with
+/// colour forced too, as only then is the theme's referred back to.
+#[test]
+fn a_writer_says_each_shape_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let case = |user_json: &str, repo_json: Option<&str>, args: &[&str]| {
+        writer_run(dir.path(), &[], "", user_json, repo_json, args).1
+    };
+    let settings = r#""settings" is not an object"#;
+    let console = r#""settings"."console" is not an object"#;
+    for (user_json, args, said, brief) in [
+        (
+            SILENCE_X,
+            &["settings", "remove", "tips.silence", "a"][..],
+            NOT_TIPS,
+            NOT_TIPS_BRIEF,
+        ),
+        (
+            r#"{"settings": 3}"#,
+            &["settings", "set", "console.tui", "auto"],
+            r#""settings" is 3, not an object"#,
+            settings,
+        ),
+        (
+            r#"{"settings": 3}"#,
+            &["settings", "unset", "console.tui"],
+            r#""settings" is 3, not an object"#,
+            settings,
+        ),
+        (
+            r#"{"settings": {"console": 1}}"#,
+            &["settings", "set", "console.tui", "auto"],
+            r#""settings"."console" is 1, not an object"#,
+            console,
+        ),
+        (
+            r#"{"settings": {"console": 1}}"#,
+            &["settings", "unset", "console.editor"],
+            r#""settings"."console" is 1, not an object"#,
+            console,
+        ),
+    ] {
+        let err = case(user_json, None, args);
+        says_its_shape_once(&err, said, brief, true, &format!("{args:?}"));
+    }
+    for (user_json, args, shape) in [
+        (
+            r#"{"settings": {"tips": 3}}"#,
+            &["settings", "add", "tips.silence", "bad id!"][..],
+            r#""settings"."tips" is 3, not an object"#,
+        ),
+        (
+            r#"{"settings": {"console": {"editor": 5}}}"#,
+            &["settings", "set", "console.editor", "vscod"],
+            r#""settings"."console"."editor" is 5, not a string"#,
+        ),
+    ] {
+        let err = case(user_json, None, args);
+        says_its_value_and_shape(&err, shape, &format!("{args:?}"));
+    }
+    // Another file's shape, another part of the file, a bad entry.
+    let err = case(
+        SILENCE_X,
+        None,
+        &["settings", "add", "--repo", "tips.silence", "b"],
+    );
+    assert_eq!(lines_with(&err, NOT_TIPS), 1, "{err}");
+    let err = case(
+        "{}",
+        Some(SILENCE_X),
+        &["settings", "add", "tips.silence", "a"],
+    );
+    assert_eq!(lines_with(&err, NOT_TIPS), 1, "{err}");
+    let err = case(
+        r#"{"settings": {"tips": {"silence": [1, "a"]}}}"#,
+        None,
+        &["settings", "add", "tips.silence", "b"],
+    );
+    assert_eq!(lines_with(&err, "1 is not a tip id"), 1, "{err}");
+    for (env, coloured) in [(&[][..], false), (COLOUR_FORCED, true)] {
+        let (_, err) = writer_run(
+            dir.path(),
+            env,
+            "",
+            r#"{"settings": {"console": 1, "theme": 5}}"#,
+            None,
+            &["settings", "set", "theme.appearance", "dark"],
+        );
+        let what = format!("{env:?}");
+        assert_eq!(
+            lines_with(&err, r#""settings"."console" is 1"#),
+            1,
+            "{what}: {err}"
+        );
+        assert_eq!(
+            lines_with(&err, r#""settings"."theme" is 5"#),
+            1,
+            "{what}: {err}"
+        );
+        assert_eq!(err.contains("as warned above"), coloured, "{what}: {err}");
     }
 }
 

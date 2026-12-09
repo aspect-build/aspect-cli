@@ -330,6 +330,10 @@ rust_test(
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
     },
+    # The suite launches the CLI about 120 times; four shards keep each
+    # well under the timeout on a loaded runner.
+    experimental_enable_sharding = True,
+    shard_count = 4,
     deps = INTEGRATION_TEST_DEPS + [
         "@crates//serde_json",
         "@crates//tempfile",
