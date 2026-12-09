@@ -208,11 +208,14 @@ reference to it gives way too. A role that refers to one the same file broke
 follows that role's kept value (`{"go.a": "@go.b", "go.b": "@nope"}` over a
 `go.b` of `46` is `46` for both). A cycle is one at a colour depth: a role whose
 `fg` names a role that names it back only in its `16` style makes none. Of the
-roles in cycles, the first by name with no parent value, or whose parent value
-names none of its cycles' roles at any depth, gives way; failing one, the first
-by name whose parent value names none of them at the cycle's depth. A role that
-only refers into the cycle follows what it settles to. Each role that loses its
-own value has one warning.
+roles in cycles, one gives way, the first by name of the first of these to have
+one: a role with a parent value whose giving way leaves it in no cycle at any
+depth; a role whose giving way leaves it in no cycle at any depth, one with no
+parent value included; a role whose giving way leaves it in none at the depth of
+a cycle it is in; a role whose parent value names none of a cycle's roles. These
+are not always the fewest roles that would do. A role that only refers into the
+cycle follows what it settles to. Each role that loses its own value has one
+warning.
 
 ## Roles
 

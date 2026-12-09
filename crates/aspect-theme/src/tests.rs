@@ -1694,6 +1694,16 @@ fn each_role_a_level_loses_warns_once() {
                 usize::from(!kept),
                 "{label} {role}: {own:?} over {inherited:?}: {warnings:?}"
             );
+            // Each role lost had to be: its own value put back alone over
+            // what settled does not resolve.
+            if !kept {
+                let mut back = out.clone();
+                back.insert(role.clone(), spec.clone());
+                assert!(
+                    back.keys().any(|r| check(&back, r).is_err()),
+                    "{label} {role} gave way needlessly: {own:?} over {inherited:?}: {warnings:?}"
+                );
+            }
         }
         assert_eq!(lost, warnings.len(), "{label} {own:?}: {warnings:?}");
         for role in out.keys() {
@@ -1758,6 +1768,43 @@ fn a_cycle_held_up_by_an_inherited_value_breaks_where_it_can() {
     assert_eq!(params(&t, "go.a", 256), "1;38;5;3", "{:?}", t.warnings);
     assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
     assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+}
+
+/// Of a cycle, a role with an inherited value to give way to goes before a
+/// new one, which would take the roles naming it with it.
+#[test]
+fn a_cycle_breaks_at_a_role_with_an_inherited_value_first() {
+    let t = laid(
+        &[
+            json!({"go.b": 2}),
+            json!({"go.a": "@go.b", "go.b": "@go.a"}),
+        ],
+        DARK,
+    );
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+    for role in ["go.a", "go.b"] {
+        assert_eq!(params(&t, role, 256), "38;5;2", "{role}");
+    }
+}
+
+/// Whether a role's giving way breaks its cycle is whether it is still in
+/// one once given its inherited value, not whether that value names a role
+/// of the cycle: `go.a`'s names `go.c`, which names `go.a` back.
+#[test]
+fn a_cycle_breaks_where_giving_way_ends_it() {
+    let t = laid(
+        &[
+            json!({"go.a": "@go.c", "go.b": 2, "go.c": 3}),
+            json!({"go.a": "@go.b", "go.b": "@go.a", "go.c": "@go.a"}),
+        ],
+        DARK,
+    );
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+    for role in ["go.a", "go.b", "go.c"] {
+        assert_eq!(params(&t, role, 256), "38;5;2", "{role}");
+    }
 }
 
 /// A role whose inherited value would make the cycle again at another
