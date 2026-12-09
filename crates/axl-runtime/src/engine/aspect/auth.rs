@@ -2894,8 +2894,9 @@ impl TokenResponse {
 }
 
 /// Send `request` and deserialize its JSON body. Every failure names `what`: a
-/// timeout, another transport error, a non-2xx status (with the body the server
-/// sent, which is where an IdP explains a refusal), or an unparseable body.
+/// timeout ([`RequestTimedOut`], the body's included), another transport error,
+/// a non-2xx status (with the body the server sent, which is where an IdP
+/// explains a refusal), or an unparseable body.
 async fn send_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     what: &str,
@@ -2904,7 +2905,13 @@ async fn send_json<T: serde::de::DeserializeOwned>(
         .await?
         .json::<T>()
         .await
-        .map_err(|e| anyhow::anyhow!("failed to parse {what} response: {e}"))
+        .map_err(|e| {
+            if e.is_timeout() {
+                request_timed_out(what)
+            } else {
+                anyhow::anyhow!("failed to parse {what} response: {e}")
+            }
+        })
 }
 
 /// Send `request`, requiring a 2xx answer; a refusal is an [`HttpRefusal`].
@@ -2914,10 +2921,7 @@ async fn send_ok(
 ) -> anyhow::Result<reqwest::Response> {
     let resp = request.send().await.map_err(|e| {
         if e.is_timeout() {
-            RequestTimedOut {
-                what: what.to_owned(),
-            }
-            .into()
+            request_timed_out(what)
         } else {
             anyhow::anyhow!("{what} request failed: {e}")
         }
@@ -2935,11 +2939,18 @@ async fn send_ok(
     Ok(resp)
 }
 
-/// No answer to the request named `what` within its timeout.
+/// No whole answer to the request named `what` within its timeout.
 #[derive(Debug, thiserror::Error)]
 #[error("{what} request timed out")]
 struct RequestTimedOut {
     what: String,
+}
+
+fn request_timed_out(what: &str) -> anyhow::Error {
+    RequestTimedOut {
+        what: what.to_owned(),
+    }
+    .into()
 }
 
 /// A non-2xx answer to the request named `what`, with the body the server
@@ -9885,6 +9896,46 @@ mod tests {
             REFRESH_DEADLINE,
             refresh_access_token(&entry, None, deadline()),
         );
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(why, "token refresh request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// A grant whose answer stops after its headers times out on its body, and
+    /// runs out of time like one that never answers, rather than failing to parse.
+    #[test]
+    fn a_grant_whose_body_stops_coming_runs_out_of_time_at_the_request_timeout() {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (running, test_ended) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut discovery, _) = listener.accept().unwrap();
+            MockIssuer::read_request(&mut discovery);
+            discovery
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let (mut grant, _) = listener.accept().unwrap();
+            MockIssuer::read_request(&mut grant);
+            grant
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{")
+                .unwrap();
+            let _ = test_ended.recv();
+        });
+        let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
+
+        let (failure, elapsed) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline()),
+        );
+        drop(running);
+        server.join().unwrap();
 
         let Err(RefreshFailure::OutOfTime(why)) = failure else {
             panic!("expected to run out of time, got {failure:?}");
