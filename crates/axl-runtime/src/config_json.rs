@@ -92,7 +92,8 @@ fn read(path: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// What [`parse_from_disk`] gives: a file's object, `None` for no file, or why not.
+/// What [`snapshot`] keeps of a file: [`parse_from_disk`]'s object, `None` for
+/// no file, or its failure's words ([`LoadError::text`]).
 type Loaded = Result<Option<Object>, String>;
 
 /// What [`snapshot`] keeps of each file, by the path it was asked for.
@@ -219,15 +220,15 @@ pub(crate) fn write_error(error: &anyhow::Error, run_file: bool) -> String {
     }
 }
 
-/// The `config.json` at `path` that cannot be read at all (`kind`), in
-/// brief, for an error that refers back to the warning that said it in
-/// full: it `cannot be read`, `is not valid JSON`, or `is not a JSON
-/// object`.
-pub(crate) fn file_brief(path: &Path, kind: LoadFailure) -> String {
+/// The `config.json` at `path` that cannot be read at all, in brief, by
+/// the `kind` of its [`LoadError`], for an error that refers back to the
+/// warning that said it in full: it `cannot be read` ([`LoadErrorKind::Io`]),
+/// `is not valid JSON`, or `is not a JSON object`.
+pub(crate) fn file_brief(path: &Path, kind: LoadErrorKind) -> String {
     let why = match kind {
-        LoadFailure::Unreadable => "cannot be read",
-        LoadFailure::NotJson => "is not valid JSON",
-        LoadFailure::NotObject => "is not a JSON object",
+        LoadErrorKind::Io => "cannot be read",
+        LoadErrorKind::NotJson => "is not valid JSON",
+        LoadErrorKind::NotObject => "is not a JSON object",
     };
     format!("{} {why}", tilde(path))
 }
@@ -243,8 +244,8 @@ pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
 }
 
 /// Where the shape of `object` breaks on the way to `key` (dotted, under
-/// `"settings"`), for a [`Warning`]: [`ShapeBreak::File`] for `"settings"`
-/// itself, else the step that is not an object, or `key` when its own value
+/// `"settings"`), for a [`Warning`] or a write's [`ShapeError`]:
+/// [`ShapeBreak::File`] for `"settings"` itself, else the step that is not an object, or `key` when its own value
 /// is wrong.
 pub(crate) fn shape_break(object: &Object, key: &str) -> ShapeBreak {
     let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
@@ -519,9 +520,9 @@ fn caching() -> bool {
 
 /// Why a `config.json` cannot be read at all ([`LoadError`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LoadFailure {
-    /// The file cannot be read.
-    Unreadable,
+pub(crate) enum LoadErrorKind {
+    /// The file cannot be read (an I/O error).
+    Io,
     /// It is not JSON.
     NotJson,
     /// It is JSON, but no object.
@@ -532,7 +533,7 @@ pub(crate) enum LoadFailure {
 /// error ([`file_brief`]), and the words every reader of the file shares.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LoadError {
-    pub kind: LoadFailure,
+    pub kind: LoadErrorKind,
     pub text: String,
 }
 
@@ -546,7 +547,7 @@ pub(crate) struct LoadError {
 /// this, under its lock, and briefs a failure by its kind.
 pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
     let fail = |kind, text| LoadError { kind, text };
-    let Some(text) = read(path).map_err(|e| fail(LoadFailure::Unreadable, e.to_string()))? else {
+    let Some(text) = read(path).map_err(|e| fail(LoadErrorKind::Io, e.to_string()))? else {
         return Ok(None);
     };
     if text.trim().is_empty() {
@@ -555,7 +556,7 @@ pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, LoadError> 
     match serde_json::from_str(&text) {
         Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
         Ok(_) => Err(fail(
-            LoadFailure::NotObject,
+            LoadErrorKind::NotObject,
             format!("{} is not a JSON object", tilde(path)),
         )),
         Err(e) => {
@@ -570,7 +571,7 @@ pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, LoadError> 
                 ""
             };
             Err(fail(
-                LoadFailure::NotJson,
+                LoadErrorKind::NotJson,
                 format!("failed to parse {}{why}: {e}", tilde(path)),
             ))
         }

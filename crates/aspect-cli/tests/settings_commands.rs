@@ -399,30 +399,40 @@ fn a_write_into_a_broken_file_fails_with_the_parse_error() {
     let dir = tempfile::tempdir().unwrap();
     repo(dir.path(), "", None);
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
-    std::fs::write(user_file(dir.path()), "{").unwrap();
-    for args in [
-        &["settings", "add", "tips.silence", "x"][..],
-        &["settings", "set", "console.editor", "none"],
-    ] {
-        let output = run(dir.path(), "cache", args);
-        let err = String::from_utf8_lossy(&output.stderr).into_owned();
-        let error = refused(&output, &args.join(" "));
-        assert_eq!(
-            err.matches("failed to parse ~/.aspect/config.json").count(),
-            1,
-            "{err}"
-        );
-        // The console's editor reader warned of the file at the task's
-        // start, so the error refers back to it.
-        assert_eq!(
-            error,
-            "ERROR: nothing written: ~/.aspect/config.json is not valid JSON, as warned above"
-        );
-        assert_eq!(
-            std::fs::read_to_string(user_file(dir.path())).unwrap(),
+    for (text, said, brief) in [
+        (
             "{",
-            "nothing written"
-        );
+            "failed to parse ~/.aspect/config.json",
+            "is not valid JSON",
+        ),
+        (
+            "[1]",
+            "~/.aspect/config.json is not a JSON object; ignoring it",
+            "is not a JSON object",
+        ),
+    ] {
+        std::fs::write(user_file(dir.path()), text).unwrap();
+        for args in [
+            &["settings", "add", "tips.silence", "x"][..],
+            &["settings", "set", "console.editor", "none"],
+        ] {
+            let output = run(dir.path(), "cache", args);
+            let err = String::from_utf8_lossy(&output.stderr).into_owned();
+            let error = refused(&output, &args.join(" "));
+            assert_eq!(err.matches(said).count(), 1, "{text}: {err}");
+            // The console's editor reader warned of the file at the task's
+            // start, so the error refers back to it.
+            assert_eq!(
+                error,
+                format!("ERROR: nothing written: ~/.aspect/config.json {brief}, as warned above"),
+                "{text}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(user_file(dir.path())).unwrap(),
+                text,
+                "nothing written"
+            );
+        }
     }
 }
 
