@@ -870,6 +870,33 @@ def _test_empty_lists_skip_chain(_ctx):
     )
     _eq("empty fix list skipped", seen, ["repro"])
 
+def _test_target_visible_to_hook(_ctx):
+    """Hooks read `info.target` to tell a per-failure entry from the
+    whole-run one with the same slug."""
+    data = {
+        "repro_commands": [
+            ReproFixCommand(command = "aspect build -- //:a //:b", slug = "build-repro-aspect"),
+            ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a"),
+        ],
+        "fix_commands": [],
+    }
+    seen = []
+
+    def drop_per_failure(ctx, info):
+        seen.append(info.target)
+        return REPRO_FIX_REJECT if info.target else REPRO_FIX_ACCEPT
+
+    testonly_suggest_fixes(
+        _fake_apply_ctx(),
+        _fake_lifecycle([drop_per_failure]),
+        data,
+        kind = "bazel_results",
+        status = "failed",
+        exit_code = 1,
+    )
+    _eq("hook saw each entry's target", seen, ["", "//:a"])
+    _eq("per-failure entry dropped", [c.command for c in data["repro_commands"]], ["aspect build -- //:a //:b"])
+
 def _test_slug_visible_to_hook(_ctx):
     """Hooks read `info.slug` to scope by suggestion type without
     parsing the command string."""
@@ -1286,6 +1313,7 @@ _UNIT_TESTS = [
     _test_chain_short_circuits_on_reject,
     _test_info_exposes_typed_fields,
     _test_empty_lists_skip_chain,
+    _test_target_visible_to_hook,
     _test_slug_visible_to_hook,
     _test_slug_preserved_through_replace,
     _test_slug_visible_after_replace_in_chain,

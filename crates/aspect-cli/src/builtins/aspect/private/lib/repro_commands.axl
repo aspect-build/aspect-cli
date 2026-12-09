@@ -59,8 +59,8 @@ blocks to the CLI so a developer reading the raw CI log sees the
 actionable commands without opening the status surface.
 
 `build_aspect_command`, `repro_prefix`, `subdir_prefix`,
-`explicit_flags`, `whole_run_commands` and `dedup_and_attribute` are
-pure (no I/O).
+`explicit_flags`, `repro_fix_field`, `whole_run_commands` and
+`dedup_and_attribute` are pure (no I/O).
 """
 
 load("./ansi.axl", "ansi")
@@ -730,16 +730,19 @@ def rehydrate_commands(commands):
         ))
     return out
 
+def repro_fix_field(c, name: str) -> str:
+    """Field `name` of a `ReproFixCommand`, read from the record (producer,
+    live) or its JSON-decoded dict (snapshot fixtures, a state-block round
+    trip), `""` when unset."""
+    if type(c) == "dict":
+        return c.get(name, "") or ""
+    return getattr(c, name, "") or ""
+
 def whole_run_commands(commands: list | None) -> list:
     """The entries of a `repro_commands` or `fix_commands` list that cover
     the whole run (`target == ""`), in order. Entries may be records or
-    their JSON-decoded dicts; `None` gives `[]`."""
-    out = []
-    for c in commands or []:
-        target = c.get("target", "") if type(c) == "dict" else getattr(c, "target", "")
-        if not target:
-            out.append(c)
-    return out
+    their JSON-decoded dicts (`repro_fix_field`); `None` gives `[]`."""
+    return [c for c in commands or [] if not repro_fix_field(c, "target")]
 
 # ── CLI rendering ─────────────────────────────────────────────────────
 

@@ -70,6 +70,7 @@ load(
     "build_bazel_command",
     "flavor_allows",
     "print_repro_and_fix",
+    "repro_fix_field",
     "repro_prefix",
     "whole_run_commands",
 )
@@ -1303,13 +1304,6 @@ def failed_labels(data):
 
     return labels
 
-def _cmd_field(c, name):
-    """Read a ReproFixCommand field whether `c` is a record (producer/live) or a
-    dict (snapshot fixtures / JSON round-trip), defaulting to ""."""
-    if type(c) == "dict":
-        return c.get(name, "") or ""
-    return getattr(c, name, "") or ""
-
 def repro_by_target(repro_commands):
     """Map untruncated failure label -> its per-failure repro commands
     (`[{command, description}]`), built from the `target`-set entries in
@@ -1318,9 +1312,9 @@ def repro_by_target(repro_commands):
     """
     out = {}
     for c in repro_commands or []:
-        tgt = _cmd_field(c, "target")
+        tgt = repro_fix_field(c, "target")
         if tgt:
-            out.setdefault(tgt, []).append({"command": _cmd_field(c, "command"), "description": _cmd_field(c, "description")})
+            out.setdefault(tgt, []).append({"command": repro_fix_field(c, "command"), "description": repro_fix_field(c, "description")})
     return out
 
 # Above this many failing labels, collapse to a common-root pattern rather than
@@ -1400,14 +1394,17 @@ def _dedup_preserve_order(items):
 def collapse_repro_targets(failed, original_targets):
     """Collapse a failed-label list to a copy-pasteable target list for a repro.
 
-    Small sets (≤ `_REPRO_INLINE_MAX`) pass through verbatim. Larger sets
-    collapse to a common-root pattern when one exists, keeping any labels the
-    user named explicitly (wildcard patterns skip manual-tagged rules, so
-    explicit failures must not be lost). No labels → `original_targets`; no
-    usable collapse → `original_targets`. Always order-preserving deduped.
+    Failed labels come back sorted, so the same failures give the same
+    command whatever order their events arrived in. Small sets
+    (≤ `_REPRO_INLINE_MAX`) pass through whole. Larger sets collapse to a
+    common-root pattern when one exists, keeping any labels the user named
+    explicitly (wildcard patterns skip manual-tagged rules, so explicit
+    failures must not be lost). No labels → `original_targets`; no usable
+    collapse → `original_targets`, in the user's order, deduped.
     """
     if not failed:
         return _dedup_preserve_order(original_targets)
+    failed = sorted(_dedup_preserve_order(failed))
     if len(failed) <= _REPRO_INLINE_MAX:
         return failed
     root = common_label_root(failed)

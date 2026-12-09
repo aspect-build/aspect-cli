@@ -1,7 +1,8 @@
 //! The Reproduce block a task prints at its end (`print_repro_and_fix`)
-//! lists the whole-run commands once, under every built-in preset, on a
-//! terminal with `CI` set, on GitHub Actions and on Buildkite, and prints
-//! nothing on a terminal without `CI`.
+//! lists the whole-run commands once on a terminal with `CI` set, on GitHub
+//! Actions and on Buildkite, and prints nothing on a terminal without `CI`.
+//! The presets differ there only in whether the header leads with an icon,
+//! so `full` and `emoji` cover them.
 //!
 //! The fixture hands it the entries `bazel_results` builds for failing
 //! targets: a whole-run `aspect`/`bazel` pair over every failure, then a
@@ -15,7 +16,6 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 
-use axl_runtime::console::PRESETS;
 use common::base_env;
 
 const TASKS: &str = r#"
@@ -90,6 +90,8 @@ fn count(text: &str, line: &str) -> usize {
     text.lines().filter(|l| *l == line).count()
 }
 
+const PRESETS: [&str; 2] = ["full", "emoji"];
+
 const CI_HOSTS: [&[(&str, &str)]; 3] = [
     &[("CI", "true")],
     &[("CI", "true"), ("GITHUB_ACTIONS", "true")],
@@ -97,11 +99,11 @@ const CI_HOSTS: [&[(&str, &str)]; 3] = [
 ];
 
 #[test]
-fn one_failure_prints_its_pair_once_on_every_ci_host_and_preset() {
+fn one_failure_prints_its_pair_once_on_every_ci_host() {
     for env in CI_HOSTS {
         for preset in PRESETS {
-            let err = run("one", preset.name, env);
-            let ctx = format!("{} on {env:?}:\n{err}", preset.name);
+            let err = run("one", preset, env);
+            let ctx = format!("{preset} on {env:?}:\n{err}");
             assert_eq!(count(&err, "aspect build -- //:a"), 1, "{ctx}");
             assert_eq!(count(&err, "bazel build -- //:a"), 1, "{ctx}");
             assert_eq!(err.matches("Reproduce:").count(), 1, "{ctx}");
@@ -141,13 +143,8 @@ fn several_failures_print_the_whole_run_pair_alone() {
 #[test]
 fn a_terminal_without_ci_prints_no_reproduce_block() {
     for preset in PRESETS {
-        let err = run("one", preset.name, &[]);
-        assert!(!err.contains("Reproduce:"), "{}:\n{err}", preset.name);
-        assert_eq!(
-            count(&err, "aspect build -- //:a"),
-            0,
-            "{}:\n{err}",
-            preset.name
-        );
+        let err = run("one", preset, &[]);
+        assert!(!err.contains("Reproduce:"), "{preset}:\n{err}");
+        assert_eq!(count(&err, "aspect build -- //:a"), 0, "{preset}:\n{err}");
     }
 }
