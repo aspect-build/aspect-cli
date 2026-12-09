@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use allocative::Allocative;
@@ -883,16 +883,16 @@ const REFRESH_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(6)
 };
 
-/// How long renewing a stored credential may take ([`renew_stored`]), from the
-/// moment a caller asks: waiting for the credential's renewal lock, which
+/// How long renewing a stored credential may take ([`renew_stored`]) for a
+/// caller other than Bazel's credential helper (a task, the MCP server), from
+/// the moment it asks: waiting for the credential's renewal lock, which
 /// another caller's refresh may hold, then its own refresh
 /// ([`refresh_access_token`]) if it still needs one, from building its client
-/// to any tenant restore. A renewal runs in Bazel's credential helper, which
-/// Bazel kills after `--credential_helper_timeout`, 10s by default, reporting
-/// only that the helper timed out. Within this deadline a stalled provider
-/// fails the renewal with its own error instead, for each of the helpers Bazel
-/// runs in parallel, and the 3s left cover the helper's start and its config
-/// and keychain reads on a loaded machine.
+/// to any tenant restore. Such a caller's lookup of CI's API token
+/// ([`credentials_from_api_token_env`]) gets the same bound. Within it a
+/// stalled provider fails the renewal with its own error, for each of the
+/// callers renewing one credential at once. The credential helper's steps
+/// share [`CREDENTIAL_HELPER_DEADLINE`] instead.
 ///
 /// Tests use 3.5s: room for a refresh against a loopback issuer on a loaded
 /// machine, and short of [`DISCOVERY_TIMEOUT`] plus [`REFRESH_TIMEOUT`], so a
@@ -903,8 +903,8 @@ const REFRESH_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(7)
 };
 
-/// The least time before a renewal's [`REFRESH_DEADLINE`] that a refresh grant
-/// is sent with ([`time_for_grant`]). The issuer may rotate the refresh token as
+/// The least time before a renewal's deadline that a refresh grant is sent
+/// with ([`time_for_grant`]). The issuer may rotate the refresh token as
 /// it answers, so a grant given up on after it was sent can lose the session;
 /// one that cannot be given a few times a grant's usual round trip is not sent,
 /// and the renewal fails with the stored credential intact for the next caller.
@@ -918,9 +918,50 @@ const MIN_GRANT_TIME: Duration = if cfg!(test) {
 
 /// How long the API-token exchange may take ([`exchange_api_token`]). CI's API
 /// token is exchanged in Bazel's credential helper, so the exchange gets the
-/// bound of one refresh request ([`REFRESH_TIMEOUT`]): with its client built
-/// first, it ends inside Bazel's default `--credential_helper_timeout` of 10s.
+/// bound of one refresh request ([`REFRESH_TIMEOUT`]), and no more than its
+/// lookup has left ([`lookup_api_token`]).
 const API_TOKEN_EXCHANGE_TIMEOUT: Duration = REFRESH_TIMEOUT;
+
+/// How long one run of Bazel's credential helper (`aspect get`) may take to
+/// produce a token, from the start of its `main` ([`resolve_helper_token`]).
+/// Every step that can wait shares it, each given only what is left: the first
+/// read of the credential store, the lookup of CI's API token (waiting for
+/// another helper's exchange of it, `buildkite-agent secret get`, the
+/// exchange), and the renewal of a stored credential. Bazel kills a helper
+/// after `--credential_helper_timeout`, 10s by default, and reports only that
+/// it timed out; ending a second short of that leaves time to load the binary
+/// before `main` and write the answer on a loaded machine, so a step that runs
+/// out fails with its own error instead.
+const CREDENTIAL_HELPER_DEADLINE: Duration = Duration::from_secs(9);
+
+/// When a credential lookup must end, and the budget it was given, which a
+/// step that runs out of it names: [`REFRESH_DEADLINE`] after a caller asks,
+/// or [`CREDENTIAL_HELPER_DEADLINE`] after the credential helper started.
+#[derive(Clone, Copy, Debug)]
+struct Deadline {
+    at: Instant,
+    budget: Duration,
+}
+
+impl Deadline {
+    /// `budget` after `start`.
+    fn since(start: Instant, budget: Duration) -> Self {
+        Deadline {
+            at: start + budget,
+            budget,
+        }
+    }
+
+    /// `budget` from now.
+    fn after(budget: Duration) -> Self {
+        Self::since(Instant::now(), budget)
+    }
+
+    /// What is left of it: zero once it has passed.
+    fn left(self) -> Duration {
+        self.at.saturating_duration_since(Instant::now())
+    }
+}
 
 /// How long the login's code exchange may take ([`exchange_code`]). The user is
 /// at the terminal, having just approved the login in the browser, so a slow
@@ -2478,30 +2519,28 @@ pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     Handle::current().block_on(fut)
 }
 
-/// Process-level cache for API-token-exchange results. A single `aspect`
-/// task can call `ctx.aspect.auth.credentials()` multiple times (once per
-/// `github.authenticate` call); without caching each call hits the auth
-/// provider's `/api-token` endpoint. The cache stores the most recently successful
-/// exchange keyed on the source token AND the resolved auth-environment
-/// domain; entries are invalidated automatically once the JWT's `exp` claim
-/// falls inside the 60-second skew buffer (`is_expired_jwt`), so we don't
-/// hand out tokens that are about to be rejected.
-struct ApiTokenCacheEntry {
-    /// Source token (the raw API token value) the cached entry was minted from.
-    /// If the env var changes mid-run we mint a fresh one.
-    source_token: String,
-    /// Issuer the cached entry was exchanged against
-    /// (`https://auth.aspect.build`, a self-hosted deployment's issuer, …). Reusing a
-    /// token minted by one deployment's issuer against another would hand back
-    /// credentials from the wrong issuer, so the issuer is part of the cache key.
-    auth_domain: String,
-    entry: CredentialsEntry,
+/// This process's latest lookup of CI's API token ([`lookup_api_token`]): its
+/// key ([`ApiTokenSource::cache_key`]) and what it found, `None` for a
+/// Buildkite job that defines no token. A task can call
+/// `ctx.aspect.auth.credentials()` several times (once per
+/// `github.authenticate`), and each call after the first is answered here
+/// without reading the job's shared cache ([`super::api_token_cache`]). A
+/// token is reused until its `exp` falls inside the 60-second skew buffer
+/// ([`is_expired_jwt`]), so no caller is handed one about to be rejected.
+static API_TOKEN_LOOKUP: Mutex<Option<(String, Option<CredentialsEntry>)>> = Mutex::new(None);
+
+/// What [`API_TOKEN_LOOKUP`] holds for `key`, when it is still good.
+fn remembered_api_token(key: &str) -> Option<Option<CredentialsEntry>> {
+    let guard = API_TOKEN_LOOKUP.lock().ok()?;
+    let (remembered, found) = guard.as_ref()?;
+    (remembered == key && !found.as_ref().is_some_and(is_expired_jwt)).then(|| found.clone())
 }
 
-static API_TOKEN_CACHE: OnceLock<Mutex<Option<ApiTokenCacheEntry>>> = OnceLock::new();
-
-fn api_token_cache() -> &'static Mutex<Option<ApiTokenCacheEntry>> {
-    API_TOKEN_CACHE.get_or_init(|| Mutex::new(None))
+/// Hold `found` in [`API_TOKEN_LOOKUP`] as the lookup for `key`.
+fn remember_api_token(key: String, found: Option<CredentialsEntry>) {
+    if let Ok(mut guard) = API_TOKEN_LOOKUP.lock() {
+        *guard = Some((key, found));
+    }
 }
 
 /// The API-token variable for `deployment`: `ASPECT_API_TOKEN` for Aspect Cloud,
@@ -2556,82 +2595,238 @@ fn api_token_env_collisions(deployments: &[Deployment]) -> Vec<(String, Vec<Stri
         .collect()
 }
 
-/// Exchange `deployment`'s API token from an explicit source — its env var (see
-/// [`api_token_env_var`]) or the Buildkite secret store — for a fresh credentials
-/// entry. Returns Ok(None) only when no such source is present; a malformed token
-/// or a failed exchange is surfaced as an error so CI misconfigurations fail
-/// loudly instead of falling through to whatever happens to be cached on disk
-/// (e.g. from a previous job on a persistent runner).
+/// Where `deployment`'s API token comes from ([`credentials_from_api_token_env`]).
+enum ApiTokenSource {
+    /// Its variable ([`api_token_env_var`]), which holds `token`, in the
+    /// Buildkite job `job` when there is one.
+    Env { token: String, job: Option<String> },
+    /// The secret store of the Buildkite job, read with `buildkite-agent
+    /// secret get` ([`buildkite_secret`]).
+    Buildkite { job: Option<String> },
+}
+
+impl ApiTokenSource {
+    /// The key a lookup of `var` from this source, exchanged at `issuer`, is
+    /// shared under ([`lookup_api_token`]), as a hex digest, which names
+    /// neither the token nor the job. A token from the variable keys by itself,
+    /// so another token never gets its exchange, and by the Buildkite job's id
+    /// (`BUILDKITE_JOB_ID`) when there is one. One from the secret store keys
+    /// by its job and variable, which are known before the store is read, so a
+    /// hit skips the read; with no job id there is nothing to scope it to, and
+    /// it is not shared. Both key by the issuer, so a deployment pointed at
+    /// another issuer exchanges again.
+    fn cache_key(&self, var: &str, issuer: &str) -> Option<String> {
+        let material = match self {
+            ApiTokenSource::Env { token, job } => {
+                format!("env\0{issuer}\0{token}\0{}", job.as_deref().unwrap_or(""))
+            }
+            ApiTokenSource::Buildkite { job: Some(job) } => {
+                format!("buildkite\0{issuer}\0{var}\0{job}")
+            }
+            ApiTokenSource::Buildkite { job: None } => return None,
+        };
+        Some(
+            Sha256::digest(material.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
+    }
+}
+
+/// Exchange `deployment`'s API token from an explicit source, its env var (see
+/// [`api_token_env_var`]) or the Buildkite secret store, for a fresh
+/// credentials entry, by `deadline` ([`lookup_api_token`]). Returns Ok(None)
+/// only when no such source is present; a malformed token, a failed exchange
+/// or one out of time is surfaced as an error so CI misconfigurations fail
+/// loudly instead of falling through to whatever happens to be stored (e.g.
+/// from a previous job on a persistent runner).
 ///
 /// Exchanged against `deployment`'s own issuer, because that is who issued it. A
 /// token is minted by one IdP for one deployment, so one exchanged against
 /// another's issuer would be rejected by the endpoints it was meant for.
-///
-/// Subsequent calls within the same process reuse the cached exchange result until
-/// the JWT approaches expiry.
-fn credentials_from_api_token_env(deployment: &str) -> anyhow::Result<Option<CredentialsEntry>> {
+fn credentials_from_api_token_env(
+    deployment: &str,
+    deadline: Deadline,
+) -> anyhow::Result<Option<CredentialsEntry>> {
     let var = api_token_env_var(deployment);
-    let token = std::env::var(&var)
+    let job = std::env::var("BUILDKITE_JOB_ID")
         .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| buildkite_aspect_api_token(&var));
-    let Some(token) = token else {
-        return Ok(None);
+        .filter(|s| !s.is_empty());
+    let source = match std::env::var(&var).ok().filter(|s| !s.is_empty()) {
+        Some(token) => ApiTokenSource::Env { token, job },
+        // Injected into every job on a Buildkite agent; checking it avoids
+        // shelling out anywhere else.
+        None if std::env::var_os("BUILDKITE_AGENT_ACCESS_TOKEN").is_some() => {
+            ApiTokenSource::Buildkite { job }
+        }
+        None => return Ok(None),
     };
-
+    let agent = std::ffi::OsStr::new(BUILDKITE_AGENT);
     // Resolved each call so a config change within a single process (test
     // harnesses, multi-step tooling) re-exchanges against the new issuer instead
     // of returning a stale token.
-    let env = resolve_auth_env(Some(deployment))?;
-
-    // Fast path: a cached exchange for the same source token AND issuer whose
-    // JWT hasn't entered the 60-second pre-expiry buffer.
-    if let Ok(guard) = api_token_cache().lock() {
-        if let Some(cached) = guard.as_ref() {
-            if cached.source_token == token
-                && cached.auth_domain == env.domain
-                && !is_expired_jwt(&cached.entry)
-            {
-                return Ok(Some(cached.entry.clone()));
-            }
+    let env = match resolve_auth_env(Some(deployment)) {
+        Ok(env) => env,
+        // A deployment that cannot exchange a token is an error only when the
+        // job defines one for it.
+        Err(e) => {
+            return match source {
+                ApiTokenSource::Buildkite { .. }
+                    if buildkite_secret(agent, &var, deadline)?.is_none() =>
+                {
+                    Ok(None)
+                }
+                _ => Err(e),
+            };
         }
-    }
-
-    let (client_id, secret, shape) =
-        api_token_pair(&token).map_err(|e| anyhow::anyhow!("{var}: {e}"))?;
-    let entry = block_on(exchange_api_token(client_id, secret, shape, &env))?;
-
-    // Store for subsequent calls. Clearing on lock-poison is fine — the
-    // next caller will just miss and re-exchange.
-    if let Ok(mut guard) = api_token_cache().lock() {
-        *guard = Some(ApiTokenCacheEntry {
-            source_token: token,
-            auth_domain: env.domain.clone(),
-            entry: entry.clone(),
-        });
-    }
-    Ok(Some(entry))
+    };
+    lookup_api_token(
+        &var,
+        &source,
+        &env,
+        super::api_token_cache::dir().as_deref(),
+        agent,
+        deadline,
+    )
 }
 
-/// Read the API token named `var` from Buildkite's secret store when running on a
-/// Buildkite agent. Returns None if not on a Buildkite agent, the CLI is
-/// missing, or the secret is not defined — callers should fall through to
-/// the "not authenticated" path rather than surface the error.
-fn buildkite_aspect_api_token(var: &str) -> Option<String> {
-    // BUILDKITE_AGENT_ACCESS_TOKEN is injected into every job on a Buildkite
-    // agent; checking it avoids shelling out when we're not on Buildkite.
-    if std::env::var_os("BUILDKITE_AGENT_ACCESS_TOKEN").is_none() {
-        return None;
+/// `source`'s API token for `var`, exchanged at `env`'s issuer
+/// ([`exchange_api_token`]) once for every process of a CI job, by `deadline`.
+///
+/// Bazel starts a credential helper per remote host, and again for each
+/// command, each a process of its own, so the lookup is shared through
+/// `cache_dir` ([`super::api_token_cache`]) under its key
+/// ([`ApiTokenSource::cache_key`]): the first process to take the key's lock
+/// reads the secret store when that is the source, exchanges, and writes what
+/// it found, a Buildkite job's lack of a token included; the rest wait for the
+/// lock and read that. Only the exchanged token, short-lived, is written, never
+/// the API token. A cached token is used until its `exp` falls inside the
+/// 60-second skew buffer ([`is_expired_jwt`]), then exchanged again; this
+/// process's latest lookup is also held in memory ([`API_TOKEN_LOOKUP`]).
+/// `agent` is the program that reads the secret store ([`buildkite_secret`]).
+///
+/// Every wait ends at `deadline`: the lock, the secret store and the exchange
+/// fail with an error naming the step when it passes.
+fn lookup_api_token(
+    var: &str,
+    source: &ApiTokenSource,
+    env: &AuthEnv,
+    cache_dir: Option<&std::path::Path>,
+    agent: &std::ffi::OsStr,
+    deadline: Deadline,
+) -> anyhow::Result<Option<CredentialsEntry>> {
+    let key = source.cache_key(var, &env.domain);
+    if let Some(found) = key.as_deref().and_then(remembered_api_token) {
+        return Ok(found);
     }
-    let output = std::process::Command::new("buildkite-agent")
+    let shared = match (cache_dir, key.as_deref()) {
+        (Some(dir), Some(key)) => {
+            super::api_token_cache::lock(dir, key, deadline.at).map_err(|_| {
+                anyhow::anyhow!(
+                    "{var}: another process was still exchanging it after {:?}",
+                    deadline.budget
+                )
+            })?
+        }
+        _ => None,
+    };
+    let cached = shared.as_ref().and_then(|shared| match shared.read()? {
+        Some(token) => api_token_entry(token)
+            .ok()
+            .filter(|entry| !is_expired_jwt(entry))
+            .map(Some),
+        None => Some(None),
+    });
+    let found = match cached {
+        Some(found) => found,
+        None => {
+            let token = match source {
+                ApiTokenSource::Env { token, .. } => Some(token.clone()),
+                ApiTokenSource::Buildkite { .. } => buildkite_secret(agent, var, deadline)?,
+            };
+            let found = match token {
+                Some(token) => {
+                    let (client_id, secret, shape) =
+                        api_token_pair(&token).map_err(|e| anyhow::anyhow!("{var}: {e}"))?;
+                    let exchange = exchange_api_token(client_id, secret, shape, env);
+                    let exchange = block_on(async {
+                        tokio::time::timeout_at(deadline.at.into(), exchange).await
+                    });
+                    Some(exchange.unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!(
+                            "API token exchange did not finish within {:?}",
+                            deadline.budget
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            if let Some(shared) = &shared {
+                shared.write(found.as_ref().map(|entry| entry.access_token.as_str()));
+            }
+            found
+        }
+    };
+    if let Some(key) = key {
+        remember_api_token(key, found.clone());
+    }
+    Ok(found)
+}
+
+/// The program [`buildkite_secret`] reads the Buildkite secret store with.
+const BUILDKITE_AGENT: &str = "buildkite-agent";
+
+/// Read the secret `var` from the Buildkite job's secret store with `agent
+/// secret get`, by `deadline`. `None` when `agent` cannot be started, exits
+/// unsuccessfully or prints nothing, which is how a secret the job does not
+/// define reads; callers fall through to the "not authenticated" path rather
+/// than surface that. One still running at `deadline` is killed, and that is
+/// an error.
+fn buildkite_secret(
+    agent: &std::ffi::OsStr,
+    var: &str,
+    deadline: Deadline,
+) -> anyhow::Result<Option<String>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    const POLL: Duration = Duration::from_millis(10);
+    let mut child = match std::process::Command::new(agent)
         .args(["secret", "get", var])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            crate::trace!("reading {var} from the Buildkite secret store: {e}");
+            return Ok(None);
+        }
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if deadline.left().is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!(
+                "reading {var} from the Buildkite secret store did not finish within {:?}",
+                deadline.budget
+            );
+        }
+        std::thread::sleep(POLL.min(deadline.left()));
+    };
+    if !status.success() {
+        return Ok(None);
     }
-    let token = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    if token.is_empty() { None } else { Some(token) }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout.read_to_string(&mut out)?;
+    }
+    let token = out.trim();
+    Ok((!token.is_empty()).then(|| token.to_string()))
 }
 
 /// The length of the hex fingerprint that closes a Web UI personal token.
@@ -2712,11 +2907,15 @@ async fn exchange_api_token(
         "API token exchange",
     )
     .await?;
-    // Not refreshable (the api-token is re-exchanged each run), so no
-    // auth_domain/client_id are stored and the issuer kind is moot. Access-token
-    // bearer (Aspect cloud).
+    api_token_entry(data.access_token)
+}
+
+/// The credentials entry for `access_token`, an API token's exchanged bearer.
+/// Not refreshable (the API token is exchanged again instead), so no
+/// auth_domain/client_id are stored and the issuer kind is moot.
+fn api_token_entry(access_token: String) -> anyhow::Result<CredentialsEntry> {
     CredentialsEntry::from_bearer(
-        data.access_token,
+        access_token,
         String::new(),
         None,
         None,
@@ -3556,19 +3755,18 @@ impl RefreshFailure {
 /// `owner` is the deployment `entry` is filed under ([`token_endpoint_owner`]),
 /// whose token endpoint a recorded one must be.
 ///
-/// It fails at `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
-/// after it asked) however many requests it has left, and sends nothing past
-/// it. Each grant is sent only with [`MIN_GRANT_TIME`] left
-/// ([`time_for_grant`]): the issuer may rotate the refresh token as it
-/// answers, and a grant given up on after that loses the session. So a refresh
-/// that starts with less than that left sends nothing at all. The first grant
-/// timing out, or any request the deadline cuts, runs out of time
-/// ([`RefreshFailure::OutOfTime`]), which asks for another try. Other request
-/// timeouts do not end the refresh: discovery falls back to the conventional
-/// endpoints ([`resolve_oidc_endpoints`]), and a tenant restore whose grant or
-/// tenant switch times out goes on to its next attempt
-/// ([`restore_default_tenant`]). A tenant restore that runs out of time after
-/// the first grant rotated the refresh token fails instead
+/// It fails at `deadline` (its [`renew_stored`] caller's) however many
+/// requests it has left, and sends nothing past it. Each grant is sent only
+/// with [`MIN_GRANT_TIME`] left ([`time_for_grant`]): the issuer may rotate
+/// the refresh token as it answers, and a grant given up on after that loses
+/// the session. So a refresh that starts with less than that left sends
+/// nothing at all. The first grant timing out, or any request the deadline
+/// cuts, runs out of time ([`RefreshFailure::OutOfTime`]), which asks for
+/// another try. Other request timeouts do not end the refresh: discovery falls
+/// back to the conventional endpoints ([`resolve_oidc_endpoints`]), and a
+/// tenant restore whose grant or tenant switch times out goes on to its next
+/// attempt ([`restore_default_tenant`]). A tenant restore that runs out of
+/// time after the first grant rotated the refresh token fails instead
 /// ([`RefreshFailure::Failed`]): the stored token is spent, so only a login
 /// renews the session.
 ///
@@ -3578,7 +3776,7 @@ impl RefreshFailure {
 async fn refresh_access_token(
     entry: &CredentialsEntry,
     owner: Option<&Deployment>,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<CredentialsEntry, RefreshFailure> {
     time_for_grant(deadline).map_err(out_of_time)?;
     let (auth_domain, client_id) = entry.refresh_target().map_err(refresh_failure)?;
@@ -3642,14 +3840,15 @@ fn out_of_time(why: String) -> RefreshFailure {
 /// `phase` of a refresh, which runs out of time ([`out_of_time`]) when it has
 /// not finished by `deadline`.
 async fn by_deadline<T>(
-    deadline: Instant,
+    deadline: Deadline,
     phase: impl std::future::Future<Output = Result<T, RefreshFailure>>,
 ) -> Result<T, RefreshFailure> {
-    tokio::time::timeout_at(deadline.into(), phase)
+    tokio::time::timeout_at(deadline.at.into(), phase)
         .await
         .unwrap_or_else(|_| {
             Err(out_of_time(format!(
-                "it did not finish within {REFRESH_DEADLINE:?}"
+                "it did not finish within {:?}",
+                deadline.budget
             )))
         })
 }
@@ -3692,7 +3891,7 @@ fn refresh_failure_reason(cause: &anyhow::Error) -> String {
 fn refresh_filed(
     entry: &CredentialsEntry,
     deployment: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let owner = token_endpoint_owner(entry, deployment)
         .map_err(|e| RefreshFailure::Failed(refresh_failure_reason(&e)))?;
@@ -3720,23 +3919,25 @@ fn refresh_filed(
 /// and stored its successor, first. A successor still current is used; one that
 /// has expired too is refreshed, once.
 ///
-/// All of it, the wait for the renewal lock included, ends at
-/// [`REFRESH_DEADLINE`] from the call, which `refresh` is given to fail at. So
-/// when a refresh against a stalled provider fails at its deadline, the callers
-/// queued behind it have spent theirs too, and fail rather than each run a
-/// refresh of its own.
+/// All of it, the wait for the renewal lock included, ends at `deadline`,
+/// which `refresh` is given to fail at: [`REFRESH_DEADLINE`] from the call, or
+/// the credential helper's own ([`CREDENTIAL_HELPER_DEADLINE`]), taken before
+/// the call. So when a refresh against a stalled provider fails at its
+/// deadline, the callers queued behind it have spent theirs too, and fail
+/// rather than each run a refresh of its own.
 ///
 /// `None` when the credential is gone (logged out meanwhile).
 fn renew_stored(
     store: &CredentialStore,
     profile: &str,
     deployment: &str,
-    refresh: impl Fn(&CredentialsEntry, Instant) -> Result<CredentialsEntry, RefreshFailure>,
+    deadline: Deadline,
+    refresh: impl Fn(&CredentialsEntry, Deadline) -> Result<CredentialsEntry, RefreshFailure>,
 ) -> anyhow::Result<Option<Result<CredentialsEntry, RefreshFailure>>> {
-    let deadline = Instant::now() + REFRESH_DEADLINE;
-    let Some(_renewing) = lock_renewal_by(store, profile, deployment, deadline) else {
+    let Some(_renewing) = lock_renewal_by(store, profile, deployment, deadline.at) else {
         return Ok(Some(Err(out_of_time(format!(
-            "another caller was still renewing it after {REFRESH_DEADLINE:?}"
+            "another caller was still renewing it after {:?}",
+            deadline.budget
         )))));
     };
     let stored = || {
@@ -3821,7 +4022,7 @@ async fn restore_default_tenant(
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let was = wanted.tenant_id.as_str();
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
@@ -3893,11 +4094,12 @@ async fn refresh_with_grant(
 /// to be sent, when less than [`MIN_GRANT_TIME`] is left. A grant that is sent
 /// keeps its whole [`REFRESH_TIMEOUT`]; the deadline that cuts it short is the
 /// caller's ([`refresh_access_token`]).
-fn time_for_grant(deadline: Instant) -> Result<(), String> {
-    if deadline.saturating_duration_since(Instant::now()) < MIN_GRANT_TIME {
+fn time_for_grant(deadline: Deadline) -> Result<(), String> {
+    if deadline.left() < MIN_GRANT_TIME {
         return Err(format!(
             "token refresh not sent: less than {MIN_GRANT_TIME:?} of the renewal's \
-             {REFRESH_DEADLINE:?} was left"
+             {:?} was left",
+            deadline.budget
         ));
     }
     Ok(())
@@ -4119,11 +4321,48 @@ pub fn profile_for_uri(uri: &str) -> anyhow::Result<UriProfile> {
 /// consumer (e.g. the credential helper) does not emit one a server will 401, and
 /// never one minted for an organization the user did not log in to.
 /// Requires a Tokio runtime (the refresh path blocks on async HTTP).
+///
+/// The API token's lookup, and a renewal, each end [`REFRESH_DEADLINE`] after
+/// they start.
 pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<Option<String>> {
-    if let Some(entry) = credentials_from_api_token_env(deployment)? {
+    access_token(profile, deployment, None)
+}
+
+/// [`resolve_access_token`] for Bazel's credential helper, whose process
+/// started at `started`: every step that can wait ends by one deadline,
+/// [`CREDENTIAL_HELPER_DEADLINE`] after `started`, with an error naming the
+/// step, before Bazel kills the helper and reports only that it timed out.
+pub fn resolve_helper_token(
+    profile: &str,
+    deployment: &str,
+    started: Instant,
+) -> anyhow::Result<Option<String>> {
+    let deadline = Deadline::since(started, CREDENTIAL_HELPER_DEADLINE);
+    access_token(profile, deployment, Some(deadline))
+}
+
+/// [`resolve_access_token`], with every step ending by `helper`'s deadline
+/// when given ([`resolve_helper_token`]), including the first read of the
+/// credential store ([`on_thread_by`]).
+fn access_token(
+    profile: &str,
+    deployment: &str,
+    helper: Option<Deadline>,
+) -> anyhow::Result<Option<String>> {
+    let deadline = || helper.unwrap_or_else(|| Deadline::after(REFRESH_DEADLINE));
+    if let Some(entry) = credentials_from_api_token_env(deployment, deadline())? {
         return Ok(Some(entry.access_token));
     }
-    let Some(entry) = load_credential(profile, deployment)? else {
+    let stored = match helper {
+        Some(deadline) => {
+            let (profile, deployment) = (profile.to_owned(), deployment.to_owned());
+            on_thread_by(deadline, "reading the stored credential", move || {
+                load_credential(&profile, &deployment)
+            })?
+        }
+        None => load_credential(profile, deployment)?,
+    };
+    let Some(entry) = stored else {
         return Ok(None);
     };
     match classify_token(&entry) {
@@ -4134,6 +4373,7 @@ pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<O
                 &CredentialStore::resolve()?,
                 profile,
                 deployment,
+                deadline(),
                 |e, deadline| refresh_filed(e, deployment, deadline),
             )?;
             match renewed {
@@ -4141,6 +4381,38 @@ pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<O
                 Some(Ok(fresh)) => Ok(Some(fresh.access_token)),
                 Some(Err(failure)) => Err(anyhow::anyhow!(failure.message(deployment))),
             }
+        }
+    }
+}
+
+/// `read`'s result, from a thread of its own, or an error naming `what` when
+/// it has not returned by `deadline`.
+///
+/// For the credential helper's first read of the credential store, which on
+/// macOS can block in the Security framework on a locked keychain or an access
+/// dialog, where nothing can cancel it. The thread is left to finish on its
+/// own, which only a short-lived process can afford: the helper exits right
+/// after, and a long-lived one (the MCP server) reads the store directly.
+fn on_thread_by<T: Send + 'static>(
+    deadline: Deadline,
+    what: &str,
+    read: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("credential-read".into())
+        .spawn(move || {
+            let _ = sender.send(read());
+        })?;
+    match receiver.recv_timeout(deadline.left()) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(anyhow::anyhow!(
+            "{what} did not finish within {:?}; a keychain that is locked or waiting on an \
+             access dialog does this, so unlock it or answer the dialog and try again",
+            deadline.budget
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(anyhow::anyhow!("{what} failed: its thread panicked"))
         }
     }
 }
@@ -5492,7 +5764,9 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         };
         // An API token is an identity in its own right, so it takes precedence
         // over anything stored and applies whichever profile is selected.
-        if let Some(entry) = credentials_from_api_token_env(&deployment)? {
+        if let Some(entry) =
+            credentials_from_api_token_env(&deployment, Deadline::after(REFRESH_DEADLINE))?
+        {
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
         let Some(entry) = best_effort(load_credential(&profile, &deployment), required, || None)?
@@ -5514,6 +5788,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
                         &CredentialStore::resolve()?,
                         &profile,
                         &deployment,
+                        Deadline::after(REFRESH_DEADLINE),
                         |e, deadline| refresh_filed(e, &deployment, deadline),
                     ),
                     required,
@@ -9263,8 +9538,8 @@ mod tests {
     }
 
     /// A renewal's deadline for a refresh starting now.
-    fn deadline() -> Instant {
-        Instant::now() + REFRESH_DEADLINE
+    fn deadline() -> Deadline {
+        Deadline::after(REFRESH_DEADLINE)
     }
 
     /// A file store in a temp dir holding `entries` as the `default` profile.
@@ -9293,7 +9568,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        renew_stored(store, "default", deployment, |e, deadline| {
+                        renew_stored(store, "default", deployment, deadline(), |e, deadline| {
                             current_thread_runtime()
                                 .block_on(refresh_access_token(e, None, deadline))
                         })
@@ -9379,7 +9654,7 @@ mod tests {
         successor.refresh_token = "r1".into();
 
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+        let renewed = renew_stored(&store, "default", "acme", deadline(), |_, _| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             store_credential_in(&store, "default", "acme", successor.clone()).unwrap();
             Err(RefreshFailure::Failed("refused".into()))
@@ -9399,7 +9674,7 @@ mod tests {
         let store = file_store(&dir, &[("acme", stale)]);
 
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+        let renewed = renew_stored(&store, "default", "acme", deadline(), |_, _| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(RefreshFailure::Failed("refused".into()))
         })
@@ -9427,7 +9702,7 @@ mod tests {
         login.access_token = jwt_with_payload(r#"{"tenantId":"t2","exp":4102444800}"#);
         login.refresh_token = "login".into();
 
-        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+        let renewed = renew_stored(&store, "default", "acme", deadline(), |_, _| {
             store_credential_in(&store, "default", "acme", login.clone()).unwrap();
             Ok(fresh.clone())
         })
@@ -9439,7 +9714,7 @@ mod tests {
         assert_eq!(kept.refresh_token, "login");
 
         store_credential_in(&store, "default", "acme", stale).unwrap();
-        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+        let renewed = renew_stored(&store, "default", "acme", deadline(), |_, _| {
             let mut all: AllCredentials = store.load_all().unwrap();
             remove_credential(&mut all, "default", "acme");
             store.save_all(&all).unwrap();
@@ -9460,7 +9735,7 @@ mod tests {
             panic!("no grant should be sent")
         };
 
-        let renewed = renew_stored(&store, "default", "acme", never)
+        let renewed = renew_stored(&store, "default", "acme", deadline(), never)
             .unwrap()
             .unwrap()
             .unwrap();
@@ -9468,7 +9743,7 @@ mod tests {
 
         // Logged out meanwhile: nothing to renew, and nothing written back.
         assert!(
-            renew_stored(&store, "default", "gone", never)
+            renew_stored(&store, "default", "gone", deadline(), never)
                 .unwrap()
                 .is_none()
         );
@@ -9608,16 +9883,13 @@ mod tests {
 
         let (failure, elapsed) = run_stalled(
             budget,
-            refresh_access_token(&entry, None, Instant::now() + budget),
+            refresh_access_token(&entry, None, Deadline::after(budget)),
         );
 
         let Err(RefreshFailure::OutOfTime(why)) = failure else {
             panic!("expected to run out of time, got {failure:?}");
         };
-        assert_eq!(
-            why,
-            format!("it did not finish within {REFRESH_DEADLINE:?}")
-        );
+        assert_eq!(why, format!("it did not finish within {budget:?}"));
         assert!(elapsed >= budget, "took {elapsed:?}");
     }
 
@@ -9631,7 +9903,7 @@ mod tests {
         let failure = current_thread_runtime().block_on(refresh_access_token(
             &entry,
             None,
-            Instant::now() + MIN_GRANT_TIME - Duration::from_millis(50),
+            Deadline::after(MIN_GRANT_TIME - Duration::from_millis(50)),
         ));
 
         assert!(
@@ -9646,7 +9918,7 @@ mod tests {
     /// alone, so a grant sent anyway fails to connect instead.
     #[test]
     fn a_grant_left_too_little_time_by_discovery_is_not_sent() {
-        let deadline = Instant::now() + MIN_GRANT_TIME * 2;
+        let deadline = Deadline::after(MIN_GRANT_TIME * 2);
         let issuer = MockIssuer::start(1, |_| {
             std::thread::sleep(MIN_GRANT_TIME + Duration::from_millis(50));
             (404, String::new())
@@ -9667,7 +9939,7 @@ mod tests {
     /// stored one is spent and the failure asks for a login, saying why.
     #[test]
     fn a_tenant_restore_out_of_time_after_a_rotating_grant_needs_a_login() {
-        let deadline = Instant::now() + MIN_GRANT_TIME * 2;
+        let deadline = Deadline::after(MIN_GRANT_TIME * 2);
         let issuer = MockIssuer::start(2, |request| {
             if request.path == "/oauth/token" {
                 std::thread::sleep(MIN_GRANT_TIME);
@@ -9701,7 +9973,7 @@ mod tests {
     /// usable, so a tenant restore that runs out of time asks for another try.
     #[test]
     fn a_tenant_restore_out_of_time_after_a_grant_that_kept_the_token_asks_for_another_try() {
-        let deadline = Instant::now() + MIN_GRANT_TIME * 2;
+        let deadline = Deadline::after(MIN_GRANT_TIME * 2);
         let issuer = MockIssuer::start(2, |request| match request.path.as_str() {
             "/.well-known/openid-configuration" => (404, String::new()),
             "/oauth/token" => {
@@ -9735,12 +10007,12 @@ mod tests {
     fn a_tenant_restore_cut_at_the_deadline_needs_a_login() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let deadline = Instant::now() + REFRESH_TIMEOUT - Duration::from_millis(50);
+        let deadline = Deadline::after(REFRESH_TIMEOUT - Duration::from_millis(50));
         let grants = AtomicUsize::new(0);
         let issuer = MockIssuer::start(4, move |request| match request.path.as_str() {
             TENANT_API_SWITCH_PATH => (200, "{}".into()),
             "/oauth/token" if grants.fetch_add(1, Ordering::SeqCst) == 1 => {
-                let late = deadline + Duration::from_millis(200);
+                let late = deadline.at + Duration::from_millis(200);
                 std::thread::sleep(late.saturating_duration_since(Instant::now()));
                 respond_to_grant(request, "t1")
             }
@@ -9756,7 +10028,8 @@ mod tests {
         };
         assert!(
             why.ends_with(&format!(
-                "back to t1 (it did not finish within {REFRESH_DEADLINE:?})"
+                "back to t1 (it did not finish within {:?})",
+                deadline.budget
             )),
             "{why}"
         );
@@ -9781,7 +10054,7 @@ mod tests {
             ],
         );
         let renew = |deployment| {
-            renew_stored(&store, "default", deployment, |e, deadline| {
+            renew_stored(&store, "default", deployment, deadline(), |e, deadline| {
                 current_thread_runtime().block_on(refresh_access_token(e, None, deadline))
             })
             .unwrap()
@@ -9821,12 +10094,14 @@ mod tests {
         let store = file_store(&dir, &[("acme", stale)]);
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            renew_stored(&store, "default", "acme", |_, _| panic!("refresh panicked"))
+            renew_stored(&store, "default", "acme", deadline(), |_, _| {
+                panic!("refresh panicked")
+            })
         }));
         assert!(panicked.is_err());
 
         let started = Instant::now();
-        let renewed = renew_stored(&store, "default", "acme", |_, _| {
+        let renewed = renew_stored(&store, "default", "acme", deadline(), |_, _| {
             Err(RefreshFailure::Failed("refused".into()))
         })
         .unwrap()
@@ -9865,6 +10140,7 @@ mod tests {
                     &CredentialStore::File(path),
                     "default",
                     "acme",
+                    deadline(),
                     |e, deadline| {
                         current_thread_runtime().block_on(refresh_access_token(e, None, deadline))
                     },
@@ -9958,16 +10234,13 @@ mod tests {
 
         let (failure, elapsed) = run_stalled(
             budget,
-            refresh_access_token(&entry, None, Instant::now() + budget),
+            refresh_access_token(&entry, None, Deadline::after(budget)),
         );
 
         let Err(RefreshFailure::OutOfTime(why)) = failure else {
             panic!("expected to run out of time, got {failure:?}");
         };
-        assert_eq!(
-            why,
-            format!("it did not finish within {REFRESH_DEADLINE:?}")
-        );
+        assert_eq!(why, format!("it did not finish within {budget:?}"));
         assert!(elapsed >= budget, "took {elapsed:?}");
     }
 
@@ -11469,5 +11742,456 @@ mod tests {
         );
         // Nor reads the config to find one.
         assert!(token_endpoint_owner(&entry, "acme").unwrap().is_none());
+    }
+
+    /// An [`AuthEnv`] for the issuer at `url`, for an API-token exchange.
+    fn api_token_env(url: String) -> AuthEnv {
+        AuthEnv {
+            domain: url,
+            client_id: "client".to_string(),
+            scopes: Vec::new(),
+            authorize_params: BTreeMap::new(),
+            token_endpoint: Ok(None),
+        }
+    }
+
+    /// An issuer that answers `exchanges` API-token exchanges, each with a
+    /// bearer of its own (its `jti` claim unique in the test process) that
+    /// expires in an hour.
+    fn api_token_issuer(exchanges: usize) -> MockIssuer {
+        static MINTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        MockIssuer::start(exchanges, move |_| {
+            let n = MINTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let jwt = jwt_with_payload(&format!(r#"{{"jti":"{n}","exp":{}}}"#, now() + 3600));
+            (200, format!(r#"{{"accessToken":"{jwt}"}}"#))
+        })
+    }
+
+    /// An issuer nothing may reach: a lookup that should be answered from the
+    /// shared cache fails if it tries.
+    const UNREACHABLE: &str = "http://127.0.0.1:9";
+
+    /// A fake `buildkite-agent` in `dir` running the shell `body`, run once
+    /// first to no effect: the first run of a new executable can wait on the
+    /// system's security assessment (macOS), which would eat a test's budget.
+    fn fake_agent(dir: &std::path::Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let agent = dir.join("buildkite-agent");
+        let script = format!("#!/bin/sh\n[ \"$1\" = warm ] && exit 0\n{body}\n");
+        std::fs::write(&agent, script).unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let warmed = std::process::Command::new(&agent).arg("warm").status();
+        assert!(warmed.unwrap().success());
+        agent
+    }
+
+    /// How many times the fake agent counting into `count` has run.
+    fn runs(count: &std::path::Path) -> usize {
+        std::fs::read_to_string(count)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// Clear this process's remembered lookup, so the next one goes to the
+    /// shared cache as another process's would.
+    fn forget_api_token_lookup() {
+        *API_TOKEN_LOOKUP.lock().unwrap() = None;
+    }
+
+    /// `lookup_api_token` of `var` from `source` at `env`, sharing through
+    /// `dir`, with `agent` and a generous deadline.
+    fn look_up(
+        source: &ApiTokenSource,
+        env: &AuthEnv,
+        dir: &std::path::Path,
+        agent: &std::path::Path,
+    ) -> anyhow::Result<Option<CredentialsEntry>> {
+        in_runtime(|| {
+            lookup_api_token(
+                "ASPECT_API_TOKEN",
+                source,
+                env,
+                Some(dir),
+                agent.as_os_str(),
+                Deadline::after(Duration::from_secs(5)),
+            )
+        })
+    }
+
+    /// `call`'s output, called inside a runtime of its own, which
+    /// [`block_on`] needs.
+    fn in_runtime<T>(call: impl FnOnce() -> T) -> T {
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+        call()
+    }
+
+    /// Run `call` on a thread of its own and return its output and how long it
+    /// took. It must end within `bound` plus [`STALL_SLACK`], so a step that
+    /// misses its own bound fails the test here rather than hanging it.
+    fn run_bounded<T: Send + 'static>(
+        bound: Duration,
+        call: impl FnOnce() -> T + Send + 'static,
+    ) -> (T, Duration) {
+        let limit = bound + STALL_SLACK;
+        let started = Instant::now();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(call());
+        });
+        let output = receiver
+            .recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("the call did not end within {limit:?}"));
+        (output, started.elapsed())
+    }
+
+    /// Bazel's credential helpers for one job, running together, exchange the
+    /// API token once: the first takes the key's lock and exchanges, the rest
+    /// wait for it and read what it wrote, which is the exchanged token alone.
+    #[test]
+    fn parallel_lookups_share_one_exchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = api_token_issuer(1);
+        let env = api_token_env(issuer.url());
+        let token = "client-id:parallel-secret";
+        let callers = 8;
+        let barrier = std::sync::Barrier::new(callers);
+
+        let found: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..callers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let source = ApiTokenSource::Env {
+                            token: token.to_string(),
+                            job: Some("job-1".to_string()),
+                        };
+                        barrier.wait();
+                        look_up(&source, &env, dir.path(), std::path::Path::new("unused"))
+                            .unwrap()
+                            .unwrap()
+                            .access_token
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        assert_eq!(issuer.finish().len(), 1, "one exchange");
+        assert!(found.iter().all(|t| t == &found[0]), "{found:?}");
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!text.contains("parallel-secret"), "{text}");
+        }
+    }
+
+    /// The secret store is read once per job: every later lookup of the job
+    /// reads the shared cache without running `buildkite-agent`, and another
+    /// job reads and exchanges again.
+    #[test]
+    fn a_secret_store_lookup_reads_the_store_once_per_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count");
+        let agent = fake_agent(
+            dir.path(),
+            &format!(
+                "echo run >> '{}'\necho client-id:store-secret",
+                count.display()
+            ),
+        );
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let issuer = api_token_issuer(2);
+        let env = api_token_env(issuer.url());
+        let job = |id: &str| ApiTokenSource::Buildkite {
+            job: Some(id.to_string()),
+        };
+
+        let first = look_up(&job("job-1"), &env, &cache, &agent)
+            .unwrap()
+            .unwrap();
+        forget_api_token_lookup();
+        let again = look_up(&job("job-1"), &env, &cache, &agent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.access_token, first.access_token);
+        assert_eq!(runs(&count), 1);
+
+        let next_job = look_up(&job("job-2"), &env, &cache, &agent)
+            .unwrap()
+            .unwrap();
+        assert_ne!(next_job.access_token, first.access_token);
+        assert_eq!(runs(&count), 2);
+        assert_eq!(issuer.finish().len(), 2);
+    }
+
+    /// A job whose secret store defines no token reads it once: every later
+    /// lookup of the job finds that in the shared cache.
+    #[test]
+    fn a_job_without_a_token_reads_the_store_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count");
+        let agent = fake_agent(
+            dir.path(),
+            &format!("echo run >> '{}'\nexit 1", count.display()),
+        );
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let env = api_token_env(UNREACHABLE.to_string());
+        let source = ApiTokenSource::Buildkite {
+            job: Some("job-without-token".to_string()),
+        };
+
+        assert!(look_up(&source, &env, &cache, &agent).unwrap().is_none());
+        forget_api_token_lookup();
+        assert!(look_up(&source, &env, &cache, &agent).unwrap().is_none());
+        assert_eq!(runs(&count), 1);
+    }
+
+    /// A lookup is shared only with lookups of the same token (or secret),
+    /// job and issuer: another of any of them exchanges again.
+    #[test]
+    fn another_token_job_or_issuer_never_reuses_a_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = api_token_issuer(3);
+        let other_issuer = api_token_issuer(1);
+        let env = api_token_env(issuer.url());
+        let source = |token: &str, job: &str| ApiTokenSource::Env {
+            token: token.to_string(),
+            job: Some(job.to_string()),
+        };
+        let unused = std::path::Path::new("unused");
+
+        let first = look_up(&source("id:token-a", "j"), &env, dir.path(), unused).unwrap();
+        let mut seen = vec![first.unwrap().access_token];
+        for (token, job, env) in [
+            ("id:token-b", "j", &env),
+            ("id:token-a", "k", &env),
+            ("id:token-a", "j", &api_token_env(other_issuer.url())),
+        ] {
+            forget_api_token_lookup();
+            let found = look_up(&source(token, job), env, dir.path(), unused)
+                .unwrap()
+                .unwrap()
+                .access_token;
+            assert!(!seen.contains(&found), "{token} {job} reused a lookup");
+            seen.push(found);
+        }
+        assert_eq!(issuer.finish().len(), 3);
+        assert_eq!(other_issuer.finish().len(), 1);
+    }
+
+    /// A shared token inside the 60-second pre-expiry buffer is exchanged
+    /// again, and the fresh one replaces it; one still current is used as is.
+    #[test]
+    fn a_shared_token_near_its_expiry_is_exchanged_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = api_token_issuer(1);
+        let env = api_token_env(issuer.url());
+        let source = ApiTokenSource::Env {
+            token: "client-id:expiring".to_string(),
+            job: None,
+        };
+        let key = source.cache_key("ASPECT_API_TOKEN", &env.domain).unwrap();
+        let shared = || {
+            super::super::api_token_cache::lock(dir.path(), &key, Instant::now())
+                .unwrap()
+                .unwrap()
+        };
+        let unused = std::path::Path::new("unused");
+
+        let current = jwt_with_exp(Some(now() + 3600));
+        shared().write(Some(&current));
+        let found = look_up(&source, &env, dir.path(), unused).unwrap().unwrap();
+        assert_eq!(found.access_token, current, "read without an exchange");
+
+        forget_api_token_lookup();
+        shared().write(Some(&jwt_with_exp(Some(now() + 30))));
+        let fresh = look_up(&source, &env, dir.path(), unused).unwrap().unwrap();
+        assert_eq!(issuer.finish().len(), 1);
+        assert_eq!(shared().read(), Some(Some(fresh.access_token)));
+    }
+
+    /// A secret-store read still running at the deadline is killed, fails the
+    /// lookup, and leaves nothing shared for the job.
+    #[test]
+    fn a_secret_store_read_that_hangs_is_killed_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let agent = fake_agent(
+            dir.path(),
+            &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
+        );
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let budget = Duration::from_millis(500);
+        let source = ApiTokenSource::Buildkite {
+            job: Some("job-hangs".to_string()),
+        };
+        let env = api_token_env(UNREACHABLE.to_string());
+        let key = source.cache_key("ASPECT_API_TOKEN", UNREACHABLE).unwrap();
+
+        let (result, elapsed) = {
+            let cache = cache.clone();
+            run_bounded(budget, move || {
+                in_runtime(|| {
+                    lookup_api_token(
+                        "ASPECT_API_TOKEN",
+                        &source,
+                        &env,
+                        Some(&cache),
+                        agent.as_os_str(),
+                        Deadline::after(budget),
+                    )
+                })
+            })
+        };
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "reading ASPECT_API_TOKEN from the Buildkite secret store did not finish \
+                 within {budget:?}"
+            )
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH),
+            "the agent is still running"
+        );
+        let held = super::super::api_token_cache::lock(&cache, &key, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.read(), None, "a read out of time is not shared");
+    }
+
+    /// An exchange at an issuer that stops answering ends at the lookup's
+    /// deadline when that comes before the exchange's own timeout.
+    #[test]
+    fn an_api_token_exchange_ends_at_the_lookup_deadline() {
+        let issuer = StalledServer::start(false);
+        let dir = tempfile::tempdir().unwrap();
+        let env = api_token_env(issuer.url());
+        let budget = API_TOKEN_EXCHANGE_TIMEOUT / 3;
+        let cache = dir.path().to_path_buf();
+
+        let (result, elapsed) = run_bounded(budget, move || {
+            in_runtime(|| {
+                lookup_api_token(
+                    "ASPECT_API_TOKEN",
+                    &ApiTokenSource::Env {
+                        token: "client-id:stalled".to_string(),
+                        job: None,
+                    },
+                    &env,
+                    Some(&cache),
+                    std::ffi::OsStr::new("unused"),
+                    Deadline::after(budget),
+                )
+            })
+        });
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("API token exchange did not finish within {budget:?}")
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
+    }
+
+    /// A lookup waiting for another process's exchange of the same token
+    /// gives up at its deadline.
+    #[test]
+    fn a_lookup_waits_for_another_exchange_only_until_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = ApiTokenSource::Env {
+            token: "client-id:held".to_string(),
+            job: None,
+        };
+        let key = source.cache_key("ASPECT_API_TOKEN", UNREACHABLE).unwrap();
+        let _held = super::super::api_token_cache::lock(dir.path(), &key, Instant::now())
+            .unwrap()
+            .unwrap();
+        let budget = Duration::from_millis(300);
+        let cache = dir.path().to_path_buf();
+
+        let (result, elapsed) = run_bounded(budget, move || {
+            lookup_api_token(
+                "ASPECT_API_TOKEN",
+                &source,
+                &api_token_env(UNREACHABLE.to_string()),
+                Some(&cache),
+                std::ffi::OsStr::new("unused"),
+                Deadline::after(budget),
+            )
+        });
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("ASPECT_API_TOKEN: another process was still exchanging it after {budget:?}")
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn the_secret_store_answers_a_token_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let deadline = || Deadline::after(Duration::from_secs(5));
+        let read = |body: &str| {
+            let agent = fake_agent(dir.path(), body);
+            buildkite_secret(agent.as_os_str(), "ASPECT_API_TOKEN", deadline()).unwrap()
+        };
+
+        assert_eq!(
+            read("[ \"$*\" = 'secret get ASPECT_API_TOKEN' ] && echo ' id:secret '"),
+            Some("id:secret".to_string())
+        );
+        assert_eq!(read("echo id:secret; exit 1"), None, "not defined");
+        assert_eq!(read("exit 0"), None, "empty");
+        let missing = dir.path().join("missing");
+        assert_eq!(
+            buildkite_secret(missing.as_os_str(), "ASPECT_API_TOKEN", deadline()).unwrap(),
+            None,
+            "no agent"
+        );
+    }
+
+    /// The credential helper's first read of the store, which a keychain can
+    /// block, ends at the helper's deadline; a read that returns is passed on.
+    #[test]
+    fn a_store_read_that_blocks_ends_at_the_helper_deadline() {
+        let budget = Duration::from_millis(300);
+        let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+
+        let (result, elapsed) = run_bounded(budget, move || {
+            on_thread_by(
+                Deadline::after(budget),
+                "reading the stored credential",
+                move || {
+                    let _ = blocked.recv();
+                    Ok(())
+                },
+            )
+        });
+
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.starts_with(&format!(
+                "reading the stored credential did not finish within {budget:?}"
+            )),
+            "{error}"
+        );
+        assert!(elapsed >= budget, "took {elapsed:?}");
+        drop(unblock);
+
+        let read = on_thread_by(Deadline::after(budget), "reading", || Ok(7));
+        assert_eq!(read.unwrap(), 7);
     }
 }

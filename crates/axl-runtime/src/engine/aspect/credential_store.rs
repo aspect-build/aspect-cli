@@ -18,7 +18,8 @@
 //! the exchanged JWT, and a later step of the same job reads it back. A `0600`
 //! file on the job's filesystem survives between steps and is torn down with the
 //! job; persistence only needs to span steps within one job. (The
-//! `$ASPECT_API_TOKEN` env var is a separate in-memory path that never persists.)
+//! `$ASPECT_API_TOKEN` env var is a separate path that never writes here; its
+//! exchanged token is shared by the job's processes through `api_token_cache`.)
 //!
 //! Backend selection (`CredentialStore::resolve`): `$ASPECT_CREDENTIALS_FILE`
 //! forces the file backend at that path; otherwise the keyring is used when its
