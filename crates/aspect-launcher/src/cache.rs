@@ -16,8 +16,20 @@ impl AspectCache {
         AspectCache { root: root.clone() }
     }
 
+    /// The cache under `ASPECT_LAUNCHER_CACHE`, else the user's cache
+    /// directory, created if missing.
     pub fn default() -> Result<AspectCache> {
-        let aspect_data_dir = match std::env::var("ASPECT_LAUNCHER_CACHE") {
+        let cache = Self::locate()?;
+        fs::create_dir_all(&cache.root)
+            .into_diagnostic()
+            .wrap_err("unable to create `aspect` cache dir")?;
+        Ok(cache)
+    }
+
+    /// Where [`Self::default`] puts the cache, without creating it, for
+    /// callers that only read from it.
+    pub fn locate() -> Result<AspectCache> {
+        let root = match std::env::var("ASPECT_LAUNCHER_CACHE") {
             Ok(val) if !val.is_empty() => PathBuf::from(val).join("downloader"),
             _ => {
                 let Some(data_dir) = cache_dir() else {
@@ -26,11 +38,7 @@ impl AspectCache {
                 data_dir.join(PathBuf::from("aspect/launcher/downloader"))
             }
         };
-        fs::create_dir_all(&aspect_data_dir)
-            .into_diagnostic()
-            .wrap_err("unable to create `aspect` cache dir")?;
-
-        Ok(AspectCache::from(aspect_data_dir))
+        Ok(AspectCache::from(root))
     }
 
     pub fn tool_path(&self, tool_name: &str, tool_source: &str) -> PathBuf {

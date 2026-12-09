@@ -4,8 +4,8 @@
 //! launcher's version is there offline and before any CLI was downloaded. The
 //! CLI's version is the one pinned in `version.axl`; for an unpinned config,
 //! the release the launcher last resolved, which the next run may move past.
-//! The launcher's line comes first, as it always has, so a script reading the
-//! first line still gets the launcher.
+//! The launcher's line comes first, so a script reading the first line gets
+//! the launcher.
 
 use std::fs;
 use std::path::Path;
@@ -26,7 +26,7 @@ pub fn print() {
             &root_dir,
             dirs::home_dir().as_deref(),
             &config,
-            AspectCache::default().ok().as_ref(),
+            AspectCache::locate().ok().as_ref(),
         ),
         Err(err) => {
             eprintln!(
@@ -44,7 +44,9 @@ pub fn print() {
 /// Walks the sources in the order the download does, stopping at the first
 /// whose version can be told without fetching: a `local()` file that exists,
 /// or any `github()` or `http()` source. `cache` holds the tag an unpinned
-/// `github()` source last resolved; `None` reads as never resolved.
+/// `github()` source last resolved; `None` reads as never resolved. An
+/// unpinned `http()` URL with no `{version}` names its binary itself, so its
+/// version is unknown.
 fn cli_version(
     root_dir: &Path,
     home_dir: Option<&Path>,
@@ -91,15 +93,22 @@ fn cli_version(
                     None => "latest (not downloaded yet)".to_owned(),
                 };
             }
-            ToolSource::Http { .. } => {
+            ToolSource::Http { url, .. } => {
                 return match tool.version() {
                     Some(version) => pinned(version),
-                    None => format!("{launcher} (unpinned, follows the launcher)"),
+                    None if url.contains("{version}") => {
+                        format!("{launcher} (unpinned, follows the launcher)")
+                    }
+                    None => "unknown (unpinned http() source)".to_owned(),
                 };
             }
         }
     }
-    "unknown (no source configured)".to_owned()
+    if tool.sources().is_empty() {
+        "unknown (no source configured)".to_owned()
+    } else {
+        "unknown (no local source exists)".to_owned()
+    }
 }
 
 /// `path` as a user would type it: relative to the project root, else under
@@ -241,6 +250,44 @@ mod tests {
                 cargo_pkg_short_version()
             )
         );
+    }
+
+    #[test]
+    fn an_unpinned_http_source_without_a_version_placeholder_is_unknown() {
+        let fixture = Fixture::new(Some(
+            r#"version(sources = [http(url = "https://example.com/aspect-cli")])"#,
+        ));
+        assert_eq!(fixture.cli_version(), "unknown (unpinned http() source)");
+    }
+
+    /// A debug run keys its hint on the `-debug-` artifact, so the primary
+    /// binary's hint must not answer for it.
+    #[test]
+    fn a_debug_config_reads_the_debug_variants_hint() {
+        let fixture = Fixture::new(Some(r#"version(debug = True)"#));
+        let hint = |debug: bool| {
+            let artifact = ArtifactChoice::derived("aspect-cli", debug).name;
+            fixture
+                .cache()
+                .latest_tag_path("aspect-cli", "aspect-build", "aspect-cli", &artifact)
+        };
+        fs::create_dir_all(hint(false).parent().unwrap()).unwrap();
+        fs::write(hint(false), "v2026.48.3").unwrap();
+        assert_eq!(fixture.cli_version(), "latest (not downloaded yet)");
+
+        fs::write(hint(true), "v2026.49.1").unwrap();
+        assert_eq!(
+            fixture.cli_version(),
+            "2026.49.1 (latest when last checked)"
+        );
+    }
+
+    #[test]
+    fn only_missing_local_sources_is_unknown() {
+        let fixture = Fixture::new(Some(
+            r#"version("2026.47.12", sources = [local("bin/aspect")])"#,
+        ));
+        assert_eq!(fixture.cli_version(), "unknown (no local source exists)");
     }
 
     #[test]
