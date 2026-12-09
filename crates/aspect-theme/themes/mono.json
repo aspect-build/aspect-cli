@@ -3,7 +3,7 @@
   "family": "mono",
   "description": "No colour and no dim: bold, underline and reverse only. The full-screen console uses it under NO_COLOR (it needs reverse); elsewhere only ASPECT_THEME=mono selects it.",
   "appearance": "any",
-  "bazel": "shared",
+  "bazel_colors": "theme",
   "roles": {
     "text": "default",
     "muted": "none",

@@ -1669,7 +1669,10 @@ fn config_format_refused(output: &Output) -> bool {
 
 #[test]
 fn the_user_editor_beats_config_axl_and_loses_to_the_command_line_and_env() {
-    let zed = [(USER_CONFIG_JSON, r#"{"editor": "zed"}"#)];
+    let zed = [(
+        USER_CONFIG_JSON,
+        r#"{"settings": {"console": {"editor": "zed"}}}"#,
+    )];
     let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &[]);
     assert!(config_format_refused(&output), "no user config.json");
     let no_key = [(USER_CONFIG_JSON, r#"{"deployments": []}"#)];
@@ -1687,7 +1690,10 @@ fn the_user_editor_beats_config_axl_and_loses_to_the_command_line_and_env() {
         Some(0),
         "command line > editor: {err}"
     );
-    assert!(err.contains("\"bogus\" is not a hyperlink format"), "{err}");
+    assert!(
+        err.contains("\"bogus\" is not auto, none, an editor's name (vscode"),
+        "{err}"
+    );
 
     let env = [("ASPECT_FILE_HYPERLINK_FORMAT", "bogus")];
     let output = run_with_files("", &["check"], false, &env, &zed);
@@ -1698,7 +1704,10 @@ fn the_user_editor_beats_config_axl_and_loses_to_the_command_line_and_env() {
 
 #[test]
 fn an_invalid_user_editor_warns_and_falls_back_to_config_axl() {
-    let nope = [(USER_CONFIG_JSON, r#"{"editor": "nope"}"#)];
+    let nope = [(
+        USER_CONFIG_JSON,
+        r#"{"settings": {"console": {"editor": "nope"}}}"#,
+    )];
     let config = r#"ctx.features[Console].args.file_hyperlink_format = "zed""#;
     let output = run_with_files(config, &["check"], false, &[], &nope);
     let err = stderr(&output);
@@ -1709,7 +1718,7 @@ fn an_invalid_user_editor_warns_and_falls_back_to_config_axl() {
         .unwrap_or_else(|| panic!("no editor warning in:\n{err}"));
     assert!(warning.contains(".aspect/config.json"), "{warning}");
     assert!(
-        warning.contains("\"nope\" is not a hyperlink format"),
+        warning.contains("\"nope\" is not auto, none, an editor's name (vscode"),
         "{warning}"
     );
 
@@ -1724,7 +1733,10 @@ fn an_invalid_user_editor_warns_and_falls_back_to_config_axl() {
 #[test]
 fn a_repositorys_editor_is_a_default_under_the_users() {
     const REPO_CONFIG_JSON: &str = ".aspect/config.json";
-    let zed = [(REPO_CONFIG_JSON, r#"{"editor": "zed"}"#)];
+    let zed = [(
+        REPO_CONFIG_JSON,
+        r#"{"settings": {"console": {"editor": "zed"}}}"#,
+    )];
     let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &zed);
     assert!(!config_format_refused(&output), "repo editor > config.axl");
 
@@ -1738,8 +1750,14 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
     // The user's `editor` beats the repository's: an invalid repository one
     // under a valid user's is never read, so it neither warns nor fails.
     let both = [
-        (REPO_CONFIG_JSON, r#"{"editor": "nope"}"#),
-        (USER_CONFIG_JSON, r#"{"editor": "cursor"}"#),
+        (
+            REPO_CONFIG_JSON,
+            r#"{"settings": {"console": {"editor": "nope"}}}"#,
+        ),
+        (
+            USER_CONFIG_JSON,
+            r#"{"settings": {"console": {"editor": "cursor"}}}"#,
+        ),
     ];
     let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &both);
     assert!(!config_format_refused(&output), "user editor > repo editor");
@@ -1749,7 +1767,10 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
         stderr(&output)
     );
 
-    let nope = [(REPO_CONFIG_JSON, r#"{"editor": "nope"}"#)];
+    let nope = [(
+        REPO_CONFIG_JSON,
+        r#"{"settings": {"console": {"editor": "nope"}}}"#,
+    )];
     let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &nope);
     let err = stderr(&output);
     let warning = err
@@ -1763,12 +1784,12 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
     // A repository's data file names an editor, never a URL template, which
     // stays the user's.
     for refused in ["myeditor://{path}"] {
-        let json = format!(r#"{{"editor": "{refused}"}}"#);
+        let json = format!(r#"{{"settings": {{"console": {{"editor": "{refused}"}}}}}}"#);
         let repo = [(REPO_CONFIG_JSON, json.as_str())];
         let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &repo);
         let err = stderr(&output);
         assert!(
-            err.contains("a repository's config.json takes auto, none or an editor's name"),
+            err.contains("a URL template belongs in your own ~/.aspect/config.json"),
             "{refused}: {err}"
         );
         assert!(
@@ -1786,8 +1807,11 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
     // A file:// format is no one's: from either file it warns, naming the
     // file, and falls through to config.axl.
     for refused in ["file", "kitty"] {
-        let json = format!(r#"{{"editor": "{refused}"}}"#);
-        for (file, kind) in [(REPO_CONFIG_JSON, "repo"), (USER_CONFIG_JSON, "user")] {
+        let json = format!(r#"{{"settings": {{"console": {{"editor": "{refused}"}}}}}}"#);
+        for (file, kind, shown) in [
+            (REPO_CONFIG_JSON, "repo", REPO_CONFIG_JSON),
+            (USER_CONFIG_JSON, "user", "~/.aspect/config.json"),
+        ] {
             let files = [(file, json.as_str())];
             let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &files);
             let err = stderr(&output);
@@ -1795,7 +1819,7 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
                 .lines()
                 .find(|l| l.contains("WARNING") && l.contains("\"editor\""))
                 .unwrap_or_else(|| panic!("{kind} {refused}: no editor warning in:\n{err}"));
-            assert!(warning.contains(file), "{warning}");
+            assert!(warning.contains(shown), "{warning}");
             assert!(warning.contains("a file:// link"), "{warning}");
             assert!(
                 config_format_refused(&output),
@@ -1933,10 +1957,31 @@ fn answer_keeps_a_passing_runs_mid_run_tips() {
     let err = without_colour(&stderr(&output));
     assert!(err.contains("TIP[reply-mid]"), "{err}");
     assert!(err.contains("TIP[reply-late]"), "{err}");
-    assert!(err.contains("--tips:silence="), "{err}");
+    assert!(
+        err.contains("TIP[tips-hint]")
+            && err.contains("`aspect settings add tips.silence reply-mid`"),
+        "the hint, naming the tip shown: {err}"
+    );
     assert!(!err.contains("reply-tip"), "{err}");
     assert!(!err.contains("reply-late-end"), "{err}");
     assert!(!err.contains("Passed"), "{err}");
+}
+
+/// On CI no developer's `~/.aspect/config.json` is read, so the hint leads
+/// with the command that silences the tip it names in the repository's
+/// `.aspect/config.json`, to commit, then gives the flag for one run.
+#[test]
+fn the_hint_on_ci_names_the_repositorys_ways() {
+    let output = run_with_env("", &["reply", "--mid-tip"], false, &[("CI", "true")]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    assert!(
+        err.contains(
+            "TIP[tips-hint] note: Silence tip `reply-mid` for everyone with `aspect settings add --repo tips.silence reply-mid` and commit `.aspect/config.json`, or for one run pass `--tips:silence=reply-mid`; see https://aspect.build/go/cli-tips-silence"
+        ),
+        "{err}"
+    );
+    assert!(!err.contains("for yourself"), "{err}");
 }
 
 /// The preset a run renders with, each step of the precedence over the next:

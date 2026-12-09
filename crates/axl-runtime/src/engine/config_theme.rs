@@ -5,7 +5,7 @@
 //!
 //! ```python
 //! def config(ctx: ConfigContext):
-//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel = "shared")
+//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme")
 //!     ctx.theme.roles({"accent": "#FF8A3D"})
 //!     ctx.theme.roles({"error": 160}, appearance = "light")
 //!     ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -13,7 +13,7 @@
 //!
 //! Each call is recorded for the layer of the file that made it, a later call
 //! of the same file winning, and the run's theme is resolved again once every
-//! config has run. A bad `appearance` or `bazel` is a warning naming the file
+//! config has run. A bad `appearance` or `bazel_colors` is a warning naming the file
 //! and is left out; a bad role or theme is reported when the theme is
 //! resolved, the same way. Nothing here fails a config.
 
@@ -89,14 +89,14 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
     /// Pick the theme: `name`, a family (`aspect`, `high-contrast`,
     /// `colorblind`, `ansi`, `mono`, or one defined with `define` or a
     /// theme file) or a variant (`aspect-light`); `appearance`, `auto`,
-    /// `light` or `dark`; `bazel`, `shared` (Bazel's labels take the theme's
-    /// colours) or `tool` (Bazel's own). Each is optional, and the user's
+    /// `light` or `dark`; `bazel_colors`, `theme` (Bazel's labels take the
+    /// theme's colours) or `bazel` (Bazel's own). Each is optional, and the user's
     /// `~/.aspect/config.json` overrides each.
     fn select<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] name: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] appearance: NoneOr<&str>,
-        #[starlark(require = named, default = NoneOr::None)] bazel: NoneOr<&str>,
+        #[starlark(require = named, default = NoneOr::None)] bazel_colors: NoneOr<&str>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         with_layer(eval, "ctx.theme.select", |layer, source| {
@@ -107,13 +107,15 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
             if let Some(a) = appearance.into_option() {
                 match aspect_theme::Appearance::parse_setting(&text(a)) {
                     Ok(a) => layer.appearance = Some(a),
-                    Err(e) => crate::diag::warn(&format!("theme: {source}: {e}; ignoring it")),
+                    Err(e) => crate::diag::warn(&format!("{source} appearance: {e}; ignoring it")),
                 }
             }
-            if let Some(b) = bazel.into_option() {
-                match aspect_theme::Bazel::parse(&text(b)) {
-                    Ok(b) => layer.bazel = Some(b),
-                    Err(e) => crate::diag::warn(&format!("theme: {source}: {e}; ignoring it")),
+            if let Some(b) = bazel_colors.into_option() {
+                match aspect_theme::BazelColors::parse(&text(b)) {
+                    Ok(b) => layer.bazel_colors = Some(b),
+                    Err(e) => {
+                        crate::diag::warn(&format!("{source} bazel_colors: {e}; ignoring it"))
+                    }
                 }
             }
         })?;
@@ -181,7 +183,7 @@ mod tests {
 def _impl(ctx):
     t = ctx.std.theme
     i = t.info()
-    got = [i["name"], i["bazel"], t.params("accent"), t.params("error"), t.params("label.error"), t.params("tip.label")]
+    got = [i["name"], i["bazel_colors"], t.params("accent"), t.params("error"), t.params("label.error"), t.params("tip.label")]
     if got != WANT:
         fail("got " + repr(got) + " want " + repr(WANT))
     return 0
@@ -201,12 +203,12 @@ t = task(implementation = _impl)
     #[test]
     fn a_config_axl_selects_overrides_and_defines() {
         let result = run(
-            r#"["team-dark", "tool", "38;5;208", "38;5;196", "1;38;5;196", "1;38;5;208"]"#,
+            r#"["team-dark", "bazel", "38;5;208", "38;5;196", "1;38;5;196", "1;38;5;208"]"#,
             r#"
 def config(ctx):
     ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
     ctx.theme.define("team-light", {"extends": "aspect-light"})
-    ctx.theme.select(name = "team", appearance = "auto", bazel = "tool")
+    ctx.theme.select(name = "team", appearance = "auto", bazel_colors = "bazel")
     ctx.theme.roles({"error": 160})
     ctx.theme.roles({"error": 196}, appearance = "dark")
     ctx.theme.roles({"error": 88}, appearance = "light")
@@ -218,10 +220,10 @@ def config(ctx):
     #[test]
     fn a_bad_setting_warns_and_a_bad_call_fails_only_that_call() {
         let result = run(
-            r#"["aspect-dark", "shared", "38;5;75", "38;5;203", "1;38;5;203", "1;38;5;75"]"#,
+            r#"["aspect-dark", "theme", "38;5;75", "38;5;203", "1;38;5;203", "1;38;5;75"]"#,
             r#"
 def config(ctx):
-    ctx.theme.select(appearance = "dim", bazel = "off")
+    ctx.theme.select(appearance = "dim", bazel_colors = "off")
     ctx.theme.roles({"error": "purple"})
 "#,
         );

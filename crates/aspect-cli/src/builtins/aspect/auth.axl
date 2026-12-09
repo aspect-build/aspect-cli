@@ -1,8 +1,9 @@
 load("./private/lib/aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./private/lib/aspect_endpoint_auth.axl", "login_hint")
-load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels", "join_and")
+load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels")
 load("./private/lib/environment.axl", "error", "info", "warn")
 load("./private/lib/prompt.axl", "prompt_choice")
+load("./private/lib/text.axl", "join_series")
 
 def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCredentials | None:
     """Log in to `deployment` through the browser: its localhost callback, or a
@@ -190,7 +191,7 @@ def _print_default_usage_hint(summary, others: int = 0):
     print("")
     if caps:
         subject = "Aspect Cloud's" if summary.builtin else "the default deployment's"
-        print("A task on CI uses " + subject + " " + join_and(caps) + " with no flag;")
+        print("A task on CI uses " + subject + " " + join_series(caps) + " with no flag;")
         print("off CI, pass --remote (e.g. `aspect build --remote`) to use them.")
         if summary.exec:
             print("Remote execution is opt-in: use --remote=exec to enable it.")
@@ -229,7 +230,7 @@ def _print_configured_usage_hint(summary):
     print("")
     print("Pass " + flag + " to a task (e.g. `aspect build " + flag + "`)")
     if caps:
-        print("to use this deployment's " + join_and(caps) + ".")
+        print("to use this deployment's " + join_series(caps) + ".")
         if summary.exec:
             print("Remote execution is opt-in: use --remote=exec to enable it.")
     else:

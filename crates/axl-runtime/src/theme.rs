@@ -6,10 +6,11 @@
 //! with the higher on top ([`aspect_theme::Layer`]):
 //!
 //! 1. `ASPECT_THEME`, a theme or family name for this run.
-//! 2. The user's `~/.aspect/config.json`: `theme` (a name; a selection
-//!    `{"name", "appearance", "bazel", "roles"}`; or a theme written in
-//!    place, with `extends`), `appearance` (`auto`, `light`, `dark`), `bazel`
-//!    (`shared`, `tool`), `color_depth` (`auto`, 24, 256, 16, 0) and `themes`.
+//! 2. The user's `~/.aspect/config.json`, under `"settings"`
+//!    (`crate::config_json::theme`): `theme`, a name or an object of `name`,
+//!    `appearance` (`auto`, `light`, `dark`), `bazel_colors` (`theme`,
+//!    `bazel`), `color_depth` (`auto`, 24, 256, 16, 0) and `roles`, or a
+//!    theme written in place, with `extends`; and `themes`.
 //! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
 //! 4. The repository's `.aspect/config.axl`, the same way.
@@ -37,7 +38,7 @@
 //! Problems with any of it are warnings naming their source, each printed
 //! once; none fails a run.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -184,7 +185,7 @@ impl AxlLayers {
         [&self.user, &self.repo].iter().all(|l| {
             l.theme.is_none()
                 && l.appearance.is_none()
-                && l.bazel.is_none()
+                && l.bazel_colors.is_none()
                 && l.roles.is_empty()
                 && l.themes.is_empty()
         })
@@ -333,6 +334,9 @@ pub fn refresh(inputs: &Inputs, axl: &AxlLayers, slot: &ThemeSlot) {
         }
     };
     warn_once(&palette, warnings);
+    // The theme is resolved: what the config files hold that nothing reads
+    // can be said now.
+    crate::config_json::flush_warnings();
 }
 
 /// Print the warnings of the process's first resolution that nothing has
@@ -347,6 +351,7 @@ pub fn flush_warnings() {
     if let Some(pending) = pending.filter(|p| !p.is_empty()) {
         warn_once(&of_process(), pending);
     }
+    crate::config_json::flush_warnings();
 }
 
 /// The terminal's background, now the terminal has said it (the full-screen
@@ -407,31 +412,17 @@ pub fn shown(env: &crate::engine::store::Env, show_colour: Option<bool>) -> Arc<
     Arc::new(resolve_with(&env.theme_inputs.coloured(), &axl).0)
 }
 
-/// Marks a warning about the user's `config.json` as a whole, worded as
-/// every reader of the file words it (`crate::config_json::object`).
-const WHOLE_FILE: &str = "\u{1}config.json\u{1}";
-
 /// Print each of `warnings` that has not been printed yet, styled with
-/// `palette`, not the process's: this runs while that is being resolved. One
-/// about the whole `config.json` ([`WHOLE_FILE`]) is as the file's other
-/// readers print it, once among them (`crate::config_json::first_time`).
+/// `palette`, not the process's: this runs while that is being resolved.
+/// Each is printed once a run (`crate::config_json::not_yet_warned`); what
+/// is wrong with `config.json`'s shape the run prints itself
+/// (`crate::config_json::queue_warning`).
 fn warn_once(palette: &Palette, warnings: Vec<String>) {
-    static PRINTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let Ok(mut printed) = PRINTED.lock() else {
-        return;
-    };
-    let printed = printed.get_or_insert_with(HashSet::new);
     let palette = crate::color::console_supports_color().then_some(palette);
     for w in warnings {
-        if !printed.insert(w.clone()) {
-            continue;
+        if crate::config_json::not_yet_warned(&w) {
+            crate::diag::emit_with(crate::diag::Severity::Warning, palette, &w);
         }
-        let text = match w.strip_prefix(WHOLE_FILE) {
-            Some(w) if crate::config_json::first_time(w) => w.to_owned(),
-            Some(_) => continue,
-            None => format!("theme: {w}"),
-        };
-        crate::diag::emit_with(crate::diag::Severity::Warning, palette, &text);
     }
 }
 
@@ -471,28 +462,37 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     }
     let mut warnings = Vec::new();
     const SOURCE: &str = "~/.aspect/config.json";
+    // What is wrong with the file's shape is the run's to print, once, with
+    // every other reader's (`crate::config_json::queue_warning`).
     let keys = match &inputs.home {
-        Some(home) => crate::config_json::theme(&home.join(".aspect").join("config.json"))
-            .unwrap_or_else(|e| {
-                warnings.push(format!("{WHOLE_FILE}{e}; ignoring it"));
+        Some(home) => {
+            let path = home.join(".aspect").join("config.json");
+            crate::config_json::theme(&path).unwrap_or_else(|e| {
+                crate::config_json::queue_warning(crate::config_json::Warning {
+                    path,
+                    breaks_at: Some(crate::config_json::ShapeBreak::File),
+                    text: format!("{e}; ignoring it"),
+                });
                 Default::default()
-            }),
+            })
+        }
         None => Default::default(),
     };
-    warnings.extend(keys.warnings.iter().cloned());
+    for w in &keys.warnings {
+        crate::config_json::queue_warning(w.clone());
+    }
     let color_depth = keys.color_depth.as_ref().and_then(|v| {
         aspect_theme::parse_depth(v)
-            .map_err(|e| warnings.push(format!("{SOURCE} {e}; ignoring it")))
+            .map_err(|e| {
+                warnings.push(format!(
+                    "{SOURCE} {}: {e}; ignoring it",
+                    aspect_theme::spelled_setting("theme.color_depth")
+                ))
+            })
             .ok()
     });
-    let user_json = Layer::from_config_json(
-        SOURCE,
-        keys.theme.as_ref(),
-        keys.appearance.as_ref(),
-        keys.bazel.as_ref(),
-        keys.themes,
-        &mut warnings,
-    );
+    let user_json =
+        Layer::from_config_json(SOURCE, keys.theme.as_ref(), keys.themes, &mut warnings);
     let dir = inputs
         .home
         .as_ref()
@@ -706,16 +706,16 @@ mod tests {
     }
 
     #[test]
-    fn config_json_chooses_family_appearance_depth_and_bazel() {
+    fn config_json_chooses_family_appearance_depth_and_bazel_colors() {
         let dir = home(
-            r#"{"theme": "colorblind", "appearance": "light", "color_depth": 16, "bazel": "tool"}"#,
+            r#"{"settings": {"theme": {"name": "colorblind", "appearance": "light", "color_depth": 16, "bazel_colors": "bazel"}}}"#,
         );
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), never);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(p.theme().name, "colorblind-light");
         assert!(!p.theme().follows_terminal, "a forced appearance is known");
         assert_eq!(p.depth(), Some(Depth::Ansi16));
-        assert_eq!(p.bazel(), aspect_theme::Bazel::Tool);
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Bazel);
         let (p, _) = resolve(
             ON,
             env(&[("ASPECT_THEME", "high-contrast-dark")]),
@@ -731,7 +731,7 @@ mod tests {
 
     #[test]
     fn a_user_family_from_theme_files() {
-        let dir = home(r#"{"theme": "night"}"#);
+        let dir = home(r#"{"settings": {"theme": "night"}}"#);
         for (variant, accent) in [("dark", "#ff0000"), ("light", "#0000ff")] {
             std::fs::write(
                 dir.path().join(format!(".aspect/themes/night-{variant}.json")),
@@ -749,17 +749,20 @@ mod tests {
 
     #[test]
     fn bad_config_values_warn_and_fall_back() {
-        let dir =
-            home(r#"{"theme": "nope", "appearance": "dim", "bazel": "off", "color_depth": 8}"#);
+        let dir = home(
+            r#"{"settings": {"theme": {"name": "nope", "appearance": "dim", "bazel_colors": "off", "color_depth": 8}}}"#,
+        );
         let (p, w) = resolve(ON, env(&[("COLORFGBG", "15;0")]), Some(dir.path()), never);
         assert_eq!(p.theme().name, "aspect-dark");
         assert_eq!(p.depth(), Some(Depth::Ansi256));
-        assert_eq!(p.bazel(), aspect_theme::Bazel::Shared);
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Theme);
         assert_eq!(w.len(), 4, "{w:?}");
+        // What is wrong with the file is the run's to print, with every
+        // reader's (`crate::config_json::queue_warning`), not the theme's.
         let dir = home("[]");
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), no_system);
         assert_eq!(p.theme().name, "aspect-dark");
-        assert!(w[0].contains("is not a JSON object"), "{w:?}");
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]
@@ -832,7 +835,7 @@ mod layer_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"theme": {"roles": {"accent": 201}}}"#,
+            r#"{"settings": {"theme": {"roles": {"accent": 201}}}}"#,
         )
         .unwrap();
         let axl = AxlLayers {
@@ -882,7 +885,7 @@ mod layer_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"themes": {"team-dark": {"extends": "ansi"}}}"#,
+            r#"{"settings": {"themes": {"team-dark": {"extends": "ansi"}}}}"#,
         )
         .unwrap();
         let mut repo = axl_layer(".aspect/config.axl ctx.theme", Some("team"), json!({}));
@@ -979,7 +982,7 @@ mod background_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"appearance": "light"}"#,
+            r#"{"settings": {"theme": {"appearance": "light"}}}"#,
         )
         .unwrap();
         let forced = inputs(&[TERM], Some(home.path()));

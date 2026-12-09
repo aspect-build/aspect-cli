@@ -7,6 +7,8 @@ Currently:
     with thousands-separated count.
   - `truncate_for_title(text, max_len)` — word-boundary truncation with a
     `…` suffix, for status-surface titles.
+  - `join_series(items, conjunction, comma_before_conjunction)` - a list as
+    a sentence lists it (`a, b and c`).
   - `join_url(base, segment)` — single-slash URL join.
   - `display_width(s)` — the columns a terminal draws `s` in.
   - `utf8_len(s)` — `s`'s length in UTF-8 bytes (`len` counts characters).
@@ -106,6 +108,16 @@ def truncate_for_title(text, max_len = SUBJECT_TITLE_MAX):
     if last_space > max_len // 2:
         return window[:last_space] + "…"
     return window + "…"
+
+def join_series(items: list, conjunction: str = "and", comma_before_conjunction: bool = False) -> str:
+    """Lists `items` as a sentence does: `a`, `a and b`, `a, b and c` for
+    `conjunction` `and`; empty for none. `comma_before_conjunction` gives
+    `a, and b` and `a, b, and c`, one comma after each item but the last, for
+    a list of parenthesized entries."""
+    if len(items) < 2:
+        return "".join(items)
+    last = (", " if comma_before_conjunction else " ") + conjunction + " "
+    return ", ".join(items[:-1]) + last + items[-1]
 
 def join_url(base: str, segment: str) -> str:
     """Join `base` + `segment` with exactly one slash, tolerating a trailing slash on

@@ -993,9 +993,9 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     /// than Bazel wrote is cut to that width. In plain lines the stages never
     /// see that area.
     ///
-    /// Colours are the theme's, not a stage's to change: with the theme's
-    /// `bazel` setting `shared` (the default), Bazel's labels and progress are
-    /// recoloured before any stage runs, so a `pattern` matching Bazel's own
+    /// Colours are the theme's, not a stage's to change: with the
+    /// `theme.bazel_colors` setting `theme` (the default), Bazel's labels and
+    /// progress are recoloured before any stage runs, so a `pattern` matching Bazel's own
     /// codes (`\x1b[35mWARNING`) sees the theme's instead. Set colours by
     /// overriding roles (`ctx.theme.roles` in a `config.axl`, `"theme":
     /// {"roles": …}` in `~/.aspect/config.json`; see `docs/themes.md`).

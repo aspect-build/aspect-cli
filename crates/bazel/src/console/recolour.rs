@@ -1,5 +1,5 @@
 //! Bazel's own colours in the theme's `bazel.*` roles, when the theme's
-//! `bazel` setting is `shared` ([`aspect_theme::Bazel`]): the colour Bazel
+//! `bazel_colors` setting is `theme` ([`aspect_theme::BazelColors`]): the colour Bazel
 //! opens a message's label with (`ERROR:`, `WARNING:`, `INFO:`, `DEBUG:`, and
 //! a test's `FAIL:`, `TIMEOUT:`, `PASSED:`, `FLAKY:`), its end-of-build
 //! status (the curses row's `INFO:` and `FAILED:`, and the `INFO:` of its
@@ -111,10 +111,10 @@ pub struct BazelColours {
 }
 
 impl BazelColours {
-    /// The roles of `palette`, None when its `bazel` setting is `tool` or it
+    /// The roles of `palette`, None when its `bazel_colors` setting is `bazel` or it
     /// writes no SGR at all: Bazel's colours then pass as Bazel wrote them.
     pub fn of(palette: &aspect_theme::Palette) -> Option<BazelColours> {
-        if palette.bazel() == aspect_theme::Bazel::Tool || palette.depth().is_none() {
+        if palette.bazel_colors() == aspect_theme::BazelColors::Bazel || palette.depth().is_none() {
             return None;
         }
         let role = |name: &str| palette.sgr(name);
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn tool_mode_recolours_nothing() {
         let mut theme = Theme::aspect_dark();
-        theme.bazel = Some(aspect_theme::Bazel::Tool);
+        theme.bazel_colors = Some(aspect_theme::BazelColors::Bazel);
         assert_eq!(
             BazelColours::of(&Palette::new(theme, Some(Depth::Ansi256), false)),
             None

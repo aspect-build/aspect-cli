@@ -14,22 +14,29 @@ feature handle with a stable load path symmetric to the other features:
         ctx.features[Tips].enabled = False
 
 That silences a tip for everyone in the repository. To silence one for
-yourself alone, add its id to your `~/.aspect/config.json`:
+yourself alone, run `aspect settings add tips.silence <id>`. It adds the id
+to the `tips.silence` setting in your `~/.aspect/config.json`:
 
-    {"tips": {"silence": ["remote-miss", "terminal-app-links"]}}
+    {"settings": {"tips": {"silence": ["remote-miss", "terminal-app-links"]}}}
 
-`silence_tip` and `unsilence_tip` in `lib/tips.axl` write it, rewriting
-the file as JSON with two-space indents, its keys kept in order. A
-repository's `.aspect/config.json` may hold a `tips.silence` list too. A tip is silenced
-by the union of every list: `--tips:silence` (repeated for several ids, a
-comma being no separator; it joins `config.axl`'s rather than replacing
-it), `config.axl`, and both `config.json` files. The `config.axl` files are
-the exception: they run in turn and each assigns `silence`, so a
-`~/.aspect/config.axl`'s list replaces the repository's `config.axl`'s
-rather than joining it. A `tips` value of the wrong shape is a warning and
-is ignored. An id that is empty or holds whitespace or a comma, from any
-source, is a warning (once) and silences nothing; the list's other ids
-still count.
+`aspect settings remove tips.silence <id>` takes it back, and `aspect
+settings show` shows every silenced id with where each silence comes from
+(`user_config`, `repo_config`, `config_axl` or `flag`). With `--repo`, both
+write the repository's `.aspect/config.json` instead, to commit for
+everyone. The terminal's last tip, `tips-hint`, gives that command for the
+first tip the run printed that is still unsilenced, ready to copy; on CI,
+which reads no developer's `~/.aspect/config.json`, it gives the `--repo`
+command and the `--tips:silence` flag instead. The file is rewritten as
+JSON with two-space indents, its keys kept in order. Only the list under
+`"settings"` is read. A tip is silenced by the union of every list:
+`--tips:silence` (repeated for several ids, a comma being no separator; it
+joins `config.axl`'s rather than replacing it), `config.axl`, and both
+`config.json` files. The `config.axl` files are the exception: they run in
+turn and each assigns `silence`, so a `~/.aspect/config.axl`'s list
+replaces the repository's `config.axl`'s rather than joining it. A `tips`
+value of the wrong shape is a warning and is ignored. An id that is empty
+or holds whitespace or a comma, from any source, is a warning (once) and
+silences nothing; the list's other ids still count.
 
 The authoring API (`add_tip`, severities, surfaces, the `tip_suggestion`
 hook) is on `@aspect//tips.axl`. Internal modules load the feature

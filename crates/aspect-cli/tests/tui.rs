@@ -17,7 +17,7 @@
 //!   says why it is ignored for a task that needs the terminal, or where
 //!   the TUI cannot take the terminal; a bad value is a usage error; the
 //!   `--tui=false` keeps a bare `aspect` printing the help, and the
-//!   user's `"tui": "auto"` leaves a task that keeps no history or writes
+//!   user's `console.tui` set to `auto` leaves a task that keeps no history or writes
 //!   for a program to run plainly, once; `--output=json` is a program's only for a task
 //!   that takes `--output`; `__tui` cannot be typed.
 //! - the TUI on a pseudo-terminal, read through `vt100`: opening on the
@@ -1220,7 +1220,7 @@ t = task(implementation = _impl, summary = "x")
     }
 }
 
-/// The user's `"tui": "auto"` leaves a task that keeps no history,
+/// The user's `console.tui` set to `auto` leaves a task that keeps no history,
 /// and a run whose output is a program's (`--output=json`), to run
 /// plainly, saying nothing, and once only. `--tui` typed with
 /// `--output=json` says why it is ignored.
@@ -1239,7 +1239,7 @@ t = task(implementation = _impl, summary = "x", args = {"output": args.string(de
     );
     std::fs::write(
         dir.path().join("home/.aspect/config.json"),
-        r#"{"tui": "auto"}"#,
+        r#"{"settings": {"console": {"tui": "auto"}}}"#,
     )
     .expect("config.json");
     let ran = dir.path().join("ran.txt");
@@ -1341,7 +1341,7 @@ hand = task(implementation = _impl, summary = "x", args = {"fail": args.boolean(
 }
 
 /// A bare `aspect` prints the help with `--tui=false`, whatever the
-/// user's `"tui"`, saying nothing of the TUI; where `--tui` meets a
+/// user's `console.tui`, saying nothing of the TUI; where `--tui` meets a
 /// terminal the TUI cannot take, after saying why; and a bare `aspect` on
 /// a terminal that cannot take it, or with a task file that did not load,
 /// after a line saying why, but off a terminal, where it says nothing.
@@ -1384,7 +1384,7 @@ fn a_bare_aspect_prints_the_help_where_tui_does_not_open() {
     assert!(out.contains("programmable task runner"), "{out}");
     std::fs::write(
         dir.path().join("home/.aspect/config.json"),
-        r#"{"tui": "auto"}"#,
+        r#"{"settings": {"console": {"tui": "auto"}}}"#,
     )
     .expect("config.json");
     let (out, _) = on_a_pty(dir.path(), &["--tui=false"], (100, 30), &[]);
@@ -1972,7 +1972,7 @@ fn outcomes(dir: &std::path::Path) -> Vec<String> {
 
 /// A bare `aspect` on a person's terminal opens the TUI's pane on
 /// the alternate screen at once, the title bar at its top and the prompt
-/// in its box at its foot, whatever the user's `"tui"`; Ctrl+D
+/// in its box at its foot, whatever the user's `console.tui`; Ctrl+D
 /// leaves with 0, as does Ctrl+C twice at an empty prompt, the main
 /// screen given back last.
 #[test]
@@ -2017,7 +2017,7 @@ fn a_bare_aspect_opens_tui() {
     for mode in ["off", "auto"] {
         std::fs::write(
             dir.path().join("home/.aspect/config.json"),
-            format!(r#"{{"tui": "{mode}"}}"#),
+            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
         )
         .expect("config.json");
         let mut s = Session::start(dir.path(), &[], &[]);
@@ -2035,8 +2035,8 @@ fn recap(written: &str) -> String {
 }
 
 /// `--tui`, before the task or after it, opens the TUI with the command
-/// running in the pane, as does a command alone under the user's `"tui":
-/// "auto"`; a small task stays there (no run view). Once it ended,
+/// running in the pane, as does a command alone under the user's
+/// `console.tui` set to `auto`; a small task stays there (no run view). Once it ended,
 /// Ctrl+D leaves with that run's code, its command and how it ended
 /// written to the scrollback. After `--` it is the task's own argument. A
 /// command alone runs plainly by default (`"off"`), and under `"auto"`
@@ -2050,7 +2050,11 @@ fn tui_runs_the_command_and_exits_with_its_code() {
         (&["--tui", "lines", "--code=3"][..], "off"),
         (&["lines", "--code=3"][..], "auto"),
     ] {
-        std::fs::write(&config, format!(r#"{{"tui": "{mode}"}}"#)).expect("config.json");
+        std::fs::write(
+            &config,
+            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
+        )
+        .expect("config.json");
         let mut s = Session::start(dir.path(), args, &[]);
         s.wait_for("line 2 of the run", 30);
         s.wait_for("Failed lines task (exit 3)", 30);
@@ -2063,6 +2067,10 @@ fn tui_runs_the_command_and_exits_with_its_code() {
         s.keys("\x04");
         let (code, written) = s.exit(30);
         assert_eq!(code, Some(3), "{args:?}: {written}");
+        assert!(
+            written.contains("\x1b[?1049h"),
+            "{args:?} under {mode:?}: the alternate screen taken: {written:?}"
+        );
         let after = recap(&written);
         assert!(after.contains("aspect lines --code=3"), "{after:?}");
         assert!(after.contains("└ ✗ exit 3 · "), "{after:?}");
@@ -2079,7 +2087,11 @@ fn tui_runs_the_command_and_exits_with_its_code() {
         (&["lines", "--code=0"][..], "off"),
         (&["lines", "--code=0", "--tui=false"][..], "auto"),
     ] {
-        std::fs::write(&config, format!(r#"{{"tui": "{mode}"}}"#)).expect("config.json");
+        std::fs::write(
+            &config,
+            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
+        )
+        .expect("config.json");
         let (out, code) = on_a_pty(dir.path(), args, (100, 30), &[]);
         assert!(!out.contains("\x1b[?1049h"), "{args:?} {mode}: {out}");
         assert_eq!(code, Some(0), "{args:?} {mode}: {out}");

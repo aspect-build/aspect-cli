@@ -190,20 +190,23 @@ fn a_child_inherits_and_overrides_one_role_whole() {
 #[test]
 fn settings_inherit_unless_the_child_sets_them() {
     let lib = library(json!({
-        "quiet": {"extends": "aspect-dark", "bazel": "tool", "follow_terminal": ["error"]},
+        "quiet": {"extends": "aspect-dark", "bazel_colors": "bazel", "follow_terminal": ["error"]},
         "child": {"extends": "quiet"},
-        "loud": {"extends": "quiet", "bazel": "shared"},
-        "bad": {"extends": "aspect-dark", "bazel": "off", "follow_terminal": "error"},
+        "loud": {"extends": "quiet", "bazel_colors": "theme"},
+        "bad": {"extends": "aspect-dark", "bazel_colors": "off", "follow_terminal": "error"},
     }));
     let child = lib.load("child").unwrap();
-    assert_eq!(child.bazel, Some(Bazel::Tool));
+    assert_eq!(child.bazel_colors, Some(BazelColors::Bazel));
     assert_eq!(child.follow_terminal, ["error"]);
-    assert_eq!(lib.load("loud").unwrap().bazel, Some(Bazel::Shared));
+    assert_eq!(
+        lib.load("loud").unwrap().bazel_colors,
+        Some(BazelColors::Theme)
+    );
     let bad = lib.load("bad").unwrap();
-    assert_eq!(bad.bazel, Some(Bazel::Shared), "_base's");
+    assert_eq!(bad.bazel_colors, Some(BazelColors::Theme), "_base's");
     assert_eq!(bad.warnings.len(), 2, "{:?}", bad.warnings);
     assert!(
-        bad.warnings[0].contains("\"shared\" or \"tool\""),
+        bad.warnings[0].contains("\"bazel_colors\": \"off\" is neither theme nor bazel"),
         "{:?}",
         bad.warnings
     );
@@ -273,7 +276,7 @@ fn invalid_values_warn_and_keep_the_parents() {
         "error": "purple",
         "warning": {"fg": "yellow", "blink": true},
         "success": 999,
-        "bazel.warning": "tool",
+        "bazel.warning": "bazel",
         "acent": "red",
         "label.eror": "red",
         "go.command": "@highlight",
@@ -284,7 +287,7 @@ fn invalid_values_warn_and_keep_the_parents() {
         "role \"error\": \"purple\" is not a colour",
         "unknown style key \"blink\"",
         "0-255",
-        "role \"bazel.warning\": \"tool\" is not a colour",
+        "role \"bazel.warning\": \"bazel\" is not a colour",
         "\"acent\" is not a role; did you mean \"accent\"?",
         "\"label.eror\" is not a role; did you mean \"label.error\"?",
     ] {
@@ -557,17 +560,23 @@ fn an_unknown_name_falls_back_to_the_default_family_with_a_warning() {
 }
 
 #[test]
-fn the_bazel_setting() {
-    assert_eq!(DEFAULT_BAZEL, Bazel::Shared);
-    assert_eq!(Palette::aspect_dark(Depth::Ansi256).bazel(), Bazel::Shared);
-    let mut theme = Theme::aspect_dark();
-    theme.bazel = Some(Bazel::Tool);
+fn the_bazel_colors_setting() {
+    assert_eq!(DEFAULT_BAZEL_COLORS, BazelColors::Theme);
     assert_eq!(
-        Palette::new(theme, Some(Depth::Ansi256), false).bazel(),
-        Bazel::Tool
+        Palette::aspect_dark(Depth::Ansi256).bazel_colors(),
+        BazelColors::Theme
     );
-    assert_eq!(Bazel::parse(&json!("tool")), Ok(Bazel::Tool));
-    assert!(Bazel::parse(&json!("bazel")).is_err());
+    let mut theme = Theme::aspect_dark();
+    theme.bazel_colors = Some(BazelColors::Bazel);
+    assert_eq!(
+        Palette::new(theme, Some(Depth::Ansi256), false).bazel_colors(),
+        BazelColors::Bazel
+    );
+    assert_eq!(BazelColors::parse(&json!("bazel")), Ok(BazelColors::Bazel));
+    assert_eq!(BazelColors::parse(&json!("theme")), Ok(BazelColors::Theme));
+    for old in ["shared", "tool"] {
+        assert!(BazelColors::parse(&json!(old)).is_err(), "{old}");
+    }
 }
 
 #[test]
@@ -671,6 +680,9 @@ fn config_values() {
     assert_eq!(parse_depth(&json!(16)), Ok(Some(Some(Depth::Ansi16))));
     assert_eq!(parse_depth(&json!(0)), Ok(Some(None)));
     assert!(parse_depth(&json!(8)).is_err());
+    assert_eq!(parse_depth(&json!("256")), Ok(Some(Some(Depth::Ansi256))));
+    assert!(parse_depth(&json!("8")).is_err());
+    assert!(parse_depth(&json!("dim")).is_err());
     assert_eq!(Appearance::parse_setting(&json!("auto")), Ok(None));
     assert_eq!(
         Appearance::parse_setting(&json!("light")),
@@ -791,7 +803,7 @@ fn overrides_by_appearance_and_on_an_unknown_background() {
         &mut || DARK,
     );
     assert!(
-        bad.warnings[0].contains("\"roles.dark\" must be an object"),
+        bad.warnings[0].contains("\"roles.dark\": \"red\" is not an object of roles"),
         "{:?}",
         bad.warnings
     );
@@ -851,65 +863,53 @@ fn custom_themes_and_families_from_every_source() {
 #[test]
 fn config_json_layers_in_every_shape() {
     let mut warnings = Vec::new();
-    let from = |theme: Value,
-                appearance: Option<Value>,
-                bazel: Option<Value>,
-                warnings: &mut Vec<String>| {
+    let from = |theme: Value, warnings: &mut Vec<String>| {
         Layer::from_config_json(
             "~/.aspect/config.json",
             Some(&theme),
-            appearance.as_ref(),
-            bazel.as_ref(),
             BTreeMap::new(),
             warnings,
         )
     };
-    let named = from(
-        json!("colorblind"),
-        Some(json!("light")),
-        Some(json!("tool")),
-        &mut warnings,
-    );
+    let named = from(json!("colorblind"), &mut warnings);
     assert_eq!(named.theme, Some(json!("colorblind")));
-    assert_eq!(named.appearance, Some(Some(Appearance::Light)));
-    assert_eq!(named.bazel, Some(Bazel::Tool));
+    assert_eq!(named.appearance, None);
     let selection = from(
-        json!({"name": "aspect", "appearance": "dark", "bazel": "shared", "roles": {"error": 196}}),
-        Some(json!("light")),
-        None,
+        json!({"name": "aspect", "appearance": "dark", "bazel_colors": "bazel", "roles": {"error": 196}}),
         &mut warnings,
     );
     assert_eq!(selection.theme, Some(json!("aspect")));
-    assert_eq!(
-        selection.appearance,
-        Some(Some(Appearance::Dark)),
-        "the selection's own wins"
-    );
-    assert_eq!(selection.bazel, Some(Bazel::Shared));
+    assert_eq!(selection.appearance, Some(Some(Appearance::Dark)));
+    assert_eq!(selection.bazel_colors, Some(BazelColors::Bazel));
     assert_eq!(selection.roles.get("error"), Some(&json!(196)));
-    let only_roles = from(json!({"roles": {"error": 196}}), None, None, &mut warnings);
+    let only_roles = from(json!({"roles": {"error": 196}}), &mut warnings);
     assert_eq!(only_roles.theme, None, "overrides for the default family");
     let inline = from(
         json!({"extends": "aspect-dark", "roles": {"accent": 1}}),
-        None,
-        None,
         &mut warnings,
     );
     assert!(matches!(inline.theme, Some(Value::Object(_))));
     assert!(warnings.is_empty(), "{warnings:?}");
     from(
-        json!({"name": 3, "roles": [], "colour": 1}),
-        Some(json!("dim")),
-        Some(json!("x")),
+        json!({"name": 3, "roles": [], "colour": 1, "appearance": "dim", "bazel_colors": "x"}),
         &mut warnings,
     );
-    assert_eq!(warnings.len(), 5, "{warnings:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|w| w.starts_with("~/.aspect/config.json \"")),
-        "{warnings:?}"
+    assert_eq!(
+        warnings.len(),
+        4,
+        "the unknown key is config.json's reader's: {warnings:?}"
     );
+    for said in [
+        r#"~/.aspect/config.json "settings"."theme"."name": 3 is not a theme or family name"#,
+        r#"~/.aspect/config.json "settings"."theme"."roles": [] is not an object of roles"#,
+        r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+        r#"~/.aspect/config.json "settings"."theme"."bazel_colors": "x" is neither theme nor bazel; ignoring it"#,
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.starts_with(said)),
+            "{said}: {warnings:?}"
+        );
+    }
 }
 
 #[test]
@@ -1128,5 +1128,177 @@ fn text_on_the_cursor_and_a_chosen_row_reads() {
             "{name} {role}: {:.2}",
             contrast(fg, bg)
         );
+    }
+}
+
+#[test]
+fn merged_roles_merge_each_appearance_role_by_role() {
+    let lower = json!({"info": 1, "dark": {"error": 2, "accent": 3}});
+    let higher = json!({"info": 4, "dark": {"error": 5}, "light": {"error": 6}});
+    let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
+    assert_eq!(
+        Value::Object(merged),
+        json!({"info": 4, "dark": {"error": 5, "accent": 3}, "light": {"error": 6}})
+    );
+    // A higher flat role lays over a lower bucket's; a bad value is none.
+    let lower = json!({"dark": {"error": 160}, "accent": 1});
+    let higher = json!({"error": 46, "accent": "no-such-colour"});
+    let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
+    assert_eq!(Value::Object(merged), json!({"accent": 1, "error": 46}));
+    // References in a chain are taken, as `select` takes them.
+    let chain = json!({"go.a": "@error", "go.b": "@go.a", "go.c": "@go.b", "info": "@go.a"});
+    let merged = merged_roles([chain.as_object().unwrap()]);
+    assert_eq!(Value::Object(merged), chain);
+    // A reference to a broken reference is broken too, as `select` has it.
+    let broken = json!({"go.a": "@nope", "go.b": "@go.a"});
+    assert_eq!(
+        Value::Object(merged_roles([broken.as_object().unwrap()])),
+        json!({})
+    );
+    // A reference to a role nothing has is none, as `select` reverts it.
+    let config_axl = json!({"accent": 1});
+    let config_json = json!({"accent": "@nope", "info": "@accent"});
+    let merged = merged_roles([
+        config_axl.as_object().unwrap(),
+        config_json.as_object().unwrap(),
+    ]);
+    assert_eq!(
+        Value::Object(merged),
+        json!({"accent": 1, "info": "@accent"})
+    );
+}
+
+/// `select` over the layers merged into one lays the roles as `select`
+/// over the layers does: flat roles and `dark`/`light` buckets mixed both
+/// ways, bad values among them, under either appearance.
+#[test]
+fn select_over_merged_roles_is_select_over_the_layers() {
+    let lib = Library::default();
+    // Plugin roles set flat alone, so their references make no cycle and
+    // run through no bucket: `go.target` to a colour or a reference to a
+    // theme's role, `go.cmd` to anything but a broken reference
+    // (`@go.target` only once a layer so far set `go.target`), and
+    // `go.chain` to `@go.cmd`, so a reference may reach a theme's role
+    // three steps on.
+    let roles = [
+        "error",
+        "accent",
+        "info",
+        "notarole",
+        "go.cmd",
+        "go.target",
+        "go.chain",
+    ];
+    let values = [
+        json!(160),
+        json!("#00FF00"),
+        json!(46),
+        json!("no-such-colour"),
+        // References: to a theme's role that names none, to no role, and
+        // to a role a layer may set.
+        json!("@muted"),
+        json!("@notarole"),
+        json!("@go.target"),
+    ];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..600 {
+        let mut layers = Vec::new();
+        // Whether a lower layer set `go.target` to a value it takes.
+        let mut target_below = false;
+        for _ in 0..1 + next(3) {
+            let mut map = serde_json::Map::new();
+            // Up to eight entries, so a layer often holds a whole chain.
+            for _ in 0..next(9) {
+                let role = roles[next(roles.len())];
+                let value = values[next(values.len())].clone();
+                if role == "go.chain" {
+                    map.insert(role.into(), json!("@go.cmd"));
+                    continue;
+                }
+                if role == "go.cmd" {
+                    // Never a broken reference, which `select` lays and
+                    // then takes back, a corner `merged_roles` leaves: so
+                    // `@go.target` only once a layer so far set it.
+                    let reaches = target_below || map.contains_key("go.target");
+                    let broken =
+                        value == json!("@notarole") || (value == json!("@go.target") && !reaches);
+                    if !broken {
+                        map.insert(role.into(), value);
+                    }
+                    continue;
+                }
+                if role == "go.target" {
+                    // A reference it may take reaches a theme's role: no
+                    // cycle, no broken link.
+                    if value.as_str().is_none_or(|v| {
+                        v != "@go.target" && v != "@notarole" && v != "no-such-colour"
+                    }) {
+                        map.insert(role.into(), value);
+                    }
+                    continue;
+                }
+                match next(4) {
+                    0 => {
+                        map.insert(role.into(), value);
+                    }
+                    // An appearance's roles of no shape `select` takes.
+                    3 => {
+                        map.insert("dark".into(), json!(5));
+                    }
+                    pick => {
+                        let bucket = if pick == 1 { "dark" } else { "light" };
+                        let entry = map.entry(bucket).or_insert_with(|| json!({}));
+                        if let Some(bucket) = entry.as_object_mut() {
+                            bucket.insert(role.into(), value);
+                        }
+                    }
+                }
+            }
+            target_below |= map.contains_key("go.target");
+            layers.push(map);
+        }
+        // `select` takes the highest layer first.
+        let separate: Vec<Layer> = layers
+            .iter()
+            .rev()
+            .map(|m| layer("l", None, Value::Object(m.clone())))
+            .collect();
+        let merged = merged_roles(layers.iter());
+        let one = [layer("l", None, Value::Object(merged.clone()))];
+        // Nothing merged is a value `select` refuses: each laid alone (a
+        // reference, which needs what it names, aside) lays with no warning.
+        for (key, value) in &merged {
+            let alone: Vec<Value> = match value {
+                Value::Object(bucket) if key == "dark" || key == "light" => bucket
+                    .iter()
+                    .map(|(r, v)| json!({key.clone(): {r.clone(): v.clone()}}))
+                    .collect(),
+                _ => vec![json!({key.clone(): value.clone()})],
+            };
+            let reference = |v: &Value| v.to_string().contains("\"@");
+            for roles in alone.into_iter().filter(|r| !reference(r)) {
+                for seen in [DARK, LIGHT] {
+                    let laid = select(None, &[layer("l", None, roles.clone())], &lib, &mut || seen);
+                    assert!(laid.warnings.is_empty(), "{roles}: {:?}", laid.warnings);
+                }
+            }
+        }
+        for seen in [DARK, LIGHT] {
+            let a = select(None, &separate, &lib, &mut || seen);
+            let b = select(None, &one, &lib, &mut || seen);
+            for role in roles {
+                assert_eq!(
+                    params(&a, role, 24),
+                    params(&b, role, 24),
+                    "{role} under {seen:?}: {layers:?} merged {merged:?}"
+                );
+            }
+        }
     }
 }

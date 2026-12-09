@@ -179,8 +179,8 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// `family` (`aspect`, or None), `appearance` (`dark`, `light` or
     /// `any`), `background` (`dark` or `light` when the terminal's is known,
     /// else None), `follows_terminal` (whether the background is unknown, so
-    /// its status roles take the terminal's own colours), `bazel` (`shared`
-    /// or `tool`), `hyperlinks` (whether the terminal opens OSC 8 links),
+    /// its status roles take the terminal's own colours), `bazel_colors`
+    /// (`theme` or `bazel`), `hyperlinks` (whether the terminal opens OSC 8 links),
     /// `syntax_theme` (a syntect theme name, or None) and `roles` (every
     /// role name).
     fn info<'v>(
@@ -195,10 +195,7 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "appearance": theme.appearance.name(),
             "background": theme.background.map(|a| a.name()),
             "follows_terminal": theme.follows_terminal,
-            "bazel": match palette.bazel() {
-                aspect_theme::Bazel::Shared => "shared",
-                aspect_theme::Bazel::Tool => "tool",
-            },
+            "bazel_colors": palette.bazel_colors().name(),
             "hyperlinks": palette.hyperlinks(),
             "syntax_theme": theme.syntax_theme,
             "roles": theme.roles().collect::<Vec<_>>(),
@@ -385,8 +382,8 @@ _ERROR = theme.sgr("label.error")
 
 def _impl(ctx):
     i = ctx.std.theme.info()
-    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel"], i["hyperlinks"], "bazel.status.success" in i["roles"]]
-    want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "shared", False, True]"#,
+    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel_colors"], i["hyperlinks"], "bazel.status.success" in i["roles"]]
+    want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "theme", False, True]"#,
             true,
             &[("TERM", "xterm-256color")],
         );

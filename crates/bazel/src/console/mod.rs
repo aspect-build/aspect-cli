@@ -29,7 +29,7 @@
 //! collapser folds then does not depend on which feature added its stage
 //! first. A pipeline with a stage that hides lines ends with a
 //! [`report::Summary`] of them. Before every stage, a pipeline that shows
-//! colour, with a theme whose `bazel` setting is `shared`, recolours Bazel's
+//! colour, with a theme whose `bazel_colors` setting is `theme`, recolours Bazel's
 //! own labels and progress ([`recolour`]), so each stage, a user's
 //! `rewrite` included, sees the theme's colours. Each record is classified
 //! from Bazel's bytes before the chain runs, so what a stage knows of a
@@ -999,8 +999,8 @@ mod tests {
     }
 
     /// Bazel's labels take the theme's colours only where colour is asked
-    /// for and shown, and pass through untouched when the theme's `bazel`
-    /// setting is `tool`.
+    /// for and shown, and pass through untouched when the theme's `bazel_colors`
+    /// setting is `bazel`.
     #[test]
     fn bazels_colours_are_recoloured_only_where_colour_is_shown() {
         let input = b"\x1b[35mWARNING: \x1b[0mdeprecated\n\x1b[32m[1 / 2]\x1b[0m Compiling\n";
@@ -1025,7 +1025,7 @@ mod tests {
         );
         config.strip_colour = false;
         let mut theme = aspect_theme::Theme::aspect_dark();
-        theme.bazel = Some(aspect_theme::Bazel::Tool);
+        theme.bazel_colors = Some(aspect_theme::BazelColors::Bazel);
         config.palette = Some(Arc::new(aspect_theme::Palette::new(
             theme,
             Some(aspect_theme::Depth::Ansi256),
@@ -1041,7 +1041,7 @@ mod tests {
     /// The whole chain under a theme that is not the default: recolouring
     /// runs first, so a user's `rewrite` sees the theme's codes, and the
     /// stages that tell Bazel's messages apart still collapse its warnings
-    /// and recap its error; in `tool` mode Bazel's codes reach them as today.
+    /// and recap its error; with `bazel_colors` `bazel`, Bazel's codes reach them as today.
     #[test]
     fn the_chain_runs_on_the_themes_colours_and_still_knows_bazels_messages() {
         let input = b"\x1b[35mWARNING: \x1b[0ma 1\n\x1b[35mWARNING: \x1b[0ma 2\n\x1b[35mWARNING: \x1b[0ma 3\n\x1b[31m\x1b[1mERROR: \x1b[0mboom\n";
@@ -1062,7 +1062,7 @@ mod tests {
             );
             config.colour = true;
             let mut theme = aspect_theme::Theme::builtin("high-contrast-dark").unwrap();
-            theme.bazel = Some(bazel);
+            theme.bazel_colors = Some(bazel);
             config.palette = Some(Arc::new(aspect_theme::Palette::new(
                 theme,
                 Some(aspect_theme::Depth::Ansi256),
@@ -1070,35 +1070,38 @@ mod tests {
             )));
             config
         };
-        let shared = forwarded(&config(aspect_theme::Bazel::Shared), input);
+        let themed_out = forwarded(&config(aspect_theme::BazelColors::Theme), input);
         assert!(
-            shared.contains("\x1b[1;38;5;221mWARNING: \x1b[0ma 1\n"),
-            "{shared:?}"
+            themed_out.contains("\x1b[1;38;5;221mWARNING: \x1b[0ma 1\n"),
+            "{themed_out:?}"
         );
-        assert!(!shared.contains("a 2"), "collapsed: {shared:?}");
+        assert!(!themed_out.contains("a 2"), "collapsed: {themed_out:?}");
         assert!(
-            shared.contains("\x1b[1;38;5;210mERROR: \x1b[0m(themed) boom"),
-            "{shared:?}"
-        );
-        assert!(
-            !shared.contains("(raw)"),
-            "Bazel's own codes are gone: {shared:?}"
+            themed_out.contains("\x1b[1;38;5;210mERROR: \x1b[0m(themed) boom"),
+            "{themed_out:?}"
         );
         assert!(
-            shared.contains("── Error recap (1) ──\n  ERROR: (themed) boom"),
-            "recapped: {shared:?}"
+            !themed_out.contains("(raw)"),
+            "Bazel's own codes are gone: {themed_out:?}"
         );
-        assert!(shared.contains("Aspect hid 2 console lines"), "{shared:?}");
-        let tool = forwarded(&config(aspect_theme::Bazel::Tool), input);
         assert!(
-            tool.contains("\x1b[35mWARNING: \x1b[0m(raw) a 1\n"),
-            "{tool:?}"
+            themed_out.contains("── Error recap (1) ──\n  ERROR: (themed) boom"),
+            "recapped: {themed_out:?}"
         );
-        assert!(!tool.contains("a 2"), "collapsed: {tool:?}");
-        assert!(!tool.contains("(themed)"), "{tool:?}");
         assert!(
-            tool.contains("── Error recap (1) ──\n  ERROR: boom"),
-            "recapped: {tool:?}"
+            themed_out.contains("Aspect hid 2 console lines"),
+            "{themed_out:?}"
+        );
+        let bazel_out = forwarded(&config(aspect_theme::BazelColors::Bazel), input);
+        assert!(
+            bazel_out.contains("\x1b[35mWARNING: \x1b[0m(raw) a 1\n"),
+            "{bazel_out:?}"
+        );
+        assert!(!bazel_out.contains("a 2"), "collapsed: {bazel_out:?}");
+        assert!(!bazel_out.contains("(themed)"), "{bazel_out:?}");
+        assert!(
+            bazel_out.contains("── Error recap (1) ──\n  ERROR: boom"),
+            "recapped: {bazel_out:?}"
         );
     }
 

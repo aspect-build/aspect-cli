@@ -52,7 +52,7 @@ use super::template::json_to_minijinja;
 ///   whatever the layout args say, a typed `template_preset` included.
 /// - **Links**: what a link to a file opens is set for the process
 ///   (`file_hyperlink_format`, see `crate::out::set_link_format`) whether or
-///   not the feature is enabled. `config_editor` is the `editor` of the
+///   not the feature is enabled. `config_editor` is the `console.editor` of the
 ///   user's `~/.aspect/config.json`, else of the repository's
 ///   `.aspect/config.json` (`crate::out::config_link_format`); it beats a
 ///   `config.axl`'s arg and loses to the command line and the environment.
@@ -162,23 +162,39 @@ pub fn from_feature_args(
 /// What a link to a file opens, `None` for `auto` (`LinkFormat::auto`):
 /// the `file_hyperlink_format` arg typed on the command line, else `env`
 /// (`ASPECT_FILE_HYPERLINK_FORMAT`, see `crate::out::env_link_format`), else
-/// `config` (the `editor` of the user's `~/.aspect/config.json`, else of the
+/// `config` (the `console.editor` of the user's `~/.aspect/config.json`, else of the
 /// repository's `.aspect/config.json`, see `crate::out::config_link_format`),
 /// else the arg a `config.axl` set, else `auto`. Fails on an invalid arg or
-/// `env`; an invalid `editor` was warned about and reaches here as unset.
+/// `env`; an invalid `console.editor` was warned about and reaches here as unset.
+/// Records the typed and configured args (`crate::out::set_link_args`).
 fn file_hyperlink_format(
     args: &Arguments<'_>,
     env: Option<Result<Option<bazel::console::links::LinkFormat>, String>>,
     config: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Result<Option<bazel::console::links::LinkFormat>, String> {
+    let text = |v: Value| v.unpack_str().map(str::to_owned);
+    crate::out::set_link_args(crate::out::LinkArgs {
+        flag: args
+            .is_explicit_key("file_hyperlink_format")
+            .then(|| args.get("file_hyperlink_format").and_then(text))
+            .flatten(),
+        config_axl: args
+            .configured_value("file_hyperlink_format")
+            .and_then(text),
+    });
     let arg = || match args
         .get("file_hyperlink_format")
         .and_then(|v| v.unpack_str())
     {
-        None | Some("auto") => Ok(None),
-        Some(value) => bazel::console::links::LinkFormat::parse(value)
-            .map(Some)
-            .map_err(|e| format!("Console file_hyperlink_format: {e}")),
+        None => Ok(None),
+        // One wording for a bad value wherever it is given
+        // (`crate::out::parse_link_format`).
+        Some(value) => crate::out::parse_link_format(value, false).map_err(|e| {
+            format!(
+                "Console file_hyperlink_format: {e}{}",
+                crate::suggest::did_you_mean(value, crate::out::link_format_names())
+            )
+        }),
     };
     if args.is_explicit_key("file_hyperlink_format") {
         return arg();

@@ -2,7 +2,7 @@
   "name": "_base",
   "description": "Every theme's root: the theme-level settings, the derived roles (each defined from a core role) and ANSI defaults for the core roles. Not selectable; a theme without `extends` extends this.",
   "appearance": "any",
-  "bazel": "shared",
+  "bazel_colors": "theme",
   "follow_terminal": ["muted", "subtle", "success", "warning", "error", "tip.important", "selection", "hover", "input", "chosen", "cursor", "search.match"],
   "roles": {
     "text": "default",

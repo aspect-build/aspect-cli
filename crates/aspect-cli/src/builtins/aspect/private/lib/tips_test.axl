@@ -41,6 +41,7 @@ Run with:
 """
 
 load("./ansi.axl", "ansi")
+load("./settings.axl", "setting_in", "settings_command_line")
 load(
     "./tips.axl",
     "AspectApiTokenHost",
@@ -95,6 +96,7 @@ load(
     "tip_shows_on",
     "tip_to_payload",
     "tips",
+    "tips_enabled",
     "unsilence_tip",
 )
 
@@ -128,17 +130,17 @@ def _test_an_undone_silence_gives_the_tip_back(ctx):
     _reset(ctx)
     add_tip(ctx, id = "a", severity = TIP_WARNING, title = "T", body = "B")
     add_tip(ctx, id = "b", severity = TIP_WARNING, title = "T", body = "B")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
     _eq("silenced: not stored", _ids(tips._inspect_for_test(ctx)), ["b"])
-    tips._set_silenced_from_for_test(ctx, "a", "user", False)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
     _eq("undone: back where it was", _ids(tips._inspect_for_test(ctx)), ["a", "b"])
 
     # Two silences undone in the order they were made: each back in place.
     add_tip(ctx, id = "c", severity = TIP_WARNING, title = "T", body = "B")
-    tips._set_silenced_from_for_test(ctx, "a", "user", True)
-    tips._set_silenced_from_for_test(ctx, "b", "user", True)
-    tips._set_silenced_from_for_test(ctx, "a", "user", False)
-    tips._set_silenced_from_for_test(ctx, "b", "user", False)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "b", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
+    tips._set_silenced_from_for_test(ctx, "b", SILENCED_BY_USER, False)
     _eq("two undone, the original order", _ids(tips._inspect_for_test(ctx)), ["a", "b", "c"])
 
 def _test_add_tip_dedup(ctx):
@@ -204,8 +206,8 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
     stand in for both, so no real home or repository is read."""
     dir = ctx.std.fs.mkdtemp(prefix = "aspect-tips-merge")
     user, repo = dir + "/user.json", dir + "/repo.json"
-    ctx.std.fs.write(user, json.encode({"editor": "zed", "tips": {"silence": ["u", "both"]}}))
-    ctx.std.fs.write(repo, json.encode({"tips": {"silence": ["both", "r"]}}))
+    ctx.std.fs.write(user, json.encode({"settings": {"console": {"editor": "zed"}, "tips": {"silence": ["u", "both"]}}}))
+    ctx.std.fs.write(repo, json.encode({"settings": {"tips": {"silence": ["both", "r"]}}}))
     found = ctx.aspect.tips.config_silence(user = user, repo = repo)
     _eq("merge", silence_sources(["f", "u", "fc"], ["c", "fc"], found), {
         "f": [SILENCED_BY_FLAG],
@@ -228,7 +230,7 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
     _eq("the flag's comma: repeat the flag", "repeat the flag" in warnings[0], True)
     _eq("config.axl's comma: split the item", "split it into list items" in warnings[1] and "repeat" not in warnings[1], True)
 
-    ctx.std.fs.write(repo, json.encode({"tips": {"silence": "r"}}))
+    ctx.std.fs.write(repo, json.encode({"settings": {"tips": {"silence": "r"}}}))
     found = ctx.aspect.tips.config_silence(user = user, repo = repo)
     _eq("an invalid repo file adds nothing", silence_sources([], [], found), {
         "u": [SILENCED_BY_USER],
@@ -237,6 +239,20 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
     _eq("it warns, naming the file", repo in found.warnings[0] and "ignoring it" in found.warnings[0], True)
     again = ctx.aspect.tips.config_silence(user = user, repo = repo)
     _eq("once", again.warnings, [])
+
+def _test_the_released_tips_api(ctx):
+    """`ctx.aspect.tips.silence` and `unsilence` write the `tips.silence`
+    setting under `"settings"`, and `config_silence` reads it back from
+    there alone."""
+    dir = ctx.std.fs.mkdtemp(prefix = "aspect-tips-api")
+    path = dir + "/config.json"
+    _eq("silence", ctx.aspect.tips.silence(["a", "b"], path = path), None)
+    _eq("under settings", json.decode(ctx.std.fs.read_to_string(path)), {"settings": {"tips": {"silence": ["a", "b"]}}})
+    _eq("unsilence", ctx.aspect.tips.unsilence("a", path = path), None)
+    _eq("read back", ctx.aspect.tips.config_silence(user = path, repo = "").user, ["b"])
+    _eq("a bad id", "is not a tip id" in ctx.aspect.tips.silence("x y", path = path), True)
+    ctx.std.fs.write(path, json.encode({"tips": {"silence": ["legacy"]}}))
+    _eq("the top level not read", ctx.aspect.tips.config_silence(user = path, repo = "").user, [])
 
 def _test_silence_tip_writes_the_users_file(ctx):
     """`silence_tip` adds an id to the file (created with its directory),
@@ -248,35 +264,34 @@ def _test_silence_tip_writes_the_users_file(ctx):
     path = dir + "/home/.aspect/config.json"
     add_tip(ctx, id = "noisy", severity = TIP_INFO, title = "T", body = "B")
     _eq("silence", silence_tip(ctx, "noisy", path = path), None)
-    _eq("written", json.decode(ctx.std.fs.read_to_string(path)), {"tips": {"silence": ["noisy"]}})
+    _eq("written", json.decode(ctx.std.fs.read_to_string(path)), {"settings": {"tips": {"silence": ["noisy"]}}})
     _eq("its stored tips dropped", tips._inspect_for_test(ctx), [])
     add_tip(ctx, id = "noisy", severity = TIP_INFO, title = "T", body = "B")
     _eq("and later ones", tips._inspect_for_test(ctx), [])
     _eq("silenced from the user's file", silenced_tips(ctx), {"noisy": [SILENCED_BY_USER]})
     _eq("idempotent", silence_tip(ctx, "noisy", path = path), None)
 
-    ctx.std.fs.write(path, json.encode({"editor": "zed", "deployments": [], "tips": {"silence": ["noisy"]}}))
+    ctx.std.fs.write(path, json.encode({"deployments": [], "settings": {"console": {"editor": "zed"}, "tips": {"silence": ["noisy"]}}}))
     _eq("another", silence_tip(ctx, "other", path = path), None)
     _eq("other keys kept", json.decode(ctx.std.fs.read_to_string(path)), {
-        "editor": "zed",
         "deployments": [],
-        "tips": {"silence": ["noisy", "other"]},
+        "settings": {"console": {"editor": "zed"}, "tips": {"silence": ["noisy", "other"]}},
     })
     _eq("unsilence", unsilence_tip(ctx, "noisy", path = path), None)
-    _eq("removed", json.decode(ctx.std.fs.read_to_string(path))["tips"]["silence"], ["other"])
+    _eq("removed", json.decode(ctx.std.fs.read_to_string(path))["settings"]["tips"]["silence"], ["other"])
     add_tip(ctx, id = "noisy", severity = TIP_INFO, title = "T", body = "B")
     _eq("shows again", _ids(tips._inspect_for_test(ctx)), ["noisy"])
     _eq("unsilence of nothing", unsilence_tip(ctx, "noisy", path = path), None)
 
     _eq("a list", silence_tip(ctx, ["l1", "l2"], path = path), None)
-    _eq("in one write", json.decode(ctx.std.fs.read_to_string(path))["tips"]["silence"], ["other", "l1", "l2"])
+    _eq("in one write", json.decode(ctx.std.fs.read_to_string(path))["settings"]["tips"]["silence"], ["other", "l1", "l2"])
     _eq("both silenced in the task", [id for id in silenced_tips(ctx) if id.startswith("l")], ["l1", "l2"])
     _eq("a bad id in a list", "is not a tip id" in silence_tip(ctx, ["l3", "a b"], path = path), True)
-    _eq("writes none of it", json.decode(ctx.std.fs.read_to_string(path))["tips"]["silence"], ["other", "l1", "l2"])
+    _eq("writes none of it", json.decode(ctx.std.fs.read_to_string(path))["settings"]["tips"]["silence"], ["other", "l1", "l2"])
     _eq("nor silences it in the task", "l3" in silenced_tips(ctx), False)
     _eq("a bad id", "is not a tip id" in silence_tip(ctx, "a b", path = path), True)
     ctx.std.fs.write(path, "[]")
-    _eq("a file it cannot keep", "not writing it" in silence_tip(ctx, "x", path = path), True)
+    _eq("a file it cannot keep", "nothing written" in silence_tip(ctx, "x", path = path), True)
     _eq("left as it was", ctx.std.fs.read_to_string(path), "[]")
     _reset(ctx)
 
@@ -869,10 +884,42 @@ def _test_terminal_format(_):
     _eq("coloured", ansi.strip(terminal_tip_lines("x", TIP_IMPORTANT, "T", "", True)[0]), "TIP[x] 📌 important: T")
     _eq("more", terminal_more_line("x", TIP_WARNING, "T", 3), "TIP[x] 🟡 warning: 3 more; the last: T")
     _eq("now", terminal_now_line("x", TIP_INFO, "T"), "TIP[x] 💬 note: now: T")
-    _eq("hint", [ansi.strip(l) for l in terminal_hint_lines()], [
-        "TIP[tips-hint] 💬 note: Silence a tip with `--tips:silence=<id>` (e.g. `--tips:silence=tips-hint`) or in `.aspect/config.axl`, or just for you in `~/.aspect/config.json`; see https://aspect.build/go/cli-tips-silence",
+    _eq("hint", [ansi.strip(l) for l in terminal_hint_lines(id = "remote-miss")], [
+        "TIP[tips-hint] 💬 note: Silence tip `remote-miss` for yourself with `aspect settings add tips.silence remote-miss`, or for everyone with `aspect settings add --repo tips.silence remote-miss`; see https://aspect.build/go/cli-tips-silence",
     ])
-    _eq("its path a word to type", ansi.unlinked(".aspect/config.axl") in terminal_hint_lines()[0], True)
+    _eq("hint, no id given: its own", "`aspect settings add tips.silence tips-hint`" in terminal_hint_lines()[0], True)
+    _eq("hint, an id quoted to paste", "`aspect settings add tips.silence 'a$b'`" in terminal_hint_lines(id = "a$b")[0], True)
+    _eq("hint on CI: the repository's ways, for everyone", [ansi.strip(l) for l in terminal_hint_lines(id = "m1", on_ci = True)], [
+        "TIP[tips-hint] 💬 note: Silence tip `m1` for everyone with `aspect settings add --repo tips.silence m1` and commit `.aspect/config.json`, or for one run pass `--tips:silence=m1`; see https://aspect.build/go/cli-tips-silence",
+    ])
+    _eq("hint on CI: its file a word to type", ansi.unlinked(".aspect/config.json") in terminal_hint_lines(on_ci = True)[0], True)
+    _eq("hint on CI is not for yourself", "for yourself" in terminal_hint_lines(id = "m1", on_ci = True)[0], False)
+    _eq("hint on CI, the flag quoted to paste", "`'--tips:silence=a$b'`" in terminal_hint_lines(id = "a$b", on_ci = True)[0], True)
+    _eq("hint for an id after --: the whole --repo command", "or for everyone with `aspect settings add --repo tips.silence -- -dash`" in terminal_hint_lines(id = "-dash")[0], True)
+    _eq("hint on CI, the id after --", "`aspect settings add --repo tips.silence -- -dash`" in terminal_hint_lines(id = "-dash", on_ci = True)[0], True)
+
+def _test_setting_in(_):
+    """A setting's value as the file holds it, so `unset` tells what it
+    removed from what another writer changed meanwhile."""
+    before = json.encode({"settings": {"theme": 5, "console": {"tui": "auto"}}})
+    _eq("a theme of no shape", setting_in(before, "theme"), 5)
+    _eq("a field of it", setting_in(before, "theme.appearance"), None)
+    _eq("a grouped key", setting_in(before, "console.tui"), "auto")
+    _eq("the shorthand is the name", setting_in(json.encode({"settings": {"theme": "ansi"}}), "theme.name"), "ansi")
+    _eq("an object's field", setting_in(json.encode({"settings": {"theme": {"appearance": "dark"}}}), "theme.appearance"), "dark")
+    after = json.encode({"settings": {"theme": 5, "console": {"tui": "off"}, "tips": {"silence": ["x"]}}})
+    _eq("another writer's change is not this key's", setting_in(before, "theme") == setting_in(after, "theme"), True)
+    _eq("no file", setting_in(None, "theme"), None)
+    _eq("not JSON", setting_in("{", "theme"), None)
+
+def _test_settings_command_line(_):
+    """The command a person pastes: a value the shell would split or expand
+    quoted, and one that starts with `-` after `--`."""
+    _eq("plain", settings_command_line("add", "tips.silence", "remote-miss"), "aspect settings add tips.silence remote-miss")
+    _eq("a leading dash after --", settings_command_line("remove", "tips.silence", "-dash"), "aspect settings remove tips.silence -- -dash")
+    _eq("a space quoted", settings_command_line("add", "tips.silence", "my tip"), "aspect settings add tips.silence 'my tip'")
+    _eq("--repo before the key", settings_command_line("set", "console.editor", "none", repo = True), "aspect settings set --repo console.editor none")
+    _eq("no value", settings_command_line("unset", "console.tui"), "aspect settings unset console.tui")
 
 def _test_terminal_colour_and_console(ctx):
     """A tip's styles are empty without colour, so no escape reaches a log;
@@ -918,7 +965,7 @@ def _test_show_each_with_a_cap(ctx):
     _eq("two printed", lines, ["TIP[e] warning: T0", "TIP[e] warning: T1"])
     tips._finish_for_test(ctx)
     _eq("then counted", lines[2], "TIP[e] warning: 2 more; the last: T3")
-    _eq("then the hint, last", [_plain_tip(l) for l in lines[3:]], [_plain_tip(l) for l in terminal_hint_lines()])
+    _eq("then the hint, last, naming the tip", [_plain_tip(l) for l in lines[3:]], [_plain_tip(l) for l in terminal_hint_lines(id = "e")])
     _reset(ctx)
 
 def _test_show_first_and_end(ctx):
@@ -940,7 +987,67 @@ def _test_show_first_and_end(ctx):
     ])
     _eq("end's cap counts the rest", lines[4], "TIP[n] note: 1 more; the last: c")
     _eq("hint", lines[5].startswith("TIP[tips-hint]"), True)
+    _eq("naming the first tip printed, not the first emitted", "`aspect settings add tips.silence f`" in lines[5], True)
     _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "end", severity = TIP_INFO, title = "e", body = "", show = TIP_SHOW_END)
+    add_tip(ctx, id = "now", severity = TIP_INFO, title = "n", body = "")
+    tips._finish_for_test(ctx)
+    _eq("an end tip emitted first, printed last", [_plain_tip(l) for l in lines[:2]], ["TIP[now] note: n", "TIP[end] note: e"])
+    _eq("the hint names the one printed first", "`aspect settings add tips.silence now`" in lines[2], True)
+    _reset(ctx)
+
+def _test_hint_names_a_shown_tip(ctx):
+    """The hint's command names the first tip the run printed that is still
+    to silence: one silenced since is skipped, with none left there is no
+    hint, and a tip of the hint's own id is named as itself."""
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    add_tip(ctx, id = "b", severity = TIP_INFO, title = "B", body = "")
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._finish_for_test(ctx)
+    _eq("the first printed is silenced since: the next", "`aspect settings add tips.silence b`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._finish_for_test(ctx)
+    _eq("every one printed silenced since: no hint", lines, ["TIP[a] note: A"])
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "tips-hint", severity = TIP_INFO, title = "H", body = "")
+    tips._finish_for_test(ctx)
+    _eq("only the hint's own id printed: the hint names it", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines()])
+    _eq("which is its own id", "`aspect settings add tips.silence tips-hint`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "tips-hint", severity = TIP_INFO, title = "H", body = "")
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    tips._finish_for_test(ctx)
+    _eq("a tip of the hint's id first: the next is named", "`aspect settings add tips.silence a`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "a", severity = TIP_INFO, title = "A", body = "")
+    add_tip(ctx, id = "b", severity = TIP_INFO, title = "B", body = "")
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, True)
+    tips._set_silenced_from_for_test(ctx, "a", SILENCED_BY_USER, False)
+    tips._finish_for_test(ctx)
+    _eq("silenced then unsilenced: named again", "`aspect settings add tips.silence a`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    add_tip(ctx, id = "my tip", severity = TIP_INFO, title = "S", body = "")
+    add_tip(ctx, id = "-dash", severity = TIP_INFO, title = "D", body = "")
+    tips._finish_for_test(ctx)
+    _eq("an id no command takes is skipped; a leading dash after --", "`aspect settings add tips.silence -- -dash`" in lines[-1], True)
+    _reset(ctx)
+    lines = _capture(ctx)
+    tips._set_on_ci_for_test(ctx, True)
+    add_tip(ctx, id = "m1", severity = TIP_INFO, title = "M", body = "")
+    tips._finish_for_test(ctx)
+    _eq("on CI, the hint for CI", [_plain_tip(l) for l in lines[1:]], [_plain_tip(l) for l in terminal_hint_lines(id = "m1", on_ci = True)])
+    _reset(ctx)
+    _eq("the feature runs for this task", tips_enabled(ctx), True)
 
 def _test_quiet_reemits_and_silenced_hint(ctx):
     """An unchanged re-emit neither prints nor counts; the hint is silenced
@@ -1127,6 +1234,7 @@ def _test_impl(ctx):
     _test_silenced_tips_short_circuits_add_tip(ctx)
     _test_silenced_tips_blocks_add(ctx)
     _test_config_json_silences_merge_with_the_arg(ctx)
+    _test_the_released_tips_api(ctx)
     _test_silence_tip_writes_the_users_file(ctx)
     _test_important_tips_can_be_silenced(ctx)
     _test_add_tip_format(ctx)
@@ -1156,11 +1264,14 @@ def _test_impl(ctx):
     _test_strip_code_fences(ctx)
     _test_auto_print_flag(ctx)
     _test_terminal_format(ctx)
+    _test_settings_command_line(ctx)
+    _test_setting_in(ctx)
     _test_terminal_colour_and_console(ctx)
     _test_printer_keeps_a_bodys_blank_lines(ctx)
     _test_show_each_with_a_cap(ctx)
     _test_show_first_and_end(ctx)
     _test_quiet_reemits_and_silenced_hint(ctx)
+    _test_hint_names_a_shown_tip(ctx)
     _test_merge_aggregate(ctx)
     _test_aggregates_merge_once_per_batch(ctx)
     _test_rule_tips_from_a_report(ctx)

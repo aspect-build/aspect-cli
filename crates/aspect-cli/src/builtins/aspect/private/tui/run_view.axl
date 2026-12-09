@@ -274,7 +274,7 @@ def tips_count(state: dict) -> int:
     return len([1 for _, silenced in shown_tips(state) if not silenced])
 
 def toggle_silence(state: dict, row):
-    """Silence the tip of `row` on this machine, or undo it, through
+    """Silence the tip of `row` for this user, or undo it, through
     `state["silencer"]` (`silence_tip`/`unsilence_tip`,
     `~/.aspect/config.json`), then show the task's tips anew
     (`state["tips_from"]`), which set a silenced tip aside and give an

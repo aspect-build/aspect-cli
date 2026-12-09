@@ -28,34 +28,44 @@ The files are in `crates/aspect-theme/themes/`.
 
 Three places set the theme, from the user's own to the team's:
 
-1. **`~/.aspect/config.json`**, the user's:
+1. **`~/.aspect/config.json`**, the user's, under `"settings"`:
 
    ```json
    {
-     "theme": {
-       "name": "colorblind",
-       "appearance": "auto",
-       "bazel": "shared",
-       "roles": {
-         "error": "#FF5555",
-         "tip.important": { "rgb": "#C084FC", "256": 177, "16": "magenta" },
-         "light": { "error": 160 }
+     "settings": {
+       "theme": {
+         "name": "colorblind",
+         "appearance": "auto",
+         "bazel_colors": "theme",
+         "color_depth": "auto",
+         "roles": {
+           "error": "#FF5555",
+           "tip.important": { "rgb": "#C084FC", "256": 177, "16": "magenta" },
+           "light": { "error": 160 }
+         }
+       },
+       "themes": {
+         "mine-dark": { "extends": "aspect-dark", "roles": { "accent": "#FF8A3D" } },
+         "mine-light": { "extends": "aspect-light", "roles": { "accent": "#B4520A" } }
        }
-     },
-     "color_depth": "auto",
-     "themes": {
-       "mine-dark": { "extends": "aspect-dark", "roles": { "accent": "#FF8A3D" } },
-       "mine-light": { "extends": "aspect-light", "roles": { "accent": "#B4520A" } }
      }
    }
    ```
+
+   `"theme": "colorblind"` is shorthand for `{"name": "colorblind"}`.
+   `aspect settings set theme colorblind` (`theme.name`, and
+   `theme.appearance`, `theme.bazel_colors`, `theme.color_depth`) writes one
+   there, checking the value first: a name alone as the string, another
+   field making it an object. `aspect settings unset theme` removes the
+   whole theme, `unset theme.<field>` one field. `aspect settings show` says
+   where each comes from. Only `"settings"` is read.
 
 2. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
 3. **The repository's `.aspect/config.axl`**, for everyone working in it:
 
    ```python
    def config(ctx: ConfigContext):
-       ctx.theme.select(name = "colorblind", appearance = "auto", bazel = "shared")
+       ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme")
        ctx.theme.roles({"accent": "#FF8A3D"})
        ctx.theme.roles({"error": 160}, appearance = "light")
        ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -65,15 +75,16 @@ Three places set the theme, from the user's own to the team's:
 | Setting | `config.json` | `config.axl` | Values | Default |
 |---|---|---|---|---|
 | The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, or one of your own), or a variant (`aspect-light`) | `aspect` |
-| Which variant of a family | `appearance`, or `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
-| Bazel's own colours | `bazel`, or `theme.bazel` | `select(bazel = …)` | `shared`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `tool`: Bazel's colours pass through untouched | the theme's, else `shared` |
+| Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
+| Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | Role overrides | `theme.roles` | `ctx.theme.roles({...})` | role names to role values; under `dark` or `light` (`appearance =` in AXL), only for that appearance | |
 | Themes of your own | `themes` | `ctx.theme.define(name, {...})` | a theme by name; name two `<family>-dark` and `<family>-light` to make a family | |
-| Colour depth | `color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
+| Colour depth | `theme.color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
 
 In `config.json`, `theme` may also be a theme written in place: an object with
-`extends` (or `family`), as a theme file is written. A `theme` object with only
-`roles` overrides the default family.
+`extends` (or `family`), as a theme file is written; the `aspect settings`
+writers leave one alone, so edit it in the file. A `theme` object with no
+`name` (only `roles`, say) overrides the default family.
 
 ### Precedence
 
@@ -91,7 +102,7 @@ Then, personal before team, the first that says wins:
 6. The repository's `.aspect/config.axl`.
 7. The built-in default, the `aspect` family.
 
-That holds for the theme, `appearance` and `bazel` each. **Role overrides
+That holds for the theme, `appearance` and `bazel_colors` each. **Role overrides
 stack**: every source's apply to whichever theme is selected, the repository's
 first and the user's on top, so a user who picks another theme still gets the
 team's overrides of roles they leave alone. Within a source, the overrides for
@@ -163,12 +174,12 @@ picks between them; `"theme": "mine-dark"` pins the dark one. A file named
 |---|---|
 | `extends` | The parent theme. Without it, the hidden `_base`, which defines every derived role from the core ones. A child's role replaces the parent's whole role |
 | `family`, `appearance` | `appearance` is `dark`, `light` or `any` |
-| `bazel` | `shared` or `tool`, as in `config.json` |
+| `bazel_colors` | `theme` or `bazel`, as in `config.json` |
 | `follow_terminal` | The roles that take ANSI colours when the background is unknown |
 | `syntax_theme` | A syntect theme name for the full-screen console's code peek |
 | `roles` | Role values, below |
 
-`bazel`, `follow_terminal` and `syntax_theme` inherit unless the child sets them.
+`bazel_colors`, `follow_terminal` and `syntax_theme` inherit unless the child sets them.
 
 A **role value** is a colour (the foreground), `"@role"` (that role's whole
 style), `"none"`, or a style object with any of `fg`, `bg`, `bold`, `dim`,
@@ -244,7 +255,7 @@ to a role above, so no theme has to set them:
 | `verdict.success`, `verdict.failure`, `verdict.cancelled` | `@success`, `@error`, `@warning` | the verdict's `✓`, `✗` or `■`, and the TUI's `■` for a cancelled run; `cancelled` for a run cancelled (Ctrl+C, SIGTERM) before it concluded that exited non-zero, whatever the code |
 | `verdict.verb` | `@highlight` | the verdict's `Passed`, `Flagged`, `Failed` or `Cancelled` |
 
-**Bazel's own**, used when `bazel` is `shared`. Only the opening colour of the
+**Bazel's own**, used when `bazel_colors` is `theme`. Only the opening colour of the
 word changes; the text, and tools' output, are never touched.
 
 | Role | Bazel's |
@@ -259,7 +270,7 @@ Only Bazel's own lines change: a message's header, the first line after an
 action's output that starts with Bazel's coloured label, and status, progress
 and summary rows outside any action's or test's output. A tool's lines that look
 like Bazel's keep the tool's colours. When the theme writes no SGR at all
-(`color_depth` 0), Bazel's colours pass through as with `tool`. Bazel's bold red
+(`color_depth` 0), Bazel's colours pass through as with `bazel_colors` `bazel`. Bazel's bold red
 is matched as Bazel writes it and as a plain-lines console (a pipe with colour,
 such as CI) merges it.
 
@@ -281,7 +292,7 @@ The recolouring is the console's first stage, before any other: the built-in
 ones and a user's `bazel.output.rewrite`, `intercept`, `drop` and the
 rest all see the theme's colours. **Change colours with the theme, not with a
 rewrite**: override roles in `~/.aspect/config.json` or a `config.axl`, or write
-a theme. In `shared` mode a `rewrite` pattern that matches Bazel's own codes
+a theme. With `bazel_colors` `theme`, a `rewrite` pattern that matches Bazel's own codes
 (`\x1b[35mWARNING`) no longer finds them. Each line is classified from Bazel's
 own bytes before any stage runs, so collapsing, the error recap and the other
 stages that tell Bazel's messages apart work the same in either mode.
@@ -310,7 +321,7 @@ writes no SGR, so `True` gives `""` too.
 | `fg(role, ...)`, `bg(role, ...)` | only the foreground, or the background, as an escape |
 | `params(role, default = None)` | the SGR parameters (`"1;38;5;203"`), ungated |
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
-| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel`, `hyperlinks`, `syntax_theme`, `roles` |
+| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles` |
 | `mark(verdict)` | the verdict's glyph, unstyled: `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark")` | pins the run's theme to a built-in, its background known, for a test that asserts the escapes; only from a `*_test.axl` file, and it fails anywhere else |
@@ -329,7 +340,7 @@ enabled)` and `ansi.code(role, enabled)` resolve the same way.
 set the role instead, in `~/.aspect/config.json`:
 
 ```json
-{ "theme": { "roles": { "highlight": { "sgr": "38;5;208" } } } }
+{ "settings": { "theme": { "roles": { "highlight": { "sgr": "38;5;208" } } } } }
 ```
 
 or, for everyone in a repository, in `.aspect/config.axl`:

@@ -793,3 +793,43 @@ def _impl(ctx: TaskContext):
     print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     print(ctx.console.mark("passed") + " All BUILD files are up to date.")
 ```
+
+**§21 Settings.** A user's settings (`console.tui`, `console.editor`,
+`theme.name`, `theme.appearance`, `theme.bazel_colors`,
+`theme.color_depth`, `theme.roles`, `themes`, `tips.silence`) live under
+`"settings"` in `~/.aspect/config.json`, which `aspect settings` writes; a
+repository's `.aspect/config.json` holds `console.editor` and
+`tips.silence` the same way. `ctx.aspect.settings` is what that command
+uses, for a task of your own that changes one:
+
+```python
+err = ctx.aspect.settings.set("console.editor", "none")       # None, or why not
+err = ctx.aspect.settings.add("tips.silence", ["server-crash"], repo = True)
+for s in ctx.aspect.settings.sources("console.editor"):        # highest first
+    print(s["source"], s["value"])                             # flag, env, user_config, repo_config, config_axl, default
+```
+
+Each writer checks the value by its reader's rules, writes it under
+`"settings"` (locked and atomic, every other key kept), and returns
+`None` or why it wrote nothing; it never fails the task. `theme` is
+`theme.name` for `set`, and the whole theme for `unset`; a theme with
+its name alone is written as the string `"theme": "<name>"`. Read a
+setting through `sources`, never by opening the file: only `"settings"`
+is read, once a run (a long-running task does not see a hand edit until
+it restarts, though it sees its own writes), and a key there that no
+reader reads is a warning. `merged(key)` gives an object setting's value
+(`theme.roles`, `themes`), its sources merged as the theme merges them.
+`sources("tips.silence")` gives the `config.json` files' lists alone:
+the ids a `config.axl` (`ctx.features[Tips].args.silence`) or
+`--tips:silence` adds are the `Tips` feature's, which `aspect settings
+show` lists beside them.
+
+`aspect.setting_keys()`, a global, lists every setting with whether
+`--repo` may write it and what it takes (`accepts`, and `repo_accepts` in a
+repository's file), so a task's help can be made from it at load.
+`ctx.aspect.settings.repo_read_path` is the repository's file the readers
+read, `repo_write_path` the one `repo = True` names, and
+`repo_write_error` why it cannot be written, `None` when it can: outside
+a repository (`--repo means a repository's .aspect/config.json, but …`,
+which `aspect settings path --repo` says too), or a file, or an `.aspect`
+folder, that is a symbolic link.

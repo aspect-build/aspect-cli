@@ -82,7 +82,7 @@ pub struct Env {
     /// read once when the `Env` is built. The process's own unless a test
     /// harness sets a snapshot.
     pub verbose: Result<Option<crate::diag::Verbose>, String>,
-    /// The `editor` of the `config.json` files, the user's over the
+    /// The `console.editor` of the `config.json` files, the user's over the
     /// repository's, read when a task resolves its console
     /// ([`crate::out::config_link_format`]). A test harness sets its own for
     /// that. Lines written before the console resolves read

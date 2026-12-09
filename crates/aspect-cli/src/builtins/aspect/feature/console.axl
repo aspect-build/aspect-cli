@@ -342,11 +342,13 @@ On a terminal, the URLs in Bazel's console and the failure summary, and the
 paths that name a file that exists (`src/a.cc:3:4` links to `src/a.cc` at
 line 3), are links to open it in an editor too, unless a coding agent is reading it, it is a CI
 job's, or `TERM` is `dumb`. What a path's link opens is `file_hyperlink_format`:
-your own choice is `"editor": "cursor"` in `~/.aspect/config.json` (or
+your own choice is the `console.editor` setting in `~/.aspect/config.json`
+(`aspect settings set console.editor cursor`; or
 `ASPECT_FILE_HYPERLINK_FORMAT=cursor` in your shell's profile), which beats a
-team default of `"editor"` in the repository's `.aspect/config.json` (an
-editor's name, `auto` or `none` there, never a URL template, so a cloned
-repository cannot make a click open a scheme of its choosing), which beats
+team default of `console.editor` in the repository's `.aspect/config.json`
+(`aspect settings set --repo console.editor cursor`: an editor's name,
+`auto` or `none` there, never a URL template, so a cloned repository
+cannot make a click open a scheme of its choosing), which beats
 `ctx.features[Console].args.file_hyperlink_format = "cursor"` in any
 `config.axl`: the repository's, as below, or your own `~/.aspect/config.axl`.
 By default, your editor at the line, the one whose terminal this is, else the
@@ -368,12 +370,14 @@ and underlined where colour is shown, and `https://` URLs are underlined.
 
 A tip is turned off by `--tips:silence=<id>` (repeat it for several; it
 joins a `config.axl`'s Tips `silence` rather than replacing it), a
-`config.axl`'s `silence`, or `{"tips": {"silence": ["<id>"]}}` in a
-`config.json`: yours in `~/.aspect/config.json` or the repository's
-`.aspect/config.json`; every list counts. The `config.axl` files are the
-exception: they run in turn and each assigns `silence`, so your
-`~/.aspect/config.axl`'s list replaces the repository's rather than
-joining it.
+`config.axl`'s `silence`, or the `tips.silence` setting of a `config.json`:
+yours in `~/.aspect/config.json` (`aspect settings add tips.silence <id>`
+adds one, `aspect settings remove tips.silence <id>` takes it back,
+`aspect settings show` shows them all) or the repository's
+`.aspect/config.json` (the same with `--repo`); every list counts. The
+`config.axl` files are the exception: they run in turn and each assigns
+`silence`, so your `~/.aspect/config.axl`'s list replaces the repository's
+rather than joining it.
 
 Tips of your own are rules next to the built-in ones;
 `--tips:surfaces=<id>=<surface>,...` moves one:
@@ -644,11 +648,11 @@ Console = feature(
                           "the one $VISUAL or $EDITOR starts, else the first installed of cursor, code, " +
                           "code-insiders, zed, codium, idea, mvim and mate (its command on PATH, or on macOS " +
                           "its app in /Applications or ~/Applications), else `none`. ASPECT_FILE_HYPERLINK_FORMAT and " +
-                          "the top-level \"editor\" key of the user's ~/.aspect/config.json and of the repository's " +
-                          ".aspect/config.json take the same values; the command line beats " +
-                          "ASPECT_FILE_HYPERLINK_FORMAT, which beats the user's \"editor\", which beats the " +
+                          "the console.editor setting of the user's ~/.aspect/config.json and of the repository's " +
+                          ".aspect/config.json (`aspect settings set [--repo] console.editor <value>`) take the same values; the command line beats " +
+                          "ASPECT_FILE_HYPERLINK_FORMAT, which beats the user's console.editor, which beats the " +
                           "repository's (an editor's name, auto or none only, never a URL template), which beats any config.axl (the repository's or ~/.aspect/config.axl), " +
-                          "and these are what config.axl's own lines follow. An invalid \"editor\" is a warning " +
+                          "and these are what config.axl's own lines follow. An invalid console.editor is a warning " +
                           "naming its file and is ignored, so the next decides. A directory, a binary file, and anything under /bin, /sbin, /usr/bin and " +
                           "the system's other directories never link. In Terminal.app, " +
                           "which shows no such link, the link's URL is written after the path and its line, " +

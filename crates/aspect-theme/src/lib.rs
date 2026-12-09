@@ -27,9 +27,9 @@
 //! # Theme format
 //!
 //! A theme is `{name, family, description, appearance, extends,
-//! syntax_theme, bazel, follow_terminal, roles}`. A theme without `extends`
+//! syntax_theme, bazel_colors, follow_terminal, roles}`. A theme without `extends`
 //! extends the hidden `_base`. A role in a child replaces the parent's whole
-//! role; `bazel`, `follow_terminal` and `syntax_theme` inherit unless the
+//! role; `bazel_colors`, `follow_terminal` and `syntax_theme` inherit unless the
 //! child sets them. A role value is a colour (the foreground), a style
 //! object (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `reverse`, each
 //! true, false or `"hyperlinks"`; `sgr`; and `16`, the style used at 16
@@ -124,15 +124,14 @@ impl Appearance {
         }
     }
 
-    /// `config.json`'s `appearance`: `"auto"` (None), `"light"` or `"dark"`.
+    /// The `theme.appearance` setting: `"auto"` (None), `"light"` or
+    /// `"dark"`; else why not, without the key, which the caller names.
     pub fn parse_setting(value: &Value) -> Result<Option<Appearance>, String> {
         match value.as_str() {
             Some("auto") => Ok(None),
             Some("dark") => Ok(Some(Appearance::Dark)),
             Some("light") => Ok(Some(Appearance::Light)),
-            _ => Err(format!(
-                "\"appearance\" is \"auto\", \"light\" or \"dark\", got {value}"
-            )),
+            _ => Err(format!("{value} is not auto, light or dark")),
         }
     }
 }
@@ -152,24 +151,33 @@ pub enum Seen {
 
 /// Whether Bazel's own colours (its labels, status line, test headers and
 /// test summary words) take the theme's `bazel.*` roles. A theme sets it with
-/// `"bazel"`, and `config.json`'s top-level `"bazel"` overrides the theme.
+/// `"bazel_colors"`, and the `theme.bazel_colors` setting in `config.json`
+/// overrides the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bazel {
-    /// `"shared"`: the CLI's vocabulary, the `bazel.*` roles.
-    Shared,
-    /// `"tool"`: Bazel's bytes, untouched.
-    Tool,
+pub enum BazelColors {
+    /// `"theme"`: Bazel's colours take the theme's `bazel.*` roles.
+    Theme,
+    /// `"bazel"`: Bazel's own colours, its bytes untouched.
+    Bazel,
 }
 
 /// What a theme that does not say gets.
-pub const DEFAULT_BAZEL: Bazel = Bazel::Shared;
+pub const DEFAULT_BAZEL_COLORS: BazelColors = BazelColors::Theme;
 
-impl Bazel {
-    pub fn parse(value: &Value) -> Result<Bazel, String> {
+impl BazelColors {
+    /// The setting's value as written: `theme` or `bazel`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BazelColors::Theme => "theme",
+            BazelColors::Bazel => "bazel",
+        }
+    }
+
+    pub fn parse(value: &Value) -> Result<BazelColors, String> {
         match value.as_str() {
-            Some("shared") => Ok(Bazel::Shared),
-            Some("tool") => Ok(Bazel::Tool),
-            _ => Err(format!("\"bazel\" is \"shared\" or \"tool\", got {value}")),
+            Some("theme") => Ok(BazelColors::Theme),
+            Some("bazel") => Ok(BazelColors::Bazel),
+            _ => Err(format!("{value} is neither theme nor bazel")),
         }
     }
 }
@@ -232,8 +240,8 @@ pub struct Theme {
     pub appearance: Appearance,
     /// A syntect built-in the peek uses instead of the `syntax.*` roles.
     pub syntax_theme: Option<String>,
-    /// None: [`DEFAULT_BAZEL`].
-    pub bazel: Option<Bazel>,
+    /// None: [`DEFAULT_BAZEL_COLORS`].
+    pub bazel_colors: Option<BazelColors>,
     /// The roles that take the terminal's own colours when the background is
     /// unknown.
     pub follow_terminal: Vec<String>,
@@ -413,7 +421,7 @@ impl Library {
                     | "appearance"
                     | "extends"
                     | "syntax_theme"
-                    | "bazel"
+                    | "bazel_colors"
                     | "follow_terminal"
                     | "roles"
             ) {
@@ -450,12 +458,12 @@ impl Library {
                 Appearance::Any
             }
         };
-        let bazel = match def.get("bazel").map(Bazel::parse) {
-            None => parent.as_ref().and_then(|p| p.bazel),
+        let bazel_colors = match def.get("bazel_colors").map(BazelColors::parse) {
+            None => parent.as_ref().and_then(|p| p.bazel_colors),
             Some(Ok(b)) => Some(b),
             Some(Err(e)) => {
-                warnings.push(format!("theme {name:?}: {e}"));
-                parent.as_ref().and_then(|p| p.bazel)
+                warnings.push(format!("theme {name:?}: \"bazel_colors\": {e}"));
+                parent.as_ref().and_then(|p| p.bazel_colors)
             }
         };
         let follow_terminal = match def.get("follow_terminal") {
@@ -505,7 +513,7 @@ impl Library {
             appearance,
             syntax_theme: text("syntax_theme")
                 .or_else(|| parent.as_ref().and_then(|p| p.syntax_theme.clone())),
-            bazel,
+            bazel_colors,
             follow_terminal,
             follows_terminal: false,
             background: None,
@@ -894,8 +902,8 @@ impl Palette {
     }
 
     /// Whether Bazel's own colours take the `bazel.*` roles.
-    pub fn bazel(&self) -> Bazel {
-        self.theme.bazel.unwrap_or(DEFAULT_BAZEL)
+    pub fn bazel_colors(&self) -> BazelColors {
+        self.theme.bazel_colors.unwrap_or(DEFAULT_BAZEL_COLORS)
     }
 
     /// `role`, None for a role the theme does not have.
@@ -955,11 +963,14 @@ impl Palette {
 pub struct Layer {
     /// Named in warnings: a file, and the key or call.
     pub source: String,
+    /// Whether `source` is a `config.json`, whose keys a warning spells
+    /// under `"settings"."theme"` ([`Layer::spelled`]).
+    pub in_settings: bool,
     /// A theme or family name, or a theme object written in place.
     pub theme: Option<Value>,
     /// The family's variant: `Some(None)` is an explicit `auto`.
     pub appearance: Option<Option<Appearance>>,
-    pub bazel: Option<Bazel>,
+    pub bazel_colors: Option<BazelColors>,
     /// Role overrides for whichever theme is selected: role names to values,
     /// and `dark` and `light` to overrides for that appearance only.
     pub roles: serde_json::Map<String, Value>,
@@ -968,22 +979,35 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// The keys of `config.json` that make a layer. `theme` is a name, a
-    /// selection (`{"name", "appearance", "bazel", "roles"}`, any of them),
-    /// or a theme written in place (an object with `extends` or `family`);
-    /// `appearance` and `bazel` may also sit beside it, the selection's own
-    /// winning. A value of the wrong shape is a warning in `warnings` and
+    /// `key` of this layer as a warning names it: `"roles"` in a
+    /// `config.axl`'s `ctx.theme`, `"settings"."theme"."roles"` in a
+    /// `config.json` (a key of the theme's own, `theme.roles`, as it is).
+    pub fn spelled(&self, key: &str) -> String {
+        if !self.in_settings {
+            return format!("{} \"{key}\"", self.source);
+        }
+        let key = if key == "theme" || key.starts_with("theme.") {
+            key.to_owned()
+        } else {
+            format!("theme.{key}")
+        };
+        format!("{} {}", self.source, spelled_setting(&key))
+    }
+
+    /// The theme settings of `config.json` as a layer. `theme` is a name, a
+    /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of
+    /// them; `color_depth` is the caller's), or a theme written in place (an object with `extends` or
+    /// `family`). A value of the wrong shape is a warning in `warnings` and
     /// left out.
     pub fn from_config_json(
         source: &str,
         theme: Option<&Value>,
-        appearance: Option<&Value>,
-        bazel: Option<&Value>,
         themes: BTreeMap<String, Value>,
         warnings: &mut Vec<String>,
     ) -> Layer {
         let mut layer = Layer {
             source: source.to_string(),
+            in_settings: true,
             themes,
             ..Layer::default()
         };
@@ -994,21 +1018,19 @@ impl Layer {
             warnings: &mut Vec<String>,
         ) {
             let Some(v) = value else { return };
-            let warned = |e: String| format!("{} \"{key}\": {e}; ignoring it", layer.source);
+            let warned = |e: String| format!("{}: {e}; ignoring it", layer.spelled(key));
             if key.ends_with("appearance") {
                 match Appearance::parse_setting(v) {
                     Ok(a) => layer.appearance = Some(a),
                     Err(e) => warnings.push(warned(e)),
                 }
             } else {
-                match Bazel::parse(v) {
-                    Ok(b) => layer.bazel = Some(b),
+                match BazelColors::parse(v) {
+                    Ok(b) => layer.bazel_colors = Some(b),
                     Err(e) => warnings.push(warned(e)),
                 }
             }
         }
-        setting("appearance", appearance, &mut layer, warnings);
-        setting("bazel", bazel, &mut layer, warnings);
         match theme {
             None => {}
             Some(Value::String(name)) => layer.theme = Some(Value::String(name.clone())),
@@ -1023,27 +1045,30 @@ impl Layer {
                         "name" => match v {
                             Value::String(_) => layer.theme = Some(v.clone()),
                             _ => warnings.push(format!(
-                                "{source} \"theme.name\" must be a theme or family name, got {v}; ignoring it"
+                                "{}: {v} is not a theme or family name; ignoring it",
+                                layer.spelled("theme.name")
                             )),
                         },
                         "appearance" => setting("theme.appearance", Some(v), &mut layer, warnings),
-                        "bazel" => setting("theme.bazel", Some(v), &mut layer, warnings),
+                        "bazel_colors" => {
+                            setting("theme.bazel_colors", Some(v), &mut layer, warnings)
+                        }
                         "roles" => match v {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
-                                "{source} \"theme.roles\" must be an object, got {v}; ignoring it"
+                                "{}: {v} is not an object of roles; ignoring it",
+                                layer.spelled("theme.roles")
                             )),
                         },
-                        other => warnings.push(format!(
-                            "{source} \"theme\": unknown key {other:?}; a selection takes name, \
-                             appearance, bazel and roles, and a theme written in place needs \
-                             \"extends\""
-                        )),
+                        // `config.json`'s reader names a key it does not read,
+                        // with a "did you mean" (`crate::config_json`).
+                        _ => {}
                     }
                 }
             }
             Some(other) => warnings.push(format!(
-                "{source} \"theme\" must be a theme or family name or an object, got {other}; ignoring it"
+                "{}: {other} is not a theme name, a family name or an object; ignoring it",
+                layer.spelled("theme")
             )),
         }
         layer
@@ -1058,7 +1083,7 @@ impl Layer {
 ///   `appearance` of the first layer that sets one, an explicit `auto`
 ///   included; with `auto`, or none set, it is what `probe` sees
 ///   ([`Library::choose`]). `probe` is called at most once, and only then.
-/// * `bazel`: the first layer's that sets it, else the theme's.
+/// * `bazel_colors`: the first layer's that sets it, else the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
 ///   override wins and a lower one's applies to whatever theme is selected.
 ///   Each layer's overrides for every appearance come before those for the
@@ -1091,11 +1116,9 @@ pub fn select(
     };
     let named = match aspect_theme {
         Some(name) => Some(("ASPECT_THEME".to_string(), Value::String(name.to_string()))),
-        None => layers.iter().find_map(|l| {
-            l.theme
-                .clone()
-                .map(|t| (format!("{} \"theme\"", l.source), t))
-        }),
+        None => layers
+            .iter()
+            .find_map(|l| l.theme.clone().map(|t| (l.spelled("theme"), t))),
     };
     let (mut theme, follow) = match named {
         None => library
@@ -1110,8 +1133,8 @@ pub fn select(
         }
         Some((source, other)) => fallback(probe, format!("{source}: {other} is not a theme")),
     };
-    if let Some(bazel) = layers.iter().find_map(|l| l.bazel) {
-        theme.bazel = Some(bazel);
+    if let Some(bazel_colors) = layers.iter().find_map(|l| l.bazel_colors) {
+        theme.bazel_colors = Some(bazel_colors);
     }
     for layer in layers.iter().rev() {
         let appearance_key = |k: &str| k == "dark" || k == "light";
@@ -1125,18 +1148,17 @@ pub fn select(
             Some(Value::Object(roles)) => roles.clone(),
             Some(other) => {
                 theme.warnings.push(format!(
-                    "{} \"roles.{}\" must be an object of roles, got {other}; ignoring it",
-                    layer.source,
-                    theme.appearance.name()
+                    "{}: {other} is not an object of roles; ignoring it",
+                    layer.spelled(&format!("roles.{}", theme.appearance.name()))
                 ));
                 Default::default()
             }
             None => Default::default(),
         };
         for (label, roles) in [
-            (format!("{} \"roles\"", layer.source), every),
+            (layer.spelled("roles"), every),
             (
-                format!("{} \"roles.{}\"", layer.source, theme.appearance.name()),
+                layer.spelled(&format!("roles.{}", theme.appearance.name())),
                 own,
             ),
         ] {
@@ -1204,21 +1226,118 @@ pub fn hyperlinks(var: impl Fn(&str) -> Option<String>, ci: bool) -> bool {
             .is_some_and(|v| v >= 5000)
 }
 
-/// `config.json`'s `color_depth`: `"auto"` (None), 24, 256, 16 or 0
-/// (Some(None): no colour).
+/// The `theme.color_depth` setting: `"auto"` (None), 24, 256, 16 or 0
+/// (Some(None): no colour), a number or the same written as a string; else
+/// why not, without the key, which the caller names.
 pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
-    let err = || format!("\"color_depth\" is \"auto\", 24, 256, 16 or 0, got {value}");
-    match value {
-        Value::String(s) if s == "auto" => Ok(None),
-        Value::Number(n) => match n.as_u64() {
-            Some(24) => Ok(Some(Some(Depth::TrueColor))),
-            Some(256) => Ok(Some(Some(Depth::Ansi256))),
-            Some(16) => Ok(Some(Some(Depth::Ansi16))),
-            Some(0) => Ok(Some(None)),
-            _ => Err(err()),
-        },
+    let err = || format!("{value} is not auto, 24, 256, 16 or 0");
+    let number = match value {
+        Value::String(s) if s == "auto" => return Ok(None),
+        Value::String(s) => s.parse::<u64>().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    };
+    match number {
+        Some(24) => Ok(Some(Some(Depth::TrueColor))),
+        Some(256) => Ok(Some(Some(Depth::Ansi256))),
+        Some(16) => Ok(Some(Some(Depth::Ansi16))),
+        Some(0) => Ok(Some(None)),
         _ => Err(err()),
     }
+}
+
+/// The role overrides of `layers`, the lowest first, as one layer that
+/// [`select`] lays as it lays them all: each layer's on top of those below
+/// it, role by role; `dark` and `light` each merged role by role on their
+/// own, a layer's own bucket over its flat roles; a layer's flat role
+/// removing a lower layer's bucket value of it, as it lays over that; and
+/// a value `select` would not take left out, so the one below stands: no
+/// role, a bad value, or a reference to a role that is none of the
+/// theme's and that no layer so far (this one's flat roles included) sets
+/// to a value it takes, counting a reference that reaches one. Three
+/// corners may settle differently laid at once than in turn, and this
+/// follows none of them: a reference through a bucket's role, roles that
+/// name each other in a cycle, and a reference to a role that a layer
+/// sets to a reference that is broken.
+pub fn merged_roles<'a>(
+    layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
+) -> serde_json::Map<String, Value> {
+    let known = role_names();
+    let is_bucket = |key: &str| key == "dark" || key == "light";
+    let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
+    // The roles set flat so far to a value `select` takes: a colour or
+    // style, or a reference that reaches a theme's role or one of these.
+    let mut set: Vec<String> = Vec::new();
+    let mut out = serde_json::Map::new();
+    for roles in layers {
+        let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
+        loop {
+            let found: Vec<String> = flat()
+                .filter(|(role, value)| {
+                    named(role)
+                        && !set.contains(role)
+                        && match RoleSpec::parse(value) {
+                            Ok(RoleSpec::Ref(target)) => {
+                                known.contains(&target) || set.contains(&target)
+                            }
+                            Ok(_) => true,
+                            Err(_) => false,
+                        }
+                })
+                .map(|(role, _)| role.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            set.extend(found);
+        }
+        let taken = |role: &str, value: &Value| {
+            named(role)
+                && match RoleSpec::parse(value) {
+                    Ok(RoleSpec::Ref(target)) => known.contains(&target) || set.contains(&target),
+                    Ok(_) => true,
+                    Err(_) => false,
+                }
+        };
+        for (role, value) in flat() {
+            if !taken(role, value) {
+                continue;
+            }
+            out.insert(role.clone(), value.clone());
+            for bucket in ["dark", "light"] {
+                if let Some(Value::Object(lower)) = out.get_mut(bucket) {
+                    lower.remove(role);
+                }
+            }
+        }
+        for bucket in ["dark", "light"] {
+            let Some(Value::Object(own)) = roles.get(bucket) else {
+                continue;
+            };
+            let merged = out
+                .entry(bucket)
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Value::Object(merged) = merged {
+                for (role, value) in own.iter().filter(|(r, v)| taken(r, v)) {
+                    merged.insert(role.clone(), value.clone());
+                }
+            }
+        }
+    }
+    out.retain(|k, v| {
+        !(matches!(k.as_str(), "dark" | "light") && v == &Value::Object(Default::default()))
+    });
+    out
+}
+
+/// `key`, dotted, as `config.json` holds it under `"settings"`:
+/// `"settings"."theme"."roles"`.
+pub fn spelled_setting(key: &str) -> String {
+    std::iter::once("settings")
+        .chain(key.split('.'))
+        .map(|part| format!("{part:?}"))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn parse_json(source: &str, text: &str) -> Result<Value, String> {

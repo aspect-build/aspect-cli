@@ -3037,7 +3037,7 @@ fn tui_arg() -> ClapArg {
         .require_equals(true)
         .default_missing_value("true")
         .hide_possible_values(true)
-        .help("Run in the Aspect terminal UI (experimental)")
+        .help("Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command")
 }
 
 /// The `--task:*` flags, which identify and tune one task invocation.
@@ -6338,7 +6338,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no generic options heading: {help}"));
         assert_eq!(
             tail,
-            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command\n  \
                -h, --help                Print help\n\
              \n\
              Set in .aspect/config.axl:\n      \
@@ -6369,7 +6369,7 @@ mod tests {
             "      --recipient <recipient>  [default: world]\n\
              \n\
              Options:\n      \
-                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command\n  \
                -h, --help                Print help\n",
         );
     }

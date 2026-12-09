@@ -87,17 +87,56 @@ fn theme_warnings_print_when_the_run_ends_early() {
         &["feature"],
         "this is not (axl",
         &[],
-        Some(r#"{"theme": "drak"}"#),
+        Some(r#"{"settings": {"theme": "drak"}}"#),
         &[("BUILDKITE", "true")],
     );
     assert!(!output.status.success(), "{output:?}");
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"theme\"")
+        err.matches("~/.aspect/config.json \"settings\".\"theme\"")
             .count(),
         1,
         "{err:?}"
     );
+}
+
+/// With colour forced, a bad `theme.*` value warns while the palette
+/// resolves, and a key no reader reads warns once it has: each once, and
+/// the run ends, on a terminal's environment and on CI's. Reading
+/// `config.json` asks for no theme (a reader that printed from there once
+/// waited forever on the theme it was resolving). With colour off, the
+/// theme reads no `config.json`, and the key no reader reads still warns
+/// once.
+#[test]
+fn config_warnings_with_colour_forced_end_and_print_once() {
+    let config =
+        r#"{"tui": "auto", "settings": {"theme": {"appearance": "dim"}, "editor": "zed"}}"#;
+    for vars in [
+        &[("TERM", "xterm-256color")][..],
+        &[("BUILDKITE", "true"), ("CI", "true")],
+    ] {
+        let output = aspect(&["version"], "", &[], Some(config), vars);
+        assert!(output.status.success(), "{vars:?}: {output:?}");
+        let err = text(&output.stderr);
+        for said in [
+            r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+            r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
+        ] {
+            assert_eq!(err.matches(said).count(), 1, "{vars:?} {said}: {err:?}");
+        }
+        assert!(err.contains("\x1b["), "coloured: {err:?}");
+    }
+    for vars in [
+        &[("NO_COLOR", "1")][..],
+        &[("NO_COLOR", "1"), ("BUILDKITE", "true"), ("CI", "true")],
+    ] {
+        let output = aspect(&["version"], "", &[], Some(config), vars);
+        assert!(output.status.success(), "{vars:?}: {output:?}");
+        let err = text(&output.stderr);
+        let said = r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#;
+        assert_eq!(err.matches(said).count(), 1, "{vars:?}: {err:?}");
+        assert!(!err.contains("\x1b["), "plain: {err:?}");
+    }
 }
 
 /// `testonly_pin` is for tests: a task calling it fails, naming its file.
@@ -130,7 +169,7 @@ fn a_light_background_gets_the_light_variant() {
 
 #[test]
 fn config_json_and_aspect_theme_choose_the_theme() {
-    let config = r#"{"theme": "colorblind", "appearance": "dark"}"#;
+    let config = r#"{"settings": {"theme": {"name": "colorblind", "appearance": "dark"}}}"#;
     let out = text(&feature_list(Some(config), &[]).stdout);
     assert!(
         out.contains("\x1b[1;4;38;5;43mFeatures:"),
@@ -157,7 +196,9 @@ def config(ctx):
     ctx.theme.define("team-light", {"extends": "aspect-light", "roles": {"accent": 166}})
 "#;
     let output = feature_list_with(
-        Some(r#"{"theme": "team", "themes": {"mine-dark": {"extends": "team-dark"}}}"#),
+        Some(
+            r#"{"settings": {"theme": "team", "themes": {"mine-dark": {"extends": "team-dark"}}}}"#,
+        ),
         Some(axl),
         &[("BUILDKITE", "true")],
     );
@@ -173,16 +214,19 @@ def config(ctx):
 /// for it again from inside its resolution would hang the process.
 #[test]
 fn a_bad_theme_warns_once_and_falls_back() {
-    let output = feature_list(Some(r#"{"theme": "drak"}"#), &[("BUILDKITE", "true")]);
+    let output = feature_list(
+        Some(r#"{"settings": {"theme": "drak"}}"#),
+        &[("BUILDKITE", "true")],
+    );
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"theme\"")
+        err.matches("~/.aspect/config.json \"settings\".\"theme\"")
             .count(),
         1,
         "{err:?}"
     );
     assert!(
-        err.contains("\x1b[1;38;5;221mWARNING\x1b[0m: theme:"),
+        err.contains("\x1b[1;38;5;221mWARNING\x1b[0m: ~/.aspect/config.json"),
         "{err:?}"
     );
     assert!(

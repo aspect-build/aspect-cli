@@ -898,14 +898,14 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Runs after `execute_configs` and before the header, so a config's
     /// templates frame the whole run. Without the feature the run gets the
     /// `full` layout, and links to files open as
-    /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files' `editor` says
+    /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files' `console.editor` says
     /// (`crate::out::set_unconfigured_link_format`); see
     /// [`console_value::from_feature_args`] for the rest, including the
     /// `agent` layout a coding agent gets. Color, Buildkite, GitHub Actions
     /// and coding-agent detection and the environment's verbose level come
     /// from the run's
     /// `Env` ([`Host::of`], which fails on an invalid `ASPECT_VERBOSE`), the
-    /// console's only view of its host; the `editor` of the `config.json`
+    /// console's only view of its host; the `console.editor` of the `config.json`
     /// files comes from the `Env` too (`config_editor`). Also
     /// sets the verbose level for the rest of the run ([`diag::set_verbose`])
     /// as the resolved console says.
@@ -1280,6 +1280,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         // The screen's waits for its reader before this task, which its
         // duration leaves out from here on (`reader_wait`).
         let reader_before = crate::engine::reader_wait();
+        // What readers found wrong with the `config.json` files, before the
+        // task's own output (`crate::config_json::flush_warnings`).
+        crate::config_json::flush_warnings();
         hooks.start();
         let body_result = match hooks.run_pre(context, &mut eval) {
             Ok(()) => eval.eval_function(task.implementation(), &[context], &[]),

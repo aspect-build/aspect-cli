@@ -1,7 +1,8 @@
 """The Aspect terminal UI: an internal task. A bare `aspect` on a terminal
 opens it, full-screen on the alternate screen, and `aspect <task> … --tui`
-opens it with that command running (`main.rs` decides; `"tui": "auto"`
-in `~/.aspect/config.json` opens it for a command without `--tui`). It
+opens it with that command running (`main.rs` decides; the `console.tui`
+setting `auto` in `~/.aspect/config.json`, `aspect settings set console.tui
+auto`, opens it for a command without `--tui`). It
 takes no name from a repository's tasks, shows no header or closing line
 around its screen, and keeps no history of its own: each run it starts is
 a child that keeps its own.
