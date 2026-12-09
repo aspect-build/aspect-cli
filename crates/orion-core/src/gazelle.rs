@@ -1558,8 +1558,12 @@ fn repo_of(file: &str) -> Option<String> {
 fn default_languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Option<Defaults>> {
     if rule.kind == "aspect_gazelle" {
         let relies = match rule.lists.get("languages") {
-            None => "is an aspect_gazelle rule that sets no languages",
-            Some(l) if l.is_empty() => "is an aspect_gazelle rule whose languages are empty",
+            None => {
+                "is an aspect_gazelle rule that sets no languages, so it runs aspect-gazelle's default languages"
+            }
+            Some(l) if l.is_empty() => {
+                "is an aspect_gazelle rule whose languages are empty, so it runs aspect-gazelle's default languages"
+            }
             Some(_) if rule.default_languages_from.is_some() => {
                 "is an aspect_gazelle rule whose languages name aspect-gazelle's DEFAULT_LANGUAGES"
             }
@@ -5103,11 +5107,11 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         for (rule, relies) in [
             (
                 "aspect_gazelle()\n",
-                "is an aspect_gazelle rule that sets no languages",
+                "is an aspect_gazelle rule that sets no languages, so it runs aspect-gazelle's default languages",
             ),
             (
                 "aspect_gazelle(languages = [])\n",
-                "is an aspect_gazelle rule whose languages are empty",
+                "is an aspect_gazelle rule whose languages are empty, so it runs aspect-gazelle's default languages",
             ),
             (
                 "aspect_gazelle(languages = DEFAULT_LANGUAGES + [\"go\"], repo_config = \"@bazel_gazelle_go_repository_config//:WORKSPACE\")\n",

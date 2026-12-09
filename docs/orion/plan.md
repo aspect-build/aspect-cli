@@ -1633,7 +1633,10 @@ A dependency's languages are used only when the root declares it with
   flag would add a language another module in use declares too, or when it
   cannot edit the call exactly: no top-level call names the dependency with a
   literal `name` (a macro or loop makes it), arguments not passed by keyword may
-  set the flag, or the call sets it to a value that is not written out. An
+  set the flag, the call sets it to a value that is not written out, or the
+  edited `MODULE.aspect`, evaluated as the CLI loads it (the module evaluator's
+  parser and dialect, stricter than the syntax tree the edit is made on), would
+  not load or would change more than that flag. An
   explicit `auto_use_generate_languages = False` stops it too: that is the
   root's choice not to run the dependency's languages, which setup does not
   overturn.

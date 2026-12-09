@@ -64,7 +64,7 @@ use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
-use crate::module::{AXL_MODULE_FILE, ModEvaluator, UseKind};
+use crate::module::{AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, AutoUse, Mod, ModEvaluator, UseKind};
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<aspect.Generate>")]
@@ -822,16 +822,16 @@ struct AutoUsed {
 /// Uses the languages of each root dependency that declares one of
 /// `missing`, the languages the Gazelle target `target` runs that no used
 /// module declares: sets `auto_use_generate_languages = True` on its call in
-/// `text`, the root `MODULE.aspect`
-/// ([`orion_core::gazelle::with_auto_use_generate_languages`]), and adds its
-/// files to `declared` at its place in declaration order. `loaded` are the
+/// `text`, the root `MODULE.aspect` ([`with_auto_use`]), and adds its files
+/// to `declared` at its place in declaration order. `loaded` are the
 /// languages `declared` loads, and `root_dir` holds the root `MODULE.aspect`.
 ///
 /// It never guesses, and does nothing to `declared` and `text` but returns
 /// the problems instead, when two such dependencies declare one language,
 /// when setting the flag would add a language that a module in use, or
 /// another dependency it sets the flag on, declares too, or when the call
-/// cannot be edited exactly.
+/// cannot be edited exactly, which includes an edited `MODULE.aspect` the
+/// CLI would not load with that flag alone set.
 fn auto_use_deps(
     target: &str,
     missing: &[&str],
@@ -897,7 +897,7 @@ fn auto_use_deps(
                 ));
             }
         }
-        match orion_core::gazelle::with_auto_use_generate_languages(&edited, &u.dep.module) {
+        match with_auto_use(&edited, &u.dep.module, root_dir) {
             Ok(t) => edited = t,
             Err(e) => problems.push(format!(
                 "{target} runs {runs}, which the dependency `{}` declares, but {e:#}",
@@ -932,6 +932,70 @@ fn auto_use_deps(
         .collect();
     *text = edited;
     out
+}
+
+/// `text`, the root `MODULE.aspect` in `root_dir`, with
+/// `auto_use_generate_languages = True` set on the dependency `dep`
+/// ([`orion_core::gazelle::with_auto_use_generate_languages`]) and the edit
+/// checked as the CLI loads the file ([`check_auto_use_edit`]). Fails,
+/// saying to set the flag by hand, when the edit cannot be made or does not
+/// pass that check, so setup writes nothing.
+fn with_auto_use(text: &str, dep: &str, root_dir: &Path) -> anyhow::Result<String> {
+    let edited = orion_core::gazelle::with_auto_use_generate_languages(text, dep)?;
+    if edited != text {
+        check_auto_use_edit(text, &edited, dep, root_dir)?;
+    }
+    Ok(edited)
+}
+
+/// Checks `edited`, the root `MODULE.aspect` `text` in `root_dir` with
+/// `auto_use_generate_languages = True` set on the dependency `dep`, as the
+/// CLI loads it: evaluated with [`ModEvaluator`], whose parser and dialect
+/// are stricter than the syntax tree the edit is made on, it must declare
+/// what `text` declares, with the flag set on `dep` and nothing else
+/// changed. Fails, saying what is wrong, when either file does not load or
+/// the declarations differ otherwise.
+fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> anyhow::Result<()> {
+    let flag = AutoUse::flag(UseKind::GenerateLanguage);
+    let load = |text: &str| {
+        ModEvaluator::new(root_dir.to_path_buf()).evaluate_source(
+            AXL_ROOT_MODULE_NAME.to_owned(),
+            root_dir.to_path_buf(),
+            text.to_owned(),
+        )
+    };
+    let declared = |m: &Mod| {
+        let deps: Vec<(String, AutoUse)> = m
+            .deps
+            .iter()
+            .map(|d| (d.name().clone(), d.auto_use()))
+            .collect();
+        (deps, m.uses.clone(), m.generate_language_order.clone())
+    };
+    let before = load(text).map_err(|e| {
+        anyhow::anyhow!(
+            "the root MODULE.aspect does not load, so setup cannot set {flag} = True on it; fix it: {}",
+            e.to_string().trim_end()
+        )
+    })?;
+    let after = load(edited).map_err(|e| {
+        anyhow::anyhow!(
+            "setup's edit of the root MODULE.aspect to set {flag} = True on it would not load; set {flag} = True yourself. The edited file fails with {}",
+            e.to_string().trim_end()
+        )
+    })?;
+    let mut want = declared(&before);
+    for (name, auto_use) in &mut want.0 {
+        if name == dep {
+            auto_use.generate_languages = true;
+        }
+    }
+    if declared(&after) != want {
+        anyhow::bail!(
+            "setup's edit of the root MODULE.aspect would not set {flag} = True on it alone; set {flag} = True yourself"
+        );
+    }
+    Ok(())
 }
 
 /// The migration of the Gazelle target `target` under `env`, as
@@ -1675,5 +1739,110 @@ mod tests {
             language_order(names(&["a", "b"]), &names(&["a", "b"])),
             names(&["a", "b"])
         );
+    }
+
+    /// An edit passes the check only when the CLI loads the edited
+    /// `MODULE.aspect` with the flag set on the dependency and nothing else
+    /// changed: not with a doubled comma, which the syntax tree the edit is
+    /// made on accepts, nor with the flag on another dependency or on none,
+    /// or another declaration changed.
+    #[test]
+    fn an_auto_use_edit_must_load_with_the_flag_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["go", "py"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        let text = "axl_local_dep(name = \"go\", path = \"go\")\naxl_local_dep(name = \"py\", path = \"py\")\n";
+        let check = |edited: &str| check_auto_use_edit(text, edited, "go", root);
+        check("axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n").unwrap();
+        let doubled = "axl_local_dep(name = \"go\", path = \"go\", , auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n";
+        let e = check(doubled).unwrap_err().to_string();
+        assert!(
+            e.starts_with("setup's edit of the root MODULE.aspect to set auto_use_generate_languages = True on it would not load; set auto_use_generate_languages = True yourself. The edited file fails with error: Parse error"),
+            "{e}"
+        );
+        for edited in [
+            "axl_local_dep(name = \"go\", path = \"go\")\naxl_local_dep(name = \"py\", path = \"py\", auto_use_generate_languages = True)\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True, auto_use_tasks = True)\naxl_local_dep(name = \"py\", path = \"py\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n",
+            "axl_local_dep(name = \"go\", path = \"go\")  # edited\naxl_local_dep(name = \"py\", path = \"py\")\n",
+        ] {
+            assert_eq!(
+                check(edited).unwrap_err().to_string(),
+                "setup's edit of the root MODULE.aspect would not set auto_use_generate_languages = True on it alone; set auto_use_generate_languages = True yourself",
+                "{edited}"
+            );
+        }
+    }
+
+    /// Setting `auto_use_generate_languages` gives a root `MODULE.aspect`
+    /// that the CLI loads with the flag on the dependency, or nothing: over
+    /// comments in the call and after its last argument, with a trailing
+    /// comma or none, on one line or several, with tabs, CRLF, a line
+    /// continuation, strings holding `)` or `#`, and text that is not
+    /// ASCII. Arguments that may set it, or an explicit `False`, stop it.
+    #[test]
+    fn auto_use_edits_load_with_the_flag_or_stop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["go", "py", "g)#ö"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        let loads = [
+            "axl_local_dep(name = \"go\", path = \"go\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\",)\n",
+            "axl_local_dep(name = \"go\", path = \"go\")  # c)\n",
+            "axl_local_dep(name = \"go\", path = \"go\" # c\n)\n",
+            "axl_local_dep(name = \"go\", path = \"go\" # c\n,)\n",
+            "axl_local_dep(name = \"go\", # a, )\n    path = \"go\")\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\"\n)\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\",\n)\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\",  # c, )\n)\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\"  # c\n    # d\n    ,\n    # e\n)\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\"\n    # after\n)\n",
+            "axl_local_dep(\r\n    name = \"go\",\r\n    path = \"go\"  # c\r\n)\r\n",
+            "axl_local_dep(name = \"go\", path = \"go\")\r\n",
+            "axl_local_dep(name = \"go\", \\\n    path = \"go\")\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\" \\\n)\n",
+            "axl_local_dep(\n    name = \"go\",\n    path = \\\n        \"go\"\n)\n",
+            "axl_local_dep(name = \"py\", path = \"g)#ö\")\naxl_local_dep(\n    name = \"go\",  # ö)\n    path = \"g)#ö\"\n)\n",
+            "# héllo ✓\naxl_local_dep(name = \"go\", path = \"go\", auto_use_tasks = True)  # ✓\n",
+            "axl_local_dep(name = \"go\", path = \"go\"); axl_local_dep(name = \"py\", path = \"py\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n",
+            "axl_archive_dep(\n    name = \"go\",\n    urls = [\"https://x/a.tar.gz\"],\n    dev = True\n)\n",
+        ];
+        let mut failed = Vec::new();
+        for text in loads {
+            let edited = match with_auto_use(text, "go", root) {
+                Ok(t) => t,
+                Err(e) => {
+                    failed.push(format!("{text:?}: {e:#}"));
+                    continue;
+                }
+            };
+            let m = ModEvaluator::new(root.to_path_buf())
+                .evaluate_source(
+                    AXL_ROOT_MODULE_NAME.to_owned(),
+                    root.to_path_buf(),
+                    edited.clone(),
+                )
+                .unwrap_or_else(|e| panic!("{edited:?}: {e}"));
+            let flags: Vec<(String, bool)> = m
+                .deps
+                .iter()
+                .map(|d| (d.name().clone(), d.auto_use().generate_languages))
+                .collect();
+            assert!(flags.contains(&("go".to_owned(), true)), "{edited:?}");
+            assert!(!flags.contains(&("py".to_owned(), true)), "{edited:?}");
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+        for text in [
+            "axl_local_dep(name = \"go\", path = \"go\", **{})\n",
+            "axl_local_dep(*[], name = \"go\", path = \"go\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = False)\n",
+        ] {
+            assert!(with_auto_use(text, "go", root).is_err(), "{text:?}");
+        }
     }
 }

@@ -375,34 +375,43 @@ impl ModEvaluator {
     }
 
     pub fn evaluate(&self, name: String, root: PathBuf) -> Result<Mod, EvalError> {
-        let is_root_module = name == AXL_ROOT_MODULE_NAME;
-        let axl_filename = if is_root_module {
+        let module_boundary_path = &root.join(AXL_MODULE_FILE);
+        if !module_boundary_path.exists() {
+            return Ok(Mod::new(self.root_dir.to_path_buf(), name, root));
+        }
+        // One flat message, as in `AxlLoader::eval_module_inner`: a
+        // `.with_context()` would reach the user as a separate "Caused
+        // by:" paragraph, `UnknownError` being transparent and anyhow's
+        // Debug rendering what the CLI prints.
+        let contents = fs::read_to_string(module_boundary_path)
+            .map_err(|e| anyhow::anyhow!("{}: {}", module_boundary_path.display(), e))?;
+        self.evaluate_source(name, root, contents)
+    }
+
+    /// Evaluate `contents` as the `MODULE.aspect` of the module `name` at
+    /// `root`, as [`ModEvaluator::evaluate`] evaluates the file there, such
+    /// as a root `MODULE.aspect` that `aspect setup generate` is about to
+    /// write.
+    pub fn evaluate_source(
+        &self,
+        name: String,
+        root: PathBuf,
+        contents: String,
+    ) -> Result<Mod, EvalError> {
+        let axl_filename = if name == AXL_ROOT_MODULE_NAME {
             AXL_MODULE_FILE.to_string()
         } else {
             format!("{}/{}", root.to_str().unwrap(), AXL_MODULE_FILE)
         };
-
-        let module_boundary_path = &root.join(AXL_MODULE_FILE);
-
         let mut r#mod = Mod::new(self.root_dir.to_path_buf(), name, root);
-
-        if module_boundary_path.exists() {
-            // One flat message, as in `AxlLoader::eval_module_inner`: a
-            // `.with_context()` would reach the user as a separate "Caused
-            // by:" paragraph, `UnknownError` being transparent and anyhow's
-            // Debug rendering what the CLI prints.
-            let contents = fs::read_to_string(module_boundary_path)
-                .map_err(|e| anyhow::anyhow!("{}: {}", module_boundary_path.display(), e))?;
-            let ast = AstModule::parse(&axl_filename, contents, &self.dialect)?;
-            Module::with_temp_heap(|module| {
-                let mut eval = Evaluator::new(&module);
-                eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);
-                eval.extra_mut = Some(&mut r#mod);
-                eval.eval_module(ast, &self.globals)?;
-                Ok::<_, starlark::Error>(())
-            })?;
-        }
-
+        let ast = AstModule::parse(&axl_filename, contents, &self.dialect)?;
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            eval.set_print_handler(&crate::out::TOLERANT_PRINT_HANDLER);
+            eval.extra_mut = Some(&mut r#mod);
+            eval.eval_module(ast, &self.globals)?;
+            Ok::<_, starlark::Error>(())
+        })?;
         Ok(r#mod)
     }
 
