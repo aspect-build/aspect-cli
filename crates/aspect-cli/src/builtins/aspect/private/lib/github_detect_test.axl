@@ -1273,7 +1273,7 @@ def _test_api_host_binding(ctx, ghes, vcs, bails, logged):
         (
             "Enterprise repo, default API",
             {"BUILDKITE": "true", "ASPECT_VCS_URL": vcs, "ASPECT_GITHUB_TOKEN": "t"},
-            "The default API base (https://api.github.com) is on 'github.com', but ASPECT_VCS_URL points at 'ghes.example.mil'",
+            "the default API base (https://api.github.com) is on 'github.com', but ASPECT_VCS_URL points at 'ghes.example.mil'",
             "missing ASPECT_GITHUB_API_URL",
         ),
         (
@@ -1339,8 +1339,8 @@ def _test_api_host_binding(ctx, ghes, vcs, bails, logged):
         (
             "GITHUB_REPOSITORY alone, default API",
             {"GITHUB_REPOSITORY": "o/r", "ASPECT_GITHUB_TOKEN": "t", _ORIGIN: ""},
-            "nothing names the repository's host",
-            not_sent,
+            "nothing names the repository's host (ASPECT_VCS_URL, GITHUB_SERVER_URL or an origin remote), so the default API base (https://api.github.com) can't be checked against it",
+            "so the default API base (https://api.github.com) can't be checked against it; set ASPECT_VCS_URL to the repository's URL; not sending a GitHub token there",
         ),
     ]:
         _eq("host binding: %s — gate bails" % label, bails(vars), True)
