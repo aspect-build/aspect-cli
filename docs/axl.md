@@ -645,15 +645,47 @@ report = task(
 )
 ```
 
+**The built-in presets.** A preset lays out only the lines Aspect prints
+around a task: the banner, header, phase, progress, verdict, outcome,
+section and tip slots, detail lines aside (the `INFO:` asides `detail()`
+prints, such as timings, which the preset and `verbose` decide). The
+task's own output, a child's output such as Bazel's console, and stdout,
+`--output=json` included, are never templated: every preset prints them,
+`bare` too.
+
+The samples are `aspect build` in a plain log, abridged: Bazel's console
+(its summary and failure recap included), blank lines, the Setup phase's
+lines and the verdict's phase breakdown are left out. Every preset that
+marks a verdict, all but `agent`, marks it `✓` (passed or flagged), `✗`
+(failed) or `■` (cancelled), the marks `ctx.console.mark` and `theme.mark`
+give (below).
+On a terminal or CI, `full`, `emoji` and `answer` print the banner
+(`Aspect CLI v<version>` and its docs link) first. Buildkite opens a section
+for each non-blank title unless `buildkite_groups = False`. GitHub Actions
+opens groups only with `github_groups`, and then only for a phase that shows
+collapsed and a section the task opens itself: a phase that shows expanded
+(one that runs Bazel, say), the header and the outcome print in view.
+
+| Preset | For | Terminal | Buildkite | GitHub Actions |
+|---|---|---|---|---|
+| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- Running <task> [build]`<br>`--- Setup`<br>`+++ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed |
+| `emoji` | `full`'s lines as arrows, with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Its verdict keeps `full`'s mark. Detail lines shown. | `→ 🎬 Running build task`<br>`→ 🔨 Build`<br>`→ Spawning bazel build`<br>`→ ✓ Passed build task in 376ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- 🔧 Setup`<br>`+++ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | As `full` (no emoji) |
+| `compact` | A short log: the verdict alone, on one line. Detail lines hidden. | `→ ✓ Passed build task in 278ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 714ms · Failed to build` | As `full`: the header and phases open their sections, though no such line prints elsewhere | As `full` |
+| `agent` | A coding agent reading the output, and the default under one: `compact` without the verdict's mark. Detail lines hidden. | `→ Passed build task in 218ms · Successful build`<br>Failing: `→ Failed build task (exit 1) in 269ms · Failed to build` | As `full` | As `full` |
+| `answer` | A small task whose output is its answer (`aspect auth status`): a passing run prints only the banner, mid-run tips and INFO lines around it; one that doesn't pass also ends on `full`'s verdict and end-of-run tips. Detail lines hidden. | Passing: none<br>Failing: `✗ Failed build task (exit 1) in 224ms · Failed to build`, its breakdown under it | Passing: none<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | None |
+| `bare` | No banner, header, phase, progress or verdict lines. The task's own output, Bazel's console, tips (with their severity's emoji), and `INFO`, `WARNING` and `ERROR` lines still print, and the exit code says how the run ended. Detail lines hidden. | None | Passing: none<br>Failing: `^^^ +++` alone, re-opening the section still open | None |
+
 `answer` is for a small task whose output is its answer, as `aspect auth
 status`, `aspect history list` and `aspect worktree list` are: `full`'s
 banner; no header, phase or progress lines; `full`'s closing verdict and
 end-of-run tips only when the run doesn't pass. The lines before the
 verdict print before the outcome is known, so they are left out whatever
 it is. A line a preset leaves blank opens no Buildkite section, and
-`answer` leaves a section of the task's own blank too, so a passing run's
-log is the task's own lines alone. Leave a task that builds or
-runs long on the default: its verdict and timing are worth reading.
+`answer` leaves a section of the task's own blank too, so a passing run
+opens no section and prints nothing of Aspect's but the banner, tips and
+INFO lines.
+Leave a task that builds or runs long on the default: its verdict and
+timing are worth reading.
 
 The declaration is a default, not the last word. The preset a run uses is
 the first of these that applies: `--console:template-preset` typed on the
@@ -724,13 +756,12 @@ pass; `bare` opens none.
 `task.alias(...)` cannot set `console_template_preset`: an alias inherits its
 base task's, pinned or not, as it inherits `display` and `keep_history`.
 
-stdout, `--output=json` and the task history's record are never templated,
-whatever the preset; a run's `output.log` keeps the lines the preset printed,
-as it keeps everything the run printed. A post-task hook that prints a line
-around every task can stay as quiet as the layout with
-`ctx.console.shows_verdict(conclusion)`, whether the layout prints a closing
-verdict for a run that ended so; `conclusion.verdict` (`passed`, `flagged`,
-`failed`) says how it ended. `aspect describe` reports each task's
+The task history's record is never templated; a run's `output.log`
+keeps the lines the preset printed, as it keeps everything the run printed.
+A post-task hook that prints a line around every task can stay as quiet as
+the layout with `ctx.console.shows_verdict(conclusion)`, whether the layout
+prints a closing verdict for a run that ended so; `conclusion.verdict`
+(`passed`, `flagged`, `failed`) says how it ended. `aspect describe` reports each task's
 `console_template_preset` (`human`, `agent`, `pinned`).
 
 ```python

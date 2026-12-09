@@ -518,16 +518,16 @@ const FULL: Preset = Preset {
     tip: tip_line!(""),
 };
 
-/// `emoji` on a terminal: the arrow layout, with an emoji on the header
-/// and phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on
-/// the verdict (`→ ✗ Failed`). A phase's heading is set off by a blank
-/// line with its emoji inside the highlight; its first update and every
-/// later one are `→ …` lines under it. Under it a task's own lines take
+/// `emoji` on a terminal: the arrow layout, with an emoji on the header,
+/// phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`) and
+/// `full`'s glyph on the verdict (`→ ✗ Failed`). A phase's heading is set
+/// off by a blank line with its emoji inside the highlight; its first update
+/// and every later one are `→ …` lines under it. Under it a task's own lines take
 /// their `ctx.console.icon` icons.
 ///
 /// On Buildkite its header and sections lead with an emoji: the header
 /// with `:aspect:` (`:aspect: Running <label>`), a phase with its own
-/// (`🔨 Build`, or `:aspect: Setup` for a phase without one) and a task's
+/// (`🔨 Build`, or `:aspect: <Title>` for a phase without one) and a task's
 /// own section with its icon, if it has one (`:rocket: Runner metadata`).
 /// The outcome takes the shared title (`✓ Passed`), as every group does on
 /// GitHub Actions, which shows no shortcode. As under every preset, a
@@ -625,8 +625,10 @@ const BARE: Preset = Preset {
     tip: EMOJI.tip,
 };
 
-/// For a small task whose output is its answer (`aspect auth status`): the
-/// task's own lines alone when it passes. `full`'s banner; no header, phase
+/// For a small task whose output is its answer (`aspect auth status`):
+/// nothing of Aspect's around a passing run but the banner, tips and INFO
+/// lines.
+/// `full`'s banner; no header, phase
 /// or progress lines, which print before the outcome is known, and no
 /// section of its own, so its output never folds under one; `full`'s
 /// verdict, outcome and end-of-run tips only when the run did not pass.
