@@ -253,8 +253,9 @@ struct SinkOutcomeState {
     /// but already waited" — needed by the `done` attribute.
     times_bound: usize,
     /// Distinct build events streamed to the backend on the most recent bind,
-    /// with, after a failed upload that streamed any, the events it never sent
-    /// (gRPC sinks only; 0 for file sinks). See `SinkStats`.
+    /// plus, when an upload that streamed at least one event fails, every event
+    /// of the build it never sent (gRPC sinks only; 0 for file sinks). See
+    /// `SinkStats`.
     events_sent: u64,
     /// Build events the backend confirmed on the most recent bind (gRPC sinks
     /// only; 0 for file sinks). See `SinkStats`.
