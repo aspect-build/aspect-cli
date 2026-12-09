@@ -980,15 +980,7 @@ fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> 
     for d in want.deps.iter_mut().filter(|d| d.name() == dep) {
         d.auto_use_mut().generate_languages = true;
     }
-    let same = want.deps.len() == after.deps.len()
-        && want
-            .deps
-            .iter()
-            .zip(&after.deps)
-            .all(|(w, a)| w.same_declaration(a))
-        && want.uses == after.uses
-        && want.generate_language_order == after.generate_language_order;
-    if !same {
+    if want != after {
         anyhow::bail!(
             "setup's edit of the root MODULE.aspect would not set {flag} = True on it alone; set {flag} = True yourself"
         );
@@ -1743,8 +1735,8 @@ mod tests {
     /// `MODULE.aspect` with the flag set on the dependency and nothing else
     /// changed, however it is formatted: not with a doubled comma, which the
     /// syntax tree the edit is made on accepts, nor with the flag on another
-    /// dependency or on none, nor with any other field of a dependency, a
-    /// `use_*` call or the run order changed.
+    /// dependency or on none, nor with any other field of a dependency, the
+    /// order of the dependencies, a `use_*` call or the run order changed.
     #[test]
     fn an_auto_use_edit_must_load_with_the_flag_alone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1768,6 +1760,7 @@ mod tests {
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n",
             "axl_local_dep(name = \"go\", path = \"go\")  # edited\naxl_local_dep(name = \"py\", path = \"py\")\n",
             "axl_local_dep(name = \"go\", path = \"py\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n",
+            "axl_local_dep(name = \"py\", path = \"py\")\naxl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n",
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\nuse_task(\"t.axl\", \"t\")\n",
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\ngenerate_language_order([])\n",
         ] {

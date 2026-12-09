@@ -1,6 +1,5 @@
 use anyhow::Result;
 use ssri::Integrity;
-use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 use allocative::Allocative;
@@ -15,7 +14,7 @@ use starlark::values::starlark_value;
 use crate::eval::join_confined;
 use crate::module::{AXL_ROOT_MODULE_NAME, AXL_USER_MODULE_NAME};
 
-#[derive(Debug, ProvidesStaticType, Default)]
+#[derive(Debug, ProvidesStaticType, Default, PartialEq, Eq)]
 pub struct Mod {
     pub root_dir: PathBuf,
     pub name: String,
@@ -99,7 +98,7 @@ impl Mod {
     /// Adds `dep` after the deps declared so far; false, adding nothing,
     /// when a dep of its name is declared already.
     pub fn add_dep(&mut self, dep: Dep) -> bool {
-        if self.deps.contains(&dep) {
+        if self.deps.iter().any(|d| d.name() == dep.name()) {
             return false;
         }
         self.deps.push(dep);
@@ -238,7 +237,7 @@ impl Mod {
     }
 }
 
-#[derive(Clone, Debug, ProvidesStaticType, Allocative)]
+#[derive(Clone, Debug, ProvidesStaticType, Allocative, PartialEq, Eq)]
 pub enum Dep {
     Local(AxlLocalDep),
     Remote(AxlArchiveDep),
@@ -263,16 +262,6 @@ impl Dep {
         match self {
             Dep::Local(local) => &mut local.auto_use,
             Dep::Remote(remote) => &mut remote.auto_use,
-        }
-    }
-
-    /// Whether `other` declares this dependency the same way in every
-    /// field, where `==` compares names alone.
-    pub fn same_declaration(&self, other: &Dep) -> bool {
-        match (self, other) {
-            (Dep::Local(a), Dep::Local(b)) => a == b,
-            (Dep::Remote(a), Dep::Remote(b)) => a == b,
-            _ => false,
         }
     }
 }
@@ -322,20 +311,6 @@ impl AutoUse {
             UseKind::Feature => "auto_use_features",
             UseKind::GenerateLanguage => "auto_use_generate_languages",
         }
-    }
-}
-
-impl Eq for Dep {}
-
-impl PartialEq for Dep {
-    fn eq(&self, other: &Self) -> bool {
-        self.name() == other.name()
-    }
-}
-
-impl Hash for Dep {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name().hash(state);
     }
 }
 
@@ -491,5 +466,24 @@ mod tests {
             Mod::generate_languages(&root, &[]).order,
             Some(vec!["a".to_owned()])
         );
+    }
+
+    /// A dependency is refused when one of its name is declared already,
+    /// whatever its other fields or kind.
+    #[test]
+    fn add_dep_refuses_a_second_dependency_of_one_name() {
+        let mut root = module(AXL_ROOT_MODULE_NAME, &[]);
+        assert!(root.add_dep(dep("go")));
+        assert!(!root.add_dep(dep("go")));
+        assert!(!root.add_dep(Dep::Remote(AxlArchiveDep {
+            urls: vec!["https://example.com/go.tar.gz".to_owned()],
+            integrity: None,
+            dev: true,
+            name: "go".to_owned(),
+            strip_prefix: String::new(),
+            auto_use: AutoUse::default(),
+        })));
+        assert!(root.add_dep(dep("py")));
+        assert_eq!(root.deps, [dep("go"), dep("py")]);
     }
 }
