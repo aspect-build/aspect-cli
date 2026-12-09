@@ -27,7 +27,8 @@ Covers the tip framework primitives directly:
                             printer.
   - The terminal: `terminal_tip_lines` and the end-of-task lines, and
                   `show` / `max_shown` (each, first, end), captured
-                  through `tips._set_sink_for_test`.
+                  through `tips._set_sink_for_test`; the macOS
+                  Terminal's `terminal_app_links_tip`.
   - `merge_aggregate(s)` and the once-per-batch merge of `aggregates`.
   - `emit_rule_tips` — a rule's tips from an aggregate report: per
                        group, per match, `only_if`, `emit`.
@@ -54,6 +55,7 @@ load(
     "SURFACE_GITHUB_PR_SUMMARY",
     "SURFACE_GITHUB_STATUS_CHECKS",
     "TASK_SCREENS",
+    "TERMINAL_APP_LINKS_ID",
     "TIP_ACCEPT",
     "TIP_IMPORTANT",
     "TIP_INFO",
@@ -85,6 +87,7 @@ load(
     "silence_tip",
     "silenced_tips",
     "strip_code_fences",
+    "terminal_app_links_tip",
     "terminal_hint_lines",
     "terminal_more_line",
     "terminal_now_line",
@@ -954,6 +957,26 @@ def _test_printer_keeps_a_bodys_blank_lines(ctx):
     _eq("paragraphs apart", lines, ["TIP[para] warning: T", "  one", "", "  two"])
     _reset(ctx)
 
+def _test_terminal_app_links_tip(ctx):
+    """The macOS Terminal's links tip: none when no URL was written out, or
+    when `console.write_link_urls` resolved to `never` (a config.axl's
+    early lines may have written some), else one whose body ends on how to
+    leave these URLs out."""
+    _reset(ctx)
+    terminal_app_links_tip(ctx, 0)
+    _eq("no URL written: no tip", _ids(tips._inspect_for_test(ctx)), [])
+    terminal_app_links_tip(ctx, 2, "never")
+    _eq("never: no tip", _ids(tips._inspect_for_test(ctx)), [])
+    terminal_app_links_tip(ctx, 2)
+    stored = tips._inspect_for_test(ctx)
+    _eq("URLs written: the tip", _ids(stored), [TERMINAL_APP_LINKS_ID])
+    _eq(
+        "how to leave these URLs out",
+        stored[0]["body"].split("\n")[-1],
+        "To leave these URLs out, run `aspect settings set console.write_link_urls never` (or with `--repo` for everyone in this repository).",
+    )
+    _reset(ctx)
+
 def _test_show_each_with_a_cap(ctx):
     """Each changed emit prints up to `max_shown`; the rest are counted for
     one line at the end, then the hint."""
@@ -1268,6 +1291,7 @@ def _test_impl(ctx):
     _test_setting_in(ctx)
     _test_terminal_colour_and_console(ctx)
     _test_printer_keeps_a_bodys_blank_lines(ctx)
+    _test_terminal_app_links_tip(ctx)
     _test_show_each_with_a_cap(ctx)
     _test_show_first_and_end(ctx)
     _test_quiet_reemits_and_silenced_hint(ctx)

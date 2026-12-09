@@ -693,6 +693,12 @@ impl Linker {
         self.files.styled = styled;
     }
 
+    /// Write each link's URL beside it from now on when `text`
+    /// ([`FileLinks::written`]).
+    pub fn set_written(&mut self, text: bool) {
+        self.files.text = text;
+    }
+
     /// A link this linker made ([`styled_osc8`]). A link the record already
     /// had is never restyled: it is a tool's, as the tool wrote it.
     fn made(&self, url: &str, shown: &[u8], restore: &[u8]) -> Vec<u8> {

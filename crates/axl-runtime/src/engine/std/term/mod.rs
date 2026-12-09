@@ -85,9 +85,7 @@ use capture::{
     Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured, same_file,
 };
 use crash::{crash_alternate, forget_for_crash, install_panic_hook, remember_for_crash};
-use dump::{
-    DUMP_LINES, DUMP_WRITTEN, dump_output_turned, dump_ready, older_lines_note, set_dump_mark,
-};
+use dump::{DUMP_LINES, dump_output_turned, dump_ready, older_lines_note, set_dump_mark};
 use fd::{drain_output, hung_up, in_foreground, size_of, tty_readable};
 use keys::{KEY_SLICE, Keys};
 use replies::{
@@ -1322,13 +1320,31 @@ fn term_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(terminal_size()))
     }
 
-    /// How many URLs the scrollback a screen left (its dump) has
-    /// written out beside its links, as a terminal that shows no link (the
-    /// macOS Terminal) has them: a build's console wrote none out while the
-    /// screen held the terminal. 0 elsewhere.
+    /// How many URLs the CLI's own lines (`print()`, the banner, a
+    /// screen's dump) have written out beside their links so far, as a
+    /// terminal that shows no link (the macOS Terminal) has them; a build's
+    /// console counts its own (`build.output_links_written`). A screen's
+    /// dump counts once it is written, when the screen is released: a
+    /// screen the task still holds at its end dumps after the task's own
+    /// end hooks read this. 0 elsewhere.
     #[starlark(attribute)]
     fn links_written<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<u64> {
-        Ok(DUMP_WRITTEN.load(Ordering::SeqCst))
+        Ok(crate::out::links_written())
+    }
+
+    /// The `console.write_link_urls` setting as it decides now: `"auto"`,
+    /// where a link's URL is written beside it in a terminal that shows no
+    /// link, or `"never"`. The task's Console resolves it from its arg, the
+    /// environment and the `config.json` files; before that (a config.axl's
+    /// own lines), only the environment and the files decide.
+    #[starlark(attribute)]
+    fn write_link_urls<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+    ) -> anyhow::Result<&'static str> {
+        Ok(match crate::out::write_link_urls() {
+            crate::out::WriteLinkUrls::Auto => "auto",
+            crate::out::WriteLinkUrls::Never => "never",
+        })
     }
 
     /// Whether a screen is held now, by any feature.

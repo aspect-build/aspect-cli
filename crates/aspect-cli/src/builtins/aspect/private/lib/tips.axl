@@ -1184,11 +1184,18 @@ def terminal_now_line(id, severity, title, color_on = False, console = None, ver
 # Terminal shows written out.
 TERMINAL_APP_LINKS_ID = "terminal-app-links"
 
-def terminal_app_links_tip(ctx, written: int):
-    """In the macOS Terminal, which shows no clickable link, a note on how
-    to open one at the end of the task, once its builds' consoles wrote
-    `written` link URLs out (`build.output_links_written`)."""
-    if written == 0:
+def terminal_app_links_tip(ctx, written: int, write_link_urls: str = "auto"):
+    """In the macOS Terminal, which shows no clickable link, a note at the
+    end of the task on how to open one, and how to leave these URLs out
+    (`console.write_link_urls`), once the task wrote `written` link URLs
+    out: its builds' consoles (`build.output_links_written`) and, on top of
+    them, every URL the CLI's own lines wrote out (`print()`, a config.axl's
+    included, and a screen's dump when the screen was released before the
+    task ended: `std.term.links_written`). None when `write_link_urls`, the
+    setting as the task's console resolved it (`std.term.write_link_urls`),
+    is `never`, though a config.axl's lines printed before the console
+    resolved it may have written URLs out."""
+    if written == 0 or write_link_urls == "never":
         return
     add_tip(
         ctx,
@@ -1196,7 +1203,8 @@ def terminal_app_links_tip(ctx, written: int):
         severity = TIP_NOTE,
         title = "Control+click a link and choose Open URL, or Cmd+double-click it, to open it",
         body = "The macOS Terminal doesn't make links clickable, so each one's URL is printed after it.\n" +
-               "A file's URL opens in the editor `--console:file-hyperlink-format` names.",
+               "A file's URL opens in the editor `--console:file-hyperlink-format` names.\n" +
+               "To leave these URLs out, run `aspect settings set console.write_link_urls never` (or with `--repo` for everyone in this repository).",
         surfaces = [SURFACE_CLI],
         show = TIP_SHOW_END,
     )
@@ -1603,9 +1611,15 @@ def _tips_impl(ctx):
         # Only on a task with the Tips trait: one without it (`history
         # list`) still ends here, and a tip hook reads the task's context.
         if _TipsTrait in task_ctx.traits:
-            # A screen's scrollback writes out the URLs its builds' consoles
-            # did not while it held the terminal.
-            terminal_app_links_tip(task_ctx, links_written[0] + task_ctx.std.term.links_written)
+            # The CLI's own lines count apart from the builds' consoles, a
+            # screen's dump among them: it writes out what a build's console
+            # did not while the screen held the terminal. A screen the task
+            # still holds dumps after this hook, so its URLs are not counted.
+            terminal_app_links_tip(
+                task_ctx,
+                links_written[0] + task_ctx.std.term.links_written,
+                task_ctx.std.term.write_link_urls,
+            )
         finished[0] = True
         color_on = task_ctx.std.io.stderr.color
         for id in order:

@@ -898,17 +898,18 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// Runs after `execute_configs` and before the header, so a config's
     /// templates frame the whole run. Without the feature the run gets the
     /// `full` layout, and links to files open as
-    /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files' `console.editor` says
-    /// (`crate::out::set_unconfigured_link_format`); see
+    /// `ASPECT_FILE_HYPERLINK_FORMAT` or the `config.json` files'
+    /// `console.editor` says, their URLs written out in Terminal.app as
+    /// `ASPECT_WRITE_LINK_URLS` or the files' `console.write_link_urls` says
+    /// (`crate::out::set_unconfigured_links`); see
     /// [`console_value::from_feature_args`] for the rest, including the
     /// `agent` layout a coding agent gets. Color, Buildkite, GitHub Actions
     /// and coding-agent detection and the environment's verbose level come
-    /// from the run's
-    /// `Env` ([`Host::of`], which fails on an invalid `ASPECT_VERBOSE`), the
-    /// console's only view of its host; the `console.editor` of the `config.json`
-    /// files comes from the `Env` too (`config_editor`). Also
-    /// sets the verbose level for the rest of the run ([`diag::set_verbose`])
-    /// as the resolved console says.
+    /// from the run's `Env` ([`Host::of`], which fails on an invalid
+    /// `ASPECT_VERBOSE`), the console's only view of its host; the
+    /// `console.editor` of the `config.json` files comes from the `Env` too
+    /// (`config_editor`). Also sets the verbose level for the rest of the
+    /// run ([`diag::set_verbose`]) as the resolved console says.
     pub fn resolve_console(
         &self,
         task_index: usize,
@@ -938,9 +939,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 .find(|f| f.name() == CONSOLE_FEATURE)
             {
                 Some(feature) => {
-                    console_value::link_format_only(&args_builder(feature, self.heap()), editor)
+                    console_value::set_links_only(&args_builder(feature, self.heap()), editor)
                 }
-                None => crate::out::set_unconfigured_link_format(editor),
+                None => crate::out::set_unconfigured_links(editor),
             }
             let console = Console::bare(identity, host).with_palette(&self.loader.env.theme.get());
             diag::set_verbose(console.verbosity());
@@ -952,7 +953,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .find(|f| f.name() == CONSOLE_FEATURE)
         {
             None => {
-                crate::out::set_unconfigured_link_format((self.loader.env.config_editor)());
+                crate::out::set_unconfigured_links((self.loader.env.config_editor)());
                 Console::builtin(identity, own, host)
             }
             Some(feature) => console_value::from_feature_args(

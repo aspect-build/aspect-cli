@@ -16,7 +16,8 @@ setting's reader and write it under `"settings"`, locked and atomic,
 every other key kept; nothing is written when a key or value is wrong.
 Settings are read under `"settings"` alone. `--repo` writes the
 repository's `.aspect/config.json`, to commit for everyone, and takes the
-keys it is read for (`console.editor`, `tips.silence`) alone.
+keys it is read for (`console.editor`, `console.write_link_urls`,
+`tips.silence`) alone.
 
 `show` prints what each setting takes (`takes …` in the text, `accepts`
 in the JSON, both the registry's `accepts`). `show` and `get` say where

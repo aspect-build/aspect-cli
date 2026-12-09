@@ -5,7 +5,6 @@
 use std::fs::File;
 use std::os::fd::FromRawFd;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::fd::{STALL_LIMIT, writable, write_patiently};
@@ -101,7 +100,6 @@ pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> b
     dump_test_delay();
     let relink = crate::out::terminal_links();
     let as_text = crate::out::links_as_text();
-    let before = crate::out::links_written();
     // `text` marks its `unlinked` text, stdout's included: the re-link
     // leaves it as it was written, and every line goes without the marks.
     let out = dump_text(&String::from_utf8_lossy(&text), max_lines, older, |line| {
@@ -112,7 +110,6 @@ pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> b
                 .into_owned()
         }
     });
-    DUMP_WRITTEN.fetch_add(crate::out::links_written() - before, Ordering::SeqCst);
     // Not through `std::io::stderr()`, whose lock a writer stalled on a
     // stderr nobody reads may hold; the target's lock keeps every other
     // writer out of the dump instead, stdout's too where they share it.
@@ -146,12 +143,6 @@ pub(super) fn dump_output_turned(max_lines: usize, older: &str, held: bool) -> b
     axl_types::terminal::wrote(2, out.as_bytes());
     true
 }
-
-/// The URLs the dumps have written out beside their links ([`dump_output_turned`]):
-/// a build's console writes none out while a screen holds the terminal, so
-/// these are the ones a terminal that shows them as text has in its
-/// scrollback.
-pub(super) static DUMP_WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What [`dump_output_turned`] writes of `text`: its newest `max_lines` lines,
 /// each through `link` without its end, after a line `older` gives (`{n}`
