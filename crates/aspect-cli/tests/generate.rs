@@ -1185,7 +1185,7 @@ fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, but {ARCHIVES_URL} is {elsewhere}, which names a host other than this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it\n")),
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, but {ARCHIVES_URL} is {elsewhere}, which is no http or https URL on this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it\n")),
         "{out}"
     );
     assert!(out.contains("Nothing was written"), "{out}");

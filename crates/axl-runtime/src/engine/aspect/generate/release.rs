@@ -64,8 +64,8 @@ pub(super) enum Fetched {
     NoRelease {
         tags: Vec<String>,
     },
-    /// [`ARCHIVES_URL_VAR`] is `base`, which names a host other than this
-    /// machine, so nothing was downloaded.
+    /// [`ARCHIVES_URL_VAR`] is `base`, which is no `http` or `https` URL
+    /// on this machine ([`on_this_machine`]), so nothing was downloaded.
     NotLocal {
         base: String,
     },
@@ -87,7 +87,7 @@ pub(super) fn dep_name(folder: &str) -> String {
 /// which is how a pre-release is tagged. Anything but a 404 for the first
 /// stops there. [`Fetched::Unreleased`] for [`aspect_telemetry::DEV_VERSION`]
 /// unless [`ARCHIVES_URL_VAR`] is set, and [`Fetched::NotLocal`] when that
-/// names a host other than this machine.
+/// is no `http` or `https` URL on this machine.
 pub(super) async fn fetch(version: &str) -> Fetched {
     fetch_with(std::env::var(ARCHIVES_URL_VAR).ok(), version).await
 }
@@ -132,7 +132,7 @@ async fn fetch_from(base: &str, version: &str, max_bytes: u64) -> Fetched {
     let local = on_this_machine(base);
     let client = crate::engine::http::Http::builder()
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 10 {
+            if attempt.previous().len() > 10 {
                 attempt.error("it redirects more than 10 times")
             } else if trusted(attempt.url(), local) {
                 attempt.follow()
@@ -585,6 +585,38 @@ mod tests {
                 }
                 _ => panic!("a large archive was taken from {base}"),
             }
+        }
+    }
+
+    /// Ten redirects are followed, as `ctx.http()` follows them, and an
+    /// eleventh fails, saying so. `previous()` holds the first URL too.
+    #[tokio::test]
+    async fn follows_ten_redirects() {
+        let base = serve(
+            |path| {
+                let n: u32 = path
+                    .strip_prefix("/v")
+                    .and_then(|p| p.strip_suffix(".0.0.tar.gz"))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                if n == 0 {
+                    (200, tarball(&[("top/MODULE.aspect", "")]))
+                } else {
+                    (302, format!("/v{}.0.0.tar.gz", n - 1).into_bytes())
+                }
+            },
+            true,
+        )
+        .await;
+        assert!(matches!(
+            fetch_from(&base, "10.0.0", MAX_ARCHIVE_BYTES).await,
+            Fetched::Release(_)
+        ));
+        match fetch_from(&base, "11.0.0", MAX_ARCHIVE_BYTES).await {
+            Fetched::Failed { error, .. } => {
+                assert!(error.contains("it redirects more than 10 times"), "{error}")
+            }
+            _ => panic!("an eleventh redirect was followed"),
         }
     }
 

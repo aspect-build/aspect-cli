@@ -1011,7 +1011,7 @@ struct Added {
 /// It does nothing to `declared` and `text` but returns the problems
 /// instead when the root declares a dependency of the name it would add
 /// (one that does not provide the language), when the CLI is a development
-/// build, when `ASPECT_TEST_CLI_ARCHIVES_URL` names another machine, when
+/// build, when `ASPECT_TEST_CLI_ARCHIVES_URL` is no URL on this machine, when
 /// GitHub has no archive of the release, when the download fails, when the
 /// release has no folder of a language, when a folder does
 /// not load or does not declare its language, when it would add a language
@@ -1088,7 +1088,7 @@ fn add_release_deps(
         }
         release::Fetched::NotLocal { base } => {
             out.problems.push(format!(
-                "{}. {from}, but {} is {base}, which names a host other than this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it",
+                "{}. {from}, but {} is {base}, which is no http or https URL on this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it",
                 runs(missing),
                 release::ARCHIVES_URL_VAR,
             ));
