@@ -334,6 +334,9 @@ pub fn refresh(inputs: &Inputs, axl: &AxlLayers, slot: &ThemeSlot) {
         }
     };
     warn_once(&palette, warnings);
+    // The theme is resolved: what the config files hold that nothing reads
+    // can be said now.
+    crate::config_json::flush_warnings();
 }
 
 /// Print the warnings of the process's first resolution that nothing has
@@ -348,6 +351,7 @@ pub fn flush_warnings() {
     if let Some(pending) = pending.filter(|p| !p.is_empty()) {
         warn_once(&of_process(), pending);
     }
+    crate::config_json::flush_warnings();
 }
 
 /// The terminal's background, now the terminal has said it (the full-screen

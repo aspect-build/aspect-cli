@@ -398,7 +398,7 @@ pub(crate) fn write(
 ) -> anyhow::Result<bool> {
     let update =
         |name: &str, change: &mut dyn FnMut(Option<&Value>) -> anyhow::Result<Option<Value>>| {
-            crate::user_config::update_setting(path, lock_of, name, |current| change(current))
+            crate::user_config::update_setting(path, lock_of, name, &mut *change)
         };
     match (change, key.theme_field()) {
         (Change::UnsetTheme, _) => update("theme", &mut |_| Ok(None)),
@@ -450,6 +450,12 @@ fn with_theme_field(
         ),
     };
     match value {
+        // A name comes first, where the shorthand had it.
+        Some(value) if field == "name" && !theme.contains_key("name") => {
+            theme = std::iter::once(("name".to_owned(), value))
+                .chain(theme)
+                .collect();
+        }
         Some(value) => {
             theme.insert(field.to_owned(), value);
         }
@@ -1218,6 +1224,22 @@ mod tests {
         assert!(write(&path, &path, get("theme"), Change::Set(json!("ansi"))).unwrap());
         assert!(write(&path, &path, get("theme.bazel_colors"), Change::Unset).unwrap());
         assert_eq!(written(), json!({"settings": {"theme": "ansi"}}));
+        assert!(
+            write(
+                &path,
+                &path,
+                get("theme.appearance"),
+                Change::Set(json!("dark"))
+            )
+            .unwrap()
+        );
+        assert!(write(&path, &path, get("theme.name"), Change::Unset).unwrap());
+        assert!(write(&path, &path, get("theme"), Change::Set(json!("mono"))).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\n  \"settings\": {\n    \"theme\": {\n      \"name\": \"mono\",\n      \"appearance\": \"dark\"\n    }\n  }\n}\n",
+            "a name set again comes first"
+        );
         assert!(write(&path, &path, get("theme"), Change::UnsetTheme).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
     }

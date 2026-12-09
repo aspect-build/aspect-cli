@@ -100,6 +100,32 @@ fn theme_warnings_print_when_the_run_ends_early() {
     );
 }
 
+/// With colour forced, a bad `theme.*` value warns while the palette
+/// resolves, and a key no reader reads warns once it has: each once, and
+/// the run ends, on a terminal's environment and on CI's. Reading
+/// `config.json` asks for no theme (a reader that printed from there once
+/// waited forever on the theme it was resolving).
+#[test]
+fn config_warnings_with_colour_forced_end_and_print_once() {
+    let config =
+        r#"{"tui": "auto", "settings": {"theme": {"appearance": "dim"}, "editor": "zed"}}"#;
+    for vars in [
+        &[("TERM", "xterm-256color")][..],
+        &[("BUILDKITE", "true"), ("CI", "true")],
+    ] {
+        let output = aspect(&["version"], "", &[], Some(config), vars);
+        assert!(output.status.success(), "{vars:?}: {output:?}");
+        let err = text(&output.stderr);
+        for said in [
+            r#"theme: ~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+            r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
+        ] {
+            assert_eq!(err.matches(said).count(), 1, "{vars:?} {said}: {err:?}");
+        }
+        assert!(err.contains("\x1b["), "coloured: {err:?}");
+    }
+}
+
 /// `testonly_pin` is for tests: a task calling it fails, naming its file.
 #[test]
 fn testonly_pin_refuses_a_task() {

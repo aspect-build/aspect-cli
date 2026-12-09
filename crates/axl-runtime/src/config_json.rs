@@ -19,7 +19,7 @@
 //! any of `appearance`, `bazel_colors`, `color_depth` and `roles`, or a
 //! theme written in place (`extends` or `family`) ([`theme_field`]).
 //! Settings are read from `"settings"` alone ([`setting`]); any other
-//! top-level key but `deployments` is unknown and ignored. Both files hold
+//! top-level key but `deployments` is unknown and ignored, unsaid. Both files hold
 //! `console.editor`: what a link to a file opens ([`editor`]), the
 //! repository's a team's default that the user's overrides (see
 //! `crate::out::config_link_format`), and `tips.silence`, unioned (see
@@ -31,9 +31,11 @@
 //!
 //! A file is read the first time a run asks for it, and every reader after
 //! that gets the same snapshot, so a run reads each file once and its
-//! readers agree. The loader prints nothing (the theme's resolution reads
+//! readers agree. The loader prints nothing: the theme's resolution reads
 //! the file, so a warning printed from here would ask for the theme while
-//! it is being resolved). So a long-running process, the terminal UI or a
+//! it is being resolved. What it finds that no reader reads, a key under
+//! `"settings"` that is no setting ([`unknown_settings`]), waits for
+//! [`flush_warnings`]. A long-running process, the terminal UI or a
 //! `--watch` session, does not see an edit made to the file by hand until
 //! it restarts. Its own writes it does see: the locked writer
 //! (`crate::user_config`) reads the file from disk under the lock, never
@@ -79,9 +81,11 @@ fn read(path: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// What [`load`] gives: a file's object, `None` for no file, or why not.
+type Loaded = Result<Option<Object>, String>;
+
 /// What [`snapshot`] keeps of each file, by the path it was asked for.
-static SNAPSHOTS: Mutex<Option<HashMap<PathBuf, Result<Option<Object>, String>>>> =
-    Mutex::new(None);
+static SNAPSHOTS: Mutex<Option<HashMap<PathBuf, Loaded>>> = Mutex::new(None);
 
 /// The top-level object of the `config.json` at `path`, as this run first
 /// read it ([`load`]); see the module docs for when it is read again.
@@ -93,8 +97,118 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
     snapshots
         .get_or_insert_with(HashMap::new)
         .entry(path.to_path_buf())
-        .or_insert_with(|| load(path))
+        .or_insert_with(|| {
+            let loaded = load(path);
+            if let Ok(Some(object)) = &loaded {
+                let repo = repo_path().is_some_and(|r| r == path)
+                    && user_path().ok().is_none_or(|u| u != path);
+                let warnings = unknown_settings(path, object, repo);
+                PENDING
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend(warnings);
+            }
+            loaded
+        })
         .clone()
+}
+
+/// What [`snapshot`]s found wrong, not printed yet ([`flush_warnings`]).
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Print what the files read so far hold that no reader reads
+/// ([`unknown_settings`]), each once a run. The loader cannot print it: the
+/// theme's resolution reads the user's file, and a warning asks for the
+/// theme. So the CLI calls this once the theme is resolved (`crate::theme`
+/// does, as it prints its own warnings), and at the run's end. A bridged
+/// child prints none: the terminal UI that started it read the same files
+/// and said so.
+pub fn flush_warnings() {
+    let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(unix)]
+    if crate::engine::bridge::accepted().is_some() {
+        return;
+    }
+    for warning in pending {
+        if not_yet_warned(&warning) {
+            crate::diag::warn(&warning);
+        }
+    }
+}
+
+/// The keys under `"settings"` of `object`, the `config.json` at `path`,
+/// that no reader reads, each a warning naming it as `path` spells it: a
+/// key that is no setting (with the setting a flat name is now, `"editor"`
+/// for `"console"."editor"`, or the closest), and in a repository's file
+/// (`repo`) a setting of each person's own, which only their
+/// `~/.aspect/config.json` holds. A theme written in place, and `themes`,
+/// hold what they like; a group or value of the wrong shape is its
+/// reader's to warn about.
+pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<String> {
+    let Ok(Some(settings)) = settings_object(object) else {
+        return Vec::new();
+    };
+    let shown = tilde(path);
+    let keys: Vec<&str> = crate::settings::KEYS.iter().map(|k| k.name).collect();
+    let unknown = |key: &str| {
+        let last = key.rsplit('.').next().unwrap_or(key);
+        let near = renamed(last)
+            .filter(|n| *n != key)
+            .or_else(|| crate::suggest::closest(key, keys.iter().copied()))
+            .map(|n| format!("; did you mean {}?", spelled(n)))
+            .unwrap_or_default();
+        format!("{shown} {} is not a setting{near}", spelled(key))
+    };
+    let personal = |key: &str| {
+        format!(
+            "{shown} {} is never read from the repository's file; it is each person's own, in \
+             ~/.aspect/config.json",
+            spelled(key)
+        )
+    };
+    let mut out = Vec::new();
+    let fields = |group: &str, value: &serde_json::Value| -> Vec<String> {
+        match value {
+            serde_json::Value::Object(map) => map.keys().map(|k| format!("{group}.{k}")).collect(),
+            _ => Vec::new(),
+        }
+    };
+    for (key, value) in settings {
+        match key.as_str() {
+            "console" => {
+                for field in fields("console", value) {
+                    match field.as_str() {
+                        "console.editor" => {}
+                        "console.tui" if repo => out.push(personal(&field)),
+                        "console.tui" => {}
+                        _ => out.push(unknown(&field)),
+                    }
+                }
+            }
+            "theme" | "themes" if repo => out.push(personal(key)),
+            "theme" => {
+                if let serde_json::Value::Object(theme) = value
+                    && !is_inline_theme(theme)
+                {
+                    for field in fields("theme", value) {
+                        if !keys.contains(&field.as_str()) {
+                            out.push(unknown(&field));
+                        }
+                    }
+                }
+            }
+            "themes" => {}
+            "tips" => {
+                for field in fields("tips", value) {
+                    if field != crate::user_config::SILENCE {
+                        out.push(unknown(&field));
+                    }
+                }
+            }
+            _ => out.push(unknown(key)),
+        }
+    }
+    out
 }
 
 /// Make `object` the snapshot of the `config.json` at `path`: what a
@@ -582,6 +696,98 @@ mod tests {
             "{err}"
         );
         assert!(err.contains(&path.display().to_string()), "{err}");
+    }
+
+    /// A key under `"settings"` that is no setting is named, with the
+    /// setting a flat name is now or the closest; in a repository's file, a
+    /// setting of each person's own is named as never read there.
+    #[test]
+    fn a_key_no_reader_reads_is_named() {
+        let object = |text: &str| match serde_json::from_str(text).unwrap() {
+            serde_json::Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let path = Path::new("/r/.aspect/config.json");
+        let user = object(
+            r#"{"tui": "auto", "settings": {"editor": "zed", "appearance": "dark",
+                "console": {"editor": "zed", "tui": "auto", "edtor": 1},
+                "theme": {"name": "ansi", "bazel": "bazel", "colour_depth": 16},
+                "themes": {"x": {}}, "tips": {"silence": [], "silense": []}, "zzzzzz": 1}}"#,
+        );
+        let said = unknown_settings(path, &user, false);
+        let at = |key: &str| format!("/r/.aspect/config.json \"settings\".{key}");
+        assert_eq!(
+            said,
+            [
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"console\".\"editor\"?",
+                    at("\"editor\"")
+                ),
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"theme\".\"appearance\"?",
+                    at("\"appearance\"")
+                ),
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"console\".\"editor\"?",
+                    at("\"console\".\"edtor\"")
+                ),
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"theme\".\"bazel_colors\"?",
+                    at("\"theme\".\"bazel\"")
+                ),
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"theme\".\"color_depth\"?",
+                    at("\"theme\".\"colour_depth\"")
+                ),
+                format!(
+                    "{} is not a setting; did you mean \"settings\".\"tips\".\"silence\"?",
+                    at("\"tips\".\"silense\"")
+                ),
+                format!("{} is not a setting", at("\"zzzzzz\"")),
+            ],
+            "a top-level key is unsaid"
+        );
+        let inline = object(r#"{"settings": {"theme": {"extends": "ansi", "roles": {}, "x": 1}}}"#);
+        assert!(unknown_settings(path, &inline, false).is_empty());
+        let repo = object(
+            r#"{"settings": {"console": {"editor": "zed", "tui": "auto"},
+                "theme": "ansi", "themes": {}, "tips": {"silence": []}}}"#,
+        );
+        let said = unknown_settings(path, &repo, true);
+        let personal = |key: &str| {
+            format!(
+                "{} is never read from the repository's file; it is each person's own, in \
+                 ~/.aspect/config.json",
+                at(key)
+            )
+        };
+        assert_eq!(
+            said,
+            [
+                personal("\"console\".\"tui\""),
+                personal("\"theme\""),
+                personal("\"themes\""),
+            ]
+        );
+        assert!(unknown_settings(path, &object(r#"{"settings": 1}"#), false).is_empty());
+    }
+
+    /// Each snapshot read keeps its warnings until they are flushed.
+    #[test]
+    fn a_snapshot_keeps_its_warnings_for_later() {
+        caching_on();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"settings": {"nope": 1}}"#).unwrap();
+        assert!(snapshot(&path).is_ok());
+        let shown = path.display().to_string();
+        let pending = PENDING.lock().unwrap().clone();
+        assert!(
+            pending
+                .iter()
+                .any(|w| w.starts_with(&shown) && w.contains("\"nope\" is not a setting")),
+            "{pending:?}"
+        );
     }
 
     #[test]

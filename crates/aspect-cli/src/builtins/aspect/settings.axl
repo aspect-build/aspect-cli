@@ -253,16 +253,11 @@ def _unset_impl(ctx: TaskContext) -> int:
     repo = ctx.args.repo
     if _checked(ctx, repo) == None:
         return 1
-    written = "repo_config" if repo else "user_config"
-
-    # `theme` is the whole theme: every field of it counts.
-    keys = [k["name"] for k in _SETTINGS if k["name"].startswith("theme.")] if key == _THEME else [key]
-    had = [s for k in keys for s in ctx.aspect.settings.sources(k) if s["source"] == written]
-    err = ctx.aspect.settings.unset(key, repo = repo)
-    if err != None:
-        error(ctx.std, err)
+    changed = ctx.aspect.settings.unset(key, repo = repo)
+    if type(changed) == "string":
+        error(ctx.std, changed)
         return 1
-    if not had:
+    if not changed:
         print("%s is not set in %s." % (key, _file(ctx, repo)))
         return 0
     print("Unset %s in %s." % (key, _file(ctx, repo)))

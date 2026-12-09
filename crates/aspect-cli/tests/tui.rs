@@ -2067,6 +2067,10 @@ fn tui_runs_the_command_and_exits_with_its_code() {
         s.keys("\x04");
         let (code, written) = s.exit(30);
         assert_eq!(code, Some(3), "{args:?}: {written}");
+        assert!(
+            written.contains("\x1b[?1049h"),
+            "{args:?} under {mode:?}: the alternate screen taken: {written:?}"
+        );
         let after = recap(&written);
         assert!(after.contains("aspect lines --code=3"), "{after:?}");
         assert!(after.contains("└ ✗ exit 3 · "), "{after:?}");

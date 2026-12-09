@@ -2848,8 +2848,9 @@ shown = task(implementation = _impl, summary = "x", display = "view")
     assert!(record.get("display").is_none(), "{record}");
 }
 
-/// A bad `console.tui` in the user's `config.json` is warned about by a run that
-/// reads it, but not by a bridged child: the TUI that started it did.
+/// A bad `console.tui` in the user's `config.json`, and a key under
+/// `"settings"` that is no setting, are warned about by a run that reads
+/// it, but not by a bridged child: the TUI that started it did.
 #[test]
 fn a_bridged_run_says_nothing_of_a_bad_tui_setting() {
     let dir = with_task(
@@ -2861,13 +2862,15 @@ plain = task(implementation = _impl, summary = "x")
     );
     std::fs::write(
         dir.path().join("home/.aspect/config.json"),
-        r#"{"settings": {"console": {"tui": "always"}}}"#,
+        r#"{"settings": {"console": {"tui": "always"}, "editr": 1}}"#,
     )
     .expect("config.json");
     const WARNING: &str = r#""tui" must be "off" or "auto""#;
+    const UNKNOWN: &str = r#""settings"."editr" is not a setting"#;
     let output = cli(dir.path()).arg("plain").output().expect("aspect plain");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(WARNING), "{stderr}");
+    assert_eq!(stderr.matches(UNKNOWN).count(), 1, "{stderr}");
 
     let (output, got) = run_bridged(dir.path(), &["plain"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
@@ -2878,7 +2881,9 @@ plain = task(implementation = _impl, summary = "x")
         serde_json::Value::Array(got)
     );
     assert!(
-        !said.contains(r#"must be \"off\""#) && !said.contains(WARNING),
+        !said.contains(r#"must be \"off\""#)
+            && !said.contains(WARNING)
+            && !said.contains("is not a setting"),
         "{said}"
     );
 }

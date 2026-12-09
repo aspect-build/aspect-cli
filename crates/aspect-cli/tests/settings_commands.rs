@@ -581,51 +581,70 @@ fn set_writes_under_settings_and_leaves_the_top_level_alone() {
     );
 }
 
-/// Reading `config.json` takes no theme while the theme is being resolved:
-/// with colour forced on, a theme value its reader refuses is warned about
-/// once, and the run ends (it once waited forever on itself).
+/// A key under `"settings"` that no reader reads is warned about once a
+/// run, after the command's own output starts, naming it as the file spells
+/// it: a flat name with the setting it is now, and in the repository's file
+/// a setting of each person's own. A top-level key is unsaid.
 #[test]
-fn a_bad_theme_value_with_colour_forced_warns_once_and_ends() {
+fn a_key_no_reader_reads_is_warned_about_once() {
     let dir = tempfile::tempdir().unwrap();
-    repo(dir.path(), "", None);
+    repo(
+        dir.path(),
+        "",
+        Some(r#"{"settings": {"console": {"editor": "zed", "tui": "auto"}, "theme": "ansi"}}"#),
+    );
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
     std::fs::write(
         user_file(dir.path()),
-        r#"{"tui": "auto", "settings": {"theme": {"appearance": "dim"}}}"#,
+        r#"{"tui": "auto", "settings": {"editor": "zed", "appearance": "dark"}}"#,
     )
     .unwrap();
-    let mut child = Command::new(aspect_cli())
-        .arg("version")
-        .current_dir(dir.path())
-        .env_clear()
-        .envs(base_env())
-        .env("HOME", dir.path().join("home"))
-        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
-        .env("CLICOLOR_FORCE", "1")
-        .env("TERM", "xterm-256color")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("aspect version");
-    // Bounded: a hang fails the test rather than the suite.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while child.try_wait().expect("wait").is_none() {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("aspect version did not end within 60s");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let output = child.wait_with_output().expect("output");
-    assert!(output.status.success(), "{output:?}");
-    let err = String::from_utf8_lossy(&output.stderr);
-    let said = r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#;
-    assert_eq!(err.matches(said).count(), 1, "{err}");
-    assert!(
-        !err.contains("\"tui\""),
-        "a top-level key is unknown, unsaid: {err}"
+    let output = run(dir.path(), "cache", &["settings", "show", "--output=json"]);
+    let err = ok(&output, "settings show");
+    let doc: Value = serde_json::from_slice(&output.stdout).expect("stdout is the JSON alone");
+    assert_eq!(
+        entry(&doc, "console.editor")["value"],
+        "zed",
+        "the repository's"
     );
+    assert_eq!(entry(&doc, "theme.appearance")["value"], "auto");
+    for said in [
+        r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
+        r#"~/.aspect/config.json "settings"."appearance" is not a setting; did you mean "settings"."theme"."appearance"?"#,
+        r#"/.aspect/config.json "settings"."console"."tui" is never read from the repository's file; it is each person's own, in ~/.aspect/config.json"#,
+        r#"/.aspect/config.json "settings"."theme" is never read from the repository's file"#,
+    ] {
+        assert_eq!(err.matches(said).count(), 1, "{said}:\n{err}");
+    }
+    assert_eq!(
+        err.matches("WARNING").count(),
+        4,
+        "these alone; a top-level key is unsaid:\n{err}"
+    );
+}
+
+/// `unset theme` over a `"theme"` no reader takes removes it, and says so.
+#[test]
+fn unset_theme_removes_a_theme_of_any_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    for theme in ["5", r#"{"foo": 1}"#] {
+        std::fs::write(
+            user_file(dir.path()),
+            format!(r#"{{"settings": {{"theme": {theme}}}}}"#),
+        )
+        .unwrap();
+        let err = ok(
+            &run(dir.path(), "cache", &["settings", "unset", "theme"]),
+            "settings unset theme",
+        );
+        assert!(
+            err.contains("Unset theme in ~/.aspect/config.json."),
+            "{theme}: {err}"
+        );
+        assert_eq!(read_json(&user_file(dir.path())), json!({}), "{theme}");
+    }
 }
 
 /// An earlier build's name for a setting, typed as a key, names the

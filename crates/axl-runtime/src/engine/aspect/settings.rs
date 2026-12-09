@@ -4,8 +4,9 @@
 //! `~/.aspect/config.json` or, with `repo = True`, the repository's
 //! `.aspect/config.json`.
 //!
-//! Each writer returns `None` when done (nothing to change included), else
-//! why not as a string, and then writes nothing: an unknown key, a bad
+//! Each writer returns `None` when done (nothing to change included), and
+//! `unset` whether the file changed, else why not as a string, and then
+//! writes nothing: an unknown key, a bad
 //! value, `repo = True` for a key of the user's alone or outside a
 //! repository, or a file it cannot keep. A repository's file is written
 //! under the user's lock, so the checkout gets no lock file.
@@ -237,8 +238,9 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Remove `key` from the file [`set`] writes, under `"settings"`; `theme`
-    /// is the whole theme, a `theme.*` field that field alone. `None` when
-    /// done, already unset included, else why not.
+    /// is the whole theme, a `theme.*` field that field alone. Unlike the
+    /// other writers, `True` when the file changed and `False` when there
+    /// was nothing to remove, else why not, a string.
     fn unset<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -253,11 +255,12 @@ fn settings_methods(registry: &mut MethodsBuilder) {
             } else {
                 Change::Unset
             };
-            crate::settings::write(&path, &lock, key, change)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            crate::settings::write(&path, &lock, key, change).map_err(|e| e.to_string())
         });
-        Ok(outcome(result, heap))
+        Ok(match result {
+            Ok(changed) => Value::new_bool(changed),
+            Err(e) => heap.alloc(e),
+        })
     }
 
     /// Add `values` (a list) to the list setting `key` in the file [`set`]
