@@ -44,21 +44,18 @@ pub(super) fn dir() -> Option<PathBuf> {
 /// `aspect-api-tokens-<uid>` under `parent`, made `0700` if missing, when it
 /// is a directory, not a link, that this user owns and no one else can enter.
 /// Files in it are opened by path, so no directory on that path may let
-/// another user rename what is in it and put their own in its place: `parent`,
-/// resolved to its real path, is owned by this user or root, and it and every
-/// directory above it are writable by no one else unless sticky, as `/tmp` is.
-/// The directories above are not held to an owner, since a user namespace (a
-/// sandbox's) shows root's as owned by no one it knows.
+/// another user rename what is in it and put their own in its place: `parent`
+/// is resolved to its real path, and no directory from it up to the root
+/// [`lets_others_replace`] what is in it.
 #[cfg(unix)]
 fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let uid = uid();
+    let owners = trusted_owners(uid);
     let parent = fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     for ancestor in parent.ancestors() {
         let meta = fs::metadata(ancestor).map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        let others_write = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
-        let others_own = ancestor == parent && meta.uid() != uid && meta.uid() != 0;
-        if others_write || others_own {
+        if lets_others_replace(meta.mode(), meta.uid(), &owners) {
             return Err(format!(
                 "{} lets another user replace what is in it",
                 ancestor.display()
@@ -79,6 +76,25 @@ fn private_dir(parent: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(dir)
+}
+
+/// Whether a directory of `mode` owned by `owner` lets a user not among
+/// `owners` rename what is in it: another user owns it, or one can write it
+/// and it is not sticky, as `/tmp` is.
+#[cfg(unix)]
+fn lets_others_replace(mode: u32, owner: u32, owners: &[u32]) -> bool {
+    !owners.contains(&owner) || (mode & 0o022 != 0 && mode & 0o1000 == 0)
+}
+
+/// Who may own a directory on the temp dir's path: this user, root, and on
+/// Linux the overflow uid (`nobody`), which a user namespace (a sandbox's)
+/// shows as the owner of root's directories and any other it does not map.
+#[cfg(unix)]
+fn trusted_owners(uid: u32) -> Vec<u32> {
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid")
+        .ok()
+        .and_then(|id| id.trim().parse().ok());
+    [uid, 0].into_iter().chain(overflow).collect()
 }
 
 /// This process's effective user, who owns what it makes.
@@ -285,6 +301,22 @@ mod tests {
             let refused = private_dir(named).unwrap_err();
             assert!(refused.contains("another user"), "{refused}");
         }
+    }
+
+    /// A directory on the temp dir's path owned by a user other than this
+    /// one, root or the overflow uid is refused, sticky or not, since its owner
+    /// can rename what is in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_another_user_owns_lets_them_replace_it() {
+        let owners = [501, 0, 65534];
+        for owner in owners {
+            assert!(!lets_others_replace(0o755, owner, &owners), "{owner}");
+            assert!(!lets_others_replace(0o1777, owner, &owners), "{owner}");
+            assert!(lets_others_replace(0o775, owner, &owners), "{owner}");
+        }
+        assert!(lets_others_replace(0o700, 502, &owners));
+        assert!(lets_others_replace(0o1777, 502, &owners));
     }
 
     #[cfg(unix)]
