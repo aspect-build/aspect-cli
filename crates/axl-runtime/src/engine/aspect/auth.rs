@@ -5536,7 +5536,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            r#"{"editor": "zed", "tips": {"silence": ["a"]}, "deployments": [{"name": "old"}]}"#,
+            r#"{"settings": {"tips": {"silence": ["a"]}}, "deployments": [{"name": "old"}]}"#,
         )
         .unwrap();
         modify_deployments(&path, |d| {
@@ -5545,8 +5545,7 @@ mod tests {
         })
         .unwrap();
         let written = read();
-        assert_eq!(written["editor"], "zed");
-        assert_eq!(written["tips"]["silence"][0], "a");
+        assert_eq!(written["settings"]["tips"]["silence"][0], "a");
         assert_eq!(written["deployments"].as_array().unwrap().len(), 1);
         assert_eq!(written["deployments"][0]["name"], "new");
 

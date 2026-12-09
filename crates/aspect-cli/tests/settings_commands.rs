@@ -1,9 +1,9 @@
 //! `aspect settings` against a real CLI: what each subcommand writes (under
 //! `"settings"` in the user's `~/.aspect/config.json`, or with `--repo` the
 //! repository's `.aspect/config.json`), what it refuses, where `show` says a
-//! setting comes from (the `config.json` files, top level or not, a
-//! `config.axl`, the environment, a flag, the default), and that concurrent
-//! writers lose nothing.
+//! setting comes from (the `config.json` files under `"settings"`, a
+//! `config.axl`, the environment, a flag, the default), what a setting left
+//! at the top level warns, and that concurrent writers lose nothing.
 //!
 //! Each test builds its own repository and `$HOME` in a temp folder, so the
 //! developer's real home is never read or written.
@@ -127,7 +127,7 @@ fn silenced(dir: &Path, extra: &[&str]) -> Value {
 #[test]
 fn show_names_every_silence_source_and_add_writes_only_the_users_file() {
     let dir = tempfile::tempdir().unwrap();
-    let repo_config = r#"{"tips": {"silence": ["from-repo", "shared"]}}"#;
+    let repo_config = r#"{"settings": {"tips": {"silence": ["from-repo", "shared"]}}}"#;
     repo(dir.path(), CONFIG_AXL, Some(repo_config));
 
     let output = run(
@@ -278,10 +278,14 @@ fn an_invalid_user_value_warns_and_is_ignored() {
     repo(
         dir.path(),
         "",
-        Some(r#"{"tips": {"silence": ["from-repo"]}}"#),
+        Some(r#"{"settings": {"tips": {"silence": ["from-repo"]}}}"#),
     );
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
-    std::fs::write(user_file(dir.path()), r#"{"tips": {"silence": "nope"}}"#).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"tips": {"silence": "nope"}}}"#,
+    )
+    .unwrap();
     let output = run(dir.path(), "cache", &["settings", "show"]);
     let err = ok(&output, "settings show");
     let warnings: Vec<&str> = err
@@ -306,7 +310,7 @@ fn a_comma_id_warns_once_and_silences_nothing() {
     repo(
         dir.path(),
         "",
-        Some(r#"{"tips": {"silence": ["kept", "x,y"]}}"#),
+        Some(r#"{"settings": {"tips": {"silence": ["kept", "x,y"]}}}"#),
     );
     let args = [
         "settings",
@@ -345,7 +349,7 @@ fn show_with_tips_off_says_so_and_reads_the_config_json_files() {
     repo(
         dir.path(),
         CONFIG_AXL,
-        Some(r#"{"tips": {"silence": ["from-repo"]}}"#),
+        Some(r#"{"settings": {"tips": {"silence": ["from-repo"]}}}"#),
     );
     ok(
         &run(
@@ -357,7 +361,7 @@ fn show_with_tips_off_says_so_and_reads_the_config_json_files() {
     );
     let doc = show_doc(dir.path(), &["--tips=false"], &[]);
     assert_eq!(entry(&doc, "tips.silence")["feature_enabled"], false);
-    assert_eq!(entry(&doc, "editor")["feature_enabled"], true);
+    assert_eq!(entry(&doc, "console.editor")["feature_enabled"], true);
     assert_eq!(
         silenced(dir.path(), &["--tips=false"]),
         json!({"mine": ["user_config"], "from-repo": ["repo_config"]})
@@ -396,7 +400,7 @@ fn a_write_into_a_broken_file_fails_with_the_parse_error() {
     std::fs::write(user_file(dir.path()), "{").unwrap();
     for args in [
         &["settings", "add", "tips.silence", "x"][..],
-        &["settings", "set", "editor", "none"],
+        &["settings", "set", "console.editor", "none"],
     ] {
         let error = refused(&run(dir.path(), "cache", args), &args.join(" "));
         assert!(
@@ -497,51 +501,57 @@ fn concurrent_writers_lose_no_id() {
     }
 }
 
-/// `set editor none` from no `~/.aspect/config.json` at all makes one with
-/// the setting under `"settings"`; a top-level copy earlier releases wrote
-/// is dropped when the key is written, every other key kept.
+/// `set console.editor none` from no `~/.aspect/config.json` at all makes
+/// one with the setting under `"settings"`; a top-level copy is not read,
+/// and is left as it is, every other key kept.
 #[test]
-fn set_writes_under_settings_and_drops_the_top_level_copy() {
+fn set_writes_under_settings_and_leaves_the_top_level_alone() {
     let dir = tempfile::tempdir().unwrap();
     repo(dir.path(), "", None);
     let user = user_file(dir.path());
     let err = ok(
-        &run(dir.path(), "cache", &["settings", "set", "editor", "none"]),
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "console.editor", "none"],
+        ),
         "settings set",
     );
     assert!(
-        err.contains("Set editor to \"none\" in ~/.aspect/config.json."),
+        err.contains("Set console.editor to \"none\" in ~/.aspect/config.json."),
         "{err}"
     );
-    assert_eq!(read_json(&user), json!({"settings": {"editor": "none"}}));
+    assert_eq!(
+        read_json(&user),
+        json!({"settings": {"console": {"editor": "none"}}})
+    );
 
     std::fs::write(
         &user,
-        r#"{"deployments": {"d": {"url": "https://x"}}, "editor": "zed", "tui": "auto"}"#,
+        r#"{"deployments": {"d": {"url": "https://x"}}, "editor": "zed", "settings": {"console": {"tui": "auto"}}}"#,
     )
     .unwrap();
     let doc = show_doc(dir.path(), &[], &[]);
-    let editor = entry(&doc, "editor");
-    assert_eq!(editor["value"], "zed", "the top level is still read");
-    assert_eq!(editor["sources"][0]["top_level"], true);
+    let editor = entry(&doc, "console.editor");
+    assert_eq!(editor["value"], "auto", "the top level is not read");
     ok(
         &run(
             dir.path(),
             "cache",
-            &["settings", "set", "editor", "cursor"],
+            &["settings", "set", "console.editor", "cursor"],
         ),
-        "settings set over a top-level copy",
+        "settings set beside a top-level copy",
     );
     assert_eq!(
         read_json(&user),
         json!({
             "deployments": {"d": {"url": "https://x"}},
-            "tui": "auto",
-            "settings": {"editor": "cursor"},
+            "editor": "zed",
+            "settings": {"console": {"tui": "auto", "editor": "cursor"}},
         })
     );
     let err = ok(
-        &run(dir.path(), "cache", &["settings", "unset", "tui"]),
+        &run(dir.path(), "cache", &["settings", "unset", "console.tui"]),
         "settings unset",
     );
     assert!(
@@ -549,20 +559,135 @@ fn set_writes_under_settings_and_drops_the_top_level_copy() {
         "{err}"
     );
     let err = ok(
-        &run(dir.path(), "cache", &["settings", "unset", "tui"]),
+        &run(dir.path(), "cache", &["settings", "unset", "console.tui"]),
         "settings unset again",
     );
     assert!(
-        err.contains("tui is not set in ~/.aspect/config.json."),
+        err.contains("console.tui is not set in ~/.aspect/config.json."),
         "{err}"
     );
     let output = run(
         dir.path(),
         "cache",
-        &["settings", "set", "color_depth", "256"],
+        &["settings", "set", "theme.color_depth", "256"],
     );
-    ok(&output, "settings set color_depth");
-    assert_eq!(read_json(&user)["settings"]["color_depth"], 256, "a number");
+    ok(&output, "settings set theme.color_depth");
+    assert_eq!(
+        read_json(&user)["settings"]["theme"],
+        json!({"color_depth": 256}),
+        "a number, in the theme object"
+    );
+}
+
+/// Each setting at the top level of a `config.json` is ignored with one
+/// warning per key and file, on stderr, naming the command that sets it
+/// under `"settings"` (or to move it, for an object); `deployments` and a
+/// key the CLI does not know are left alone, and the JSON on stdout is
+/// unchanged.
+#[test]
+fn a_top_level_setting_warns_once_in_each_file() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(r#"{"editor": "zed", "tips": {"silence": ["r"]}}"#),
+    );
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"deployments": {}, "mine": 1, "tui": "auto", "theme": "ansi",
+            "appearance": "dark", "color_depth": 256, "bazel": "tool",
+            "themes": {}, "tips": {"silence": ["u"]}}"#,
+    )
+    .unwrap();
+    let output = run(dir.path(), "cache", &["settings", "show", "--output=json"]);
+    let err = ok(&output, "settings show");
+    let doc: Value = serde_json::from_slice(&output.stdout).expect("stdout is the JSON alone");
+    assert_eq!(entry(&doc, "console.tui")["value"], "off", "not read");
+    assert_eq!(entry(&doc, "tips.silence")["value"], json!([]), "not read");
+    let warned = |file: &str, line: &str| {
+        let found: Vec<&str> = err
+            .lines()
+            .filter(|l| l.contains(file) && l.contains(line))
+            .collect();
+        assert_eq!(found.len(), 1, "{file}: {line}, once:\n{err}");
+    };
+    let user = "~/.aspect/config.json: ";
+    for (old, how) in [
+        ("tui", "Move it with aspect settings set console.tui auto."),
+        ("theme", "Move it with aspect settings set theme.name ansi."),
+        (
+            "appearance",
+            "Move it with aspect settings set theme.appearance dark.",
+        ),
+        (
+            "color_depth",
+            "Move it with aspect settings set theme.color_depth 256.",
+        ),
+        (
+            "bazel",
+            "Move it with aspect settings set theme.bazel_colors bazel.",
+        ),
+        ("themes", "Move it under \"settings\"."),
+        ("tips", "Move it under \"settings\"."),
+    ] {
+        warned(
+            user,
+            &format!(
+                "\"{old}\" at the top level is ignored; settings live under \"settings\". {how}"
+            ),
+        );
+    }
+    // The repository's file, named by its path: its own warnings, once.
+    let repo = |old: &str| -> Vec<&str> {
+        err.lines()
+            .filter(|l| {
+                l.contains(&format!("\"{old}\" at the top level is ignored")) && !l.contains(user)
+            })
+            .collect()
+    };
+    assert_eq!(repo("editor").len(), 1, "{err}");
+    assert!(
+        repo("editor")[0].contains(".aspect/config.json: ")
+            && repo("editor")[0].contains("aspect settings set console.editor zed"),
+        "{err}"
+    );
+    assert_eq!(repo("tips").len(), 1, "{err}");
+    for quiet in [
+        "\"deployments\" at the top level",
+        "\"mine\" at the top level",
+    ] {
+        assert!(!err.contains(quiet), "{quiet}:\n{err}");
+    }
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("top level"));
+}
+
+/// An earlier build's name for a setting, typed as a key, names the
+/// setting it is now, and is no alias: nothing is written.
+#[test]
+fn an_earlier_name_names_the_setting_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    for (old, new) in [
+        ("editor", "console.editor"),
+        ("tui", "console.tui"),
+        ("appearance", "theme.appearance"),
+        ("color_depth", "theme.color_depth"),
+        ("bazel", "theme.bazel_colors"),
+        ("bazel_colors", "theme.bazel_colors"),
+    ] {
+        let error = refused(
+            &run(dir.path(), "cache", &["settings", "set", old, "auto"]),
+            old,
+        );
+        assert!(
+            error.contains(&format!(
+                "unknown setting \"{old}\"; did you mean \"{new}\"?"
+            )),
+            "{old}: {error}"
+        );
+    }
+    assert!(!user_file(dir.path()).exists(), "nothing written");
 }
 
 /// An unknown key or a bad value names the valid ones, with a "did you
@@ -573,23 +698,25 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
     repo(dir.path(), "", None);
     for (args, wanted) in [
         (
-            &["settings", "set", "color-depth", "256"][..],
-            "unknown setting \"color-depth\"; did you mean \"color_depth\"?",
+            &["settings", "set", "theme.color-depth", "256"][..],
+            "unknown setting \"theme.color-depth\"; did you mean \"theme.color_depth\"?",
         ),
         (
-            &["settings", "set", "edtor", "none"][..],
-            "unknown setting \"edtor\"; did you mean \"editor\"? The settings are editor, tui,",
+            &["settings", "set", "console.edtor", "none"][..],
+            "unknown setting \"console.edtor\"; did you mean \"console.editor\"? The settings \
+             are console.tui, console.editor,",
         ),
         (
-            &["settings", "set", "tui", "aut"],
-            "tui: \"aut\" is neither off nor auto; did you mean \"auto\"? Nothing written.",
+            &["settings", "set", "console.tui", "aut"],
+            "console.tui: \"aut\" is neither off nor auto; did you mean \"auto\"? Nothing \
+             written.",
         ),
         (
-            &["settings", "set", "editor", "vscod"],
+            &["settings", "set", "console.editor", "vscod"],
             "did you mean \"vscode\"? Nothing written.",
         ),
         (
-            &["settings", "set", "appearance", "dim"],
+            &["settings", "set", "theme.appearance", "dim"],
             "\"appearance\" is \"auto\", \"light\" or \"dark\"",
         ),
         (
@@ -602,8 +729,12 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
         ),
         (&["settings", "set", "themes", "{}"], "themes is an object"),
         (
-            &["settings", "add", "editor", "x"],
-            "editor is no list: set it with `aspect settings set editor <value>`",
+            &["settings", "set", "theme.roles", "{}"],
+            "theme.roles is an object",
+        ),
+        (
+            &["settings", "add", "console.editor", "x"],
+            "console.editor is no list: set it with `aspect settings set console.editor <value>`",
         ),
         (
             &["settings", "set", "deployments", "x"],
@@ -612,6 +743,10 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
         (
             &["settings", "get", "thme"],
             "unknown setting \"thme\"; did you mean \"theme\"?",
+        ),
+        (
+            &["settings", "set", "tui", "auto"],
+            "unknown setting \"tui\"; did you mean \"console.tui\"?",
         ),
     ] {
         let error = refused(&run(dir.path(), "cache", args), &args.join(" "));
@@ -629,19 +764,19 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
     repo(
         dir.path(),
         "",
-        Some(r#"{"editor": "zed", "deployments": {}}"#),
+        Some(r#"{"settings": {"console": {"editor": "zed"}}, "deployments": {}}"#),
     );
     let repo_file = dir.path().join(".aspect/config.json");
     let err = ok(
         &run(
             dir.path(),
             "cache",
-            &["settings", "set", "--repo", "editor", "none"],
+            &["settings", "set", "--repo", "console.editor", "none"],
         ),
         "settings set --repo",
     );
     assert!(
-        err.contains("Set editor to \"none\" in the repository's .aspect/config.json."),
+        err.contains("Set console.editor to \"none\" in the repository's .aspect/config.json."),
         "{err}"
     );
     assert!(
@@ -663,8 +798,8 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
     assert_eq!(
         read_json(&repo_file),
         json!({
+            "settings": {"console": {"editor": "none"}, "tips": {"silence": ["server-crash"]}},
             "deployments": {},
-            "settings": {"editor": "none", "tips": {"silence": ["server-crash"]}},
         })
     );
     assert!(!user_file(dir.path()).exists(), "the user's file untouched");
@@ -673,15 +808,15 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
         doc["repo_config_path"],
         repo_file.canonicalize().unwrap().to_str().unwrap()
     );
-    let editor = entry(&doc, "editor");
+    let editor = entry(&doc, "console.editor");
     assert_eq!(editor["value"], "none");
     assert_eq!(editor["sources"][0]["source"], "repo_config");
 
     let before = std::fs::read_to_string(&repo_file).unwrap();
     for (args, wanted) in [
         (
-            &["settings", "set", "--repo", "tui", "auto"][..],
-            "tui is yours alone; drop --repo",
+            &["settings", "set", "--repo", "console.tui", "auto"][..],
+            "console.tui is yours alone; drop --repo",
         ),
         (
             &["settings", "set", "--repo", "theme", "ansi"],
@@ -692,7 +827,7 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
                 "settings",
                 "set",
                 "--repo",
-                "editor",
+                "console.editor",
                 "myeditor://open?f={path}",
             ],
             "a URL template belongs in your own ~/.aspect/config.json",
@@ -712,17 +847,17 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
         &run(
             dir.path(),
             "cache",
-            &["settings", "unset", "--repo", "editor"],
+            &["settings", "unset", "--repo", "console.editor"],
         ),
         "settings unset --repo",
     );
     assert!(
-        err.contains("Unset editor in the repository's .aspect/config.json."),
+        err.contains("Unset console.editor in the repository's .aspect/config.json."),
         "{err}"
     );
     assert_eq!(
         read_json(&repo_file),
-        json!({"deployments": {}, "settings": {"tips": {"silence": ["server-crash"]}}})
+        json!({"settings": {"tips": {"silence": ["server-crash"]}}, "deployments": {}})
     );
     assert!(!user_file(dir.path()).exists(), "the user's file untouched");
 }
@@ -741,7 +876,7 @@ fn repo_refuses_a_symlinked_file() {
         &run(
             dir.path(),
             "cache",
-            &["settings", "set", "--repo", "editor", "none"],
+            &["settings", "set", "--repo", "console.editor", "none"],
         ),
         "settings set --repo through a link",
     );
@@ -758,7 +893,7 @@ fn show_from_home_lists_the_users_file_once() {
     std::fs::create_dir_all(home.join(".aspect")).unwrap();
     std::fs::write(
         home.join(".aspect/config.json"),
-        r#"{"settings": {"editor": "myeditor://open?f={path}"}}"#,
+        r#"{"settings": {"console": {"editor": "myeditor://open?f={path}"}}}"#,
     )
     .unwrap();
     let output = run_in(
@@ -770,7 +905,7 @@ fn show_from_home_lists_the_users_file_once() {
     );
     ok(&output, "settings show from home");
     let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let editor = entry(&doc, "editor");
+    let editor = entry(&doc, "console.editor");
     assert_eq!(editor["value"], "myeditor://open?f={path}");
     let kinds: Vec<&str> = editor["sources"]
         .as_array()
@@ -792,7 +927,7 @@ fn repo_outside_a_repository_fails() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     for args in [
-        &["settings", "set", "--repo", "editor", "none"][..],
+        &["settings", "set", "--repo", "console.editor", "none"][..],
         &["settings", "add", "--repo", "tips.silence", "x"],
         &["settings", "path", "--repo"],
     ] {
@@ -805,15 +940,15 @@ fn repo_outside_a_repository_fails() {
         &cwd,
         &home,
         &dir.path().join("cache"),
-        &["settings", "set", "editor", "none"],
+        &["settings", "set", "console.editor", "none"],
         &[],
     );
     ok(&output, "the user's file needs no repository");
 }
 
 /// `show` gives each setting's value and every source that sets it, highest
-/// first: a flag, the environment, the `config.json` files (the top-level
-/// spelling marked), a `config.axl` and the default.
+/// first: a flag, the environment, the `config.json` files, a `config.axl`
+/// and the default.
 #[test]
 fn show_gives_every_source_highest_first() {
     let dir = tempfile::tempdir().unwrap();
@@ -827,10 +962,14 @@ def config(ctx):
     repo(
         dir.path(),
         config,
-        Some(r#"{"settings": {"editor": "idea"}}"#),
+        Some(r#"{"settings": {"console": {"editor": "idea"}}}"#),
     );
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
-    std::fs::write(user_file(dir.path()), r#"{"editor": "cursor"}"#).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"console": {"editor": "cursor"}}}"#,
+    )
+    .unwrap();
     let env = [("ASPECT_FILE_HYPERLINK_FORMAT", "vscode")];
     let doc = show_doc(dir.path(), &[], &env);
     assert_eq!(doc["schema_version"], 1);
@@ -838,7 +977,7 @@ def config(ctx):
         doc["user_config_path"],
         user_file(dir.path()).to_str().unwrap()
     );
-    let editor = entry(&doc, "editor");
+    let editor = entry(&doc, "console.editor");
     assert_eq!(editor["value"], "vscode");
     let sources: Vec<(&str, &str)> = editor["sources"]
         .as_array()
@@ -856,13 +995,12 @@ def config(ctx):
             ("default", "auto"),
         ]
     );
-    assert_eq!(editor["sources"][1]["top_level"], true);
-    assert_eq!(editor["sources"][2]["top_level"], false);
+    assert!(editor["sources"][1].get("top_level").is_none(), "{editor}");
     assert_eq!(
         editor["sources"][3]["name"],
         "ctx.features[Console].args.file_hyperlink_format"
     );
-    let appearance = entry(&doc, "appearance");
+    let appearance = entry(&doc, "theme.appearance");
     assert_eq!(appearance["value"], "light");
     assert_eq!(appearance["sources"][0]["source"], "config_axl");
 
@@ -873,21 +1011,30 @@ def config(ctx):
         &env,
     );
     let err = ok(&output, "settings show with the flag");
+    let shown = err
+        .lines()
+        .skip_while(|l| !l.starts_with("console.editor "))
+        .take(2)
+        .collect::<Vec<_>>();
     assert!(
-        err.contains("editor        \"none\"\n  takes auto, none, an editor's name (vscode,"),
+        shown.len() == 2
+            && shown[0].ends_with(" \"none\"")
+            && shown[1].starts_with("  takes auto, none, an editor's name (vscode,"),
         "the value, then what it takes:\n{err}"
     );
     assert!(
         err.contains("\n  flag         \"none\""),
         "the flag first:\n{err}"
     );
-    assert!(
-        err.contains("your ~/.aspect/config.json (top level)"),
-        "{err}"
-    );
+    assert!(err.contains("  your ~/.aspect/config.json\n"), "{err}");
     assert!(output.stdout.is_empty(), "text goes to stderr");
 
-    let output = run_env(dir.path(), "cache", &["settings", "get", "editor"], &env);
+    let output = run_env(
+        dir.path(),
+        "cache",
+        &["settings", "get", "console.editor"],
+        &env,
+    );
     let err = ok(&output, "settings get");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "vscode\n");
     assert!(
@@ -903,17 +1050,19 @@ def config(ctx):
     );
 }
 
-/// `set theme` and `unset theme` over a theme selection change its `name`
-/// alone, keeping its roles, and say so.
+/// `set theme` over a theme object sets its name, keeping the rest; a name
+/// alone is the string shorthand, which another field makes an object and
+/// removing all but the name makes the string again; `unset theme`
+/// removes the whole theme.
 #[test]
-fn set_and_unset_theme_keep_a_selections_roles() {
+fn set_and_unset_theme_keep_the_shorthand_and_the_object() {
     let dir = tempfile::tempdir().unwrap();
     repo(dir.path(), "", None);
     let user = user_file(dir.path());
     std::fs::create_dir_all(user.parent().unwrap()).unwrap();
     std::fs::write(
         &user,
-        r#"{"theme": {"name": "ansi", "roles": {"error": 160}}}"#,
+        r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 160}}}}"#,
     )
     .unwrap();
     let err = ok(
@@ -941,153 +1090,84 @@ fn set_and_unset_theme_keep_a_selections_roles() {
         err.contains("It is now \"aspect\", from the default."),
         "{err}"
     );
+    assert_eq!(read_json(&user), json!({}), "the whole theme");
+    let err = ok(
+        &run(dir.path(), "cache", &["settings", "unset", "theme"]),
+        "settings unset theme again",
+    );
+    assert!(
+        err.contains("theme is not set in ~/.aspect/config.json."),
+        "{err}"
+    );
+
+    let set = |key: &str, value: &str| {
+        ok(
+            &run(dir.path(), "cache", &["settings", "set", key, value]),
+            &format!("settings set {key} {value}"),
+        )
+    };
+    set("theme", "mono");
+    assert_eq!(read_json(&user), json!({"settings": {"theme": "mono"}}));
+    set("theme.appearance", "dark");
     assert_eq!(
         read_json(&user),
-        json!({"settings": {"theme": {"roles": {"error": 160}}}})
+        json!({"settings": {"theme": {"name": "mono", "appearance": "dark"}}}),
+        "expanded"
     );
-
-    // A selection's own field still sets a plain key after it is unset,
-    // and unset says so.
-    std::fs::write(
-        &user,
-        r#"{"settings": {"appearance": "light", "theme": {"appearance": "dark"}}}"#,
-    )
-    .unwrap();
-    let err = ok(
-        &run(dir.path(), "cache", &["settings", "unset", "appearance"]),
-        "settings unset appearance",
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "get", "theme.appearance"],
     );
-    assert!(
-        err.contains(
-            "It is now \"dark\", from your ~/.aspect/config.json theme.appearance; edit the file to change that."
-        ),
-        "{err}"
-    );
-    assert!(!err.contains("still sets it"), "said once: {err}");
-
-    // The plain key already gone, the selection's field kept: the note
-    // names it.
-    let err = ok(
-        &run(dir.path(), "cache", &["settings", "unset", "appearance"]),
-        "settings unset appearance again",
-    );
-    assert!(
-        err.contains("theme.appearance still sets it; edit the file to change that."),
-        "{err}"
-    );
-
-    // A field its reader ignores sets nothing, so no note.
-    std::fs::write(
-        &user,
-        r#"{"settings": {"appearance": "light", "theme": {"appearance": "bogus"}}}"#,
-    )
-    .unwrap();
-    let err = ok(
-        &run(dir.path(), "cache", &["settings", "unset", "appearance"]),
-        "settings unset appearance over an ignored field",
-    );
-    assert!(!err.contains("still sets it"), "{err}");
-}
-
-/// A top-level copy that `"settings"` shadows shows in `show`, ignored;
-/// `add` joins a shadowed list into the one it writes rather than dropping
-/// its ids, and says which it moved; `remove` of an id only there removes
-/// it.
-#[test]
-fn a_shadowed_top_level_copy_shows_and_add_keeps_its_ids() {
-    let dir = tempfile::tempdir().unwrap();
-    repo(dir.path(), "", None);
-    let user = user_file(dir.path());
-    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
-    std::fs::write(
-        &user,
-        r#"{"editor": "zed", "tips": {"silence": ["old"]},
-            "settings": {"editor": "none", "tips": {"silence": ["new"]}}}"#,
-    )
-    .unwrap();
-    let doc = show_doc(dir.path(), &[], &[]);
-    for (key, hidden) in [("editor", json!("zed")), ("tips.silence", json!(["old"]))] {
-        let shadowed = entry(&doc, key)["sources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["top_level"] == true)
-            .unwrap_or_else(|| panic!("{key}: no top-level source: {doc}"))
-            .clone();
-        assert_eq!(shadowed["value"], hidden, "{key}");
-        assert!(
-            shadowed["ignored"]
-                .as_str()
-                .unwrap()
-                .starts_with("shadowed by"),
-            "{key}: {shadowed}"
-        );
-    }
-    assert_eq!(entry(&doc, "tips.silence")["value"], json!(["new"]));
+    ok(&output, "settings get theme.appearance");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "dark\n");
     let err = ok(
         &run(
             dir.path(),
             "cache",
-            &["settings", "add", "tips.silence", "more"],
+            &["settings", "unset", "theme.appearance"],
         ),
-        "settings add",
+        "settings unset theme.appearance",
     );
     assert!(
-        err.contains("Also moved \"old\" from the file's top level"),
+        err.contains("Unset theme.appearance in ~/.aspect/config.json."),
         "{err}"
-    );
-    assert!(
-        !err.contains("\"new\""),
-        "an id already in effect is not moved: {err}"
-    );
-    assert_eq!(
-        read_json(&user)["settings"]["tips"]["silence"],
-        json!(["new", "old", "more"])
-    );
-
-    // An id only in the shadowed copy, removed, is removed, and says so.
-    std::fs::write(
-        &user,
-        r#"{"tips": {"silence": ["old", "kept", "new"]}, "settings": {"tips": {"silence": ["new"]}}}"#,
-    )
-    .unwrap();
-    let err = ok(
-        &run(
-            dir.path(),
-            "cache",
-            &["settings", "remove", "tips.silence", "old"],
-        ),
-        "settings remove of a shadowed id",
-    );
-    assert!(
-        err.contains("Removed \"old\" from tips.silence in ~/.aspect/config.json."),
-        "{err}"
-    );
-    assert!(
-        err.contains("Also moved \"kept\" from the file's top level"),
-        "only the id not already in effect: {err}"
     );
     assert_eq!(
         read_json(&user),
-        json!({"settings": {"tips": {"silence": ["new", "kept"]}}})
+        json!({"settings": {"theme": "mono"}}),
+        "collapsed"
     );
-
-    // An id only in the shadowed copy, added, is added: it applies now.
-    std::fs::write(
-        &user,
-        r#"{"tips": {"silence": ["old"]}, "settings": {"tips": {"silence": ["new"]}}}"#,
-    )
-    .unwrap();
-    let err = ok(
+    set("theme.bazel_colors", "bazel");
+    set("theme", "ansi");
+    assert_eq!(
+        read_json(&user),
+        json!({"settings": {"theme": {"name": "ansi", "bazel_colors": "bazel"}}}),
+        "the name set, the object kept"
+    );
+    let err = refused(
         &run(
             dir.path(),
             "cache",
-            &["settings", "add", "tips.silence", "old"],
+            &["settings", "set", "theme.roles", "{}"],
         ),
-        "settings add of a shadowed id",
+        "settings set theme.roles",
     );
-    assert!(err.contains("Added \"old\" to tips.silence"), "{err}");
-    assert!(!err.contains("Also moved"), "{err}");
+    assert!(err.contains("theme.roles is an object"), "{err}");
+
+    // A theme written in place is the file's to edit.
+    let inline = r#"{"settings": {"theme": {"extends": "aspect-dark"}}}"#;
+    std::fs::write(&user, inline).unwrap();
+    let err = refused(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "theme.appearance", "dark"],
+        ),
+        "settings set over a theme written in place",
+    );
+    assert!(err.contains("a theme written in place"), "{err}");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), inline);
 }
 
 /// `show` gives what each setting takes, and the repository's file path
@@ -1102,7 +1182,7 @@ fn show_gives_what_each_setting_takes_and_the_repositorys_path() {
     std::fs::create_dir_all(work.join(".aspect")).unwrap();
     std::fs::write(
         work.join(".aspect/config.json"),
-        r#"{"settings": {"editor": "zed"}}"#,
+        r#"{"settings": {"console": {"editor": "zed"}}}"#,
     )
     .unwrap();
     let output = run_in(
@@ -1122,9 +1202,9 @@ fn show_gives_what_each_setting_takes_and_the_repositorys_path() {
             .to_str()
             .unwrap()
     );
-    assert_eq!(entry(&doc, "editor")["value"], "zed");
+    assert_eq!(entry(&doc, "console.editor")["value"], "zed");
     assert!(
-        entry(&doc, "tui")["accepts"]
+        entry(&doc, "console.tui")["accepts"]
             .as_str()
             .unwrap()
             .contains("off or auto"),
@@ -1149,49 +1229,13 @@ fn repo_writes_without_a_writable_home() {
     let output = run(
         dir.path(),
         "cache",
-        &["settings", "set", "--repo", "editor", "none"],
+        &["settings", "set", "--repo", "console.editor", "none"],
     );
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
     let err = ok(&output, "settings set --repo with a read-only home");
     assert!(err.contains("was written without a lock"), "{err}");
     assert_eq!(
         read_json(&dir.path().join(".aspect/config.json")),
-        json!({"settings": {"editor": "none"}})
-    );
-}
-
-/// The moved-ids line names only ids that were in effect from no source:
-/// one the repository's file already silences was not moved into effect.
-#[test]
-fn moved_ids_leave_out_one_in_effect_elsewhere() {
-    let dir = tempfile::tempdir().unwrap();
-    repo(
-        dir.path(),
-        "",
-        Some(r#"{"settings":{"tips":{"silence":["x"]}}}"#),
-    );
-    let user = user_file(dir.path());
-    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
-    std::fs::write(
-        &user,
-        r#"{"tips":{"silence":["old","both","x"]},"settings":{"tips":{"silence":["new","both"]}}}"#,
-    )
-    .unwrap();
-    let err = ok(
-        &run(
-            dir.path(),
-            "cache",
-            &["settings", "remove", "tips.silence", "old"],
-        ),
-        "settings remove",
-    );
-    assert!(err.contains("Removed \"old\""), "{err}");
-    assert!(
-        !err.contains("Also moved"),
-        "x was in effect from the repository's file: {err}"
-    );
-    assert_eq!(
-        read_json(&user),
-        json!({"settings": {"tips": {"silence": ["new", "both", "x"]}}})
+        json!({"settings": {"console": {"editor": "none"}}})
     );
 }

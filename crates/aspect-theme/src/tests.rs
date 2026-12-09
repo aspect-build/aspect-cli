@@ -680,6 +680,9 @@ fn config_values() {
     assert_eq!(parse_depth(&json!(16)), Ok(Some(Some(Depth::Ansi16))));
     assert_eq!(parse_depth(&json!(0)), Ok(Some(None)));
     assert!(parse_depth(&json!(8)).is_err());
+    assert_eq!(parse_depth(&json!("256")), Ok(Some(Some(Depth::Ansi256))));
+    assert!(parse_depth(&json!("8")).is_err());
+    assert!(parse_depth(&json!("dim")).is_err());
     assert_eq!(Appearance::parse_setting(&json!("auto")), Ok(None));
     assert_eq!(
         Appearance::parse_setting(&json!("light")),
@@ -860,63 +863,42 @@ fn custom_themes_and_families_from_every_source() {
 #[test]
 fn config_json_layers_in_every_shape() {
     let mut warnings = Vec::new();
-    let from = |theme: Value,
-                appearance: Option<Value>,
-                bazel_colors: Option<Value>,
-                warnings: &mut Vec<String>| {
+    let from = |theme: Value, warnings: &mut Vec<String>| {
         Layer::from_config_json(
-            "~/.aspect/config.json",
+            "~/.aspect/config.json \"settings\"",
             Some(&theme),
-            appearance.as_ref(),
-            bazel_colors.as_ref(),
             BTreeMap::new(),
             warnings,
         )
     };
-    let named = from(
-        json!("colorblind"),
-        Some(json!("light")),
-        Some(json!("bazel")),
-        &mut warnings,
-    );
+    let named = from(json!("colorblind"), &mut warnings);
     assert_eq!(named.theme, Some(json!("colorblind")));
-    assert_eq!(named.appearance, Some(Some(Appearance::Light)));
-    assert_eq!(named.bazel_colors, Some(BazelColors::Bazel));
+    assert_eq!(named.appearance, None);
     let selection = from(
-        json!({"name": "aspect", "appearance": "dark", "bazel_colors": "theme", "roles": {"error": 196}}),
-        Some(json!("light")),
-        None,
+        json!({"name": "aspect", "appearance": "dark", "bazel_colors": "bazel", "roles": {"error": 196}}),
         &mut warnings,
     );
     assert_eq!(selection.theme, Some(json!("aspect")));
-    assert_eq!(
-        selection.appearance,
-        Some(Some(Appearance::Dark)),
-        "the selection's own wins"
-    );
-    assert_eq!(selection.bazel_colors, Some(BazelColors::Theme));
+    assert_eq!(selection.appearance, Some(Some(Appearance::Dark)));
+    assert_eq!(selection.bazel_colors, Some(BazelColors::Bazel));
     assert_eq!(selection.roles.get("error"), Some(&json!(196)));
-    let only_roles = from(json!({"roles": {"error": 196}}), None, None, &mut warnings);
+    let only_roles = from(json!({"roles": {"error": 196}}), &mut warnings);
     assert_eq!(only_roles.theme, None, "overrides for the default family");
     let inline = from(
         json!({"extends": "aspect-dark", "roles": {"accent": 1}}),
-        None,
-        None,
         &mut warnings,
     );
     assert!(matches!(inline.theme, Some(Value::Object(_))));
     assert!(warnings.is_empty(), "{warnings:?}");
     from(
-        json!({"name": 3, "roles": [], "colour": 1}),
-        Some(json!("dim")),
-        Some(json!("x")),
+        json!({"name": 3, "roles": [], "colour": 1, "appearance": "dim", "bazel_colors": "x"}),
         &mut warnings,
     );
     assert_eq!(warnings.len(), 5, "{warnings:?}");
     assert!(
         warnings
             .iter()
-            .all(|w| w.starts_with("~/.aspect/config.json \"")),
+            .all(|w| w.starts_with("~/.aspect/config.json \"settings\" \"")),
         "{warnings:?}"
     );
 }

@@ -8,19 +8,22 @@
     aspect settings show [--output=json]
     aspect settings path [--repo]
 
-The writers (`ctx.aspect.settings`) check a value by the rules of the
-setting's reader, write it under `"settings"`, locked and atomic, every
-other key kept, and drop the key's top-level copy, a spelling still read;
-nothing is written when a key or value is wrong. `--repo`
-writes the repository's `.aspect/config.json`, to commit for everyone, and
-takes the keys it is read for (`editor`, `tips.silence`) alone.
+The keys are grouped: `console.*`, `theme.*` (one `"theme"` object, or its
+name alone as a string), `themes` and `tips.silence`. `theme` is
+`theme.name` for `set` and `get`, and the whole theme for `unset`. The
+writers (`ctx.aspect.settings`) check a value by the rules of the
+setting's reader and write it under `"settings"`, locked and atomic,
+every other key kept; nothing is written when a key or value is wrong.
+Settings are read under `"settings"` alone. `--repo` writes the
+repository's `.aspect/config.json`, to commit for everyone, and takes the
+keys it is read for (`console.editor`, `tips.silence`) alone.
 
 `show` prints what each setting takes (`takes …` in the text, `accepts`
 in the JSON, both the registry's `accepts`). `show` and `get` say where
 each setting comes from for this run, highest precedence first
 (`ctx.aspect.settings.sources`): `flag`, `env`, `user_config`,
-`repo_config`, `config_axl` and `default`, a `config.json`'s top-level
-spelling marked. A list (`tips.silence`) joins every source;
+`repo_config`, `config_axl` and `default`. A list (`tips.silence`) joins
+every source;
 any other setting is its first source not ignored. `tips.silence`'s `flag`
 and `config_axl` sources are the `Tips` feature's (`silenced_tips`), and
 with it off for the task, neither applies and `show` says so.
@@ -53,6 +56,9 @@ _SCHEMA_VERSION = 1
 
 _SILENCE = "tips.silence"
 
+# `theme`: `theme.name` for `set` and `get`, the whole theme for `unset`.
+_THEME = "theme"
+
 def _home(ctx: TaskContext) -> str:
     return ctx.std.env.home_dir() or ""
 
@@ -79,10 +85,8 @@ def _where(ctx: TaskContext, source: dict) -> str:
         return "%s in %s" % (source["name"], tilde(source.get("path") or "a config.axl", _home(ctx)))
     if kind == "default":
         return "the default"
-    path = tilde(source["path"], _home(ctx))
     owner = "your " if kind == "user_config" else "the repository's "
-    field = " %s" % source["name"] if source.get("name") else ""
-    return owner + path + field + (" (top level)" if source.get("top_level") else "")
+    return owner + tilde(source["path"], _home(ctx))
 
 def _tips_sources(ctx: TaskContext) -> list:
     """`tips.silence`'s `flag` and `config_axl` sources: the ids the `Tips`
@@ -151,13 +155,15 @@ def _show_impl(ctx: TaskContext) -> int:
     return 0
 
 def _checked(ctx: TaskContext, repo: bool = False) -> dict | None:
-    """The setting typed, else None once an `ERROR:` line says what is
-    wrong with it (`ctx.aspect.settings.check`)."""
-    err = ctx.aspect.settings.check(ctx.args.key[0], repo = repo)
+    """The setting typed (`theme` is `theme.name`), else None once an
+    `ERROR:` line says what is wrong with it (`ctx.aspect.settings.check`)."""
+    name = ctx.args.key[0]
+    err = ctx.aspect.settings.check(name, repo = repo)
     if err != None:
         error(ctx.std, err)
         return None
-    return [k for k in _SETTINGS if k["name"] == ctx.args.key[0]][0]
+    name = "theme.name" if name == _THEME else name
+    return [k for k in _SETTINGS if k["name"] == name][0]
 
 def _get_impl(ctx: TaskContext) -> int:
     key = _checked(ctx)
@@ -190,14 +196,6 @@ def _commit_note(ctx: TaskContext) -> None:
     """After a `--repo` write: the file to commit, for everyone."""
     print("  This is the repository's %s: commit it to share the change with everyone." % ctx.aspect.settings.repo_write_path)
 
-def _own(key: str, source: dict, written: str) -> bool:
-    """Whether `source` is what a write of `key` to the `written` file
-    (`user_config` or `repo_config`) sets: the key itself, or for `theme` a
-    selection's `theme.name`, never another field of the selection."""
-    if source["source"] != written:
-        return False
-    return not source.get("name") or (key == "theme" and source["name"] == "theme.name")
-
 def _first(ctx: TaskContext, key: str) -> dict | None:
     """`key`'s source for this run: its first not ignored."""
     used = [s for s in ctx.aspect.settings.sources(key) if not s.get("ignored")]
@@ -212,13 +210,13 @@ def _set_impl(ctx: TaskContext) -> int:
         return 1
     written = "repo_config" if repo else "user_config"
     sources = ctx.aspect.settings.sources(key)
-    stored = [s["value"] for s in sources if _own(key, s, written)]
+    stored = [s["value"] for s in sources if s["source"] == written]
     print("Set %s to %s in %s." % (key, _value(stored[0] if stored else value), _file(ctx, repo)))
     if repo:
         _commit_note(ctx)
     used = [s for s in sources if not s.get("ignored")]
     first = used[0] if used else None
-    if first and not _own(key, first, written):
+    if first and first["source"] != written:
         print("  It does not apply here: %s (%s) comes first." % (_where(ctx, first), _value(first["value"])))
     return 0
 
@@ -228,34 +226,24 @@ def _unset_impl(ctx: TaskContext) -> int:
     if _checked(ctx, repo) == None:
         return 1
     written = "repo_config" if repo else "user_config"
-    had = [s for s in ctx.aspect.settings.sources(key) if _own(key, s, written)]
+
+    # `theme` is the whole theme: every field of it counts.
+    keys = [k["name"] for k in _SETTINGS if k["name"].startswith("theme.")] if key == _THEME else [key]
+    had = [s for k in keys for s in ctx.aspect.settings.sources(k) if s["source"] == written]
     err = ctx.aspect.settings.unset(key, repo = repo)
     if err != None:
         error(ctx.std, err)
         return 1
     if not had:
         print("%s is not set in %s." % (key, _file(ctx, repo)))
-        _selection_note(ctx, key, written)
         return 0
     print("Unset %s in %s." % (key, _file(ctx, repo)))
     if repo:
         _commit_note(ctx)
     first = _first(ctx, key)
-    if first and first["source"] == written and not _own(key, first, written):
-        print("  It is now %s, from %s; edit the file to change that." % (_value(first["value"]), _where(ctx, first)))
-        return 0
     if first:
         print("  It is now %s, from %s." % (_value(first["value"]), _where(ctx, first)))
-    _selection_note(ctx, key, written)
     return 0
-
-def _selection_note(ctx: TaskContext, key: str, written: str) -> None:
-    """After `unset`: a field of the file's theme selection that still sets
-    `key` (`theme.appearance`), which no command edits; one its reader
-    ignores sets nothing."""
-    for s in ctx.aspect.settings.sources(key):
-        if s["source"] == written and not _own(key, s, written) and not s.get("ignored"):
-            print("  %s still sets it; edit the file to change that." % _where(ctx, s))
 
 def _holders(ctx: TaskContext, key: str) -> dict:
     """Each value of list `key` and the sources holding it."""
@@ -294,7 +282,6 @@ def _edit(ctx: TaskContext, add: bool) -> int:
 
     # A key that is no list is refused by the write below.
     before = _holders(ctx, key) if checked["kind"] == "list" else {}
-    shadowed = _shadowed(ctx, key, written) if checked["kind"] == "list" else []
     if key == _SILENCE:
         write = silence_tip if add else unsilence_tip
         err = write(ctx, list(ctx.args.value), repo = repo)
@@ -308,9 +295,7 @@ def _edit(ctx: TaskContext, add: bool) -> int:
     path = _file(ctx, repo)
     after = _holders(ctx, key)
     for v in _values(ctx):
-        # An id only in the shadowed copy is the file's to remove; added,
-        # it applies only now, so it is added.
-        was = [s["source"] for s in before.get(v, [])] + ([written] if v in shadowed and not add else [])
+        was = [s["source"] for s in before.get(v, [])]
         rest = ", ".join([_where(ctx, s) for s in after.get(v, []) if s["source"] != written])
         if add and written in was:
             print("%s is already in %s in %s." % (json.encode(v), key, path))
@@ -324,26 +309,9 @@ def _edit(ctx: TaskContext, add: bool) -> int:
             print("%s is not in %s in %s." % (json.encode(v), key, path))
             if rest:
                 print("  It is in %s from %s, which this does not change." % (key, rest))
-
-    # Ids in effect before, from any source, were not moved into effect.
-    moved = [v for v in shadowed if v not in ctx.args.value and v not in before]
-    if moved:
-        print("  Also moved %s from the file's top level, which \"settings\" shadowed, so %s now." % (
-            join_series([json.encode(v) for v in moved]),
-            "it applies" if len(moved) == 1 else "they apply",
-        ))
     if repo:
         _commit_note(ctx)
     return 0
-
-def _shadowed(ctx: TaskContext, key: str, written: str) -> list:
-    """The values of list `key` at the top level of the `written` file that
-    its `"settings"` shadows, which the write joins into its list."""
-    out = []
-    for s in ctx.aspect.settings.sources(key):
-        if s["source"] == written and s.get("top_level") and s.get("ignored"):
-            out += [v for v in s["value"] or [] if v not in out]
-    return out
 
 def _add_impl(ctx: TaskContext) -> int:
     return _edit(ctx, True)
@@ -356,6 +324,8 @@ _SETTINGS = aspect.setting_keys()
 
 _KEYS = join_series([k["name"] for k in _SETTINGS], "or")
 
+_THEME_HELP = "`theme` is theme.name, and `unset theme` removes the whole theme."
+
 # For `--repo`'s help: each setting the repository's file takes less of
 # than the user's, and what it takes there.
 _REPO_KEYS = " ".join(["In the repository's file, %s takes only %s." % (k["name"], k["repo_accepts"]) for k in _SETTINGS if k["repo"] and k["repo_accepts"] != k["accepts"]])
@@ -365,7 +335,7 @@ _REPO_KEYS = " ".join(["In the repository's file, %s takes only %s." % (k["name"
 _LIST_NAMES = join_series([k["name"] for k in _SETTINGS if k["kind"] == "list"], "or")
 _LISTS = " ".join(["%s takes %s." % (k["name"], k["accepts"]) for k in _SETTINGS if k["kind"] == "list"])
 
-_KEY = args.positional(minimum = 1, maximum = 1, description = "The setting: " + _KEYS + ".")
+_KEY = args.positional(minimum = 1, maximum = 1, description = "The setting: " + _KEYS + ". " + _THEME_HELP)
 
 _REPO = args.boolean(
     default = False,
@@ -377,7 +347,7 @@ settings_set = task(
     group = ["settings"],
     console_template_preset = "answer",
     summary = "Set one of your settings, in ~/.aspect/config.json.",
-    description = "Write `<key>` under \"settings\" in your ~/.aspect/config.json (with --repo, the repository's .aspect/config.json), creating it when missing, every other key kept, and drop the key's top-level copy. The value is checked first, by the rules the setting's reader applies; a bad key or value lists the valid ones and writes nothing. `aspect settings show` lists every setting and what it takes: " + "; ".join(["%s: %s" % (k["name"], k["accepts"]) for k in _SETTINGS if k["kind"] == "value"]) + ". For a list (" + _LIST_NAMES + "), use `add` and `remove`.",
+    description = "Write `<key>` under \"settings\" in your ~/.aspect/config.json (with --repo, the repository's .aspect/config.json), creating it when missing, every other key kept. A theme.* key sets that field of the \"theme\" object, and a theme name alone is written as the string `\"theme\": \"<name>\"`. The value is checked first, by the rules the setting's reader applies; a bad key or value lists the valid ones and writes nothing. `aspect settings show` lists every setting and what it takes: " + "; ".join(["%s: %s" % (k["name"], k["accepts"]) for k in _SETTINGS if k["kind"] == "value"]) + ". For a list (" + _LIST_NAMES + "), use `add` and `remove`; an object (" + join_series([k["name"] for k in _SETTINGS if k["kind"] == "object"]) + ") is edited in the file.",
     implementation = _set_impl,
     args = {
         "key": _KEY,
@@ -391,7 +361,7 @@ settings_unset = task(
     group = ["settings"],
     console_template_preset = "answer",
     summary = "Remove one of your settings from ~/.aspect/config.json.",
-    description = "Remove `<key>` from your ~/.aspect/config.json (with --repo, the repository's .aspect/config.json), under \"settings\" and at the top level, so the next source decides; it says which.",
+    description = "Remove `<key>` from under \"settings\" in your ~/.aspect/config.json (with --repo, the repository's .aspect/config.json), so the next source decides; it says which. `unset theme` removes the whole theme, `unset theme.<field>` that field alone, and a theme left with its name alone is written as the string `\"theme\": \"<name>\"`.",
     implementation = _unset_impl,
     args = {"key": _KEY, "repo": _REPO},
 )
@@ -433,13 +403,13 @@ settings_show = task(
     group = ["settings"],
     console_template_preset = "answer",
     summary = "Show every setting, its value and every source that sets it.",
-    description = "List every setting (" + _KEYS + ") with its value for this run and every source that sets or changes it, highest first: `flag`, `env`, `user_config` (your ~/.aspect/config.json), `repo_config` (the repository's .aspect/config.json), `config_axl` and `default`, a config.json's top-level spelling marked `(top level)` (a copy the file's \"settings\" shadows listed too) and a value its reader skips marked ignored, and what each setting takes. It says when the feature that reads a setting is off.",
+    description = "List every setting (" + _KEYS + ") with its value for this run and every source that sets or changes it, highest first: `flag`, `env`, `user_config` (your ~/.aspect/config.json), `repo_config` (the repository's .aspect/config.json), `config_axl` and `default`, and a value its reader skips marked ignored, and what each setting takes. It says when the feature that reads a setting is off.",
     implementation = _show_impl,
     args = {
         "output": args.string(
             default = "text",
             values = ["text", "json"],
-            description = "stdout format. `text` (default) writes a report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, user_config_path, repo_config_path, settings: [{key, value, accepts, sources: [{source, value, path?, name?, unset?, top_level?, ignored?}], feature_enabled}]}`. `unset` marks an environment variable that decides by being unset or empty, as an unset `TERM` does for color_depth.",
+            description = "stdout format. `text` (default) writes a report to stderr and leaves stdout empty. `json` writes one document to stdout: `{schema_version, user_config_path, repo_config_path, settings: [{key, value, accepts, sources: [{source, value, path?, name?, unset?, ignored?}], feature_enabled}]}`. `unset` marks an environment variable that decides by being unset or empty, as an unset `TERM` does for theme.color_depth.",
         ),
     },
 )

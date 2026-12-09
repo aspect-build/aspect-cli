@@ -6,12 +6,11 @@
 //! with the higher on top ([`aspect_theme::Layer`]):
 //!
 //! 1. `ASPECT_THEME`, a theme or family name for this run.
-//! 2. The user's `~/.aspect/config.json`, its settings
-//!    (`crate::config_json::setting`: under `"settings"`, else at the top
-//!    level): `theme` (a name; a selection
-//!    `{"name", "appearance", "bazel_colors", "roles"}`; or a theme written
-//!    in place, with `extends`), `appearance` (`auto`, `light`, `dark`),
-//!    `bazel_colors` (`theme`, `bazel`), `color_depth` (`auto`, 24, 256, 16, 0) and `themes`.
+//! 2. The user's `~/.aspect/config.json`, under `"settings"`
+//!    (`crate::config_json::theme`): `theme`, a name or an object of `name`,
+//!    `appearance` (`auto`, `light`, `dark`), `bazel_colors` (`theme`,
+//!    `bazel`), `color_depth` (`auto`, 24, 256, 16, 0) and `roles`, or a
+//!    theme written in place, with `extends`; and `themes`.
 //! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
 //! 4. The repository's `.aspect/config.axl`, the same way.
@@ -472,7 +471,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         return (palette, Vec::new());
     }
     let mut warnings = Vec::new();
-    const SOURCE: &str = "~/.aspect/config.json";
+    const SOURCE: &str = "~/.aspect/config.json \"settings\"";
     let keys = match &inputs.home {
         Some(home) => crate::config_json::theme(&home.join(".aspect").join("config.json"))
             .unwrap_or_else(|e| {
@@ -487,14 +486,8 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
             .map_err(|e| warnings.push(format!("{SOURCE} {e}; ignoring it")))
             .ok()
     });
-    let user_json = Layer::from_config_json(
-        SOURCE,
-        keys.theme.as_ref(),
-        keys.appearance.as_ref(),
-        keys.bazel_colors.as_ref(),
-        keys.themes,
-        &mut warnings,
-    );
+    let user_json =
+        Layer::from_config_json(SOURCE, keys.theme.as_ref(), keys.themes, &mut warnings);
     let dir = inputs
         .home
         .as_ref()
@@ -710,7 +703,7 @@ mod tests {
     #[test]
     fn config_json_chooses_family_appearance_depth_and_bazel_colors() {
         let dir = home(
-            r#"{"theme": "colorblind", "appearance": "light", "color_depth": 16, "bazel_colors": "bazel"}"#,
+            r#"{"settings": {"theme": {"name": "colorblind", "appearance": "light", "color_depth": 16, "bazel_colors": "bazel"}}}"#,
         );
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), never);
         assert!(w.is_empty(), "{w:?}");
@@ -733,7 +726,7 @@ mod tests {
 
     #[test]
     fn a_user_family_from_theme_files() {
-        let dir = home(r#"{"theme": "night"}"#);
+        let dir = home(r#"{"settings": {"theme": "night"}}"#);
         for (variant, accent) in [("dark", "#ff0000"), ("light", "#0000ff")] {
             std::fs::write(
                 dir.path().join(format!(".aspect/themes/night-{variant}.json")),
@@ -752,7 +745,7 @@ mod tests {
     #[test]
     fn bad_config_values_warn_and_fall_back() {
         let dir = home(
-            r#"{"theme": "nope", "appearance": "dim", "bazel_colors": "off", "color_depth": 8}"#,
+            r#"{"settings": {"theme": {"name": "nope", "appearance": "dim", "bazel_colors": "off", "color_depth": 8}}}"#,
         );
         let (p, w) = resolve(ON, env(&[("COLORFGBG", "15;0")]), Some(dir.path()), never);
         assert_eq!(p.theme().name, "aspect-dark");
@@ -835,7 +828,7 @@ mod layer_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"theme": {"roles": {"accent": 201}}}"#,
+            r#"{"settings": {"theme": {"roles": {"accent": 201}}}}"#,
         )
         .unwrap();
         let axl = AxlLayers {
@@ -885,7 +878,7 @@ mod layer_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"themes": {"team-dark": {"extends": "ansi"}}}"#,
+            r#"{"settings": {"themes": {"team-dark": {"extends": "ansi"}}}}"#,
         )
         .unwrap();
         let mut repo = axl_layer(".aspect/config.axl ctx.theme", Some("team"), json!({}));
@@ -982,7 +975,7 @@ mod background_tests {
         std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
         std::fs::write(
             home.path().join(".aspect/config.json"),
-            r#"{"appearance": "light"}"#,
+            r#"{"settings": {"theme": {"appearance": "light"}}}"#,
         )
         .unwrap();
         let forced = inputs(&[TERM], Some(home.path()));

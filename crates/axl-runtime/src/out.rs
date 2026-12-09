@@ -1657,7 +1657,7 @@ pub(crate) fn terminal_links() -> bool {
 
 /// What a link to a file opens, as the Console feature's `file_hyperlink_format`
 /// says once a task resolves it ([`set_link_format`]); until then
-/// `ASPECT_FILE_HYPERLINK_FORMAT`, else the `config.json` files' `editor`
+/// `ASPECT_FILE_HYPERLINK_FORMAT`, else the `config.json` files' `console.editor`
 /// ([`config_link_format`]); and for `auto`, the editor
 /// `LinkFormat::auto` finds (its terminal's, `$VISUAL`/`$EDITOR`'s, one
 /// installed, on `PATH` or as a macOS app), else none.
@@ -1702,7 +1702,7 @@ pub(crate) fn set_link_format(format: Option<bazel::console::links::LinkFormat>)
 
 /// What a link to a file opens now; see [`LINK_FORMAT`]. Before a task
 /// resolves the Console, [`unconfigured_link_format`] of the `config.json`
-/// files' `editor`.
+/// files' `console.editor`.
 pub(crate) fn link_format() -> bazel::console::links::LinkFormat {
     LINK_FORMAT
         .read()
@@ -1722,7 +1722,7 @@ pub(crate) fn set_unconfigured_link_format(
 
 /// What a link to a file opens with no Console arg to say:
 /// `ASPECT_FILE_HYPERLINK_FORMAT` when it is a format or `auto`, else
-/// `config` (the `config.json` files' `editor`, [`config_link_format`]);
+/// `config` (the `config.json` files' `console.editor`, [`config_link_format`]);
 /// `None` for `auto`.
 pub(crate) fn unconfigured_link_format(
     config: Option<Option<bazel::console::links::LinkFormat>>,
@@ -1733,7 +1733,7 @@ pub(crate) fn unconfigured_link_format(
     }
 }
 
-/// The `editor` of the `config.json` files ([`layered_editor`] of the
+/// The `console.editor` of the `config.json` files ([`layered_editor`] of the
 /// user's `~/.aspect/config.json` and the repository's
 /// `.aspect/config.json`), read once for the process. Each invalid one is a
 /// warning, once. Unit tests read none, so they never depend on the real
@@ -1755,7 +1755,7 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
     CONFIG.clone()
 }
 
-/// The `editor` of the `config.json` at `user`, else of the one at `repo`, a
+/// The `console.editor` of the `config.json` at `user`, else of the one at `repo`, a
 /// team's default: `None` when neither sets one, else a format or `None` for
 /// `auto`. The repository's takes an editor's name, `auto` or `none` only,
 /// never a URL template, so a cloned repository's data cannot make a click
@@ -1777,30 +1777,30 @@ pub(crate) fn layered_editor(
         })
 }
 
-/// The `editor` in the `config.json` at `path` (under `"settings"`, else at
-/// the top level): `None` when the file or the key is missing, else a format
-/// or `None` for `auto`, or a warning naming the file when the file is
-/// unreadable or not a JSON object (worded as every reader of the file words
-/// it, see `crate::config_json::object`) or the value is not one
-/// [`parse_editor`] takes.
+/// The `console.editor` setting in the `config.json` at `path`: `None` when
+/// the file or the key is missing, else a format or `None` for `auto`, or a
+/// warning naming the file when the file is unreadable or not a JSON object
+/// (worded as every reader of the file words it, see
+/// `crate::config_json::object`) or the value is not one [`parse_editor`]
+/// takes.
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
 ) -> Result<Option<Option<bazel::console::links::LinkFormat>>, String> {
     let ignored = |e: String| format!("{e}; ignoring it");
-    let Some((value, spelling)) = crate::config_json::editor(path).map_err(ignored)? else {
+    let Some(value) = crate::config_json::editor(path).map_err(ignored)? else {
         return Ok(None);
     };
     parse_editor(&value, named_only).map(Some).map_err(|e| {
         ignored(format!(
             "{} {}: {e}",
             path.display(),
-            spelling.name("editor")
+            crate::config_json::spelled("console.editor")
         ))
     })
 }
 
-/// An `editor` value: `auto` (`None`), else a format (`file` and every
+/// An `console.editor` value: `auto` (`None`), else a format (`file` and every
 /// `file://` one are not). With `named_only`, for a repository's
 /// `config.json`, an editor's name, `auto` or `none` only, never a URL
 /// template, so a cloned repository's data cannot make a click open any
@@ -2330,14 +2330,18 @@ mod tests {
             Ok(None),
             "missing key"
         );
-        std::fs::write(&path, r#"{"editor": "auto"}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "auto"}}}"#).unwrap();
         assert_eq!(super::editor_link_format(&path, false), Ok(Some(None)));
-        std::fs::write(&path, r#"{"editor": "zed"}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
         assert_eq!(
             super::editor_link_format(&path, false),
             Ok(Some(Some(LinkFormat::parse("zed").unwrap())))
         );
-        std::fs::write(&path, r#"{"editor": "myeditor://{path}"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
+        )
+        .unwrap();
         assert_eq!(
             super::editor_link_format(&path, false),
             Ok(Some(Some(LinkFormat::Template("myeditor://{path}".into()))))
@@ -2349,7 +2353,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let file = path.display().to_string();
-        for content in [r#"{"editor": "nope"}"#, r#"{"editor": 1}"#, "{", "[]"] {
+        for content in [
+            r#"{"settings": {"console": {"editor": "nope"}}}"#,
+            r#"{"settings": {"console": {"editor": 1}}}"#,
+            "{",
+            "[]",
+        ] {
             std::fs::write(&path, content).unwrap();
             let warning = super::editor_link_format(&path, false).unwrap_err();
             assert!(warning.contains(&file), "{content}: {warning}");
@@ -2370,15 +2379,15 @@ mod tests {
             (format, warnings)
         };
         assert_eq!(layered(), (None, vec![]), "neither file");
-        std::fs::write(&repo, r#"{"editor": "zed"}"#).unwrap();
+        std::fs::write(&repo, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
         assert_eq!(layered(), (zed.clone(), vec![]), "the repository's default");
-        std::fs::write(&user, r#"{"editor": "cursor"}"#).unwrap();
+        std::fs::write(&user, r#"{"settings": {"console": {"editor": "cursor"}}}"#).unwrap();
         assert_eq!(layered(), (cursor, vec![]), "the user's beats it");
-        std::fs::write(&user, r#"{"editor": "nope"}"#).unwrap();
+        std::fs::write(&user, r#"{"settings": {"console": {"editor": "nope"}}}"#).unwrap();
         let (format, warnings) = layered();
         assert_eq!(format, zed, "an invalid user's falls through");
         assert!(warnings[0].contains("user.json"), "{warnings:?}");
-        std::fs::write(&repo, r#"{"editor": "nope"}"#).unwrap();
+        std::fs::write(&repo, r#"{"settings": {"console": {"editor": "nope"}}}"#).unwrap();
         let (format, warnings) = layered();
         assert_eq!(format, None);
         assert!(warnings[1].contains("repo.json"), "{warnings:?}");
@@ -2390,11 +2399,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         for named in ["auto", "none", "zed", "cursor"] {
-            std::fs::write(&path, format!(r#"{{"editor": "{named}"}}"#)).unwrap();
+            std::fs::write(
+                &path,
+                format!(r#"{{"settings": {{"console": {{"editor": "{named}"}}}}}}"#),
+            )
+            .unwrap();
             assert!(super::editor_link_format(&path, true).is_ok(), "{named}");
         }
         for refused in ["file", "kitty", "file://{path}"] {
-            std::fs::write(&path, format!(r#"{{"editor": "{refused}"}}"#)).unwrap();
+            std::fs::write(
+                &path,
+                format!(r#"{{"settings": {{"console": {{"editor": "{refused}"}}}}}}"#),
+            )
+            .unwrap();
             for named_only in [true, false] {
                 assert!(
                     super::editor_link_format(&path, named_only).is_err(),
@@ -2402,7 +2419,11 @@ mod tests {
                 );
             }
         }
-        std::fs::write(&path, r#"{"editor": "myeditor://{path}"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
+        )
+        .unwrap();
         let warning = super::editor_link_format(&path, true).unwrap_err();
         assert!(warning.contains("not \"myeditor://{path}\""), "{warning}");
         assert!(warning.contains(&path.display().to_string()), "{warning}");

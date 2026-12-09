@@ -152,7 +152,7 @@ pub enum Seen {
 
 /// Whether Bazel's own colours (its labels, status line, test headers and
 /// test summary words) take the theme's `bazel.*` roles. A theme sets it with
-/// `"bazel_colors"`, and the `bazel_colors` setting in `config.json`
+/// `"bazel_colors"`, and the `theme.bazel_colors` setting in `config.json`
 /// overrides the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BazelColors {
@@ -979,17 +979,14 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// The keys of `config.json` that make a layer. `theme` is a name, a
-    /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of them),
-    /// or a theme written in place (an object with `extends` or `family`);
-    /// `appearance` and `bazel_colors` may also sit beside it, the selection's own
-    /// winning. A value of the wrong shape is a warning in `warnings` and
+    /// The theme settings of `config.json` as a layer. `theme` is a name, a
+    /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of
+    /// them), or a theme written in place (an object with `extends` or
+    /// `family`). A value of the wrong shape is a warning in `warnings` and
     /// left out.
     pub fn from_config_json(
         source: &str,
         theme: Option<&Value>,
-        appearance: Option<&Value>,
-        bazel_colors: Option<&Value>,
         themes: BTreeMap<String, Value>,
         warnings: &mut Vec<String>,
     ) -> Layer {
@@ -1018,8 +1015,6 @@ impl Layer {
                 }
             }
         }
-        setting("appearance", appearance, &mut layer, warnings);
-        setting("bazel_colors", bazel_colors, &mut layer, warnings);
         match theme {
             None => {}
             Some(Value::String(name)) => layer.theme = Some(Value::String(name.clone())),
@@ -1218,18 +1213,20 @@ pub fn hyperlinks(var: impl Fn(&str) -> Option<String>, ci: bool) -> bool {
 }
 
 /// `config.json`'s `color_depth`: `"auto"` (None), 24, 256, 16 or 0
-/// (Some(None): no colour).
+/// (Some(None): no colour), a number or the same written as a string.
 pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
     let err = || format!("\"color_depth\" is \"auto\", 24, 256, 16 or 0, got {value}");
-    match value {
-        Value::String(s) if s == "auto" => Ok(None),
-        Value::Number(n) => match n.as_u64() {
-            Some(24) => Ok(Some(Some(Depth::TrueColor))),
-            Some(256) => Ok(Some(Some(Depth::Ansi256))),
-            Some(16) => Ok(Some(Some(Depth::Ansi16))),
-            Some(0) => Ok(Some(None)),
-            _ => Err(err()),
-        },
+    let number = match value {
+        Value::String(s) if s == "auto" => return Ok(None),
+        Value::String(s) => s.parse::<u64>().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    };
+    match number {
+        Some(24) => Ok(Some(Some(Depth::TrueColor))),
+        Some(256) => Ok(Some(Some(Depth::Ansi256))),
+        Some(16) => Ok(Some(Some(Depth::Ansi16))),
+        Some(0) => Ok(Some(None)),
         _ => Err(err()),
     }
 }

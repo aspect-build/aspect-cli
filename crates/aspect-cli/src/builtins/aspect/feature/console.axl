@@ -339,12 +339,13 @@ On a terminal, the URLs in Bazel's console and the failure summary, and the
 paths that name a file that exists (`src/a.cc:3:4` links to `src/a.cc` at
 line 3), are links to open it in an editor too, unless a coding agent is reading it, it is a CI
 job's, or `TERM` is `dumb`. What a path's link opens is `file_hyperlink_format`:
-your own choice is the `editor` setting in `~/.aspect/config.json`
-(`aspect settings set editor cursor`; or `ASPECT_FILE_HYPERLINK_FORMAT=cursor`
-in your shell's profile), which beats a team default of `editor` in the
-repository's `.aspect/config.json` (`aspect settings set --repo editor
-cursor`: an editor's name, `auto` or `none` there, never a URL template, so
-a cloned repository cannot make a click open a scheme of its choosing),
+your own choice is the `console.editor` setting in `~/.aspect/config.json`
+(`aspect settings set console.editor cursor`; or
+`ASPECT_FILE_HYPERLINK_FORMAT=cursor` in your shell's profile), which beats a
+team default of `console.editor` in the repository's `.aspect/config.json`
+(`aspect settings set --repo console.editor cursor`: an editor's name,
+`auto` or `none` there, never a URL template, so a cloned repository
+cannot make a click open a scheme of its choosing),
 which beats
 `ctx.features[Console].args.file_hyperlink_format = "cursor"` in any
 `config.axl`: the repository's, as below, or your own `~/.aspect/config.axl`.

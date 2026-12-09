@@ -3,23 +3,31 @@
 //!
 //! Both files hold `deployments` at the top level (see
 //! `crate::engine::aspect::auth`, which merges the two), and settings
-//! (`crate::settings`) under a top-level `"settings"` object:
+//! (`crate::settings`) under a top-level `"settings"` object, grouped by
+//! what they set:
 //!
 //! ```json
-//! {"deployments": [...], "settings": {"editor": "zed", "tips": {"silence": ["x"]}}}
+//! {"deployments": [...], "settings": {
+//!   "console": {"tui": "auto", "editor": "zed"},
+//!   "theme": "colorblind",
+//!   "themes": {...},
+//!   "tips": {"silence": ["x"]}}}
 //! ```
 //!
-//! A setting is read from `"settings"` first, else from the top level, the
-//! legacy spelling, read so existing files keep working ([`setting`]); the writer
-//! (`crate::user_config`) writes `"settings"` and drops the top-level copy.
-//! Both files hold `editor`: what a link to a file opens ([`editor`]), the
-//! repository's a team's default that the user's overrides (see
-//! `crate::out::config_link_format`), and `tips`, unioned (see
-//! `crate::user_config`). Only the user's file holds the colour keys
-//! ([`theme`]): what a user's terminal looks like is theirs, and `tui`
-//! ([`tui_mode`]): whether the terminal UI, the full screen that runs tasks,
-//! opens for a command. A file that is not a JSON object is one warning
-//! however many of its keys are read ([`first_time`]).
+//! `"theme"` is a name, shorthand for `{"name": ...}`, or that object with
+//! any of `appearance`, `bazel_colors`, `color_depth` and `roles`, or a
+//! theme written in place (`extends` or `family`) ([`theme_field`]).
+//! Settings are read from `"settings"` alone ([`setting`]); a known setting
+//! at the top level of either file is ignored, with a warning that says how
+//! to move it ([`top_level_warnings`]). Both files hold `console.editor`:
+//! what a link to a file opens ([`editor`]), the repository's a team's
+//! default that the user's overrides (see `crate::out::config_link_format`),
+//! and `tips.silence`, unioned (see `crate::user_config`). Only the user's
+//! file holds the theme ([`theme`]): what a user's terminal looks like is
+//! theirs, and `console.tui` ([`tui_mode`]): whether the terminal UI, the
+//! full screen that runs tasks, opens for a command. A file that is not a
+//! JSON object is one warning however many of its keys are read
+//! ([`first_time`]).
 
 use std::path::{Path, PathBuf};
 
@@ -56,7 +64,9 @@ pub(crate) fn read(path: &Path) -> anyhow::Result<Option<String>> {
 /// no such file, empty for a file of only whitespace. Else why not, naming
 /// the file and no key, so every reader of the file words it alike: it cannot
 /// be read, is not JSON (saying so when it starts with a byte order mark or
-/// holds a comment, which JSON allows neither), or is not an object.
+/// holds a comment, which JSON allows neither), or is not an object. A
+/// known setting at its top level is warned about, once per process
+/// ([`top_level_warnings`]).
 pub(crate) fn object(
     path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
@@ -67,7 +77,14 @@ pub(crate) fn object(
         return Ok(Some(serde_json::Map::new()));
     }
     match serde_json::from_str(&text) {
-        Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
+        Ok(serde_json::Value::Object(object)) => {
+            for warning in top_level_warnings(path, &object) {
+                if first_time(&warning) {
+                    crate::diag::warn(&warning);
+                }
+            }
+            Ok(Some(object))
+        }
         Ok(_) => Err(format!("{} is not a JSON object", path.display())),
         Err(e) => {
             let why = if text.starts_with('\u{feff}') {
@@ -95,57 +112,83 @@ pub(crate) fn first_time(warning: &str) -> bool {
         .insert(warning.to_owned())
 }
 
-/// Where a setting was found in a `config.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Spelling {
-    /// Under the top-level `"settings"` object.
-    Settings,
-    /// At the top level: the legacy spelling, still read.
-    TopLevel,
+/// The settings an earlier build read at the top level of `config.json`,
+/// each with the setting that holds it now under `"settings"`.
+const MOVED: [(&str, &str); 9] = [
+    ("editor", "console.editor"),
+    ("tui", "console.tui"),
+    ("theme", "theme.name"),
+    ("appearance", "theme.appearance"),
+    ("color_depth", "theme.color_depth"),
+    ("bazel", "theme.bazel_colors"),
+    ("bazel_colors", "theme.bazel_colors"),
+    ("themes", "themes"),
+    ("tips", "tips.silence"),
+];
+
+/// The setting that holds `old`, a name an earlier build read at the top
+/// level (`editor` is `console.editor`), if it is one.
+pub(crate) fn moved_to(old: &str) -> Option<&'static str> {
+    MOVED.iter().find(|(o, _)| *o == old).map(|(_, new)| *new)
 }
 
-impl Spelling {
-    /// `key` as a reader names it in a warning: `"settings"."tips"."silence"`
-    /// or `"tips"."silence"`.
-    pub(crate) fn name(self, key: &str) -> String {
-        let quoted = key
-            .split('.')
-            .map(|part| format!("{part:?}"))
-            .collect::<Vec<_>>()
-            .join(".");
-        match self {
-            Spelling::Settings => format!("\"settings\".{quoted}"),
-            Spelling::TopLevel => quoted,
-        }
+/// A warning for each known setting at the top level of `object`, the
+/// `config.json` at `path`, which no reader reads: settings live under
+/// `"settings"`. It names the `aspect settings set` line that moves a
+/// simple value (a word or number), else says to move it under
+/// `"settings"`. `deployments` and keys it does not know are none of its
+/// business.
+pub(crate) fn top_level_warnings(
+    path: &Path,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    let shown = tilde(path);
+    MOVED
+        .iter()
+        .filter_map(|(old, new)| {
+            let value = object.get(*old)?;
+            let word = match (*old, value) {
+                ("bazel", serde_json::Value::String(v)) if v == "shared" => Some("theme".into()),
+                ("bazel", serde_json::Value::String(v)) if v == "tool" => Some("bazel".into()),
+                (_, serde_json::Value::String(v)) if is_word(v) => Some(v.clone()),
+                (_, serde_json::Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+            let how = match word.filter(|_| *new != "themes" && *new != "tips.silence") {
+                Some(word) => format!("Move it with aspect settings set {new} {word}."),
+                None => "Move it under \"settings\".".to_owned(),
+            };
+            Some(format!(
+                "{shown}: \"{old}\" at the top level is ignored; settings live under \"settings\". {how}"
+            ))
+        })
+        .collect()
+}
+
+/// `path` with the home directory written `~`, as a person reads it.
+fn tilde(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
-/// The value at the dotted `key` (`tips.silence`) under `object`: `None`
-/// when a step is missing, else why not, as `"tips" must be an object, got
-/// 1`, spelled as `spelling` says.
-fn at<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    spelling: Spelling,
-) -> Result<Option<&'a serde_json::Value>, String> {
-    let parts: Vec<&str> = key.split('.').collect();
-    let mut here = object;
-    for (i, part) in parts.iter().enumerate() {
-        let Some(value) = here.get(*part) else {
-            return Ok(None);
-        };
-        if i + 1 == parts.len() {
-            return Ok(Some(value));
-        }
-        let serde_json::Value::Object(next) = value else {
-            return Err(format!(
-                "{} must be an object, got {value}",
-                spelling.name(&parts[..=i].join("."))
-            ));
-        };
-        here = next;
-    }
-    Ok(None)
+/// Whether `text` pastes as one shell word as it is.
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:/@+".contains(c))
+}
+
+/// `key`, dotted, as a reader names it in a warning:
+/// `"settings"."tips"."silence"`.
+pub(crate) fn spelled(key: &str) -> String {
+    std::iter::once("settings")
+        .chain(key.split('.'))
+        .map(|part| format!("{part:?}"))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// The `"settings"` object of `object`, `None` when it has none, else why
@@ -160,45 +203,73 @@ pub(crate) fn settings_object(
     }
 }
 
-/// The setting `key` (dotted for a nested one, `tips.silence`) of a
-/// `config.json`'s top-level `object`: under `"settings"` first, else at
-/// the top level, and which. `None` when neither has it, else what is
-/// wrong with the shape on the way (no file named): `"settings"` or a step
-/// of `key` that is not an object.
+/// The setting `key` (dotted, `tips.silence`) under `"settings"` in a
+/// `config.json`'s top-level `object`: `None` when it is not there, else
+/// what is wrong with the shape on the way (no file named): `"settings"`
+/// or a step of `key` that is not an object. A `theme.*` key is read with
+/// [`theme_field`].
 pub(crate) fn setting<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     key: &str,
-) -> Result<Option<(&'a serde_json::Value, Spelling)>, String> {
-    if let Some(settings) = settings_object(object)?
-        && let Some(value) = at(settings, key, Spelling::Settings)?
-    {
-        return Ok(Some((value, Spelling::Settings)));
+) -> Result<Option<&'a serde_json::Value>, String> {
+    let Some(settings) = settings_object(object)? else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = key.split('.').collect();
+    let mut here = settings;
+    for (i, part) in parts.iter().enumerate() {
+        let Some(value) = here.get(*part) else {
+            return Ok(None);
+        };
+        if i + 1 == parts.len() {
+            return Ok(Some(value));
+        }
+        let serde_json::Value::Object(next) = value else {
+            return Err(format!(
+                "{} must be an object, got {value}",
+                spelled(&parts[..=i].join("."))
+            ));
+        };
+        here = next;
     }
-    Ok(at(object, key, Spelling::TopLevel)?.map(|v| (v, Spelling::TopLevel)))
+    Ok(None)
 }
 
-/// The top-level copy of setting `key` in `object`, the spelling earlier
-/// releases wrote, whether or not `"settings"` has it too.
-pub(crate) fn top_level<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Result<Option<&'a serde_json::Value>, String> {
-    at(object, key, Spelling::TopLevel)
+/// Whether a `theme` object is a theme written in place (`extends` or
+/// `family`), rather than a selection of one
+/// (`aspect_theme::Layer::from_config_json`).
+pub(crate) fn is_inline_theme(theme: &serde_json::Map<String, serde_json::Value>) -> bool {
+    theme.contains_key("extends") || theme.contains_key("family")
 }
 
-/// Setting `key` under `"settings"` in `object` alone.
-pub(crate) fn under_settings<'a>(
-    object: &'a serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Result<Option<&'a serde_json::Value>, String> {
-    match settings_object(object)? {
-        Some(settings) => at(settings, key, Spelling::Settings),
-        None => Ok(None),
-    }
+/// The theme's `field` (`name`, `appearance`, `bazel_colors`,
+/// `color_depth`, `roles`) in `object`: a string `"theme"` is its `name`,
+/// a selection object holds each field, and a theme written in place is
+/// its `name` whole. `None` when unset, else why `"theme"` cannot be read.
+pub(crate) fn theme_field(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(match setting(object, "theme")? {
+        None => None,
+        Some(serde_json::Value::String(name)) => {
+            (field == "name").then(|| serde_json::Value::String(name.clone()))
+        }
+        Some(serde_json::Value::Object(theme)) if is_inline_theme(theme) => {
+            (field == "name").then(|| serde_json::Value::Object(theme.clone()))
+        }
+        Some(serde_json::Value::Object(theme)) => theme.get(field).cloned(),
+        Some(other) => {
+            return Err(format!(
+                "{} must be a theme name or an object, got {other}",
+                spelled("theme")
+            ));
+        }
+    })
 }
 
 /// When the terminal UI, the full screen that runs tasks as its children,
-/// opens for a command: the user's `config.json` `"tui"` ([`tui_mode`]). A
+/// opens for a command: the user's `console.tui` setting ([`tui_mode`]). A
 /// bare `aspect` on a terminal opens it either way, and `--tui` or
 /// `--tui=false` decides for one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +281,7 @@ pub enum TuiMode {
     Auto,
 }
 
-/// `"tui"`'s value: `off` or `auto`, else why not.
+/// `console.tui`'s value: `off` or `auto`, else why not.
 pub(crate) fn parse_tui(value: &serde_json::Value) -> Result<TuiMode, String> {
     match value.as_str() {
         Some("off") => Ok(TuiMode::Off),
@@ -219,7 +290,7 @@ pub(crate) fn parse_tui(value: &serde_json::Value) -> Result<TuiMode, String> {
     }
 }
 
-/// The user's `"tui"` setting ([`TuiMode`], [`setting`]), `Off` when it is not set or the file
+/// The user's `console.tui` setting ([`TuiMode`]), `Off` when it is not set or the file
 /// cannot be read (its own readers say what is wrong with it). Any other
 /// value is warned about once and means `Off`. Read from the user's file
 /// alone: whether a screen takes their terminal is theirs.
@@ -238,12 +309,12 @@ pub fn tui_mode() -> TuiMode {
 }
 
 /// [`tui_mode`] for the `config.json` at `path`, and what is wrong with
-/// its `tui` (or the `"settings"` holding it), if anything.
+/// its `console.tui` (or what holds it), if anything.
 fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
     let Some(json) = object(path).ok().flatten() else {
         return (TuiMode::Off, None);
     };
-    let found = match setting(&json, "tui") {
+    let found = match setting(&json, "console.tui") {
         Ok(found) => found,
         Err(e) => {
             return (
@@ -254,89 +325,99 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
     };
     match found {
         None => (TuiMode::Off, None),
-        Some((value, spelling)) => match parse_tui(value) {
+        Some(value) => match parse_tui(value) {
             Ok(mode) => (mode, None),
             Err(_) => (
                 TuiMode::Off,
                 Some(format!(
                     "{} {} must be \"off\" or \"auto\", got {value}; using \"off\"",
                     path.display(),
-                    spelling.name("tui")
+                    spelled("console.tui")
                 )),
             ),
         },
     }
 }
 
-/// The `editor` setting ([`setting`]) of the `config.json` at `path`, as a
-/// string, and its spelling: `None` when the file or the key is missing,
-/// else an error naming the file: the file's own ([`object`]), a
-/// `"settings"` that is not an object, or a value that is not a string.
-pub(crate) fn editor(path: &Path) -> Result<Option<(String, Spelling)>, String> {
+/// The `console.editor` setting of the `config.json` at `path`, as a
+/// string: `None` when the file or the key is missing, else an error naming
+/// the file: the file's own ([`object`]), a step on the way that is not an
+/// object, or a value that is not a string.
+pub(crate) fn editor(path: &Path) -> Result<Option<String>, String> {
     let Some(json) = object(path)? else {
         return Ok(None);
     };
-    match setting(&json, "editor").map_err(|e| format!("{} {e}", path.display()))? {
+    match setting(&json, "console.editor").map_err(|e| format!("{} {e}", path.display()))? {
         None => Ok(None),
-        Some((serde_json::Value::String(value), spelling)) => Ok(Some((value.clone(), spelling))),
-        Some((other, spelling)) => Err(format!(
+        Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+        Some(other) => Err(format!(
             "{} {} must be a string, got {other}",
             path.display(),
-            spelling.name("editor")
+            spelled("console.editor")
         )),
     }
 }
 
-/// The colour keys of the user's `config.json`, as written; see
-/// `crate::theme` for what each means.
+/// The theme settings of the user's `config.json`, as written; see
+/// `crate::theme` for what each means. `theme` is `"theme"` as
+/// `aspect_theme::Layer::from_config_json` takes it: a name, a selection
+/// (`color_depth` taken out of it), or a theme written in place.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ThemeKeys {
     pub theme: Option<serde_json::Value>,
-    pub appearance: Option<serde_json::Value>,
     pub themes: std::collections::BTreeMap<String, serde_json::Value>,
-    pub bazel_colors: Option<serde_json::Value>,
     pub color_depth: Option<serde_json::Value>,
     /// What was wrong with a key that was dropped, the rest kept.
     pub warnings: Vec<String>,
 }
 
-/// The `theme`, `appearance`, `themes`, `bazel_colors` and `color_depth` settings
-/// ([`setting`]) of the `config.json` at `path`: empty when the file or a
-/// key is missing, else the file's own error ([`object`]) or that its
-/// `"settings"` is not an object. A `themes` that is not an object is left
-/// out with a warning in [`ThemeKeys::warnings`], the other keys kept.
+/// The `theme` and `themes` settings of the `config.json` at `path`: empty
+/// when the file or a key is missing, else the file's own error
+/// ([`object`]) or that its `"settings"` is not an object. A `themes` that
+/// is not an object, or a `"theme"` that is neither a name nor an object,
+/// is left out with a warning in [`ThemeKeys::warnings`], the rest kept.
 pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
     let Some(json) = object(path)? else {
         return Ok(ThemeKeys::default());
     };
     settings_object(&json).map_err(|e| format!("{} {e}", path.display()))?;
-    let take = |key: &str| {
-        setting(&json, key)
-            .ok()
-            .flatten()
-            .map(|(v, spelling)| (v.clone(), spelling))
-    };
     let mut warnings = Vec::new();
-    let themes = match take("themes") {
+    let themes = match setting(&json, "themes").ok().flatten() {
         None => Default::default(),
-        Some((serde_json::Value::Object(map), _)) => map.into_iter().collect(),
-        Some((other, spelling)) => {
+        Some(serde_json::Value::Object(map)) => map.clone().into_iter().collect(),
+        Some(other) => {
             warnings.push(format!(
                 "{} {} must be an object of themes by name, got {other}; ignoring it",
                 path.display(),
-                spelling.name("themes")
+                spelled("themes")
             ));
             Default::default()
         }
     };
-    let take = |key: &str| take(key).map(|(v, _)| v);
+    let (theme, color_depth) = match setting(&json, "theme").ok().flatten() {
+        None => (None, None),
+        Some(serde_json::Value::Object(theme)) if !is_inline_theme(theme) => {
+            let mut selection = theme.clone();
+            let depth = selection.shift_remove("color_depth");
+            (Some(serde_json::Value::Object(selection)), depth)
+        }
+        Some(value @ (serde_json::Value::String(_) | serde_json::Value::Object(_))) => {
+            (Some(value.clone()), None)
+        }
+        Some(other) => {
+            warnings.push(format!(
+                "{} {} must be a theme name or an object, got {other}; ignoring it",
+                path.display(),
+                spelled("theme")
+            ));
+            (None, None)
+        }
+    };
     Ok(ThemeKeys {
         warnings,
-        theme: take("theme"),
-        appearance: take("appearance"),
+        theme,
         themes,
-        bazel_colors: take("bazel_colors"),
-        color_depth: take("color_depth"),
+        color_depth,
     })
 }
 
@@ -344,15 +425,23 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
 mod tests {
     use super::*;
 
+    fn tui_file(path: &Path, value: &str) {
+        std::fs::write(
+            path,
+            format!(r#"{{"settings": {{"console": {{"tui": {value}}}}}}}"#),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn tui_mode_reads_off_or_auto() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no file");
-        std::fs::write(&path, r#"{"editor": "zed"}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
         assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no key");
         for (text, mode) in [("off", TuiMode::Off), ("auto", TuiMode::Auto)] {
-            std::fs::write(&path, format!(r#"{{"tui": "{text}"}}"#)).unwrap();
+            tui_file(&path, &format!("{text:?}"));
             assert_eq!(tui_mode_at(&path), (mode, None), "{text}");
         }
         std::fs::write(&path, "{not json").unwrap();
@@ -361,21 +450,32 @@ mod tests {
             (TuiMode::Off, None),
             "a broken file means off, its own readers saying why"
         );
-        for wrong in [
-            r#"{"tui": "always"}"#,
-            r#"{"tui": "never"}"#,
-            r#"{"tui": false}"#,
-            r#"{"tui": "Auto"}"#,
-            r#"{"tui": null}"#,
-        ] {
-            std::fs::write(&path, wrong).unwrap();
+        for wrong in [r#""always""#, r#""never""#, "false", r#""Auto""#, "null"] {
+            tui_file(&path, wrong);
             let (mode, warning) = tui_mode_at(&path);
             assert_eq!(mode, TuiMode::Off, "{wrong}");
             assert!(
-                warning.is_some_and(|w| w.contains(r#""tui" must be "off" or "auto""#)),
+                warning.is_some_and(
+                    |w| w.contains(r#""settings"."console"."tui" must be "off" or "auto""#)
+                ),
                 "{wrong}"
             );
         }
+    }
+
+    /// Settings are read from `"settings"` alone: a top-level copy is none.
+    #[test]
+    fn the_top_level_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"editor": "zed", "tui": "auto", "theme": "ansi", "themes": {"x": {}}}"#,
+        )
+        .unwrap();
+        assert_eq!(editor(&path), Ok(None));
+        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None));
+        assert_eq!(theme(&path), Ok(ThemeKeys::default()));
     }
 
     #[test]
@@ -385,18 +485,31 @@ mod tests {
         assert_eq!(editor(&path), Ok(None), "missing file");
         std::fs::write(&path, r#"{"deployments": []}"#).unwrap();
         assert_eq!(editor(&path), Ok(None), "missing key");
-        std::fs::write(&path, r#"{"editor": "zed", "deployments": []}"#).unwrap();
-        assert_eq!(editor(&path), Ok(Some(("zed".into(), Spelling::TopLevel))));
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"editor": "zed"}}, "deployments": []}"#,
+        )
+        .unwrap();
+        assert_eq!(editor(&path), Ok(Some("zed".into())));
     }
 
     #[test]
     fn editor_refuses_a_non_string_or_malformed_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        std::fs::write(&path, r#"{"editor": 1}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": 1}}}"#).unwrap();
         let err = editor(&path).unwrap_err();
-        assert!(err.contains("\"editor\" must be a string"), "{err}");
+        assert!(
+            err.contains(r#""settings"."console"."editor" must be a string"#),
+            "{err}"
+        );
         assert!(err.contains(&path.display().to_string()), "{err}");
+        std::fs::write(&path, r#"{"settings": {"console": 1}}"#).unwrap();
+        let err = editor(&path).unwrap_err();
+        assert!(
+            err.contains(r#""settings"."console" must be an object"#),
+            "{err}"
+        );
         std::fs::write(&path, "{").unwrap();
         let err = editor(&path).unwrap_err();
         assert!(err.starts_with("failed to parse"), "{err}");
@@ -419,10 +532,10 @@ mod tests {
         std::fs::write(&path, "\u{feff}{}").unwrap();
         let err = object(&path).unwrap_err();
         assert!(err.contains("byte order mark"), "{err}");
-        std::fs::write(&path, "{\n  // mine\n  \"editor\": \"zed\"\n}").unwrap();
+        std::fs::write(&path, "{\n  // mine\n  \"deployments\": {}\n}").unwrap();
         let err = object(&path).unwrap_err();
         assert!(err.contains("holds a comment"), "{err}");
-        std::fs::write(&path, r#"{"editor": "https://x"}"#).unwrap();
+        std::fs::write(&path, r#"{"x": "https://x"}"#).unwrap();
         assert!(object(&path).is_ok(), "a URL is no comment");
         std::fs::write(&path, "{").unwrap();
         let err = object(&path).unwrap_err();
@@ -440,132 +553,131 @@ mod tests {
         assert!(first_time("config_json test warning b"));
     }
 
+    /// A known setting at the top level is a warning naming the line that
+    /// moves it; `deployments` and unknown keys are none.
     #[test]
-    fn theme_reads_the_colour_keys_and_nothing_else() {
+    fn a_top_level_setting_says_how_to_move_it() {
+        let path = Path::new("/r/.aspect/config.json");
+        let object = |text: &str| match serde_json::from_str(text).unwrap() {
+            serde_json::Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let warnings = top_level_warnings(
+            path,
+            &object(
+                r#"{"deployments": {}, "other": 1, "theme": "dark", "editor": "zed",
+                    "tui": "auto", "bazel": "tool", "color_depth": 256,
+                    "tips": {"silence": ["a"]}, "appearance": "my theme"}"#,
+            ),
+        );
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
+        let says = |what: &str| warnings.iter().any(|w| w.contains(what));
+        assert!(says(
+            r#"/r/.aspect/config.json: "theme" at the top level is ignored; settings live under "settings". Move it with aspect settings set theme.name dark."#
+        ));
+        assert!(says("aspect settings set console.editor zed."));
+        assert!(says("aspect settings set console.tui auto."));
+        assert!(says("aspect settings set theme.bazel_colors bazel."));
+        assert!(says("aspect settings set theme.color_depth 256."));
+        assert!(says(
+            r#""tips" at the top level is ignored; settings live under "settings". Move it under "settings"."#
+        ));
+        assert!(says(
+            r#""appearance" at the top level is ignored; settings live under "settings". Move it under "settings"."#
+        ));
+        assert!(!says("deployments") && !says("other"), "{warnings:?}");
+    }
+
+    #[test]
+    fn theme_reads_a_name_or_a_selection_and_the_themes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         assert_eq!(theme(&path), Ok(ThemeKeys::default()), "missing file");
         std::fs::write(
             &path,
-            r#"{"deployments": [], "editor": "zed", "theme": "colorblind",
-                "appearance": "light", "themes": {"mine-dark": {"extends": "aspect-dark"}},
-                "color_depth": 16, "bazel_colors": "bazel"}"#,
+            r#"{"deployments": [], "settings": {"theme": "colorblind",
+                "themes": {"mine-dark": {"extends": "aspect-dark"}}}}"#,
         )
         .unwrap();
         let keys = theme(&path).unwrap();
         assert_eq!(keys.theme, Some(serde_json::json!("colorblind")));
-        assert_eq!(keys.appearance, Some(serde_json::json!("light")));
         assert_eq!(keys.themes.keys().collect::<Vec<_>>(), ["mine-dark"]);
-        assert_eq!(keys.color_depth, Some(serde_json::json!(16)));
-        assert_eq!(keys.bazel_colors, Some(serde_json::json!("bazel")));
-        std::fs::write(&path, "[]").unwrap();
-        assert!(theme(&path).unwrap_err().contains("is not a JSON object"));
+        assert_eq!(keys.color_depth, None);
         std::fs::write(
             &path,
-            r#"{"themes": [], "theme": "ansi", "bazel_colors": "bazel"}"#,
+            r#"{"settings": {"theme": {"name": "ansi", "appearance": "light",
+                "bazel_colors": "bazel", "color_depth": 16}}}"#,
         )
         .unwrap();
         let keys = theme(&path).unwrap();
+        assert_eq!(
+            keys.theme,
+            Some(
+                serde_json::json!({"name": "ansi", "appearance": "light", "bazel_colors": "bazel"})
+            ),
+            "color_depth taken out"
+        );
+        assert_eq!(keys.color_depth, Some(serde_json::json!(16)));
+        std::fs::write(&path, "[]").unwrap();
+        assert!(theme(&path).unwrap_err().contains("is not a JSON object"));
+        std::fs::write(&path, r#"{"settings": {"themes": [], "theme": "ansi"}}"#).unwrap();
+        let keys = theme(&path).unwrap();
         assert!(
-            keys.warnings[0].contains("\"themes\" must be an object"),
+            keys.warnings[0].contains(r#""settings"."themes" must be an object"#),
             "{keys:?}"
         );
         assert!(keys.themes.is_empty());
         assert_eq!(keys.theme, Some(serde_json::json!("ansi")), "the rest kept");
-        assert_eq!(keys.bazel_colors, Some(serde_json::json!("bazel")));
+        std::fs::write(&path, r#"{"settings": {"theme": 5}}"#).unwrap();
+        let keys = theme(&path).unwrap();
+        assert_eq!(keys.theme, None);
+        assert!(keys.warnings[0].contains("must be a theme name or an object"));
+        std::fs::write(&path, r#"{"settings": 1}"#).unwrap();
+        assert!(
+            theme(&path)
+                .unwrap_err()
+                .contains(r#""settings" must be an object"#)
+        );
         std::fs::write(&path, "{").unwrap();
         assert_eq!(theme(&path).unwrap_err(), object(&path).unwrap_err());
         std::fs::write(&path, " \n").unwrap();
         assert_eq!(theme(&path), Ok(ThemeKeys::default()), "only whitespace");
     }
 
-    /// A setting under `"settings"` wins over the same key at the top
-    /// level; the top level is read when `"settings"` lacks it.
     #[test]
-    fn settings_win_over_the_top_level_which_is_still_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(
-            &path,
-            r#"{"editor": "zed", "tui": "auto", "theme": "ansi",
-                "settings": {"editor": "none", "tui": "off", "appearance": "light"}}"#,
-        )
-        .unwrap();
-        assert_eq!(editor(&path), Ok(Some(("none".into(), Spelling::Settings))));
-        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None));
-        let keys = theme(&path).unwrap();
-        assert_eq!(
-            keys.theme,
-            Some(serde_json::json!("ansi")),
-            "top level read"
-        );
-        assert_eq!(keys.appearance, Some(serde_json::json!("light")));
-
-        std::fs::write(&path, r#"{"editor": "zed", "tui": "auto", "settings": {}}"#).unwrap();
-        assert_eq!(editor(&path), Ok(Some(("zed".into(), Spelling::TopLevel))));
-        assert_eq!(tui_mode_at(&path), (TuiMode::Auto, None));
-
-        std::fs::write(
-            &path,
-            r#"{"settings": {"tui": "auto", "themes": {"x": {}}}}"#,
-        )
-        .unwrap();
-        assert_eq!(tui_mode_at(&path), (TuiMode::Auto, None));
-        assert_eq!(
-            theme(&path).unwrap().themes.keys().collect::<Vec<_>>(),
-            ["x"]
-        );
-    }
-
-    #[test]
-    fn a_nested_setting_is_read_under_settings_first() {
+    fn a_theme_field_reads_the_shorthand_a_selection_or_a_theme_in_place() {
         let object = |text: &str| match serde_json::from_str(text).unwrap() {
             serde_json::Value::Object(o) => o,
             _ => unreachable!(),
         };
-        let both =
-            object(r#"{"tips": {"silence": ["old"]}, "settings": {"tips": {"silence": ["new"]}}}"#);
+        let name = object(r#"{"settings": {"theme": "ansi"}}"#);
         assert_eq!(
-            setting(&both, "tips.silence"),
-            Ok(Some((&serde_json::json!(["new"]), Spelling::Settings)))
+            theme_field(&name, "name"),
+            Ok(Some(serde_json::json!("ansi")))
         );
-        let other_key = object(r#"{"tips": {"silence": ["old"]}, "settings": {"tips": {}}}"#);
+        assert_eq!(theme_field(&name, "appearance"), Ok(None));
+        let selection =
+            object(r#"{"settings": {"theme": {"name": "ansi", "appearance": "dark"}}}"#);
         assert_eq!(
-            setting(&other_key, "tips.silence"),
-            Ok(Some((&serde_json::json!(["old"]), Spelling::TopLevel))),
-            "settings.tips without silence leaves the top level's"
+            theme_field(&selection, "appearance"),
+            Ok(Some(serde_json::json!("dark")))
         );
-        let bad = object(r#"{"settings": {"tips": 1}}"#);
+        let inline = object(r#"{"settings": {"theme": {"extends": "aspect-dark"}}}"#);
         assert_eq!(
-            setting(&bad, "tips.silence"),
-            Err(r#""settings"."tips" must be an object, got 1"#.into())
+            theme_field(&inline, "name"),
+            Ok(Some(serde_json::json!({"extends": "aspect-dark"})))
         );
-        let bad = object(r#"{"settings": []}"#);
-        assert_eq!(
-            setting(&bad, "editor"),
-            Err(r#""settings" must be an object, got []"#.into())
-        );
-    }
-
-    #[test]
-    fn a_setting_of_the_wrong_shape_is_named_with_its_spelling() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, r#"{"settings": {"editor": 1}}"#).unwrap();
-        let err = editor(&path).unwrap_err();
+        assert_eq!(theme_field(&inline, "appearance"), Ok(None));
+        let bad = object(r#"{"settings": {"theme": 5}}"#);
         assert!(
-            err.contains(r#""settings"."editor" must be a string"#),
-            "{err}"
-        );
-        std::fs::write(&path, r#"{"settings": {"tui": "always"}}"#).unwrap();
-        let (mode, warning) = tui_mode_at(&path);
-        assert_eq!(mode, TuiMode::Off);
-        assert!(warning.is_some_and(|w| w.contains(r#""settings"."tui" must be "off" or "auto""#)));
-        std::fs::write(&path, r#"{"settings": 1, "theme": "ansi"}"#).unwrap();
-        assert!(
-            theme(&path)
+            theme_field(&bad, "name")
                 .unwrap_err()
-                .contains(r#""settings" must be an object"#)
+                .contains("must be a theme name")
+        );
+        let nested = object(r#"{"settings": {"tips": 1}}"#);
+        assert_eq!(
+            setting(&nested, "tips.silence"),
+            Err(r#""settings"."tips" must be an object, got 1"#.into())
         );
     }
 }

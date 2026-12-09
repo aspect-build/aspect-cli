@@ -87,7 +87,7 @@ fn theme_warnings_print_when_the_run_ends_early() {
         &["feature"],
         "this is not (axl",
         &[],
-        Some(r#"{"theme": "drak"}"#),
+        Some(r#"{"settings": {"theme": "drak"}}"#),
         &[("BUILDKITE", "true")],
     );
     assert!(!output.status.success(), "{output:?}");
@@ -130,7 +130,7 @@ fn a_light_background_gets_the_light_variant() {
 
 #[test]
 fn config_json_and_aspect_theme_choose_the_theme() {
-    let config = r#"{"theme": "colorblind", "appearance": "dark"}"#;
+    let config = r#"{"settings": {"theme": {"name": "colorblind", "appearance": "dark"}}}"#;
     let out = text(&feature_list(Some(config), &[]).stdout);
     assert!(
         out.contains("\x1b[1;4;38;5;43mFeatures:"),
@@ -157,7 +157,9 @@ def config(ctx):
     ctx.theme.define("team-light", {"extends": "aspect-light", "roles": {"accent": 166}})
 "#;
     let output = feature_list_with(
-        Some(r#"{"theme": "team", "themes": {"mine-dark": {"extends": "team-dark"}}}"#),
+        Some(
+            r#"{"settings": {"theme": "team", "themes": {"mine-dark": {"extends": "team-dark"}}}}"#,
+        ),
         Some(axl),
         &[("BUILDKITE", "true")],
     );
@@ -173,7 +175,10 @@ def config(ctx):
 /// for it again from inside its resolution would hang the process.
 #[test]
 fn a_bad_theme_warns_once_and_falls_back() {
-    let output = feature_list(Some(r#"{"theme": "drak"}"#), &[("BUILDKITE", "true")]);
+    let output = feature_list(
+        Some(r#"{"settings": {"theme": "drak"}}"#),
+        &[("BUILDKITE", "true")],
+    );
     let err = text(&output.stderr);
     assert_eq!(
         err.matches("theme: ~/.aspect/config.json \"theme\"")

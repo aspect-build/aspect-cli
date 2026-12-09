@@ -55,9 +55,9 @@ A tip is silenced by id, for a task, by the union of: `--tips:silence`, a
 than replacing it, read with `ctx.args.configured`), and `tips.silence` in
 the user's `~/.aspect/config.json` and in the repository's
 `.aspect/config.json` (`{"settings": {"tips": {"silence": ["<id>",
-...]}}}`, or the top-level `{"tips": {"silence": [...]}}`, still read; a
-`tips` or `silence` of the wrong shape is a warning and is ignored whole,
-an entry that is no tip id is a warning and dropped alone). The
+...]}}}`, read under `"settings"` alone; a `tips` or `silence` of the wrong
+shape is a warning and is ignored whole, an entry that is no tip id is a
+warning and dropped alone). The
 `config.axl` files assign `silence` in turn, so the last one to (a
 `~/.aspect/config.axl`) replaces the others' list; `configured` sees only
 it. An id that is empty or holds whitespace or a comma (`checked_silence`)

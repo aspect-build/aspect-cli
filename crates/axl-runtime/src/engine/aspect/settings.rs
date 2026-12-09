@@ -176,9 +176,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
 
     /// Where setting `key` is set for this run, highest precedence first, as
     /// dicts: `source` (`flag`, `env`, `user_config`, `repo_config`,
-    /// `config_axl`, `default`) and `value`, with `path`, `name`,
-    /// `top_level` (a `config.json`'s top-level spelling, a shadowed copy
-    /// included) and `ignored` (why the reader skips it) where they apply.
+    /// `config_axl`, `default`) and `value`, with `path`, `name`, `unset`
+    /// and `ignored` (why the reader skips it) where they apply.
     /// The `config.json` files are read now; what is wrong with one is
     /// warned about once per process. A list key's sources are the
     /// `config.json` files' alone. The repository's file is left out when
@@ -210,10 +209,10 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         Ok(eval.heap().alloc(serde_json::Value::Array(found)))
     }
 
-    /// Set `key` to `value`, as typed (`color_depth`'s numbers are numbers),
-    /// under `"settings"` in the user's `~/.aspect/config.json`, with `repo`
-    /// the repository's `.aspect/config.json`, or the file at `path`;
-    /// creating it when missing, and dropping the top-level copy. `value` is
+    /// Set `key` to `value`, as typed (`theme.color_depth`'s numbers are
+    /// numbers), under `"settings"` in the user's `~/.aspect/config.json`,
+    /// with `repo` the repository's `.aspect/config.json`, or the file at
+    /// `path`, creating it when missing; `theme` is `theme.name`. `value` is
     /// checked by the rules of `key`'s reader first. `None` when done, else
     /// why not, nothing written.
     fn set<'v>(
@@ -237,8 +236,9 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         Ok(outcome(result, eval.heap()))
     }
 
-    /// Remove `key` from the file [`set`] writes, under `"settings"` and at
-    /// the top level. `None` when done, already unset included, else why not.
+    /// Remove `key` from the file [`set`] writes, under `"settings"`; `theme`
+    /// is the whole theme, a `theme.*` field that field alone. `None` when
+    /// done, already unset included, else why not.
     fn unset<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -246,8 +246,14 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<String>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
+        let whole_theme = key == "theme";
         let result = target(key, repo, path).and_then(|(key, path, lock)| {
-            crate::settings::write(&path, &lock, key, Change::Unset)
+            let change = if whole_theme {
+                Change::UnsetTheme
+            } else {
+                Change::Unset
+            };
+            crate::settings::write(&path, &lock, key, change)
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         });

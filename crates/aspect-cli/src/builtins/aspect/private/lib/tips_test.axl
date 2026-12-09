@@ -206,8 +206,8 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
     stand in for both, so no real home or repository is read."""
     dir = ctx.std.fs.mkdtemp(prefix = "aspect-tips-merge")
     user, repo = dir + "/user.json", dir + "/repo.json"
-    ctx.std.fs.write(user, json.encode({"editor": "zed", "tips": {"silence": ["u", "both"]}}))
-    ctx.std.fs.write(repo, json.encode({"tips": {"silence": ["both", "r"]}}))
+    ctx.std.fs.write(user, json.encode({"settings": {"console": {"editor": "zed"}, "tips": {"silence": ["u", "both"]}}}))
+    ctx.std.fs.write(repo, json.encode({"settings": {"tips": {"silence": ["both", "r"]}}}))
     found = ctx.aspect.tips.config_silence(user = user, repo = repo)
     _eq("merge", silence_sources(["f", "u", "fc"], ["c", "fc"], found), {
         "f": [SILENCED_BY_FLAG],
@@ -230,7 +230,7 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
     _eq("the flag's comma: repeat the flag", "repeat the flag" in warnings[0], True)
     _eq("config.axl's comma: split the item", "split it into list items" in warnings[1] and "repeat" not in warnings[1], True)
 
-    ctx.std.fs.write(repo, json.encode({"tips": {"silence": "r"}}))
+    ctx.std.fs.write(repo, json.encode({"settings": {"tips": {"silence": "r"}}}))
     found = ctx.aspect.tips.config_silence(user = user, repo = repo)
     _eq("an invalid repo file adds nothing", silence_sources([], [], found), {
         "u": [SILENCED_BY_USER],
@@ -243,7 +243,7 @@ def _test_config_json_silences_merge_with_the_arg(ctx):
 def _test_the_released_tips_api(ctx):
     """`ctx.aspect.tips.silence` and `unsilence` write the `tips.silence`
     setting under `"settings"`, and `config_silence` reads it back from
-    there and from the top level."""
+    there alone."""
     dir = ctx.std.fs.mkdtemp(prefix = "aspect-tips-api")
     path = dir + "/config.json"
     _eq("silence", ctx.aspect.tips.silence(["a", "b"], path = path), None)
@@ -252,7 +252,7 @@ def _test_the_released_tips_api(ctx):
     _eq("read back", ctx.aspect.tips.config_silence(user = path, repo = "").user, ["b"])
     _eq("a bad id", "is not a tip id" in ctx.aspect.tips.silence("x y", path = path), True)
     ctx.std.fs.write(path, json.encode({"tips": {"silence": ["legacy"]}}))
-    _eq("the top level read", ctx.aspect.tips.config_silence(user = path, repo = "").user, ["legacy"])
+    _eq("the top level not read", ctx.aspect.tips.config_silence(user = path, repo = "").user, [])
 
 def _test_silence_tip_writes_the_users_file(ctx):
     """`silence_tip` adds an id to the file (created with its directory),
@@ -271,12 +271,11 @@ def _test_silence_tip_writes_the_users_file(ctx):
     _eq("silenced from the user's file", silenced_tips(ctx), {"noisy": [SILENCED_BY_USER]})
     _eq("idempotent", silence_tip(ctx, "noisy", path = path), None)
 
-    ctx.std.fs.write(path, json.encode({"editor": "zed", "deployments": [], "tips": {"silence": ["noisy"]}}))
+    ctx.std.fs.write(path, json.encode({"deployments": [], "settings": {"console": {"editor": "zed"}, "tips": {"silence": ["noisy"]}}}))
     _eq("another", silence_tip(ctx, "other", path = path), None)
-    _eq("other keys kept, the list moved under settings", json.decode(ctx.std.fs.read_to_string(path)), {
-        "editor": "zed",
+    _eq("other keys kept", json.decode(ctx.std.fs.read_to_string(path)), {
         "deployments": [],
-        "settings": {"tips": {"silence": ["noisy", "other"]}},
+        "settings": {"console": {"editor": "zed"}, "tips": {"silence": ["noisy", "other"]}},
     })
     _eq("unsilence", unsilence_tip(ctx, "noisy", path = path), None)
     _eq("removed", json.decode(ctx.std.fs.read_to_string(path))["settings"]["tips"]["silence"], ["other"])
@@ -905,8 +904,8 @@ def _test_settings_command_line(_):
     _eq("plain", settings_command_line("add", "tips.silence", "remote-miss"), "aspect settings add tips.silence remote-miss")
     _eq("a leading dash after --", settings_command_line("remove", "tips.silence", "-dash"), "aspect settings remove tips.silence -- -dash")
     _eq("a space quoted", settings_command_line("add", "tips.silence", "my tip"), "aspect settings add tips.silence 'my tip'")
-    _eq("--repo before the key", settings_command_line("set", "editor", "none", repo = True), "aspect settings set --repo editor none")
-    _eq("no value", settings_command_line("unset", "tui"), "aspect settings unset tui")
+    _eq("--repo before the key", settings_command_line("set", "console.editor", "none", repo = True), "aspect settings set --repo console.editor none")
+    _eq("no value", settings_command_line("unset", "console.tui"), "aspect settings unset console.tui")
 
 def _test_terminal_colour_and_console(ctx):
     """A tip's styles are empty without colour, so no escape reaches a log;

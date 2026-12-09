@@ -16,7 +16,7 @@
 //! - A bridged run of a `task(display = "view")` task says `view` and
 //!   its record keeps it (`display`), its `ui.jsonl` too though it was sent
 //!   before its history entry was known; one started with `--tui` says
-//!   neither; a bad `"tui"` setting is not warned about in it.
+//!   neither; a bad `console.tui` setting is not warned about in it.
 //! - A command run with the terminal (`Command.run_with_terminal()`) is
 //!   the terminal's foreground group until it ends, and a screen taken
 //!   again after it holds the terminal as the first did, the key modes a
@@ -2848,7 +2848,7 @@ shown = task(implementation = _impl, summary = "x", display = "view")
     assert!(record.get("display").is_none(), "{record}");
 }
 
-/// A bad `"tui"` in the user's `config.json` is warned about by a run that
+/// A bad `console.tui` in the user's `config.json` is warned about by a run that
 /// reads it, but not by a bridged child: the TUI that started it did.
 #[test]
 fn a_bridged_run_says_nothing_of_a_bad_tui_setting() {
@@ -2861,7 +2861,7 @@ plain = task(implementation = _impl, summary = "x")
     );
     std::fs::write(
         dir.path().join("home/.aspect/config.json"),
-        r#"{"tui": "always"}"#,
+        r#"{"settings": {"console": {"tui": "always"}}}"#,
     )
     .expect("config.json");
     const WARNING: &str = r#""tui" must be "off" or "auto""#;

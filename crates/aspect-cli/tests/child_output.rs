@@ -2166,9 +2166,10 @@ fn stdout_is_never_linked_where_print_is() {
     );
 }
 
-/// `aspect settings set editor none`, from no `~/.aspect/config.json` at
-/// all, leaves the URL out that Terminal.app gets written beside a path,
-/// and the link with it; `aspect settings set editor vscode` puts it back.
+/// `aspect settings set console.editor none`, from no
+/// `~/.aspect/config.json` at all, leaves the URL out that Terminal.app gets
+/// written beside a path, and the link with it; `aspect settings set
+/// console.editor vscode` puts it back.
 #[cfg(unix)]
 #[test]
 fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
@@ -2176,7 +2177,7 @@ fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
     let home_dir = home.path().to_str().expect("utf-8 home");
     let printed = |editor: &str| {
         let status = Command::new(aspect_cli())
-            .args(["settings", "set", "editor", editor])
+            .args(["settings", "set", "console.editor", editor])
             .current_dir(home.path())
             .env_clear()
             .envs(base_env())
@@ -2186,7 +2187,10 @@ fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
             .stderr(Stdio::null())
             .status()
             .expect("aspect settings set");
-        assert!(status.success(), "aspect settings set editor {editor}");
+        assert!(
+            status.success(),
+            "aspect settings set console.editor {editor}"
+        );
         let env = [
             ("TERM", "xterm-256color"),
             ("TERM_PROGRAM", "Apple_Terminal"),
@@ -2208,7 +2212,10 @@ fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
         &std::fs::read_to_string(home.path().join(".aspect/config.json")).expect("written"),
     )
     .expect("JSON");
-    assert_eq!(written, serde_json::json!({"settings": {"editor": "none"}}));
+    assert_eq!(
+        written,
+        serde_json::json!({"settings": {"console": {"editor": "none"}}})
+    );
     assert!(
         !none.contains("://") && !none.contains("\x1b]8;;"),
         "no URL, no link: {none:?}"

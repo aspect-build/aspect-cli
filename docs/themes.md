@@ -37,13 +37,13 @@ Three places set the theme, from the user's own to the team's:
          "name": "colorblind",
          "appearance": "auto",
          "bazel_colors": "theme",
+         "color_depth": "auto",
          "roles": {
            "error": "#FF5555",
            "tip.important": { "rgb": "#C084FC", "256": 177, "16": "magenta" },
            "light": { "error": 160 }
          }
        },
-       "color_depth": "auto",
        "themes": {
          "mine-dark": { "extends": "aspect-dark", "roles": { "accent": "#FF8A3D" } },
          "mine-light": { "extends": "aspect-light", "roles": { "accent": "#B4520A" } }
@@ -52,11 +52,15 @@ Three places set the theme, from the user's own to the team's:
    }
    ```
 
-   `aspect settings set theme colorblind` (and `appearance`, `bazel_colors`,
-   `color_depth`) writes one there, checking the value first; `aspect
-   settings show` says where each comes from. These keys at the top level
-   of the file (the legacy spelling) are still read; the same key under
-   `"settings"` wins.
+   `"theme": "colorblind"` is shorthand for `{"name": "colorblind"}`.
+   `aspect settings set theme colorblind` (`theme.name`, and
+   `theme.appearance`, `theme.bazel_colors`, `theme.color_depth`) writes one
+   there, checking the value first: a name alone as the string, another
+   field making it an object. `aspect settings unset theme` removes the
+   whole theme, `unset theme.<field>` one field. `aspect settings show` says
+   where each comes from. Only `"settings"` is read: a `theme`,
+   `appearance`, `bazel_colors` or `color_depth` at the top level of the
+   file is ignored, with a warning naming the command that sets it.
 
 2. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
 3. **The repository's `.aspect/config.axl`**, for everyone working in it:
@@ -73,15 +77,16 @@ Three places set the theme, from the user's own to the team's:
 | Setting | `config.json` | `config.axl` | Values | Default |
 |---|---|---|---|---|
 | The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, or one of your own), or a variant (`aspect-light`) | `aspect` |
-| Which variant of a family | `appearance`, or `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
-| Bazel's own colours | `bazel_colors`, or `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
+| Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
+| Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | Role overrides | `theme.roles` | `ctx.theme.roles({...})` | role names to role values; under `dark` or `light` (`appearance =` in AXL), only for that appearance | |
 | Themes of your own | `themes` | `ctx.theme.define(name, {...})` | a theme by name; name two `<family>-dark` and `<family>-light` to make a family | |
-| Colour depth | `color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
+| Colour depth | `theme.color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
 
 In `config.json`, `theme` may also be a theme written in place: an object with
-`extends` (or `family`), as a theme file is written. A `theme` object with only
-`roles` overrides the default family.
+`extends` (or `family`), as a theme file is written; the `aspect settings`
+writers leave one alone, so edit it in the file. A `theme` object with no
+`name` (only `roles`, say) overrides the default family.
 
 ### Precedence
 
@@ -337,7 +342,7 @@ enabled)` and `ansi.code(role, enabled)` resolve the same way.
 set the role instead, in `~/.aspect/config.json`:
 
 ```json
-{ "theme": { "roles": { "highlight": { "sgr": "38;5;208" } } } }
+{ "settings": { "theme": { "roles": { "highlight": { "sgr": "38;5;208" } } } } }
 ```
 
 or, for everyone in a repository, in `.aspect/config.axl`:
