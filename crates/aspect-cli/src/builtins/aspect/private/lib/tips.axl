@@ -1403,8 +1403,9 @@ def _tips_impl(ctx):
     """Owner feature impl. Holds the per-task tips, the silenced ids and
     what the terminal has shown in closure state. At bind time reads the
     `silence` / `auto_print` feature args, so config / `--tips:*` flags
-    propagate, and the `config.json` files' `tips.silence`, warning about an
-    invalid one; the silenced ids are the union (`silence_sources`).
+    propagate, and the `config.json` files' `tips.silence` (what is wrong
+    with one the run prints, once, before the task's output); the silenced
+    ids are the union (`silence_sources`).
     Registers the end of the task's terminal output (see `_finish`) as a
     post-task hook, so it runs however the task ended."""
     state = []
@@ -1420,17 +1421,9 @@ def _tips_impl(ctx):
     # The next birth number, apart from any tip's id or key.
     births = [0]
 
+    # What is wrong with the files' lists the run prints itself, before the
+    # task's output, once (`config_silence`).
     found = ctx.aspect.tips.config_silence()
-
-    def _warn_config(task_ctx):
-        # `aspect settings add` and `remove` refuse a list of the wrong
-        # shape with an error that says the same: one line, not two.
-        if list(task_ctx.task.group) == ["settings"] and task_ctx.task.kind in ("add", "remove"):
-            return
-        for w in found.warnings:
-            task_ctx.std.io.stderr.write(ansi.style("WARNING", ansi.WARNING_LABEL, task_ctx.std.io.stderr.color) + ": " + w + "\n")
-
-    ctx.hooks.pre_task(_warn_config)
 
     # `args.custom(...)` returns None when unset despite `default = []`;
     # coalesce defensively.

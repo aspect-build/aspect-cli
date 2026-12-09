@@ -396,7 +396,7 @@ pub(crate) fn tips_silence(path: &Path) -> Result<Vec<String>, String> {
 pub(crate) struct ConfigSilence {
     pub user: Vec<String>,
     pub repo: Vec<String>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<crate::config_json::FileWarning>,
 }
 
 pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> ConfigSilence {
@@ -405,13 +405,21 @@ pub(crate) fn config_silence(user: Option<&Path>, repo: Option<&Path>) -> Config
         let Some(path) = path else {
             return Vec::new();
         };
+        let warning = |shape_of, text| crate::config_json::FileWarning {
+            path: path.to_path_buf(),
+            shape_of,
+            text,
+        };
         match read_silence(path) {
             Ok((ids, bad)) => {
-                warnings.extend(bad);
+                warnings.extend(bad.into_iter().map(|text| warning(None, text)));
                 ids
             }
             Err(e) => {
-                warnings.push(format!("{e}; ignoring it"));
+                warnings.push(warning(
+                    Some(crate::config_json::shape_at(path, SILENCE)),
+                    format!("{e}; ignoring it"),
+                ));
                 Vec::new()
             }
         }
@@ -602,11 +610,11 @@ mod tests {
         assert_eq!(found.user, ["a", "b"], "the valid one kept");
         assert!(found.repo.is_empty());
         assert!(
-            found.warnings[0].contains("repo.json"),
+            found.warnings[0].text.contains("repo.json"),
             "{:?}",
             found.warnings
         );
-        assert!(found.warnings[0].ends_with("; ignoring it"));
+        assert!(found.warnings[0].text.ends_with("; ignoring it"));
         let found = config_silence(None, None);
         assert!(found.user.is_empty() && found.repo.is_empty() && found.warnings.is_empty());
     }

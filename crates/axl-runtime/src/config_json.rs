@@ -47,8 +47,10 @@
 //! not seen), `copy` and `hard_link` (to the file), `rename` (from or to
 //! it), `remove_file` and `remove_dir_all` (of a folder holding it) drop
 //! its snapshot ([`forget`]), so the next read is from disk. A path through
-//! `..` or a symbolic link names the same snapshot. `create_dir` and
-//! `create_dir_all` make no file, so they need none.
+//! `..`, or through a symbolic link among its folders, names the same
+//! snapshot; a `config.json` that is itself a symbolic link is not followed,
+//! so a write to its target by the target's own path is not seen.
+//! `create_dir` and `create_dir_all` make no file, so they need none.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -114,19 +116,89 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
             if let Ok(Some(object)) = &loaded {
                 let repo = repo_path().is_some_and(|r| r == path)
                     && user_path().ok().is_none_or(|u| u != path);
-                let warnings = unknown_settings(path, object, repo);
-                PENDING
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend(warnings);
+                for text in unknown_settings(path, object, repo) {
+                    warn_file(FileWarning {
+                        path: path.to_path_buf(),
+                        shape_of: None,
+                        text,
+                    });
+                }
             }
             loaded
         })
         .clone()
 }
 
-/// What [`snapshot`]s found wrong, not printed yet ([`flush_warnings`]).
-static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// A warning about a `config.json`, kept for [`flush_warnings`] to print:
+/// the file, its words, and for one about a shape no reader can read, the
+/// setting it is about ([`shape_key`]), so a write that fails on that same
+/// shape says it once, in its own error ([`set_write_target`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FileWarning {
+    pub path: PathBuf,
+    /// `Some` for a shape no reader can read: the dotted setting under
+    /// `"settings"` where it breaks, `""` for the file or `"settings"`
+    /// itself (`"console"` for `{"settings": {"console": 1}}`).
+    pub shape_of: Option<String>,
+    pub text: String,
+}
+
+/// What readers found wrong, not printed yet ([`flush_warnings`]).
+static PENDING: Mutex<Vec<FileWarning>> = Mutex::new(Vec::new());
+
+/// The file and setting the running `aspect settings` writer writes
+/// ([`set_write_target`]).
+static WRITE_TARGET: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// Keep `warning` for [`flush_warnings`]: every reader of a `config.json`
+/// warns through this, never by printing, so the theme's resolution never
+/// prints and a write's own error can stand for its file's shape warning.
+pub(crate) fn warn_file(warning: FileWarning) {
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(warning);
+}
+
+/// The running task writes `setting` (dotted) in the `config.json` at
+/// `path`: a shape warning of that file on the way to it is left out, as
+/// the write fails on it and says so ([`flush_warnings`]).
+pub(crate) fn set_write_target(path: &Path, setting: &str) {
+    *WRITE_TARGET.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((snapshot_key(path), setting.to_owned()));
+}
+
+/// Whether `warning` is the shape the running write fails on.
+fn written_over(warning: &FileWarning) -> bool {
+    let target = WRITE_TARGET.lock().unwrap_or_else(|e| e.into_inner());
+    match (&*target, &warning.shape_of) {
+        (Some((path, setting)), Some(shape)) => {
+            *path == snapshot_key(&warning.path)
+                && (shape.is_empty()
+                    || setting == shape
+                    || setting.starts_with(&format!("{shape}.")))
+        }
+        _ => false,
+    }
+}
+
+/// Where the shape of `object` breaks on the way to `key` (dotted, under
+/// `"settings"`), for a [`FileWarning`]: `""` for `"settings"` itself, else
+/// the step that is not an object, or `key` when its own value is wrong.
+pub(crate) fn shape_key(object: &Object, key: &str) -> String {
+    let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
+        return String::new();
+    };
+    let parts: Vec<&str> = key.split('.').collect();
+    for (i, part) in parts.iter().enumerate() {
+        match here.get(*part) {
+            Some(serde_json::Value::Object(next)) if i + 1 < parts.len() => here = next.clone(),
+            Some(_) if i + 1 < parts.len() => return parts[..=i].join("."),
+            _ => break,
+        }
+    }
+    key.to_owned()
+}
 
 /// The files [`snapshot`] read from disk, not yet said under `ASPECT_DEBUG`
 /// ([`flush_warnings`]): one line a read, so a run shows it reads each once.
@@ -157,8 +229,8 @@ pub fn flush_warnings() {
     }
     let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
     for warning in pending {
-        if not_yet_warned(&warning) {
-            crate::diag::warn(&warning);
+        if !written_over(&warning) && not_yet_warned(&warning.text) {
+            crate::diag::warn(&warning.text);
         }
     }
 }
@@ -248,7 +320,20 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
                     }
                 }
             }
-            _ => out.push(unknown(key)),
+            // A mistyped group (`"tip": {"silence": …}`): its fields are
+            // named where one of them finds its setting.
+            _ => match value {
+                serde_json::Value::Object(fields)
+                    if fields
+                        .keys()
+                        .any(|f| suggestion(&format!("{key}.{f}"), &keys).is_some()) =>
+                {
+                    for field in fields.keys() {
+                        out.push(unknown(&format!("{key}.{field}")));
+                    }
+                }
+                _ => out.push(unknown(key)),
+            },
         }
     }
     out
@@ -271,7 +356,9 @@ pub(crate) fn suggestion(key: &str, keys: &[&'static str]) -> Option<&'static st
         [one] => Some(one),
         _ => None,
     };
-    let same = keys
+    // `theme`, `theme.name`'s shorthand, is a key here too.
+    let candidates: Vec<&'static str> = keys.iter().copied().chain(["theme"]).collect();
+    let same = candidates
         .iter()
         .copied()
         .filter(|k| *k != key && last_word(k).eq_ignore_ascii_case(&last))
@@ -279,13 +366,14 @@ pub(crate) fn suggestion(key: &str, keys: &[&'static str]) -> Option<&'static st
     if let Some(one) = unique(same) {
         return Some(one);
     }
-    if let Some(near) = crate::suggest::closest(key, keys.iter().copied().chain(["theme"])) {
-        return Some(keys.iter().copied().find(|k| *k == near).unwrap_or("theme"));
+    if let Some(near) = crate::suggest::closest(key, candidates.iter().copied()) {
+        return candidates.iter().copied().find(|k| *k == near);
     }
-    let words: Vec<String> = keys.iter().map(|k| last_word(k)).collect();
+    let words: Vec<String> = candidates.iter().map(|k| last_word(k)).collect();
     let near = crate::suggest::closest(&last, words.iter().map(String::as_str))?;
     unique(
-        keys.iter()
+        candidates
+            .iter()
             .copied()
             .filter(|k| last_word(k) == near)
             .collect(),
@@ -308,6 +396,14 @@ pub(crate) fn replace_snapshot(path: &Path, object: &Object) {
 /// ([`snapshot_key`]), so `../home/.aspect/config.json` or a path through
 /// a symbolic link names the same file.
 pub(crate) fn forget(path: &Path) {
+    if SNAPSHOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_none_or(HashMap::is_empty)
+    {
+        return;
+    }
     let path = snapshot_key(path);
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(snapshots) = snapshots.as_mut() {
@@ -536,17 +632,15 @@ pub fn tui_mode() -> TuiMode {
         Err(_) => return TuiMode::Off,
     };
     let (mode, warning) = tui_mode_at(&path);
-    if let Some(warning) = warning
-        && not_yet_warned(&warning)
-    {
-        crate::diag::warn(&warning);
+    if let Some(warning) = warning {
+        warn_file(warning);
     }
     mode
 }
 
 /// [`tui_mode`] for the `config.json` at `path`, and what is wrong with
 /// its `console.tui` (or what holds it), if anything.
-fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
+fn tui_mode_at(path: &Path) -> (TuiMode, Option<FileWarning>) {
     let Some(json) = snapshot(path).ok().flatten() else {
         return (TuiMode::Off, None);
     };
@@ -555,7 +649,11 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
         Err(e) => {
             return (
                 TuiMode::Off,
-                Some(format!("{} {e}; ignoring it", tilde(path))),
+                Some(FileWarning {
+                    path: path.to_path_buf(),
+                    shape_of: Some(shape_key(&json, "console.tui")),
+                    text: format!("{} {e}; ignoring it", tilde(path)),
+                }),
             );
         }
     };
@@ -565,13 +663,26 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
             Ok(mode) => (mode, None),
             Err(_) => (
                 TuiMode::Off,
-                Some(format!(
-                    "{} {} is {value}, not off or auto; using off",
-                    tilde(path),
-                    spelled("console.tui")
-                )),
+                Some(FileWarning {
+                    path: path.to_path_buf(),
+                    shape_of: None,
+                    text: format!(
+                        "{} {} is {value}, not off or auto; using off",
+                        tilde(path),
+                        spelled("console.tui")
+                    ),
+                }),
             ),
         },
+    }
+}
+
+/// Where the `config.json` at `path` breaks on the way to `key`
+/// ([`shape_key`]), `""` when the file itself cannot be read.
+pub(crate) fn shape_at(path: &Path, key: &str) -> String {
+    match snapshot(path) {
+        Ok(Some(object)) => shape_key(&object, key),
+        _ => String::new(),
     }
 }
 
@@ -604,7 +715,7 @@ pub(crate) struct ThemeKeys {
     pub themes: std::collections::BTreeMap<String, serde_json::Value>,
     pub color_depth: Option<serde_json::Value>,
     /// What was wrong with a key that was dropped, the rest kept.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<FileWarning>,
 }
 
 /// The `theme` and `themes` settings of the `config.json` at `path`: empty
@@ -623,10 +734,14 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
         None => Default::default(),
         Some(serde_json::Value::Object(map)) => map.clone().into_iter().collect(),
         Some(other) => {
-            warnings.push(format!(
-                "{shown} {} is {other}, not an object of themes by name; ignoring it",
-                spelled("themes")
-            ));
+            warnings.push(FileWarning {
+                path: path.to_path_buf(),
+                shape_of: Some("themes".into()),
+                text: format!(
+                    "{shown} {} is {other}, not an object of themes by name; ignoring it",
+                    spelled("themes")
+                ),
+            });
             Default::default()
         }
     };
@@ -641,10 +756,11 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
             (Some(value.clone()), None)
         }
         Some(other) => {
-            warnings.push(format!(
-                "{shown} {}; ignoring it",
-                not_a_theme_message(other)
-            ));
+            warnings.push(FileWarning {
+                path: path.to_path_buf(),
+                shape_of: Some("theme".into()),
+                text: format!("{shown} {}; ignoring it", not_a_theme_message(other)),
+            });
             (None, None)
         }
     };
@@ -721,8 +837,9 @@ mod tests {
             let (mode, warning) = tui_mode_at(&path);
             assert_eq!(mode, TuiMode::Off, "{wrong}");
             assert!(
-                warning.is_some_and(|w| w.contains(r#""settings"."console"."tui" is "#)
-                    && w.ends_with(", not off or auto; using off")),
+                warning.is_some_and(|w| w.text.contains(r#""settings"."console"."tui" is "#)
+                    && w.text.ends_with(", not off or auto; using off")
+                    && w.shape_of.is_none()),
                 "{wrong}"
             );
         }
@@ -965,6 +1082,38 @@ mod tests {
         );
     }
 
+    /// `theme` is a candidate for a last word too, any case, and a mistyped
+    /// group's fields find their settings.
+    #[test]
+    fn theme_and_mistyped_groups_find_their_settings() {
+        let object = |text: &str| match serde_json::from_str(text).unwrap() {
+            serde_json::Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let path = Path::new("/r/.aspect/config.json");
+        let said = unknown_settings(
+            path,
+            &object(
+                r#"{"settings": {"console": {"theme": 1}, "tips": {"theme": 1},
+                    "theme": {"theme": 1}, "THEME": 1, "tip": {"silence": []},
+                    "consol": {"editor": "zed"}}}"#,
+            ),
+            false,
+        );
+        for (typed, meant) in [
+            (r#""console"."theme""#, r#""theme""#),
+            (r#""tips"."theme""#, r#""theme""#),
+            (r#""theme"."theme""#, r#""theme""#),
+            (r#""THEME""#, r#""theme""#),
+            (r#""tip"."silence""#, r#""tips"."silence""#),
+            (r#""consol"."editor""#, r#""console"."editor""#),
+        ] {
+            let end =
+                format!(r#""settings".{typed} is not a setting; did you mean "settings".{meant}?"#);
+            assert!(said.iter().any(|s| s.ends_with(&end)), "{end}: {said:?}");
+        }
+    }
+
     /// Each snapshot read keeps its warnings until they are flushed.
     #[test]
     fn a_snapshot_keeps_its_warnings_for_later() {
@@ -978,7 +1127,7 @@ mod tests {
         assert!(
             pending
                 .iter()
-                .any(|w| w.starts_with(&shown) && w.contains("\"nope\" is not a setting")),
+                .any(|w| w.text.starts_with(&shown) && w.text.contains("\"nope\" is not a setting")),
             "{pending:?}"
         );
     }
@@ -1116,7 +1265,9 @@ mod tests {
         std::fs::write(&path, r#"{"settings": {"themes": [], "theme": "ansi"}}"#).unwrap();
         let keys = theme(&path).unwrap();
         assert!(
-            keys.warnings[0].contains(r#""settings"."themes" is [], not an object of themes"#),
+            keys.warnings[0]
+                .text
+                .contains(r#""settings"."themes" is [], not an object of themes"#),
             "{keys:?}"
         );
         assert!(keys.themes.is_empty());
@@ -1124,7 +1275,7 @@ mod tests {
         std::fs::write(&path, r#"{"settings": {"theme": 5}}"#).unwrap();
         let keys = theme(&path).unwrap();
         assert_eq!(keys.theme, None);
-        assert!(keys.warnings[0].contains(
+        assert!(keys.warnings[0].text.contains(
             r#""settings"."theme" is 5, not a theme name, a family name or an object; ignoring it"#
         ));
         std::fs::write(&path, r#"{"settings": 1}"#).unwrap();

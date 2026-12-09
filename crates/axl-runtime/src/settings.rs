@@ -179,14 +179,8 @@ pub(crate) const KEYS: &[Key] = &[
 /// The values of each key that names its values, for a "did you mean".
 fn choices(key: &str) -> Vec<&'static str> {
     match key {
-        "console.editor" => ["auto", "none"]
-            .into_iter()
-            .chain(
-                bazel::console::links::LinkFormat::ALIASES
-                    .iter()
-                    .map(|(name, _, _)| *name),
-            )
-            .collect(),
+        // `console.editor`'s own reader names the closest editor
+        // (`crate::out::parse_link_format`).
         "console.tui" => vec!["off", "auto"],
         "theme.appearance" => vec!["auto", "light", "dark"],
         "theme.bazel_colors" => vec!["theme", "bazel"],
@@ -198,7 +192,8 @@ fn choices(key: &str) -> Vec<&'static str> {
 /// The setting `name`, else why not: no such setting (naming the setting
 /// an earlier build's name is now, the closest, a hyphen read as an
 /// underscore, and every one), `deployments`, or, with `repo`, one the
-/// repository's file is not read for. `theme` is `theme.name`.
+/// repository's file is not read for (a name that most likely means one
+/// said so up front). `theme` is `theme.name`.
 pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
     if name == "deployments" {
         return Err(
@@ -207,17 +202,39 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
         );
     }
     let wanted = if name == "theme" { "theme.name" } else { name };
+    let personal = |name: &str| {
+        format!(
+            "{name} is a personal setting, which the repository's .aspect/config.json does not \
+             hold; drop --repo to set it in your ~/.aspect/config.json"
+        )
+    };
     let Some(key) = KEYS.iter().find(|k| k.name == wanted) else {
         let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
+        // With `--repo`, a slip for a personal setting is said up front:
+        // its "did you mean" would only lead to this refusal.
+        if repo
+            && let Some(near) = likeliest(name, &names)
+            && key(near, false).is_ok_and(|k| !k.repo_writable())
+        {
+            return Err(format!("unknown setting {name:?}; {}", personal(near)));
+        }
         return Err(unknown(name, &names));
     };
     if repo && !key.repo_writable() {
-        return Err(format!(
-            "{name} is a personal setting, which the repository's .aspect/config.json does not \
-             hold; drop --repo to set it in your ~/.aspect/config.json"
-        ));
+        return Err(personal(name));
     }
     Ok(key)
+}
+
+/// The setting `name`, no setting of `names`, most likely means: the key it
+/// spells with `-` read as `_`, else `crate::config_json::suggestion`'s.
+fn likeliest(name: &str, names: &[&'static str]) -> Option<&'static str> {
+    let snake = name.replace('-', "_");
+    names
+        .iter()
+        .copied()
+        .find(|n| *n == snake)
+        .or_else(|| crate::config_json::suggestion(&snake, names))
 }
 
 /// Why `name` is no setting of `names`: the one it most likely means, then
@@ -227,13 +244,7 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
 /// the one a `config.json` key gets (`crate::config_json::suggestion`).
 fn unknown(name: &str, names: &[&'static str]) -> String {
     let every = names.join(", ");
-    let snake = name.replace('-', "_");
-    let near = names
-        .iter()
-        .copied()
-        .find(|n| *n == snake)
-        .or_else(|| crate::config_json::suggestion(&snake, names));
-    let near = match near {
+    let near = match likeliest(name, names) {
         Some(n) => format!("; did you mean {n:?}? The settings are {every}"),
         None => format!("; the settings are {every}"),
     };
@@ -287,7 +298,7 @@ fn check(
 ) -> Result<(), String> {
     match key.name {
         "console.editor" => match value.as_str() {
-            Some(text) => crate::out::parse_editor(text, repo).map(|_| ()),
+            Some(text) => crate::out::parse_link_format(text, repo).map(|_| ()),
             None => Err(format!("{value} is not a string")),
         },
         "console.tui" => crate::config_json::parse_tui(value)
@@ -474,6 +485,41 @@ fn with_theme_field(
     })
 }
 
+/// When the task about to run is an `aspect settings` writer (`set`,
+/// `unset`, `add`, `remove`), the file and setting it writes
+/// (`crate::config_json::set_write_target`): its own error says what is
+/// wrong with that file's shape on the way to the setting, so the readers'
+/// warning of it is left out. `arg` reads the task's args (`key`, `repo`).
+pub(crate) fn note_write_target<'v>(
+    group: &[String],
+    kind: &str,
+    arg: impl Fn(&str) -> Option<starlark::values::Value<'v>>,
+) {
+    if group != ["settings"] || !["set", "unset", "add", "remove"].contains(&kind) {
+        return;
+    }
+    let typed = arg("key").and_then(|v| {
+        starlark::values::list::ListRef::from_value(v)
+            .and_then(|l| l.iter().next())
+            .and_then(|v| v.unpack_str().map(str::to_owned))
+    });
+    let Some(typed) = typed else { return };
+    let setting = match key(&typed, false) {
+        Ok(_) if typed == "theme" => "theme",
+        Ok(key) => key.name,
+        Err(_) => return,
+    };
+    let repo = arg("repo").and_then(|v| v.unpack_bool()).unwrap_or(false);
+    let path = if repo {
+        repo_write_path().ok()
+    } else {
+        crate::config_json::user_path().ok()
+    };
+    if let Some(path) = path {
+        crate::config_json::set_write_target(&path, setting);
+    }
+}
+
 /// The repository's `.aspect/config.json` that `--repo` names, whether or
 /// not it may be written ([`checked_repo_write_path`]), else why there is
 /// none: the working directory is in no repository.
@@ -546,7 +592,10 @@ pub(crate) struct Context<'a> {
 /// are listed as a depth of 0; a file's `auto` decides nothing, so
 /// `COLORTERM` or `TERM` does. And the warnings: a file that cannot be
 /// read, a list entry of no use.
-pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
+pub(crate) fn sources(
+    key: &Key,
+    cx: &Context,
+) -> (Vec<Value>, Vec<crate::config_json::FileWarning>) {
     let library = library(cx.user, cx.axl);
     let mut out = Vec::new();
     let mut warnings = Vec::new();
@@ -566,52 +615,66 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
             ));
         }
     };
-    let file =
-        |which: &str, path: Option<&Path>, out: &mut Vec<Value>, warnings: &mut Vec<String>| {
-            let Some(path) = path else { return };
-            let repo = which == "repo_config";
-            let object = match crate::config_json::snapshot(path) {
-                Ok(Some(object)) => object,
-                Ok(None) => return,
-                Err(e) => {
-                    warnings.push(format!("{e}; ignoring it"));
-                    return;
-                }
-            };
-            if key.kind == Kind::List {
-                match crate::user_config::silence_of(&object, path) {
-                    Ok((ids, bad, set)) => {
-                        warnings.extend(bad);
-                        if set {
-                            out.push(file_source(which, path, json!(ids)));
-                        }
-                    }
-                    Err(e) => {
-                        let mut source = file_source(which, path, Value::Null);
-                        source["ignored"] = json!(e);
-                        out.push(source);
-                        warnings.push(format!("{e}; ignoring it"));
-                    }
-                }
+    // The setting a shape warning is about: the `"theme"` for a field of it.
+    let read_key = if key.theme_field().is_some() {
+        "theme"
+    } else {
+        key.name
+    };
+    let file = |which: &str,
+                path: Option<&Path>,
+                out: &mut Vec<Value>,
+                warnings: &mut Vec<crate::config_json::FileWarning>| {
+        let Some(path) = path else { return };
+        let warning = |shape_of: Option<String>, text: String| crate::config_json::FileWarning {
+            path: path.to_path_buf(),
+            shape_of,
+            text,
+        };
+        let repo = which == "repo_config";
+        let object = match crate::config_json::snapshot(path) {
+            Ok(Some(object)) => object,
+            Ok(None) => return,
+            Err(e) => {
+                warnings.push(warning(Some(String::new()), format!("{e}; ignoring it")));
                 return;
             }
-            let found = match key.theme_field() {
-                Some(field) => crate::config_json::theme_field(&object, field),
-                None => crate::config_json::setting(&object, key.name).map(|v| v.cloned()),
-            };
-            match found {
-                Ok(None) => {}
-                Ok(Some(value)) => out.push(checked(
-                    file_source(which, path, value.clone()),
-                    &value,
-                    repo,
-                )),
-                Err(e) => warnings.push(format!(
-                    "{} {e}; ignoring it",
-                    crate::config_json::tilde(path)
-                )),
-            }
         };
+        let shape = Some(crate::config_json::shape_key(&object, read_key));
+        if key.kind == Kind::List {
+            match crate::user_config::silence_of(&object, path) {
+                Ok((ids, bad, set)) => {
+                    warnings.extend(bad.into_iter().map(|text| warning(None, text)));
+                    if set {
+                        out.push(file_source(which, path, json!(ids)));
+                    }
+                }
+                Err(e) => {
+                    let mut source = file_source(which, path, Value::Null);
+                    source["ignored"] = json!(e);
+                    out.push(source);
+                    warnings.push(warning(shape, format!("{e}; ignoring it")));
+                }
+            }
+            return;
+        }
+        let found = match key.theme_field() {
+            Some(field) => crate::config_json::theme_field(&object, field),
+            None => crate::config_json::setting(&object, key.name).map(|v| v.cloned()),
+        };
+        match found {
+            Ok(None) => {}
+            Ok(Some(value)) => out.push(checked(
+                file_source(which, path, value.clone()),
+                &value,
+                repo,
+            )),
+            Err(e) => warnings.push(warning(
+                shape,
+                format!("{} {e}; ignoring it", crate::config_json::tilde(path)),
+            )),
+        }
+    };
     let axl = |out: &mut Vec<Value>| {
         for layer in [&cx.axl.user, &cx.axl.repo] {
             let value = match key.name {
@@ -839,6 +902,20 @@ mod tests {
              not hold; drop --repo to set it in your ~/.aspect/config.json"
         );
         assert!(key("console.editor", true).is_ok());
+        for (typed, meant) in [
+            ("thme", "theme"),
+            ("tui", "console.tui"),
+            ("colour_depth", "theme.color_depth"),
+        ] {
+            assert_eq!(
+                key(typed, true).unwrap_err(),
+                format!(
+                    "unknown setting {typed:?}; {meant} is a personal setting, which the \
+                     repository's .aspect/config.json does not hold; drop --repo to set it in your \
+                     ~/.aspect/config.json"
+                )
+            );
+        }
         assert!(key("tips.silence", true).is_ok());
         assert_eq!(key("theme", false).unwrap().name, "theme.name");
         assert!(key("settings.console.tui", false).is_err());

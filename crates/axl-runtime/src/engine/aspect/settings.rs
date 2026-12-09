@@ -79,11 +79,10 @@ fn sources_of(
         axl: &axl,
     };
     let (found, warnings) = crate::settings::sources(key, &cx);
-    for w in &warnings {
-        if crate::config_json::not_yet_warned(w) {
-            crate::diag::warn(w);
-        }
+    for w in warnings {
+        crate::config_json::warn_file(w);
     }
+    crate::config_json::flush_warnings();
     Ok((key, found))
 }
 

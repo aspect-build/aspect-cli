@@ -40,13 +40,23 @@ fn chosen(path: NoneOr<String>, default: impl FnOnce() -> Option<PathBuf>) -> Op
     }
 }
 
-/// `warnings` less those already shown in this process
-/// (`crate::config_json::not_yet_warned`), so each shows once however many
-/// readers meet it.
-fn unseen(warnings: Vec<String>) -> Vec<String> {
+/// `warnings`' words less those already returned in this process; with
+/// `run`, warnings about the run's own files, each kept for the run to print
+/// before the task's output (`crate::config_json::warn_file`).
+fn unseen(warnings: Vec<crate::config_json::FileWarning>, run: bool) -> Vec<String> {
+    static RETURNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    let mut returned = RETURNED.lock().unwrap_or_else(|e| e.into_inner());
+    let returned = returned.get_or_insert_with(Default::default);
     warnings
         .into_iter()
-        .filter(|w| crate::config_json::not_yet_warned(w))
+        .filter_map(|w| {
+            let text = w.text.clone();
+            if run {
+                crate::config_json::warn_file(w);
+            }
+            returned.insert(text.clone()).then_some(text)
+        })
         .collect()
 }
 
@@ -84,21 +94,27 @@ fn tips_methods(registry: &mut MethodsBuilder) {
     /// `~/.aspect/config.json` (under `"settings"`); `repo`,
     /// those of the repository's `.aspect/config.json`; and `warnings`, what
     /// is wrong with an invalid one, whose ids are left out, each warning
-    /// returned once per process. `user` and `repo` name other files (`""`
-    /// for none).
+    /// returned once per process. For the run's own files the run prints
+    /// them itself, once, before the task's own output; a caller need not.
+    /// `user` and `repo` name other files (`""` for none), whose warnings
+    /// are the caller's alone.
     fn config_silence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] user: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] repo: NoneOr<String>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
+        let run = user.is_none() && repo.is_none();
         let user = chosen(user, || crate::config_json::user_path().ok());
         let repo = chosen(repo, crate::config_json::repo_path);
         let found = crate::user_config::config_silence(user.as_deref(), repo.as_deref());
         Ok(heap.alloc(AllocStruct([
             ("user", heap.alloc(AllocList(found.user))),
             ("repo", heap.alloc(AllocList(found.repo))),
-            ("warnings", heap.alloc(AllocList(unseen(found.warnings)))),
+            (
+                "warnings",
+                heap.alloc(AllocList(unseen(found.warnings, run))),
+            ),
         ])))
     }
 

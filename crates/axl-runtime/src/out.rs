@@ -1746,11 +1746,11 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
             }
             let user = crate::config_json::user_path().ok();
             let repo = crate::config_json::repo_path();
-            layered_editor(user.as_deref(), repo.as_deref(), |w| {
-                if crate::config_json::not_yet_warned(w) {
-                    crate::diag::warn(w)
-                }
-            })
+            layered_editor(
+                user.as_deref(),
+                repo.as_deref(),
+                crate::config_json::warn_file,
+            )
         });
     CONFIG.clone()
 }
@@ -1764,14 +1764,14 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
 pub(crate) fn layered_editor(
     user: Option<&std::path::Path>,
     repo: Option<&std::path::Path>,
-    mut warn: impl FnMut(&str),
+    mut warn: impl FnMut(crate::config_json::FileWarning),
 ) -> Option<Option<bazel::console::links::LinkFormat>> {
     [(user, false), (repo, true)]
         .into_iter()
         .filter_map(|(path, named_only)| Some((path?, named_only)))
         .find_map(|(path, named_only)| {
             editor_link_format(path, named_only).unwrap_or_else(|warning| {
-                warn(&warning);
+                warn(warning);
                 None
             })
         })
@@ -1781,23 +1781,38 @@ pub(crate) fn layered_editor(
 /// the file or the key is missing, else a format or `None` for `auto`, or a
 /// warning naming the file when the file is unreadable or not a JSON object
 /// (worded as every reader of the file words it, see
-/// `crate::config_json::snapshot`) or the value is not one [`parse_editor`]
+/// `crate::config_json::snapshot`) or the value is not one [`parse_link_format`]
 /// takes.
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
-) -> Result<Option<Option<bazel::console::links::LinkFormat>>, String> {
-    let ignored = |e: String| format!("{e}; ignoring it");
-    let Some(value) = crate::config_json::editor(path).map_err(ignored)? else {
+) -> Result<Option<Option<bazel::console::links::LinkFormat>>, crate::config_json::FileWarning> {
+    let warning = |shape_of: Option<String>, e: String| crate::config_json::FileWarning {
+        path: path.to_path_buf(),
+        shape_of,
+        text: format!("{e}; ignoring it"),
+    };
+    let value = crate::config_json::editor(path).map_err(|e| {
+        warning(
+            Some(crate::config_json::shape_at(path, "console.editor")),
+            e,
+        )
+    })?;
+    let Some(value) = value else {
         return Ok(None);
     };
-    parse_editor(&value, named_only).map(Some).map_err(|e| {
-        ignored(format!(
-            "{} {}: {e}",
-            crate::config_json::tilde(path),
-            crate::config_json::spelled("console.editor")
-        ))
-    })
+    parse_link_format(&value, named_only)
+        .map(Some)
+        .map_err(|e| {
+            warning(
+                None,
+                format!(
+                    "{} {}: {e}",
+                    crate::config_json::tilde(path),
+                    crate::config_json::spelled("console.editor")
+                ),
+            )
+        })
 }
 
 /// A `console.editor` value, or `ASPECT_FILE_HYPERLINK_FORMAT`'s or the
@@ -1807,7 +1822,7 @@ pub(crate) fn editor_link_format(
 /// `config.json`, an editor's name, `auto` or `none` only, never a URL
 /// template, so a cloned repository's data cannot make a click open any
 /// scheme it likes.
-pub(crate) fn parse_editor(
+pub(crate) fn parse_link_format(
     value: &str,
     named_only: bool,
 ) -> Result<Option<bazel::console::links::LinkFormat>, String> {
@@ -1822,6 +1837,12 @@ pub(crate) fn parse_editor(
         .join(", ");
     let named = format!("auto, none or an editor's name ({editors})");
     let file = value == "file" || value == "kitty" || value.trim_start().starts_with("file:");
+    let near = crate::suggest::did_you_mean(
+        value,
+        ["auto", "none"]
+            .into_iter()
+            .chain(LinkFormat::ALIASES.iter().map(|(name, _, _)| *name)),
+    );
     let format = LinkFormat::parse(value).map_err(|_| {
         if file {
             format!(
@@ -1829,11 +1850,11 @@ pub(crate) fn parse_editor(
                  may run it"
             )
         } else if named_only {
-            format!("{value:?} is not {named}")
+            format!("{value:?} is not {named}{near}")
         } else {
             format!(
                 "{value:?} is not auto, none, an editor's name ({editors}) or a URL template \
-                 naming {{path}}"
+                 naming {{path}}{near}"
             )
         }
     })?;
@@ -1884,7 +1905,7 @@ pub(crate) fn env_link_format() -> Option<Result<Option<bazel::console::links::L
     let value = std::env::var("ASPECT_FILE_HYPERLINK_FORMAT")
         .ok()
         .filter(|v| !v.is_empty())?;
-    Some(parse_editor(&value, false).map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")))
+    Some(parse_link_format(&value, false).map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")))
 }
 
 /// Links what the CLI's own lines name, when [`terminal_links`] holds.
@@ -2013,6 +2034,21 @@ pub fn panicking_print_macros(sources: &include_dir::Dir<'_>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use bazel::console::links::LinkFormat;
+
+    /// One wording, a "did you mean" included, wherever a link format is
+    /// given: `config.json`, `ASPECT_FILE_HYPERLINK_FORMAT`, the Console's arg.
+    #[test]
+    fn a_link_format_names_the_closest() {
+        let err = super::parse_link_format("vscod", false).unwrap_err();
+        assert!(
+            err.starts_with("\"vscod\" is not auto, none, an editor's name (vscode")
+                && err.ends_with("naming {path}; did you mean \"vscode\"?"),
+            "{err}"
+        );
+        let err = super::parse_link_format("zedd", true).unwrap_err();
+        assert!(err.ends_with("did you mean \"zed\"?"), "{err}");
+        assert_eq!(super::parse_link_format("auto", false), Ok(None));
+    }
 
     /// `parts` written to a task's files one after the other: what
     /// `output.log` and a dump from the start have. Guards whole-line
@@ -2378,7 +2414,7 @@ mod tests {
             "[]",
         ] {
             std::fs::write(&path, content).unwrap();
-            let warning = super::editor_link_format(&path, false).unwrap_err();
+            let warning = super::editor_link_format(&path, false).unwrap_err().text;
             assert!(warning.contains(&file), "{content}: {warning}");
         }
     }
@@ -2392,8 +2428,7 @@ mod tests {
         let cursor = Some(Some(LinkFormat::parse("cursor").unwrap()));
         let layered = || {
             let mut warnings = Vec::new();
-            let format =
-                super::layered_editor(Some(&user), Some(&repo), |w| warnings.push(w.to_owned()));
+            let format = super::layered_editor(Some(&user), Some(&repo), |w| warnings.push(w.text));
             (format, warnings)
         };
         assert_eq!(layered(), (None, vec![]), "neither file");
@@ -2442,7 +2477,7 @@ mod tests {
             r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
         )
         .unwrap();
-        let warning = super::editor_link_format(&path, true).unwrap_err();
+        let warning = super::editor_link_format(&path, true).unwrap_err().text;
         assert!(
             warning.contains("\"myeditor://{path}\" is not auto, none or an editor's name"),
             "{warning}"
@@ -2454,8 +2489,7 @@ mod tests {
         );
         let user = dir.path().join("user.json");
         let mut warnings = Vec::new();
-        let format =
-            super::layered_editor(Some(&user), Some(&path), |w| warnings.push(w.to_owned()));
+        let format = super::layered_editor(Some(&user), Some(&path), |w| warnings.push(w.text));
         assert_eq!(format, None, "the repository's template is refused");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
     }

@@ -1245,6 +1245,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         let task_info_val = heap.alloc(task_info);
         // Keep the args Value: the claim record is read back off it before every
         // Bazel invocation and once more after `_impl` returns.
+        crate::settings::note_write_target(&task_group, &task_kind, |name| task_args.get(name));
         let task_args_val = heap.alloc(task_args);
         let bazel = heap.alloc(Bazel {
             active_rc: RefCell::new(None),
@@ -1280,6 +1281,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         // The screen's waits for its reader before this task, which its
         // duration leaves out from here on (`reader_wait`).
         let reader_before = crate::engine::reader_wait();
+        // What readers found wrong with the `config.json` files, before the
+        // task's own output (`crate::config_json::flush_warnings`).
+        crate::config_json::flush_warnings();
         hooks.start();
         let body_result = match hooks.run_pre(context, &mut eval) {
             Ok(()) => eval.eval_function(task.implementation(), &[context], &[]),

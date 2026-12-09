@@ -412,22 +412,16 @@ pub fn shown(env: &crate::engine::store::Env, show_colour: Option<bool>) -> Arc<
     Arc::new(resolve_with(&env.theme_inputs.coloured(), &axl).0)
 }
 
-/// Marks a warning about the user's `config.json` as a whole, worded as
-/// every reader of the file words it (`crate::config_json::snapshot`).
-const WHOLE_FILE: &str = "\u{1}config.json\u{1}";
-
 /// Print each of `warnings` that has not been printed yet, styled with
 /// `palette`, not the process's: this runs while that is being resolved.
-/// Each is printed once a run among every reader of the files it names
-/// (`crate::config_json::not_yet_warned`), so one the settings' own
-/// readers word alike (the whole file's, [`WHOLE_FILE`], or a `"theme"`
-/// of no shape a reader takes) shows once.
+/// Each is printed once a run (`crate::config_json::not_yet_warned`); what
+/// is wrong with `config.json`'s shape the run prints itself
+/// (`crate::config_json::warn_file`).
 fn warn_once(palette: &Palette, warnings: Vec<String>) {
     let palette = crate::color::console_supports_color().then_some(palette);
     for w in warnings {
-        let text = w.strip_prefix(WHOLE_FILE).unwrap_or(&w);
-        if crate::config_json::not_yet_warned(text) {
-            crate::diag::emit_with(crate::diag::Severity::Warning, palette, text);
+        if crate::config_json::not_yet_warned(&w) {
+            crate::diag::emit_with(crate::diag::Severity::Warning, palette, &w);
         }
     }
 }
@@ -468,15 +462,25 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     }
     let mut warnings = Vec::new();
     const SOURCE: &str = "~/.aspect/config.json";
+    // What is wrong with the file's shape is the run's to print, once, with
+    // every other reader's (`crate::config_json::warn_file`).
     let keys = match &inputs.home {
-        Some(home) => crate::config_json::theme(&home.join(".aspect").join("config.json"))
-            .unwrap_or_else(|e| {
-                warnings.push(format!("{WHOLE_FILE}{e}; ignoring it"));
+        Some(home) => {
+            let path = home.join(".aspect").join("config.json");
+            crate::config_json::theme(&path).unwrap_or_else(|e| {
+                crate::config_json::warn_file(crate::config_json::FileWarning {
+                    path,
+                    shape_of: Some(String::new()),
+                    text: format!("{e}; ignoring it"),
+                });
                 Default::default()
-            }),
+            })
+        }
         None => Default::default(),
     };
-    warnings.extend(keys.warnings.iter().cloned());
+    for w in &keys.warnings {
+        crate::config_json::warn_file(w.clone());
+    }
     let color_depth = keys.color_depth.as_ref().and_then(|v| {
         aspect_theme::parse_depth(v)
             .map_err(|e| {
@@ -753,10 +757,12 @@ mod tests {
         assert_eq!(p.depth(), Some(Depth::Ansi256));
         assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Theme);
         assert_eq!(w.len(), 4, "{w:?}");
+        // What is wrong with the file is the run's to print, with every
+        // reader's (`crate::config_json::warn_file`), not the theme's.
         let dir = home("[]");
         let (p, w) = resolve(ON, env(&[]), Some(dir.path()), no_system);
         assert_eq!(p.theme().name, "aspect-dark");
-        assert!(w[0].contains("is not a JSON object"), "{w:?}");
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]

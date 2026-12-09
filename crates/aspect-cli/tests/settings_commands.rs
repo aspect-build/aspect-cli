@@ -1426,3 +1426,115 @@ fn a_bad_shape_is_said_once() {
         "{err}"
     );
 }
+
+/// A writer whose own file's shape stops it says so once, in its error,
+/// with the Tips feature on or off; a warning of another file, or of
+/// another part of it, still shows.
+#[test]
+fn a_writer_says_its_files_shape_once() {
+    const TIPS_OFF: &str = r#"
+load("@aspect//feature/tips.axl", "Tips")
+
+def config(ctx):
+    ctx.features[Tips].enabled = False
+"#;
+    let silence_x = r#"{"settings": {"tips": {"silence": "x"}}}"#;
+    let not_tips = r#""settings"."tips"."silence" is "x", not a list of tip ids"#;
+    for config_axl in ["", TIPS_OFF] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+        let user = user_file(dir.path());
+        let case = |user_json: &str, repo_json: Option<&str>, args: &[&str]| {
+            std::fs::write(&user, user_json).unwrap();
+            let _ = std::fs::remove_file(dir.path().join(".aspect/config.json"));
+            repo(dir.path(), config_axl, repo_json);
+            let output = run(dir.path(), "cache", args);
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
+        let lines = |err: &str, what: &str| err.lines().filter(|l| l.contains(what)).count();
+        for (user_json, args, said) in [
+            (
+                silence_x,
+                &["settings", "add", "tips.silence", "a"][..],
+                not_tips,
+            ),
+            (
+                silence_x,
+                &["settings", "remove", "tips.silence", "a"],
+                not_tips,
+            ),
+            (
+                r#"{"settings": 3}"#,
+                &["settings", "set", "console.tui", "auto"],
+                r#""settings" is 3, not an object"#,
+            ),
+            (
+                r#"{"settings": 3}"#,
+                &["settings", "unset", "console.tui"],
+                r#""settings" is 3, not an object"#,
+            ),
+            (
+                r#"{"settings": {"console": 1}}"#,
+                &["settings", "set", "console.tui", "auto"],
+                r#""settings"."console" is 1, not an object"#,
+            ),
+            (
+                r#"{"settings": {"console": 1}}"#,
+                &["settings", "unset", "console.editor"],
+                r#""settings"."console" is 1, not an object"#,
+            ),
+        ] {
+            let err = case(user_json, None, args);
+            assert_eq!(lines(&err, said), 1, "{config_axl:?} {args:?}:\n{err}");
+            assert!(
+                err.contains("ERROR:") && !err.contains("WARNING"),
+                "{args:?}:\n{err}"
+            );
+        }
+        // Another file's shape, another part of the file, a bad entry: said.
+        let err = case(
+            silence_x,
+            None,
+            &["settings", "add", "--repo", "tips.silence", "b"],
+        );
+        assert_eq!(
+            lines(&err, &format!("WARNING: ~/.aspect/config.json {not_tips}")),
+            1,
+            "{err}"
+        );
+        let err = case(
+            "{}",
+            Some(silence_x),
+            &["settings", "add", "tips.silence", "a"],
+        );
+        assert_eq!(
+            lines(&err, &format!(".aspect/config.json {not_tips}")),
+            1,
+            "{err}"
+        );
+        let err = case(
+            r#"{"settings": {"tips": {"silence": [1, "a"]}}}"#,
+            None,
+            &["settings", "add", "tips.silence", "b"],
+        );
+        assert_eq!(lines(&err, "1 is not a tip id"), 1, "{err}");
+        let err = case(
+            r#"{"settings": {"console": 1, "theme": 5}}"#,
+            None,
+            &["settings", "set", "theme.appearance", "dark"],
+        );
+        assert_eq!(
+            lines(
+                &err,
+                r#"WARNING: ~/.aspect/config.json "settings"."console" is 1"#
+            ),
+            1,
+            "{err}"
+        );
+        assert_eq!(
+            lines(&err, r#""settings"."theme" is 5"#),
+            1,
+            "the error alone:\n{err}"
+        );
+    }
+}

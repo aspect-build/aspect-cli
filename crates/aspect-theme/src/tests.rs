@@ -1145,6 +1145,17 @@ fn merged_roles_merge_each_appearance_role_by_role() {
     let higher = json!({"error": 46, "accent": "no-such-colour"});
     let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
     assert_eq!(Value::Object(merged), json!({"accent": 1, "error": 46}));
+    // A reference to a role nothing has is none, as `select` reverts it.
+    let config_axl = json!({"accent": 1});
+    let config_json = json!({"accent": "@nope", "info": "@accent"});
+    let merged = merged_roles([
+        config_axl.as_object().unwrap(),
+        config_json.as_object().unwrap(),
+    ]);
+    assert_eq!(
+        Value::Object(merged),
+        json!({"accent": 1, "info": "@accent"})
+    );
 }
 
 /// `select` over the layers merged into one lays the roles as `select`
@@ -1153,12 +1164,14 @@ fn merged_roles_merge_each_appearance_role_by_role() {
 #[test]
 fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
-    let roles = ["error", "accent", "info"];
+    let roles = ["error", "accent", "info", "notarole", "go.cmd"];
     let values = [
         json!(160),
         json!("#00FF00"),
         json!(46),
         json!("no-such-colour"),
+        // A reference to a role outside the pool that names none: no cycle.
+        json!("@muted"),
     ];
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = |n: usize| {
@@ -1172,18 +1185,22 @@ fn select_over_merged_roles_is_select_over_the_layers() {
         for _ in 0..1 + next(3) {
             let mut map = serde_json::Map::new();
             for _ in 0..next(4) {
-                let (role, value) = (roles[next(3)], values[next(4)].clone());
-                match next(3) {
+                let role = roles[next(roles.len())];
+                let value = values[next(values.len())].clone();
+                match next(4) {
                     0 => {
                         map.insert(role.into(), value);
                     }
+                    // An appearance's roles of no shape `select` takes.
+                    3 => {
+                        map.insert("dark".into(), json!(5));
+                    }
                     pick => {
                         let bucket = if pick == 1 { "dark" } else { "light" };
-                        map.entry(bucket)
-                            .or_insert_with(|| json!({}))
-                            .as_object_mut()
-                            .unwrap()
-                            .insert(role.into(), value);
+                        let entry = map.entry(bucket).or_insert_with(|| json!({}));
+                        if let Some(bucket) = entry.as_object_mut() {
+                            bucket.insert(role.into(), value);
+                        }
                     }
                 }
             }
@@ -1197,6 +1214,23 @@ fn select_over_merged_roles_is_select_over_the_layers() {
             .collect();
         let merged = merged_roles(layers.iter());
         let one = [layer("l", None, Value::Object(merged.clone()))];
+        // Nothing merged is a value `select` refuses: each laid alone is
+        // laid with no warning.
+        for (key, value) in &merged {
+            let alone: Vec<Value> = match value {
+                Value::Object(bucket) if key == "dark" || key == "light" => bucket
+                    .iter()
+                    .map(|(r, v)| json!({key.clone(): {r.clone(): v.clone()}}))
+                    .collect(),
+                _ => vec![json!({key.clone(): value.clone()})],
+            };
+            for roles in alone {
+                for seen in [DARK, LIGHT] {
+                    let laid = select(None, &[layer("l", None, roles.clone())], &lib, &mut || seen);
+                    assert!(laid.warnings.is_empty(), "{roles}: {:?}", laid.warnings);
+                }
+            }
+        }
         for seen in [DARK, LIGHT] {
             let a = select(None, &separate, &lib, &mut || seen);
             let b = select(None, &one, &lib, &mut || seen);

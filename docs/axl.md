@@ -828,5 +828,5 @@ repository's file), so a task's help can be made from it at load.
 read, `repo_write_path` the one `repo = True` names, and
 `repo_write_error` why it cannot be written, `None` when it can: outside
 a repository (`--repo means a repository's .aspect/config.json, but …`,
-which `aspect settings path --repo` says too), or a file that is a
-symbolic link.
+which `aspect settings path --repo` says too), or a file, or an `.aspect`
+folder, that is a symbolic link.
