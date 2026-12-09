@@ -997,13 +997,46 @@ fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
     }
 }
 
-/// The background a role's parameters set (`48;…`), "" for none.
+/// The background a role's parameters leave set (`44`, `104`, `48;5;n`,
+/// `48;2;r;g;b`, each as written), "" for the terminal's default. The last
+/// background wins, and `49` and `0` reset it. A `48` among a text or
+/// underline colour's arguments (`38;5;48`, `58;2;48;…`) is not one.
 fn bg_of(params: &str) -> String {
-    let n: Vec<&str> = params.split(';').collect();
-    match n.iter().position(|p| *p == "48") {
-        Some(at) if n.get(at + 1) == Some(&"2") => n[at..(at + 5).min(n.len())].join(";"),
-        Some(at) => n[at..(at + 3).min(n.len())].join(";"),
-        None => String::new(),
+    let mut bg = String::new();
+    for sequence in sgr_sequences(params) {
+        let code = sequence[0];
+        match (code, code.parse::<u8>()) {
+            ("48", _) => bg = sequence.join(";"),
+            (_, Ok(0 | 49)) => bg.clear(),
+            (_, Ok(40..=47 | 100..=107)) => bg = code.to_string(),
+            _ => {}
+        }
+    }
+    bg
+}
+
+#[test]
+fn bg_of_reads_the_background_left_set() {
+    for (params, want) in [
+        ("", ""),
+        ("1;7", ""),
+        ("38;5;48", ""),
+        ("38;2;48;0;0", ""),
+        ("58;5;48", ""),
+        ("38;2;48;0;0;48;5;3", "48;5;3"),
+        ("38;2;0;48;2;48;5;3", "48;5;3"),
+        ("58;2;48;5;7;44", "44"),
+        ("38;5;16;48;5;244", "48;5;244"),
+        ("48;2;1;2;3", "48;2;1;2;3"),
+        ("4;48;5;31", "48;5;31"),
+        ("44", "44"),
+        ("1;104", "104"),
+        ("44;48;5;3", "48;5;3"),
+        ("48;5;3;49", ""),
+        ("48;5;3;0;1", ""),
+        ("49;44", "44"),
+    ] {
+        assert_eq!(bg_of(params), want, "{params:?}");
     }
 }
 
@@ -1053,41 +1086,78 @@ fn the_tints_shown_together_differ() {
     assert!(checked > 0, "no built-in theme gives the tints backgrounds");
 }
 
-/// The attributes SGR `params` set, a colour's own arguments (after 38, 48
-/// or 58: `5;n` or `2;r;g;b`) skipped, an underline's style (`4:3`) read as
-/// an underline (`4`), but `4:0`, which turns it off.
-fn marks(params: &str) -> Vec<&str> {
+/// SGR `params` split into sequences: an extended colour (`38`, `48` or
+/// `58`) with its own arguments (`5;n` or `2;r;g;b`), every other code
+/// alone. Empty parameters are dropped.
+fn sgr_sequences(params: &str) -> Vec<Vec<&str>> {
     let codes: Vec<&str> = params.split(';').filter(|c| !c.is_empty()).collect();
     let mut out = vec![];
     let mut i = 0;
     while i < codes.len() {
-        let code = codes[i];
-        if ["38", "48", "58"].contains(&code) {
-            i += match codes.get(i + 1) {
-                Some(&"5") => 3,
-                Some(&"2") => 5,
-                _ => 1,
-            };
-            continue;
-        }
-        if code != "4:0" {
-            out.push(code.split(':').next().unwrap_or(code));
-        }
-        i += 1;
+        let width = match (codes[i], codes.get(i + 1)) {
+            ("38" | "48" | "58", Some(&"5")) => 3,
+            ("38" | "48" | "58", Some(&"2")) => 5,
+            _ => 1,
+        };
+        out.push(codes[i..(i + width).min(codes.len())].to_vec());
+        i += width;
     }
     out
+}
+
+/// The attributes SGR `params` set, extended colours (`sgr_sequences`)
+/// skipped, an underline's style (`4:3`) read as an underline (`4`), but
+/// `4:0`, which turns it off.
+fn marks(params: &str) -> Vec<&str> {
+    sgr_sequences(params)
+        .into_iter()
+        .map(|sequence| sequence[0])
+        .filter(|code| !["38", "48", "58", "4:0"].contains(code))
+        .map(|code| code.split(':').next().unwrap_or(code))
+        .collect()
+}
+
+#[test]
+fn marks_skip_colours_and_read_underline_styles() {
+    for (params, want) in [
+        ("", vec![]),
+        ("1;7", vec!["1", "7"]),
+        ("38;5;4;48;2;1;7;4", vec![]),
+        ("4:3;58;5;4", vec!["4"]),
+        ("4:0;1", vec!["1"]),
+        ("38;1", vec!["1"]),
+    ] {
+        assert_eq!(marks(params), want, "{params:?}");
+    }
 }
 
 /// The `fg` and `bg` a role's 24-bit parameters (`38;2;r;g;b;48;2;r;g;b`)
 /// name, each `None` where it sets none.
 fn rgb_pair(params: &str) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
-    let n: Vec<&str> = params.split(';').collect();
+    let sequences = sgr_sequences(params);
     let at = |lead: &str| {
-        n.windows(5)
-            .find(|w| w[0] == lead && w[1] == "2")
-            .map(|w| [w[2], w[3], w[4]].map(|c| c.parse().unwrap()))
+        sequences
+            .iter()
+            .find(|s| s.len() == 5 && s[0] == lead && s[1] == "2")
+            .map(|s| [s[2], s[3], s[4]].map(|c| c.parse().unwrap()))
     };
     (at("38"), at("48"))
+}
+
+#[test]
+fn rgb_pair_reads_each_colour_from_its_own_sequence() {
+    for (params, want) in [
+        ("", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6", (Some([1, 2, 3]), Some([4, 5, 6]))),
+        ("38;2;48;2;9", (Some([48, 2, 9]), None)),
+        (
+            "38;2;0;48;2;48;2;7;8;9",
+            (Some([0, 48, 2]), Some([7, 8, 9])),
+        ),
+        ("48;5;38;48;2;1;1;1", (None, Some([1, 1, 1]))),
+    ] {
+        assert_eq!(rgb_pair(params), want, "{params:?}");
+    }
 }
 
 /// WCAG's contrast ratio of two sRGB colours.
