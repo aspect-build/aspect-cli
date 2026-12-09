@@ -1226,9 +1226,10 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     continue;
                 }
                 if role == "go.target" {
-                    // Anything but itself (no cycle): a broken reference
-                    // among it, which a higher layer's references to it
-                    // must then break over.
+                    // Anything but itself, so no cycle, a corner that
+                    // `merged_roles` documents it does not follow: a broken
+                    // reference among it, which a higher layer's references
+                    // to it must then break over.
                     if value != json!("@go.target") {
                         map.insert(role.into(), value);
                     }
@@ -1466,10 +1467,18 @@ fn an_inherited_back_reference_settles() {
 }
 
 /// A level settles the same in every order of its keys, flat and in
-/// `dark`/`light`, warnings and all: chains, diamonds, `fg`, `bg` and
-/// `sixteen` references, broken ones, theme and plugin roles.
+/// `dark`/`light`, warnings and all: chains, diamonds, references in `fg`,
+/// `bg` and `16` styles, broken ones, theme and plugin roles.
 #[test]
 fn a_level_settles_the_same_in_every_key_order() {
+    // A shuffle is only one if a `serde_json::Map` keeps its keys in the
+    // order they came (its `preserve_order` feature, which only other
+    // crates turn on under Bazel).
+    let order: serde_json::Map<String, Value> = ["b", "a", "c"]
+        .map(|k| (k.to_owned(), json!(1)))
+        .into_iter()
+        .collect();
+    assert_eq!(order.keys().collect::<Vec<_>>(), ["b", "a", "c"]);
     let roles = ["error", "accent", "muted", "go.a", "go.b", "go.c", "go.d"];
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next = |n: usize| {
@@ -1492,7 +1501,7 @@ fn a_level_settles_the_same_in_every_key_order() {
                 0 => json!(next(250)),
                 1 => json!("bogus-colour"),
                 2 => json!({"fg": target(next), "bg": target(next)}),
-                3 => json!({"fg": 160, "sixteen": {"fg": target(next)}}),
+                3 => json!({"fg": 160, "16": {"fg": target(next)}}),
                 _ => json!(target(next)),
             }
         };
@@ -1567,7 +1576,8 @@ fn a_level_settles_the_same_in_every_key_order() {
 }
 
 /// A role removed makes culprits of the roles that name it in the same
-/// round: a broken chain of new roles warns once each, in order by name.
+/// round: a broken chain of new roles warns once each, in order by name,
+/// a reference to a removed role saying it gave way.
 #[test]
 fn a_broken_chain_gives_way_in_one_round() {
     let t = laid(
@@ -1585,4 +1595,121 @@ fn a_broken_chain_gives_way_in_one_round() {
         })
         .collect();
     assert_eq!(named, ["go.a", "go.b", "go.c"], "{:?}", t.warnings);
+    // A reference to a role the level removed says it gave way.
+    assert!(
+        t.warnings[0].contains("refers to \"go.b\", which gave way with nothing below"),
+        "{:?}",
+        t.warnings
+    );
+    assert!(
+        t.warnings[2].contains("refers to \"nope\", which is not a role"),
+        "{:?}",
+        t.warnings
+    );
+}
+
+/// Two roles that name each other only across depths (one's `fg` names the
+/// other, which names it back only in its `16` style) make no cycle at any
+/// depth: both keep their own, with no warning.
+#[test]
+fn roles_naming_each_other_at_different_depths_make_no_cycle() {
+    let t = laid(
+        &[json!({
+            "error": {"fg": "@accent", "16": {"fg": 1}},
+            "accent": {"fg": 46, "16": {"fg": "@error"}},
+        })],
+        DARK,
+    );
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    for role in ["error", "accent"] {
+        assert_eq!(params(&t, role, 256), "38;5;46", "{role}");
+        assert_eq!(params(&t, role, 16), params(&t, "error", 16), "{role}");
+    }
+    assert_ne!(params(&t, "error", 16), params(&t, "error", 256));
+}
+
+/// Each role a level sets whose own value it loses (to its inherited value,
+/// or to nothing) has exactly one warning, and one that keeps its own has
+/// none; every role left resolves at 24, 256 and 16 colours. The values
+/// name each other through `fg`, `bg` and `16` styles, so a cycle at one
+/// depth need not be one at another.
+#[test]
+fn each_role_a_level_loses_warns_once() {
+    let roles = ["error", "accent", "go.a", "go.b", "go.c"];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let value = |next: &mut dyn FnMut(usize) -> usize| -> Value {
+        let target = |next: &mut dyn FnMut(usize) -> usize| -> Value {
+            match next(roles.len() + 2) {
+                p if p < roles.len() => json!(format!("@{}", roles[p])),
+                p if p == roles.len() => json!("@nope"),
+                _ => json!(next(250)),
+            }
+        };
+        match next(7) {
+            0 => json!(next(250)),
+            1 => target(next),
+            2 => json!({"fg": target(next), "bg": target(next)}),
+            3 => json!({"fg": target(next), "16": {"fg": target(next)}}),
+            4 => json!({"bg": 17, "16": {"fg": target(next), "bg": target(next)}}),
+            5 => {
+                json!({"fg": target(next), "16": {"fg": target(next), "16": {"fg": target(next)}}})
+            }
+            _ => json!({"16": {"fg": target(next)}}),
+        }
+    };
+    let level = |next: &mut dyn FnMut(usize) -> usize| {
+        let mut map = serde_json::Map::new();
+        for _ in 0..next(roles.len() + 1) {
+            let role = roles[next(roles.len())];
+            map.insert(role.to_owned(), value(next));
+        }
+        map
+    };
+    let mut lost_any = 0;
+    for _ in 0..20000 {
+        let inherited = overlay("below", BTreeMap::new(), &level(&mut next), &mut Vec::new());
+        let own = level(&mut next);
+        let mut warnings = Vec::new();
+        let out = overlay("l", inherited.clone(), &own, &mut warnings);
+        let mut said_all = 0;
+        for (role, value) in &own {
+            let spec = RoleSpec::parse(value).unwrap();
+            let said = warnings
+                .iter()
+                .filter(|w| w.starts_with(&format!("l: role {role:?}:")))
+                .count();
+            said_all += said;
+            let kept = out.get(role) == Some(&spec);
+            // A role given back an inherited value equal to its own may
+            // have warned: its own value is that one.
+            if kept && inherited.get(role) == Some(&spec) {
+                assert!(
+                    said <= 1,
+                    "{role}: {own:?} over {inherited:?}: {warnings:?}"
+                );
+                continue;
+            }
+            lost_any += usize::from(!kept);
+            assert_eq!(
+                said,
+                usize::from(!kept),
+                "{role}: {own:?} over {inherited:?}: {warnings:?}"
+            );
+        }
+        assert_eq!(said_all, warnings.len(), "{own:?}: {warnings:?}");
+        for role in out.keys() {
+            assert_eq!(
+                check(&out, role),
+                Ok(()),
+                "{role}: {own:?} over {inherited:?}"
+            );
+        }
+    }
+    assert!(lost_any > 1000, "{lost_any}");
 }

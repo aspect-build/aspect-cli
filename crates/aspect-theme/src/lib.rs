@@ -572,19 +572,21 @@ impl Library {
 /// a reference to it breaks too. Each warning starts with `label` (the
 /// theme, or the source of an override).
 ///
-/// The level settles the same whatever the order of its keys, its roles
-/// taken by name. Round by round, the culprits give way first, all at once:
-/// a role whose own value names a role that is not there (`"@nope"`, or a
-/// `fg`, `bg` or `sixteen` colour that refers to none). A culprit that is
-/// not there once it gives way makes culprits of the roles that name it, in
-/// the same round. Then, with no culprit left, any role that still fails is
-/// in a cycle or refers into one: the first by name of the roles that reach
-/// themselves gives way, and a role that only refers into the cycle follows
-/// what it settles to. So a reference to a role the level broke follows
-/// that role's inherited value (`{"go.a": "@go.b", "go.b": "@nope"}` over
-/// `{"go.b": 46}` is 46 for both), and breaks where there is none. Each
-/// role that loses its own value has one warning, those of a round in
-/// order by name.
+/// The level settles the same whatever the order of its keys, its roles taken
+/// by name. Round by round, the culprits give way first, all at once: a role
+/// whose own value names a role that is not there (`"@nope"`, or a `fg` or `bg`
+/// colour, its `16` style's included, that refers to none). A culprit that is
+/// not there once it gives way makes culprits of the roles that name it, in the
+/// same round, and their warnings say it gave way. Then, with no culprit left,
+/// any role that still fails is in a cycle or refers into one: the first by
+/// name of the roles that reach themselves at some depth (through the roles
+/// their values name there, a style's `16` one at the 16-colour depth:
+/// [`RoleSpec::referenced_roles`]) gives way, and a role that only refers into
+/// the cycle follows what it settles to. So a reference to a role the level
+/// broke follows that role's inherited value (`{"go.a": "@go.b", "go.b":
+/// "@nope"}` over `{"go.b": 46}` is 46 for both), and breaks where there is
+/// none. Each role that loses its own value has one warning, those of a round
+/// in order by name.
 fn overlay(
     label: &str,
     inherited: BTreeMap<String, RoleSpec>,
@@ -623,7 +625,7 @@ fn overlay(
     // nothing below it makes culprits of those that name it.
     let mut named_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for role in &laid {
-        for target in out[role].names() {
+        for target in out[role].referenced_roles_at_any_depth() {
             named_by
                 .entry(target.to_owned())
                 .or_default()
@@ -635,30 +637,40 @@ fn overlay(
     // its inherited value names only roles that were there below it.
     let mut giving_way: std::collections::BTreeSet<String> = laid
         .iter()
-        .filter(|role| out[*role].names().iter().any(|t| !out.contains_key(*t)))
+        .filter(|role| {
+            out[*role]
+                .referenced_roles_at_any_depth()
+                .iter()
+                .any(|t| !out.contains_key(*t))
+        })
         .cloned()
         .collect();
-    // The cycles found, each role in one by its cycle: kept from round to
-    // round, and walked again only where a role gave way.
-    let mut cycles: Vec<Vec<String>> = Vec::new();
-    let mut cycle_of: BTreeMap<String, usize> = BTreeMap::new();
-    let found = |cycles: &mut Vec<Vec<String>>,
-                 cycle_of: &mut BTreeMap<String, usize>,
-                 new: Vec<Vec<&str>>| {
+    // The cycles found, at the 16-colour depth or the richer ones (a role
+    // can be in one of each), and each role's: kept from round to round,
+    // and walked again only where a role gave way.
+    let mut cycles: Vec<Vec<(String, bool)>> = Vec::new();
+    let mut cycle_of: BTreeMap<String, [Option<usize>; 2]> = BTreeMap::new();
+    let record_cycles = |cycles: &mut Vec<Vec<(String, bool)>>,
+                         cycle_of: &mut BTreeMap<String, [Option<usize>; 2]>,
+                         new: Vec<Vec<(&str, bool)>>| {
         for cycle in new {
-            for role in &cycle {
-                cycle_of.insert((*role).to_owned(), cycles.len());
+            for (role, at16) in &cycle {
+                cycle_of.entry((*role).to_owned()).or_default()[usize::from(*at16)] =
+                    Some(cycles.len());
             }
-            cycles.push(cycle.into_iter().map(str::to_owned).collect());
+            cycles.push(cycle.into_iter().map(|(r, b)| (r.to_owned(), b)).collect());
         }
     };
+    // What a reference to a role this level removed says: that it gave way,
+    // not that it is no role.
+    let mut gone: std::collections::HashMap<String, String> = Default::default();
     let mut walked = false;
     loop {
         if giving_way.is_empty() {
             // No culprit left: a role that still fails is in a cycle, or
             // refers into one and follows what it settles to.
             if !walked {
-                found(&mut cycles, &mut cycle_of, cyclic_roles(&out, &laid));
+                record_cycles(&mut cycles, &mut cycle_of, cycles_from(&out, &laid));
                 walked = true;
             }
             let Some(first) = laid.iter().find(|role| cycle_of.contains_key(*role)) else {
@@ -666,15 +678,16 @@ fn overlay(
             };
             giving_way.insert(first.clone());
         }
-        let mut said = BTreeMap::new();
-        let mut changed = Vec::new();
+        let mut round_warnings = BTreeMap::new();
+        let mut gave_way = Vec::new();
         while let Some(role) = giving_way.pop_first() {
             if !laid.remove(&role) {
                 continue;
             }
-            changed.push(role.clone());
+            gave_way.push(role.clone());
             if let Err(err) = check(&out, &role) {
-                said.insert(
+                let err = gone.get(&err).cloned().unwrap_or(err);
+                round_warnings.insert(
                     role.clone(),
                     format!("{label}: role {role:?}: {err}; using {}", fallback(&role)),
                 );
@@ -688,57 +701,69 @@ fn overlay(
                     if let Some(by) = named_by.get(&role) {
                         giving_way.extend(by.iter().filter(|r| laid.contains(*r)).cloned());
                     }
+                    gone.insert(
+                        missing_role(&role),
+                        format!("refers to {role:?}, which gave way with nothing below"),
+                    );
                 }
             }
         }
-        warnings.extend(said.into_values());
+        warnings.extend(round_warnings.into_values());
         if walked {
-            // A cycle through a role that changed may be gone, or a new one
+            // A cycle through a role that gave way may be gone, or a new one
             // through it come: walk those roles again.
-            let mut again = Vec::new();
-            for role in changed {
-                if let Some(id) = cycle_of.get(&role).copied() {
-                    for member in std::mem::take(&mut cycles[id]) {
-                        cycle_of.remove(&member);
-                        again.push(member);
+            let mut rewalk = Vec::new();
+            for role in gave_way {
+                for id in cycle_of.remove(&role).into_iter().flatten().flatten() {
+                    for (member, at16) in std::mem::take(&mut cycles[id]) {
+                        if let Some(of) = cycle_of.get_mut(&member) {
+                            of[usize::from(at16)] = None;
+                            if *of == [None, None] {
+                                cycle_of.remove(&member);
+                            }
+                        }
+                        rewalk.push(member);
                     }
                 }
-                again.push(role);
+                rewalk.push(role);
             }
-            let again: Vec<String> = again.into_iter().filter(|r| out.contains_key(r)).collect();
-            found(&mut cycles, &mut cycle_of, cyclic_roles(&out, &again));
+            let rewalk: Vec<String> = rewalk.into_iter().filter(|r| out.contains_key(r)).collect();
+            record_cycles(&mut cycles, &mut cycle_of, cycles_from(&out, &rewalk));
         }
     }
     out
 }
 
-/// The cycles among the roles reached from `from` in `roles`: each one's
-/// roles, which come back to themselves through the roles their values
-/// name (Tarjan's strongly connected components of more than one role, or
-/// of a role naming itself), walking only what `from` reaches.
-fn cyclic_roles<'a, 'f>(
+/// The cycles among the roles reached from `from` in `roles`, each at the
+/// 16-colour depth (`true`) or at the richer ones: each one's roles, which
+/// come back to themselves at that depth through the roles their values
+/// name there ([`RoleSpec::referenced_roles`]). Tarjan's strongly connected
+/// components of more than one role, or of a role naming itself, over each
+/// role at each depth, walking only what `from` reaches.
+fn cycles_from<'a, 'f>(
     roles: &'a BTreeMap<String, RoleSpec>,
     from: impl IntoIterator<Item = &'f String>,
-) -> Vec<Vec<&'a str>> {
+) -> Vec<Vec<(&'a str, bool)>> {
+    type Node<'a> = (&'a str, bool);
     struct Walk<'a> {
         roles: &'a BTreeMap<String, RoleSpec>,
-        names: Vec<&'a str>,
-        index_of: std::collections::HashMap<&'a str, usize>,
+        nodes: Vec<Node<'a>>,
+        index_of: std::collections::HashMap<Node<'a>, usize>,
         edges: Vec<Vec<&'a str>>,
         low: Vec<usize>,
         on_stack: Vec<bool>,
         stack: Vec<usize>,
     }
     impl<'a> Walk<'a> {
-        /// Number `name` and put it on the stack.
-        fn visit(&mut self, name: &'a str) -> usize {
-            let at = self.names.len();
-            self.index_of.insert(name, at);
-            self.names.push(name);
+        /// Number `node` and put it on the stack.
+        fn visit(&mut self, node: Node<'a>) -> usize {
+            let at = self.nodes.len();
+            self.index_of.insert(node, at);
+            self.nodes.push(node);
             let roles = self.roles;
             self.edges.push(
-                roles[name]
-                    .names()
+                roles[node.0]
+                    .referenced_roles(node.1)
                     .into_iter()
                     .filter_map(|t| roles.get_key_value(t).map(|(k, _)| k.as_str()))
                     .collect(),
@@ -751,7 +776,7 @@ fn cyclic_roles<'a, 'f>(
     }
     let mut w = Walk {
         roles,
-        names: Vec::new(),
+        nodes: Vec::new(),
         index_of: Default::default(),
         edges: Vec::new(),
         low: Vec::new(),
@@ -763,40 +788,43 @@ fn cyclic_roles<'a, 'f>(
         let Some((start, _)) = roles.get_key_value(start.as_str()) else {
             continue;
         };
-        if w.index_of.contains_key(start.as_str()) {
-            continue;
-        }
-        let first = w.visit(start.as_str());
-        // (role, next of its names to look at)
-        let mut walk = vec![(first, 0)];
-        while let Some(&(v, edge)) = walk.last() {
-            if let Some(&target) = w.edges[v].get(edge) {
-                walk.last_mut().expect("walking").1 += 1;
-                match w.index_of.get(target).copied() {
-                    None => {
-                        let next = w.visit(target);
-                        walk.push((next, 0));
-                    }
-                    Some(t) if w.on_stack[t] => w.low[v] = w.low[v].min(t),
-                    Some(_) => {}
-                }
+        for at16 in [false, true] {
+            let start = (start.as_str(), at16);
+            if w.index_of.contains_key(&start) {
                 continue;
             }
-            walk.pop();
-            if let Some(&(parent, _)) = walk.last() {
-                w.low[parent] = w.low[parent].min(w.low[v]);
-            }
-            if w.low[v] == v {
-                let mut component = Vec::new();
-                while let Some(t) = w.stack.pop() {
-                    w.on_stack[t] = false;
-                    component.push(t);
-                    if t == v {
-                        break;
+            let first = w.visit(start);
+            // (node, next of its targets to look at)
+            let mut walk = vec![(first, 0)];
+            while let Some(&(v, edge)) = walk.last() {
+                if let Some(&target) = w.edges[v].get(edge) {
+                    walk.last_mut().expect("walking").1 += 1;
+                    match w.index_of.get(&(target, at16)).copied() {
+                        None => {
+                            let next = w.visit((target, at16));
+                            walk.push((next, 0));
+                        }
+                        Some(t) if w.on_stack[t] => w.low[v] = w.low[v].min(t),
+                        Some(_) => {}
                     }
+                    continue;
                 }
-                if component.len() > 1 || w.edges[v].contains(&w.names[v]) {
-                    out.push(component.into_iter().map(|t| w.names[t]).collect());
+                walk.pop();
+                if let Some(&(parent, _)) = walk.last() {
+                    w.low[parent] = w.low[parent].min(w.low[v]);
+                }
+                if w.low[v] == v {
+                    let mut component = Vec::new();
+                    while let Some(t) = w.stack.pop() {
+                        w.on_stack[t] = false;
+                        component.push(t);
+                        if t == v {
+                            break;
+                        }
+                    }
+                    if component.len() > 1 || w.edges[v].contains(&w.nodes[v].0) {
+                        out.push(component.into_iter().map(|t| w.nodes[t]).collect());
+                    }
                 }
             }
         }
@@ -831,10 +859,13 @@ fn resolve(
     target: Target,
     stack: &mut Vec<String>,
 ) -> Result<Style, String> {
-    let spec = roles
-        .get(role)
-        .ok_or_else(|| format!("refers to {role:?}, which is not a role"))?;
+    let spec = roles.get(role).ok_or_else(|| missing_role(role))?;
     resolve_spec(roles, role, spec, target, stack)
+}
+
+/// What resolving a reference to `role` says when there is no such role.
+fn missing_role(role: &str) -> String {
+    format!("refers to {role:?}, which is not a role")
 }
 
 fn resolve_spec(
@@ -1436,8 +1467,8 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// own, a layer's own bucket over its flat roles; a layer's flat role
 /// removing a lower layer's bucket value of it, as it lays over that; and
 /// a value `select` would not take left out, so the one below stands: no
-/// role, a bad value, or one that names a role (a reference, or a `fg`,
-/// `bg` or `sixteen` colour's) that is none of the theme's and that no
+/// role, a bad value, or one that names a role (a reference, or a `fg` or
+/// `bg` colour, its `16` style's included) that is none of the theme's and that no
 /// layer so far (this one's flat roles included) sets to a value it takes,
 /// counting one that reaches such a role. A role a layer sets to a value
 /// that does not reach keeps the value below it, or is none at all, so a
@@ -1453,15 +1484,15 @@ pub fn merged_roles<'a>(
     let is_bucket = |key: &str| key == "dark" || key == "light";
     let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
     // The roles set flat so far to a value `select` takes: one whose every
-    // named role (a reference's, a `fg`, `bg` or `sixteen` colour's) is a
-    // theme's or one of these.
+    // named role (a reference's, or a `fg` or `bg` colour's, its `16`
+    // style's included) is a theme's or one of these.
     let mut set: Vec<String> = Vec::new();
     let mut out = serde_json::Map::new();
     for roles in layers {
         let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
         let reaches = |set: &[String], value: &Value| match RoleSpec::parse(value) {
             Ok(spec) => spec
-                .names()
+                .referenced_roles_at_any_depth()
                 .iter()
                 .all(|t| known.iter().any(|k| k == t) || set.iter().any(|s| s == t)),
             Err(_) => false,
