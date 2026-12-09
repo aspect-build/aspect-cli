@@ -2784,6 +2784,16 @@ mod tests {
         );
         assert_eq!(emoji.phase_emoji("build", "", "🔨"), "🎁");
         assert_eq!(emoji.phase_emoji("test", "", "🧪"), "🧪");
+        let mut o = Overrides::default();
+        o.set("progress", "{{ emoji }} {{ text }}".into()).unwrap();
+        assert_eq!(
+            console("emoji", &o, false).with_palette(&gift).render(
+                Slot::Progress,
+                minijinja::context! { text => "x", ..named_phase("") }
+            ),
+            "🎁 x",
+            "a user's progress template gets the theme's icon too"
+        );
         let hide = palette(theme(serde_json::json!({
             "extends": "aspect-dark", "icons": {"phase.build": ""}
         })));

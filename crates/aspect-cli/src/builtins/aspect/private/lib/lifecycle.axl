@@ -159,9 +159,9 @@ Phase = record(
     description = field(str, default = ""),
 
     # Emoji the `emoji` layout shows after the `▸` of the phase's heading
-    # and group title, and in the verdict's breakdown, as every layout but
-    # `agent`'s does under a theme with `show_icons`; a theme's
-    # `phase.<name>` icon replaces it. Empty → no icon.
+    # and group title, and in the verdict's breakdown, as `full` does, and
+    # `compact`'s log group titles, under a theme with `show_icons`; a
+    # theme's `phase.<name>` icon replaces it. Empty → no icon.
     emoji = field(str, default = ""),
 
     # Display-label override; wins over titlecase(name) when non-empty.
