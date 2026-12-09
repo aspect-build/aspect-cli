@@ -106,7 +106,7 @@ BuildEvents = feature(
         ),
         "timeout": args.string(
             default = _TIMEOUT,
-            description = "How long each backend's upload may go on after the build ends, as a duration; past it the CLI gives up on the events not yet acknowledged, with a warning, and the task goes on. '60s' by default; '0s' sets none. Mirrors Bazel's --bes_timeout.",
+            description = "How long each backend's upload may go on after the build ends, as a duration; past it the CLI gives up on the events not yet acknowledged, with a warning, and the task goes on. '60s' by default; '0s' sets none. Like Bazel's --bes_timeout, whose own default is none.",
         ),
         "max_event_bytes": args.int(
             default = _MAX_EVENT_BYTES,

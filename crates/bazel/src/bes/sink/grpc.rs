@@ -349,7 +349,7 @@ fn timed_out(endpoint: &str, timeout: std::time::Duration, stats: SinkStats) -> 
         "timeout ({timeout:?}) reached after the build ended, with {} of {} events acknowledged",
         stats.acked, stats.sent,
     );
-    if stats.acked < stats.sent {
+    if stats.sent == 0 || stats.acked < stats.sent {
         return finalize(endpoint, cause);
     }
     fail(

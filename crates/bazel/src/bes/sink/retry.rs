@@ -317,9 +317,10 @@ pub fn is_retryable(err: &ClientError) -> bool {
 
 /// How much a gRPC sink transferred, reported on both clean and failed exits so
 /// the end-of-build summary can say how many build events reached the backend.
-/// `sent` counts distinct events streamed (deduped across reconnect replays);
+/// `sent` counts distinct events streamed (deduped across reconnect replays),
+/// and on a `timeout` also those still queued, so it is the whole build;
 /// `acked` counts those the server confirmed (its sequence-number acks are the
-/// only delivery signal), so `acked < sent` means events were streamed but not
+/// only delivery signal), so `acked < sent` means some events were not
 /// confirmed landed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SinkStats {

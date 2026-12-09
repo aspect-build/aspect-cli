@@ -252,8 +252,9 @@ struct SinkOutcomeState {
     /// `times_bound > 0` distinguishes "never bound" from "freshly bound
     /// but already waited" — needed by the `done` attribute.
     times_bound: usize,
-    /// Distinct build events streamed to the backend on the most recent bind
-    /// (gRPC sinks only; 0 for file sinks). See `SinkStats`.
+    /// Distinct build events streamed to the backend on the most recent bind,
+    /// with those still queued when the upload timed out (gRPC sinks only; 0
+    /// for file sinks). See `SinkStats`.
     events_sent: u64,
     /// Build events the backend confirmed on the most recent bind (gRPC sinks
     /// only; 0 for file sinks). See `SinkStats`.
