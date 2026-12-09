@@ -1972,7 +1972,7 @@ def _api_host_mismatch(std):
     fails closed: no token goes anywhere. The Aspect App's minted tokens are
     further limited to api.github.com in `_authenticate`."""
     var, api_base = _api_base_source(std.env)
-    label = var or "The default API base"
+    label = var or "the default API base"
     _, problem = _api_base_host(api_base)
     if problem:
         return "%s (%s) %s" % (label, api_base, problem)
