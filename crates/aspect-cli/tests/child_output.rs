@@ -2339,8 +2339,8 @@ fn a_polled_childs_pipes_are_closed_at_their_end() {
 }
 
 /// On a terminal, where the TUI's mode is read at start-up, a writer that a
-/// `"console": 1` stops says its shape once in full: in its error, or in the
-/// warning its error refers back to.
+/// `"console": 1` stops says its shape once in full, in the warning its
+/// error refers back to.
 #[cfg(unix)]
 #[test]
 fn a_writer_on_a_terminal_says_its_files_shape_once() {
@@ -2371,10 +2371,8 @@ fn a_writer_on_a_terminal_says_its_files_shape_once() {
     assert_eq!(status.code(), Some(1), "{text:?}");
     let said = r#""settings"."console" is 1, not an object"#;
     assert_eq!(text.matches(said).count(), 1, "said once in full: {text:?}");
-    if text.contains("as warned above") {
-        assert!(
-            text.contains(r#"nothing written: ~/.aspect/config.json "settings"."console" is not an object, as warned above"#),
-            "{text:?}"
-        );
-    }
+    assert!(
+        text.contains(r#"nothing written: ~/.aspect/config.json "settings"."console" is not an object, as warned above"#),
+        "{text:?}"
+    );
 }

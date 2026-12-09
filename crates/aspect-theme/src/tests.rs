@@ -1145,6 +1145,10 @@ fn merged_roles_merge_each_appearance_role_by_role() {
     let higher = json!({"error": 46, "accent": "no-such-colour"});
     let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
     assert_eq!(Value::Object(merged), json!({"accent": 1, "error": 46}));
+    // References in a chain are taken, as `select` takes them.
+    let chain = json!({"go.a": "@error", "go.b": "@go.a", "info": "@go.a"});
+    let merged = merged_roles([chain.as_object().unwrap()]);
+    assert_eq!(Value::Object(merged), chain);
     // A reference to a role nothing has is none, as `select` reverts it.
     let config_axl = json!({"accent": 1});
     let config_json = json!({"accent": "@nope", "info": "@accent"});
@@ -1164,8 +1168,9 @@ fn merged_roles_merge_each_appearance_role_by_role() {
 #[test]
 fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
-    // `go.target`, a plugin's role, is set flat to colours alone, so the
-    // references to it make no cycle and run through no bucket.
+    // `go.target`, a plugin's role, is set flat alone, to a colour or a
+    // reference to a theme's role, so the references to it make no cycle,
+    // break no link and run through no bucket.
     let roles = ["error", "accent", "info", "notarole", "go.cmd", "go.target"];
     let values = [
         json!(160),
@@ -1193,7 +1198,12 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                 let role = roles[next(roles.len())];
                 let value = values[next(values.len())].clone();
                 if role == "go.target" {
-                    if value.as_str().is_none_or(|v| !v.starts_with('@')) {
+                    // A reference it may take reaches a theme's role: no
+                    // cycle, no broken link.
+                    if value
+                        .as_str()
+                        .is_none_or(|v| v != "@go.target" && v != "@notarole")
+                    {
                         map.insert(role.into(), value);
                     }
                     continue;

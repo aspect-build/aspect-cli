@@ -86,19 +86,6 @@ fn sources_of(
     Ok((key, found))
 }
 
-/// Why a write failed: for one of the run's own files, as the run's
-/// warnings stand (`crate::config_json::write_error`: once in full, or
-/// referring back to a warning printed); for a file a caller named
-/// (`path`, as the TUI's `s` does, whose screen shows no warning above),
-/// in full.
-fn write_error(error: &anyhow::Error, run_file: bool) -> String {
-    if run_file {
-        crate::config_json::write_error(error)
-    } else {
-        error.to_string()
-    }
-}
-
 /// `result` as a writer returns it: `None`, or the reason.
 fn outcome<'v>(result: Result<(), String>, heap: values::Heap<'v>) -> Value<'v> {
     match result {
@@ -154,7 +141,7 @@ fn edit<'v>(
         };
         crate::settings::write(&path, &lock, key, change)
             .map(|_| ())
-            .map_err(|e| write_error(&e, run_file))
+            .map_err(|e| crate::config_json::write_error(&e, run_file))
     });
     outcome(result, heap)
 }
@@ -255,7 +242,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// with `repo` the repository's `.aspect/config.json`, or the file at
     /// `path`, creating it when missing; `theme` is `theme.name`. `value` is
     /// checked by the rules of `key`'s reader first. `None` when done, else
-    /// why not, nothing written.
+    /// why not, nothing written. The reason may refer back to a warning the
+    /// run already printed; pass `path` to get it in full.
     fn set<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -273,14 +261,16 @@ fn settings_methods(registry: &mut MethodsBuilder) {
                 crate::settings::parse(key, value, repo, &library).map_err(nothing_written)?;
             crate::settings::write(&path, &lock, key, Change::Set(value))
                 .map(|_| ())
-                .map_err(|e| write_error(&e, run_file))
+                .map_err(|e| crate::config_json::write_error(&e, run_file))
         });
         Ok(outcome(result, eval.heap()))
     }
 
     /// Remove `key` from the file [`set`] writes, under `"settings"`; `theme`
     /// is the whole theme, a `theme.*` field that field alone. `None` when
-    /// done, nothing to remove included, else why not.
+    /// done, nothing to remove included, else why not. The reason may refer
+    /// back to a warning the run already printed; pass `path` to get it in
+    /// full.
     fn unset<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -298,7 +288,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
             };
             crate::settings::write(&path, &lock, key, change)
                 .map(|_| ())
-                .map_err(|e| write_error(&e, run_file))
+                .map_err(|e| crate::config_json::write_error(&e, run_file))
         });
         Ok(outcome(result, heap))
     }
@@ -306,7 +296,9 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// Add `values` (a list) to the list setting `key` in the file [`set`]
     /// writes, in one write, each once. Every value is checked first (a
     /// tip id for `tips.silence`), and one that is not writes none. `None`
-    /// when done, each already there included, else why not.
+    /// when done, each already there included, else why not. The reason may
+    /// refer back to a warning the run already printed; pass `path` to get
+    /// it in full.
     fn add<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -320,7 +312,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
 
     /// Remove `values` from the list setting `key`, as [`add`] adds them; a
     /// list left empty is removed. `None` when done, each already absent
-    /// included, else why not.
+    /// included, else why not. The reason may refer back to a warning the
+    /// run already printed; pass `path` to get it in full.
     fn remove<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,

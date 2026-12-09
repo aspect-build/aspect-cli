@@ -92,9 +92,9 @@ fn update_warning(
     let mut object = crate::config_json::parse_from_disk(&target)
         .map_err(|e| crate::config_json::ShapeError {
             path: path.to_path_buf(),
-            breaks_at: crate::config_json::Shape::File,
-            text: format!("{e}; nothing written"),
-            brief: format!("{} cannot be read", crate::config_json::tilde(path)),
+            breaks_at: crate::config_json::ShapeBreak::File,
+            full: format!("{e}; nothing written"),
+            brief: crate::config_json::file_failure(path),
         })?
         .unwrap_or_default();
     if !change(&mut object)? {
@@ -160,7 +160,7 @@ pub(crate) fn update_setting(
                 let breaks_at = crate::config_json::shape_key(object, key);
                 crate::config_json::ShapeError {
                     path: path.to_path_buf(),
-                    text: format!("{} {e}; nothing written", crate::config_json::tilde(path)),
+                    full: format!("{} {e}; nothing written", crate::config_json::tilde(path)),
                     brief: format!(
                         "{} {} is not an object",
                         crate::config_json::tilde(path),
@@ -501,8 +501,8 @@ pub(crate) fn edit_list(
                 );
                 return Err(crate::config_json::ShapeError {
                     path: path.to_path_buf(),
-                    breaks_at: crate::config_json::Shape::Setting(key.to_owned()),
-                    text: format!("{at} is {other}, not {what}; nothing written"),
+                    breaks_at: crate::config_json::ShapeBreak::Setting(key.to_owned()),
+                    full: format!("{at} is {other}, not {what}; nothing written"),
                     brief: format!("{at} is not {what}"),
                 }
                 .into());

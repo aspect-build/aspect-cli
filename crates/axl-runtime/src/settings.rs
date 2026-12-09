@@ -460,8 +460,8 @@ fn with_theme_field(
         Some(other) => {
             return Err(crate::config_json::ShapeError {
                 path: path.to_path_buf(),
-                breaks_at: crate::config_json::Shape::Setting("theme".into()),
-                text: format!(
+                breaks_at: crate::config_json::ShapeBreak::Setting("theme".into()),
+                full: format!(
                     "{} {}; nothing written",
                     crate::config_json::tilde(path),
                     crate::config_json::not_a_theme_message(other)
@@ -599,7 +599,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                 out: &mut Vec<Value>,
                 warnings: &mut Vec<crate::config_json::Warning>| {
         let Some(path) = path else { return };
-        let warning = |breaks_at: Option<crate::config_json::Shape>, text: String| {
+        let warning = |breaks_at: Option<crate::config_json::ShapeBreak>, text: String| {
             crate::config_json::Warning {
                 path: path.to_path_buf(),
                 breaks_at,
@@ -612,7 +612,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             Ok(None) => return,
             Err(e) => {
                 warnings.push(warning(
-                    Some(crate::config_json::Shape::File),
+                    Some(crate::config_json::ShapeBreak::File),
                     format!("{e}; ignoring it"),
                 ));
                 return;

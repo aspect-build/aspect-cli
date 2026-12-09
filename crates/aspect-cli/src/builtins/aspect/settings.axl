@@ -302,10 +302,11 @@ def _unset_impl(ctx: TaskContext) -> int:
     return 0
 
 def _text(ctx: TaskContext, path: str | None) -> str | None:
-    """The file at `path` as it is now, None when there is none."""
-    if path == None or not ctx.std.fs.exists(path):
+    """The file at `path` as it is now, None when there is none or it cannot
+    be read (the write then says why)."""
+    if path == None:
         return None
-    return ctx.std.fs.read_to_string(path)
+    return ctx.std.fs.try_read_to_string(path) or None
 
 def _holders(ctx: TaskContext, key: str) -> dict:
     """Each value of list `key` and the sources holding it."""

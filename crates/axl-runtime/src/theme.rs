@@ -470,7 +470,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
             crate::config_json::theme(&path).unwrap_or_else(|e| {
                 crate::config_json::queue_warning(crate::config_json::Warning {
                     path,
-                    breaks_at: Some(crate::config_json::Shape::File),
+                    breaks_at: Some(crate::config_json::ShapeBreak::File),
                     text: format!("{e}; ignoring it"),
                 });
                 Default::default()

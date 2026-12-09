@@ -137,7 +137,7 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
 /// dotted: a step on the way that is not an object (`"console"` for
 /// `{"settings": {"console": 1}}`), or the setting's own value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Shape {
+pub(crate) enum ShapeBreak {
     File,
     Setting(String),
 }
@@ -149,7 +149,7 @@ pub(crate) enum Shape {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Warning {
     pub path: PathBuf,
-    pub breaks_at: Option<Shape>,
+    pub breaks_at: Option<ShapeBreak>,
     pub text: String,
 }
 
@@ -158,7 +158,7 @@ static PENDING: Mutex<Vec<Warning>> = Mutex::new(Vec::new());
 
 /// The shapes [`flush_warnings`] printed a warning of, by file
 /// ([`snapshot_key`]): a write that fails on one refers back to it.
-static PRINTED: Mutex<Vec<(PathBuf, Shape)>> = Mutex::new(Vec::new());
+static PRINTED: Mutex<Vec<(PathBuf, ShapeBreak)>> = Mutex::new(Vec::new());
 
 /// Keep `warning` for [`flush_warnings`]: every reader of a `config.json`
 /// warns through this, never by printing, so the theme's resolution never
@@ -171,33 +171,35 @@ pub(crate) fn queue_warning(warning: Warning) {
 }
 
 /// A write that a `config.json`'s shape stops: the file, where its shape
-/// breaks, the error in full (`text`), and in brief (`brief`, what is wrong
+/// breaks, the error in full (`full`), and in brief (`brief`, what is wrong
 /// with no value: `"settings" is not an object`), for [`write_error`].
 #[derive(Debug)]
 pub(crate) struct ShapeError {
     pub path: PathBuf,
-    pub breaks_at: Shape,
-    pub text: String,
+    pub breaks_at: ShapeBreak,
+    pub full: String,
     pub brief: String,
 }
 
 impl std::fmt::Display for ShapeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(&self.full)
     }
 }
 
 impl std::error::Error for ShapeError {}
 
-/// What a write that failed with `error` says, decided now: a shape a
-/// reader's warning is still queued for is said once, in the error (the
-/// warning taken off the queue); one a warning already printed is referred
-/// back to, path and setting kept (`nothing written: ~/.aspect/config.json
-/// "settings" is not an object, as warned above`); anything else is
-/// `error` as it is. No warning is lost: one about another shape, or a
-/// value, stays queued.
-pub(crate) fn write_error(error: &anyhow::Error) -> String {
-    let Some(shape) = error.downcast_ref::<ShapeError>() else {
+/// What a write that failed with `error` says, decided now. For one of
+/// the run's own files (`run_file`): a shape a reader's warning is still
+/// queued for is said once, in the error (the warning taken off the
+/// queue); one a warning already printed is referred back to, path and
+/// setting kept (`nothing written: ~/.aspect/config.json "settings" is not
+/// an object, as warned above`). For a file a caller named (`path`, as the
+/// terminal UI's `s` does, whose screen shows no warning above), and for
+/// any other error, `error` in full. No warning is lost: one about another
+/// shape, or a value, stays queued.
+pub(crate) fn write_error(error: &anyhow::Error, run_file: bool) -> String {
+    let Some(shape) = error.downcast_ref::<ShapeError>().filter(|_| run_file) else {
         return error.to_string();
     };
     let key = (snapshot_key(&shape.path), shape.breaks_at.clone());
@@ -213,36 +215,50 @@ pub(crate) fn write_error(error: &anyhow::Error) -> String {
     if printed {
         format!("nothing written: {}, as warned above", shape.brief)
     } else {
-        shape.text.clone()
+        shape.full.clone()
     }
 }
 
-/// `shape` as a warning names it: `"settings"` for [`Shape::File`] (the
+/// Why the `config.json` at `path` cannot be read at all, in brief, for an
+/// error that refers back to the warning that said it in full: it `cannot
+/// be read`, `is not valid JSON`, or `is not a JSON object`.
+pub(crate) fn file_failure(path: &Path) -> String {
+    let why = match std::fs::read_to_string(path) {
+        Err(_) => "cannot be read",
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Err(_) => "is not valid JSON",
+            Ok(_) => "is not a JSON object",
+        },
+    };
+    format!("{} {why}", tilde(path))
+}
+
+/// `shape` as a warning names it: `"settings"` for [`ShapeBreak::File`] (the
 /// file's own errors name the file alone), else the setting spelled.
-pub(crate) fn shape_spelled(shape: &Shape) -> String {
+pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
     match shape {
-        Shape::File => "\"settings\"".to_owned(),
-        Shape::Setting(key) => spelled(key),
+        ShapeBreak::File => "\"settings\"".to_owned(),
+        ShapeBreak::Setting(key) => spelled(key),
     }
 }
 
 /// Where the shape of `object` breaks on the way to `key` (dotted, under
-/// `"settings"`), for a [`Warning`]: [`Shape::File`] for `"settings"`
+/// `"settings"`), for a [`Warning`]: [`ShapeBreak::File`] for `"settings"`
 /// itself, else the step that is not an object, or `key` when its own value
 /// is wrong.
-pub(crate) fn shape_key(object: &Object, key: &str) -> Shape {
+pub(crate) fn shape_key(object: &Object, key: &str) -> ShapeBreak {
     let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
-        return Shape::File;
+        return ShapeBreak::File;
     };
     let parts: Vec<&str> = key.split('.').collect();
     for (i, part) in parts.iter().enumerate() {
         match here.get(*part) {
             Some(serde_json::Value::Object(next)) if i + 1 < parts.len() => here = next.clone(),
-            Some(_) if i + 1 < parts.len() => return Shape::Setting(parts[..=i].join(".")),
+            Some(_) if i + 1 < parts.len() => return ShapeBreak::Setting(parts[..=i].join(".")),
             _ => break,
         }
     }
-    Shape::Setting(key.to_owned())
+    ShapeBreak::Setting(key.to_owned())
 }
 
 /// The files [`snapshot`] read from disk, not yet said under `ASPECT_DEBUG`
@@ -733,11 +749,11 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
 }
 
 /// Where the `config.json` at `path` breaks on the way to `key`
-/// ([`shape_key`]), [`Shape::File`] when the file itself cannot be read.
-pub(crate) fn shape_at(path: &Path, key: &str) -> Shape {
+/// ([`shape_key`]), [`ShapeBreak::File`] when the file itself cannot be read.
+pub(crate) fn shape_at(path: &Path, key: &str) -> ShapeBreak {
     match snapshot(path) {
         Ok(Some(object)) => shape_key(&object, key),
-        _ => Shape::File,
+        _ => ShapeBreak::File,
     }
 }
 
@@ -791,7 +807,7 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
         Some(other) => {
             warnings.push(Warning {
                 path: path.to_path_buf(),
-                breaks_at: Some(Shape::Setting("themes".into())),
+                breaks_at: Some(ShapeBreak::Setting("themes".into())),
                 text: format!(
                     "{shown} {} is {other}, not an object of themes by name; ignoring it",
                     spelled("themes")
@@ -813,7 +829,7 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
         Some(other) => {
             warnings.push(Warning {
                 path: path.to_path_buf(),
-                breaks_at: Some(Shape::Setting("theme".into())),
+                breaks_at: Some(ShapeBreak::Setting("theme".into())),
                 text: format!("{shown} {}; ignoring it", not_a_theme_message(other)),
             });
             (None, None)
@@ -1242,8 +1258,8 @@ mod tests {
     #[test]
     fn a_write_error_says_a_shape_once() {
         let path = PathBuf::from("/write-error-test/.aspect/config.json");
-        let shape = Shape::Setting("console".into());
-        let warning = |shape: Shape, text: &str| Warning {
+        let shape = ShapeBreak::Setting("console".into());
+        let warning = |shape: ShapeBreak, text: &str| Warning {
             path: path.clone(),
             breaks_at: Some(shape),
             text: text.into(),
@@ -1252,14 +1268,14 @@ mod tests {
             ShapeError {
                 path: path.clone(),
                 breaks_at: shape.clone(),
-                text: "full; nothing written".into(),
+                full: "full; nothing written".into(),
                 brief: "brief".into(),
             }
             .into()
         };
         queue_warning(warning(shape.clone(), "the shape"));
-        queue_warning(warning(Shape::Setting("tips".into()), "another shape"));
-        assert_eq!(write_error(&error()), "full; nothing written");
+        queue_warning(warning(ShapeBreak::Setting("tips".into()), "another shape"));
+        assert_eq!(write_error(&error(), true), "full; nothing written");
         let pending = PENDING.lock().unwrap().clone();
         assert!(
             !pending.iter().any(|w| w.text == "the shape"),
@@ -1271,11 +1287,11 @@ mod tests {
             .unwrap()
             .push((snapshot_key(&path), shape.clone()));
         assert_eq!(
-            write_error(&error()),
+            write_error(&error(), true),
             "nothing written: brief, as warned above"
         );
         assert_eq!(
-            write_error(&anyhow::anyhow!("a value")),
+            write_error(&anyhow::anyhow!("a value"), true),
             "a value",
             "anything else as it is"
         );

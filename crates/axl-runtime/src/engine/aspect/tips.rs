@@ -70,11 +70,12 @@ fn set<'v>(
         Either::Left(id) => vec![id],
         Either::Right(ids) => ids.items,
     };
+    let run_file = path.is_none();
     let result = crate::user_config::path_or_user(path.into_option().as_deref())
         .and_then(|path| crate::user_config::set_tips_silenced(Path::new(&path), &ids, silence));
     match result {
         Ok(_) => Value::new_none(),
-        Err(e) => heap.alloc(crate::config_json::write_error(&e)),
+        Err(e) => heap.alloc(crate::config_json::write_error(&e, run_file)),
     }
 }
 
@@ -123,7 +124,9 @@ fn tips_methods(registry: &mut MethodsBuilder) {
     /// under `"settings"`, creating the file when missing, under a lock and
     /// atomically, every other key kept.
     /// `None` when done, already silenced included; else why not, as a
-    /// string, and nothing written (one bad id writes none).
+    /// string, and nothing written (one bad id writes none). The reason may
+    /// refer back to a warning the run already printed; pass `path` to get
+    /// it in full.
     fn silence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] id: Either<String, UnpackListOrTuple<String>>,
@@ -136,7 +139,8 @@ fn tips_methods(registry: &mut MethodsBuilder) {
     /// Remove `id` (one id, or a list) from the `tips.silence` setting of the user's
     /// `~/.aspect/config.json` (or the file at `path`), as `silence` writes
     /// it. `None` when done, already absent included; else why not, as a
-    /// string, and nothing written.
+    /// string, and nothing written. The reason may refer back to a warning
+    /// the run already printed; pass `path` to get it in full.
     fn unsilence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] id: Either<String, UnpackListOrTuple<String>>,

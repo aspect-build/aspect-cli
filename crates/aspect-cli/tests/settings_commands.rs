@@ -412,11 +412,11 @@ fn a_write_into_a_broken_file_fails_with_the_parse_error() {
             1,
             "{err}"
         );
-        assert!(
-            error.ends_with("; nothing written")
-                || error
-                    == "ERROR: nothing written: ~/.aspect/config.json cannot be read, as warned above",
-            "{error}"
+        // The console's editor reader warned of the file at the task's
+        // start, so the error refers back to it.
+        assert_eq!(
+            error,
+            "ERROR: nothing written: ~/.aspect/config.json is not valid JSON, as warned above"
         );
         assert_eq!(
             std::fs::read_to_string(user_file(dir.path())).unwrap(),
@@ -1428,11 +1428,12 @@ fn a_bad_shape_is_said_once() {
     assert_eq!(output.status.code(), Some(1), "{err}");
     let said = r#"~/.aspect/config.json "settings"."tips"."silence" is "x", not a list of tip ids"#;
     assert_eq!(err.matches(said).count(), 1, "said once in full:\n{err}");
+    // `add` reads the list's sources before it writes: the warning, then
+    // the error that refers back to it.
     assert!(
-        err.contains(&format!("ERROR: {said}; nothing written"))
-            || err.contains(
-                r#"ERROR: nothing written: ~/.aspect/config.json "settings"."tips"."silence" is not a list of tip ids, as warned above"#
-            ),
+        err.contains(
+            r#"ERROR: nothing written: ~/.aspect/config.json "settings"."tips"."silence" is not a list of tip ids, as warned above"#
+        ),
         "{err}"
     );
 }
@@ -1453,12 +1454,13 @@ def config(ctx):
 "#;
     let silence_x = r#"{"settings": {"tips": {"silence": "x"}}}"#;
     let not_tips = r#""settings"."tips"."silence" is "x", not a list of tip ids"#;
-    let modes: [&[(&str, &str)]; 3] = [
-        &[],
-        &[("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")],
-        &[("CI", "true"), ("CLICOLOR_FORCE", "1")],
+    // Each mode, and whether the theme reads the file (colour on).
+    let modes: [(&[(&str, &str)], bool); 3] = [
+        (&[], false),
+        (&[("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")], true),
+        (&[("CI", "true"), ("CLICOLOR_FORCE", "1")], true),
     ];
-    for env in modes {
+    for (env, coloured) in modes {
         for config_axl in ["", TIPS_OFF] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
@@ -1472,36 +1474,61 @@ def config(ctx):
             };
             let lines = |err: &str, what: &str| err.lines().filter(|l| l.contains(what)).count();
             let what = format!("{env:?} {config_axl:?}");
-            for (user_json, args, said) in [
+            let settings = r#""settings" is not an object"#;
+            let console = r#""settings"."console" is not an object"#;
+            let silence = r#""settings"."tips"."silence" is not a list of tip ids"#;
+            // A shape a reader warned of at the task's start (the console's
+            // editor, the tips, `add`'s own sources) is referred back to; the
+            // theme's, read for colour alone, is said in full when piped.
+            for (user_json, args, said, brief, back) in [
                 (
                     silence_x,
                     &["settings", "add", "tips.silence", "a"][..],
                     not_tips,
+                    silence,
+                    true,
                 ),
                 (
                     silence_x,
                     &["settings", "remove", "tips.silence", "a"],
                     not_tips,
+                    silence,
+                    true,
                 ),
                 (
                     r#"{"settings": 3}"#,
                     &["settings", "set", "console.tui", "auto"],
                     r#""settings" is 3, not an object"#,
+                    settings,
+                    true,
                 ),
                 (
                     r#"{"settings": 3}"#,
                     &["settings", "unset", "console.tui"],
                     r#""settings" is 3, not an object"#,
+                    settings,
+                    true,
                 ),
                 (
                     r#"{"settings": {"console": 1}}"#,
                     &["settings", "set", "console.tui", "auto"],
                     r#""settings"."console" is 1, not an object"#,
+                    console,
+                    true,
                 ),
                 (
                     r#"{"settings": {"console": 1}}"#,
                     &["settings", "unset", "console.editor"],
                     r#""settings"."console" is 1, not an object"#,
+                    console,
+                    true,
+                ),
+                (
+                    r#"{"settings": {"theme": 5}}"#,
+                    &["settings", "set", "theme.appearance", "dark"],
+                    r#""settings"."theme" is 5, not a theme name, a family name or an object"#,
+                    r#""settings"."theme" is not a theme name, a family name or an object"#,
+                    coloured,
                 ),
             ] {
                 let err = case(user_json, None, args);
@@ -1511,15 +1538,14 @@ def config(ctx):
                     "{what} {args:?}, said once in full:\n{err}"
                 );
                 assert_eq!(lines(&err, "ERROR"), 1, "{what} {args:?}:\n{err}");
-                if err.contains("as warned above") {
-                    assert!(
-                        err.lines().any(|l| l.contains("ERROR")
-                            && l.contains("nothing written: ~/.aspect/config.json")
-                            && l.ends_with(", as warned above")),
-                        "{what} {args:?}, the error refers back:\n{err}"
-                    );
+                if back {
+                    assert_eq!(lines(&err, "WARNING"), 1, "{what} {args:?}:\n{err}");
+                    let refer =
+                        format!("nothing written: ~/.aspect/config.json {brief}, as warned above");
+                    assert_eq!(lines(&err, &refer), 1, "{what} {args:?}:\n{err}");
                 } else {
                     assert!(!err.contains("WARNING"), "{what} {args:?}:\n{err}");
+                    assert!(!err.contains("as warned above"), "{what} {args:?}:\n{err}");
                 }
             }
             // A write that fails on its value: that, and the shape's warning.
@@ -1578,15 +1604,51 @@ def config(ctx):
                 "{what}: {err}"
             );
             assert_eq!(
-                lines(&err, r#""settings"."theme" is 5"#)
-                    + lines(&err, r#""settings"."theme" is not a theme name"#),
-                if err.contains("as warned above") {
-                    2
-                } else {
-                    1
-                },
+                lines(&err, r#""settings"."theme" is 5"#),
+                1,
                 "{what}: {err}"
             );
+            assert_eq!(err.contains("as warned above"), coloured, "{what}: {err}");
         }
+    }
+}
+
+/// `unset` of a file that cannot be read says so and writes nothing; no
+/// traceback, with or without `--repo`, a field or the whole theme.
+#[cfg(unix)]
+#[test]
+fn unset_of_an_unreadable_file_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"settings": {"console": {"editor": "zed"}}}"#;
+    repo(dir.path(), "", Some(json));
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    let user = user_file(dir.path());
+    std::fs::write(&user, json).unwrap();
+    let repo_file = dir.path().join(".aspect/config.json");
+    for file in [&user, &repo_file] {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if std::fs::read_to_string(&user).is_ok() {
+        // As root every file reads; there is nothing to show.
+        return;
+    }
+    for args in [
+        &["settings", "unset", "console.editor"][..],
+        &["settings", "unset", "--repo", "console.editor"],
+        &["settings", "unset", "theme"],
+    ] {
+        let output = run(dir.path(), "cache", args);
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{args:?}:\n{err}");
+        assert!(!err.contains("Traceback"), "{args:?}:\n{err}");
+        assert!(
+            err.lines()
+                .any(|l| l.starts_with("ERROR:") && l.contains("nothing written")),
+            "{args:?}:\n{err}"
+        );
+    }
+    for file in [&user, &repo_file] {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }

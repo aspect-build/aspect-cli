@@ -1787,12 +1787,13 @@ pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
 ) -> Result<Option<Option<bazel::console::links::LinkFormat>>, crate::config_json::Warning> {
-    let warning =
-        |breaks_at: Option<crate::config_json::Shape>, e: String| crate::config_json::Warning {
+    let warning = |breaks_at: Option<crate::config_json::ShapeBreak>, e: String| {
+        crate::config_json::Warning {
             path: path.to_path_buf(),
             breaks_at,
             text: format!("{e}; ignoring it"),
-        };
+        }
+    };
     let value = crate::config_json::editor(path).map_err(|e| {
         warning(
             Some(crate::config_json::shape_at(path, "console.editor")),

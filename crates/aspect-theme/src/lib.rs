@@ -1252,27 +1252,45 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// own, a layer's own bucket over its flat roles; a layer's flat role
 /// removing a lower layer's bucket value of it, as it lays over that; and
 /// a value `select` would not take left out, so the one below stands: no
-/// role, a bad value, or a reference to a role that is none of the theme's
-/// and that no layer so far (this one's flat roles included) sets to a
-/// value it takes. A reference through a bucket's role, and roles that
-/// name each other in a cycle, may settle differently laid at once than in
-/// turn; this does not follow them.
+/// role, a bad value, or a reference to a role that is none of the
+/// theme's and that no layer so far (this one's flat roles included) sets
+/// to a value it takes, a reference that reaches one counting. Three
+/// corners may settle differently laid at once than in turn, and this
+/// follows none of them: a reference through a bucket's role, roles that
+/// name each other in a cycle, and a reference to a theme's role that a
+/// layer sets to a reference that is broken.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {
     let known = role_names();
     let is_bucket = |key: &str| key == "dark" || key == "light";
     let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
-    // The roles set flat so far to a value that is no reference.
+    // The roles set flat so far to a value `select` takes: a colour or
+    // style, or a reference that reaches a theme's role or one of these.
     let mut set: Vec<String> = Vec::new();
     let mut out = serde_json::Map::new();
     for roles in layers {
         let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
-        set.extend(
-            flat()
-                .filter(|(r, v)| named(r) && matches!(RoleSpec::parse(v), Ok(spec) if !matches!(spec, RoleSpec::Ref(_))))
-                .map(|(r, _)| r.clone()),
-        );
+        loop {
+            let found: Vec<String> = flat()
+                .filter(|(role, value)| {
+                    named(role)
+                        && !set.contains(role)
+                        && match RoleSpec::parse(value) {
+                            Ok(RoleSpec::Ref(target)) => {
+                                known.contains(&target) || set.contains(&target)
+                            }
+                            Ok(_) => true,
+                            Err(_) => false,
+                        }
+                })
+                .map(|(role, _)| role.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            set.extend(found);
+        }
         let taken = |role: &str, value: &Value| {
             named(role)
                 && match RoleSpec::parse(value) {
