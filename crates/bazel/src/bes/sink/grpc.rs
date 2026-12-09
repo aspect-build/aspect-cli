@@ -2361,9 +2361,9 @@ mod tests {
 
     /// The deadline starts when Bazel's last event arrives, even while the
     /// build's event stream is still open behind it. The sink then counts the
-    /// events it never sent until the stream closes, here 2s in: started at
-    /// the last event, a 1s deadline has passed by then, so the sink ends
-    /// with the close, not 1s after it.
+    /// events it never sent until the stream closes, here 4s in: started at
+    /// the last event, a 3s deadline has passed by then, so the sink ends
+    /// with the close, not 3s after it.
     #[tokio::test(flavor = "multi_thread")]
     async fn timeout_starts_at_the_last_message() {
         let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
@@ -2376,7 +2376,7 @@ mod tests {
         last.last_message = true;
         broadcaster.send(envelope(last));
         let retry = RetryConfig {
-            timeout: Some(Duration::from_secs(1)),
+            timeout: Some(Duration::from_secs(3)),
             ..Default::default()
         };
         let work = tokio::spawn(work(
@@ -2387,21 +2387,23 @@ mod tests {
             retry,
             false,
         ));
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
         broadcaster.close();
         let closed = std::time::Instant::now();
         let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
             .await
             .expect("work did not complete within the test bound")
             .unwrap();
+        // Half the timeout: room for a loaded machine, none for a deadline
+        // that started at the close.
         assert!(
-            closed.elapsed() < Duration::from_millis(500),
+            closed.elapsed() < Duration::from_millis(1500),
             "the deadline started at the close, not the last event: {:?} after it",
             closed.elapsed()
         );
-        let err = outcome.expect_err("a 10s drain must not fit in a 1s timeout");
+        let err = outcome.expect_err("a 10s drain must not fit in a 3s timeout");
         assert!(
-            err.last_error.contains("timeout (1s)"),
+            err.last_error.contains("timeout (3s)"),
             "{}",
             err.last_error
         );
