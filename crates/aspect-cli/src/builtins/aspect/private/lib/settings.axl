@@ -1,4 +1,5 @@
-"""`aspect settings` command lines, ready to paste (`settings_command_line`)."""
+"""`aspect settings` command lines, ready to paste (`settings_command_line`),
+and a setting's value as a `config.json` holds it (`setting_in`)."""
 
 load("./shell.axl", "shell_quote")
 
@@ -15,3 +16,27 @@ def settings_command_line(verb: str, key: str, value: str | None = None, repo: b
             words.append("--")
         words.append(shell_quote(value))
     return " ".join(words)
+
+def setting_in(text: str | None, key: str):
+    """The value `text`, a `config.json`'s text, holds at `key` under
+    `"settings"`, in whatever shape: `theme` the whole `"theme"`, a
+    `theme.*` field its field of the object (`theme.name` the string
+    shorthand too), any other key by its dotted path. None when the file,
+    or the key, is not there, or the text is not a JSON object."""
+    if not text or not text.strip():
+        return None
+    err, doc = catch(lambda: json.decode(text))
+    if err or type(doc) != "dict":
+        return None
+    here = doc.get("settings")
+    parts = key.split(".")
+    if parts[0] == "theme" and len(parts) == 2 and type(here) == "dict":
+        theme = here.get("theme")
+        if type(theme) == "string":
+            return theme if parts[1] == "name" else None
+        return theme.get(parts[1]) if type(theme) == "dict" else None
+    for part in parts:
+        if type(here) != "dict":
+            return None
+        here = here.get(part)
+    return here

@@ -1421,8 +1421,16 @@ def _tips_impl(ctx):
     births = [0]
 
     found = ctx.aspect.tips.config_silence()
-    for w in found.warnings:
-        ctx.std.io.stderr.write(ansi.style("WARNING", ansi.WARNING_LABEL, ctx.std.io.stderr.color) + ": " + w + "\n")
+
+    def _warn_config(task_ctx):
+        # `aspect settings add` and `remove` refuse a list of the wrong
+        # shape with an error that says the same: one line, not two.
+        if list(task_ctx.task.group) == ["settings"] and task_ctx.task.kind in ("add", "remove"):
+            return
+        for w in found.warnings:
+            task_ctx.std.io.stderr.write(ansi.style("WARNING", ansi.WARNING_LABEL, task_ctx.std.io.stderr.color) + ": " + w + "\n")
+
+    ctx.hooks.pre_task(_warn_config)
 
     # `args.custom(...)` returns None when unset despite `default = []`;
     # coalesce defensively.

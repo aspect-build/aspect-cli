@@ -220,25 +220,22 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
     Ok(key)
 }
 
-/// Why `name` is no setting of `names`: the closest named, then every one.
-/// A name an earlier build used is named by the setting that holds it now
-/// (`crate::config_json::renamed`). Keys are snake_case, one spelling
-/// only, and a hyphen for an underscore is the likeliest slip, so the key
-/// it spells with `-` read as `_` is named however many edits away it is.
-fn unknown(name: &str, names: &[&str]) -> String {
+/// Why `name` is no setting of `names`: the one it most likely means, then
+/// every one. Keys are snake_case, one spelling only, and a hyphen for an
+/// underscore is the likeliest slip, so the key it spells with `-` read as
+/// `_` is named however many edits away it is; else the "did you mean" is
+/// the one a `config.json` key gets (`crate::config_json::suggestion`).
+fn unknown(name: &str, names: &[&'static str]) -> String {
     let every = names.join(", ");
     let snake = name.replace('-', "_");
-    let spelled = crate::config_json::renamed(&snake)
-        .or_else(|| names.iter().find(|n| **n == snake).copied());
-    let near = match spelled {
+    let near = names
+        .iter()
+        .copied()
+        .find(|n| *n == snake)
+        .or_else(|| crate::config_json::suggestion(&snake, names));
+    let near = match near {
         Some(n) => format!("; did you mean {n:?}? The settings are {every}"),
-        // `theme`, `theme.name`'s shorthand, is a near miss too.
-        None => crate::suggest::did_you_mean_then(
-            &snake,
-            names.iter().copied().chain(["theme"]),
-            "; ",
-            &format!("the settings are {every}"),
-        ),
+        None => format!("; the settings are {every}"),
     };
     format!("unknown setting {name:?}{near}")
 }
@@ -453,7 +450,7 @@ fn with_theme_field(
         Some(other) => anyhow::bail!(
             "{} {}; nothing written",
             crate::config_json::tilde(path),
-            crate::config_json::not_a_theme(other)
+            crate::config_json::not_a_theme_message(other)
         ),
     };
     match value {
@@ -481,24 +478,12 @@ fn with_theme_field(
 /// not it may be written ([`checked_repo_write_path`]), else why there is
 /// none: the working directory is in no repository.
 pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
-    repo_path_for("writes")
-}
-
-/// [`repo_write_path`], its reason worded for `aspect settings path
-/// --repo`, which `--repo` names rather than writes.
-pub(crate) fn repo_named_path() -> Result<PathBuf, String> {
-    repo_path_for("names")
-}
-
-/// The repository's `.aspect/config.json`, else why there is none, saying
-/// what `--repo` (`verb`) does with it.
-fn repo_path_for(verb: &str) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     crate::project_root::find_aspect_root(&cwd)
         .and_then(|_| crate::config_json::repo_path())
         .ok_or_else(|| {
             format!(
-                "--repo {verb} a repository's .aspect/config.json, but {} is not inside one (no \
+                "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
                  MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it \
                  from inside the repository, or drop --repo",
                 cwd.display()
@@ -621,7 +606,10 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                     &value,
                     repo,
                 )),
-                Err(e) => warnings.push(format!("{} {e}; ignoring it", path.display())),
+                Err(e) => warnings.push(format!(
+                    "{} {e}; ignoring it",
+                    crate::config_json::tilde(path)
+                )),
             }
         };
     let axl = |out: &mut Vec<Value>| {
@@ -879,7 +867,8 @@ mod tests {
     }
 
     /// Each name an earlier build used names the setting it is now, as typed
-    /// or with a hyphen, and none is an alias.
+    /// or with a hyphen, as does a key's last word, exact or close; none is
+    /// an alias.
     #[test]
     fn an_earlier_name_names_the_setting_it_is_now() {
         for (old, new) in [
@@ -892,6 +881,10 @@ mod tests {
             ("bazel_colors", "theme.bazel_colors"),
             ("bazel-colors", "theme.bazel_colors"),
             ("tips", "tips.silence"),
+            ("Roles", "theme.roles"),
+            ("silence", "tips.silence"),
+            ("theme.bazel", "theme.bazel_colors"),
+            ("colour_depth", "theme.color_depth"),
         ] {
             let err = key(old, false).unwrap_err();
             assert!(

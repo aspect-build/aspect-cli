@@ -466,9 +466,10 @@ pub(crate) fn edit_list(
             None => Vec::new(),
             Some(Value::Array(list)) => list.clone(),
             Some(other) => anyhow::bail!(
-                "{} {} is {other}, not a list; nothing written",
+                "{} {} is {other}, not a list{}; nothing written",
                 crate::config_json::tilde(path),
-                crate::config_json::spelled(key)
+                crate::config_json::spelled(key),
+                if key == SILENCE { " of tip ids" } else { "" }
             ),
         };
         for id in ids {

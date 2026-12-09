@@ -557,6 +557,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] link: values::StringValue,
     ) -> anyhow::Result<NoneType> {
         io(fs::hard_link(original.as_str(), link.as_str()))?;
+        crate::config_json::forget(std::path::Path::new(link.as_str()));
         Ok(NoneType)
     }
 
@@ -1096,6 +1097,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: values::StringValue,
     ) -> anyhow::Result<stream::Writable> {
         let file = io(fs::File::create(path.as_str()))?;
+        crate::config_json::forget(std::path::Path::new(path.as_str()));
         Ok(stream::Writable::from(file))
     }
 

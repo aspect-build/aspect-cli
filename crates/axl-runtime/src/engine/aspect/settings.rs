@@ -61,10 +61,9 @@ fn target(
 }
 
 /// `key` and where it is set for this run (`crate::settings::sources`),
-/// warning of what is wrong with a file unless `quiet`.
+/// warning of what is wrong with a file.
 fn sources_of(
     key: &str,
-    quiet: bool,
     eval: &Evaluator,
 ) -> anyhow::Result<(&'static crate::settings::Key, Vec<serde_json::Value>)> {
     let key = crate::settings::key(key, false).map_err(|e| anyhow::anyhow!(e))?;
@@ -80,7 +79,7 @@ fn sources_of(
         axl: &axl,
     };
     let (found, warnings) = crate::settings::sources(key, &cx);
-    for w in warnings.iter().filter(|_| !quiet) {
+    for w in &warnings {
         if crate::config_json::not_yet_warned(w) {
             crate::diag::warn(w);
         }
@@ -178,17 +177,6 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// Why `repo = True` names no file here, outside a repository, `None`
-    /// when it names one (`crate::settings::repo_named_path`): for
-    /// `aspect settings path --repo`.
-    #[starlark(attribute)]
-    fn repo_path_error<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
-        Ok(match crate::settings::repo_named_path() {
-            Ok(_) => NoneOr::None,
-            Err(e) => NoneOr::Other(e),
-        })
-    }
-
     /// Why `repo = True` cannot write here, `None` when it can
     /// (`crate::settings::checked_repo_write_path`).
     #[starlark(attribute)]
@@ -219,18 +207,16 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// `defers` (a valid value that leaves it to the next, as
     /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
     /// skips it) where they apply. What is wrong with a `config.json` is
-    /// warned about once a run, unless `quiet` (for a caller that is about
-    /// to write the file, whose own error says it). A list key's sources
-    /// are the `config.json` files' alone. The repository's file is left
+    /// warned about once a run. A list key's sources are the `config.json`
+    /// files' alone. The repository's file is left
     /// out when it is the user's own (from the home directory, outside any
     /// repository). Fails on an unknown key.
     fn sources<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
-        #[starlark(require = named, default = false)] quiet: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let (_, found) = sources_of(key, quiet, eval)?;
+        let (_, found) = sources_of(key, eval)?;
         Ok(eval.heap().alloc(serde_json::Value::Array(found)))
     }
 
@@ -244,7 +230,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] key: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let (key, found) = sources_of(key, false, eval)?;
+        let (key, found) = sources_of(key, eval)?;
         if key.kind != crate::settings::Kind::Object {
             anyhow::bail!("{} is not an object setting", key.name);
         }

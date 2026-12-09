@@ -42,10 +42,13 @@
 //! it restarts. Its own writes it does see: the locked writer
 //! (`crate::user_config`) reads the file from disk under the lock, never
 //! the snapshot, and puts what it wrote in the snapshot
-//! ([`replace_snapshot`]); `std.fs`'s `write`, `try_append`, `copy` (to
-//! the file), `rename` (from or to it), `remove_file` and `remove_dir_all`
-//! (of a folder holding it) drop its snapshot ([`forget`]), so the next
-//! read is from disk.
+//! ([`replace_snapshot`]); `std.fs`'s `write`, `try_append`, `create`
+//! (when it opens the file: what is written through its handle later is
+//! not seen), `copy` and `hard_link` (to the file), `rename` (from or to
+//! it), `remove_file` and `remove_dir_all` (of a folder holding it) drop
+//! its snapshot ([`forget`]), so the next read is from disk. A path through
+//! `..` or a symbolic link names the same snapshot. `create_dir` and
+//! `create_dir_all` make no file, so they need none.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -97,10 +100,11 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
     if !caching() {
         return parse_from_disk(path);
     }
+    let key = snapshot_key(path);
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     snapshots
         .get_or_insert_with(HashMap::new)
-        .entry(path.to_path_buf())
+        .entry(key)
         .or_insert_with(|| {
             let loaded = parse_from_disk(path);
             READS
@@ -192,7 +196,12 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
             return format!("{shown} {} is not a setting", spelled(key));
         };
         if repo && crate::settings::key(near, true).is_err() {
-            return personal(key);
+            return format!(
+                "{shown} {} is not a setting; {} is each person's own, in \
+                 ~/.aspect/config.json, never read from the repository's file",
+                spelled(key),
+                spelled(near)
+            );
         }
         format!(
             "{shown} {} is not a setting; did you mean {}?",
@@ -245,53 +254,90 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
     out
 }
 
-/// The setting `key`, dotted, that is no setting, most likely means: the one
-/// a flat name is now (`editor`, `console.editor`), the one key whose last
-/// word it is, case aside (`name`, `theme.name`), else the closest of
-/// `keys` and `theme`.
-fn suggestion(key: &str, keys: &[&'static str]) -> Option<&'static str> {
-    let last = key.rsplit('.').next().unwrap_or(key);
-    if let Some(new) = renamed(last).filter(|n| *n != key) {
+/// The setting `key`, dotted, that is none of `keys`, most likely means,
+/// for every "did you mean" (`crate::settings::key`'s and
+/// [`unknown_settings`]'s): the one a flat name is now (`editor`,
+/// `console.editor`); the one key whose last word it ends in, case aside
+/// (`name`, `theme.name`); the closest of `keys` and `theme`; else the one
+/// key whose last word is closest to its own (`colour_depth`,
+/// `theme.color_depth`).
+pub(crate) fn suggestion(key: &str, keys: &[&'static str]) -> Option<&'static str> {
+    let last_word = |k: &str| k.rsplit('.').next().unwrap_or(k).to_owned();
+    let last = last_word(key);
+    if let Some(new) = renamed(&last).filter(|n| *n != key) {
         return Some(new);
     }
-    let same: Vec<&'static str> = keys
+    let unique = |found: Vec<&'static str>| match found[..] {
+        [one] => Some(one),
+        _ => None,
+    };
+    let same = keys
         .iter()
         .copied()
-        .filter(|k| {
-            k.rsplit('.')
-                .next()
-                .is_some_and(|l| l.eq_ignore_ascii_case(last))
-        })
-        .filter(|k| *k != key)
+        .filter(|k| *k != key && last_word(k).eq_ignore_ascii_case(&last))
         .collect();
-    if let [one] = same[..] {
+    if let Some(one) = unique(same) {
         return Some(one);
     }
-    crate::suggest::closest(key, keys.iter().copied().chain(["theme"]))
-        .map(|near| keys.iter().copied().find(|k| *k == near).unwrap_or("theme"))
+    if let Some(near) = crate::suggest::closest(key, keys.iter().copied().chain(["theme"])) {
+        return Some(keys.iter().copied().find(|k| *k == near).unwrap_or("theme"));
+    }
+    let words: Vec<String> = keys.iter().map(|k| last_word(k)).collect();
+    let near = crate::suggest::closest(&last, words.iter().map(String::as_str))?;
+    unique(
+        keys.iter()
+            .copied()
+            .filter(|k| last_word(k) == near)
+            .collect(),
+    )
 }
 
 /// Make `object` the snapshot of the `config.json` at `path`: what a
 /// writer just wrote there.
 pub(crate) fn replace_snapshot(path: &Path, object: &Object) {
+    let key = snapshot_key(path);
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(snapshots) = snapshots.as_mut() {
-        snapshots.insert(path.to_path_buf(), Ok(Some(object.clone())));
+        snapshots.insert(key, Ok(Some(object.clone())));
     }
 }
 
 /// Drop the snapshot of `path`, and of every file under it when it is a
 /// directory, so the next reader reads it from disk: for a write this
-/// process made some other way. `path` is made absolute first, against
-/// the working directory, as the snapshots' own paths are.
+/// process made some other way. `path` is keyed as the snapshots are
+/// ([`snapshot_key`]), so `../home/.aspect/config.json` or a path through
+/// a symbolic link names the same file.
 pub(crate) fn forget(path: &Path) {
-    let Ok(path) = std::path::absolute(path) else {
-        return;
-    };
+    let path = snapshot_key(path);
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(snapshots) = snapshots.as_mut() {
         snapshots.retain(|kept, _| !kept.starts_with(&path));
     }
+}
+
+/// The file at `path` as the snapshots key it: absolute, its folder's
+/// symbolic links and `..` resolved (`canonicalize`), the file's own name
+/// kept, so a file that is not there yet, or no longer, keys alike. Where
+/// the folder is gone too, `..` is resolved by name alone.
+fn snapshot_key(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = absolute
+        .parent()
+        .zip(absolute.file_name())
+        .and_then(|(dir, name)| std::fs::canonicalize(dir).ok().map(|d| d.join(name)));
+    resolved.unwrap_or_else(|| {
+        let mut out = PathBuf::new();
+        for part in absolute.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        out
+    })
 }
 
 /// Whether [`snapshot`] keeps what it reads: always, but in this crate's
@@ -445,13 +491,13 @@ pub(crate) fn theme_field(
             (field == "name").then(|| serde_json::Value::Object(theme.clone()))
         }
         Some(serde_json::Value::Object(theme)) => theme.get(field).cloned(),
-        Some(other) => return Err(not_a_theme(other)),
+        Some(other) => return Err(not_a_theme_message(other)),
     })
 }
 
 /// Why `"theme"`, `value`, is none: the one wording [`theme_field`]'s and
 /// [`theme`]'s readers share, so the run warns of it once.
-pub(crate) fn not_a_theme(value: &serde_json::Value) -> String {
+pub(crate) fn not_a_theme_message(value: &serde_json::Value) -> String {
     format!(
         "{} is {value}, not a theme name, a family name or an object",
         spelled("theme")
@@ -595,7 +641,10 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
             (Some(value.clone()), None)
         }
         Some(other) => {
-            warnings.push(format!("{shown} {}; ignoring it", not_a_theme(other)));
+            warnings.push(format!(
+                "{shown} {}; ignoring it",
+                not_a_theme_message(other)
+            ));
             (None, None)
         }
     };
@@ -873,17 +922,45 @@ mod tests {
         }
         let said = unknown_settings(
             path,
-            &object(r#"{"settings": {"tui": "auto", "editor": "zed"}}"#),
+            &object(
+                r#"{"settings": {"tui": "auto", "editor": "zed", "thme": "ansi",
+                    "console": {"tiu": "auto"}, "colour_depth": 16}}"#,
+            ),
             true,
         );
-        assert!(
-            said[0].ends_with(
-                r#""settings"."tui" is never read from the repository's file; it is each person's own, in ~/.aspect/config.json, so remove it here"#
+        let personal = |typed: &str, meant: &str| {
+            format!(
+                r#"{typed} is not a setting; {meant} is each person's own, in ~/.aspect/config.json, never read from the repository's file"#
+            )
+        };
+        let ends = [
+            personal(r#""settings"."tui""#, r#""settings"."console"."tui""#),
+            r#""settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#
+                .to_owned(),
+            personal(r#""settings"."thme""#, r#""settings"."theme""#),
+            personal(
+                r#""settings"."colour_depth""#,
+                r#""settings"."theme"."color_depth""#,
             ),
-            "{said:?}"
+            personal(
+                r#""settings"."console"."tiu""#,
+                r#""settings"."console"."tui""#,
+            ),
+        ];
+        assert_eq!(said.len(), ends.len(), "{said:?}");
+        for end in &ends {
+            assert!(
+                said.iter().any(|s| s.ends_with(end.as_str())),
+                "{end}: {said:?}"
+            );
+        }
+        let said = unknown_settings(
+            path,
+            &object(r#"{"settings": {"colour_depth": 16}}"#),
+            false,
         );
         assert!(
-            said[1].ends_with(r#"did you mean "settings"."console"."editor"?"#),
+            said[0].ends_with(r#"did you mean "settings"."theme"."color_depth"?"#),
             "{said:?}"
         );
     }
@@ -903,6 +980,55 @@ mod tests {
                 .iter()
                 .any(|w| w.starts_with(&shown) && w.contains("\"nope\" is not a setting")),
             "{pending:?}"
+        );
+    }
+
+    /// A write named through `..`, or through the real folder behind a
+    /// symbolic link the reader took (a linked `HOME`), drops the same
+    /// snapshot; so does removing the folder that holds it.
+    #[cfg(unix)]
+    #[test]
+    fn forget_names_a_file_however_its_path_is_spelled() {
+        caching_on();
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(real.join(".aspect")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("home")).unwrap();
+        let read_as = dir.path().join("home/.aspect/config.json");
+        let editor = |value: &str| {
+            std::fs::write(
+                real.join(".aspect/config.json"),
+                format!(r#"{{"settings": {{"console": {{"editor": "{value}"}}}}}}"#),
+            )
+            .unwrap()
+        };
+        editor("zed");
+        assert_eq!(super::editor(&read_as), Ok(Some("zed".into())));
+        let mut before = "zed";
+        for (written_as, value) in [
+            (real.join(".aspect/../.aspect/config.json"), "vscode"),
+            (
+                dir.path().join("home/../real/.aspect/config.json"),
+                "cursor",
+            ),
+        ] {
+            editor(value);
+            assert_eq!(super::editor(&read_as), Ok(Some(before.into())), "unseen");
+            forget(&written_as);
+            assert_eq!(
+                super::editor(&read_as),
+                Ok(Some(value.into())),
+                "{}",
+                written_as.display()
+            );
+            before = value;
+        }
+        editor("idea");
+        forget(&dir.path().join("real/.aspect/../.aspect"));
+        assert_eq!(
+            super::editor(&read_as),
+            Ok(Some("idea".into())),
+            "the folder"
         );
     }
 

@@ -22,11 +22,12 @@ keys it is read for (`console.editor`, `tips.silence`) alone.
 in the JSON, both the registry's `accepts`). `show` and `get` say where
 each setting comes from for this run, highest precedence first
 (`ctx.aspect.settings.sources`): `flag`, `env`, `user_config`,
-`repo_config`, `config_axl` and `default`. A list (`tips.silence`) joins
-every source;
-any other setting is its first source not ignored. `tips.silence`'s `flag`
-and `config_axl` sources are the `Tips` feature's (`silenced_tips`), and
-with it off for the task, neither applies and `show` says so.
+`repo_config`, `config_axl` and `default`. A setting is its first source
+that decides; a list (`tips.silence`) joins every source, and an object
+setting is the sources merged (`ctx.aspect.settings.merged`).
+`tips.silence`'s `flag` and `config_axl` sources are the `Tips`
+feature's (`silenced_tips`), and with it off for the task, neither
+applies and `show` says so.
 
 The help is made from the runtime's registry (`aspect.setting_keys()`),
 so a new setting needs no change here.
@@ -37,7 +38,7 @@ frame it; a failure still ends on the verdict.
 """
 
 load("./private/lib/environment.axl", "error")
-load("./private/lib/settings.axl", "settings_command_line")
+load("./private/lib/settings.axl", "setting_in", "settings_command_line")
 load("./private/lib/table.axl", "tilde")
 load("./private/lib/text.axl", "join_series")
 load(
@@ -98,12 +99,10 @@ def _decides(source: dict) -> bool:
     file's `auto` depth)."""
     return not source.get("ignored") and not source.get("defers")
 
-def _names(value) -> list:
+def _names(value: dict) -> list:
     """An object setting's names, as `show`'s text counts them: each theme's,
     each role's, and each `dark` or `light` role's with its appearance
-    (`error (dark)`); a `config.axl`'s list of names as it is."""
-    if type(value) == "list":
-        return value
+    (`error (dark)`)."""
     out = []
     for name, v in value.items():
         if name in ("dark", "light") and type(v) == "dict":
@@ -113,7 +112,10 @@ def _names(value) -> list:
     return out
 
 def _counted(key: str, value) -> str:
-    """An object setting's `value` in words: its names, counted, or `(none)`."""
+    """An object setting's `value` in words: its names, counted, or `(none)`;
+    a source's value of another shape, which its reader ignores, as JSON."""
+    if type(value) != "dict":
+        return _value(value)
     names = _names(value)
     if not names:
         return "(none)"
@@ -199,7 +201,7 @@ def _show_impl(ctx: TaskContext) -> int:
                 line += "; ignored: " + s["ignored"]
             print(line.rstrip())
     print("")
-    print("Sources are listed highest first: a setting is its first source not ignored, and a list joins them all.")
+    print("Sources are listed highest first: a setting is its first source that decides; a list joins them all, and an object setting is the sources merged.")
     print("Change one with `aspect settings set <key> <value>` (`add`/`remove` for a list); add `--repo` to change the repository's .aspect/config.json instead.")
     return 0
 
@@ -224,8 +226,10 @@ def _get_impl(ctx: TaskContext) -> int:
     used = [s for s in r["sources"] if _decides(s)]
     if not used:
         print("not set anywhere")
-    elif r["kind"] != "value":
+    elif r["kind"] == "list":
         print("joined from: " + ", ".join([_where(ctx, s) for s in used]))
+    elif r["kind"] == "object":
+        print("merged from: " + ", ".join([_where(ctx, s) for s in used]))
     else:
         print("from " + _where(ctx, used[0]))
     if not r["feature_enabled"]:
@@ -238,7 +242,7 @@ def _path_impl(ctx: TaskContext) -> int:
         return 0
     path = ctx.aspect.settings.repo_write_path
     if path == None:
-        error(ctx.std, ctx.aspect.settings.repo_path_error)
+        error(ctx.std, ctx.aspect.settings.repo_write_error)
         return 1
     ctx.std.io.stdout.write(path + "\n")
     return 0
@@ -277,15 +281,16 @@ def _unset_impl(ctx: TaskContext) -> int:
     if _checked(ctx, repo) == None:
         return 1
 
-    # Whether it removed anything is whether the file changed: it writes
-    # only then, and a value no reader takes (`"theme": 5`) is no source.
+    # Whether it removed anything is whether the key's value in the file
+    # changed, another writer's keys aside; a value no reader takes
+    # (`"theme": 5`) is no source, so the file is read for it.
     path = ctx.aspect.settings.repo_write_path if repo else ctx.aspect.settings.user_path
     before = _text(ctx, path)
     err = ctx.aspect.settings.unset(key, repo = repo)
     if err != None:
         error(ctx.std, err)
         return 1
-    if _text(ctx, path) == before:
+    if setting_in(_text(ctx, path), key) == setting_in(before, key):
         print("%s is not set in %s." % (key, _file(ctx, repo)))
         return 0
     print("Unset %s in %s." % (key, _file(ctx, repo)))
@@ -302,11 +307,10 @@ def _text(ctx: TaskContext, path: str | None) -> str | None:
         return None
     return ctx.std.fs.read_to_string(path)
 
-def _holders(ctx: TaskContext, key: str, quiet: bool = False) -> dict:
-    """Each value of list `key` and the sources holding it; with `quiet`,
-    saying nothing of a file a write is about to refuse."""
+def _holders(ctx: TaskContext, key: str) -> dict:
+    """Each value of list `key` and the sources holding it."""
     out = {}
-    sources = ctx.aspect.settings.sources(key, quiet = quiet)
+    sources = ctx.aspect.settings.sources(key)
     if key == _SILENCE:
         sources = _tips_sources(ctx) + sources
     for s in sources:
@@ -339,7 +343,7 @@ def _edit(ctx: TaskContext, add: bool) -> int:
         return 1
 
     # A key that is no list is refused by the write below.
-    before = _holders(ctx, key, quiet = True) if checked["kind"] == "list" else {}
+    before = _holders(ctx, key) if checked["kind"] == "list" else {}
     if key == _SILENCE:
         write = silence_tip if add else unsilence_tip
         err = write(ctx, list(ctx.args.value), repo = repo)

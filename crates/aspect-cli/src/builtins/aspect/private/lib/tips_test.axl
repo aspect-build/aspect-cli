@@ -41,7 +41,7 @@ Run with:
 """
 
 load("./ansi.axl", "ansi")
-load("./settings.axl", "settings_command_line")
+load("./settings.axl", "setting_in", "settings_command_line")
 load(
     "./tips.axl",
     "AspectApiTokenHost",
@@ -898,6 +898,20 @@ def _test_terminal_format(_):
     _eq("hint for an id after --: the whole --repo command", "or for everyone with `aspect settings add --repo tips.silence -- -dash`" in terminal_hint_lines(id = "-dash")[0], True)
     _eq("hint on CI, the id after --", "`aspect settings add --repo tips.silence -- -dash`" in terminal_hint_lines(id = "-dash", on_ci = True)[0], True)
 
+def _test_setting_in(_):
+    """A setting's value as the file holds it, so `unset` tells what it
+    removed from what another writer changed meanwhile."""
+    before = json.encode({"settings": {"theme": 5, "console": {"tui": "auto"}}})
+    _eq("a theme of no shape", setting_in(before, "theme"), 5)
+    _eq("a field of it", setting_in(before, "theme.appearance"), None)
+    _eq("a grouped key", setting_in(before, "console.tui"), "auto")
+    _eq("the shorthand is the name", setting_in(json.encode({"settings": {"theme": "ansi"}}), "theme.name"), "ansi")
+    _eq("an object's field", setting_in(json.encode({"settings": {"theme": {"appearance": "dark"}}}), "theme.appearance"), "dark")
+    after = json.encode({"settings": {"theme": 5, "console": {"tui": "off"}, "tips": {"silence": ["x"]}}})
+    _eq("another writer's change is not this key's", setting_in(before, "theme") == setting_in(after, "theme"), True)
+    _eq("no file", setting_in(None, "theme"), None)
+    _eq("not JSON", setting_in("{", "theme"), None)
+
 def _test_settings_command_line(_):
     """The command a person pastes: a value the shell would split or expand
     quoted, and one that starts with `-` after `--`."""
@@ -1251,6 +1265,7 @@ def _test_impl(ctx):
     _test_auto_print_flag(ctx)
     _test_terminal_format(ctx)
     _test_settings_command_line(ctx)
+    _test_setting_in(ctx)
     _test_terminal_colour_and_console(ctx)
     _test_printer_keeps_a_bodys_blank_lines(ctx)
     _test_show_each_with_a_cap(ctx)

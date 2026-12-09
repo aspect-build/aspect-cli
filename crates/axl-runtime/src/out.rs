@@ -1800,8 +1800,10 @@ pub(crate) fn editor_link_format(
     })
 }
 
-/// A `console.editor` value: `auto` (`None`), else a format (`file` and every
-/// `file://` one are not). With `named_only`, for a repository's
+/// A `console.editor` value, or `ASPECT_FILE_HYPERLINK_FORMAT`'s or the
+/// Console's `file_hyperlink_format` (one wording for a bad one wherever it
+/// is given): `auto` (`None`), else a format (`file` and every `file://`
+/// one are not). With `named_only`, for a repository's
 /// `config.json`, an editor's name, `auto` or `none` only, never a URL
 /// template, so a cloned repository's data cannot make a click open any
 /// scheme it likes.
@@ -1882,12 +1884,7 @@ pub(crate) fn env_link_format() -> Option<Result<Option<bazel::console::links::L
     let value = std::env::var("ASPECT_FILE_HYPERLINK_FORMAT")
         .ok()
         .filter(|v| !v.is_empty())?;
-    Some(match value.as_str() {
-        "auto" => Ok(None),
-        value => bazel::console::links::LinkFormat::parse(value)
-            .map(Some)
-            .map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")),
-    })
+    Some(parse_editor(&value, false).map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")))
 }
 
 /// Links what the CLI's own lines name, when [`terminal_links`] holds.

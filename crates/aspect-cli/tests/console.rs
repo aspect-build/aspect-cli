@@ -1687,7 +1687,10 @@ fn the_user_editor_beats_config_axl_and_loses_to_the_command_line_and_env() {
         Some(0),
         "command line > editor: {err}"
     );
-    assert!(err.contains("\"bogus\" is not a hyperlink format"), "{err}");
+    assert!(
+        err.contains("\"bogus\" is not auto, none, an editor's name (vscode"),
+        "{err}"
+    );
 
     let env = [("ASPECT_FILE_HYPERLINK_FORMAT", "bogus")];
     let output = run_with_files("", &["check"], false, &env, &zed);

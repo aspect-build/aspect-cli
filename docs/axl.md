@@ -826,4 +826,7 @@ show` lists beside them.
 repository's file), so a task's help can be made from it at load.
 `ctx.aspect.settings.repo_read_path` is the repository's file the readers
 read, `repo_write_path` the one `repo = True` names, and
-`repo_write_error` why it cannot be written, `None` when it can.
+`repo_write_error` why it cannot be written, `None` when it can: outside
+a repository (`--repo means a repository's .aspect/config.json, but …`,
+which `aspect settings path --repo` says too), or a file that is a
+symbolic link.

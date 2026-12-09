@@ -1264,7 +1264,8 @@ fn repo_writes_without_a_writable_home() {
 
 /// A run reads each `config.json` once, however many of its readers ask
 /// (the console's editor, the TUI's mode, the theme with colour forced, the
-/// tips, `show`'s every setting): `ASPECT_DEBUG` says each read from disk.
+/// tips, `show`'s every setting): `ASPECT_DEBUG` says each snapshot read
+/// from disk.
 #[test]
 fn a_run_reads_each_config_json_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -1372,5 +1373,56 @@ def config(ctx):
         err,
         "ERROR: theme.roles is an object, which add and remove do not edit: edit \
          \"settings\".\"theme\".\"roles\" in ~/.aspect/config.json; nothing written"
+    );
+}
+
+/// A file of a shape its readers refuse is one warning, with colour forced,
+/// however many readers meet it (the theme's and `show`'s); `add` to a
+/// list of the wrong shape is one error, its words the warning's.
+#[test]
+fn a_bad_shape_is_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    let colour = [("CLICOLOR_FORCE", "1"), ("TERM", "xterm-256color")];
+    for (text, said) in [
+        (
+            r#"{"settings": {"theme": 5}}"#,
+            r#""settings"."theme" is 5, not a theme name, a family name or an object; ignoring it"#,
+        ),
+        (
+            r#"{"settings": {"console": 1}}"#,
+            r#""settings"."console" is 1, not an object; ignoring it"#,
+        ),
+        (
+            r#"{"settings": 3}"#,
+            r#""settings" is 3, not an object; ignoring it"#,
+        ),
+    ] {
+        std::fs::write(user_file(dir.path()), text).unwrap();
+        let err = ok(
+            &run_env(dir.path(), "cache", &["settings", "show"], &colour),
+            "settings show",
+        );
+        assert_eq!(err.matches(said).count(), 1, "{text}:\n{err}");
+    }
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"tips": {"silence": "x"}}}"#,
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "add", "tips.silence", "a"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(!err.contains("WARNING"), "the error alone:\n{err}");
+    assert!(
+        err.contains(
+            r#"ERROR: ~/.aspect/config.json "settings"."tips"."silence" is "x", not a list of tip ids; nothing written"#
+        ),
+        "{err}"
     );
 }

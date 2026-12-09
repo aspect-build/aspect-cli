@@ -1140,4 +1140,73 @@ fn merged_roles_merge_each_appearance_role_by_role() {
         Value::Object(merged),
         json!({"info": 4, "dark": {"error": 5, "accent": 3}, "light": {"error": 6}})
     );
+    // A higher flat role lays over a lower bucket's; a bad value is none.
+    let lower = json!({"dark": {"error": 160}, "accent": 1});
+    let higher = json!({"error": 46, "accent": "no-such-colour"});
+    let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
+    assert_eq!(Value::Object(merged), json!({"accent": 1, "error": 46}));
+}
+
+/// `select` over the layers merged into one lays the roles as `select`
+/// over the layers does: flat roles and `dark`/`light` buckets mixed both
+/// ways, bad values among them, under either appearance.
+#[test]
+fn select_over_merged_roles_is_select_over_the_layers() {
+    let lib = Library::default();
+    let roles = ["error", "accent", "info"];
+    let values = [
+        json!(160),
+        json!("#00FF00"),
+        json!(46),
+        json!("no-such-colour"),
+    ];
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..400 {
+        let mut layers = Vec::new();
+        for _ in 0..1 + next(3) {
+            let mut map = serde_json::Map::new();
+            for _ in 0..next(4) {
+                let (role, value) = (roles[next(3)], values[next(4)].clone());
+                match next(3) {
+                    0 => {
+                        map.insert(role.into(), value);
+                    }
+                    pick => {
+                        let bucket = if pick == 1 { "dark" } else { "light" };
+                        map.entry(bucket)
+                            .or_insert_with(|| json!({}))
+                            .as_object_mut()
+                            .unwrap()
+                            .insert(role.into(), value);
+                    }
+                }
+            }
+            layers.push(map);
+        }
+        // `select` takes the highest layer first.
+        let separate: Vec<Layer> = layers
+            .iter()
+            .rev()
+            .map(|m| layer("l", None, Value::Object(m.clone())))
+            .collect();
+        let merged = merged_roles(layers.iter());
+        let one = [layer("l", None, Value::Object(merged.clone()))];
+        for seen in [DARK, LIGHT] {
+            let a = select(None, &separate, &lib, &mut || seen);
+            let b = select(None, &one, &lib, &mut || seen);
+            for role in roles {
+                assert_eq!(
+                    params(&a, role, 24),
+                    params(&b, role, 24),
+                    "{role} under {seen:?}: {layers:?} merged {merged:?}"
+                );
+            }
+        }
+    }
 }

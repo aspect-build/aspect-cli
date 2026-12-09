@@ -1246,28 +1246,52 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
     }
 }
 
-/// The role overrides of `layers`, the lowest first, as [`select`] lays
-/// them: each layer's on top of those below it, role by role, and `dark`
-/// and `light` each merged role by role on their own, so a higher layer's
-/// `dark` keeps a lower one's `dark` roles it does not set.
+/// The role overrides of `layers`, the lowest first, as one layer that
+/// [`select`] lays as it lays them all: each layer's on top of those below
+/// it, role by role; `dark` and `light` each merged role by role on their
+/// own, a layer's own bucket over its flat roles; a layer's flat role
+/// removing a lower layer's bucket value of it, as it lays over that; and
+/// a value `select` would not take (no role, a bad value) left out, so the
+/// one below stands. Roles that name other roles may settle differently
+/// laid at once than in turn; this does not follow them.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {
+    let known = role_names();
+    let taken = |role: &str, value: &Value| {
+        (known.iter().any(|k| k == role) || !is_reserved(role)) && RoleSpec::parse(value).is_ok()
+    };
     let mut out = serde_json::Map::new();
     for roles in layers {
-        for (key, value) in roles {
-            match (key.as_str(), value, out.get_mut(key)) {
-                ("dark" | "light", Value::Object(bucket), Some(Value::Object(merged))) => {
-                    for (role, v) in bucket {
-                        merged.insert(role.clone(), v.clone());
-                    }
+        let is_bucket = |key: &str| key == "dark" || key == "light";
+        for (role, value) in roles.iter().filter(|(k, _)| !is_bucket(k)) {
+            if !taken(role, value) {
+                continue;
+            }
+            out.insert(role.clone(), value.clone());
+            for bucket in ["dark", "light"] {
+                if let Some(Value::Object(lower)) = out.get_mut(bucket) {
+                    lower.remove(role);
                 }
-                _ => {
-                    out.insert(key.clone(), value.clone());
+            }
+        }
+        for bucket in ["dark", "light"] {
+            let Some(Value::Object(own)) = roles.get(bucket) else {
+                continue;
+            };
+            let merged = out
+                .entry(bucket)
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Value::Object(merged) = merged {
+                for (role, value) in own.iter().filter(|(r, v)| taken(r, v)) {
+                    merged.insert(role.clone(), value.clone());
                 }
             }
         }
     }
+    out.retain(|k, v| {
+        !(matches!(k.as_str(), "dark" | "light") && v == &Value::Object(Default::default()))
+    });
     out
 }
 
