@@ -464,7 +464,8 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
 
             match matches.subcommand_name() {
                 Some(cmd::VERSION_COMMAND) => {
-                    outln!("aspect cli {}", cargo_pkg_display_version());
+                    // Integrations parse the first line as a bare version.
+                    outln!("{}", cargo_pkg_display_version());
                     if let Ok(v) = std::env::var("ASPECT_LAUNCHER_VERSION") {
                         outln!("aspect launcher {v}");
                     }
