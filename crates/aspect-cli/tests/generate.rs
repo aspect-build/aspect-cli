@@ -23,8 +23,9 @@
 //! `--lang` and a watch session keep that order, and `--mode=languages` prints
 //! it. A dependency's languages run only when it sets
 //! `auto_use_generate_languages`, and an error over a language of one that
-//! does not names the flag. Two modules defining a task of one name are an
-//! error naming both.
+//! does not names the flag; `aspect setup generate` sets it on the one
+//! dependency that declares a language the target runs. Two modules defining
+//! a task of one name are an error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -952,31 +953,96 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
     assert_eq!(read, [Some(String::new()), Some(build.to_owned())]);
 }
 
-/// A language the target runs that a dependency declares without
-/// `auto_use_generate_languages` is one no used module declares, and the
-/// error names the dependency and the flag that uses it.
+/// A language the target runs that only a dependency without
+/// `auto_use_generate_languages` declares is used by setting the flag on
+/// that dependency's call, which setup reports, and the order it writes
+/// counts the dependency's languages where it is declared: `other`, which
+/// the target does not run, keeps its place after them.
 #[test]
-fn setup_generate_names_the_flag_a_dependency_lacks_for_a_language_it_declares() {
-    let module = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\")\n";
-    let mut files = vec![
+fn setup_generate_sets_auto_use_generate_languages_on_the_dependency_that_declares_a_language() {
+    let (proto, other) = (language_file("proto"), language_file("other"));
+    let module = "use_generate_language(\"tools/proto.axl\", \"proto\")\naxl_local_dep(\n    name = \"generate_visibility\",\n    path = \"ext/visibility\",\n)\nuse_generate_language(\"tools/other.axl\", \"other\")\n";
+    let build = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\", \"@gazelle//language/proto\"])\n\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+    let (output, out, read) = setup_gazelle(&[
         ("MODULE.aspect", module),
-        ("MODULE.bazel", ""),
-        ("BUILD.bazel", GAZELLE_BUILD),
-    ];
-    files.extend_from_slice(VISIBILITY);
-    let (output, read) = run_reading(
-        &files,
-        &["setup", "generate", "//:gazelle"],
-        &["MODULE.aspect"],
+        ("BUILD.bazel", build),
+        ("tools/proto.axl", proto.as_str()),
+        ("tools/other.axl", other.as_str()),
+    ]);
+    assert_ok(&output);
+    assert_eq!(
+        read[0].as_deref(),
+        Some(
+            "use_generate_language(\"tools/proto.axl\", \"proto\")\naxl_local_dep(\n    name = \"generate_visibility\",\n    path = \"ext/visibility\",\n    auto_use_generate_languages = True,\n)\nuse_generate_language(\"tools/other.axl\", \"other\")\n\ngenerate_language_order([\n    \"visibility\",\n    \"proto\",\n    \"other\",\n])\n"
+        )
     );
-    let out = String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs visibility, which no module in use declares: declare the generate languages visibility in MODULE.aspect. Module `generate_visibility` declares visibility, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.\n"),
+        out.contains("Set auto_use_generate_languages = True on generate_visibility in MODULE.aspect, which runs its generate languages visibility.\n"),
         "{out}"
     );
-    assert_eq!(read, [Some(module.to_owned())]);
+    assert!(
+        out.contains("NOTE: other is configured but //:gazelle does not run it"),
+        "{out}"
+    );
+}
+
+/// Setup never guesses which dependency's language to run: a language two
+/// dependencies without the flag declare, one a dependency would add beside
+/// a module in use that declares it, and an explicit
+/// `auto_use_generate_languages = False` stop it, and it writes nothing.
+#[test]
+fn setup_generate_does_not_choose_which_dependency_runs_a_language() {
+    let vis = language_file("visibility");
+    let both = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\")\naxl_local_dep(name = \"copy\", path = \"copy\")\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", both),
+        ("BUILD.bazel", GAZELLE_BUILD),
+        (
+            "copy/MODULE.aspect",
+            "use_generate_language(\"v.axl\", \"visibility\")\n",
+        ),
+        ("copy/v.axl", vis.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which the dependencies `generate_visibility` and `copy` each declare, and the root uses the generate languages of none of them: setup does not choose one; set auto_use_generate_languages = True in the root MODULE.aspect on the one whose visibility is to run\n"),
+        "{out}"
+    );
+    assert!(!out.contains("which no module in use declares"), "{out}");
+    assert_eq!(
+        read,
+        [Some(both.to_owned()), Some(GAZELLE_BUILD.to_owned())]
+    );
+
+    let x = language_file("x");
+    let clash = "use_generate_language(\"tools/x.axl\", \"x\")\naxl_local_dep(name = \"more\", path = \"more\")\n";
+    let (output, out, read) = setup_gazelle(&[
+        ("MODULE.aspect", clash),
+        ("BUILD.bazel", GAZELLE_BUILD),
+        ("tools/x.axl", x.as_str()),
+        (
+            "more/MODULE.aspect",
+            "use_generate_language(\"v.axl\", \"visibility\")\nuse_generate_language(\"x.axl\", \"x\")\n",
+        ),
+        ("more/v.axl", vis.as_str()),
+        ("more/x.axl", x.as_str()),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which the dependency `more` declares, but auto_use_generate_languages = True on it would add its x, which module `root` declares too: setup does not choose between them; keep one module that declares x\n"),
+        "{out}"
+    );
+    assert_eq!(read[0].as_deref(), Some(clash));
+
+    let off = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_generate_languages = False)\n";
+    let (output, out, read) =
+        setup_gazelle(&[("MODULE.aspect", off), ("BUILD.bazel", GAZELLE_BUILD)]);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which the dependency `generate_visibility` declares, but the axl_local_dep of `generate_visibility` in MODULE.aspect sets auto_use_generate_languages = False, which setup does not overturn; set it to True to run its languages\n"),
+        "{out}"
+    );
+    assert_eq!(read[0].as_deref(), Some(off));
 }
 
 /// A port of the target's extension file at another path is not the file

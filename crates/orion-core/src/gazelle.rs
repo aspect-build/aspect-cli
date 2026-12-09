@@ -42,7 +42,8 @@
 //! directives it already sets a value of that wins, [`missing_directives`]
 //! are those of the rest it lacks, which [`with_directives`] adds, and
 //! [`with_language_order`] writes the run order into the root
-//! `MODULE.aspect`. The parity harness derives its reference invocations
+//! `MODULE.aspect`, and [`with_auto_use_generate_languages`] uses the
+//! languages of a dependency it declares. The parity harness derives its reference invocations
 //! from the same reading.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2264,6 +2265,100 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
     Ok(Some(out))
 }
 
+/// The `MODULE.aspect` functions that declare an AXL module dependency.
+const DEP_CALLS: [&str; 2] = ["axl_local_dep", "axl_archive_dep"];
+
+/// The flag of a [`DEP_CALLS`] call that adds the dependency's generate
+/// languages to those `aspect generate` runs.
+pub const AUTO_USE_GENERATE_LANGUAGES: &str = "auto_use_generate_languages";
+
+/// `text`, a root `MODULE.aspect`, with `auto_use_generate_languages = True`
+/// added to the top-level `axl_local_dep` or `axl_archive_dep` call whose
+/// `name` is written `dep`, editing that call alone: a line before its `)`
+/// when the `)` stands on a line of its own, indented as the call's last
+/// argument (which gets a comma when it has none), or else right after that
+/// argument. Unchanged when the call sets the flag `True` already.
+///
+/// Fails, saying to set the flag by hand, when no such call declares `dep`
+/// (a macro, a loop or a `name` that is not written out makes it), when
+/// arguments not passed by keyword may set the flag, when the call sets it to
+/// a value that is not written out, and when it sets it `False`: that is the
+/// root's own choice not to run the dependency's languages, which setup does
+/// not overturn. Fails too when `text` does not parse, or the edit would not
+/// leave the call with the flag set (a comment between the last argument and
+/// its comma, say).
+pub fn with_auto_use_generate_languages(text: &str, dep: &str) -> Result<String> {
+    let flag = AUTO_USE_GENERATE_LANGUAGES;
+    let find = |parsed: &'_ starlark_cst::File| -> Option<CallExpr> {
+        parsed
+            .calls()
+            .find(|c| {
+                c.function_name()
+                    .is_some_and(|f| DEP_CALLS.contains(&f.as_str()))
+                    && c.kwarg("name").and_then(Expr::as_str) == Some(dep)
+            })
+            .cloned()
+    };
+    let parsed = starlark_cst::parse("MODULE.aspect", text)
+        .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
+    let Some(call) = find(&parsed) else {
+        bail!(
+            "MODULE.aspect declares the dependency `{dep}` other than with a top-level axl_local_dep or axl_archive_dep call whose name is written out, so setup cannot set {flag} = True on it; set it yourself"
+        );
+    };
+    let function = call.function_name().unwrap_or_default();
+    match call.kwarg(flag) {
+        Some(Expr::Ident(i)) if i.name == "True" => return Ok(text.to_owned()),
+        Some(Expr::Ident(i)) if i.name == "False" => bail!(
+            "the {function} of `{dep}` in MODULE.aspect sets {flag} = False, which setup does not overturn; set it to True to run its languages"
+        ),
+        Some(_) => bail!(
+            "the {function} of `{dep}` in MODULE.aspect sets {flag} to a value that is not written out, so setup cannot tell whether it is True; set it to True"
+        ),
+        None if call.positional().next().is_some() => bail!(
+            "arguments of the {function} of `{dep}` in MODULE.aspect not passed by keyword may set {flag}, so setup does not add it; set {flag} = True yourself"
+        ),
+        None => {}
+    }
+    let last = call.list.last().expect("the call names the dependency");
+    let (arg_start, arg_end) = last.span();
+    let (arg_start, arg_end) = (arg_start.byte as usize, arg_end.byte as usize);
+    let close = call.end.pos.byte as usize;
+    let close_line = text[..close].rfind('\n').map_or(0, |i| i + 1);
+    let mut out = String::with_capacity(text.len() + flag.len() + 16);
+    if close_line > arg_end && text[close_line..close].trim().is_empty() {
+        let arg_line = text[..arg_start].rfind('\n').map_or(0, |i| i + 1);
+        let indent: String = text[arg_line..arg_start]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        out.push_str(&text[..arg_end]);
+        if !text[arg_end..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(',')
+        {
+            out.push(',');
+        }
+        out.push_str(&text[arg_end..close_line]);
+        out.push_str(&format!("{indent}{flag} = True,\n"));
+        out.push_str(&text[close_line..]);
+    } else {
+        out.push_str(&text[..arg_end]);
+        out.push_str(&format!(", {flag} = True"));
+        out.push_str(&text[arg_end..]);
+    }
+    let edited = starlark_cst::parse("MODULE.aspect", &out)
+        .ok()
+        .and_then(|p| find(&p))
+        .is_some_and(|c| matches!(c.kwarg(flag), Some(Expr::Ident(i)) if i.name == "True"));
+    if !edited {
+        bail!(
+            "setup cannot add {flag} = True to the {function} of `{dep}` in MODULE.aspect as it is written; set it yourself"
+        );
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4371,6 +4466,78 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         assert_eq!(
             with_language_order("", &order(&["x"])).unwrap().unwrap(),
             "generate_language_order([\n    \"x\",\n])\n"
+        );
+    }
+
+    /// The flag goes into the call that declares the dependency and nowhere
+    /// else: before a `)` on a line of its own, indented as the last
+    /// argument (which gets the comma it lacks, and keeps its comment), or
+    /// else after the last argument. A call that sets it `True` is left as it
+    /// is.
+    #[test]
+    fn sets_auto_use_generate_languages_on_the_call_that_declares_the_dependency() {
+        let set = |text: &str| with_auto_use_generate_languages(text, "go").unwrap();
+        assert_eq!(
+            set(
+                "axl_local_dep(name = \"py\", path = \"py\")\naxl_local_dep(name = \"go\", path = \"go\")\n"
+            ),
+            "axl_local_dep(name = \"py\", path = \"py\")\naxl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n"
+        );
+        assert_eq!(
+            set(
+                "axl_archive_dep(\n    name = \"go\",\n    urls = [\"https://x/go.tar.gz\"],\n    dev = True,  # pinned\n)\n"
+            ),
+            "axl_archive_dep(\n    name = \"go\",\n    urls = [\"https://x/go.tar.gz\"],\n    dev = True,  # pinned\n    auto_use_generate_languages = True,\n)\n"
+        );
+        assert_eq!(
+            set("axl_local_dep(\n  name = \"go\",\n  path = \"go\"  # here\n)\n"),
+            "axl_local_dep(\n  name = \"go\",\n  path = \"go\",  # here\n  auto_use_generate_languages = True,\n)\n"
+        );
+        assert_eq!(
+            set("axl_local_dep(\n    name = \"go\",\n    path = \"go\")\n"),
+            "axl_local_dep(\n    name = \"go\",\n    path = \"go\", auto_use_generate_languages = True)\n"
+        );
+        let on =
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n";
+        assert_eq!(set(on), on);
+    }
+
+    /// Setup sets the flag only where it can say exactly what the call
+    /// declares: not on a dependency no top-level call names literally, nor
+    /// over an explicit `False`, a value it cannot read, or arguments that
+    /// may set it.
+    #[test]
+    fn leaves_auto_use_generate_languages_it_cannot_set_exactly_to_the_user() {
+        let refused = |text: &str| {
+            with_auto_use_generate_languages(text, "go")
+                .unwrap_err()
+                .to_string()
+        };
+        for text in [
+            "def deps():\n    axl_local_dep(name = \"go\", path = \"go\")\n\ndeps()\n",
+            "NAME = \"go\"\naxl_local_dep(name = NAME, path = \"go\")\n",
+            "axl_local_dep(name = \"py\", path = \"py\")\n",
+        ] {
+            assert!(
+                refused(text).starts_with("MODULE.aspect declares the dependency `go` other than with a top-level axl_local_dep or axl_archive_dep call whose name is written out"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            refused(
+                "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = False)\n"
+            ),
+            "the axl_local_dep of `go` in MODULE.aspect sets auto_use_generate_languages = False, which setup does not overturn; set it to True to run its languages"
+        );
+        assert!(
+            refused(
+                "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = ON)\n"
+            )
+            .contains("sets auto_use_generate_languages to a value that is not written out"),
+        );
+        assert!(
+            refused("axl_local_dep(name = \"go\", path = \"go\", **FLAGS)\n")
+                .contains("not passed by keyword may set auto_use_generate_languages"),
         );
     }
 }

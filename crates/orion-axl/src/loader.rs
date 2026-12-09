@@ -159,15 +159,19 @@ pub struct Declarations {
     /// The root's dependencies whose languages it does not use (they do not
     /// set `auto_use_generate_languages`), in declaration order, which an
     /// error about a language no used module declares looks in to say how
-    /// to use it.
-    pub unused_deps: Vec<ModuleRoot>,
+    /// to use it, and `aspect setup generate` to use one.
+    pub unused_deps: Vec<UnusedDep>,
 }
 
-/// An AXL module: its name and root directory.
+/// A root dependency whose generate languages the root does not use: the
+/// AXL module's name and root directory, and how many of
+/// [`Declarations::refs`] come before the place its languages would take in
+/// declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModuleRoot {
+pub struct UnusedDep {
     pub module: String,
     pub root: PathBuf,
+    pub refs_before: usize,
 }
 
 impl Declarations {

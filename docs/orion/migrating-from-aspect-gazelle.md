@@ -513,7 +513,9 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    `# aspect:` directives that replace what the rule passes Gazelle (see
    [Gazelle rule arguments](#gazelle-rule-arguments))
    into the root BUILD file the rule reads, and a `generate_language_order` call
-   that runs the languages in the rule's order into the root `MODULE.aspect`. It
+   that runs the languages in the rule's order into the root `MODULE.aspect`,
+   setting `auto_use_generate_languages = True` on a dependency of step 1 that
+   lacks it and declares a language the rule runs. It
    lists the directives it added (none when the root BUILD file has them all),
    then prints the `aspect generate` command to use, such as
    `aspect generate --fix` for a rule whose `command` is `fix`. A language a
@@ -564,6 +566,14 @@ generate_language_order([
   `auto_use_generate_languages = True`, whose own `MODULE.aspect` declares its
   languages. Without the flag its languages do not run, and a
   `generate_language_order` or `--lang` that names one fails, saying to set it.
+  `aspect setup generate` sets it itself on the dependency that declares a
+  language your Gazelle target runs, and says so. It stops instead, and writes
+  nothing, when two dependencies without the flag declare that language, when
+  the flag would add a language another module in use declares too, when the
+  dependency's `axl_local_dep` or `axl_archive_dep` is not a top-level call with
+  its `name` written out (a macro or a loop makes it) or takes arguments not
+  passed by keyword, and when the call sets the flag to `False` or to a value
+  that is not written out: setup does not overturn an explicit `False`.
   The flag takes all of a module's languages; `--lang` and `# aspect:lang` choose
   what a run runs. `axl_local_dep` is exercised by
   the CLI's tests; remote module dependencies (`axl_archive_dep`) are **untested**

@@ -256,7 +256,9 @@ repository states its order in one place. It writes nothing and exits 1 when:
   `ENABLE_LANGUAGES`, or with it empty, which runs the defaults of the runner's
   version;
 - a `gazelle_binary` language is not one setup knows by its repository and package;
-- a language the rule runs is not declared;
+- a language the rule runs is not declared by a module in use, and setup cannot
+  use it by setting `auto_use_generate_languages` on the one dependency that
+  declares it (see [Registration](#registration));
 - an extension file the rule runs is not declared in place (a port at another
   path does not count), which would otherwise quietly drop the file's languages
   from the order written, and from the run when the file was never ported.
@@ -1594,11 +1596,26 @@ A dependency's languages are used only when the root declares it with
   is fixed, as any dependency that adds or removes a language does.
 - Without the flag, a dependency's `MODULE.aspect` is not read for its languages: a
   debug line names them when another flag reads the file. A run that fails over a
-  name no used module declares, in `generate_language_order` or `--lang`, or an
-  `aspect setup generate` whose target runs one, then reads the `MODULE.aspect` of
-  each dependency without the flag and loads its languages; for one that declares
-  the name, the error names that dependency and says to set the flag. A name none
-  of them declares gets no such hint.
+  name no used module declares, in `generate_language_order` or `--lang`, then
+  reads the `MODULE.aspect` of each dependency without the flag and loads its
+  languages; for one that declares the name, the error names that dependency and
+  says to set the flag. A name none of them declares gets no such hint.
+- `aspect setup generate` reads them the same way for a language its target runs
+  that no used module declares, and sets the flag itself on the one dependency
+  that declares it: `auto_use_generate_languages = True` goes into that
+  dependency's `axl_local_dep` or `axl_archive_dep` call in the root
+  `MODULE.aspect`, an edit of that call alone
+  (`orion_core::gazelle::with_auto_use_generate_languages`), setup reports each
+  flag it sets, and the `generate_language_order` it writes counts the
+  dependency's languages at its place in declaration order. It never guesses,
+  and writes nothing, when two such dependencies declare the language, when the
+  flag would add a language another module in use declares too, or when it
+  cannot edit the call exactly: no top-level call names the dependency with a
+  literal `name` (a macro or loop makes it), arguments not passed by keyword may
+  set the flag, or the call sets it to a value that is not written out. An
+  explicit `auto_use_generate_languages = False` stops it too: that is the
+  root's choice not to run the dependency's languages, which setup does not
+  overturn.
 - `aspect axl add` writes the flag when the added module's `MODULE.aspect` calls
   `use_generate_language`, and, when the root `MODULE.aspect` has a
   `generate_language_order`, says to add the module's languages to it.

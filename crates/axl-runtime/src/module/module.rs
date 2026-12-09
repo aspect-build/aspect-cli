@@ -175,48 +175,51 @@ impl Mod {
     /// `modules`, or one whose languages the root does not take
     /// (`auto_use_generate_languages`, [`AutoUse::takes`]), contributes
     /// nothing. Each dependency of the second kind in `modules` is named in
-    /// [`orion_axl::Declarations::unused_deps`], so an error about a
-    /// language no used module declares can say which flag would use it.
+    /// [`orion_axl::Declarations::unused_deps`], with the place its
+    /// languages would take, so an error about a language no used module
+    /// declares can say which flag would use it, and `aspect setup generate`
+    /// can use it.
     pub fn generate_languages(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
+        /// Adds to `refs` the languages `m` declares, those after `slot` of
+        /// its deps alone when given.
+        fn push(refs: &mut Vec<orion_axl::ExtensionRef>, m: &Mod, slot: Option<usize>) {
+            refs.extend(
+                m.uses(UseKind::GenerateLanguage)
+                    .filter(|u| slot.is_none_or(|s| u.after_deps == s))
+                    .map(|u| orion_axl::ExtensionRef {
+                        module: m.name.clone(),
+                        root: m.root.clone(),
+                        file: PathBuf::from(&u.label),
+                        symbols: u.symbols.clone(),
+                    }),
+            );
+        }
         let mut refs = Vec::new();
-        let mut push = |m: &Mod, u: &Use| {
-            refs.push(orion_axl::ExtensionRef {
-                module: m.name.clone(),
-                root: m.root.clone(),
-                file: PathBuf::from(&u.label),
-                symbols: u.symbols.clone(),
-            })
-        };
         for m in modules
             .iter()
             .filter(|m| !root.deps.iter().any(|d| d.name() == &m.name))
         {
-            m.uses(UseKind::GenerateLanguage).for_each(|u| push(m, u));
+            push(&mut refs, m, None);
         }
+        let mut unused_deps = Vec::new();
         for slot in 0..=root.deps.len() {
-            for u in root
-                .uses(UseKind::GenerateLanguage)
-                .filter(|u| u.after_deps == slot)
-            {
-                push(root, u);
-            }
+            push(&mut refs, root, Some(slot));
             let Some(dep) = root.deps.get(slot) else {
                 continue;
             };
-            if let Some(m) = modules.iter().find(|m| &m.name == dep.name()) {
-                m.uses(UseKind::GenerateLanguage).for_each(|u| push(m, u));
+            let Some(m) = modules.iter().find(|m| &m.name == dep.name()) else {
+                continue;
+            };
+            if dep.auto_use().takes(UseKind::GenerateLanguage) {
+                push(&mut refs, m, None);
+            } else {
+                unused_deps.push(orion_axl::UnusedDep {
+                    module: m.name.clone(),
+                    root: m.root.clone(),
+                    refs_before: refs.len(),
+                });
             }
         }
-        let unused_deps = root
-            .deps
-            .iter()
-            .filter(|d| !d.auto_use().takes(UseKind::GenerateLanguage))
-            .filter_map(|d| modules.iter().find(|m| &m.name == d.name()))
-            .map(|m| orion_axl::ModuleRoot {
-                module: m.name.clone(),
-                root: m.root.clone(),
-            })
-            .collect();
         orion_axl::Declarations {
             refs,
             order: root.generate_language_order.clone(),
@@ -422,11 +425,12 @@ mod tests {
     }
 
     /// The root's dependencies that do not use their generate languages are
-    /// named, with their roots, in declaration order; one that does, and
-    /// one that was not loaded, are not.
+    /// named, with their roots and the places their languages would take
+    /// among the files, in declaration order; one that does, and one that
+    /// was not loaded, are not.
     #[test]
     fn the_dependencies_whose_languages_are_unused_are_named() {
-        let mut root = module(AXL_ROOT_MODULE_NAME, &[]);
+        let mut root = module(AXL_ROOT_MODULE_NAME, &[("r", 2)]);
         root.add_dep(dep("used"));
         for name in ["off", "unloaded", "also_off"] {
             root.add_dep(Dep::Local(AxlLocalDep {
@@ -444,17 +448,19 @@ mod tests {
             module("off", &[]),
         ];
         let declarations = Mod::generate_languages(&root, &modules);
-        assert_eq!(order(&declarations), ["used:u"]);
+        assert_eq!(order(&declarations), ["used:u", "root:r"]);
         assert_eq!(
             declarations.unused_deps,
             [
-                orion_axl::ModuleRoot {
+                orion_axl::UnusedDep {
                     module: "off".to_owned(),
                     root: PathBuf::from("/off"),
+                    refs_before: 1,
                 },
-                orion_axl::ModuleRoot {
+                orion_axl::UnusedDep {
                     module: "also_off".to_owned(),
                     root: PathBuf::from("/also_off"),
+                    refs_before: 2,
                 },
             ]
         );

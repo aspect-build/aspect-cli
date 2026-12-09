@@ -66,7 +66,7 @@ pub use hooks::{
 pub use host::{DirListing, FindAnswer, FindQuery, Found, Host, HostRef, NoHost};
 pub use language::{Callback, Hook, LanguageSpec};
 pub use loader::{
-    Declarations, ExtensionRef, Extensions, LoadedLanguage, ModuleRoot, in_order, load,
+    Declarations, ExtensionRef, Extensions, LoadedLanguage, UnusedDep, in_order, load,
 };
 pub use orion_extract::go_quote;
 pub use report::{Message, Severity};

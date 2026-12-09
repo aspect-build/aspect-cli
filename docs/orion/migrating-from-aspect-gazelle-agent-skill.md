@@ -85,9 +85,10 @@ Check each one. If any fails, stop and report which.
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
    module that provides it as a dependency in the root `MODULE.aspect`, with
    `auto_use_generate_languages = True` (without it the module's languages do not
-   run), in the order the old generator ran them (proto before the languages that
-   read it). If no module provides a language the repository needs, stop (see Stop
-   conditions).
+   run; `aspect setup generate` in step 4 sets it on a dependency that lacks it and
+   declares a language the generator runs, and prints a line for each), in the order
+   the old generator ran them (proto before the languages that read it). If no
+   module provides a language the repository needs, stop (see Stop conditions).
 
 4. **Declare the extensions.** In the root `MODULE.aspect`, after the dependencies
    of step 3, add one line per rewritten file:
@@ -112,7 +113,10 @@ Check each one. If any fails, stop and report which.
    language not declared, an extension file of the rule that no module declares
    (rewrite it at its own path, as step 2 says, and declare it here; a port at
    another path does not count), or an argument with no equivalent (stop on the
-   latter). Stop too when it fails because the rule runs aspect-gazelle's runner
+   latter). Stop as well when it says two dependencies declare a language, that
+   setting `auto_use_generate_languages` would add a language another module
+   declares too, or that a dependency sets the flag to `False` or declares it in a
+   way setup cannot edit: which module runs a language is a person's choice. Stop too when it fails because the rule runs aspect-gazelle's runner
    (an `aspect_gazelle_runner`, or a `gazelle` whose `gazelle` is the runner
    binary or a binary setup cannot tell) with no `ENABLE_LANGUAGES` in its `env`,
    or an empty one: the runner then runs the defaults of its version, which only a
@@ -233,7 +237,8 @@ file, the construct and the command output when:
 - an extension loads a file through `@<module>//` other than `@aspect//generate/`;
 - a language the repository needs has no AXL module (for example Java);
 - `aspect setup generate` reports an argument with no equivalent that step 4 does
-  not let you write out, or stops on the rule's `ENABLE_LANGUAGES` as step 4 says;
+  not let you write out, stops on the rule's `ENABLE_LANGUAGES` as step 4 says, or
+  does not set `auto_use_generate_languages` on a dependency, as step 4 says;
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
 - `aspect generate` reports `needs generate language API` or any error the table above
