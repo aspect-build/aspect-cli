@@ -7,7 +7,7 @@ tests on `Arguments`.
 """
 
 load("./lifecycle.axl", "REPRO_FIX_ACCEPT", "REPRO_FIX_REJECT", "ReproFixCommand", "TaskUpdate", "repro_fix_replace", "testonly_dispatch", "testonly_suggest_fixes")
-load("./repro_commands.axl", "build_aspect_command", "build_bazel_command", "explicit_flags", "filter_by_flavor", "flavor_allows", "has_tools_bazel_wrapper", "is_vanilla_bazel_slug", "rehydrate_commands", "repro_prefix", "slug_flavor", "subdir_prefix")
+load("./repro_commands.axl", "build_aspect_command", "build_bazel_command", "explicit_flags", "filter_by_flavor", "flavor_allows", "has_tools_bazel_wrapper", "is_vanilla_bazel_slug", "rehydrate_commands", "repro_prefix", "slug_flavor", "subdir_prefix", "whole_run_commands")
 
 def _eq(label, got, want):
     if got != want:
@@ -255,6 +255,27 @@ def _test_wrapper_empty_file(_ctx):
         files = {"/repo/tools/bazel": (0, "")},
     )
     _eq("empty file → False", has_tools_bazel_wrapper(fake), False)
+
+# whole_run_commands: the entries the combined Reproduce / Fix sections show
+
+def _test_whole_run_keeps_untargeted_records_in_order(_ctx):
+    run_a = ReproFixCommand(command = "aspect build -- //:a //:b", slug = "build-repro-aspect")
+    run_b = ReproFixCommand(command = "bazel build -- //:a //:b", slug = "build-repro-vanilla-bazel")
+    per_a = ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a")
+    per_b = ReproFixCommand(command = "aspect build -- //:b", slug = "build-repro-aspect", target = "//:b")
+    _eq("per-failure records dropped", whole_run_commands([run_a, per_a, run_b, per_b]), [run_a, run_b])
+
+def _test_whole_run_reads_decoded_dicts(_ctx):
+    run = {"command": "aspect build -- //:a", "slug": "build-repro-aspect"}
+    blank = {"command": "bazel build -- //:a", "slug": "build-repro-vanilla-bazel", "target": ""}
+    per = {"command": "aspect build -- //:a", "slug": "build-repro-aspect", "target": "//:a"}
+    _eq("per-failure dict dropped", whole_run_commands([run, per, blank]), [run, blank])
+
+def _test_whole_run_empty_inputs(_ctx):
+    _eq("None → []", whole_run_commands(None), [])
+    _eq("empty list → []", whole_run_commands([]), [])
+    only_per = ReproFixCommand(command = "aspect build -- //:a", slug = "build-repro-aspect", target = "//:a")
+    _eq("per-failure only → []", whole_run_commands([only_per]), [])
 
 # rehydrate_commands — JSON round-trip recovery for repro/fix lists
 
@@ -1227,6 +1248,9 @@ _UNIT_TESTS = [
     _test_wrapper_oversized_file_skipped,
     _test_wrapper_no_bazel_root,
     _test_wrapper_empty_file,
+    _test_whole_run_keeps_untargeted_records_in_order,
+    _test_whole_run_reads_decoded_dicts,
+    _test_whole_run_empty_inputs,
     _test_rehydrate_dicts_become_records,
     _test_rehydrate_passthrough_records,
     _test_rehydrate_mixed_dicts_and_records,
