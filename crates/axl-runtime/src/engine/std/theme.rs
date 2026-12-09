@@ -763,6 +763,39 @@ def _impl(ctx):
         );
     }
 
+    /// `theme.mark` draws the built-in `christmas` theme's marks, and a
+    /// coding agent's run of it the built-in ones.
+    #[test]
+    fn christmas_marks_reach_theme_mark() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    theme.testonly_pin("christmas")
+    info = theme.info()
+    got = [theme.mark(v) for v in ["passed", "flagged", "failed", "cancelled"]]
+    got += [info["show_icons"], info["icons"]["phase.build"]]
+    want = ["🎄", "🔔", "🪨", "⛄", True, "🧸"]"#,
+            false,
+            DARK_CI,
+        );
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.mark("failed"), theme.mark("failed") in ctx.console.mark("failed")]
+    want = [{want}]"#
+            )
+        };
+        let vars = [("ASPECT_THEME", "christmas"), ("CLICOLOR_FORCE", "1")];
+        check(&body(r#""🪨", True"#), true, &vars);
+        let agent = [vars[0], vars[1], ("CLAUDECODE", "1")];
+        check(&body(r#""✗", True"#), true, &agent);
+    }
+
     #[test]
     fn a_bad_stream_fails() {
         let result = crate::test::eval(

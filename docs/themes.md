@@ -21,6 +21,7 @@ files that suit any background.
 | `colorblind` | `colorblind-dark`, `colorblind-light` | protanopia and deuteranopia: Okabe-Ito hues, no red-green pair |
 | `ansi` | `ansi` | the terminal's own 16 colours everywhere |
 | `mono` | `mono` | bold, underline and reverse only. The full-screen console uses it under `NO_COLOR` |
+| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
 
 The files are in `crates/aspect-theme/themes/`.
 
@@ -77,7 +78,7 @@ Three places set the theme, from the user's own to the team's:
 
 | Setting | `config.json` | `config.axl` | Values | Default |
 |---|---|---|---|---|
-| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, or one of your own), or a variant (`aspect-light`) | `aspect` |
+| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, `christmas`, or one of your own), or a variant (`aspect-light`) | `aspect` |
 | Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
 | Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | The theme's icons | `theme.show_icons` | `select(show_icons = …)` | `true`: the console shows the theme's [icons](#icons-and-marks) under every layout but `agent`. `false`: under `emoji` alone. A run a coding agent starts shows none whatever this says | the theme's, else `false` |

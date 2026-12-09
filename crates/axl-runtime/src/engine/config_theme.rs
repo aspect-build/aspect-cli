@@ -87,7 +87,7 @@ fn object(value: Value, what: &str) -> anyhow::Result<serde_json::Map<String, se
 #[starlark_module]
 fn config_theme_methods(registry: &mut MethodsBuilder) {
     /// Pick the theme: `name`, a family (`aspect`, `high-contrast`,
-    /// `colorblind`, `ansi`, `mono`, or one defined with `define` or a
+    /// `colorblind`, `ansi`, `mono`, `christmas`, or one of `define`'s or a
     /// theme file) or a variant (`aspect-light`); `appearance`, `auto`,
     /// `light` or `dark`; `bazel_colors`, `theme` (Bazel's labels take the
     /// theme's colours) or `bazel` (Bazel's own); `show_icons`, whether the

@@ -2152,6 +2152,11 @@ mod tests {
         })))
     }
 
+    /// The built-in `christmas` theme's dark variant.
+    fn christmas() -> aspect_theme::Palette {
+        palette(aspect_theme::Theme::builtin("christmas-dark").unwrap())
+    }
+
     /// `preset` on Buildkite or not, drawing with `palette`'s glyphs.
     fn themed(preset: &str, buildkite: bool, palette: &aspect_theme::Palette) -> Console {
         console(preset, &Overrides::default(), buildkite).with_palette(palette)
@@ -3270,6 +3275,33 @@ mod tests {
             line.starts_with("Aspect CLI v"),
             "a template of its own keeps its line: {line:?}"
         );
+    }
+
+    /// The `christmas` theme under `full` and `emoji`, on a terminal: its
+    /// phase icons on the headings, its marks on the verdicts.
+    #[test]
+    fn christmas_under_full_and_emoji() {
+        let xmas = christmas();
+        let full = themed("full", false, &xmas);
+        assert_eq!(full.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            full.render(Slot::Verdict, verdict(false))
+                .starts_with("\n🎄 Passed test task")
+        );
+        assert_eq!(full.icon("lint").unwrap(), "📜 ");
+        // `emoji` is `full` with each phase's emoji: christmas's
+        // `show_icons` adds no second one.
+        let emoji = themed("emoji", false, &xmas);
+        assert_eq!(emoji.render(Slot::Phase, named_phase("")), "\n▸ 🧸 Build");
+        assert!(
+            emoji
+                .render(Slot::Verdict, verdict(true))
+                .starts_with("\n🪨 Failed test task")
+        );
+        let light = palette(aspect_theme::Theme::builtin("christmas-light").unwrap());
+        assert_eq!(xmas.theme().icons, light.theme().icons);
+        assert_eq!(xmas.theme().marks, light.theme().marks);
+        assert!(light.theme().show_icons);
     }
 
     #[test]

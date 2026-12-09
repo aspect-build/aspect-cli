@@ -1,0 +1,128 @@
+{
+  "name": "christmas-dark",
+  "family": "christmas",
+  "description": "A festive family's dark variant: star gold for Aspect's voice, holly green, tangerine and cranberry for outcomes, frost for routine text; festive icons and verdict marks shown under every layout but `agent`'s.",
+  "appearance": "dark",
+  "extends": "aspect-dark",
+  "show_icons": true,
+  "follow_terminal": [
+    "muted",
+    "subtle",
+    "success",
+    "warning",
+    "error",
+    "tip.important",
+    "selection",
+    "hover",
+    "input",
+    "chosen",
+    "cursor",
+    "search.match",
+    "accent",
+    "link",
+    "link.hover"
+  ],
+  "roles": {
+    "muted": {
+      "rgb": "#a9b7c6",
+      "256": 249,
+      "16": "default",
+      "ansi": "bright-black"
+    },
+    "subtle": {
+      "rgb": "#5f6b7a",
+      "256": 242,
+      "16": "bright-black"
+    },
+    "accent": {
+      "rgb": "#ffd25e",
+      "256": 221,
+      "16": "bright-yellow",
+      "ansi": "default"
+    },
+    "success": {
+      "rgb": "#4fd27c",
+      "256": 78,
+      "16": "green"
+    },
+    "warning": {
+      "rgb": "#ff9f4a",
+      "256": 215,
+      "16": "yellow"
+    },
+    "error": {
+      "rgb": "#ff5f6d",
+      "256": 203,
+      "16": "bright-red",
+      "ansi": "red"
+    },
+    "link.hover": {
+      "fg": {
+        "rgb": "#ffe08a",
+        "256": 229,
+        "16": "bright-yellow",
+        "ansi": "default"
+      },
+      "bold": true,
+      "underline": true
+    },
+    "selection": {
+      "bg": {
+        "rgb": "#5c4610",
+        "256": 58
+      },
+      "16": {
+        "reverse": true
+      }
+    },
+    "chosen": {
+      "bg": {
+        "rgb": "#3f3622",
+        "256": 239
+      },
+      "16": {
+        "reverse": true
+      }
+    },
+    "hover": {
+      "bg": {
+        "rgb": "#444b55",
+        "256": 241
+      },
+      "16": {
+        "underline": true
+      }
+    }
+  },
+  "icons": {
+    "task": "🎄",
+    "lint": "📜",
+    "release": "🎁",
+    "dependency": "🎀",
+    "fix": "🧝",
+    "reproduce": "🍪",
+    "phase.init": "🌟",
+    "phase.setup": "🧦",
+    "phase.detect": "🦌",
+    "phase.resolve": "📯",
+    "phase.build": "🧸",
+    "phase.test": "🎅",
+    "phase.lint": "🧤",
+    "phase.format": "🧹",
+    "phase.diff": "🧣",
+    "phase.apply": "🎊",
+    "phase.filter": "🍭",
+    "phase.archive": "🌲",
+    "phase.populate": "🔥",
+    "phase.checksum": "⭐",
+    "phase.record": "🎶",
+    "phase.run": "🛷",
+    "phase.deliver": "🚂"
+  },
+  "marks": {
+    "passed": "🎄",
+    "flagged": "🔔",
+    "failed": "🪨",
+    "cancelled": "⛄"
+  }
+}
