@@ -835,44 +835,87 @@ fn login_scopes(advertised: &[String]) -> Vec<String> {
     }
 }
 
-/// How long a discovery fetch may take before the CLI gives up and uses what it
-/// already has. Both fetches sit in front of an interactive login, and both have a
-/// working fallback, so a slow answer is worth less than a prompt one: without a
-/// bound, a black-holed host does not fail fast — it stalls on the OS connect
-/// timeout, which is minutes on macOS.
-const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// A client for the discovery fetches, bounded by [`DISCOVERY_TIMEOUT`]. Falls
-/// back to an unbounded client if one cannot be built, which cannot happen for a
-/// timeout-only config.
-fn discovery_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(DISCOVERY_TIMEOUT)
-        .build()
-        .unwrap_or_default()
+/// The client for auth requests. It has no timeout of its own: every request
+/// sets the one its caller can afford. That is [`DISCOVERY_TIMEOUT`] for a lookup
+/// that has a fallback, [`REFRESH_TIMEOUT`] or [`API_TOKEN_EXCHANGE_TIMEOUT`]
+/// inside Bazel's credential helper, and [`CODE_EXCHANGE_TIMEOUT`] for a user
+/// waiting on the last step of a login.
+///
+/// Building a client loads the system's root certificates, which no request
+/// timeout covers: about 0.1s on an idle machine, and over a second on a loaded
+/// one. So a flow that sends several requests builds one client and sends them
+/// all with it, which also lets those to one host share a connection.
+///
+/// Tests bypass proxies, so a proxy set on the host never stands between a test
+/// and its loopback server.
+fn auth_client() -> reqwest::Client {
+    let builder = reqwest::Client::builder();
+    let builder = if cfg!(test) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder.build().unwrap_or_default()
 }
+
+/// How long a lookup that has a fallback may take before the CLI gives up and
+/// uses what it already has: the discovery fetches, and the organization list.
+/// Each has a working fallback, so a slow answer is worth less than a prompt one:
+/// without a bound, a black-holed host does not fail fast; it stalls on the OS
+/// connect timeout, which is minutes on macOS.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long one request of a token refresh (the grant, or a tenant switch) may
 /// take. A refresh runs under the credential store's lock ([`renew_stored`]),
 /// so an unbounded request at a provider that stopped answering would hold
 /// every other caller on the machine for the OS connect timeout, minutes on
-/// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
-/// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
-/// fails with its own error rather than a killed helper. As much of that as
-/// allows a second to spare, for a token proxy in a busy deployment.
+/// macOS. The refresh as a whole is bounded by [`REFRESH_DEADLINE`]; this bound
+/// keeps one stalled request from taking all of it when the others were quick.
+/// Tests use 1s, so one against a stalled provider waits out its requests
+/// quickly.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
     Duration::from_secs(6)
 };
 
-/// A client for a token refresh's requests, bounded by [`REFRESH_TIMEOUT`].
-fn refresh_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(REFRESH_TIMEOUT)
-        .build()
-        .unwrap_or_default()
-}
+/// How long a whole token refresh may take ([`refresh_access_token`]): building
+/// its client, discovery, the grant, and any tenant restore. A refresh runs in
+/// Bazel's credential helper, which Bazel kills after
+/// `--credential_helper_timeout`, 10s by default, reporting only that the helper
+/// timed out. Within this deadline a stalled provider fails the refresh with its
+/// own error instead, and the 3s left cover the helper's start and its config and
+/// keychain reads on a loaded machine.
+///
+/// A caller queued on the store's lock behind a refresh waits at most this long
+/// and then uses the credential it renewed. When that refresh failed, the caller
+/// runs its own, and so can pass Bazel's limit.
+///
+/// Tests use 3.5s: room for a refresh against a loopback issuer on a loaded
+/// machine, and short of [`DISCOVERY_TIMEOUT`] plus [`REFRESH_TIMEOUT`], so a
+/// test can tell the deadline from the request timeouts.
+const REFRESH_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_millis(3500)
+} else {
+    Duration::from_secs(7)
+};
+
+/// How long the API-token exchange may take ([`exchange_api_token`]). CI's API
+/// token is exchanged in Bazel's credential helper, so the exchange gets the
+/// bound of one refresh request ([`REFRESH_TIMEOUT`]): with its client built
+/// first, it ends inside Bazel's default `--credential_helper_timeout` of 10s.
+const API_TOKEN_EXCHANGE_TIMEOUT: Duration = REFRESH_TIMEOUT;
+
+/// How long the login's code exchange may take ([`exchange_code`]). The user is
+/// at the terminal, having just approved the login in the browser, so a slow
+/// issuer is worth waiting for longer than a credential helper can; a stalled
+/// one ends the login with an error they can retry, rather than a hang. Tests
+/// use 1s.
+const CODE_EXCHANGE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(30)
+};
 
 /// Path of the discovery document a deployment serves (RFC 9728, OAuth 2.0
 /// Protected Resource Metadata). Both the remote-cache and BES edges serve it.
@@ -1099,7 +1142,12 @@ async fn probe_protected_resource(host: &str) -> Discovery {
         host.trim_end_matches('/'),
         PROTECTED_RESOURCE_PATH
     );
-    let resp = match discovery_client().get(&url).send().await {
+    let resp = match auth_client()
+        .get(&url)
+        .timeout(DISCOVERY_TIMEOUT)
+        .send()
+        .await
+    {
         Ok(resp) => resp,
         // A transport-level failure (DNS, connect, TLS, timeout): can't tell
         // whether it's a deployment, so report unreachable with a terse reason.
@@ -2535,6 +2583,8 @@ fn personal_token_pair(token: &str) -> Option<(&str, &str)> {
         .then_some((client_id, secret))
 }
 
+/// Exchange an API token's `client_id`/`secret` pair for a bearer at `env`'s
+/// tenant API, within [`API_TOKEN_EXCHANGE_TIMEOUT`].
 async fn exchange_api_token(
     client_id: &str,
     secret: &str,
@@ -2547,8 +2597,9 @@ async fn exchange_api_token(
         access_token: String,
     }
     let data: ApiTokenResponse = send_json(
-        reqwest::Client::new()
+        auth_client()
             .post(tenant_api_url(&env.domain, shape.exchange_path()))
+            .timeout(API_TOKEN_EXCHANGE_TIMEOUT)
             .json(&serde_json::json!({ "clientId": client_id, "secret": secret })),
         "API token exchange",
     )
@@ -2734,19 +2785,9 @@ impl TokenResponse {
     }
 }
 
-/// POST an `application/x-www-form-urlencoded` body to a token/exchange endpoint
-/// and deserialize the JSON response ([`send_json`]).
-async fn post_form<T: serde::de::DeserializeOwned>(
-    url: &str,
-    form: &[(&str, &str)],
-    what: &str,
-) -> anyhow::Result<T> {
-    send_json(reqwest::Client::new().post(url).form(form), what).await
-}
-
 /// Send `request` and deserialize its JSON body. Every failure names `what`: a
-/// transport error, a non-2xx status (with the body the server sent, which is
-/// where an IdP explains a refusal), or an unparseable body.
+/// timeout, another transport error, a non-2xx status (with the body the server
+/// sent, which is where an IdP explains a refusal), or an unparseable body.
 async fn send_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     what: &str,
@@ -2763,10 +2804,13 @@ async fn send_ok(
     request: reqwest::RequestBuilder,
     what: &str,
 ) -> anyhow::Result<reqwest::Response> {
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{what} request failed: {e}"))?;
+    let resp = request.send().await.map_err(|e| {
+        if e.is_timeout() {
+            anyhow::anyhow!("{what} request timed out")
+        } else {
+            anyhow::anyhow!("{what} request failed: {e}")
+        }
+    })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -2831,22 +2875,26 @@ impl HttpRefusal {
 /// Exchange an authorization `code` for tokens at `token_url` (PKCE — sends
 /// `code_verifier`, no client secret). The caller picks the bearer from the
 /// response (`id_token` for self-hosted edges, `access_token` for Aspect cloud).
+/// Sent with `client` within [`CODE_EXCHANGE_TIMEOUT`].
 async fn exchange_code(
+    client: &reqwest::Client,
     token_url: &str,
     client_id: &str,
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
 ) -> anyhow::Result<TokenResponse> {
-    post_form(
-        token_url,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", client_id),
-            ("code_verifier", code_verifier),
-        ],
+    send_json(
+        client
+            .post(token_url)
+            .timeout(CODE_EXCHANGE_TIMEOUT)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("code_verifier", code_verifier),
+            ]),
         "token exchange",
     )
     .await
@@ -2866,16 +2914,18 @@ struct OidcEndpoints {
 /// `{issuer}/oauth/{authorize,token}` when no discovery document is served. The
 /// discovery response's headers also identify the provider
 /// ([`IssuerKind::from_response_headers`]) whatever its status or body says; a
-/// request that gets no response at all leaves it [`IssuerKind::Oidc`].
-async fn resolve_oidc_endpoints(issuer: &str) -> OidcEndpoints {
+/// request that gets no response at all leaves it [`IssuerKind::Oidc`]. Sent
+/// with `client` within [`DISCOVERY_TIMEOUT`].
+async fn resolve_oidc_endpoints(client: &reqwest::Client, issuer: &str) -> OidcEndpoints {
     let issuer = issuer.trim_end_matches('/');
     #[derive(Deserialize)]
     struct Discovery {
         authorization_endpoint: String,
         token_endpoint: String,
     }
-    let Ok(resp) = discovery_client()
+    let Ok(resp) = client
         .get(format!("{issuer}/.well-known/openid-configuration"))
+        .timeout(DISCOVERY_TIMEOUT)
         .send()
         .await
     else {
@@ -3286,7 +3336,7 @@ fn build_login_session(
     let code_verifier = generate_code_verifier();
     let code_challenge = generate_code_challenge(&code_verifier);
     let state = login_state(&generate_code_verifier(), port);
-    let endpoints = block_on(resolve_oidc_endpoints(&env.domain));
+    let endpoints = block_on(resolve_oidc_endpoints(&auth_client(), &env.domain));
     let authorize_url = build_authorize_url(
         &endpoints.authorize,
         &env.client_id,
@@ -3363,7 +3413,27 @@ impl RefreshFailure {
 ///
 /// `owner` is the deployment `entry` is filed under ([`token_endpoint_owner`]),
 /// whose token endpoint a recorded one must be.
+///
+/// All of it, from building the client its requests share, runs within
+/// [`REFRESH_DEADLINE`], so it ends inside Bazel's credential-helper timeout
+/// however many requests it takes; past the deadline it fails.
 async fn refresh_access_token(
+    entry: &CredentialsEntry,
+    owner: Option<&Deployment>,
+) -> Result<CredentialsEntry, RefreshFailure> {
+    tokio::time::timeout(REFRESH_DEADLINE, refresh_with_new_client(entry, owner))
+        .await
+        .unwrap_or_else(|_| {
+            crate::trace!("refreshing the stored credential ran past {REFRESH_DEADLINE:?}");
+            Err(RefreshFailure::Failed(format!(
+                "the token refresh did not finish within {REFRESH_DEADLINE:?}"
+            )))
+        })
+}
+
+/// [`refresh_access_token`] without its deadline, its requests sent with one
+/// client built here.
+async fn refresh_with_new_client(
     entry: &CredentialsEntry,
     owner: Option<&Deployment>,
 ) -> Result<CredentialsEntry, RefreshFailure> {
@@ -3375,10 +3445,11 @@ async fn refresh_access_token(
     let recorded = entry
         .recorded_token_endpoint(owner)
         .map_err(RefreshFailure::TokenEndpoint)?;
-    let endpoints = resolve_oidc_endpoints(auth_domain).await;
+    let client = auth_client();
+    let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let issuer_kind = entry.issuer_kind.or(endpoints.issuer_kind);
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let mut refreshed = refresh_with_grant(entry, token_url, client_id)
+    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id)
         .await
         .map_err(failed)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
@@ -3389,7 +3460,8 @@ async fn refresh_access_token(
             });
         }
         refreshed =
-            restore_default_tenant(entry, refreshed, auth_domain, token_url, client_id).await?;
+            restore_default_tenant(&client, entry, refreshed, auth_domain, token_url, client_id)
+                .await?;
     }
     refreshed.issuer_kind = issuer_kind;
     Ok(refreshed)
@@ -3505,6 +3577,7 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 /// token. Gives up after [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a
 /// re-login rather than run against another organization.
 async fn restore_default_tenant(
+    client: &reqwest::Client,
     wanted: &CredentialsEntry,
     mut current: CredentialsEntry,
     auth_domain: &str,
@@ -3513,7 +3586,7 @@ async fn restore_default_tenant(
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let was = wanted.tenant_id.as_str();
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
-        match switch_and_refresh(&current, was, auth_domain, token_url, client_id).await {
+        match switch_and_refresh(client, &current, was, auth_domain, token_url, client_id).await {
             Ok(restored) if restored.tenant_id == was => return Ok(restored),
             Ok(minted) => {
                 crate::trace!(
@@ -3547,8 +3620,10 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
 
 /// The standard OAuth refresh grant against `token_url`: the issuer's token
 /// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
-/// login recorded ([`CredentialsEntry::recorded_token_endpoint`]).
+/// login recorded ([`CredentialsEntry::recorded_token_endpoint`]). Sent with
+/// `client` within [`REFRESH_TIMEOUT`].
 async fn refresh_with_grant(
+    client: &reqwest::Client,
     entry: &CredentialsEntry,
     token_url: &str,
     client_id: &str,
@@ -3559,7 +3634,7 @@ async fn refresh_with_grant(
         ("client_id", client_id),
     ];
     let token_resp: TokenResponse = send_json(
-        refresh_client().post(token_url).form(&form),
+        client.post(token_url).timeout(REFRESH_TIMEOUT).form(&form),
         "token refresh",
     )
     .await?;
@@ -3569,15 +3644,18 @@ async fn refresh_with_grant(
 /// Set the user's default tenant at the issuer, the one its login and refresh
 /// grants mint for from now on. What the provider's tenant-switch SDK call does,
 /// and what a web session's organization switcher does; every client of this
-/// user picks it up on its next login or refresh.
+/// user picks it up on its next login or refresh. Sent with `client` within
+/// [`REFRESH_TIMEOUT`].
 async fn set_default_tenant(
+    client: &reqwest::Client,
     auth_domain: &str,
     bearer: &str,
     tenant_id: &str,
 ) -> anyhow::Result<()> {
     send_ok(
-        refresh_client()
+        client
             .put(tenant_api_url(auth_domain, TENANT_API_SWITCH_PATH))
+            .timeout(REFRESH_TIMEOUT)
             .bearer_auth(bearer)
             .json(&serde_json::json!({ "tenantId": tenant_id })),
         "setting the default organization",
@@ -3590,14 +3668,15 @@ async fn set_default_tenant(
 /// refresh grant, which now mints for it. The caller checks the result's tenant:
 /// the default can move again between the two calls.
 async fn switch_and_refresh(
+    client: &reqwest::Client,
     current: &CredentialsEntry,
     tenant_id: &str,
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
 ) -> anyhow::Result<CredentialsEntry> {
-    set_default_tenant(auth_domain, &current.access_token, tenant_id).await?;
-    refresh_with_grant(current, token_url, client_id).await
+    set_default_tenant(client, auth_domain, &current.access_token, tenant_id).await?;
+    refresh_with_grant(client, current, token_url, client_id).await
 }
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
@@ -3616,9 +3695,11 @@ async fn select_tenant(
     let recorded = entry
         .recorded_token_endpoint(owner)
         .map_err(|why| anyhow::anyhow!("the stored session cannot be refreshed: {why}"))?;
-    let endpoints = resolve_oidc_endpoints(auth_domain).await;
+    let client = auth_client();
+    let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let refreshed = switch_and_refresh(entry, tenant_id, auth_domain, token_url, client_id).await?;
+    let refreshed =
+        switch_and_refresh(&client, entry, tenant_id, auth_domain, token_url, client_id).await?;
     if refreshed.tenant_id != tenant_id {
         return Err(anyhow::anyhow!(
             "the issuer minted a token for organization {} instead",
@@ -4041,7 +4122,7 @@ async fn list_organizations(entry: &CredentialsEntry) -> Vec<Organization> {
 }
 
 /// Every tenant the bearer's user belongs to, from the tenant API's tenants
-/// endpoint.
+/// endpoint, within [`DISCOVERY_TIMEOUT`].
 async fn fetch_tenants(auth_domain: &str, bearer: &str) -> anyhow::Result<Vec<Organization>> {
     #[derive(Deserialize)]
     struct Tenant {
@@ -4056,8 +4137,9 @@ async fn fetch_tenants(auth_domain: &str, bearer: &str) -> anyhow::Result<Vec<Or
         tenants: Vec<Tenant>,
     }
     let tenants: Tenants = send_json(
-        discovery_client()
+        auth_client()
             .get(tenant_api_url(auth_domain, TENANT_API_TENANTS_PATH))
+            .timeout(DISCOVERY_TIMEOUT)
             .bearer_auth(bearer),
         "listing organizations",
     )
@@ -4140,8 +4222,10 @@ impl AuthSessionInner {
         if !callback_state_matches(&self.expected_state, state.as_deref(), require_state) {
             return Err(anyhow::anyhow!("callback state did not match"));
         }
-        let endpoints = resolve_oidc_endpoints(&self.env.domain).await;
+        let client = auth_client();
+        let endpoints = resolve_oidc_endpoints(&client, &self.env.domain).await;
         let token_resp = exchange_code(
+            &client,
             self.env.login_token_endpoint().unwrap_or(&endpoints.token),
             &self.env.client_id,
             &self.redirect_uri,
@@ -9114,29 +9198,221 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_provider_that_stops_answering_fails_the_refresh_in_bounded_time() {
-        // The refresh runs under the store's lock: an unbounded request would hold
-        // every other caller on the machine until the OS gave up on it.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            let mut held = Vec::new();
-            for stream in listener.incoming().take(2) {
-                held.push(stream);
+    /// A loopback server that accepts connections and never answers, holding each
+    /// open until it is dropped at the end of the test. With `answer_discovery` it
+    /// answers OIDC discovery 404 first, so a refresh goes on to its grant.
+    struct StalledServer {
+        address: std::net::SocketAddr,
+        _running: std::sync::mpsc::Sender<()>,
+    }
+
+    impl StalledServer {
+        fn start(answer_discovery: bool) -> Self {
+            use std::io::Write;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let (running, test_ended) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                loop {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            if answer_discovery
+                                && MockIssuer::read_request(&mut stream).path
+                                    == "/.well-known/openid-configuration"
+                            {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                            held.push(stream);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                                test_ended.recv_timeout(Duration::from_millis(10))
+                            {
+                                return;
+                            }
+                        }
+                        Err(e) => panic!("accepting a connection failed: {e}"),
+                    }
+                }
+            });
+            StalledServer {
+                address,
+                _running: running,
             }
-            std::thread::sleep(Duration::from_secs(30));
-        });
-        let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
+        }
 
+        fn url(&self) -> String {
+            format!("http://{}", self.address)
+        }
+    }
+
+    /// What a call against a [`StalledServer`] may take beyond its own bound: the
+    /// work no timeout covers, mostly building its client, which loads the
+    /// system's root certificates and takes over a second on a machine loaded by
+    /// the whole suite.
+    const STALL_SLACK: Duration = Duration::from_secs(5);
+
+    /// Run `call`, which talks to a [`StalledServer`], and return its output and
+    /// how long it took. It must end within `bound` plus [`STALL_SLACK`]: the
+    /// server never answers, so a call missing its timeout fails the test here
+    /// rather than hanging it.
+    fn run_stalled<T>(
+        bound: Duration,
+        call: impl std::future::Future<Output = T>,
+    ) -> (T, Duration) {
+        let limit = bound + STALL_SLACK;
         let started = Instant::now();
-        let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
-            .unwrap_err();
+        let output = current_thread_runtime()
+            .block_on(async { tokio::time::timeout(limit, call).await })
+            .unwrap_or_else(|_| panic!("the call did not end within {limit:?}"));
+        (output, started.elapsed())
+    }
 
-        assert!(matches!(failure, RefreshFailure::Failed(_)), "{failure:?}");
-        let bound = DISCOVERY_TIMEOUT + REFRESH_TIMEOUT + Duration::from_secs(2);
-        assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+    /// A refresh against a provider that accepts connections and never answers
+    /// fails at [`REFRESH_DEADLINE`], short of its requests' own timeouts. The
+    /// refresh runs under the store's lock and in Bazel's credential helper, so it
+    /// must end on its own, and before Bazel kills the helper.
+    #[test]
+    fn a_provider_that_stops_answering_fails_the_refresh_at_its_deadline() {
+        let provider = StalledServer::start(false);
+        let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+
+        let (failure, elapsed) = run_stalled(REFRESH_DEADLINE, refresh_access_token(&entry, None));
+
+        let Err(RefreshFailure::Failed(why)) = failure else {
+            panic!("expected a plain failure, got {failure:?}");
+        };
+        assert_eq!(
+            why,
+            format!("the token refresh did not finish within {REFRESH_DEADLINE:?}")
+        );
+        assert!(elapsed >= REFRESH_DEADLINE, "took {elapsed:?}");
+    }
+
+    /// A grant that never answers, after a prompt discovery, fails at
+    /// [`REFRESH_TIMEOUT`] rather than taking the rest of the deadline.
+    #[test]
+    fn a_grant_that_stops_answering_fails_at_the_request_timeout() {
+        let provider = StalledServer::start(true);
+        let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+
+        let (failure, elapsed) = run_stalled(REFRESH_DEADLINE, refresh_access_token(&entry, None));
+
+        let Err(RefreshFailure::Failed(why)) = failure else {
+            panic!("expected a plain failure, got {failure:?}");
+        };
+        assert_eq!(why, "token refresh request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_tenant_switch_that_stops_answering_fails_at_the_request_timeout() {
+        let provider = StalledServer::start(false);
+
+        let (result, elapsed) = run_stalled(
+            REFRESH_TIMEOUT,
+            set_default_tenant(&auth_client(), &provider.url(), "bearer", "t2"),
+        );
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "setting the default organization request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// The exchange of CI's API token runs in Bazel's credential helper, so an
+    /// issuer that stops answering must fail it inside Bazel's limit.
+    #[test]
+    fn an_api_token_exchange_that_stops_answering_fails_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+        let env = AuthEnv {
+            domain: issuer.url(),
+            client_id: "client".to_string(),
+            scopes: Vec::new(),
+            authorize_params: BTreeMap::new(),
+            token_endpoint: Ok(None),
+        };
+
+        let (result, elapsed) = run_stalled(
+            API_TOKEN_EXCHANGE_TIMEOUT,
+            exchange_api_token("client-id", "secret", ApiTokenShape::Bare, &env),
+        );
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "API token exchange request timed out");
+        assert!(elapsed >= API_TOKEN_EXCHANGE_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_code_exchange_that_stops_answering_fails_the_login_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (result, elapsed) = run_stalled(
+            CODE_EXCHANGE_TIMEOUT,
+            exchange_code(
+                &auth_client(),
+                &format!("{}/oauth/token", issuer.url()),
+                "client-id",
+                "http://localhost/callback",
+                "code",
+                "verifier",
+            ),
+        );
+
+        let error = result.err().unwrap().to_string();
+        assert_eq!(error, "token exchange request timed out");
+        assert!(elapsed >= CODE_EXCHANGE_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// Discovery that never answers falls back to the conventional endpoints at
+    /// [`DISCOVERY_TIMEOUT`].
+    #[test]
+    fn a_discovery_that_stops_answering_falls_back_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (endpoints, elapsed) = run_stalled(
+            DISCOVERY_TIMEOUT,
+            resolve_oidc_endpoints(&auth_client(), &issuer.url()),
+        );
+
+        assert_eq!(endpoints.token, format!("{}/oauth/token", issuer.url()));
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn an_organization_list_that_stops_answering_fails_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (result, elapsed) =
+            run_stalled(DISCOVERY_TIMEOUT, fetch_tenants(&issuer.url(), "bearer"));
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "listing organizations request timed out");
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// The protected-resource probe goes over https, so against a server that never
+    /// answers it stalls in the TLS handshake, which its timeout covers too.
+    #[test]
+    fn a_protected_resource_probe_that_stops_answering_is_unreachable_at_its_timeout() {
+        let host = StalledServer::start(false);
+
+        let (discovery, elapsed) = run_stalled(
+            DISCOVERY_TIMEOUT,
+            probe_protected_resource(&host.address.to_string()),
+        );
+
+        let Discovery::Unreachable(why) = discovery else {
+            panic!("expected the host to be unreachable");
+        };
+        assert_eq!(why, "connection timed out");
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
     }
 
     #[test]
@@ -9164,9 +9440,10 @@ mod tests {
     fn a_refusal_names_the_call_with_its_status_and_body() {
         let issuer = MockIssuer::start(1, |_| (401, r#"{"errors":["invalid_grant"]}"#.into()));
         let error = current_thread_runtime()
-            .block_on(post_form::<serde_json::Value>(
-                &format!("{}/oauth/token", issuer.url()),
-                &[("grant_type", "refresh_token")],
+            .block_on(send_json::<serde_json::Value>(
+                auth_client()
+                    .post(format!("{}/oauth/token", issuer.url()))
+                    .form(&[("grant_type", "refresh_token")]),
                 "token refresh",
             ))
             .unwrap_err()
