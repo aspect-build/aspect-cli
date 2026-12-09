@@ -571,14 +571,17 @@ impl Library {
 /// with a warning that starts with `label` (the theme, or the source of an
 /// override).
 ///
-/// The level settles the same whatever the order of its keys. Of the roles
-/// that do not resolve, those that still would not with every other one
-/// given back its inherited value give way first, at once; a role that
-/// failed only through one of them is checked again with it given back, so
-/// a reference to a role the same level broke follows that role's inherited
-/// value (`{"go.a": "@go.b", "go.b": "@nope"}` over `{"go.b": 46}` is 46
-/// for both). Of roles that fail only through one another (a cycle), the
-/// first by name gives way, which mends the rest. Each role gives way
+/// The level settles the same whatever the order of its keys. A role given
+/// back takes its inherited value or, with none, is not there at all, as if
+/// never set. Of the roles that do not resolve, those that still would not
+/// with every other one that has a value below given it back give way
+/// first, at once; a role that failed only through one of them is checked
+/// again with it given back, so
+/// a reference to a role the same level broke follows that role's
+/// inherited value (`{"go.a": "@go.b", "go.b": "@nope"}` over
+/// `{"go.b": 46}` is 46 for both), and breaks where it has none. Of roles
+/// that fail only through one another, each with a value below (a cycle),
+/// the first by name gives way, which mends the rest. Each role gives way
 /// once, with one warning.
 fn overlay(
     label: &str,
@@ -612,11 +615,15 @@ fn overlay(
             )),
         }
     }
+    // A role given back takes its inherited value, or is none at all, as if
+    // never set, so a reference to it breaks too.
     let given_back = |roles: &BTreeMap<String, RoleSpec>, give: &[&String]| {
         let mut roles = roles.clone();
         for role in give {
-            let spec = inherited.get(*role).cloned().unwrap_or(RoleSpec::None);
-            roles.insert((*role).clone(), spec);
+            match inherited.get(*role) {
+                Some(spec) => roles.insert((*role).clone(), spec.clone()),
+                None => roles.remove(*role),
+            };
         }
         roles
     };
@@ -625,13 +632,19 @@ fn overlay(
         if broken.is_empty() {
             break;
         }
-        // Broken in its own right: still, with every other one given back.
+        // Broken in its own right: still, with every other one that has a
+        // value below given it back (one with none stays as laid: it may yet
+        // be mended, and only then could a reference to it resolve).
         let own: Vec<&String> = broken
             .iter()
             .copied()
             .filter(|role| {
-                let others: Vec<&String> = broken.iter().copied().filter(|o| o != role).collect();
-                check(&given_back(&out, &others), role).is_err()
+                let mendable: Vec<&String> = broken
+                    .iter()
+                    .copied()
+                    .filter(|o| o != role && inherited.contains_key(*o))
+                    .collect();
+                check(&given_back(&out, &mendable), role).is_err()
             })
             .collect();
         // A cycle alone is left: its first role by name gives way, which
@@ -1288,30 +1301,45 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// removing a lower layer's bucket value of it, as it lays over that; and
 /// a value `select` would not take left out, so the one below stands: no
 /// role, a bad value, or a reference to a role that is none of the
-/// theme's and that no layer so far (this one's flat roles included) sets.
-/// A role a layer sets, to a reference that is broken too, is there to
-/// refer to: `select` gives it back its inherited value, or none, and the
-/// references to it follow (`overlay`'s settling). Two corners may settle
-/// differently laid at once than in turn, and this follows neither: a
-/// reference through a bucket's role, and roles that name each other in a
-/// cycle.
+/// theme's and that no layer so far (this one's flat roles included) sets
+/// to a value it takes, counting a reference that reaches one. A role a
+/// layer sets to a broken reference keeps the value below it, or is none
+/// at all, so a reference to it reaches it only when there is one below
+/// (`overlay`'s settling). Two corners may settle differently laid at once
+/// than in turn, and this follows neither: a reference through a bucket's
+/// role, and roles that name each other in a cycle.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {
     let known = role_names();
     let is_bucket = |key: &str| key == "dark" || key == "light";
     let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
-    // The roles set flat so far to a value that parses, which `select`
-    // lays and keeps, or gives back: a reference to one reaches it.
+    // The roles set flat so far to a value `select` takes: a colour or
+    // style, or a reference that reaches a theme's role or one of these.
     let mut set: Vec<String> = Vec::new();
     let mut out = serde_json::Map::new();
     for roles in layers {
         let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
-        set.extend(
-            flat()
-                .filter(|(role, value)| named(role) && RoleSpec::parse(value).is_ok())
-                .map(|(role, _)| role.clone()),
-        );
+        loop {
+            let found: Vec<String> = flat()
+                .filter(|(role, value)| {
+                    named(role)
+                        && !set.contains(role)
+                        && match RoleSpec::parse(value) {
+                            Ok(RoleSpec::Ref(target)) => {
+                                known.contains(&target) || set.contains(&target)
+                            }
+                            Ok(_) => true,
+                            Err(_) => false,
+                        }
+                })
+                .map(|(role, _)| role.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            set.extend(found);
+        }
         let taken = |role: &str, value: &Value| {
             named(role)
                 && match RoleSpec::parse(value) {

@@ -201,7 +201,9 @@ and the role keeps its parent's value. A misspelt role gets a "did you mean".
 The order of the roles in a file or call never changes the outcome: a role
 that refers to one the same file breaks follows that role's kept value, with
 one warning, for the broken role alone (`{"go.a": "@go.b", "go.b": "@nope"}`
-over a `go.b` of `46` is `46` for both).
+over a `go.b` of `46` is `46` for both). A broken role with no value below it
+is not there at all, as if never set, so a reference to it breaks too, and
+that role keeps its own value below.
 
 ## Roles
 

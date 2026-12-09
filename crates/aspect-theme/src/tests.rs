@@ -258,14 +258,16 @@ fn a_reference_cycle_or_dangling_reference_falls_back_to_the_parent() {
     assert_eq!(params(&t, "muted", 256), "38;5;247");
 }
 
+/// New roles in a cycle, with nothing below either, each give way: one
+/// given back is none at all, so a reference to it breaks too.
 #[test]
-fn a_cycle_among_new_roles_breaks_once() {
+fn a_cycle_among_new_roles_gives_each_way() {
     let lib = library(json!({"t": {"extends": "aspect-dark", "roles": {
         "go.a": "@go.b",
         "go.b": "@go.a",
     }}}));
     let t = lib.load("t").unwrap();
-    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
     assert_eq!(params(&t, "go.a", 256), "");
     assert_eq!(params(&t, "go.b", 256), "");
 }
@@ -1175,10 +1177,10 @@ fn merged_roles_merge_each_appearance_role_by_role() {
 fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
     // Plugin roles set flat alone, so their references make no cycle and
-    // run through no bucket: `go.target` to a colour or a reference to a
-    // theme's role, `go.cmd` to anything (a broken reference, and
-    // `@go.target` before a layer sets it, among it), and `go.chain` to
-    // `@go.cmd`, so a reference may reach a theme's role three steps on.
+    // run through no bucket: `go.target` to anything but itself, `go.cmd`
+    // to anything (a broken reference, and `@go.target` before a layer sets
+    // it, among it), and `go.chain` to `@go.cmd`, so a reference may reach
+    // a theme's role three steps on, or break across layers.
     let roles = [
         "error",
         "accent",
@@ -1223,12 +1225,10 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     continue;
                 }
                 if role == "go.target" {
-                    // A reference it may take reaches a theme's role: no
-                    // cycle, no broken link.
-                    if value
-                        .as_str()
-                        .is_none_or(|v| v != "@go.target" && v != "@notarole")
-                    {
+                    // Anything but itself (no cycle): a broken reference
+                    // among it, which a higher layer's references to it
+                    // must then break over.
+                    if value != json!("@go.target") {
                         map.insert(role.into(), value);
                     }
                     continue;
@@ -1356,4 +1356,39 @@ fn a_chain_whose_middle_breaks_stands() {
             assert_eq!(params(&b, role, 256), "38;5;46", "{role}: {merged:?}");
         }
     }
+}
+
+/// A reference to a role a lower layer had to give back with nothing below
+/// it breaks, as a reference to a role never set does: the theme's value
+/// stands, in `select` over the layers and over `merged_roles` alike.
+#[test]
+fn a_reference_to_a_role_given_back_to_nothing_breaks() {
+    let lib = Library::default();
+    let layers = [
+        json!({"go.target": "@notarole"}),
+        json!({"error": "@go.target"}),
+    ];
+    let separate: Vec<Layer> = layers
+        .iter()
+        .rev()
+        .map(|r| layer("l", None, r.clone()))
+        .collect();
+    let merged = merged_roles(layers.iter().map(|v| v.as_object().unwrap()));
+    assert_eq!(Value::Object(merged.clone()), json!({}));
+    let theme = select(None, &[], &lib, &mut || DARK);
+    let a = select(None, &separate, &lib, &mut || DARK);
+    let b = select(
+        None,
+        &[layer("l", None, Value::Object(merged))],
+        &lib,
+        &mut || DARK,
+    );
+    assert_eq!(
+        params(&a, "error", 256),
+        params(&theme, "error", 256),
+        "{:?}",
+        a.warnings
+    );
+    assert_eq!(params(&b, "error", 256), params(&theme, "error", 256));
+    assert_eq!(params(&a, "go.target", 256), "");
 }
