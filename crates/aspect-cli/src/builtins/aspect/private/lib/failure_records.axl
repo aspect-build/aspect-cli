@@ -834,7 +834,7 @@ def bep_progress(text: str) -> tuple | None:
     return last
 
 def build_outcome(inv: dict) -> str:
-    """What a finished build's `BuildFinished` says that ✔/✗ cannot:
+    """What a finished build's `BuildFinished` says that ✓/✗ cannot:
     `interrupted`, `ended without a result` without one, else nothing."""
     finished = inv.get("build_finished")
     if finished == None:

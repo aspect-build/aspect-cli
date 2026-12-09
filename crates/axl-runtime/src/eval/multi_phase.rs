@@ -16,6 +16,7 @@ use crate::diag;
 use crate::engine::arguments::Arguments;
 use crate::engine::bazel::{Bazel, ClaimCheck};
 use crate::engine::cancellation::Signals;
+use crate::engine::cell_width;
 use crate::engine::config_context::ConfigContext;
 use crate::engine::console as console_value;
 use crate::engine::feature::{Feature, FeatureLike, FrozenFeature};
@@ -967,6 +968,10 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .map_err(|e| EvalError::UnknownError(anyhow!(e)))?,
         };
         let console = console.with_palette(&self.loader.env.theme.get());
+        self.loader.env.builtin_marks.store(
+            console.preset() == crate::console::AGENT_PRESET,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         diag::set_verbose(console.verbosity());
         Ok(Arc::new(console))
     }
@@ -1334,6 +1339,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         let cancelled = outcome.cancelled(root_cancelled);
         let label = task_label(&task_group, &task_kind, &task_name, task_name_meaningful);
         let verdict = Verdict::pick(
+            &console,
             outcome.exit_code,
             outcome.flagged,
             cancelled,
@@ -1385,7 +1391,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                 .expect("task_info_val downcasts to TaskInfo");
             let held = crate::engine::reader_wait().saturating_sub(reader_before);
             let elapsed = info.started_at.elapsed().saturating_sub(held);
-            let phases = info.phases.borrow().clone();
+            let phases = themed_phases(&console, &info.phases.borrow());
             console.set_closing_context(
                 Closing {
                     verdict: &verdict,
@@ -1395,6 +1401,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                     exit_code: outcome.exit_code,
                     exit: &exit_suffix,
                     conclusion: &outcome.text,
+                    icons: console.theme_shows_icons(),
                 }
                 .context(elapsed, &phases, timing),
             );
@@ -1416,7 +1423,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             let held = crate::engine::reader_wait().saturating_sub(reader_before);
             (
                 info.started_at.elapsed().saturating_sub(held),
-                info.phases.borrow().clone(),
+                themed_phases(&console, &info.phases.borrow()),
             )
         };
         if let Ending::Failed(e) = ending {
@@ -1458,6 +1465,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             exit_code,
             exit: &exit_suffix,
             conclusion: &conclusion,
+            icons: console.theme_shows_icons(),
         }
         .context(elapsed, &phases, timing);
         console.emit(Slot::Verdict, context);
@@ -1575,8 +1583,9 @@ struct Verdict<'a> {
     /// key of the verdict and outcome context, for a user's template; no
     /// built-in preset prints it.
     bk_shortcode: &'a str,
-    /// The verdict's text glyph, the `glyph` key: `✓` passed or flagged, `✗`
-    /// failed, `■` cancelled, as the built-in presets draw it.
+    /// The verdict's mark, the `glyph` key: `✓` passed or flagged, `✗`
+    /// failed, `■` cancelled, or the theme's ([`Console::plain_mark`]), as the
+    /// built-in presets draw it.
     glyph: &'a str,
     verb: &'a str,
     /// The escape opening the verdict's `label.*` role. Empty when the console's
@@ -1585,15 +1594,9 @@ struct Verdict<'a> {
     color: &'a str,
 }
 
-/// The glyph of `verdict` ([`crate::console::verdict_mark`]).
-fn mark(verdict: &str) -> &'static str {
-    crate::console::verdict_mark(verdict)
-        .expect("a built-in verdict")
-        .0
-}
-
 impl<'a> Verdict<'a> {
     fn pick(
+        console: &'a Console,
         exit_code: Option<u8>,
         flagged: bool,
         cancelled: bool,
@@ -1610,7 +1613,7 @@ impl<'a> Verdict<'a> {
             return Self {
                 name,
                 bk_shortcode: ":no_entry:",
-                glyph: mark("cancelled"),
+                glyph: console.plain_mark("cancelled"),
                 verb: "Cancelled",
                 color: warning_style,
             };
@@ -1619,21 +1622,21 @@ impl<'a> Verdict<'a> {
             "passed" => Self {
                 name,
                 bk_shortcode: ":white_check_mark:",
-                glyph: mark("passed"),
+                glyph: console.plain_mark("passed"),
                 verb: "Passed",
                 color: success_style,
             },
             "flagged" => Self {
                 name,
                 bk_shortcode: ":warning:",
-                glyph: mark("flagged"),
+                glyph: console.plain_mark("flagged"),
                 verb: "Flagged",
                 color: warning_style,
             },
             _ => Self {
                 name,
                 bk_shortcode: ":x:",
-                glyph: mark("failed"),
+                glyph: console.plain_mark("failed"),
                 verb: "Failed",
                 color: error_style,
             },
@@ -1652,6 +1655,9 @@ struct Closing<'a> {
     exit_code: Option<u8>,
     exit: &'a str,
     conclusion: &'a str,
+    /// Whether `timings` leads each phase with its emoji: the theme shows
+    /// icons ([`Console::theme_shows_icons`]).
+    icons: bool,
 }
 
 impl Closing<'_> {
@@ -1665,6 +1671,12 @@ impl Closing<'_> {
     ) -> minijinja::Value {
         let failed = matches!(self.exit_code, Some(code) if code != 0);
         let plain_breakdown = render_phase_breakdown(phases, timing, failed, self.cancelled, false);
+        let breakdown = render_phase_breakdown(phases, timing, failed, self.cancelled, true);
+        let timings = if self.icons {
+            &breakdown
+        } else {
+            &plain_breakdown
+        };
         minijinja::context! {
             verdict => self.verdict.name,
             cancelled => self.cancelled,
@@ -1680,12 +1692,26 @@ impl Closing<'_> {
             elapsed_ms => elapsed.as_millis() as u64,
             timing => render_timing_segment(timing, elapsed),
             conclusion => self.conclusion,
-            breakdown => render_phase_breakdown(phases, timing, failed, self.cancelled, true),
-            timings => dotted(&plain_breakdown),
+            breakdown => &breakdown,
+            timings => dotted(timings),
             plain_breakdown => plain_breakdown,
             phases => phases.iter().map(phase_context).collect::<Vec<_>>(),
         }
     }
+}
+
+/// `phases` with each one's emoji as `console` shows it: the theme's
+/// `phase.<id>` icon, else the phase's own ([`Console::phase_emoji`]).
+fn themed_phases(console: &Console, phases: &[PhaseRecord]) -> Vec<PhaseRecord> {
+    phases
+        .iter()
+        .map(|p| PhaseRecord {
+            emoji: console
+                .phase_emoji(&p.name, &p.retry_of, &p.emoji)
+                .to_owned(),
+            ..p.clone()
+        })
+        .collect()
 }
 
 /// A phase's display label: its `display_name`, else its title-cased name.
@@ -1856,8 +1882,8 @@ fn render_phase_breakdown(
     if visible.is_empty() {
         return String::new();
     }
-    // The Detailed branch aligns columns by `display_width` (which counts the
-    // emoji as two cells); Short mode has no columns.
+    // The Detailed branch aligns columns by the cells a terminal draws each
+    // label in (`cell_width`); Short mode has no columns.
     let phase_label = |p: &PhaseRecord| -> String {
         let name = phase_title(p);
         if !emoji || p.emoji.is_empty() {
@@ -1883,12 +1909,11 @@ fn render_phase_breakdown(
             format!(" — {}", parts.join(" · "))
         }
         TimingMode::Detailed => {
-            // Pad the label column to align the duration column. Widths are
-            // in terminal display cells (see `display_width`) — the phase
-            // emoji renders two cells wide but is one codepoint, so a naive
-            // char or byte count would misalign rows with vs without emoji.
+            // Pad the label column to align the duration column, by terminal
+            // cells: a phase's emoji or a theme's icon is one or two cells
+            // whatever its code point count.
             let labels: Vec<String> = visible.iter().map(|p| phase_label(p)).collect();
-            let name_w = labels.iter().map(|s| display_width(s)).max().unwrap_or(0);
+            let name_w = labels.iter().map(|s| cell_width(s)).max().unwrap_or(0);
             let dur_strs: Vec<String> = visible
                 .iter()
                 .map(|p| format_duration(p.duration))
@@ -1906,7 +1931,7 @@ fn render_phase_breakdown(
                 } else {
                     String::new()
                 };
-                let pad = name_w.saturating_sub(display_width(label));
+                let pad = name_w.saturating_sub(cell_width(label));
                 out.push_str(&format!(
                     "\n    {}{}  {:>dw$}  {}{}",
                     label,
@@ -1948,38 +1973,14 @@ fn titlecase(s: &str) -> String {
     }
 }
 
-/// Terminal display width of `s`, in cells, for column alignment.
-///
-/// Phase labels are `<emoji> <ascii-name>` or a bare ASCII name. ASCII is
-/// one cell; the variation selector U+FE0F is zero-width; every other
-/// (non-ASCII) char — i.e. the phase emoji — counts as two cells. This
-/// avoids a full Unicode width table.
-///
-/// The two-cell assumption holds only because every phase emoji is one that
-/// terminals render double-width: a single astral codepoint (`🔨` U+1F528
-/// and friends) or a BMP symbol with default *emoji* presentation (`✨`
-/// U+2728). It would mis-measure a symbol with default *text* presentation
-/// — e.g. the gear U+2699 or warning U+26A0, which render one cell even with
-/// a U+FE0F selector in many terminals — so phase emoji must be chosen from
-/// the double-width set (see the `Phase(emoji=…)` call sites). The U+FE0F
-/// case is handled as zero-width defensively; no current phase emoji uses it.
-fn display_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| match c {
-            '\u{FE0F}' => 0,
-            c if c.is_ascii() => 1,
-            _ => 2,
-        })
-        .sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        AXL_BUILTIN_MODULE_NAME, ModuleEnv, MultiPhaseEval, TimingMode, display_width,
-        format_duration, render_phase_breakdown, render_timing_segment, task_label_for,
+        AXL_BUILTIN_MODULE_NAME, ModuleEnv, MultiPhaseEval, TimingMode, format_duration,
+        render_phase_breakdown, render_timing_segment, task_label_for,
     };
     use crate::engine::arguments::Arguments;
+    use crate::engine::cell_width;
     use crate::engine::passthrough;
     use crate::engine::task::Registration;
     use crate::engine::task_info::PhaseRecord;
@@ -2170,6 +2171,7 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
             interrupted: false,
             emoji: emoji.to_string(),
             display_name: String::new(),
+            retry_of: String::new(),
         }
     }
 
@@ -2262,32 +2264,70 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
         );
     }
 
+    /// The verdict's breakdown draws the theme's icon for a phase's id, and
+    /// for a retry with none of its own, the icon of the phase it retries.
     #[test]
-    fn display_width_counts_emoji_as_two_ascii_as_one() {
-        assert_eq!(display_width("Setup"), 5);
-        assert_eq!(display_width("🔨 Build"), 8); // astral emoji 2 + " " + "Build"
-        assert_eq!(display_width("🔧 Setup"), 8); // wrench (astral) 2 + 1 + 5
-        assert_eq!(display_width("✨ Format"), 9); // default-emoji BMP 2 + 1 + 6
-        // VS16 is handled as zero-width (defensive; no phase emoji uses it).
-        assert_eq!(display_width("x\u{FE0F}"), 1);
+    fn themed_phases_take_a_retried_phases_icon() {
+        let library = aspect_theme::Library {
+            config: [(
+                "t".to_owned(),
+                serde_json::json!({"extends": "aspect-dark", "icons": {"phase.build": "🎁"}}),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let palette = aspect_theme::Palette::new(library.load("t").unwrap(), None, false);
+        let identity = crate::console::TaskIdentity {
+            kind: "t".into(),
+            group: vec![],
+            name: "t".into(),
+            path: "t".into(),
+        };
+        let console = crate::console::Console::bare(identity, crate::console::Host::default())
+            .with_palette(&palette);
+        let retry = PhaseRecord {
+            retry_of: "build".into(),
+            ..phase("build_retry_2", "🔨", 1)
+        };
+        let themed = super::themed_phases(
+            &console,
+            &[phase("build", "🔨", 1), retry, phase("test", "🧪", 1)],
+        );
+        let emoji: Vec<&str> = themed.iter().map(|p| p.emoji.as_str()).collect();
+        assert_eq!(emoji, ["🎁", "🎁", "🧪"]);
     }
 
-    /// Re-derives the expected cell width with the same FE0F/ascii/wide model
-    /// as `display_width`, but separately — so the alignment assertion below
-    /// catches a typo/regression in `display_width` (it would still miss a flaw
-    /// in the shared model itself, which the emoji set is curated to avoid).
-    fn cells(s: &str) -> usize {
-        s.chars()
-            .map(|c| {
-                if c == '\u{FE0F}' {
-                    0
-                } else if c.is_ascii() {
-                    1
-                } else {
-                    2
-                }
-            })
-            .sum()
+    /// The detailed breakdown aligns its columns by terminal cells, as
+    /// `std.term.width` counts them, whatever the icon: a one-cell symbol
+    /// (`★`), a two-cell emoji, an emoji with its presentation selector
+    /// (`⚠️`) and a ZWJ sequence, beside a bare name.
+    #[test]
+    fn detailed_breakdown_aligns_any_icon_by_terminal_cells() {
+        let out = render_phase_breakdown(
+            &[
+                phase("one", "★", 1),
+                phase("two", "🔨", 1),
+                phase("selected", "⚠\u{fe0f}", 1),
+                phase("joined", "🧑\u{200d}🎄", 1),
+                phase("bare", "", 1),
+            ],
+            TimingMode::Detailed,
+            false,
+            false,
+            true,
+        );
+        let duration_cols: Vec<usize> = out
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| cell_width(&l[..l.find("1.0s").unwrap()]))
+            .collect();
+        assert_eq!(duration_cols.len(), 5, "{out}");
+        assert!(
+            duration_cols.windows(2).all(|w| w[0] == w[1]),
+            "durations misaligned: {duration_cols:?}\n{out}"
+        );
+        assert_eq!(cell_width("★"), 1);
+        assert_eq!(cell_width("⚠\u{fe0f}"), 2);
     }
 
     #[test]
@@ -2311,7 +2351,7 @@ fails = task(implementation = _fails, args = {"rest": args.passthrough(position 
                 // Description is the last column; it starts after the final
                 // run of 2+ spaces separating it from the duration field.
                 let gap = l.rfind("  ").unwrap();
-                cells(&l[..gap + 2])
+                cell_width(&l[..gap + 2])
             })
             .collect();
         assert_eq!(desc_cols.len(), 2);

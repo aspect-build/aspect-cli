@@ -1202,6 +1202,66 @@ fn set_and_unset_theme_keep_the_shorthand_and_the_object() {
     );
 }
 
+/// `theme.show_icons` is set, got and unset as a field of the theme, a
+/// boolean in the file, the theme's own once unset; `theme.icons` is
+/// refused, writing nothing (its words are `axl-runtime`'s
+/// `settings::tests`).
+#[test]
+fn show_icons_is_set_got_and_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let user = user_file(dir.path());
+    let err = ok(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "theme.show_icons", "true"],
+        ),
+        "settings set theme.show_icons",
+    );
+    assert!(
+        err.contains("Set theme.show_icons to true in ~/.aspect/config.json."),
+        "{err}"
+    );
+    assert_eq!(
+        read_json(&user),
+        json!({"settings": {"theme": {"show_icons": true}}})
+    );
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "get", "theme.show_icons"],
+    );
+    ok(&output, "settings get theme.show_icons");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+    let err = ok(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "unset", "theme.show_icons"],
+        ),
+        "settings unset theme.show_icons",
+    );
+    assert!(
+        err.contains("It is now false, from the aspect theme's own."),
+        "{err}"
+    );
+    assert_eq!(read_json(&user), json!({}));
+    let error = refused(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "theme.icons.lint", "x"],
+        ),
+        "settings set theme.icons.lint",
+    );
+    assert!(
+        error.contains("is part of a theme, not a setting"),
+        "{error}"
+    );
+    assert_eq!(read_json(&user), json!({}), "nothing written");
+}
+
 /// `show` gives what each setting takes, and the repository's file path
 /// wherever the readers read one, a repository marked by its
 /// `.aspect/config.json` alone included.

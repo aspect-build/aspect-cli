@@ -1182,14 +1182,14 @@ def _run_layers(ctx):
     ended["browser"] = new_browser(None)
     ended["browser"]["now_ms"] = stamp_ms(record["started"]) + 2 * 60000
     head = lambda s, cols: _visible(render(s, cols, 30)).split("\n")[0].rstrip(" \r")
-    _eq("ended, wide", head(ended, 120), " ✔ aspect build //app:bin --config=ci · ok · 6.3s · 2m ago")
-    _eq("ended, the age gone first, the command whole", head(ended, 50), " ✔ aspect build //app:bin --config=ci · ok · 6.3s")
-    _eq("ended, then the time", head(ended, 46), " ✔ aspect build //app:bin --config=ci · ok")
-    _eq("the command whole fitting nowhere: the flags gone, the label before them, nothing brought back", [head(ended, c) for c in (40, 36)], [" ✔ aspect build //app:bin … · ok"] * 2)
+    _eq("ended, wide", head(ended, 120), " ✓ aspect build //app:bin --config=ci · ok · 6.3s · 2m ago")
+    _eq("ended, the age gone first, the command whole", head(ended, 50), " ✓ aspect build //app:bin --config=ci · ok · 6.3s")
+    _eq("ended, then the time", head(ended, 46), " ✓ aspect build //app:bin --config=ci · ok")
+    _eq("the command whole fitting nowhere: the flags gone, the label before them, nothing brought back", [head(ended, c) for c in (40, 36)], [" ✓ aspect build //app:bin … · ok"] * 2)
     typed = dict(ended, past = _ended_record(argv = ["/bin/aspect", "build", "--config=ci", "//app:bin"]))
-    _eq("ended, whole: in the order it was typed, as while it ran", head(typed, 120), " ✔ aspect build --config=ci //app:bin · ok · 6.3s · 2m ago")
-    _eq("the age gone first, the order kept", head(typed, 50), " ✔ aspect build --config=ci //app:bin · ok · 6.3s")
-    _eq("cut: the flags gone, the label before them, the time not back", head(typed, 40), " ✔ aspect build //app:bin … · ok")
+    _eq("ended, whole: in the order it was typed, as while it ran", head(typed, 120), " ✓ aspect build --config=ci //app:bin · ok · 6.3s · 2m ago")
+    _eq("the age gone first, the order kept", head(typed, 50), " ✓ aspect build --config=ci //app:bin · ok · 6.3s")
+    _eq("cut: the flags gone, the label before them, the time not back", head(typed, 40), " ✓ aspect build //app:bin … · ok")
     _eq("a narrower screen never shows more", [len(head(typed, c).split(" · ")) for c in range(120, 30, -1)] == sorted([len(head(typed, c).split(" · ")) for c in range(120, 30, -1)], reverse = True), True)
 
     # As the run ends at 100 columns: the header it had while it ran keeps
@@ -1199,7 +1199,7 @@ def _run_layers(ctx):
     going["browser"] = new_browser(None)
     taken = dict(going, past = _ended_record(argv = ["/bin/aspect"] + words))
     taken["browser"]["now_ms"] = stamp_ms(record["started"]) + 2 * 60000
-    _eq("as it ends, 100 columns: the command as it ran", (head(going, 100).startswith(" ✔ aspect " + " ".join(words) + " · "), head(taken, 100)), (True, " ✔ aspect " + " ".join(words) + " · ok · 6.3s"))
+    _eq("as it ends, 100 columns: the command as it ran", (head(going, 100).startswith(" ✓ aspect " + " ".join(words) + " · "), head(taken, 100)), (True, " ✓ aspect " + " ".join(words) + " · ok · 6.3s"))
     failed = dict(ended, past = _ended_record(outcome = "failed", exit_code = 1))
     _eq("ended in a failure", head(failed, 120), " ✗ aspect build //app:bin --config=ci · exit 1 · 6.3s · 2m ago")
     stopped = dict(ended, past = _ended_record(outcome = "cancelled", exit_code = 8, cancelled = True))
@@ -1209,7 +1209,7 @@ def _run_layers(ctx):
 
     # Another run shown while one goes: nothing of the run going.
     aside = dict(ended, child = _going_child(argv = ["aspect", "test", "//t:all"]), aside = _screen(ctx, ["y"], progress = ["[4 / 14] 1 action running"]))
-    _eq("nothing of the run going", (head(aside, 120).startswith(" ✔ aspect build //app:bin"), "running" in head(aside, 120)), (True, False))
+    _eq("nothing of the run going", (head(aside, 120).startswith(" ✓ aspect build //app:bin"), "running" in head(aside, 120)), (True, False))
 
 def _pane_and_stop(ctx):
     """The pane's blocks: each command's input line, on the `input` role's
@@ -3802,7 +3802,7 @@ def _impl(ctx: TaskContext) -> int:
     _eq("zoomed, the count in the header", top(["[4 / 14] 1 action running"], zoom = True)[0].rstrip(" \r").endswith("4 of 14 actions done"), True)
 
     # Once a build ends nothing it last counted stays: not in the header,
-    # not in its folded row; only what ✔/✗ cannot say, from BuildFinished.
+    # not in its folded row; only what ✓/✗ cannot say, from BuildFinished.
     stale = _screen(ctx, ["x"], progress = ["[4 / 14] 1 action running"], task = "lint")
     fold_build(stale, 0)
     stale.update(building = False, ended = True, progress = [])
@@ -3827,11 +3827,11 @@ def _impl(ctx: TaskContext) -> int:
     _eq("on the bar only, its progress alone, not in the finished header", ("8,204" not in rows[0] and rows[0].rstrip(" \r").endswith("s"), rows[1].rstrip(" \r").endswith(" 8,204 actions")), (True, True))
 
     # A build that crashed without a result, or was interrupted, folds as
-    # not ok, saying so; only BuildFinished's SUCCESS folds as ✔, as a
+    # not ok, saying so; only BuildFinished's SUCCESS folds as ✓, as a
     # run's line marks it. In a cancelled run, the interrupted one reads
     # cancelled, as the run does, its ■ in `verdict.cancelled` as the
     # console's is.
-    for name, mark, said, cancelled in [(None, "✗", "ended without a result", False), ("INTERRUPTED", "✗", "interrupted", False), ("INTERRUPTED", "■", "cancelled", True), (None, "✗", "ended without a result", True), ("SUCCESS", "✔", "", False)]:
+    for name, mark, said, cancelled in [(None, "✗", "ended without a result", False), ("INTERRUPTED", "✗", "interrupted", False), ("INTERRUPTED", "■", "cancelled", True), (None, "✗", "ended without a result", True), ("SUCCESS", "✓", "", False)]:
         inv = {} if name == None else {"build_finished": struct(exit_code = struct(name = name, code = 0))}
         crashed = _screen(ctx, ["x"], inv = inv)
         fold_build(crashed, 0)

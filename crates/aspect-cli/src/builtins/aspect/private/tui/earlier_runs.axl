@@ -23,6 +23,7 @@ own. A divider says the day whenever it changes from the run before
 (`history_query.row`).
 """
 
+load("@std//theme.axl", "theme")
 load("@std//time.axl", "now_ms")
 load("./child.axl", "tui_child")
 load("./runs_list.axl", "tui_runs_list")
@@ -122,7 +123,7 @@ def failure_rows(failures: list) -> list:
         if f.get("blocked_by"):
             out.append("  " + _c("muted") + "○ " + printable(f["label"] + "  " + failure_records.blocked_text(f["label"], f["blocked_by"]), keep = "") + _RESET)
         else:
-            out.append("  " + _c("error") + "✗ " + _RESET + printable(f["label"] + ("  " + f["detail"] if f["detail"] else ""), keep = ""))
+            out.append("  " + _c("error") + theme.mark("failed") + " " + _RESET + printable(f["label"] + ("  " + f["detail"] if f["detail"] else ""), keep = ""))
     return out
 
 def outcome_line(row: dict, state: dict) -> str:

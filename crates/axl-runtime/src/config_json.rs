@@ -16,7 +16,7 @@
 //! ```
 //!
 //! `"theme"` is a name, shorthand for `{"name": ...}`, or that object with
-//! any of `appearance`, `bazel_colors`, `color_depth` and `roles`, or a
+//! any of `appearance`, `bazel_colors`, `show_icons`, `color_depth` and `roles`, or a
 //! theme written in place (`extends` or `family`) ([`theme_field`]).
 //! Settings are read from `"settings"` alone ([`setting`]); any other
 //! top-level key but `deployments` is unknown and ignored, unsaid.
@@ -440,8 +440,13 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
                     && !is_inline_theme(theme)
                 {
                     for (field, typed) in fields("theme", value) {
-                        if !keys.contains(&field.as_str()) {
-                            out.push(unknown(&field, &typed));
+                        match field.as_str() {
+                            "theme.icons" | "theme.marks" => out.push(format!(
+                                "{shown} {}",
+                                crate::settings::theme_only_message(&field["theme.".len()..])
+                            )),
+                            f if !keys.contains(&f) => out.push(unknown(&field, &typed)),
+                            _ => {}
                         }
                     }
                 }
@@ -737,7 +742,7 @@ pub(crate) fn is_inline_theme(theme: &serde_json::Map<String, serde_json::Value>
 }
 
 /// The theme's `field` (`name`, `appearance`, `bazel_colors`,
-/// `color_depth`, `roles`) in `object`: a string `"theme"` is its `name`,
+/// `show_icons`, `color_depth`, `roles`) in `object`: a string `"theme"` is its `name`,
 /// a selection object holds each field, and a theme written in place is
 /// its `name` whole. `None` when unset, else why `"theme"` cannot be read.
 pub(crate) fn theme_field(
@@ -1188,6 +1193,18 @@ mod tests {
         );
         let inline = object(r#"{"settings": {"theme": {"extends": "ansi", "roles": {}, "x": 1}}}"#);
         assert!(unknown_settings(path, &inline, false).is_empty());
+        // A theme's own keys in a selection say how to write a theme.
+        let selection = object(
+            r#"{"settings": {"theme": {"name": "aspect", "show_icons": true,
+                "icons": {"lint": "x"}, "marks": {"passed": "y"}}}}"#,
+        );
+        assert_eq!(
+            unknown_settings(path, &selection, false),
+            ["icons", "marks"].map(|part| format!(
+                "/r/.aspect/config.json {}",
+                crate::settings::theme_only_message(part)
+            ))
+        );
         let repo = object(
             r#"{"settings": {"console": {"editor": "zed", "tui": "auto"},
                 "theme": "ansi", "themes": {}, "tips": {"silence": []}}}"#,

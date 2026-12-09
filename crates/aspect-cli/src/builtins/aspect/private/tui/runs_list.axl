@@ -20,6 +20,7 @@ keyboard does (`key_names`, `help_keys`: Fn with the arrows on a Mac,
 both in `?`).
 """
 
+load("@std//theme.axl", "theme")
 load("@std//time.axl", "now_ms")
 load("./actions.axl", "tui_actions")
 load("./child.axl", "tui_child")
@@ -669,10 +670,10 @@ def _live_status(state: dict) -> tuple:
     """The run going here's state, `(text, role)`, the one form for its
     row's status and the headers: `⠹ 4/14` while it builds (`⠹ running`
     before Bazel counts), `■ stopping`; once it ended, the list's words
-    (`✔ ok`, `✗ exit 1`, `■ cancelled`)."""
+    (`✓ ok`, `✗ exit 1`, `■ cancelled`)."""
     live = _live_of(state)
     if live["cancelling"] and not live["ended"]:
-        return ("■ stopping", "warning")
+        return (theme.mark("cancelled") + " stopping", "warning")
     if live["ended"]:
         return ended_status(live)
     line = _bazel_line(live["progress"][0]) if live.get("progress") else ""
@@ -684,7 +685,7 @@ def ended_status(run: dict, state: dict | None = None) -> tuple:
     """How a run the TUI started ended, `(text, role)`, as the list says it
     (`_status_text`) from what its record would say
     (`history_query.outcome`, `outcome_text`) of its exit (`exit_code`,
-    `cancelled`, `replaced`): `✔ ok`, `✗ exit 1`, `■ cancelled`, `↪
+    `cancelled`, `replaced`): `✓ ok`, `✗ exit 1`, `■ cancelled`, `↪
     replaced`, `↪ replaced · exit 5` for one whose program exited
     non-zero, `✗ no tests · exit 4` for one that exited as its last Bazel
     invocation's NO_TESTS_FOUND (its builds the record's, `past`, else
@@ -695,7 +696,7 @@ def ended_status(run: dict, state: dict | None = None) -> tuple:
     signal = run.get("signal") if type(run.get("signal")) == "int" else None
     said = "ended by signal %d" % signal if signal != None else "ended by a signal"
     if code == None and not run.get("replaced") and not run.get("cancelled"):
-        return ("✗ " + said if signal != None else "✗ failed", "error")
+        return (theme.mark("failed") + " " + (said if signal != None else "failed"), "error")
 
     # A run stopped after it handed over ended the program itself, with the
     # stop's code: cancelled, as any run stopped (a replaced record, which
@@ -776,7 +777,7 @@ def _span_ms(started, ended) -> int | None:
 
 def _status_text(row: dict, state: dict | None = None) -> tuple:
     """A run's status column and its role, from its row
-    (`history_query.row`): its `outcome_text` after a glyph, `✔ ok`,
+    (`history_query.row`): its `outcome_text` after a glyph, `✓ ok`,
     `✗ exit 1`, `✗ error`, `■ cancelled`, `◌ running`, `↪ replaced` (its
     process handed over to another command; in the error role where that
     program exited non-zero, `↪ replaced · exit 5`). A run still running, or left
@@ -791,16 +792,16 @@ def _status_text(row: dict, state: dict | None = None) -> tuple:
         b = state.get("browser") or {}
         signal = b.get("signalled", {}).get(row["id"])
         if signal != None:
-            return "✗ ended by signal %d" % signal, "error"
+            return theme.mark("failed") + " ended by signal %d" % signal, "error"
         if b.get("stopped", {}).get(row["id"]):
-            return "■ cancelled", "verdict.cancelled"
+            return theme.mark("cancelled") + " cancelled", "verdict.cancelled"
     glyph, role = {
-        "ok": ("✔", "success"),
+        "ok": (theme.mark("passed"), "success"),
         "replaced": ("↪", "muted"),
-        "cancelled": ("■", "verdict.cancelled"),
-        "abandoned": ("■", "verdict.cancelled"),
+        "cancelled": (theme.mark("cancelled"), "verdict.cancelled"),
+        "abandoned": (theme.mark("cancelled"), "verdict.cancelled"),
         "running": ("◌", "accent"),
-    }.get(ended, ("✗", "error"))
+    }.get(ended, (theme.mark("failed"), "error"))
     if ended == "replaced" and row.get("exit_code") not in (0, None):
         # Its program failed: `↪ replaced · exit 5`, as an error.
         role = "error"
@@ -965,7 +966,7 @@ def _row_cells(state: dict, row, now: int) -> dict:
         role = role,
         when = ago(r["started_ms"], now),
         when_short = ago(r["started_ms"], now, short = True),
-        took = "" if status.startswith("✗") and r["outcome"] == "running" else r["took"],
+        took = "" if status.startswith(theme.mark("failed")) and r["outcome"] == "running" else r["took"],
         label = printable(label, keep = "\t"),
         flags = [printable(f, keep = "\t") for f in flags],
         id = "pruned" if r["evicted"] else printable(r["short_id"], keep = ""),
@@ -1024,7 +1025,7 @@ def table_rows(state: dict, rows: list, width: int, chosen: int) -> list:
 
     def others(plan):
         # The cells beside the command, each with its separator.
-        status_w = 1 if plan["short"] else widest("most")
+        status_w = max([_text_width(c["status"].partition(" ")[0]) for c in cells]) if plan["short"] else widest("most")
         when_w = max(_SHORT_WHEN_MOST, widest("when_short")) if plan["short"] else max(_WHEN_MOST, widest("when"))
         ws = [plan["ws"]] if plan["ws"] else []
         return [status_w, when_w] + ([took_w] if plan["took"] and took_w else []) + ws + ([_ID_WIDTH] if plan["id"] else [])
@@ -1681,6 +1682,7 @@ tui_runs_list = namespace(
     cut_name = cut_name,
     header_parts = header_parts,
     testonly_header_text = _header_text,
+    testonly_live_status = _live_status,
     history_open = history_open,
     history_records = history_records,
     home_short = _home_short,

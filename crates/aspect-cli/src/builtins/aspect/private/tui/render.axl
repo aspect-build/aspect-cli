@@ -202,6 +202,7 @@ def failure_rows(state: dict, room: int, width: int) -> list:
         return rows
 
     blocked = _blocked_targets(state)
+    failed = theme.mark("failed")
 
     def unlogged_row(pos):
         what, label = extras[pos - len(listed)]
@@ -210,22 +211,23 @@ def failure_rows(state: dict, room: int, width: int) -> list:
             return _list_row(state, text, width, pos == at, _c("warning") + "!" + _RESET + _c("muted") + text[1:] + _RESET)
         if what == "entry" and label.get("interrupted"):
             # No failure: the mark of a build Bazel was interrupted in.
-            text = _middle("■ " + _entry_text(state, label)["kind"], width)
-            return _list_row(state, text, width, pos == at, _c("warning") + "■" + _RESET + text[1:])
+            mark = theme.mark("cancelled")
+            text = _middle(mark + " " + _entry_text(state, label)["kind"], width)
+            return _list_row(state, text, width, pos == at, _c("warning") + mark + _RESET + text[len(mark):])
         if what == "entry":
             heading = _entry_text(state, label)
-            text = _middle("✗ " + " · ".join(([label["label"]] if label["label"] else []) + ([heading["kind"]] if heading["kind"] else []) + heading["details"]) + ("" if label.get("exited") != None else "  no log"), width)
-            return _list_row(state, text, width, pos == at, _c("error") + "✗" + _RESET + text[1:])
+            text = _middle(failed + " " + " · ".join(([label["label"]] if label["label"] else []) + ([heading["kind"]] if heading["kind"] else []) + heading["details"]) + ("" if label.get("exited") != None else "  no log"), width)
+            return _list_row(state, text, width, pos == at, _c("error") + failed + _RESET + text[len(failed):])
         roots = blocked.get(label)
-        text = _middle(("○ " + label + "  " + _blocked_text(label, roots)) if roots else ("✗ " + label + "  no log"), width)
-        return _list_row(state, text, width, pos == at, _c("muted") + text + _RESET if roots else _c("error") + "✗" + _RESET + text[1:])
+        text = _middle(("○ " + label + "  " + _blocked_text(label, roots)) if roots else (failed + " " + label + "  no log"), width)
+        return _list_row(state, text, width, pos == at, _c("muted") + text + _RESET if roots else _c("error") + failed + _RESET + text[len(failed):])
 
     def row(i, chosen):
         rec = fails[i]
         flaky = rec["kind"] == "test" and state["counts"].get("flaky", {}).get(rec["label"])
-        mark = "~" if flaky else "✗"
+        mark = "~" if flaky else failed
         text, label = headed_row(mark, rec["label"], record_excerpt(state, i)[0], width)
-        return _list_row(state, text, width, chosen, (_c("warning") if flaky else _c("error")) + mark + _RESET + " " + _c("strong") + label + _RESET + _c("muted") + text[2 + len(label):] + _RESET)
+        return _list_row(state, text, width, chosen, (_c("warning") if flaky else _c("error")) + mark + _RESET + " " + _c("strong") + label + _RESET + _c("muted") + text[len(mark) + 1 + len(label):] + _RESET)
 
     # A window of whole entries around the chosen one, as many as fit with
     # a line each for what is hidden above and below; too short for those,
@@ -371,7 +373,7 @@ def _box_bottom(width: int) -> str:
     return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
-    """A folded build's row: how it ended (✔ or ✗ as a run's line marks it,
+    """A folded build's row: how it ended (✓ or ✗ as a run's line marks it,
     ◌ for a past run's build that was still going, ■ `cancelled` for one
     Bazel was interrupted in where the run was cancelled), command, its
     actions (the Actions headline, `2 ran · 15 cache hits (88%)`, from its
@@ -383,11 +385,12 @@ def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
         # A past run's build still going when its record was read: neither.
         mark = _c("muted") + "◌"
     elif stopped:
-        mark = _c("verdict.cancelled") + "■"
+        mark = _c("verdict.cancelled") + theme.mark("cancelled")
     else:
-        mark = (_c("verdict.success") + "✔") if build["ok"] else (_c("verdict.failure") + "✗")
+        mark = (_c("verdict.success") + theme.mark("passed")) if build["ok"] else (_c("verdict.failure") + theme.mark("failed"))
     rest = []
     if build["failed"]:
+        # A count badge, the same in every theme, not a verdict's mark.
         rest.append(_c("error") + _counts("✗%d", build["failed"]) + _RESET + _c("muted"))
     if build["blocked"]:
         rest.append(_counts("○%d", build["blocked"]))
@@ -409,8 +412,8 @@ def _ended_words(state: dict) -> str:
     return "" if words == "ok" else words
 
 def _header(state: dict, cols: int, bar: bool) -> str:
-    """The header: the run's glyph (the spinner while it runs, else ✔, ✗ or
-    ■), its command, where it runs when that is not where the TUI does
+    """The header: the run's glyph (the spinner while it runs, else its
+    verdict's `theme.mark`, ✓, ✗ or ■), its command, where it runs when that is not where the TUI does
     (`away_note`, gone first where it does not fit), for a run of more than
     one build its pair over them (`failures.run_pair`), how long it has run,
     and at its right end the first of
@@ -426,7 +429,7 @@ def _header(state: dict, cols: int, bar: bool) -> str:
             title = _fit(_past_header(state, cols - _text_width(ws) - 2), cols - _text_width(ws) - 2)
             return _c("status_bar") + title + " " + _c("warning") + ws + _RESET + _c("status_bar") + " " + _RESET
         return _c("status_bar") + _fit(_past_header(state, cols), cols) + _RESET
-    glyph = "■" if state.get("cancelled") else ("✔" if state.get("succeeded", True) else "✗")
+    glyph = theme.mark("cancelled" if state.get("cancelled") else ("passed" if state.get("succeeded", True) else "failed"))
     spin = _spinner_glyph(state["now_ms"]) if not state["ended"] else glyph
 
     # The run's time by the clock its block's line reads too (pane.axl's

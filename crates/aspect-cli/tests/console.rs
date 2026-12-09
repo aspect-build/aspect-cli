@@ -32,6 +32,10 @@ load("@aspect//tips.axl", "TIP_SHOW_END", "TIP_SUGGESTION", "add_tip")
 load("@aspect//feature/console.axl", "CONSOLE_TEMPLATE_PRESETS")
 load("@aspect//gazelle.axl", "up_to_date_line")
 load("@aspect//lint.axl", "severity_mark")
+load("@aspect//private/lib/failure_records.axl", "failure_records")
+load("@aspect//private/lib/failures.axl", "failures")
+load("@aspect//private/lib/term_text.axl", "term_text")
+load("@std//theme.axl", "theme")
 
 def _impl(ctx):
     ctx.std.io.stdout.write("preset=%s\n" % ctx.console.template_preset)
@@ -105,6 +109,23 @@ def _marks(ctx):
     return 0
 
 _MARKS_ARGS = {"unknown": args.string(default = "")}
+
+def _answer_marks(ctx):
+    print("theme.mark:" + theme.mark("failed"))
+    print("console.mark:" + ctx.console.mark("failed"))
+    log = "ERROR: build failed\n"
+    state = failure_records.new_state(lambda path, n: (log, 0) if path == "/log" else None, None, ctx.std.re.compile(term_text.ANSI))
+    state["inv"]["build_finished"] = struct(exit_code = struct(name = "BUILD_FAILURE", code = 8))
+    state.update(building = False, bazel_exit = 8, log_path = "/log")
+    for line in failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8):
+        print("summary:" + line)
+    return 1
+
+answer_marks = task(
+    implementation = _answer_marks,
+    summary = "Print the failed mark every way, and a failure summary, then fail, declaring answer.",
+    console_template_preset = "answer",
+)
 
 marks = task(implementation = _marks, summary = "Print lines led by each named icon and mark.", args = _MARKS_ARGS)
 
@@ -2720,6 +2741,282 @@ fn an_unknown_console_icon_fails_the_task() {
             err.contains(r#"console.icon: unknown icon "lnt"; did you mean "lint"?"#),
             "{preset}: {err}"
         );
+    }
+}
+
+/// `run_with_files` with `theme` as the user's `config.json` and colour
+/// forced, so the theme is the run's; `NO_COLOR` too with `no_color`.
+fn run_themed(theme: &str, args: &[&str], buildkite: bool, no_color: bool) -> String {
+    let mut env = vec![("CLICOLOR_FORCE", "1")];
+    if no_color {
+        env.push(("NO_COLOR", "1"));
+    }
+    let output = run_with_files("", args, buildkite, &env, &[(USER_CONFIG_JSON, theme)]);
+    without_colour(&stderr(&output))
+}
+
+/// A theme of the user's own with a mark for each verdict, an icon for each
+/// of `ctx.console.icon`'s names and `show_icons`.
+const ORNAMENTS: &str = r#"{"extends": "aspect-dark", "show_icons": true,
+    "icons": {"lint": "📜", "release": "🎁", "dependency": "🎀", "fix": "🎅", "reproduce": "🍪"},
+    "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"}}"#;
+
+/// The user's theme: [`ORNAMENTS`] with an icon for the fixture's `work`
+/// phase, and `overrides` laid over it.
+fn festive(overrides: &str) -> String {
+    format!(
+        r#"{{"settings": {{"theme": "festive", "themes": {{"ornaments": {ORNAMENTS}, "festive": {{"extends": "ornaments", "icons": {{"phase.work": "🎁"}}{overrides}}}}}}}}}"#
+    )
+}
+
+/// A theme's marks and icons reach every line that draws them, under
+/// `full` with `show_icons`: the verdict and its Buildkite outcome, a
+/// phase's heading and section by its id, `ctx.console.icon`'s lines, and
+/// `ctx.console.mark`'s (lint's error finding, gazelle's clean line).
+#[test]
+fn a_themes_marks_and_icons_reach_the_console() {
+    let theme = festive("");
+    let err = run_themed(&theme, &["titled", "--code", "3"], false, false);
+    assert!(err.lines().any(|l| l == "▸ 🎁 Work"), "{err}");
+    assert!(err.contains("\n🪨 Failed titled task (exit 3)"), "{err}");
+    let err = run_themed(&theme, &["titled"], false, false);
+    assert!(err.contains("\n🎄 Passed titled task"), "{err}");
+    let breakdown: Vec<&str> = err
+        .lines()
+        .skip_while(|l| !l.starts_with("🎄 Passed"))
+        .collect();
+    assert!(
+        breakdown.iter().any(|l| l.contains("🎁 Work")),
+        "the phase breakdown: {err}"
+    );
+    let bk = run_themed(&theme, &["titled", "--code", "3"], true, false);
+    let groups: Vec<&str> = bk
+        .lines()
+        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
+        .collect();
+    assert!(groups.contains(&"+++ 🪨 Failed"), "{groups:?}");
+    assert!(
+        groups.iter().any(|g| g.ends_with(" ▸ 🎁 Work")),
+        "{groups:?}"
+    );
+    assert_eq!(
+        mark_lines(&run_themed(&theme, &["marks"], false, false)),
+        [
+            "icon:📜 lint",
+            "icon:🎁 release",
+            "icon:🎀 dependency",
+            "icon:🎅 fix",
+            "icon:🍪 reproduce",
+            "finding 🪨 error",
+            "finding ! warning",
+            "finding i info",
+            "finding ? other",
+            "🎄 All BUILD files are up to date.",
+        ]
+    );
+}
+
+/// Without `show_icons` a theme's icons show under `emoji` alone, `""`
+/// hiding one there; its marks show under every preset.
+#[test]
+fn a_themes_icons_show_under_emoji_alone_without_show_icons() {
+    let theme = festive(r#", "show_icons": false, "marks": {"failed": "XX"}"#);
+    let full = mark_lines(&run_themed(&theme, &["marks"], false, false));
+    assert_eq!(full[..2], ["icon:lint", "icon:release"], "{full:?}");
+    assert!(full.contains(&"finding XX error".to_owned()), "{full:?}");
+    let err = run_themed(&theme, &["titled"], false, false);
+    assert!(err.lines().any(|l| l == "▸ Work"), "{err}");
+    let emoji = mark_lines(&run_themed(
+        &theme,
+        &["marks", "--console:template-preset=emoji"],
+        false,
+        false,
+    ));
+    assert_eq!(emoji[..2], ["icon:📜 lint", "icon:🎁 release"], "{emoji:?}");
+    let hidden = festive(r#", "icons": {"lint": ""}"#);
+    let emoji = mark_lines(&run_themed(
+        &hidden,
+        &["marks", "--console:template-preset=emoji"],
+        false,
+        false,
+    ));
+    assert_eq!(emoji[..2], ["icon:lint", "icon:🎁 release"], "{emoji:?}");
+}
+
+/// Under `NO_COLOR` the run uses no theme, so a theme's marks and icons
+/// give way to the defaults; `agent` never shows icons and keeps the
+/// default marks, its findings, gazelle's line and its outcome included.
+#[test]
+fn no_color_and_agent_keep_the_default_marks_and_icons() {
+    let theme = festive("");
+    let err = run_themed(&theme, &["titled", "--code", "3"], false, true);
+    assert!(err.lines().any(|l| l == "▸ Work"), "{err}");
+    assert!(err.contains("\n✗ Failed titled task (exit 3)"), "{err}");
+    assert_eq!(
+        mark_lines(&run_themed(&theme, &["marks"], false, true))[..1],
+        ["icon:lint"]
+    );
+    let agent = run_themed(
+        &theme,
+        &["marks", "--console:template-preset=agent"],
+        false,
+        false,
+    );
+    assert_eq!(mark_lines(&agent)[..1], ["icon:lint"], "{agent}");
+    let marks: Vec<String> = mark_lines(&agent).into_iter().skip(5).collect();
+    assert_eq!(
+        marks,
+        [
+            "finding ✗ error",
+            "finding ! warning",
+            "finding i info",
+            "finding ? other",
+            "✓ All BUILD files are up to date.",
+        ],
+        "{agent}"
+    );
+    let failed = run_themed(
+        &theme,
+        &["titled", "--code", "3", "--console:template-preset=agent"],
+        true,
+        false,
+    );
+    assert!(failed.lines().any(|l| l == "+++ ✗ Failed"), "{failed}");
+}
+
+/// A run a coding agent starts draws the built-in marks whatever the
+/// user's theme, in a task that declares `answer`: `theme.mark`,
+/// `ctx.console.mark`, the failure summary and the verdict. A person's run
+/// of the same task and theme draws the theme's.
+#[test]
+fn a_coding_agents_run_keeps_the_built_in_marks() {
+    let lines = |agent: bool| {
+        let mut env = vec![("CLICOLOR_FORCE", "1")];
+        if agent {
+            env.push(("CLAUDECODE", "1"));
+        }
+        let output = run_with_files(
+            "",
+            &["answer-marks"],
+            false,
+            &env,
+            &[(USER_CONFIG_JSON, festive("").as_str())],
+        );
+        let err = without_colour(&stderr(&output));
+        let picked: Vec<String> = err
+            .lines()
+            .filter(|l| {
+                l.starts_with("theme.mark:")
+                    || l.starts_with("console.mark:")
+                    || l.contains("Bazel exited 8")
+                    || l.contains("Failed answer-marks")
+            })
+            .map(str::to_owned)
+            .collect();
+        (picked, err)
+    };
+    let (agent, err) = lines(true);
+    assert_eq!(agent.len(), 4, "{err}");
+    assert_eq!(agent[..2], ["theme.mark:✗", "console.mark:✗"], "{err}");
+    assert!(agent[2].starts_with("summary:✗ Bazel exited 8"), "{err}");
+    assert!(agent[3].starts_with("✗ Failed answer-marks"), "{err}");
+    let (person, err) = lines(false);
+    assert_eq!(person[..2], ["theme.mark:🪨", "console.mark:🪨"], "{err}");
+    assert!(person[2].starts_with("summary:🪨 Bazel exited 8"), "{err}");
+    assert!(person[3].starts_with("🪨 Failed answer-marks"), "{err}");
+}
+
+/// `show_icons` is a selection setting: a `config.json` selection or a
+/// `config.axl` `ctx.theme.select` shows a theme's icons over one that
+/// shows none, and hides them over one that shows them, the user's file
+/// over the `config.axl`; a run a coding agent starts shows none whatever
+/// either says, under `full` too.
+#[test]
+fn a_selection_shows_or_hides_a_themes_icons() {
+    let lit = r#""themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}"#;
+    let user = |theme: &str| format!(r#"{{"settings": {{"theme": {theme}, {lit}}}}}"#);
+    let heading = |config_body: &str, user_json: &str, agent: bool| {
+        let mut env = vec![("CLICOLOR_FORCE", "1")];
+        let mut args = vec!["titled", "--code", "3"];
+        if agent {
+            // Under `full`, which has a place for the icon: the `agent`
+            // layout a coding agent gets by default draws no headings.
+            env.push(("CLAUDECODE", "1"));
+            args.push("--console:template-preset=full");
+        }
+        let output = run_with_files(
+            config_body,
+            &args,
+            false,
+            &env,
+            &[(USER_CONFIG_JSON, user_json)],
+        );
+        let err = without_colour(&stderr(&output));
+        err.lines()
+            .find(|l| l.ends_with(" Work") && l.starts_with('▸'))
+            .unwrap_or_else(|| panic!("no Work heading:\n{err}"))
+            .to_owned()
+    };
+    let select = |show: &str| format!("ctx.theme.select(show_icons = {show})");
+    assert_eq!(
+        heading("", &user(r#""lit""#), false),
+        "▸ 🔨 Work",
+        "lit's own"
+    );
+    assert_eq!(
+        heading(
+            "",
+            &user(r#"{"name": "aspect", "show_icons": true}"#),
+            false
+        ),
+        "▸ 🔨 Work",
+        "config.json, on"
+    );
+    assert_eq!(
+        heading("", &user(r#"{"name": "lit", "show_icons": false}"#), false),
+        "▸ Work",
+        "config.json, off"
+    );
+    assert_eq!(
+        heading(&select("True"), &user(r#""aspect""#), false),
+        "▸ 🔨 Work",
+        "config.axl, on"
+    );
+    assert_eq!(
+        heading(&select("False"), &user(r#""lit""#), false),
+        "▸ Work",
+        "config.axl, off"
+    );
+    assert_eq!(
+        heading(
+            &select("True"),
+            &user(r#"{"name": "aspect", "show_icons": false}"#),
+            false
+        ),
+        "▸ Work",
+        "config.json over config.axl"
+    );
+    assert_eq!(
+        heading("", &user(r#"{"name": "aspect", "show_icons": true}"#), true),
+        "▸ Work",
+        "a coding agent's run"
+    );
+}
+
+/// A theme naming an icon or a mark the console does not know is a
+/// warning, once each, with a did-you-mean; the run goes on.
+#[test]
+fn a_theme_naming_an_unknown_icon_or_mark_warns_once() {
+    let theme = r#"{"settings": {"theme": "t", "themes": {"t": {"extends": "aspect-dark", "icons": {"lnt": "x"}, "marks": {"faild": "y"}}}}}"#;
+    let env = [("CLICOLOR_FORCE", "1")];
+    let output = run_with_files("", &["titled"], false, &env, &[(USER_CONFIG_JSON, theme)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let err = without_colour(&stderr(&output));
+    for says in [
+        r#""icons" names "lnt", which is not an icon; did you mean "lint"?"#,
+        r#""marks" names "faild", which is not a verdict; did you mean "failed"?"#,
+    ] {
+        assert_eq!(err.matches(says).count(), 1, "{says}\n{err}");
     }
 }
 

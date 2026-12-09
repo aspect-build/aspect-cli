@@ -159,7 +159,9 @@ Phase = record(
     description = field(str, default = ""),
 
     # Emoji the `emoji` layout shows after the `▸` of the phase's heading
-    # and group title, and in the verdict's breakdown. Empty → no icon.
+    # and group title, and in the verdict's breakdown, as every layout but
+    # `agent`'s does under a theme with `show_icons`; a theme's
+    # `phase.<name>` icon replaces it. Empty → no icon.
     emoji = field(str, default = ""),
 
     # Display-label override; wins over titlecase(name) when non-empty.
@@ -833,13 +835,17 @@ def _open_setup_group(ctx: TaskContext) -> None:
         _open_phase_group(ctx, _SETUP_PHASE_RECORD, _SETUP_PROGRESS)
 
 def _phase_line_context(ctx: TaskContext, phase: Phase) -> dict:
-    """The `title`, `emoji`, `highlight_style` and `highlight_reset` keys of a
-    `phase` or `progress` render for `phase`; `highlight_reset` is empty when
-    there is no highlight to close. Color follows `ctx.std.io.stderr.color`,
-    the same decision as the runtime's header and verdict, since all of them
-    print to stderr."""
+    """The `name`, `retry_of`, `title`, `emoji`, `highlight_style` and
+    `highlight_reset` keys of a `phase` or `progress` render for `phase`;
+    the console draws the theme's `phase.<name>` icon, else its
+    `phase.<retry_of>` one, in place of `emoji` when it has one, and
+    `highlight_reset` is empty when there is no highlight to close. Color
+    follows `ctx.std.io.stderr.color`, the same decision as the runtime's
+    header and verdict, since all of them print to stderr."""
     highlight = ansi.code(ansi.HIGHLIGHT, ctx.std.io.stderr.color)
     return {
+        "name": phase.name,
+        "retry_of": phase.retry_of,
         "title": phase.display_name or _titlecase_phase(phase.name),
         "emoji": phase.emoji,
         "highlight_style": highlight,
@@ -930,6 +936,7 @@ def _update(ctx, surface, status, progress, kind = "", data = None, priority = T
             description = phase.description or progress_styles.body,
             emoji = phase.emoji,
             display_name = phase.display_name,
+            retry_of = phase.retry_of,
         )
         if phase.name != prev_phase:
             grouped = _open_phase_group(ctx, phase, progress_styles)

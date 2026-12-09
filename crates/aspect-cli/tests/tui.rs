@@ -2506,7 +2506,7 @@ timed = task(implementation = _impl, summary = "x", display = "view")
     s.wait_for("│ ⬢ aspect", 30);
     s.keys("timed\r");
     s.wait_for("after a wait", 30);
-    s.wait_for("✔", 30);
+    s.wait_for("✓", 30);
     // The gutter of the row showing `text`, trimmed.
     let gutter = |screen: &str, text: &str| -> String {
         let row = screen
@@ -4817,7 +4817,7 @@ fn leaving_prints_the_sessions_commands_to_the_scrollback() {
         .collect();
     assert_eq!(rows.len(), 4, "{left:?}");
     assert_eq!(rows[0], "aspect lines", "{rows:?}");
-    assert!(rows[1].starts_with("└ ✔ ok · "), "{rows:?}");
+    assert!(rows[1].starts_with("└ ✓ ok · "), "{rows:?}");
     assert_eq!(rows[2], "aspect lines …", "{rows:?}");
     assert!(rows[3].starts_with("└ ✗ exit 2 · "), "{rows:?}");
 }

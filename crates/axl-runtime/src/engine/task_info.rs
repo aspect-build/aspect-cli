@@ -45,6 +45,10 @@ use starlark::values::starlark_value;
 /// when empty, they titlecase `name` themselves (`build` → `Build`,
 /// `bazel_query` → `Bazel query`). Set it only when naive titlecase
 /// reads oddly for a given phase id.
+///
+/// `retry_of` is the id of the phase this one retries (`build` for
+/// `build_retry_2`), or empty: a theme's `phase.<id>` icon for the phase it
+/// retries reaches it too.
 #[derive(Debug, Clone)]
 pub struct PhaseRecord {
     pub name: String,
@@ -53,6 +57,7 @@ pub struct PhaseRecord {
     pub interrupted: bool,
     pub emoji: String,
     pub display_name: String,
+    pub retry_of: String,
 }
 
 /// The currently-active phase, if any.
@@ -63,6 +68,7 @@ pub struct CurrentPhase {
     pub started_at: Instant,
     pub emoji: String,
     pub display_name: String,
+    pub retry_of: String,
 }
 
 /// Starlark-facing snapshot of one task phase, returned from
@@ -88,6 +94,7 @@ pub struct TaskPhase {
     pub interrupted: bool,
     pub emoji: String,
     pub display_name: String,
+    pub retry_of: String,
 }
 
 starlark_simple_value!(TaskPhase);
@@ -154,6 +161,14 @@ fn task_phase_methods(registry: &mut MethodsBuilder) {
             .display_name
             .clone())
     }
+
+    /// The id of the phase this one retries, from the input
+    /// `Phase(retry_of=...)` (`build` for `build_retry_2`); empty for a
+    /// phase that retries none.
+    #[starlark(attribute)]
+    fn retry_of<'v>(this: Value<'v>) -> anyhow::Result<String> {
+        Ok(this.downcast_ref::<TaskPhase>().unwrap().retry_of.clone())
+    }
 }
 
 impl TaskPhase {
@@ -166,6 +181,7 @@ impl TaskPhase {
             interrupted: r.interrupted,
             emoji: r.emoji.clone(),
             display_name: r.display_name.clone(),
+            retry_of: r.retry_of.clone(),
         }
     }
 
@@ -179,6 +195,7 @@ impl TaskPhase {
             interrupted: false,
             emoji: c.emoji.clone(),
             display_name: c.display_name.clone(),
+            retry_of: c.retry_of.clone(),
         }
     }
 }
@@ -193,7 +210,7 @@ impl TaskPhase {
 /// `--task:name`, else auto-named) and `friendly_name` its human label
 /// (from `--task:friendly-name`). AXL marks phase
 /// boundaries via `ctx.task.phase(name, description=, emoji=,
-/// display_name=)` (or via the higher-level `task_update(...,
+/// display_name=, retry_of=)` (or via the higher-level `task_update(...,
 /// phase=Phase(...))` wrapper in `lib/lifecycle.axl`); the runtime
 /// reads `phases` and `started_at` after `_impl` returns to render
 /// the "→ Completed" / "→ Failed" line with a phase breakdown.
@@ -312,6 +329,7 @@ impl TaskInfo {
                 interrupted: true,
                 emoji: active.emoji,
                 display_name: active.display_name,
+                retry_of: active.retry_of,
             });
         }
     }
@@ -479,15 +497,21 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
     /// regular underscore-separated identifiers (`bazel_query` →
     /// `Bazel query`) don't need it.
     ///
-    /// Same-name no-op calls don't update emoji or display_name on
-    /// the already-open phase — set them on the call that opens the
-    /// phase.
+    /// `retry_of` is the id of the phase this one retries, or empty: the
+    /// console then draws the theme's icon for that phase on this one's
+    /// row of the verdict's breakdown, when the theme has none for this
+    /// id.
+    ///
+    /// Same-name no-op calls don't update emoji, display_name or
+    /// retry_of on the already-open phase: set them on the call that
+    /// opens the phase.
     fn phase<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] name: String,
         #[starlark(default = String::new())] description: String,
         #[starlark(default = String::new())] emoji: String,
         #[starlark(default = String::new())] display_name: String,
+        #[starlark(default = String::new())] retry_of: String,
     ) -> anyhow::Result<NoneType> {
         let this = this
             .downcast_ref::<TaskInfo>()
@@ -509,6 +533,7 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
                 interrupted: false,
                 emoji: "🌱".to_string(),
                 display_name: String::new(),
+                retry_of: String::new(),
             });
         } else if let Some(prev) = current.as_ref() {
             if prev.name == name {
@@ -521,6 +546,7 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
                 interrupted: false,
                 emoji: prev.emoji.clone(),
                 display_name: prev.display_name.clone(),
+                retry_of: prev.retry_of.clone(),
             });
         }
         *current = Some(CurrentPhase {
@@ -529,6 +555,7 @@ fn task_info_methods(registry: &mut MethodsBuilder) {
             started_at: now,
             emoji,
             display_name,
+            retry_of,
         });
         Ok(NoneType)
     }

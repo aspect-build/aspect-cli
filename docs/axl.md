@@ -790,7 +790,13 @@ the run); an unknown name fails, naming the near miss.
 `verdict.*` theme role. Use it, not a literal, for a line that reports a
 pass or a failure. `theme.mark(verdict)`, from `@std//theme.axl`, is the
 same glyph unstyled, for code with no `ctx` at hand, which styles it
-itself:
+itself. A theme may replace any of these by name with its `icons` and
+`marks`, and a phase's emoji with a `phase.<id>` icon; with `show_icons`
+(the theme's, or the `theme.show_icons` setting and
+`ctx.theme.select(show_icons = …)`, which override it) its icons show under
+every preset but `agent`. A run a coding agent starts
+draws the built-in icons and marks whatever the theme (see
+[themes](themes.md#icons-and-marks)):
 
 ```python
 def _impl(ctx: TaskContext):
@@ -800,7 +806,8 @@ def _impl(ctx: TaskContext):
 
 **§21 Settings.** A user's settings (`console.tui`, `console.editor`,
 `console.write_link_urls`, `theme.name`, `theme.appearance`,
-`theme.bazel_colors`, `theme.color_depth`, `theme.roles`, `themes`,
+`theme.bazel_colors`, `theme.show_icons`, `theme.color_depth`,
+`theme.roles`, `themes`,
 `tips.silence`) live under `"settings"` in `~/.aspect/config.json`, which
 `aspect settings` writes; a repository's `.aspect/config.json` holds
 `console.editor`, `console.write_link_urls` and `tips.silence` the same

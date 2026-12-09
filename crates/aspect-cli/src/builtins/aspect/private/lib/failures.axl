@@ -764,7 +764,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     for e in halted:
         if out:
             out.append("")
-        out.append(yellow + "■" + reset + " " + entry_text(state, e)["kind"])
+        out.append(yellow + theme.mark("cancelled") + reset + " " + entry_text(state, e)["kind"])
     not_kept = _console_ties(state)["not_kept"]
     if not_kept:
         out.append(muted + _counts("(%d bytes of Bazel's error messages not kept)", not_kept) + reset)

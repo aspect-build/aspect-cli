@@ -492,9 +492,10 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
-    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and
-    /// a space under the `emoji` preset, the one `template_preset` names;
-    /// `""` under every other, so a line reads the same less its icon:
+    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and a space under
+    /// the `emoji` preset, the one `template_preset` names, and under every
+    /// other but `agent` when the theme sets `show_icons`; `""` elsewhere,
+    /// so a line reads the same less its icon:
     ///
     /// ```python
     /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
@@ -503,15 +504,19 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// Names: `lint` (🧹, the linters that ran), `release` (📦, a release's
     /// details), `dependency` (📐, a dependency added), `fix` (🛠️, commands that
     /// fix what failed), `reproduce` (🔁, commands that reproduce the run).
+    /// The theme's `icons` replace them by name, and `""` there hides one.
     /// An unknown name fails, naming the near miss.
     fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {
-        crate::console::icon(downcast(this)?.0.preset(), name)
+        downcast(this)?
+            .0
+            .icon(name)
             .map_err(|e| anyhow::anyhow!("console.icon: {e}"))
     }
 
     /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
-    /// `cancelled`): `✓`, `✓`, `✗` or `■`, in the theme's `verdict.success`,
-    /// `verdict.failure` or `verdict.cancelled` role when stderr takes colour.
+    /// `cancelled`): `✓`, `✓`, `✗` or `■`, or the theme's `marks`, in the
+    /// theme's `verdict.success`, `verdict.failure` or `verdict.cancelled`
+    /// role when stderr takes colour.
     /// The same under every preset, as the presets' own verdicts draw it, for
     /// a task line that reports a pass or a failure:
     ///
