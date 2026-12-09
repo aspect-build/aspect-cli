@@ -515,8 +515,9 @@ macro_rules! group_outcome {
 /// update are `▹ …` lines. They are not indented: indented lines after a
 /// progress row are taken for Bazel's progress area. On CI the log groups
 /// take the shared titles ([`group_header`], [`group_phase`],
-/// [`group_section`], [`group_outcome`]), the header's and a phase's the
-/// same headings, and a phase's updates are `▹ …` lines in its group.
+/// [`group_section`], [`group_outcome`]), the header and a phase titled by
+/// the same headings as on a terminal, and a phase's updates are `▹ …`
+/// lines in its group.
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
@@ -553,8 +554,8 @@ const FULL: Preset = Preset {
 /// (`:aspect: Running <label>`), a phase with its own (`🔨 Build`, or
 /// `:aspect: <Title>` for a phase without one) and a task's own section
 /// with its icon, if it has one (`:rocket: Runner metadata`). The outcome
-/// takes the shared title (`✓ Passed`), as every group does on GitHub
-/// Actions, which shows no shortcode (`▸ Build`). As under every preset, a
+/// takes the shared title (`✓ Passed`); on GitHub Actions, which shows no
+/// shortcode, every group does (`▸ Build`). As under every preset, a
 /// phase that runs Bazel and the outcome open expanded (`+++`); the markers
 /// are the runtime's, not the templates'.
 const EMOJI: Preset = Preset {
@@ -1900,10 +1901,10 @@ mod tests {
     /// `full`'s titles from the shared fragments: the header with the
     /// heading glyph (no `:aspect:`), a phase's heading (the glyph and its
     /// title, no emoji, `:aspect:` or first update), a task's own section's
-    /// title alone (no glyph or icon) and the outcome. They are the same on Buildkite and for a line that titles a
-    /// GitHub Actions group, where `emoji`'s are the same too. On a terminal
-    /// `compact` and `agent` print no header or phase line; `answer` and
-    /// `bare` title no group anywhere.
+    /// title alone (no glyph or icon) and the outcome. They are the same on
+    /// Buildkite and for a line that titles a GitHub Actions group, where
+    /// `emoji`'s are the same too. On a terminal `compact` and `agent` print
+    /// no header or phase line; `answer` and `bare` title no group anywhere.
     #[test]
     fn group_opening_presets_share_fulls_ci_titles() {
         let bk_titles = |preset: &str| {
