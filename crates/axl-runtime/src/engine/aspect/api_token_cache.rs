@@ -45,11 +45,8 @@ pub(super) fn dir() -> Option<PathBuf> {
 /// is a directory, not a link, that this user owns and no one else can enter.
 /// Files in it are opened by path, so no directory on that path may let
 /// another user rename what is in it and put their own in its place: `parent`
-/// is resolved to its real path, and no directory from it up to the root
-/// [`lets_others_replace`] what is in it. Inside a user namespace, the
-/// directories above `parent` may also be owned by the [`unmapped_uid`], since
-/// the namespace shows root's that way; `parent` itself may not, since the
-/// namespace shows any other user's that way too.
+/// is resolved to its real path, and it and every directory above it pass
+/// [`check_ancestors`].
 #[cfg(unix)]
 fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -61,16 +58,10 @@ fn private_dir(parent: &Path) -> Result<PathBuf, String> {
             .as_deref(),
     );
     let parent = fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    for ancestor in parent.ancestors() {
-        let meta = fs::metadata(ancestor).map_err(|e| format!("{}: {e}", ancestor.display()))?;
-        let unmapped = unmapped.filter(|_| ancestor != parent);
-        if lets_others_replace(meta.mode(), meta.uid(), uid, unmapped) {
-            return Err(format!(
-                "{} lets another user replace what is in it",
-                ancestor.display()
-            ));
-        }
-    }
+    check_ancestors(&parent, uid, unmapped, |path| {
+        let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((meta.mode(), meta.uid()))
+    })?;
     let dir = parent.join(format!("aspect-api-tokens-{uid}"));
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
@@ -85,6 +76,32 @@ fn private_dir(parent: &Path) -> Result<PathBuf, String> {
         ));
     }
     Ok(dir)
+}
+
+/// An error naming the first directory from `parent` up to the root that
+/// [`lets_others_replace`] what is in it, by the mode and owner `stat` gives
+/// for each. Inside a user namespace, the directories above `parent` may also
+/// be owned by the [`unmapped_uid`], since the namespace shows root's that way;
+/// `parent` itself may not, since the namespace shows any other user's that way
+/// too.
+#[cfg(unix)]
+fn check_ancestors(
+    parent: &Path,
+    uid: u32,
+    unmapped: Option<u32>,
+    stat: impl Fn(&Path) -> Result<(u32, u32), String>,
+) -> Result<(), String> {
+    for ancestor in parent.ancestors() {
+        let (mode, owner) = stat(ancestor)?;
+        let unmapped = unmapped.filter(|_| ancestor != parent);
+        if lets_others_replace(mode, owner, uid, unmapped) {
+            return Err(format!(
+                "{} lets another user replace what is in it",
+                ancestor.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a directory of `mode` owned by `owner` lets a user other than `uid`
@@ -334,6 +351,31 @@ mod tests {
             assert!(lets_others_replace(0o1777, owner, 501, None), "{owner}");
         }
         assert!(lets_others_replace(0o755, 502, 501, Some(65534)));
+    }
+
+    /// The unmapped owner is trusted for the directories above the temp dir,
+    /// never for the temp dir itself, and only where it is passed.
+    #[cfg(unix)]
+    #[test]
+    fn an_unmapped_owner_is_trusted_only_above_the_temp_dir() {
+        let check = |owners: [u32; 3], unmapped| {
+            check_ancestors(Path::new("/a/tmp"), 501, unmapped, |path| {
+                let owner = match path.to_str().unwrap() {
+                    "/" => owners[0],
+                    "/a" => owners[1],
+                    _ => owners[2],
+                };
+                Ok((0o755, owner))
+            })
+        };
+        assert!(check([65534, 65534, 501], Some(65534)).is_ok());
+        assert!(check([0, 65534, 0], Some(65534)).is_ok());
+        let refused = check([65534, 0, 501], None).unwrap_err();
+        assert_eq!(refused, "/ lets another user replace what is in it");
+        let refused = check([0, 0, 65534], Some(65534)).unwrap_err();
+        assert_eq!(refused, "/a/tmp lets another user replace what is in it");
+        let refused = check([0, 65534, 501], Some(4242)).unwrap_err();
+        assert_eq!(refused, "/a lets another user replace what is in it");
     }
 
     /// The overflow uid stands for an unmapped owner only inside a user
