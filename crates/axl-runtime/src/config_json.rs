@@ -312,9 +312,11 @@ pub fn flush_warnings() {
 /// key that is no setting (with the setting a flat name is now, `"editor"`
 /// for `"console"."editor"`, or the closest), and in a repository's file
 /// (`repo`) a setting of each person's own, which only their
-/// `~/.aspect/config.json` holds. A theme written in place, and `themes`,
-/// hold what they like; a group or value of the wrong shape is its
-/// reader's to warn about.
+/// `~/.aspect/config.json` holds. A key written with its dots
+/// (`"console.editor"`) is no setting either: a setting's says to nest it,
+/// a near one names it nested, and in a repository's file a personal one
+/// says so. A theme written in place, and `themes`, hold what they like; a
+/// group or value of the wrong shape is its reader's to warn about.
 pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<String> {
     let Ok(Some(settings)) = settings_object(object) else {
         return Vec::new();
@@ -328,67 +330,129 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
             spelled(key)
         )
     };
-    let unknown = |key: &str| {
+    // `typed`, no setting, which in the repository's file is near `key`, a
+    // setting each person keeps in their own file.
+    let personal_there = |typed: &str, key: &str| {
+        format!(
+            "{shown} {typed} is not a setting; {} is each person's own, in \
+             ~/.aspect/config.json, never read from the repository's file",
+            spelled(key)
+        )
+    };
+    // `key` (dotted, `console.tiu`), which no reader reads, as `typed`
+    // spells it where it was found.
+    let unknown = |key: &str, typed: &str| {
         if key == "deployments" {
             return format!(
-                "{shown} {} is not a setting; deployments goes at the top level, where `aspect \
-                 auth` keeps it",
-                spelled(key)
+                "{shown} {typed} is not a setting; deployments goes at the top level, where \
+                 `aspect auth` keeps it"
             );
         }
         let Some(near) = suggestion(key, &keys) else {
-            return format!("{shown} {} is not a setting", spelled(key));
+            return format!("{shown} {typed} is not a setting");
         };
         if repo && crate::settings::key(near, true).is_err() {
-            return format!(
-                "{shown} {} is not a setting; {} is each person's own, in \
-                 ~/.aspect/config.json, never read from the repository's file",
-                spelled(key),
-                spelled(near)
-            );
+            return personal_there(typed, near);
         }
         format!(
-            "{shown} {} is not a setting; did you mean {}?",
-            spelled(key),
+            "{shown} {typed} is not a setting; did you mean {}?",
             spelled(near)
         )
     };
     let mut out = Vec::new();
-    let fields = |group: &str, value: &serde_json::Value| -> Vec<String> {
+    // A group's fields: each as a dotted key, and spelled as found, the
+    // field whole (`"settings"."console"."editor.x"`).
+    let fields = |group: &str, value: &serde_json::Value| -> Vec<(String, String)> {
         match value {
-            serde_json::Value::Object(map) => map.keys().map(|k| format!("{group}.{k}")).collect(),
+            serde_json::Value::Object(map) => map
+                .keys()
+                .map(|k| (format!("{group}.{k}"), format!("{}.{k:?}", spelled(group))))
+                .collect(),
             _ => Vec::new(),
         }
     };
-    for (key, value) in settings {
-        match key.as_str() {
-            "console" => {
-                for field in fields("console", value) {
-                    match field.as_str() {
-                        "console.editor" => {}
-                        "console.tui" if repo => out.push(personal(&field)),
-                        "console.tui" => {}
-                        _ => out.push(unknown(&field)),
-                    }
+    // What the registry says of a key: `None` for no setting, else whether
+    // it is each person's own, never read from the repository's file.
+    let personal_key = |name: &str| {
+        crate::settings::KEYS
+            .iter()
+            .find(|k| k.name == name)
+            .map(|k| k.repo == crate::settings::Repo::UserOnly)
+    };
+    // The registry's keys in the group `group` (`console` for `console.tui`),
+    // and the group's own key when it is one (`themes`).
+    let group_keys = |group: &str| {
+        crate::settings::KEYS
+            .iter()
+            .filter(move |k| {
+                k.name == group
+                    || k.name
+                        .strip_prefix(group)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+            .collect::<Vec<_>>()
+    };
+    // `key` nested as `"settings"` holds it: `{"console": {"editor": ...}}`.
+    let nested = |key: &str| {
+        key.rsplit('.').fold("...".to_owned(), |inner, part| {
+            format!("{{{part:?}: {inner}}}")
+        })
+    };
+    // A key written with its dots (`"console.editor"`), which no reader
+    // reads: a setting's says to nest it, one near a setting names that one
+    // nested, and in the repository's file either says when the setting is
+    // each person's own.
+    let dotted = |key: &str| {
+        let typed = format!("\"settings\".{key:?}");
+        match personal_key(key) {
+            None => match suggestion(key, &keys) {
+                None => format!("{shown} {typed} is not a setting"),
+                Some(near) if repo && crate::settings::key(near, true).is_err() => {
+                    personal_there(&typed, near)
                 }
+                Some(near) => format!(
+                    "{shown} {typed} is not a setting; did you mean \"settings\": {}?",
+                    nested(near)
+                ),
+            },
+            Some(true) if repo => personal_there(&typed, key),
+            Some(_) => format!(
+                "{shown} {typed} is not a setting; write it nested: \"settings\": {}",
+                nested(key)
+            ),
+        }
+    };
+    for (key, value) in settings {
+        let group = group_keys(key);
+        match key.as_str() {
+            _ if key.contains('.') => out.push(dotted(key)),
+            // A group every key of which is each person's own.
+            _ if repo
+                && !group.is_empty()
+                && group
+                    .iter()
+                    .all(|k| k.repo == crate::settings::Repo::UserOnly) =>
+            {
+                out.push(personal(key))
             }
-            "theme" | "themes" if repo => out.push(personal(key)),
             "theme" => {
                 if let serde_json::Value::Object(theme) = value
                     && !is_inline_theme(theme)
                 {
-                    for field in fields("theme", value) {
+                    for (field, typed) in fields("theme", value) {
                         if !keys.contains(&field.as_str()) {
-                            out.push(unknown(&field));
+                            out.push(unknown(&field, &typed));
                         }
                     }
                 }
             }
-            "themes" => {}
-            "tips" => {
-                for field in fields("tips", value) {
-                    if field != crate::user_config::SILENCE {
-                        out.push(unknown(&field));
+            _ if personal_key(key).is_some() => {}
+            _ if !group.is_empty() => {
+                for (field, typed) in fields(key, value) {
+                    match personal_key(&field) {
+                        Some(true) if repo => out.push(personal(&field)),
+                        Some(_) => {}
+                        None => out.push(unknown(&field, &typed)),
                     }
                 }
             }
@@ -401,10 +465,13 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
                         .any(|f| suggestion(&format!("{key}.{f}"), &keys).is_some()) =>
                 {
                     for field in fields.keys() {
-                        out.push(unknown(&format!("{key}.{field}")));
+                        out.push(unknown(
+                            &format!("{key}.{field}"),
+                            &format!("{}.{field:?}", spelled(key)),
+                        ));
                     }
                 }
-                _ => out.push(unknown(key)),
+                _ => out.push(unknown(key, &spelled(key))),
             },
         }
     }
@@ -876,6 +943,44 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// A key added to the registry is known to `unknown_settings`, in each
+    /// file that reads it.
+    #[test]
+    fn every_registered_key_is_a_known_setting() {
+        let value = |key: &crate::settings::Key| match key.kind {
+            crate::settings::Kind::List => serde_json::json!([]),
+            crate::settings::Kind::Object => serde_json::json!({}),
+            crate::settings::Kind::Value => serde_json::json!(key.default.unwrap_or("x")),
+        };
+        for repo in [false, true] {
+            let mut settings = serde_json::Map::new();
+            for key in crate::settings::KEYS {
+                if repo && key.repo == crate::settings::Repo::UserOnly {
+                    continue;
+                }
+                let mut here = &mut settings;
+                let parts: Vec<&str> = key.name.split('.').collect();
+                for part in &parts[..parts.len() - 1] {
+                    here = here
+                        .entry(*part)
+                        .or_insert_with(|| serde_json::json!({}))
+                        .as_object_mut()
+                        .unwrap();
+                }
+                here.insert(parts[parts.len() - 1].to_owned(), value(key));
+            }
+            let object: Object = [("settings".to_owned(), serde_json::Value::Object(settings))]
+                .into_iter()
+                .collect();
+            let path = std::path::Path::new("/c/config.json");
+            assert_eq!(
+                super::unknown_settings(path, &object, repo),
+                Vec::<String>::new(),
+                "repo: {repo}"
+            );
+        }
+    }
+
     thread_local! {
         /// Whether [`snapshot`] keeps what it reads on this test's thread.
         pub(super) static CACHING: Cell<bool> = const { Cell::new(false) };
@@ -1104,6 +1209,64 @@ mod tests {
             ]
         );
         assert!(unknown_settings(path, &object(r#"{"settings": 1}"#), false).is_empty());
+    }
+
+    /// A key written with its dots under `"settings"` is no setting: a
+    /// setting's says to nest it, or in the repository's file that it is
+    /// each person's own; any other is not a setting.
+    #[test]
+    fn a_dotted_key_under_settings_says_to_nest_it() {
+        let object = |text: &str| match serde_json::from_str(text).unwrap() {
+            serde_json::Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let path = Path::new("/r/.aspect/config.json");
+        let text = r#"{"settings": {"console.editor": "zed", "tips.silence": [],
+            "theme.name": "ansi", "foo.bar": 1, "console.edtor": "zed", "theme.nme": "x",
+            "console": {"editor.x": 1}, "x.theme": 1, "consol": {"editor.x": 1, "editor": 1}}}"#;
+        let own = |typed: &str, key: &str| {
+            format!(
+                r#"{typed} is not a setting; {key} is each person's own, in ~/.aspect/config.json, never read from the repository's file"#
+            )
+        };
+        for (repo, ends) in [
+            (
+                false,
+                [
+                    r#""settings"."console.editor" is not a setting; write it nested: "settings": {"console": {"editor": ...}}"#.to_owned(),
+                    r#""settings"."tips.silence" is not a setting; write it nested: "settings": {"tips": {"silence": ...}}"#.to_owned(),
+                    r#""settings"."theme.name" is not a setting; write it nested: "settings": {"theme": {"name": ...}}"#.to_owned(),
+                    r#""settings"."foo.bar" is not a setting"#.to_owned(),
+                    r#""settings"."console.edtor" is not a setting; did you mean "settings": {"console": {"editor": ...}}?"#.to_owned(),
+                    r#""settings"."theme.nme" is not a setting; did you mean "settings": {"theme": {"name": ...}}?"#.to_owned(),
+                    r#""settings"."console"."editor.x" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                    r#""settings"."x.theme" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
+                    r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
+                    r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                ],
+            ),
+            (
+                true,
+                [
+                    r#""settings"."console.editor" is not a setting; write it nested: "settings": {"console": {"editor": ...}}"#.to_owned(),
+                    r#""settings"."tips.silence" is not a setting; write it nested: "settings": {"tips": {"silence": ...}}"#.to_owned(),
+                    own(r#""settings"."theme.name""#, r#""settings"."theme"."name""#),
+                    r#""settings"."foo.bar" is not a setting"#.to_owned(),
+                    r#""settings"."console.edtor" is not a setting; did you mean "settings": {"console": {"editor": ...}}?"#.to_owned(),
+                    own(r#""settings"."theme.nme""#, r#""settings"."theme"."name""#),
+                    r#""settings"."console"."editor.x" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                    own(r#""settings"."x.theme""#, r#""settings"."theme""#),
+                    r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
+                    r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                ],
+            ),
+        ] {
+            let said = unknown_settings(path, &object(text), repo);
+            assert_eq!(said.len(), ends.len(), "repo {repo}: {said:?}");
+            for (said, end) in said.iter().zip(&ends) {
+                assert!(said.ends_with(end.as_str()), "repo {repo}: {said} / {end}");
+            }
+        }
     }
 
     /// A key under `"settings"` named by a key's last word, case aside,

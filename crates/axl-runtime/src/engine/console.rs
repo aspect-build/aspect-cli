@@ -56,14 +56,17 @@ use super::template::json_to_minijinja;
 ///   user's `~/.aspect/config.json`, else of the repository's
 ///   `.aspect/config.json` (`crate::out::config_link_format`); it beats a
 ///   `config.axl`'s arg and loses to the command line and the environment.
+///   Whether a link's URL is written beside it in Terminal.app
+///   (`write_link_urls`, see [`write_link_urls`]) is set for the process the
+///   same way, in the same order.
 ///
 /// Fails on a malformed `templates`, `task_presets`, `task_templates`,
-/// `verbose`, `file_hyperlink_format`, `buildkite_groups`, `github_groups`,
-/// `expand_groups` or `collapse_groups` value and on everything
-/// [`Surface::resolve`] refuses. The surface carries a warning for each
-/// `task_presets` / `task_templates` key that is a near miss of one of
-/// `task_paths`, the command paths of the repo's tasks, except for a pinned
-/// task, whose output another program copies into its own.
+/// `verbose`, `file_hyperlink_format`, `write_link_urls`, `buildkite_groups`,
+/// `github_groups`, `expand_groups` or `collapse_groups` value and on
+/// everything [`Surface::resolve`] refuses. The surface carries a warning
+/// for each `task_presets` / `task_templates` key that is a near miss of one
+/// of `task_paths`, the command paths of the repo's tasks, except for a
+/// pinned task, whose output another program copies into its own.
 pub fn from_feature_args(
     args: &Arguments<'_>,
     task: TaskIdentity,
@@ -72,11 +75,17 @@ pub fn from_feature_args(
     task_paths: &[String],
     config_editor: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Result<Surface, String> {
+    record_link_args(args);
     crate::out::set_link_format(file_hyperlink_format(
         args,
         crate::out::env_link_format(),
         config_editor,
     )?);
+    crate::out::set_write_link_urls(Some(write_link_urls(
+        args,
+        crate::out::env_write_link_urls(),
+        crate::out::config_write_link_urls(),
+    )?));
     if !args
         .get("enabled")
         .and_then(|v| v.unpack_bool())
@@ -172,16 +181,6 @@ fn file_hyperlink_format(
     env: Option<Result<Option<bazel::console::links::LinkFormat>, String>>,
     config: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Result<Option<bazel::console::links::LinkFormat>, String> {
-    let text = |v: Value| v.unpack_str().map(str::to_owned);
-    crate::out::set_link_args(crate::out::LinkArgs {
-        flag: args
-            .is_explicit_key("file_hyperlink_format")
-            .then(|| args.get("file_hyperlink_format").and_then(text))
-            .flatten(),
-        config_axl: args
-            .configured_value("file_hyperlink_format")
-            .and_then(text),
-    });
     let arg = || match args
         .get("file_hyperlink_format")
         .and_then(|v| v.unpack_str())
@@ -197,6 +196,57 @@ fn file_hyperlink_format(
         }),
     };
     if args.is_explicit_key("file_hyperlink_format") {
+        return arg();
+    }
+    if let Some(chosen) = env {
+        return chosen;
+    }
+    match config {
+        Some(chosen) => Ok(chosen),
+        None => arg(),
+    }
+}
+
+/// Record the `file_hyperlink_format` and `write_link_urls` args typed on
+/// the command line and set by a `config.axl` (`crate::out::set_link_args`),
+/// for `aspect settings show`.
+fn record_link_args(args: &Arguments<'_>) {
+    let text = |v: Value| v.unpack_str().map(str::to_owned);
+    let typed = |key: &str| {
+        args.is_explicit_key(key)
+            .then(|| args.get(key).and_then(text))
+            .flatten()
+    };
+    let configured = |key: &str| args.configured_value(key).and_then(text);
+    crate::out::set_link_args(crate::out::LinkArgs {
+        format_flag: typed("file_hyperlink_format"),
+        format_config_axl: configured("file_hyperlink_format"),
+        urls_flag: typed("write_link_urls"),
+        urls_config_axl: configured("write_link_urls"),
+    });
+}
+
+/// Whether a link's URL is written beside it where the terminal shows no
+/// link: the `write_link_urls` arg typed on the command line, else `env`
+/// (`ASPECT_WRITE_LINK_URLS`, see `crate::out::env_write_link_urls`), else
+/// `config` (the user's `~/.aspect/config.json`, else the repository's
+/// `.aspect/config.json`, see `crate::out::config_write_link_urls`), else
+/// the arg a `config.axl` set, else `auto`: the order
+/// [`file_hyperlink_format`] takes. Fails on an invalid arg or `env`; an
+/// invalid `config.json` value was warned about and reaches here as unset.
+fn write_link_urls(
+    args: &Arguments<'_>,
+    env: Option<Result<crate::out::WriteLinkUrls, String>>,
+    config: Option<crate::out::WriteLinkUrls>,
+) -> Result<crate::out::WriteLinkUrls, String> {
+    let arg = || match args.get("write_link_urls").and_then(|v| v.unpack_str()) {
+        None => Ok(crate::out::WriteLinkUrls::Auto),
+        // The arg's `values` refuses any other on the command line and in a
+        // config.axl; kept as a guard.
+        Some(value) => crate::out::WriteLinkUrls::parse(value)
+            .map_err(|e| format!("Console write_link_urls: {e}")),
+    };
+    if args.is_explicit_key("write_link_urls") {
         return arg();
     }
     if let Some(chosen) = env {
@@ -271,20 +321,30 @@ fn expand_last_phase_group_on_failure(args: &Arguments<'_>) -> Result<Option<boo
     }
 }
 
-/// Set what links to files open for the process from the `Console`
-/// feature's merged `args`, as [`from_feature_args`] does, and nothing
-/// else: for a task whose console is not the feature's (an internal task's
-/// `bare` one). An arg or env value that cannot be used falls back to what
-/// the environment and `config.json` say, quietly.
-pub fn link_format_only(
+/// Set what links to files open, and whether their URLs are written out,
+/// for the process from the `Console` feature's merged `args`, as
+/// [`from_feature_args`] does, and nothing else: for a task whose console is
+/// not the feature's (an internal task's `bare` one). An arg or env value
+/// that cannot be used falls back to what the environment and `config.json`
+/// say, quietly.
+pub fn set_links_only(
     args: &Arguments<'_>,
     config_editor: Option<Option<bazel::console::links::LinkFormat>>,
 ) {
+    record_link_args(args);
     crate::out::set_link_format(link_format_or_unconfigured(
         args,
         crate::out::env_link_format(),
         config_editor,
     ));
+    crate::out::set_write_link_urls(
+        write_link_urls(
+            args,
+            crate::out::env_write_link_urls(),
+            crate::out::config_write_link_urls(),
+        )
+        .ok(),
+    );
 }
 
 /// [`file_hyperlink_format`], else, when that cannot be used, what the
@@ -1336,7 +1396,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
     }
 
     /// An internal task's console is `bare`, but what a link to a file
-    /// opens is still the `config.axl`'s (`link_format_only`), and one that
+    /// opens is still the `config.axl`'s (`set_links_only`), and one that
     /// cannot be used falls back to the environment's.
     #[test]
     fn a_bare_console_still_takes_the_configs_link_format() {
@@ -1408,6 +1468,62 @@ task_templates = {"check": {"progress": "mine"}}"#;
         );
         let err = link_format_from("bogus", "config", None, None).unwrap_err();
         assert!(err.starts_with("Console file_hyperlink_format: "), "{err}");
+    }
+
+    /// `write_link_urls` takes its sources in `file_hyperlink_format`'s
+    /// order: the command line, the environment, the `config.json` files,
+    /// a `config.axl`, the default.
+    #[test]
+    fn write_link_urls_takes_the_command_line_then_env_then_config_json_then_config_axl() {
+        use crate::out::WriteLinkUrls::{Auto, Never};
+        let chosen = |value: &str, source: &str, env, user| {
+            crate::test::eval(&format!("value = {value:?}")).with_value("value", |bound| {
+                let args = Arguments::new();
+                args.insert("write_link_urls".into(), bound);
+                match source {
+                    "cli" => args.mark_explicit("write_link_urls".into()),
+                    "config" => args.mark_configured("write_link_urls".into()),
+                    _ => {}
+                }
+                write_link_urls(&args, env, user)
+            })
+        };
+        assert_eq!(
+            chosen("auto", "cli", Some(Ok(Never)), Some(Never)),
+            Ok(Auto),
+            "CLI > env, user"
+        );
+        assert_eq!(
+            chosen("auto", "config", Some(Ok(Never)), Some(Auto)),
+            Ok(Never),
+            "env > user, config"
+        );
+        assert_eq!(
+            chosen("auto", "config", None, Some(Never)),
+            Ok(Never),
+            "user > config"
+        );
+        assert_eq!(
+            chosen("never", "config", None, None),
+            Ok(Never),
+            "config with no user setting"
+        );
+        assert_eq!(chosen("auto", "", None, None), Ok(Auto), "auto by default");
+        let err = chosen("sometimes", "config", None, None).unwrap_err();
+        assert_eq!(
+            err,
+            "Console write_link_urls: \"sometimes\" is neither auto nor never"
+        );
+        assert_eq!(
+            chosen(
+                "auto",
+                "config",
+                Some(Err("ASPECT_WRITE_LINK_URLS: bad".into())),
+                None
+            ),
+            Err("ASPECT_WRITE_LINK_URLS: bad".into()),
+            "an invalid environment fails"
+        );
     }
 
     #[test]

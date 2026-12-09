@@ -611,12 +611,12 @@ rust_test(
 )
 
 # Drives the `build` task's console processing against basil: the `Console`
-# feature's default stages, the `output_event` hooks' `pump` / `close`, and the
-# console drain on cancel.
+# feature's default stages, the `output_event` hooks' `pump` / `close`, the
+# console drain on cancel, and file URLs on the macOS Terminal's pty.
 rust_test(
     name = "output_event_test",
     size = "medium",
-    srcs = ["tests/output_event.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    srcs = ["tests/output_event.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
     crate_root = "tests/output_event.rs",
     data = [
         ":aspect-cli",

@@ -355,7 +355,9 @@ By default, your editor at the line, the one whose terminal this is, else the
 one `$VISUAL` or `$EDITOR` starts, else one installed; none on a remote
 machine (SSH, a dev container, Codespaces). In Terminal.app,
 which cannot show such a link, its URL is written beside the path, muted
-and underlined where colour is shown, and `https://` URLs are underlined.
+and underlined where colour is shown, and `https://` URLs are underlined;
+`write_link_urls = "never"` (`aspect settings set console.write_link_urls never`)
+leaves the written-out URLs out and every link as it is.
 
     load("@aspect//feature/console.axl", "Console")
 
@@ -657,8 +659,29 @@ Console = feature(
                           "the system's other directories never link. In Terminal.app, " +
                           "which shows no such link, the link's URL is written after the path and its line, " +
                           "muted and underlined where colour is shown, to open by Cmd+double-click or " +
-                          "Control+click, but in a progress row Bazel redraws. URLs are links " +
-                          "whatever it says.",
+                          "Control+click, but in a progress row Bazel redraws. `write_link_urls = \"never\"` " +
+                          "leaves it out. URLs are links whatever it says.",
+        ),
+        "write_link_urls": args.string(
+            default = "auto",
+            values = ["auto", "never"],
+            description = "Whether a link's URL is written beside it where the terminal shows no " +
+                          "link: `auto` (the default) writes it in Terminal.app, after the path and " +
+                          "its line, to open by Cmd+double-click or Control+click; `never` leaves it " +
+                          "out, so a path prints plain there. Links themselves, in a terminal that " +
+                          "shows them, and what they open (file_hyperlink_format) stay as they are. " +
+                          "ASPECT_WRITE_LINK_URLS and the \"console.write_link_urls\" setting of the user's " +
+                          "~/.aspect/config.json and of the repository's .aspect/config.json " +
+                          "(`aspect settings set [--repo] console.write_link_urls never`) take the same " +
+                          "values, in file_hyperlink_format's order: the command line beats " +
+                          "ASPECT_WRITE_LINK_URLS, which beats the user's setting, which beats the " +
+                          "repository's, which beats any config.axl. Lines a config.axl prints " +
+                          "before the console resolves follow only ASPECT_WRITE_LINK_URLS and the " +
+                          "config.json files, not a typed flag or a config.axl value. An invalid " +
+                          "console.write_link_urls in a config.json is a warning naming its file and is " +
+                          "ignored, so the next decides; an invalid ASPECT_WRITE_LINK_URLS fails the " +
+                          "task (an internal task falls back to the config.json files), and an " +
+                          "invalid config.axl value fails at assignment.",
         ),
         "buildkite_groups": args.boolean(
             default = True,

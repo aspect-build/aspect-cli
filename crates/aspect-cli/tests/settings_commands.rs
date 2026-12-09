@@ -82,6 +82,18 @@ fn refused(output: &Output, what: &str) -> String {
         .to_owned()
 }
 
+/// `text` with each run of spaces read as one, so an assertion on `show`'s
+/// columns does not depend on how wide the longest key pads them.
+fn squeezed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn read_json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -988,7 +1000,7 @@ def config(ctx):
         "the value, then what it takes:\n{err}"
     );
     assert!(
-        err.contains("\n  flag         \"none\""),
+        squeezed(&err).contains("\n flag \"none\""),
         "the flag first:\n{err}"
     );
     assert!(err.contains("  your ~/.aspect/config.json\n"), "{err}");
@@ -1012,6 +1024,99 @@ def config(ctx):
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         format!("{}\n", user_file(dir.path()).display())
+    );
+}
+
+/// `console.write_link_urls` set with `--repo` goes in the repository's
+/// file, and neither file warns that it is no setting; `show` lists every
+/// source, highest first, as `console.editor`'s: the flag, the environment,
+/// both files, a `config.axl` and the default. The value's rules and words
+/// are `axl-runtime`'s `settings::tests`.
+#[test]
+fn write_link_urls_takes_auto_or_never_and_shows_every_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = r#"
+load("@aspect//feature/console.axl", "Console")
+
+def config(ctx):
+    ctx.features[Console].args.write_link_urls = "never"
+"#;
+    repo(dir.path(), config, None);
+    let repo_file = dir.path().join(".aspect/config.json");
+    let err = ok(
+        &run(
+            dir.path(),
+            "cache",
+            &[
+                "settings",
+                "set",
+                "--repo",
+                "console.write_link_urls",
+                "never",
+            ],
+        ),
+        "settings set --repo console.write_link_urls",
+    );
+    assert!(
+        err.contains(
+            "Set console.write_link_urls to \"never\" in the repository's .aspect/config.json."
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        read_json(&repo_file),
+        json!({"settings": {"console": {"write_link_urls": "never"}}})
+    );
+
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"console": {"write_link_urls": "auto"}}}"#,
+    )
+    .unwrap();
+    let output = run_env(
+        dir.path(),
+        "cache",
+        &[
+            "settings",
+            "show",
+            "--output=json",
+            "--console:write-link-urls=never",
+        ],
+        &[("ASPECT_WRITE_LINK_URLS", "auto")],
+    );
+    // Both files hold it, and neither warns that it is no setting.
+    let err = ok(&output, "settings show");
+    assert!(!err.contains("WARNING"), "{err}");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let urls = entry(&doc, "console.write_link_urls");
+    assert_eq!(urls["value"], "never");
+    assert_eq!(
+        urls["accepts"],
+        "auto (each link's URL is written beside it in Terminal.app) or never"
+    );
+    let sources: Vec<(&str, &str)> = urls["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["source"].as_str().unwrap(), s["value"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            ("flag", "never"),
+            ("env", "auto"),
+            ("user_config", "auto"),
+            ("repo_config", "never"),
+            ("config_axl", "never"),
+            ("default", "auto"),
+        ]
+    );
+    assert_eq!(urls["sources"][0]["name"], "--console:write-link-urls");
+    assert_eq!(urls["sources"][1]["name"], "ASPECT_WRITE_LINK_URLS");
+    assert_eq!(
+        urls["sources"][4]["name"],
+        "ctx.features[Console].args.write_link_urls"
     );
 }
 
@@ -1255,12 +1360,12 @@ def config(ctx):
         "settings show",
     );
     for said in [
-        "theme.roles         3 overrides: accent (dark), error (dark), info",
-        "user_config  2 overrides: error (dark), info",
+        "theme.roles 3 overrides: accent (dark), error (dark), info",
+        "user_config 2 overrides: error (dark), info",
         "your ~/.aspect/config.json; auto: the terminal decides",
-        "themes              (none)",
+        "themes (none)",
     ] {
-        assert!(err.contains(said), "{said}:\n{err}");
+        assert!(squeezed(&err).contains(said), "{said}:\n{err}");
     }
     let output = run(dir.path(), "cache", &["settings", "get", "themes"]);
     let err = ok(&output, "settings get themes");

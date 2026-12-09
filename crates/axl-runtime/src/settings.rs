@@ -8,12 +8,12 @@
 //! with `--tui` and `--console:` flags), `theme.*` (one theme object, or its
 //! name alone), `themes` and `tips.silence`. `theme` is `theme.name` for
 //! `set` and `get`, and the whole theme for `unset`. A key the repository's
-//! file is read for (`console.editor`, `tips.silence`) may be written there;
-//! the rest are the user's alone. `deployments` is not a setting: `aspect auth`
-//! owns it. A value is checked before anything is written, and an unknown
-//! key or a bad value names the valid ones, with a "did you mean" for a near
-//! miss ([`crate::suggest`]) or for a name an earlier build used
-//! (`editor` is `console.editor`).
+//! file is read for (`console.editor`, `console.write_link_urls`,
+//! `tips.silence`) may be written there; the rest are the user's alone.
+//! `deployments` is not a setting: `aspect auth` owns it. A value is checked
+//! before anything is written, and an unknown key or a bad value names the
+//! valid ones, with a "did you mean" for a near miss ([`crate::suggest`]) or
+//! for a name an earlier build used (`editor` is `console.editor`).
 
 use std::path::{Path, PathBuf};
 
@@ -123,6 +123,13 @@ pub(crate) const KEYS: &[Key] = &[
         default: Some("auto"),
     },
     Key {
+        name: "console.write_link_urls",
+        kind: Kind::Value,
+        repo: Repo::SameAsUser,
+        accepts: "auto (each link's URL is written beside it in Terminal.app) or never",
+        default: Some("auto"),
+    },
+    Key {
         name: "theme.name",
         kind: Kind::Value,
         repo: Repo::UserOnly,
@@ -181,6 +188,7 @@ fn choices(key: &str) -> Vec<&'static str> {
     match key {
         "console.editor" => crate::out::link_format_names().collect(),
         "console.tui" => vec!["off", "auto"],
+        "console.write_link_urls" => crate::out::WriteLinkUrls::VALUES.to_vec(),
         "theme.appearance" => vec!["auto", "light", "dark"],
         "theme.bazel_colors" => vec!["theme", "bazel"],
         "theme.color_depth" => vec!["auto", "24", "256", "16", "0"],
@@ -298,6 +306,10 @@ fn check(
     match key.name {
         "console.editor" => match value.as_str() {
             Some(text) => crate::out::parse_link_format(text, repo).map(|_| ()),
+            None => Err(format!("{value} is not a string")),
+        },
+        "console.write_link_urls" => match value.as_str() {
+            Some(text) => crate::out::WriteLinkUrls::parse(text).map(|_| ()),
             None => Err(format!("{value} is not a string")),
         },
         "console.tui" => crate::config_json::parse_tui(value)
@@ -542,8 +554,8 @@ pub(crate) fn repo_read_path(user: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// What [`sources`] reads besides the files: the environment, the
-/// Console's `file_hyperlink_format` args and the `config.axl` files'
-/// `ctx.theme` layers.
+/// Console's `file_hyperlink_format` and `write_link_urls` args and the
+/// `config.axl` files' `ctx.theme` layers.
 pub(crate) struct Context<'a> {
     pub user: Option<&'a Path>,
     pub repo: Option<&'a Path>,
@@ -688,7 +700,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
     };
     match key.name {
         "console.editor" => {
-            if let Some(flag) = &cx.link.flag {
+            if let Some(flag) = &cx.link.format_flag {
                 let value = json!(flag);
                 out.push(checked(
                     json!({"source": "flag", "name": "--console:file-hyperlink-format", "value": value}),
@@ -699,10 +711,31 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             env("ASPECT_FILE_HYPERLINK_FORMAT", &mut out);
             file("user_config", cx.user, &mut out, &mut warnings);
             file("repo_config", cx.repo, &mut out, &mut warnings);
-            if let Some(configured) = &cx.link.config_axl {
+            if let Some(configured) = &cx.link.format_config_axl {
                 let value = json!(configured);
                 out.push(checked(
                     json!({"source": "config_axl", "name": "ctx.features[Console].args.file_hyperlink_format", "value": value}),
+                    &value,
+                    false,
+                ));
+            }
+        }
+        "console.write_link_urls" => {
+            if let Some(flag) = &cx.link.urls_flag {
+                let value = json!(flag);
+                out.push(checked(
+                    json!({"source": "flag", "name": "--console:write-link-urls", "value": value}),
+                    &value,
+                    false,
+                ));
+            }
+            env("ASPECT_WRITE_LINK_URLS", &mut out);
+            file("user_config", cx.user, &mut out, &mut warnings);
+            file("repo_config", cx.repo, &mut out, &mut warnings);
+            if let Some(configured) = &cx.link.urls_config_axl {
+                let value = json!(configured);
+                out.push(checked(
+                    json!({"source": "config_axl", "name": "ctx.features[Console].args.write_link_urls", "value": value}),
                     &value,
                     false,
                 ));
@@ -860,7 +893,7 @@ mod tests {
         assert!(
             err.contains(
                 "unknown setting \"console.editr\"; did you mean \"console.editor\"? The \
-                 settings are console.tui, console.editor, theme.name"
+                 settings are console.tui, console.editor, console.write_link_urls, theme.name"
             ),
             "{err}"
         );
@@ -991,6 +1024,22 @@ mod tests {
             parse(get("theme.appearance"), "dim", false, &lib()),
             Err("theme.appearance: \"dim\" is not auto, light or dark".into())
         );
+        for repo in [false, true] {
+            let urls = get("console.write_link_urls");
+            assert_eq!(parse(urls, "never", repo, &lib()), Ok(json!("never")));
+            assert_eq!(
+                parse(urls, "sometimes", repo, &lib()),
+                Err("console.write_link_urls: \"sometimes\" is neither auto nor never".into())
+            );
+            assert_eq!(
+                parse(urls, "nevr", repo, &lib()),
+                Err(
+                    "console.write_link_urls: \"nevr\" is neither auto nor never; did you mean \
+                     \"never\"?"
+                        .into()
+                )
+            );
+        }
         assert!(parse(get("theme.bazel_colors"), "bazel", false, &lib()).is_ok());
         let err = parse(get("theme.bazel_colors"), "tool", false, &lib()).unwrap_err();
         assert!(
@@ -1094,8 +1143,8 @@ mod tests {
             repo: Some(repo),
             var,
             link: crate::out::LinkArgs {
-                flag: None,
-                config_axl: Some("zed".into()),
+                format_config_axl: Some("zed".into()),
+                ..Default::default()
             },
             axl,
         }

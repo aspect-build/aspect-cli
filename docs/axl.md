@@ -795,12 +795,13 @@ def _impl(ctx: TaskContext):
 ```
 
 **§21 Settings.** A user's settings (`console.tui`, `console.editor`,
-`theme.name`, `theme.appearance`, `theme.bazel_colors`,
-`theme.color_depth`, `theme.roles`, `themes`, `tips.silence`) live under
-`"settings"` in `~/.aspect/config.json`, which `aspect settings` writes; a
-repository's `.aspect/config.json` holds `console.editor` and
-`tips.silence` the same way. `ctx.aspect.settings` is what that command
-uses, for a task of your own that changes one:
+`console.write_link_urls`, `theme.name`, `theme.appearance`,
+`theme.bazel_colors`, `theme.color_depth`, `theme.roles`, `themes`,
+`tips.silence`) live under `"settings"` in `~/.aspect/config.json`, which
+`aspect settings` writes; a repository's `.aspect/config.json` holds
+`console.editor`, `console.write_link_urls` and `tips.silence` the same
+way. `ctx.aspect.settings` is what that command uses, for a task of your
+own that changes one:
 
 ```python
 err = ctx.aspect.settings.set("console.editor", "none")       # None, or why not

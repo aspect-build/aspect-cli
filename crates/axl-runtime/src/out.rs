@@ -1664,28 +1664,34 @@ pub(crate) fn terminal_links() -> bool {
 static LINK_FORMAT: std::sync::RwLock<Option<bazel::console::links::LinkFormat>> =
     std::sync::RwLock::new(None);
 
-/// The `file_hyperlink_format` the Console feature's args give this
-/// process's task, as written: `flag` typed on the command line, and
-/// `config_axl` assigned by a `config.axl` whether or not the flag beat it.
-/// Recorded as the task's Console is resolved (`crate::engine::console`), for
-/// `aspect settings show` (`crate::settings`).
+/// The `file_hyperlink_format` and `write_link_urls` the Console feature's
+/// args give this process's task, as written: `format_flag` and `urls_flag`
+/// typed on the command line, and `format_config_axl` and `urls_config_axl`
+/// assigned by a `config.axl` whether or not the flag beat it. Recorded as
+/// the task's Console is resolved (`crate::engine::console`), for `aspect
+/// settings show` (`crate::settings`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct LinkArgs {
-    pub flag: Option<String>,
-    pub config_axl: Option<String>,
+    pub format_flag: Option<String>,
+    pub format_config_axl: Option<String>,
+    pub urls_flag: Option<String>,
+    pub urls_config_axl: Option<String>,
 }
 
 static LINK_ARGS: std::sync::Mutex<LinkArgs> = std::sync::Mutex::new(LinkArgs {
-    flag: None,
-    config_axl: None,
+    format_flag: None,
+    format_config_axl: None,
+    urls_flag: None,
+    urls_config_axl: None,
 });
 
-/// Record the Console's `file_hyperlink_format` args ([`LinkArgs`]).
+/// Record the Console's link args ([`LinkArgs`]).
 pub(crate) fn set_link_args(args: LinkArgs) {
     *LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
 }
 
-/// The Console's `file_hyperlink_format` args, as last recorded.
+/// The Console's `file_hyperlink_format` and `write_link_urls` args, as
+/// last recorded ([`LinkArgs`]).
 pub(crate) fn link_args() -> LinkArgs {
     LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -1713,11 +1719,12 @@ pub(crate) fn link_format() -> bazel::console::links::LinkFormat {
 }
 
 /// Make links to files in [`unconfigured_link_format`] of `config` from now
-/// on: for a task whose run has no Console feature to resolve them.
-pub(crate) fn set_unconfigured_link_format(
-    config: Option<Option<bazel::console::links::LinkFormat>>,
-) {
+/// on, and write their URLs out as the environment and `config.json` say
+/// ([`unconfigured_write_link_urls`]): for a task whose run has no Console
+/// feature to resolve them.
+pub(crate) fn set_unconfigured_links(config: Option<Option<bazel::console::links::LinkFormat>>) {
     set_link_format(unconfigured_link_format(config));
+    set_write_link_urls(None);
 }
 
 /// What a link to a file opens with no Console arg to say:
@@ -1891,12 +1898,151 @@ fn repository_may_choose(value: &str, format: &bazel::console::links::LinkFormat
 }
 
 /// Whether links' URLs are written beside them too: Terminal.app, which
-/// shows no OSC 8 link but opens a URL written out by Cmd+double-click;
-/// never in the TUI's bridged child, whose links the TUI marks and opens
-/// itself.
+/// shows no OSC 8 link but opens a URL written out by Cmd+double-click,
+/// unless `console.write_link_urls` is `never` ([`write_link_urls`]); never in the
+/// TUI's bridged child, whose links the TUI marks and opens itself.
 pub(crate) fn links_as_text() -> bool {
     std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "Apple_Terminal")
         && crate::engine::bridge::accepted().is_none()
+        && write_link_urls() == WriteLinkUrls::Auto
+}
+
+/// The `console.write_link_urls` setting: whether a link's URL is written beside it
+/// where the terminal shows no link (Terminal.app). `Auto` writes it there,
+/// `Never` nowhere; a link itself, and what it opens, are left as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteLinkUrls {
+    Auto,
+    Never,
+}
+
+impl WriteLinkUrls {
+    /// Every value, as typed.
+    pub(crate) const VALUES: [&'static str; 2] = ["auto", "never"];
+
+    /// `value` as typed, else why not, naming the valid values.
+    pub(crate) fn parse(value: &str) -> Result<WriteLinkUrls, String> {
+        match value {
+            "auto" => Ok(WriteLinkUrls::Auto),
+            "never" => Ok(WriteLinkUrls::Never),
+            other => Err(format!("{other:?} is neither auto nor never")),
+        }
+    }
+}
+
+/// `write_link_urls` as the Console feature resolves it for this process's
+/// task ([`set_write_link_urls`]); `None` until then, or for a task with no
+/// Console, when [`unconfigured_write_link_urls`] of the environment and
+/// the `config.json` files decides.
+static WRITE_LINK_URLS: std::sync::RwLock<Option<WriteLinkUrls>> = std::sync::RwLock::new(None);
+
+/// Write links' URLs out as `value` says from now on, for Bazel's console,
+/// the CLI's own lines and a screen's dump; `None` for what the environment
+/// and `config.json` say ([`unconfigured_write_link_urls`]).
+pub(crate) fn set_write_link_urls(value: Option<WriteLinkUrls>) {
+    if let Ok(mut slot) = WRITE_LINK_URLS.write() {
+        *slot = value;
+    }
+}
+
+/// Whether links' URLs are written out now; see [`WRITE_LINK_URLS`].
+pub(crate) fn write_link_urls() -> WriteLinkUrls {
+    WRITE_LINK_URLS
+        .read()
+        .ok()
+        .and_then(|v| *v)
+        .or_else(|| unconfigured_write_link_urls(env_write_link_urls(), config_write_link_urls()))
+        .unwrap_or(WriteLinkUrls::Auto)
+}
+
+/// `write_link_urls` with no Console arg to say: `env`
+/// (`ASPECT_WRITE_LINK_URLS`, [`env_write_link_urls`]) when it is valid,
+/// else `config` (the `config.json` files', [`config_write_link_urls`]);
+/// `None` when neither sets it.
+pub(crate) fn unconfigured_write_link_urls(
+    env: Option<Result<WriteLinkUrls, String>>,
+    config: Option<WriteLinkUrls>,
+) -> Option<WriteLinkUrls> {
+    match env {
+        Some(Ok(value)) => Some(value),
+        _ => config,
+    }
+}
+
+/// `ASPECT_WRITE_LINK_URLS`, when set and not empty: its value, or why it
+/// is none.
+pub(crate) fn env_write_link_urls() -> Option<Result<WriteLinkUrls, String>> {
+    let value = std::env::var("ASPECT_WRITE_LINK_URLS")
+        .ok()
+        .filter(|v| !v.is_empty())?;
+    Some(WriteLinkUrls::parse(&value).map_err(|e| format!("ASPECT_WRITE_LINK_URLS: {e}")))
+}
+
+/// The `console.write_link_urls` of the user's `~/.aspect/config.json`,
+/// else of the repository's `.aspect/config.json`, read once for the
+/// process; `None` when neither sets it. Each invalid one is a warning
+/// (`crate::config_json::queue_warning`) and reads as unset, so the next
+/// decides. Unit tests read none, so they never depend on the real `HOME`.
+pub(crate) fn config_write_link_urls() -> Option<WriteLinkUrls> {
+    static CONFIG: std::sync::LazyLock<Option<WriteLinkUrls>> = std::sync::LazyLock::new(|| {
+        if cfg!(test) {
+            return None;
+        }
+        let user = crate::config_json::user_path().ok();
+        let repo = crate::config_json::repo_path();
+        [user, repo].into_iter().flatten().find_map(|path| {
+            json_write_link_urls(&path).unwrap_or_else(|warning| {
+                crate::config_json::queue_warning(warning);
+                None
+            })
+        })
+    });
+    *CONFIG
+}
+
+/// The `console.write_link_urls` setting in the `config.json` at `path`:
+/// `None` when the file or the key is missing, else its value, or a warning
+/// naming the file when the file is unreadable or not a JSON object
+/// (worded as every reader of the file words it, see
+/// `crate::config_json::snapshot`), a step on the way is not an object, or
+/// the value is not one [`WriteLinkUrls::parse`] takes.
+fn json_write_link_urls(
+    path: &std::path::Path,
+) -> Result<Option<WriteLinkUrls>, crate::config_json::Warning> {
+    const KEY: &str = "console.write_link_urls";
+    let warning = |breaks_at: Option<crate::config_json::ShapeBreak>, e: String| {
+        crate::config_json::Warning {
+            path: path.to_path_buf(),
+            breaks_at,
+            text: format!("{e}; ignoring it"),
+        }
+    };
+    let shape = |e: String| warning(Some(crate::config_json::file_shape_break(path, KEY)), e);
+    let Some(object) = crate::config_json::snapshot(path).map_err(shape)? else {
+        return Ok(None);
+    };
+    let Some(value) = crate::config_json::setting(&object, KEY)
+        .map_err(|e| shape(format!("{} {e}", crate::config_json::tilde(path))))?
+    else {
+        return Ok(None);
+    };
+    let spelled = format!(
+        "{} {}",
+        crate::config_json::tilde(path),
+        crate::config_json::spelled(KEY)
+    );
+    let Some(text) = value.as_str() else {
+        return Err(shape(format!("{spelled} is {value}, not a string")));
+    };
+    WriteLinkUrls::parse(text).map(Some).map_err(|e| {
+        // The hint last, after what is done about it, as `console.editor`'s.
+        let near = crate::suggest::closest(text, WriteLinkUrls::VALUES)
+            .map(|n| format!(". Did you mean {n:?}?"))
+            .unwrap_or_default();
+        let mut warning = warning(None, format!("{spelled}: {e}"));
+        warning.text.push_str(&near);
+        warning
+    })
 }
 
 /// `auto`'s format for this process: its environment, and the editors
@@ -1924,7 +2070,8 @@ pub(crate) fn env_link_format() -> Option<Result<Option<bazel::console::links::L
     }))
 }
 
-/// Links what the CLI's own lines name, when [`terminal_links`] holds.
+/// Links what the CLI's own lines name, when [`terminal_links`] holds; each
+/// use sets its format and whether it writes URLs out ([`set_print_links`]).
 static PRINT_LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console::links::Linker>>> =
     std::sync::LazyLock::new(|| {
         if !terminal_links() {
@@ -1933,12 +2080,19 @@ static PRINT_LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console:
         let base = std::env::current_dir().ok()?;
         Some(std::sync::Mutex::new(
             bazel::console::links::Linker::new(vec![base]).with_files(
-                bazel::console::links::FileLinks::none()
-                    .written(links_as_text())
-                    .counted(PRINT_WRITTEN.clone()),
+                bazel::console::links::FileLinks::none().counted(PRINT_WRITTEN.clone()),
             ),
         ))
     });
+
+/// `linker` (the [`PRINT_LINKER`]) linking as the run says now: in
+/// [`link_format`], styled as [`print_link_style`], with URLs written out
+/// where [`links_as_text`] holds.
+fn set_print_links(linker: &mut bazel::console::links::Linker) {
+    linker.set_format(link_format());
+    linker.set_style(print_link_style());
+    linker.set_written(links_as_text());
+}
 
 /// The URLs [`PRINT_LINKER`] has written out beside its links (the macOS
 /// Terminal's), for a count of what one pass of it wrote ([`links_written`]).
@@ -1964,8 +2118,7 @@ fn print_link_style() -> Option<bazel::console::links::LinkStyle> {
 pub(crate) fn linked(line: &str) -> String {
     match PRINT_LINKER.as_ref().and_then(|l| l.lock().ok()) {
         Some(mut linker) => {
-            linker.set_format(link_format());
-            linker.set_style(print_link_style());
+            set_print_links(&mut linker);
             String::from_utf8(linker.link_written(line.as_bytes()))
                 .unwrap_or_else(|_| line.to_string())
         }
@@ -1980,8 +2133,7 @@ impl starlark::PrintHandler for TolerantPrintHandler {
     fn println(&self, text: &str) -> starlark::Result<()> {
         let mut marked = match PRINT_LINKER.as_ref().and_then(|l| l.lock().ok()) {
             Some(mut linker) => {
-                linker.set_format(link_format());
-                linker.set_style(print_link_style());
+                set_print_links(&mut linker);
                 linker.link_written_marked(text.as_bytes())
             }
             None => text.as_bytes().to_vec(),
@@ -2074,6 +2226,47 @@ mod tests {
             warning.text
         );
         assert_eq!(warning.breaks_at, None, "a value, not a shape");
+    }
+
+    /// A `config.json`'s invalid `console.write_link_urls` names the closest
+    /// value last, after what is done about it, as `console.editor`'s does.
+    #[test]
+    fn a_config_json_write_link_urls_names_the_closest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"write_link_urls": "nevr"}}}"#,
+        )
+        .unwrap();
+        let warning = super::json_write_link_urls(&path).unwrap_err();
+        assert!(
+            warning.text.ends_with(
+                "\"settings\".\"console\".\"write_link_urls\": \"nevr\" is neither auto nor \
+                 never; ignoring it. Did you mean \"never\"?"
+            ),
+            "{}",
+            warning.text
+        );
+        assert_eq!(warning.breaks_at, None, "a value, not a shape");
+    }
+
+    /// With no Console arg, `write_link_urls` is the environment's when it
+    /// is valid, else the `config.json` files'; an invalid environment value
+    /// falls through to them, and neither leaves it unset.
+    #[test]
+    fn unconfigured_write_link_urls_takes_the_env_then_config_json() {
+        use super::WriteLinkUrls::{Auto, Never};
+        use super::unconfigured_write_link_urls as unconfigured;
+        assert_eq!(unconfigured(Some(Ok(Never)), Some(Auto)), Some(Never));
+        assert_eq!(unconfigured(None, Some(Never)), Some(Never));
+        assert_eq!(
+            unconfigured(Some(Err("ASPECT_WRITE_LINK_URLS: bad".into())), Some(Never)),
+            Some(Never),
+            "an invalid env value falls through to config.json"
+        );
+        assert_eq!(unconfigured(Some(Err("bad".into())), None), None);
+        assert_eq!(unconfigured(None, None), None);
     }
 
     /// `parts` written to a task's files one after the other: what

@@ -7,6 +7,8 @@
 //! screen's dump of the task's output is never spliced with a child's.
 //! What the CLI writes to stdout is never linked, while `print()` on
 //! stderr is, and a screen's dump links again only what `print()` linked.
+//! In Terminal.app, the URLs `print()` writes out beside its links bring
+//! the tip on how to open them, as a build's console's do.
 //! A child's output a poller read to its end is closed.
 
 mod common;
@@ -434,6 +436,7 @@ def _dumpunlinked(ctx):
     screen = ctx.std.term.take()
     screen.write("FRAME")
     print("PRINT-LINE .aspect/tasks.axl")
+    print("MIXED-LINE https://example.com .aspect/tasks.axl")
     print("UNLINKED-LINE " + unlinked(".aspect/tasks.axl"))
     ctx.std.io.stdout.write("STDOUT-LINE .aspect/tasks.axl\n")
     ctx.std.io.stderr.write("STDERR-LINE .aspect/tasks.axl\n")
@@ -2123,6 +2126,74 @@ fn a_dump_never_erases_a_childs_unended_line() {
     );
 }
 
+/// `task` in a scratch workspace with `TASKS`, run to its end on a 120x40
+/// pty ([`pty::run`]) with `env`: its exit status and what it wrote.
+#[cfg(unix)]
+fn on_a_pty_to_the_end(task: &str, env: &[(&str, &str)]) -> (std::process::ExitStatus, String) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    let mut cmd = common::aspect_command();
+    cmd.arg(task)
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .envs(env.iter().copied());
+    pty::run(cmd, (120, 40))
+}
+
+/// A task with no build whose `print()` names a file: in Terminal.app the
+/// URL written beside its link brings the end-of-task tip on how to open
+/// one, with how to leave the URLs out; a terminal that shows links gets
+/// neither, nor does Terminal.app with `console.write_link_urls` `never`.
+#[cfg(unix)]
+#[test]
+fn printed_links_alone_bring_the_terminal_app_tip() {
+    let base = [
+        ("TERM", "xterm-256color"),
+        ("NO_COLOR", "1"),
+        ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
+    ];
+    let run = |extra: &[(&str, &str)]| {
+        let env: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
+        let (status, text) = on_a_pty_to_the_end("stdoutlinks", &env);
+        assert!(status.success(), "{extra:?}: {status:?}: {text}");
+        text
+    };
+
+    let text = run(&[("TERM_PROGRAM", "Apple_Terminal")]);
+    assert!(
+        text.contains("PRINT-LINE \x1b]8;;vscode://file/") && text.contains(" <vscode://file/"),
+        "the URL written beside the printed path: {text}"
+    );
+    assert!(text.contains("TIP[terminal-app-links]"), "the tip: {text}");
+    assert!(
+        text.contains(
+            "  To leave these URLs out, run `aspect settings set console.write_link_urls never`"
+        ),
+        "{text}"
+    );
+
+    let text = run(&[("TERM_PROGRAM", "iTerm.app")]);
+    assert!(
+        text.contains("PRINT-LINE \x1b]8;;vscode://file/") && !text.contains(" <vscode://"),
+        "a link, no URL beside: {text}"
+    );
+    assert!(!text.contains("terminal-app-links"), "no tip: {text}");
+
+    let text = run(&[
+        ("TERM_PROGRAM", "Apple_Terminal"),
+        ("ASPECT_WRITE_LINK_URLS", "never"),
+    ]);
+    assert!(!text.contains(" <vscode://"), "no URL: {text}");
+    assert!(!text.contains("terminal-app-links"), "no tip: {text}");
+}
+
 /// `ctx.std.io.stdout.write` never links a path nor writes a URL beside
 /// it, on the terminal stderr is on (Terminal.app's, which writes the URL
 /// out) or in a file, while `print()` of the same path on stderr does both.
@@ -2225,7 +2296,8 @@ fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
 }
 
 /// A screen's dump leaves each line as linked as it was written: a path
-/// `print()`ed is linked again (its URL beside it on Terminal.app), as is
+/// `print()`ed is linked again (its URL beside it on Terminal.app, unless
+/// `console.write_link_urls` is `never`), as is
 /// a child's stderr, console output the dump links itself; one in
 /// `unlinked`, and what was written to stdout or with `ctx.std.io.stderr`,
 /// are not, a child's stdout written in parts that split a character and a
@@ -2236,13 +2308,16 @@ fn editor_none_from_aspect_settings_writes_no_url_in_terminal_app() {
 #[cfg(unix)]
 #[test]
 fn a_dump_links_print_and_console_output_only() {
-    for apple in [false, true] {
+    for (apple, never) in [(false, false), (true, false), (true, true)] {
         let mut env = vec![
             ("TERM", "xterm-256color"),
             ("ASPECT_FILE_HYPERLINK_FORMAT", "vscode"),
         ];
         if apple {
             env.push(("TERM_PROGRAM", "Apple_Terminal"));
+        }
+        if never {
+            env.push(("ASPECT_WRITE_LINK_URLS", "never"));
         }
         let (mut child, chunks, dir) = on_a_pty_with("dumpunlinked", None, &env);
         let status = wait_bounded(&mut child, 60, &chunks);
@@ -2255,36 +2330,41 @@ fn a_dump_links_print_and_console_output_only() {
             dumped
                 .split('\n')
                 .find(|l| l.contains(tag))
-                .unwrap_or_else(|| panic!("apple={apple}: no {tag} dumped: {dumped:?}"))
+                .unwrap_or_else(|| {
+                    panic!("apple={apple} never={never}: no {tag} dumped: {dumped:?}")
+                })
                 .to_string()
         };
         // Its URL already written beside it where the copy was made, the
         // dump leaves a printed line as it is on Terminal.app; the child's
-        // line, linked by none before, is linked by the dump on both.
-        for tag in ["PRINT-LINE", "CHILD-LINE"] {
+        // line, linked by none before, is linked by the dump on both. With
+        // `console.write_link_urls` `never`, each keeps its link and no URL beside,
+        // a line naming a web URL too, which the dump links again only when
+        // it writes no URLs out.
+        for tag in ["PRINT-LINE", "MIXED-LINE", "CHILD-LINE"] {
             let l = line(tag);
-            let linked = if apple {
+            let linked = if apple && !never {
                 l.contains("<")
             } else {
-                l.contains("\x1b]8;;vscode://file/")
+                l.contains("\x1b]8;;vscode://file/") && !l.contains(" <")
             };
             assert!(
                 linked && l.contains("vscode://file/"),
-                "apple={apple}: {tag} linked: {l:?}"
+                "apple={apple} never={never}: {tag} linked: {l:?}"
             );
         }
         for tag in ["UNLINKED-LINE", "STDOUT-LINE", "STDERR-LINE"] {
             let l = line(tag);
             assert!(
                 !l.contains("vscode://") && !l.contains('\x1b'),
-                "apple={apple}: {tag} unlinked, unmarked: {l:?}"
+                "apple={apple} never={never}: {tag} unlinked, unmarked: {l:?}"
             );
         }
         let split = line("SPLIT-LINE");
         assert!(
             split.contains("caf\u{e9} \x1b[31mred\x1b[0m SPLIT-LINE .aspect/tasks.axl")
                 && !split.contains("vscode://"),
-            "apple={apple}: whole and unlinked: {split:?}"
+            "apple={apple} never={never}: whole and unlinked: {split:?}"
         );
         let mut read = 0;
         for entry in common::history_entries(&dir.path().join("history")) {
@@ -2300,7 +2380,10 @@ fn a_dump_links_print_and_console_output_only() {
                 }
             }
         }
-        assert!(read >= 2, "apple={apple}: the task's files read: {read}");
+        assert!(
+            read >= 2,
+            "apple={apple} never={never}: the task's files read: {read}"
+        );
     }
 }
 
