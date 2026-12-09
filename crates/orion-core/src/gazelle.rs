@@ -44,7 +44,9 @@
 //! directives it already sets a value of that wins, [`missing_directives`]
 //! are those of the rest it lacks, which [`with_directives`] adds,
 //! [`with_language_order`] writes the run order into the root
-//! `MODULE.aspect`, [`with_call_appended`] adds a call at its end, and
+//! `MODULE.aspect`, [`with_call_appended`] adds a call at its end, each
+//! of the three ending the lines it adds as the file's lines end
+//! ([`line_ending`]), and
 //! [`with_auto_use_generate_languages`] sets
 //! `auto_use_generate_languages` on a dependency it declares. The parity
 //! harness derives its reference invocations from the same reading.
@@ -2537,7 +2539,8 @@ fn missing_from(
 /// The root BUILD file `text` with `# aspect:` lines for those of
 /// `directives` it does not have yet (see [`missing_directives`]), after
 /// its last top-level `load`, or first when it has none (`# aspect:key`
-/// for an empty value); None when it has them all. Setup passes the
+/// for an empty value), its lines ending as `text`'s do ([`line_ending`]);
+/// None when it has them all. Setup passes the
 /// directives [`not_overridden_by_root`] keeps. When `text` is formatted
 /// under `profile`, so is the result. Fails when `text` does not parse.
 pub fn with_directives(
@@ -2559,11 +2562,12 @@ pub fn with_directives(
         .map(|s| s.span().1.line)
         .max()
         .unwrap_or(0) as usize;
+    let eol = line_ending(text);
     let mut block = String::new();
     for (k, v) in missing {
         let line = format!("# aspect:{k} {v}");
         block.push_str(line.trim_end());
-        block.push('\n');
+        block.push_str(eol);
     }
     let mut out = String::new();
     let mut lines = text.split_inclusive('\n');
@@ -2572,14 +2576,14 @@ pub fn with_directives(
     }
     if after_line > 0 {
         if !out.ends_with('\n') {
-            out.push('\n');
+            out.push_str(eol);
         }
-        out.push('\n');
+        out.push_str(eol);
     }
     out.push_str(&block);
     let rest: String = lines.collect();
-    if !rest.is_empty() && !rest.starts_with('\n') {
-        out.push('\n');
+    if !rest.is_empty() && !rest.starts_with('\n') && !rest.starts_with("\r\n") {
+        out.push_str(eol);
     }
     out.push_str(&rest);
     let formatted = bazel_starlark::format_with(path, text.as_bytes(), profile).ok();
@@ -2597,16 +2601,18 @@ pub const LANGUAGE_ORDER_CALL: &str = "generate_language_order";
 
 /// `text`, a root `MODULE.aspect`, with its `generate_language_order` call
 /// listing `order`: the existing call replaced in place, or a call added at
-/// the end. None when the call lists `order` already. Fails when `text` does
-/// not parse. The names are generate language names, which
+/// the end ([`with_call_appended`]), its lines ending as `text`'s do
+/// ([`line_ending`]). None when the call lists `order` already. Fails when
+/// `text` does not parse. The names are generate language names, which
 /// `generate.language` holds to `[a-z][a-z0-9_]*`, so each is written between
 /// plain double quotes.
 pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String>> {
     let parsed = starlark_cst::parse("MODULE.aspect", text)
         .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
-    let mut call = format!("{LANGUAGE_ORDER_CALL}([\n");
+    let eol = line_ending(text);
+    let mut call = format!("{LANGUAGE_ORDER_CALL}([{eol}");
     for name in order {
-        call.push_str(&format!("    \"{name}\",\n"));
+        call.push_str(&format!("    \"{name}\",{eol}"));
     }
     call.push_str("])");
     let existing = parsed.stmts.iter().find(|s| {
@@ -2626,18 +2632,30 @@ pub fn with_language_order(text: &str, order: &[String]) -> Result<Option<String
 }
 
 /// `text`, a root `MODULE.aspect`, with `call` added at its end, after a
-/// blank line unless `text` is empty, and ending its last line.
+/// blank line unless `text` is empty, and ending its last line. Every line
+/// it adds ends as `text`'s lines do ([`line_ending`]), those of `call`
+/// too, whose own lines may end in `\n` or `\r\n`.
 pub fn with_call_appended(text: &str, call: &str) -> String {
+    let eol = line_ending(text);
     let mut out = text.to_owned();
     if !out.is_empty() {
         if !out.ends_with('\n') {
-            out.push('\n');
+            out.push_str(eol);
         }
-        out.push('\n');
+        out.push_str(eol);
     }
-    out.push_str(call);
-    out.push('\n');
+    out.push_str(&call.replace("\r\n", "\n").replace('\n', eol));
+    out.push_str(eol);
     out
+}
+
+/// How the lines of `text` end: `\r\n` when its first line does, else
+/// `\n`, also for text of one line.
+fn line_ending(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(i) if text[..i].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
 }
 
 /// The `MODULE.aspect` functions that declare an AXL module dependency.
@@ -4821,6 +4839,18 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
                 .unwrap(),
             "# aspect:go_prefix example.com/m\n"
         );
+        let crlf = text.replace('\n', "\r\n");
+        let got = with_directives("BUILD.bazel", &crlf, &directives, &profile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            got,
+            "load(\"@rules_go//go:def.bzl\", \"go_library\")\r\n\r\n# aspect:go_prefix example.com/m\r\n\r\n# gazelle:exclude vendor\r\n\r\ngo_library(\r\n    name = \"m\",\r\n)\r\n"
+        );
+        assert_eq!(
+            with_directives("BUILD.bazel", &got, &directives, &profile).unwrap(),
+            None
+        );
     }
 
     /// `aspect generate` reads an Orion-only key under `# aspect:` alone, so
@@ -4878,6 +4908,43 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
             with_language_order("", &order(&["x"])).unwrap().unwrap(),
             "generate_language_order([\n    \"x\",\n])\n"
         );
+    }
+
+    /// The lines setup adds to a root `MODULE.aspect` end as the file's
+    /// do: `\r\n` in a file whose first line ends so, appended or in
+    /// place, with a call written either way, and `\n` otherwise.
+    #[test]
+    fn adds_lines_ending_as_the_file_does() {
+        let order = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let crlf = "use_generate_language(\"x.axl\", \"x\")\r\n";
+        let got = with_language_order(crlf, &order(&["x"])).unwrap().unwrap();
+        assert_eq!(
+            got,
+            "use_generate_language(\"x.axl\", \"x\")\r\n\r\ngenerate_language_order([\r\n    \"x\",\r\n])\r\n"
+        );
+        assert_eq!(
+            with_language_order(&got, &order(&["y", "x"]))
+                .unwrap()
+                .unwrap(),
+            "use_generate_language(\"x.axl\", \"x\")\r\n\r\ngenerate_language_order([\r\n    \"y\",\r\n    \"x\",\r\n])\r\n"
+        );
+        for call in ["f(\n    a = 1,\n)", "f(\r\n    a = 1,\r\n)"] {
+            assert_eq!(
+                with_call_appended("g()\r\nh()", call),
+                "g()\r\nh()\r\n\r\nf(\r\n    a = 1,\r\n)\r\n"
+            );
+            assert_eq!(
+                with_call_appended("g()\n", call),
+                "g()\n\nf(\n    a = 1,\n)\n"
+            );
+            assert_eq!(
+                with_call_appended("g()", call),
+                "g()\n\nf(\n    a = 1,\n)\n"
+            );
+        }
+        assert_eq!(line_ending(""), "\n");
+        assert_eq!(line_ending("a\nb\r\n"), "\n");
+        assert_eq!(line_ending("a\r\nb\n"), "\r\n");
     }
 
     /// The flag goes into the call that declares the dependency and nowhere

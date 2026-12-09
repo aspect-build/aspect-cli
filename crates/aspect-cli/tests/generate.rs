@@ -1010,11 +1010,84 @@ fn setup_generate_adds_a_built_in_language_from_the_release() {
     );
 }
 
+/// In a root `MODULE.aspect` whose lines end in `\r\n`, every line setup
+/// adds ends so too, the added dependency's and the order's, and the CLI
+/// loads the result.
+#[test]
+fn setup_generate_adds_lines_ending_as_the_module_file_does() {
+    let archives = serve_archives(|_| (200, release_archive()));
+    let module = "use_generate_language(\"tools/proto.axl\", \"proto\")\r\n";
+    let proto = language_file("proto");
+    let build = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/bazel/visibility\", \"@gazelle//language/proto\"])\n\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+    let (outputs, read) = run_each(
+        &[
+            ("MODULE.aspect", module),
+            ("MODULE.bazel", ""),
+            ("BUILD.bazel", build),
+            ("tools/proto.axl", proto.as_str()),
+        ],
+        &[],
+        &[
+            &["setup", "generate", "//:gazelle"],
+            &["generate", "--mode=languages"],
+        ],
+        &["MODULE.aspect"],
+        &[(ARCHIVES_URL, &archives.base)],
+    );
+    assert_ok(&outputs[0]);
+    let written = read[0].as_deref().expect("MODULE.aspect");
+    assert!(written.starts_with(module), "{written:?}");
+    assert!(written.contains("    dev = True,\r\n)\r\n\r\ngenerate_language_order([\r\n    \"visibility\",\r\n    \"proto\",\r\n])\r\n"), "{written:?}");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count(),
+        "{written:?}"
+    );
+    assert_ok(&outputs[1]);
+}
+
+/// Setup reads the root `MODULE.aspect` again, and writes nothing to a
+/// root that does not load, here one a task changed after the CLI loaded
+/// it.
+#[test]
+fn setup_writes_nothing_to_a_root_module_file_that_does_not_load() {
+    let broken = "undefined_function()\n";
+    let probe = format!(
+        r#"def _impl(ctx: TaskContext) -> int:
+    ctx.std.fs.write("MODULE.aspect", {broken:?})
+    ctx.aspect.generate.setup(target = "//:gazelle")
+    return 0
+
+probe = task(implementation = _impl, summary = "Probe setup.")
+"#
+    );
+    let mut files = vec![
+        ("MODULE.aspect", USE_VISIBILITY),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+        (".aspect/probe.axl", probe.as_str()),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(&files, &["probe"], &["MODULE.aspect", "BUILD.bazel"]);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("the root MODULE.aspect does not load; fix it: "),
+        "{err}"
+    );
+    assert!(err.contains("Nothing was written"), "{err}");
+    assert_eq!(
+        read,
+        [Some(broken.to_owned()), Some(GAZELLE_BUILD.to_owned())]
+    );
+}
+
 /// Setup writes nothing, and says how to add the language by hand, when
 /// the CLI is a development build, for which it asks GitHub for nothing,
 /// when GitHub has no archive of the running CLI's tag, under either
 /// spelling, and when the release has no folder of the language. It
-/// downloads nothing when the root declares a dependency of the name it
+/// downloads nothing, saying to unset it, when the variable for tests names
+/// another machine, and when the root declares a dependency of the name it
 /// would add, which then provides another language.
 #[test]
 fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
@@ -1091,6 +1164,28 @@ fn setup_generate_writes_nothing_when_the_release_has_no_built_in_language() {
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
         out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, {tag}, but it has no orion/extensions/visibility; add it to MODULE.aspect yourself, from a checkout of aspect-cli at <aspect-cli>:\n{line}")),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(contents, unchanged);
+
+    let elsewhere = "http://127.0.0.1@example.invalid";
+    let (output, contents) = run_linked(
+        &files,
+        &[],
+        &["setup", "generate", "//:gazelle"],
+        &read,
+        &[
+            (ARCHIVES_URL, elsewhere),
+            ("HTTP_PROXY", NO_ARCHIVES),
+            ("NO_PROXY", ""),
+        ],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains(&format!("ERROR: //:gazelle runs visibility, which no module in use declares. Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect, but {ARCHIVES_URL} is {elsewhere}, which names a host other than this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it\n")),
         "{out}"
     );
     assert!(out.contains("Nothing was written"), "{out}");

@@ -1664,6 +1664,11 @@ A dependency's languages are used only when the root declares it with
   `ASPECT_TEST_CLI_ARCHIVES_URL` replaces the archives' base URL, for tests that
   serve archives of their own; it must name `localhost` or a loopback address, so
   the variable cannot point setup at code from elsewhere.
+- Every line setup adds to the root `MODULE.aspect` or BUILD file ends as the
+  file's lines do (`\r\n` when its first line ends so), and setup writes nothing
+  to a root `MODULE.aspect` that does not load: it evaluates the file again
+  before it plans an edit, since a task may have changed it after the CLI loaded
+  it.
 - `aspect axl add` writes the flag when the added module's `MODULE.aspect` calls
   `use_generate_language`, and, when the root `MODULE.aspect` has a
   `generate_language_order`, says to add the module's languages to it.

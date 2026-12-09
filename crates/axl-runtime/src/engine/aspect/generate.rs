@@ -574,7 +574,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// rule or the languages it runs cannot be read (see
     /// [`orion_core::gazelle::migrate`]), an extension does not load, the
     /// root BUILD file, a `directive_file` it names or `MODULE.aspect` cannot
-    /// be read or does not parse, a directive's key is not one of
+    /// be read or does not parse, `MODULE.aspect` does not load (a task
+    /// changed it after the CLI loaded it), a directive's key is not one of
     /// [`orion_core::gazelle::ROOT_DIRECTIVES`], or either file cannot be
     /// opened for writing; fails too when writing one
     /// fails, saying what was written (see [`write_all`]). A cancelled
@@ -997,8 +998,9 @@ struct Added {
 /// Adds each language of `missing`, the languages the Gazelle target
 /// `target` runs that no module declares, as `(folder, language)`, from
 /// the generate languages built into the CLI: appends to `text`, the root
-/// `MODULE.aspect` in `root_dir`, an `axl_archive_dep` on the language's
-/// folder of the running CLI's release (`env.cli_version`;
+/// `MODULE.aspect` in `env.aspect_root_dir`, which loads as `root`, an
+/// `axl_archive_dep` on the language's folder of the running CLI's release
+/// (`env.cli_version`;
 /// [`release::Release::dep`]), in the order of `missing`, and adds its
 /// files to the end of `declared`, as the end of the root `MODULE.aspect`
 /// is the end of declaration order. The release's archive is downloaded
@@ -1009,8 +1011,9 @@ struct Added {
 /// It does nothing to `declared` and `text` but returns the problems
 /// instead when the root declares a dependency of the name it would add
 /// (one that does not provide the language), when the CLI is a development
-/// build, when GitHub has no archive of the release, when the download
-/// fails, when the release has no folder of a language, when a folder does
+/// build, when `ASPECT_TEST_CLI_ARCHIVES_URL` names another machine, when
+/// GitHub has no archive of the release, when the download fails, when the
+/// release has no folder of a language, when a folder does
 /// not load or does not declare its language, when it would add a language
 /// a module in use, or another folder it adds, declares too, or when the
 /// edited `MODULE.aspect` does not pass [`check_edit`]. Each problem says
@@ -1021,11 +1024,12 @@ fn add_release_deps(
     env: &Env,
     target: &str,
     missing: &[(&str, &str)],
+    root: &Mod,
     declared: &mut orion_axl::Declarations,
     loaded: &[orion_axl::LoadedLanguage],
-    root_dir: &Path,
     text: &mut String,
 ) -> anyhow::Result<Added> {
+    let root_dir = env.aspect_root_dir.as_path();
     let mut out = Added::default();
     if missing.is_empty() {
         return Ok(out);
@@ -1048,24 +1052,17 @@ fn add_release_deps(
         )
     };
     let from = "Setup adds a generate language built into aspect from aspect-cli's GitHub release of the running aspect";
-    let root = ModEvaluator::new(root_dir.to_path_buf()).evaluate_source(
-        AXL_ROOT_MODULE_NAME.to_owned(),
-        root_dir.to_path_buf(),
-        text.clone(),
-    );
-    if let Ok(root) = root {
-        for &(folder, language) in missing {
-            let name = release::dep_name(folder);
-            if root.deps.iter().any(|d| d.name() == &name) {
-                out.problems.push(format!(
-                    "{}, but the root MODULE.aspect declares a dependency named `{name}` already, so setup cannot add aspect-cli's {language} under that name: rename that dependency, or make it provide {language}",
-                    runs(&[(folder, language)])
-                ));
-            }
+    for &(folder, language) in missing {
+        let name = release::dep_name(folder);
+        if root.deps.iter().any(|d| d.name() == &name) {
+            out.problems.push(format!(
+                "{}, but the root MODULE.aspect declares a dependency named `{name}` already, so setup cannot add aspect-cli's {language} under that name: rename that dependency, or make it provide {language}",
+                runs(&[(folder, language)])
+            ));
         }
-        if !out.problems.is_empty() {
-            return Ok(out);
-        }
+    }
+    if !out.problems.is_empty() {
+        return Ok(out);
     }
     let fetched = env.signals.block(release::fetch(&env.cli_version))?;
     let release = match fetched {
@@ -1086,6 +1083,14 @@ fn add_release_deps(
                 env.cli_version,
                 tags.join(" or "),
                 by_hand(missing)
+            ));
+            return Ok(out);
+        }
+        release::Fetched::NotLocal { base } => {
+            out.problems.push(format!(
+                "{}. {from}, but {} is {base}, which names a host other than this machine, so setup downloads nothing: that variable is for tests that serve archives on this machine; unset it",
+                runs(missing),
+                release::ARCHIVES_URL_VAR,
             ));
             return Ok(out);
         }
@@ -1291,7 +1296,8 @@ fn check_edit(
 /// by setting the flag on it ([`auto_use_deps`]), one no module declares is
 /// added from the running CLI's release ([`add_release_deps`]), and the run
 /// order is worked out with their languages. Fails as that says it fails
-/// before it opens a file.
+/// before it opens a file, and when the root `MODULE.aspect` does not load,
+/// which the CLI loaded at start-up, so it was changed since.
 fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     let root = env.bazel_root_dir.clone();
     let m = orion_core::gazelle::migrate(&root, target)?;
@@ -1306,6 +1312,18 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
     } else {
         String::new()
     };
+    let root_mod = ModEvaluator::new(env.aspect_root_dir.clone())
+        .evaluate_source(
+            AXL_ROOT_MODULE_NAME.to_owned(),
+            env.aspect_root_dir.clone(),
+            module_text.clone(),
+        )
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "the root MODULE.aspect does not load; fix it: {}",
+                e.to_string().trim_end()
+            )
+        })?;
     let mut module_new = module_text.clone();
     let mut declared: orion_axl::Declarations = (*env.generate_languages).clone();
     let mut configured = Configured::of(&declared, &extension_files)?;
@@ -1334,9 +1352,9 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         env,
         target,
         &missing,
+        &root_mod,
         &mut declared,
         &configured.loaded,
-        &env.aspect_root_dir,
         &mut module_new,
     )?;
     if !from_release.deps.is_empty() {

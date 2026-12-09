@@ -16,11 +16,11 @@
 //!
 //! `ASPECT_TEST_CLI_ARCHIVES_URL` replaces the base of the archive URLs, for
 //! tests that serve archives of their own: it must name this machine
-//! (`localhost` or a loopback address), which may be served over plain
-//! HTTP, so the variable cannot point setup at code from elsewhere.
+//! (`localhost` or a loopback address), which may then be served, and
+//! redirect, over plain HTTP, so the variable cannot point setup at code
+//! from elsewhere.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 use std::path::{Component, Path};
 
 use flate2::read::GzDecoder;
@@ -32,7 +32,7 @@ use crate::module::{AutoUse, AxlArchiveDep, UseKind};
 const ARCHIVES_URL: &str = "https://github.com/aspect-build/aspect-cli/archive/refs/tags";
 
 /// Replaces [`ARCHIVES_URL`], for tests, with a base on this machine.
-const ARCHIVES_URL_VAR: &str = "ASPECT_TEST_CLI_ARCHIVES_URL";
+pub(super) const ARCHIVES_URL_VAR: &str = "ASPECT_TEST_CLI_ARCHIVES_URL";
 
 /// The most bytes an archive may have: many times the size of aspect-cli's,
 /// so a server that sends without end cannot fill memory.
@@ -64,6 +64,11 @@ pub(super) enum Fetched {
     NoRelease {
         tags: Vec<String>,
     },
+    /// [`ARCHIVES_URL_VAR`] is `base`, which names a host other than this
+    /// machine, so nothing was downloaded.
+    NotLocal {
+        base: String,
+    },
     /// Downloading or reading the archive at `url` failed, for `error`.
     Failed {
         url: String,
@@ -81,7 +86,7 @@ pub(super) fn dep_name(folder: &str) -> String {
 /// `v<version>`, or of `v<version>-pre` when GitHub has none of the former,
 /// which is how a pre-release is tagged. Anything but a 404 for the first
 /// stops there. [`Fetched::Unreleased`] for [`aspect_telemetry::DEV_VERSION`]
-/// unless [`ARCHIVES_URL_VAR`] is set, and [`Fetched::Failed`] when that
+/// unless [`ARCHIVES_URL_VAR`] is set, and [`Fetched::NotLocal`] when that
 /// names a host other than this machine.
 pub(super) async fn fetch(version: &str) -> Fetched {
     fetch_with(std::env::var(ARCHIVES_URL_VAR).ok(), version).await
@@ -90,48 +95,46 @@ pub(super) async fn fetch(version: &str) -> Fetched {
 /// [`fetch`] with `base` the value of [`ARCHIVES_URL_VAR`].
 async fn fetch_with(base: Option<String>, version: &str) -> Fetched {
     match base.filter(|b| !b.is_empty()) {
-        Some(base) if !on_this_machine(&base) => Fetched::Failed {
-            url: base,
-            error: format!(
-                "{ARCHIVES_URL_VAR}, a variable for tests, names a host other than this machine; unset it"
-            ),
-        },
+        Some(base) if !on_this_machine(&base) => Fetched::NotLocal { base },
         Some(base) => fetch_from(&base, version, MAX_ARCHIVE_BYTES).await,
         None if version == aspect_telemetry::DEV_VERSION => Fetched::Unreleased,
         None => fetch_from(ARCHIVES_URL, version, MAX_ARCHIVE_BYTES).await,
     }
 }
 
-/// Whether `url` is an HTTPS URL or one on this machine, the URLs [`fetch`]
-/// takes an archive from.
-fn trusted(url: &reqwest::Url) -> bool {
-    url.scheme() == "https" || on_this_machine(url.as_str())
+/// Whether [`fetch`] takes an archive from `url`: an HTTPS URL, or, when
+/// `local`, as it is for archives on this machine, one on this machine.
+fn trusted(url: &url::Url, local: bool) -> bool {
+    url.scheme() == "https" || (local && on_this_machine(url.as_str()))
 }
 
-/// Whether `url` is an `http` or `https` URL whose host is `localhost` or a
-/// loopback address.
+/// Whether `url` is an `http` or `https` URL whose host, as a URL parser
+/// reads it past any user name and with any IP address spelling
+/// normalized, is `localhost` or a loopback address.
 fn on_this_machine(url: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(url) else {
+    let Ok(url) = url::Url::parse(url) else {
         return false;
     };
-    let host = url.host_str().unwrap_or("");
     matches!(url.scheme(), "http" | "https")
-        && (host == "localhost"
-            || host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback()))
+        && match url.host() {
+            Some(url::Host::Domain(d)) => d == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
 }
 
 /// [`fetch`] from the archives under `base`, refusing a redirect to a URL
-/// that is not [`trusted`] and an archive of more than `max_bytes`.
+/// that is not [`trusted`] (an HTTPS one, or, when `base` is on this
+/// machine, one on this machine too) and an archive of more than
+/// `max_bytes`.
 async fn fetch_from(base: &str, version: &str, max_bytes: u64) -> Fetched {
+    let local = on_this_machine(base);
     let client = crate::engine::http::Http::builder()
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 10 {
                 attempt.error("it redirects more than 10 times")
-            } else if trusted(attempt.url()) {
+            } else if trusted(attempt.url(), local) {
                 attempt.follow()
             } else {
                 let error = format!("it redirects to {}, which is not HTTPS", attempt.url());
@@ -424,8 +427,10 @@ mod tests {
 
     /// Serves each request with the status and body `answer` gives its
     /// path, and returns the base URL. A 3xx status's body is the
-    /// `location` it redirects to, and the response has none.
-    async fn serve(answer: fn(&str) -> (u16, Vec<u8>)) -> String {
+    /// `location` it redirects to, and the response has none. A body has a
+    /// `content-length` when `sized`, and else ends as the connection
+    /// closes.
+    async fn serve(answer: fn(&str) -> (u16, Vec<u8>), sized: bool) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -455,12 +460,10 @@ mod tests {
                 } else {
                     write!(response, "HTTP/1.1 {status} X\r\n").unwrap();
                 }
-                write!(
-                    response,
-                    "content-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                )
-                .unwrap();
+                if sized {
+                    write!(response, "content-length: {}\r\n", body.len()).unwrap();
+                }
+                write!(response, "connection: close\r\n\r\n").unwrap();
                 response.extend_from_slice(&body);
                 let _ = socket.write_all(&response).await;
             }
@@ -473,16 +476,19 @@ mod tests {
     /// down to the folder, which unpacks alone.
     #[tokio::test]
     async fn fetches_a_pre_release_under_its_tag() {
-        let base = serve(|path| match path {
-            "/v1.2.3-pre.tar.gz" => (
-                200,
-                tarball(&[
-                    ("top-dir/orion/extensions/go/MODULE.aspect", "go\n"),
-                    ("top-dir/orion/extensions/golang/MODULE.aspect", ""),
-                ]),
-            ),
-            _ => (404, Vec::new()),
-        })
+        let base = serve(
+            |path| match path {
+                "/v1.2.3-pre.tar.gz" => (
+                    200,
+                    tarball(&[
+                        ("top-dir/orion/extensions/go/MODULE.aspect", "go\n"),
+                        ("top-dir/orion/extensions/golang/MODULE.aspect", ""),
+                    ]),
+                ),
+                _ => (404, Vec::new()),
+            },
+            true,
+        )
         .await;
         let Fetched::Release(release) = fetch_from(&base, "1.2.3", MAX_ARCHIVE_BYTES).await else {
             panic!("no release");
@@ -515,11 +521,14 @@ mod tests {
     /// URL.
     #[tokio::test]
     async fn tells_no_release_from_a_failure() {
-        let base = serve(|path| match path {
-            "/v1.0.0.tar.gz" => (500, Vec::new()),
-            "/v2.0.0.tar.gz" => (200, b"not gzip".to_vec()),
-            _ => (404, Vec::new()),
-        })
+        let base = serve(
+            |path| match path {
+                "/v1.0.0.tar.gz" => (500, Vec::new()),
+                "/v2.0.0.tar.gz" => (200, b"not gzip".to_vec()),
+                _ => (404, Vec::new()),
+            },
+            true,
+        )
         .await;
         match fetch_from(&base, "0.0.0-dev", MAX_ARCHIVE_BYTES).await {
             Fetched::NoRelease { tags } => assert_eq!(tags, ["v0.0.0-dev", "v0.0.0-dev-pre"]),
@@ -542,15 +551,16 @@ mod tests {
 
     /// A redirect to a URL that is neither HTTPS nor on this machine is
     /// refused before any request goes to it, one on this machine is
-    /// followed, and an archive larger than the limit fails.
+    /// followed from archives on this machine, and an archive larger than
+    /// the limit fails, whether its length is declared or not.
     #[tokio::test]
     async fn refuses_a_plain_redirect_and_a_large_archive() {
-        let base = serve(|path| match path {
+        let answer = |path: &str| match path {
             "/v1.0.0.tar.gz" => (302, b"http://example.invalid/a.tar.gz".to_vec()),
             "/v2.0.0.tar.gz" => (302, b"/v3.0.0.tar.gz".to_vec()),
             _ => (200, tarball(&[("top/MODULE.aspect", "")])),
-        })
-        .await;
+        };
+        let base = serve(answer, true).await;
         match fetch_from(&base, "1.0.0", MAX_ARCHIVE_BYTES).await {
             Fetched::Failed { error, .. } => assert!(
                 error.contains(
@@ -568,12 +578,26 @@ mod tests {
             fetch_from(&base, "3.0.0", size).await,
             Fetched::Release(_)
         ));
-        match fetch_from(&base, "3.0.0", size - 1).await {
-            Fetched::Failed { error, .. } => {
-                assert!(error.contains("more than"), "{error}")
+        for base in [base, serve(answer, false).await] {
+            match fetch_from(&base, "3.0.0", size - 1).await {
+                Fetched::Failed { error, .. } => {
+                    assert!(error.contains("more than"), "{error}")
+                }
+                _ => panic!("a large archive was taken from {base}"),
             }
-            _ => panic!("a large archive was taken"),
         }
+    }
+
+    /// Only archives on this machine may redirect to plain HTTP on it:
+    /// GitHub's may redirect to HTTPS alone.
+    #[test]
+    fn trusts_plain_http_on_this_machine_only_for_archives_there() {
+        let url = |u: &str| url::Url::parse(u).unwrap();
+        assert!(trusted(&url("https://codeload.github.com/a"), false));
+        assert!(trusted(&url("https://codeload.github.com/a"), true));
+        assert!(trusted(&url("http://127.0.0.1:1/a"), true));
+        assert!(!trusted(&url("http://127.0.0.1:1/a"), false));
+        assert!(!trusted(&url("http://example.com/a"), true));
     }
 
     /// A development build asks for no archive, and the variable for tests
@@ -591,23 +615,32 @@ mod tests {
         for base in [
             "https://example.com",
             "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "http://127.0.0.1@example.com",
+            "http://localhost:1@example.com",
+            "http://example.com#@127.0.0.1",
+            "http://example.com\\@127.0.0.1",
             "http://10.0.0.1:8080",
+            "http://[::2]",
             "file:///tmp",
             "127.0.0.1",
         ] {
             match fetch_with(Some(base.to_owned()), "1.0.0").await {
-                Fetched::Failed { url, error } => {
-                    assert_eq!(url, base);
-                    assert!(error.contains(ARCHIVES_URL_VAR), "{error}");
-                }
+                Fetched::NotLocal { base: b } => assert_eq!(b, base),
                 _ => panic!("{base} was taken"),
             }
         }
         for base in [
             "http://localhost:1",
+            "HTTP://LocalHost:1",
             "http://127.0.0.1:1",
             "http://127.1.2.3",
+            "http://2130706433:1",
+            "http://0177.0.0.1:1",
+            "http://0x7f.1:1",
+            "http://example.com@127.0.0.1:1",
             "https://[::1]:1",
+            "http://[0:0:0:0:0:0:0:1]:1",
         ] {
             assert!(on_this_machine(base), "{base}");
         }
