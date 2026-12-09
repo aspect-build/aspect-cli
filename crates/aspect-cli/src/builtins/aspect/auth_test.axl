@@ -3,15 +3,17 @@ and `auth configure` render, built where it can be asserted on rather than
 printed. The few that read `ctx.aspect.auth` get `auth_fakes.fake_auth`.
 
 A struct-based fake summary substitutes for a real `DeploymentSummary` (only the
-fields these helpers read are set). The `print`-driven `_print_deployment` /
-usage-hint functions and the fail() paths are exercised end-to-end, not here:
-`crates/aspect-cli/tests/auth_status.rs` runs the real command.
+fields these helpers read are set). The `--remote` hints are built as lines
+(`default_remote_hint`, `configured_remote_hint`) and asserted here; the
+`print`-driven `_print_deployment` and the fail() paths are exercised
+end-to-end, not here: `crates/aspect-cli/tests/auth_status.rs` runs the real
+command.
 
 Run with:
   aspect dev test-auth
 """
 
-load("@aspect//auth.axl", "aspect_cloud_heading", "configured_report", "default_marker_line", "identity", "login_command", "login_options", "login_target_label", "organization_label", "shadowed_warning", "status_line", "use_command")
+load("@aspect//auth.axl", "aspect_cloud_heading", "configured_remote_hint", "configured_report", "default_marker_line", "default_remote_hint", "identity", "login_command", "login_options", "login_target_label", "organization_label", "shadowed_warning", "status_line", "use_command")
 load("./private/lib/auth_fakes.axl", "fake_auth")
 
 def _eq(label, got, want):
@@ -226,6 +228,59 @@ def _test_configured_report(_):
         _eq("keychain refused (refused=%s)" % refused, report.keychain_refused, refused)
     _eq("unrecorded name", configured_report(ctx(False), "other").line, "Configured deployment 'other'.")
 
+def _test_remote_hints(_):
+    """The `--remote` hints name the capabilities a deployment serves, joined
+    as a sentence, and nothing it does not."""
+    cloud = _summary(name = "aspect-cloud", builtin = True, cache = "grpcs://c", bes = "grpcs://b")
+    _eq("Aspect Cloud's remote cache and BES", default_remote_hint(cloud), [
+        "",
+        "A task on CI uses Aspect Cloud's remote cache and BES backend with no flag;",
+        "off CI, pass --remote (e.g. `aspect build --remote`) to use them.",
+    ])
+    cache_only = _summary(default = True, cache = "grpcs://c", exec = "grpcs://e")
+    _eq("the default's one capability, exec opt-in, another named", default_remote_hint(cache_only, 1), [
+        "",
+        "A task on CI uses the default deployment's remote cache with no flag;",
+        "off CI, pass --remote (e.g. `aspect build --remote`) to use them.",
+        "Remote execution is opt-in: use --remote=exec to enable it.",
+        "Add --deployment <name> to target a specific deployment instead of the default.",
+    ])
+    _eq("nothing to say", default_remote_hint(_summary()), [])
+    gcp = _summary(cache = "grpcs://c", bes = "grpcs://b")
+    _eq("a configured deployment's two capabilities", configured_remote_hint(gcp), [
+        "",
+        "Pass --remote --deployment=gcp to a task (e.g. `aspect build --remote --deployment=gcp`)",
+        "to use this deployment's remote cache and BES backend.",
+    ])
+    _eq("one capability", configured_remote_hint(_summary(bes = "grpcs://b")), [
+        "",
+        "Pass --remote --deployment=gcp to a task (e.g. `aspect build --remote --deployment=gcp`)",
+        "to use this deployment's BES backend.",
+    ])
+    _eq("the default serving nothing, another named", default_remote_hint(_summary(default = True), 1), [
+        "",
+        "The default deployment serves no remote cache or BES backend.",
+        "Add --deployment <name> to target a specific deployment instead of the default.",
+    ])
+    _eq("a capability, remote execution opt-in", configured_remote_hint(_summary(cache = "grpcs://c", exec = "grpcs://e")), [
+        "",
+        "Pass --remote --deployment=gcp to a task (e.g. `aspect build --remote --deployment=gcp`)",
+        "to use this deployment's remote cache.",
+        "Remote execution is opt-in: use --remote=exec to enable it.",
+    ])
+    _eq("remote execution alone", configured_remote_hint(_summary(exec = "grpcs://e")), [
+        "",
+        "Pass --remote=exec --deployment=gcp to a task (e.g. `aspect build --remote=exec --deployment=gcp`)",
+        "to use this deployment's remote executor.",
+    ])
+    _eq("its web UI alone", configured_remote_hint(_summary(results_url = "https://r")), [
+        "",
+        "To give an AI tool this deployment's build results, add `aspect mcp --deployment=gcp`",
+        "as an MCP server in the tool's config (see `aspect mcp --help`).",
+        "It advertises no remote cache, BES or remote executor, so --remote cannot use this deployment.",
+    ])
+    _eq("a deployment serving nothing", configured_remote_hint(_summary()), [])
+
 _UNIT_TESTS = [
     _test_aspect_cloud_heading,
     _test_configured_report,
@@ -237,6 +292,7 @@ _UNIT_TESTS = [
     _test_organization_label,
     _test_shadowed_warning,
     _test_status_line,
+    _test_remote_hints,
     _test_use_command,
 ]
 
