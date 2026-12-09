@@ -1442,7 +1442,9 @@ fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) 
 // like `--help` — is excluded from routing the moment it is declared, with no
 // second place to update. Clap propagates only globals into a subcommand, so a
 // root-only flag (`--version`) is recognized before the task name and forwarded
-// after it, matching what Clap itself would accept in each position.
+// after it, matching what Clap itself would accept in each position. The same
+// surface names this CLI's flag namespaces (`--workflows:`, `--task:`), and a
+// flag typed in one is never forwarded, declared or not.
 //
 // That is also the contract for the flags handled *outside* Clap. The argv
 // inspection that precedes parsing is the credential-helper interception in
@@ -1490,15 +1492,6 @@ fn parse_flag(token: &str) -> Option<Flag<'_>> {
     }
     let shorts = token.strip_prefix('-')?;
     (!shorts.is_empty()).then_some(Flag::Short(shorts))
-}
-
-/// Whether `flag` is spelled in a feature's namespace, `--<prefix>:<name>`.
-fn in_feature_namespace(flag: &Flag<'_>, feature_prefixes: &[String]) -> bool {
-    let Flag::Long { name, .. } = flag else {
-        return false;
-    };
-    name.split_once(':')
-        .is_some_and(|(prefix, _)| feature_prefixes.iter().any(|known| known == prefix))
 }
 
 /// Every flag `cmd` declares, for the router to match against.
@@ -1748,6 +1741,28 @@ fn select_command<'c>(root: &'c Command, tokens: &[Option<&str>]) -> Option<Sele
 }
 
 impl Selection<'_> {
+    /// Whether `flag` is spelled `--<namespace>:<name>` in a namespace the
+    /// path declares flags in: a feature's (`--workflows:`) or the task
+    /// options' (`--task:`). Such a flag is this CLI's, so one nothing declares
+    /// is a typo or a removed option. Bazel's own flags never take that shape;
+    /// a Starlark flag's label (`--//pkg:flag`) has a colon, but its part
+    /// before it names no namespace.
+    fn in_declared_namespace(&self, flag: &Flag<'_>) -> bool {
+        let Flag::Long { name, .. } = flag else {
+            return false;
+        };
+        let Some((namespace, _)) = name.split_once(':') else {
+            return false;
+        };
+        self.declared_anywhere
+            .iter()
+            .filter_map(|arg| arg.get_long())
+            .any(|long| {
+                long.split_once(':')
+                    .is_some_and(|(declared, _)| declared == namespace)
+            })
+    }
+
     /// Index of the token naming the leaf task command. Routed pre-command flags
     /// are re-inserted just after it, where Clap attributes them to the task.
     fn leaf_token(&self) -> usize {
@@ -1769,16 +1784,13 @@ impl Selection<'_> {
     /// hyphen-led nor part of the command path. Nothing is rewritten beyond the
     /// channel prefix, so what reaches the wrapped tool is what was typed.
     ///
-    /// A flag in a feature's namespace (`--<prefix>:<name>`, a prefix from
-    /// `feature_prefixes`) is never routed, declared or not: it is this CLI's
-    /// flag, so one no feature declares is a typo or a removed option for Clap
-    /// to report, not a flag of the wrapped tool.
+    /// A flag in one of this CLI's namespaces is never routed, declared or not
+    /// (see [`Selection::in_declared_namespace`]).
     fn routable(
         &self,
         tokens: &[Option<&str>],
         slot: PassthroughPosition,
         value_flags: &[String],
-        feature_prefixes: &[String],
     ) -> Vec<usize> {
         let (range, declared) = match slot {
             PassthroughPosition::PreCommand => (1..self.leaf_token(), &self.declared_anywhere),
@@ -1805,7 +1817,7 @@ impl Selection<'_> {
                 index += span;
                 continue;
             }
-            if in_feature_namespace(&flag, feature_prefixes) {
+            if self.in_declared_namespace(&flag) {
                 index += 1;
                 continue;
             }
@@ -1846,9 +1858,9 @@ impl<'a, 'v> Cmd<'a, 'v> {
     ///
     /// A flag the task *declares* is never routed, even typed on the wrong side
     /// of the command name (`aspect --deployment=prod build`) — Clap reports the
-    /// misplacement, with the suggestion it can make and we cannot. Nor is a
-    /// flag in a feature's namespace (`--workflows:<name>`) that no feature
-    /// declares: Clap reports it as unexpected rather than Bazel.
+    /// misplacement, with the suggestion it can make and we cannot. Nor is an
+    /// undeclared flag in one of this CLI's namespaces (`--workflows:<name>`,
+    /// `--task:<name>`): Clap reports it as unexpected, rather than Bazel.
     ///
     /// Beyond the flags in the bucket's `value_flags` list, a routed flag never
     /// claims the token after it: the arity of a flag this CLI has never heard
@@ -1866,10 +1878,9 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let overrides = stringify_overrides(task.overrides());
         let pre = bucket(*task, PassthroughPosition::PreCommand, &overrides);
         let post = bucket(*task, PassthroughPosition::PostCommand, &overrides);
-        let feature_prefixes: Vec<String> = self.features.iter().map(|feat| feat.name()).collect();
         let routing = |slot, bucket: Option<&Bucket>| {
             bucket.map_or_else(Vec::new, |bucket| {
-                selection.routable(&tokens, slot, &bucket.value_flags, &feature_prefixes)
+                selection.routable(&tokens, slot, &bucket.value_flags)
             })
         };
         let pre_routing = routing(PassthroughPosition::PreCommand, pre.as_ref());
@@ -7554,14 +7565,17 @@ mod tests {
         route_with(&cmd, argv)
     }
 
-    /// A flag in a feature's namespace that the feature does not declare, such
-    /// as a removed option, is left for Clap to reject on either side of the
-    /// task name, never forwarded to Bazel. A Starlark flag's label, which also
-    /// has a colon, is still forwarded, as is a colon in another flag's value.
+    /// A flag in one of this CLI's namespaces that nothing declares, such as a
+    /// removed feature option or a mistyped task option, is left for Clap to
+    /// reject on either side of the task name, never forwarded to Bazel. A
+    /// Starlark flag's label, or a namespace this CLI does not use, is still
+    /// forwarded.
     #[test]
-    fn leaves_an_undeclared_feature_flag_for_clap() {
+    fn leaves_an_undeclared_namespaced_flag_for_clap() {
         let task = routing_task("build", &[]);
-        let workflows = stub_feature("Workflows");
+        let mut args: SmallMap<String, Arg> = SmallMap::new();
+        args.insert("remote_exec".to_owned(), arg_string(""));
+        let workflows = feature_with_args("Workflows", "", args);
         let cmd = Cmd {
             tasks: vec![&task],
             features: vec![&workflows],
@@ -7578,8 +7592,10 @@ mod tests {
                     "--workflows:startup=1",
                     "build",
                     "--workflows:bes-timeout=60s",
+                    "--task:nmae=x",
                     "--//pkg:flag=1",
-                    "--copt=a:b",
+                    "--@repo//pkg:flag",
+                    "--other:x",
                     "//..."
                 ]
             ),
@@ -7588,20 +7604,29 @@ mod tests {
                 "--workflows:startup=1",
                 "build",
                 "--workflows:bes-timeout=60s",
+                "--task:nmae=x",
                 "--bazel-passthrough-flags=--//pkg:flag=1",
-                "--bazel-passthrough-flags=--copt=a:b",
+                "--bazel-passthrough-flags=--@repo//pkg:flag",
+                "--bazel-passthrough-flags=--other:x",
                 "//..."
             ]
         );
-        let mut root = cmd.build("0.0.0").expect("build ok");
-        root.build();
-        let err = root
-            .try_get_matches_from(route_with(
-                &cmd,
-                &["aspect", "build", "--workflows:bes-timeout=60s", "//..."],
-            ))
-            .expect_err("an undeclared feature flag is refused");
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        for argv in [
+            &["aspect", "build", "--workflows:bes-timeout=60s", "//..."][..],
+            &["aspect", "--workflows:bes-timeout=60s", "build", "//..."],
+            &["aspect", "build", "--task:nmae=x", "//..."],
+        ] {
+            let mut root = cmd.build("0.0.0").expect("build ok");
+            root.build();
+            let err = root
+                .try_get_matches_from(route_with(&cmd, argv))
+                .expect_err("an undeclared namespaced flag is refused");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
+        }
     }
 
     /// A flag typed after the task name keeps its place in argv — it is a
