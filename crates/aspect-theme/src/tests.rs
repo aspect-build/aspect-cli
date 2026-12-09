@@ -1116,15 +1116,18 @@ fn sgr_attributes(params: &str) -> Vec<Vec<&str>> {
 
 /// The attributes SGR `params` leave set, in order, extended colours
 /// (`sgr_attributes`) skipped and an underline's style (`4:3`) read as an
-/// underline (`4`). `0` (or an empty parameter) clears those seen so far, and
-/// `4:0` clears an underline.
+/// underline (`4`). Each reset clears what it turns off: `0` (or an empty
+/// parameter) every attribute seen so far, `22` bold and faint (`1`, `2`),
+/// `24` and `4:0` an underline (`4`), `27` reverse video (`7`).
 fn marks(params: &str) -> Vec<&str> {
     let mut out = vec![];
     for attribute in sgr_attributes(params) {
         match attribute[0] {
             "38" | "48" | "58" => {}
             "0" => out.clear(),
-            "4:0" => out.retain(|m| *m != "4"),
+            "22" => out.retain(|m| !["1", "2"].contains(m)),
+            "24" | "4:0" => out.retain(|m| *m != "4"),
+            "27" => out.retain(|m| *m != "7"),
             code => out.push(code.split(':').next().unwrap_or(code)),
         }
     }
@@ -1143,6 +1146,10 @@ fn marks_skip_colours_and_honour_resets() {
         ("38;1", vec!["1"]),
         ("1;0;7", vec!["7"]),
         ("1;;4", vec!["4"]),
+        ("1;22", vec![]),
+        ("2;1;22;7", vec!["7"]),
+        ("4:3;24", vec![]),
+        ("7;27;1", vec!["1"]),
     ] {
         assert_eq!(marks(params), want, "{params:?}");
     }
