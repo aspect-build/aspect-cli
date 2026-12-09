@@ -997,13 +997,49 @@ fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
     }
 }
 
-/// The background a role's parameters set (`48;…`), "" for none.
+/// The background a role's parameters leave set (`44`, `104`, `48;5;n`,
+/// `48;2;r;g;b`, each as written), "" for the terminal's default. The last
+/// background wins, and `49` and `0` (or an empty parameter) reset it. A `48`
+/// among a text or underline colour's arguments (`38;5;48`, `58;2;48;…`) is
+/// not one.
 fn bg_of(params: &str) -> String {
-    let n: Vec<&str> = params.split(';').collect();
-    match n.iter().position(|p| *p == "48") {
-        Some(at) if n.get(at + 1) == Some(&"2") => n[at..(at + 5).min(n.len())].join(";"),
-        Some(at) => n[at..(at + 3).min(n.len())].join(";"),
-        None => String::new(),
+    let mut bg = String::new();
+    for attribute in sgr_attributes(params) {
+        let code = attribute[0];
+        match (code, code.parse::<u8>()) {
+            ("48", _) => bg = attribute.join(";"),
+            (_, Ok(0 | 49)) => bg.clear(),
+            (_, Ok(40..=47 | 100..=107)) => bg = code.to_string(),
+            _ => {}
+        }
+    }
+    bg
+}
+
+#[test]
+fn bg_of_reads_the_background_left_set() {
+    for (params, want) in [
+        ("", ""),
+        ("1;7", ""),
+        ("38;5;48", ""),
+        ("38;2;48;0;0", ""),
+        ("58;5;48", ""),
+        ("38;2;48;0;0;48;5;3", "48;5;3"),
+        ("38;2;0;48;2;48;5;3", "48;5;3"),
+        ("58;2;48;5;7;44", "44"),
+        ("38;5;16;48;5;244", "48;5;244"),
+        ("48;2;1;2;3", "48;2;1;2;3"),
+        ("4;48;5;31", "48;5;31"),
+        ("44", "44"),
+        ("1;104", "104"),
+        ("44;48;5;3", "48;5;3"),
+        ("48;5;3;49", ""),
+        ("48;5;3;0;1", ""),
+        ("48;5;3;;1", ""),
+        (";44", "44"),
+        ("49;44", "44"),
+    ] {
+        assert_eq!(bg_of(params), want, "{params:?}");
     }
 }
 
@@ -1053,41 +1089,112 @@ fn the_tints_shown_together_differ() {
     assert!(checked > 0, "no built-in theme gives the tints backgrounds");
 }
 
-/// The attributes SGR `params` set, a colour's own arguments (after 38, 48
-/// or 58: `5;n` or `2;r;g;b`) skipped, an underline's style (`4:3`) read as
-/// an underline (`4`), but `4:0`, which turns it off.
-fn marks(params: &str) -> Vec<&str> {
-    let codes: Vec<&str> = params.split(';').filter(|c| !c.is_empty()).collect();
+/// SGR `params` split into attributes: an extended colour (`38`, `48` or
+/// `58`) with its own arguments (`5;n` or `2;r;g;b`), every other code
+/// alone. An empty parameter is `0`, as in SGR; empty `params` set nothing.
+fn sgr_attributes(params: &str) -> Vec<Vec<&str>> {
+    if params.is_empty() {
+        return vec![];
+    }
+    let codes: Vec<&str> = params
+        .split(';')
+        .map(|c| if c.is_empty() { "0" } else { c })
+        .collect();
     let mut out = vec![];
     let mut i = 0;
     while i < codes.len() {
-        let code = codes[i];
-        if ["38", "48", "58"].contains(&code) {
-            i += match codes.get(i + 1) {
-                Some(&"5") => 3,
-                Some(&"2") => 5,
-                _ => 1,
-            };
-            continue;
-        }
-        if code != "4:0" {
-            out.push(code.split(':').next().unwrap_or(code));
-        }
-        i += 1;
+        let width = match (codes[i], codes.get(i + 1)) {
+            ("38" | "48" | "58", Some(&"5")) => 3,
+            ("38" | "48" | "58", Some(&"2")) => 5,
+            _ => 1,
+        };
+        out.push(codes[i..(i + width).min(codes.len())].to_vec());
+        i += width;
     }
     out
 }
 
-/// The `fg` and `bg` a role's 24-bit parameters (`38;2;r;g;b;48;2;r;g;b`)
-/// name, each `None` where it sets none.
+/// The attributes SGR `params` leave set, in order, extended colours
+/// (`sgr_attributes`) skipped and an underline's style (`4:3`) read as an
+/// underline (`4`). Each reset clears what it turns off: `0` (or an empty
+/// parameter) every attribute seen so far, `22` bold and faint (`1`, `2`),
+/// `24` and `4:0` an underline (`4`), `27` reverse video (`7`).
+fn marks(params: &str) -> Vec<&str> {
+    let mut out = vec![];
+    for attribute in sgr_attributes(params) {
+        match attribute[0] {
+            "38" | "48" | "58" => {}
+            "0" => out.clear(),
+            "22" => out.retain(|m| !["1", "2"].contains(m)),
+            "24" | "4:0" => out.retain(|m| *m != "4"),
+            "27" => out.retain(|m| *m != "7"),
+            code => out.push(code.split(':').next().unwrap_or(code)),
+        }
+    }
+    out
+}
+
+#[test]
+fn marks_skip_colours_and_honour_resets() {
+    for (params, want) in [
+        ("", vec![]),
+        ("1;7", vec!["1", "7"]),
+        ("38;5;4;48;2;1;7;4", vec![]),
+        ("4:3;58;5;4", vec!["4"]),
+        ("4:0;1", vec!["1"]),
+        ("4;7;4:0", vec!["7"]),
+        ("38;1", vec!["1"]),
+        ("1;0;7", vec!["7"]),
+        ("1;;4", vec!["4"]),
+        ("1;22", vec![]),
+        ("2;1;22;7", vec!["7"]),
+        ("4:3;24", vec![]),
+        ("7;27;1", vec!["1"]),
+    ] {
+        assert_eq!(marks(params), want, "{params:?}");
+    }
+}
+
+/// The 24-bit `fg` and `bg` a role's parameters leave set (`38;2;r;g;b`,
+/// `48;2;r;g;b`), each `None` where the last colour set there is not 24-bit
+/// or was reset (`39`, `49`, `0`), as in `bg_of`.
 fn rgb_pair(params: &str) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
-    let n: Vec<&str> = params.split(';').collect();
-    let at = |lead: &str| {
-        n.windows(5)
-            .find(|w| w[0] == lead && w[1] == "2")
-            .map(|w| [w[2], w[3], w[4]].map(|c| c.parse().unwrap()))
-    };
-    (at("38"), at("48"))
+    let (mut fg, mut bg) = (None, None);
+    for attribute in sgr_attributes(params) {
+        let rgb = (attribute.len() == 5 && attribute[1] == "2")
+            .then(|| [attribute[2], attribute[3], attribute[4]].map(|c| c.parse().unwrap()));
+        match (attribute[0], attribute[0].parse::<u8>()) {
+            ("38", _) => fg = rgb,
+            ("48", _) => bg = rgb,
+            (_, Ok(0)) => (fg, bg) = (None, None),
+            (_, Ok(30..=37 | 39 | 90..=97)) => fg = None,
+            (_, Ok(40..=47 | 49 | 100..=107)) => bg = None,
+            _ => {}
+        }
+    }
+    (fg, bg)
+}
+
+#[test]
+fn rgb_pair_reads_the_24_bit_colours_left_set() {
+    for (params, want) in [
+        ("", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6", (Some([1, 2, 3]), Some([4, 5, 6]))),
+        ("38;2;48;2;9", (Some([48, 2, 9]), None)),
+        (
+            "38;2;0;48;2;48;2;7;8;9",
+            (Some([0, 48, 2]), Some([7, 8, 9])),
+        ),
+        ("48;5;38;48;2;1;1;1", (None, Some([1, 1, 1]))),
+        ("48;2;1;1;1;48;2;2;2;2", (None, Some([2, 2, 2]))),
+        ("48;2;1;2;3;49", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6;0", (None, None)),
+        ("38;2;1;2;3;48;2;4;5;6;;1", (None, None)),
+        ("38;2;1;2;3;33", (None, None)),
+        ("48;2;1;2;3;48;5;4", (None, None)),
+    ] {
+        assert_eq!(rgb_pair(params), want, "{params:?}");
+    }
 }
 
 /// WCAG's contrast ratio of two sRGB colours.
