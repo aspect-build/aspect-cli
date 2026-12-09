@@ -846,12 +846,14 @@ fn login_scopes(advertised: &[String]) -> Vec<String> {
 /// one. So a flow that sends several requests builds one client and sends them
 /// all with it, which also lets those to one host share a connection.
 ///
-/// Tests bypass proxies, so a proxy set on the host never stands between a test
-/// and its loopback server.
+/// Tests bypass proxies and load no root certificates, which their loopback
+/// servers do not need: a proxy set on the host never stands between a test and
+/// its server, and the suite's parallel tests, which would each take seconds
+/// loading the host's certificates at once, stay inside their deadlines.
 fn auth_client() -> reqwest::Client {
     let builder = reqwest::Client::builder();
     let builder = if cfg!(test) {
-        builder.no_proxy()
+        builder.no_proxy().tls_built_in_root_certs(false)
     } else {
         builder
     };
@@ -3481,6 +3483,11 @@ enum RefreshFailure {
     /// the network put it, which the message shows beside the login that fixes
     /// it.
     Failed(String),
+    /// The renewal ran out of its [`REFRESH_DEADLINE`]: waiting for another
+    /// caller's renewal of the credential, before a grant could be sent with
+    /// [`MIN_GRANT_TIME`] left, or during its requests. The stored credential is
+    /// left as it was, so the message asks for another try before a login.
+    OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
     TokenEndpoint(String),
@@ -3496,6 +3503,11 @@ impl RefreshFailure {
             }
             RefreshFailure::Failed(why) => format!(
                 "session expired, and renewing it failed: {why}\n\nRun `{}` to re-authenticate.",
+                login_hint(deployment)
+            ),
+            RefreshFailure::OutOfTime(why) => format!(
+                "session expired, and renewing it ran out of time: {why}\n\nTry again; if \
+                 renewing it is then refused, run `{}` to re-authenticate.",
                 login_hint(deployment)
             ),
             RefreshFailure::TokenEndpoint(why) => format!(
@@ -3522,9 +3534,10 @@ impl RefreshFailure {
 ///
 /// It fails at `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
 /// after it asked) however many requests it has left, and sends nothing past
-/// it. Each grant is sent only with [`MIN_GRANT_TIME`] left
-/// ([`refresh_with_grant`]): the issuer may rotate the refresh token as it
-/// answers, and a grant given up on after that loses the session.
+/// it. Each grant is sent only with [`MIN_GRANT_TIME`] left ([`grant_timeout`]):
+/// the issuer may rotate the refresh token as it answers, and a grant given up
+/// on after that loses the session. So a refresh that starts with less than
+/// that left sends nothing at all.
 ///
 /// Its requests share one client, built here once: building one loads the
 /// system's root certificates, which no request's timeout covers
@@ -3534,21 +3547,23 @@ async fn refresh_access_token(
     owner: Option<&Deployment>,
     deadline: Instant,
 ) -> Result<CredentialsEntry, RefreshFailure> {
-    let past_deadline = || {
-        crate::trace!("renewing the stored credential ran past {REFRESH_DEADLINE:?}");
-        Err(RefreshFailure::Failed(format!(
-            "it did not finish within {REFRESH_DEADLINE:?}"
-        )))
-    };
-    if Instant::now() >= deadline {
-        return past_deadline();
-    }
+    grant_timeout(Some(deadline)).map_err(out_of_time)?;
     tokio::time::timeout_at(
         deadline.into(),
         refresh_with_requests(entry, owner, deadline),
     )
     .await
-    .unwrap_or_else(|_| past_deadline())
+    .unwrap_or_else(|_| {
+        Err(out_of_time(format!(
+            "it did not finish within {REFRESH_DEADLINE:?}"
+        )))
+    })
+}
+
+/// A refresh that ran out of time for `why` ([`RefreshFailure::OutOfTime`]).
+fn out_of_time(why: String) -> RefreshFailure {
+    crate::trace!("renewing the stored credential ran out of time: {why}");
+    RefreshFailure::OutOfTime(why)
 }
 
 /// The requests of [`refresh_access_token`], which bounds them by `deadline`.
@@ -3569,7 +3584,8 @@ async fn refresh_with_requests(
     let endpoints = resolve_oidc_endpoints(&client, auth_domain).await;
     let issuer_kind = entry.issuer_kind.or(endpoints.issuer_kind);
     let token_url = recorded.unwrap_or(&endpoints.token);
-    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id, Some(deadline))
+    let timeout = grant_timeout(Some(deadline)).map_err(out_of_time)?;
+    let mut refreshed = refresh_with_grant(&client, entry, token_url, client_id, timeout)
         .await
         .map_err(failed)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
@@ -3666,7 +3682,7 @@ fn renew_stored(
     let deadline = Instant::now() + REFRESH_DEADLINE;
     let Some(_renewing) = lock_renewal_by(store, profile, deployment, deadline) else {
         crate::trace!("another renewal of the credential ran past {REFRESH_DEADLINE:?}");
-        return Ok(Some(Err(RefreshFailure::Failed(format!(
+        return Ok(Some(Err(RefreshFailure::OutOfTime(format!(
             "another caller was still renewing it after {REFRESH_DEADLINE:?}"
         )))));
     };
@@ -3706,7 +3722,11 @@ fn renew_stored(
                     }
                 };
             }
-            Err(failure @ RefreshFailure::Failed(_)) if !retried => failure,
+            Err(failure @ (RefreshFailure::Failed(_) | RefreshFailure::OutOfTime(_)))
+                if !retried =>
+            {
+                failure
+            }
             Err(failure) => return Ok(Some(Err(failure))),
         };
         let Some(now) = stored()? else {
@@ -3794,15 +3814,14 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
 /// The standard OAuth refresh grant against `token_url`: the issuer's token
 /// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
 /// login recorded ([`CredentialsEntry::recorded_token_endpoint`]). Sent with
-/// `client` within [`grant_timeout`] of `deadline`.
+/// `client` within `timeout` ([`grant_timeout`]).
 async fn refresh_with_grant(
     client: &reqwest::Client,
     entry: &CredentialsEntry,
     token_url: &str,
     client_id: &str,
-    deadline: Option<Instant>,
+    timeout: Duration,
 ) -> anyhow::Result<CredentialsEntry> {
-    let timeout = grant_timeout(deadline)?;
     let form = [
         ("grant_type", "refresh_token"),
         ("refresh_token", entry.refresh_token.as_str()),
@@ -3819,16 +3838,16 @@ async fn refresh_with_grant(
 /// How long a refresh grant may take: [`REFRESH_TIMEOUT`], cut to what is left
 /// before `deadline` when there is one, so the grant's own timeout ends it. An
 /// error, for a grant not to be sent, when less than [`MIN_GRANT_TIME`] is left.
-fn grant_timeout(deadline: Option<Instant>) -> anyhow::Result<Duration> {
+fn grant_timeout(deadline: Option<Instant>) -> Result<Duration, String> {
     let Some(deadline) = deadline else {
         return Ok(REFRESH_TIMEOUT);
     };
     let left = deadline.saturating_duration_since(Instant::now());
     if left < MIN_GRANT_TIME {
-        anyhow::bail!(
+        return Err(format!(
             "token refresh not sent: less than {MIN_GRANT_TIME:?} of the renewal's \
              {REFRESH_DEADLINE:?} was left"
-        );
+        ));
     }
     Ok(left.min(REFRESH_TIMEOUT))
 }
@@ -3869,9 +3888,10 @@ async fn switch_and_refresh(
     client_id: &str,
     deadline: Option<Instant>,
 ) -> anyhow::Result<CredentialsEntry> {
-    grant_timeout(deadline)?;
+    grant_timeout(deadline).map_err(anyhow::Error::msg)?;
     set_default_tenant(client, auth_domain, &current.access_token, tenant_id).await?;
-    refresh_with_grant(client, current, token_url, client_id, deadline).await
+    let timeout = grant_timeout(deadline).map_err(anyhow::Error::msg)?;
+    refresh_with_grant(client, current, token_url, client_id, timeout).await
 }
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
@@ -8636,6 +8656,17 @@ mod tests {
             msg.contains("`aspect auth login --deployment acme`"),
             "{msg}"
         );
+        // Running out of time leaves the stored session as it was, so it asks
+        // for another try before a login.
+        let msg = RefreshFailure::OutOfTime("it did not finish within 7s".into()).message("acme");
+        assert!(
+            msg.starts_with("session expired, and renewing it ran out of time: it did not"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Try again; if renewing it is then refused, run `aspect auth login --deployment acme`"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -9506,9 +9537,8 @@ mod tests {
     }
 
     /// What a call against a [`StalledServer`] may take beyond its own bound: the
-    /// work no timeout covers, mostly building its client, which loads the
-    /// system's root certificates and takes over a second on a machine loaded by
-    /// the whole suite.
+    /// work no timeout covers, such as building its client, on a machine loaded
+    /// by the whole suite.
     const STALL_SLACK: Duration = Duration::from_secs(5);
 
     /// Run `call`, which talks to a [`StalledServer`], and return its output and
@@ -9542,8 +9572,8 @@ mod tests {
             refresh_access_token(&entry, None, Instant::now() + budget),
         );
 
-        let Err(RefreshFailure::Failed(why)) = failure else {
-            panic!("expected a plain failure, got {failure:?}");
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
         };
         assert_eq!(
             why,
@@ -9566,10 +9596,31 @@ mod tests {
         ));
 
         assert!(
-            matches!(failure, Err(RefreshFailure::Failed(_))),
+            matches!(failure, Err(RefreshFailure::OutOfTime(_))),
             "{failure:?}"
         );
         assert_eq!(issuer.grants(), 0);
+    }
+
+    /// A discovery that takes most of the deadline leaves too little of it for
+    /// the grant, which is then not sent either. The issuer serves discovery
+    /// alone, so a grant sent anyway fails to connect instead.
+    #[test]
+    fn a_grant_left_too_little_time_by_discovery_is_not_sent() {
+        let deadline = Instant::now() + MIN_GRANT_TIME * 2;
+        let issuer = MockIssuer::start(1, |_| {
+            std::thread::sleep(MIN_GRANT_TIME + Duration::from_millis(50));
+            (404, String::new())
+        });
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+        let failure =
+            current_thread_runtime().block_on(refresh_access_token(&entry, None, deadline));
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(why.starts_with("token refresh not sent"), "{why}");
     }
 
     /// Renewals of different credentials hold different locks: one stalled at its
@@ -9688,7 +9739,7 @@ mod tests {
                 .recv_timeout(limit)
                 .unwrap_or_else(|_| panic!("a caller did not end within {limit:?}"));
             assert!(
-                matches!(renewed, Some(Err(RefreshFailure::Failed(_)))),
+                matches!(renewed, Some(Err(RefreshFailure::OutOfTime(_)))),
                 "{renewed:?}"
             );
             assert!(elapsed < limit, "took {elapsed:?}");
