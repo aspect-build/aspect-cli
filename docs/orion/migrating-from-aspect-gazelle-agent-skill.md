@@ -120,7 +120,10 @@ Check each one. If any fails, stop and report which.
    (an `aspect_gazelle_runner`, or a `gazelle` whose `gazelle` is the runner
    binary or a binary setup cannot tell) with no `ENABLE_LANGUAGES` in its `env`,
    or an empty one: the runner then runs the defaults of its version, which only a
-   person can confirm. Do not add `ENABLE_LANGUAGES` yourself. Stop as well when
+   person can confirm. Do not add `ENABLE_LANGUAGES` yourself. Stop too when it
+   says the rule runs a generator's default languages, which change across its
+   releases, and names a release it cannot confirm: do not list the languages
+   yourself. Stop as well when
    `ENABLE_LANGUAGES`, `ORION_EXTENSIONS` or `ORION_EXTENSIONS_DIR` sits beside a
    `gazelle_binary`, which ignores them. One exception: an attribute that is not
    written out literally only because it names a constant (such as
@@ -237,7 +240,8 @@ file, the construct and the command output when:
 - an extension loads a file through `@<module>//` other than `@aspect//generate/`;
 - a language the repository needs has no AXL module (for example Java);
 - `aspect setup generate` reports an argument with no equivalent that step 4 does
-  not let you write out, stops on the rule's `ENABLE_LANGUAGES` as step 4 says, or
+  not let you write out, stops on the rule's `ENABLE_LANGUAGES` or on its
+  generator's default languages as step 4 says, or
   does not set `auto_use_generate_languages` on a dependency, as step 4 says;
 - a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;

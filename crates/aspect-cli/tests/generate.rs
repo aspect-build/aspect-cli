@@ -1045,6 +1045,40 @@ fn setup_generate_does_not_choose_which_dependency_runs_a_language() {
     assert_eq!(read[0].as_deref(), Some(off));
 }
 
+/// A rule that runs bazel-gazelle's own binary runs the default languages of
+/// the release the root module takes, which setup knows from v0.46.0 on: an
+/// older one stops it, naming the version, and it writes nothing.
+#[test]
+fn setup_generate_stops_on_default_languages_of_an_older_release() {
+    let build = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n\ngazelle(name = \"gazelle\", prefix = \"example.com/m\")\n";
+    let mut files = vec![
+        ("MODULE.aspect", USE_VISIBILITY),
+        (
+            "MODULE.bazel",
+            "bazel_dep(name = \"gazelle\", version = \"0.45.0\")\n",
+        ),
+        ("BUILD.bazel", build),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//:gazelle"],
+        &["MODULE.aspect", "BUILD.bazel"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs bazel-gazelle's own binary, built with its DEFAULT_LANGUAGES, which change across bazel-gazelle's releases, and MODULE.bazel depends on gazelle 0.45.0, before 0.46.0; setup knows those of 0.46.0 and later: name a gazelle_binary that lists the language labels in the rule's gazelle\n"),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written"), "{out}");
+    assert_eq!(
+        read,
+        [Some(USE_VISIBILITY.to_owned()), Some(build.to_owned())]
+    );
+}
+
 /// A port of the target's extension file at another path is not the file
 /// the target runs: the setup says to move it, and does not note the
 /// ported language as one the target does not run.

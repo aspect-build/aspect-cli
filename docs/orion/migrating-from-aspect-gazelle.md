@@ -493,8 +493,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
 
 1. **Declare the languages** your Gazelle binary runs in the root
    `MODULE.aspect` (see [Declare the languages](#declare-the-languages)). For
-   `gazelle_binary(languages = DEFAULT_LANGUAGES)` that is visibility, proto and
-   Go:
+   `gazelle_binary(languages = DEFAULT_LANGUAGES)` of bazel-gazelle 0.46.0 or later
+   that is visibility, proto and Go:
 
    ```python
    axl_local_dep(name = "generate_visibility", path = "<aspect-cli>/orion/extensions/visibility", auto_use_generate_languages = True)
@@ -693,6 +693,22 @@ rule exactly as Bazel and the generator do:
   written out literally, such as a constant or `**kwargs`. bazel-gazelle's
   `DEFAULT_LANGUAGES` in a `gazelle_binary`'s `languages`, and aspect-gazelle's in
   an `aspect_gazelle` rule's, loaded from the `def.bzl` that defines it, are read;
+- a rule that runs a generator's default languages, unless the root
+  `MODULE.bazel` takes a release whose defaults setup knows. Setup reads them as
+  the latest release's, and they changed: an `aspect_gazelle` rule with no
+  `languages`, empty ones, or ones naming `DEFAULT_LANGUAGES` needs
+  `aspect_gazelle_prebuilt` 0.0.9 or later (0.0.8's `DEFAULT_LANGUAGES` were
+  visibility, proto and Go, and earlier releases ran the runner's own defaults,
+  Go among them); bazel-gazelle's own binary (a `gazelle` rule with no `gazelle`
+  attribute) or a `gazelle_binary` naming bazel-gazelle's `DEFAULT_LANGUAGES`
+  needs `gazelle` 0.46.0 or later (earlier releases ran proto and Go, without
+  visibility). The `bazel_dep` version counts, since Bazel can only raise it; a
+  `single_version_override` version replaces it, and a `git_override`,
+  `local_path_override` or `archive_override`, a missing `bazel_dep` or a
+  WORKSPACE setup stops setup. List the languages your release runs in the rule
+  instead: in the `aspect_gazelle` rule's `languages`, in the `gazelle_binary`'s
+  `languages` in place of `DEFAULT_LANGUAGES`, or in a `gazelle_binary` the rule
+  names;
 - an argument with a `$(...)` that Bazel expands, such as `$(location ...)`;
 - an `args` element of an `aspect_gazelle_runner` loaded from
   `@aspect_gazelle_prebuilt//:rules.bzl` that is empty or holds a space, a tab,

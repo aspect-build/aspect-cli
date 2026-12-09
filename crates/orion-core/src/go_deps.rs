@@ -217,7 +217,7 @@ fn read_module_file(
 }
 
 /// `//pkg:name` (or `//:name`, `:name`) as a path relative to the root.
-fn label_path(label: &str) -> String {
+pub(crate) fn label_path(label: &str) -> String {
     let rest = label.trim_start_matches('@').trim_start_matches("//");
     let rest = rest.strip_prefix(':').unwrap_or(rest);
     match rest.split_once(':') {

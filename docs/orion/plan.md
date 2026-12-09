@@ -256,6 +256,24 @@ repository states its order in one place. It writes nothing and exits 1 when:
   `ENABLE_LANGUAGES`, or with it empty, which runs the defaults of the runner's
   version;
 - a `gazelle_binary` language is not one setup knows by its repository and package;
+- the rule runs a generator's default languages, which setup reads as the latest
+  release's, and the root module may take an older release
+  (`orion_core::gazelle::defaults_problem`): an `aspect_gazelle` rule that sets no
+  `languages`, empty ones or ones that name aspect-gazelle's `DEFAULT_LANGUAGES`
+  needs the module it loads the macro from (`aspect_gazelle_prebuilt`) at v0.0.9
+  or later, since v0.0.8's `DEFAULT_LANGUAGES` were visibility, proto and Go and
+  before v0.0.9 the macro left the choice to the runner, whose own defaults
+  included Go, Starlark, Python, JS and its orion host; bazel-gazelle's own binary,
+  or a `gazelle_binary` that names its `DEFAULT_LANGUAGES`, needs bazel-gazelle
+  (module `gazelle`) at v0.46.0 or later, since earlier releases ran proto and Go
+  without visibility. Setup reads the root `MODULE.bazel`, and the files it
+  includes, for the `bazel_dep` on the module of the repository the BUILD file
+  loads the rule from. A version there at or above the release holds, since
+  minimal version selection can only raise it; a `single_version_override` pins
+  the version compared; it stops on a version below the release, one it cannot
+  read, a `git_override`, `local_path_override` or `archive_override`, a missing
+  `bazel_dep`, or no `MODULE.bazel` (a WORKSPACE setup). The error names what it
+  found and says to list the languages;
 - a language the rule runs is not declared by a module in use, and setup cannot
   use it by setting `auto_use_generate_languages` on the one dependency that
   declares it (see [Registration](#registration));

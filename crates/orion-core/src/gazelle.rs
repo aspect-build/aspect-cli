@@ -36,8 +36,10 @@
 //!
 //! [`migrate`] turns the arguments into `# aspect:` directives for the root
 //! BUILD file, the `aspect generate` flags that stay on the command line,
-//! what has no equivalent, and notes where `aspect generate` behaves
-//! otherwise than the target's generator; [`root_build_file`] is the root
+//! what has no equivalent (among it a rule that runs a generator's default
+//! languages, unless the root `MODULE.bazel` takes a release whose defaults
+//! setup knows; see [`defaults_problem`]), and notes where `aspect generate`
+//! behaves otherwise than the target's generator; [`root_build_file`] is the root
 //! BUILD file the target reads, [`not_overridden_by_root`] leaves out the
 //! directives it already sets a value of that wins, [`missing_directives`]
 //! are those of the rest it lacks, which [`with_directives`] adds, and
@@ -368,6 +370,10 @@ pub struct GazelleRule {
     /// dict entry with a literal key, the dict's name for one without, or
     /// [`UNNAMED`] for arguments not passed by keyword.
     pub opaque: BTreeSet<String>,
+    /// The file, as its `load` writes it, of the `DEFAULT_LANGUAGES` that the
+    /// rule's literal `languages` names, which setup reads as the list it
+    /// knows (see [`literal_rule`]).
+    pub default_languages_from: Option<String>,
 }
 
 /// The [`GazelleRule::opaque`] entry for arguments not passed by keyword,
@@ -624,6 +630,11 @@ fn literal_rule(call: &CallExpr, loads: &Loads) -> GazelleRule {
         if let Some(s) = eval_string(&a.rhs) {
             rule.strings.insert(key.to_owned(), s);
         } else if let Some(l) = eval_list(&a.rhs, named) {
+            if let Some((name, _)) = named
+                && names_ident(&a.rhs, name)
+            {
+                rule.default_languages_from = loads.get(name).map(|(m, _)| m.to_owned());
+            }
             rule.lists.insert(key.to_owned(), l);
         } else if let Expr::Dict(d) = &a.rhs {
             let mut map = BTreeMap::new();
@@ -666,7 +677,17 @@ fn eval_string(x: &Expr) -> Option<String> {
     Some(eval_list(&call.list[0], None)?.join(sep))
 }
 
-/// bazel-gazelle's `DEFAULT_LANGUAGES`.
+/// Whether `x`, a list [`eval_list`] reads, names the identifier `name`.
+fn names_ident(x: &Expr, name: &str) -> bool {
+    match x {
+        Expr::Ident(i) => i.name == name,
+        Expr::Binary(b) => names_ident(&b.x, name) || names_ident(&b.y, name),
+        _ => false,
+    }
+}
+
+/// bazel-gazelle's `DEFAULT_LANGUAGES`, from v0.46.0 on (see
+/// [`Generator::defaults_since`]).
 const DEFAULT_LANGUAGES: [&str; 3] = [
     "@bazel_gazelle//language/bazel/visibility",
     "@bazel_gazelle//language/proto",
@@ -674,7 +695,8 @@ const DEFAULT_LANGUAGES: [&str; 3] = [
 ];
 
 /// aspect-gazelle's `DEFAULT_LANGUAGES`, which an `aspect_gazelle` rule runs
-/// when it sets no `languages`.
+/// when it sets no `languages`, from v0.0.9 on (see
+/// [`Generator::defaults_since`]).
 const ASPECT_DEFAULT_LANGUAGES: [&str; 5] =
     ["visibility_extension", "proto", "starlark", "python", "js"];
 
@@ -748,7 +770,7 @@ pub fn languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Vec<Strin
                 .map(|n| from_aspect_name(n).map_err(|e| anyhow::anyhow!("env ENABLE_LANGUAGES: {e}")))
                 .collect();
         }
-        (Binary::Built { what, languages }, _) => languages.with_context(|| {
+        (Binary::Built { what, languages, .. }, _) => languages.with_context(|| {
             format!("{what}: languages is not written out literally, so setup cannot tell which languages the rule runs; write the labels out (bazel-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)")
         })?,
         (Binary::Runner, None) => {
@@ -784,6 +806,8 @@ enum Binary {
     Built {
         what: String,
         languages: Option<Vec<String>>,
+        /// The default languages `languages` are, when they are.
+        defaults: Option<Defaults>,
     },
     /// aspect-gazelle's runner, which reads `ENABLE_LANGUAGES`,
     /// `ORION_EXTENSIONS` and its own options (see [`RUNNER_OPTIONS`]): what
@@ -824,9 +848,15 @@ fn is_runner_binary(l: &Label) -> bool {
 /// `MODULE.bazel` that names this repository, cannot be read or does not
 /// parse.
 fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
-    let default = || Binary::Built {
+    let default = |repo: Option<String>| Binary::Built {
         what: "bazel-gazelle's own binary".to_owned(),
         languages: Some(DEFAULT_LANGUAGES.map(String::from).to_vec()),
+        defaults: Some(Defaults {
+            generator: Generator::BazelGazelle,
+            repo,
+            relies: "runs bazel-gazelle's own binary, built with its DEFAULT_LANGUAGES",
+            fix: "name a gazelle_binary that lists the language labels in the rule's gazelle",
+        }),
     };
     if is_aspect_gazelle(rule) {
         return Ok(Binary::Runner);
@@ -842,7 +872,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
                 "arguments not passed by keyword may set gazelle".to_owned(),
             ));
         }
-        return Ok(default());
+        return Ok(default(rule.loaded_from.as_deref().and_then(repo_of)));
     };
     let other = |why: &str| Ok(Binary::Other(format!("gazelle {bin} {why}")));
     let Ok(l) = Label::parse_unchecked(bin) else {
@@ -855,6 +885,12 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
         Target::Rule(r) if is_gazelle_binary(&r) => Ok(Binary::Built {
             what: format!("{bin} (a gazelle_binary)"),
             languages: r.lists.get("languages").cloned(),
+            defaults: r.default_languages_from.as_deref().map(|file| Defaults {
+                generator: Generator::BazelGazelle,
+                repo: repo_of(file),
+                relies: "runs a gazelle_binary whose languages name bazel-gazelle's DEFAULT_LANGUAGES",
+                fix: "list the language labels in the gazelle_binary's languages in place of DEFAULT_LANGUAGES",
+            }),
         }),
         Target::Rule(r) => other(&format!(
             "is {}, not bazel-gazelle's gazelle_binary",
@@ -864,7 +900,7 @@ fn binary(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Binary> {
         Target::OtherRepository(l)
             if of_gazelle(&l) && l.pkg == "cmd/gazelle" && l.name == "gazelle" =>
         {
-            Ok(default())
+            Ok(default(Some(l.repo)))
         }
         Target::OtherRepository(l) if is_runner_binary(&l) => Ok(Binary::Runner),
         Target::OtherRepository(_) => other("is a binary of another repository"),
@@ -1314,6 +1350,301 @@ pub struct Migration {
     pub notes: Vec<String>,
 }
 
+/// A generator whose default languages a rule may run: bazel-gazelle's
+/// `DEFAULT_LANGUAGES`, which its own binary is built with, or
+/// aspect-gazelle's, which its `aspect_gazelle` macro runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Generator {
+    BazelGazelle,
+    AspectGazelle,
+}
+
+impl Generator {
+    /// What the generator is called in messages.
+    fn name(self) -> &'static str {
+        match self {
+            Generator::BazelGazelle => "bazel-gazelle",
+            Generator::AspectGazelle => "aspect-gazelle",
+        }
+    }
+
+    /// The first release whose default languages are the ones setup reads
+    /// ([`DEFAULT_LANGUAGES`], [`ASPECT_DEFAULT_LANGUAGES`]), which every
+    /// later release keeps. bazel-gazelle's before v0.46.0 were proto and Go,
+    /// without visibility. aspect-gazelle's prebuilt module had no
+    /// `DEFAULT_LANGUAGES` before v0.0.8, whose list was visibility, proto and
+    /// Go; until v0.0.9 its `aspect_gazelle` macro passed an omitted or empty
+    /// `languages` on empty, and the runner then ran its own defaults, Go,
+    /// Starlark, Python, JS and its orion extension host among them.
+    fn defaults_since(self) -> &'static str {
+        match self {
+            Generator::BazelGazelle => "0.46.0",
+            Generator::AspectGazelle => "0.0.9",
+        }
+    }
+}
+
+/// The default languages a rule runs: the generator's, of the release of the
+/// repository the rule's BUILD file names it by (its apparent name, as it
+/// loads it; None when it loads nothing to tell), with how the rule comes to
+/// run them and how to list them instead, as messages say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Defaults {
+    generator: Generator,
+    repo: Option<String>,
+    relies: &'static str,
+    fix: &'static str,
+}
+
+/// A `bazel_dep` of the root module: its module name, its `version` (None
+/// when it is not written out) and the apparent name of its repository.
+struct BazelDep {
+    name: String,
+    version: Option<String>,
+    repo: String,
+}
+
+/// The root module's overrides that take a module from a source other than
+/// the registry.
+const SOURCE_OVERRIDES: [&str; 3] = ["git_override", "local_path_override", "archive_override"];
+
+/// How the root module overrides a module's version: a source other than
+/// the registry (`git_override`, `local_path_override`, `archive_override`,
+/// named), or a `single_version_override` with the version it pins (None
+/// when it pins none, Some(None) when that is not written out).
+enum VersionOverride {
+    Source(&'static str),
+    Single(Option<Option<String>>),
+}
+
+/// The root module's `bazel_dep`s, and its version overrides by module.
+struct RootDeps {
+    deps: Vec<BazelDep>,
+    overrides: BTreeMap<String, VersionOverride>,
+}
+
+/// The root module's `bazel_dep`s and version overrides, read from
+/// `MODULE.bazel` and the files it `include()`s; None without a
+/// `MODULE.bazel`. Fails when one of them cannot be read or does not parse.
+fn root_module_deps(root: &Path) -> Result<Option<RootDeps>> {
+    if !root.join("MODULE.bazel").is_file() {
+        return Ok(None);
+    }
+    let mut deps = Vec::new();
+    let mut overrides = BTreeMap::new();
+    let mut files = vec!["MODULE.bazel".to_owned()];
+    let mut read = BTreeSet::new();
+    while let Some(rel) = files.pop() {
+        if !read.insert(rel.clone()) {
+            continue;
+        }
+        let text = fs::read_to_string(root.join(&rel)).with_context(|| format!("reading {rel}"))?;
+        let f = bazel_starlark::parse(&rel, &text).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
+        for call in f.file.calls() {
+            let string = |key: &str| call.kwarg(key).and_then(Expr::as_str).map(str::to_owned);
+            match call.function_name().as_deref() {
+                Some("include") => {
+                    if let Some(label) = call.positional().next().and_then(Expr::as_str) {
+                        files.push(crate::go_deps::label_path(label));
+                    }
+                }
+                Some("bazel_dep") => {
+                    if let Some(name) = string("name") {
+                        deps.push(BazelDep {
+                            repo: string("repo_name").unwrap_or_else(|| name.clone()),
+                            version: string("version"),
+                            name,
+                        });
+                    }
+                }
+                Some("single_version_override") => {
+                    if let Some(module) = string("module_name") {
+                        let pinned = call.kwarg("version").map(|v| v.as_str().map(str::to_owned));
+                        overrides.insert(module, VersionOverride::Single(pinned));
+                    }
+                }
+                Some(name) => {
+                    if let Some(&kind) = SOURCE_OVERRIDES.iter().find(|k| **k == name)
+                        && let Some(module) = string("module_name")
+                    {
+                        overrides.insert(module, VersionOverride::Source(kind));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(Some(RootDeps { deps, overrides }))
+}
+
+/// Whether the module version `v` is below `floor`, in Bazel's order of
+/// module versions: the release's dot-separated identifiers compared in turn
+/// (numbers by value, below any other identifier, which compare as text),
+/// a release before one it is a prefix of, and a pre-release (after `-`)
+/// before its release; build metadata (after `+`) does not count. None when
+/// either is no version Bazel accepts, or is empty, which Bazel ranks above
+/// every other for a module taken from outside the registry.
+fn below(v: &str, floor: &str) -> Option<bool> {
+    /// Dot-separated identifiers, each `(not a number, value, text)`, so a
+    /// number orders below text and numbers by value.
+    type Identifiers<'a> = Vec<(bool, u64, &'a str)>;
+    fn identifiers(s: &str) -> Option<Identifiers<'_>> {
+        s.split('.')
+            .map(|i| {
+                if i.is_empty() || !i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    None
+                } else if i.chars().all(|c| c.is_ascii_digit()) {
+                    Some((false, i.parse().ok()?, ""))
+                } else {
+                    Some((true, 0, i))
+                }
+            })
+            .collect()
+    }
+    /// The release, whether there is no pre-release, and the pre-release.
+    fn key(v: &str) -> Option<(Identifiers<'_>, bool, Identifiers<'_>)> {
+        let v = v.split_once('+').map_or(v, |(v, _)| v);
+        let (release, pre) = match v.split_once('-') {
+            Some((r, p)) => (r, Some(p)),
+            None => (v, None),
+        };
+        Some((
+            identifiers(release)?,
+            pre.is_none(),
+            match pre {
+                Some(p) => identifiers(p)?,
+                None => Vec::new(),
+            },
+        ))
+    }
+    Some(key(v)? < key(floor)?)
+}
+
+/// The apparent name of the repository of the label `file`, such as `gazelle`
+/// for `@gazelle//:def.bzl`; None for a label of the main repository, a
+/// canonical one, or no label.
+fn repo_of(file: &str) -> Option<String> {
+    Label::parse_unchecked(file)
+        .ok()
+        .filter(|l| !l.canonical && !l.repo.is_empty())
+        .map(|l| l.repo)
+}
+
+/// The default languages of a generator that `rule` of package `pkg` runs:
+/// an `aspect_gazelle` rule's when its `languages` is left out, empty or
+/// names aspect-gazelle's `DEFAULT_LANGUAGES`; bazel-gazelle's when its
+/// binary is bazel-gazelle's own, or a `gazelle_binary` whose `languages`
+/// names bazel-gazelle's `DEFAULT_LANGUAGES` (see [`binary`]). None when
+/// the rule lists its languages itself. Fails as [`binary`] fails.
+fn default_languages(root: &Path, pkg: &str, rule: &GazelleRule) -> Result<Option<Defaults>> {
+    if rule.kind == "aspect_gazelle" {
+        let relies = match rule.lists.get("languages") {
+            None => "is an aspect_gazelle rule that sets no languages",
+            Some(l) if l.is_empty() => "is an aspect_gazelle rule whose languages are empty",
+            Some(_) if rule.default_languages_from.is_some() => {
+                "is an aspect_gazelle rule whose languages name aspect-gazelle's DEFAULT_LANGUAGES"
+            }
+            Some(_) => return Ok(None),
+        };
+        return Ok(Some(Defaults {
+            generator: Generator::AspectGazelle,
+            repo: rule.loaded_from.as_deref().and_then(repo_of),
+            relies,
+            fix: "list them in the rule's languages",
+        }));
+    }
+    Ok(match binary(root, pkg, rule)? {
+        Binary::Built { defaults, .. } => defaults,
+        Binary::Runner | Binary::Other(_) => None,
+    })
+}
+
+/// What stops setup when the Gazelle target `target` runs the default
+/// languages `defaults` describes, which setup reads as the latest
+/// release's ([`DEFAULT_LANGUAGES`], [`ASPECT_DEFAULT_LANGUAGES`]): the
+/// root module of the repository at `root` must take the generator's module
+/// at [`Generator::defaults_since`] or later. None when it does.
+///
+/// It reads the root `MODULE.bazel`, and the files it `include()`s, for
+/// the `bazel_dep` whose repository the rule's BUILD file names (bazel-gazelle's
+/// module `gazelle` when it loads nothing to tell). A version there at or
+/// above the release is safe: Bazel's minimal version selection resolves a
+/// module to the highest version any module in the graph asks for, so it can
+/// only raise the root's, never lower it, and `multiple_version_override`
+/// moves the root's dependency only to an allowed version at or above the
+/// one it asks for. Only a root override replaces the version:
+/// `single_version_override` pins the one it names, which is then the one
+/// compared, and `git_override`, `local_path_override` and `archive_override`
+/// take a source whose release setup cannot tell. So setup stops when there
+/// is no `MODULE.bazel` (a WORKSPACE setup may fetch any release), no such
+/// `bazel_dep`, a version that is not written out or that it cannot compare,
+/// a version below the release, or such an override. Fails when a module
+/// file cannot be read or does not parse.
+fn defaults_problem(root: &Path, target: &str, defaults: &Defaults) -> Result<Option<String>> {
+    let generator = defaults.generator;
+    let since = generator.defaults_since();
+    let why = |found: String| {
+        format!(
+            "{target} {}, which change across {}'s releases, and {found}; setup knows those of {since} and later: {}",
+            defaults.relies,
+            generator.name(),
+            defaults.fix
+        )
+    };
+    let Some(RootDeps { deps, overrides }) = root_module_deps(root)? else {
+        return Ok(Some(why(
+            "the repository has no MODULE.bazel to say which release it uses".to_owned(),
+        )));
+    };
+    let dep = match (&defaults.repo, generator) {
+        (Some(repo), _) => deps.iter().find(|d| &d.repo == repo),
+        (None, Generator::BazelGazelle) => deps.iter().find(|d| d.name == "gazelle"),
+        (None, Generator::AspectGazelle) => {
+            return Ok(Some(why(
+                "its BUILD file does not load aspect_gazelle, so setup cannot tell which module's release it uses".to_owned(),
+            )));
+        }
+    };
+    let Some(dep) = dep else {
+        let repo = defaults.repo.as_deref().unwrap_or("gazelle");
+        return Ok(Some(why(format!(
+            "MODULE.bazel has no bazel_dep whose repository is @{repo} to say which release it uses"
+        ))));
+    };
+    let module = &dep.name;
+    let (version, pinned) = match overrides.get(module) {
+        Some(VersionOverride::Source(kind)) => {
+            return Ok(Some(why(format!(
+                "MODULE.bazel takes {module} from a {kind}, whose release setup cannot tell"
+            ))));
+        }
+        Some(VersionOverride::Single(Some(None))) => {
+            return Ok(Some(why(format!(
+                "MODULE.bazel pins {module} with a single_version_override whose version is not written out"
+            ))));
+        }
+        Some(VersionOverride::Single(Some(Some(v)))) => (Some(v.clone()), true),
+        Some(VersionOverride::Single(None)) | None => (dep.version.clone(), false),
+    };
+    let Some(version) = version.filter(|v| !v.is_empty()) else {
+        return Ok(Some(why(format!(
+            "MODULE.bazel's bazel_dep on {module} has no version written out"
+        ))));
+    };
+    let found = if pinned {
+        format!("MODULE.bazel pins {module} to {version} with a single_version_override")
+    } else {
+        format!("MODULE.bazel depends on {module} {version}")
+    };
+    Ok(match below(&version, since) {
+        Some(false) => None,
+        Some(true) => Some(why(format!("{found}, before {since}"))),
+        None => Some(why(format!(
+            "{found}, a version setup cannot compare with {since}"
+        ))),
+    })
+}
+
 /// The Go repository configuration bazel-gazelle's `go_deps` extension
 /// writes, which `aspect generate` derives from `MODULE.bazel` (see
 /// [`crate::go_deps`]).
@@ -1360,7 +1691,9 @@ pub const GITIGNORE_NOTE: &str = "aspect generate leaves out what .gitignore fil
 /// (see [`languages`]), when an extension is no label, when a BUILD file an
 /// extension label or the rule's `gazelle` is looked up in, or the
 /// `MODULE.bazel` its repository is, cannot be read or does not parse, or when
-/// the root cannot be listed.
+/// the root cannot be listed. A rule that runs a generator's default
+/// languages has no equivalent unless the root module takes a release whose
+/// defaults setup knows (see [`defaults_problem`]).
 pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
     let (pkg, name) = split_label(root, target)?;
     let rule = find_rule(root, &pkg, &name)?;
@@ -1391,6 +1724,10 @@ pub fn migrate(root: &Path, target: &str) -> Result<Migration> {
             .iter()
             .map(|e| language_name(e).to_owned())
             .collect();
+        if let Some(defaults) = default_languages(root, &pkg, &rule)? {
+            m.unsupported
+                .extend(defaults_problem(root, target, &defaults)?);
+        }
     }
     add_extension_files(root, &pkg, &rule, &mut m)?;
     for key in rule.dicts.get("env").into_iter().flat_map(BTreeMap::keys) {
@@ -2369,6 +2706,21 @@ mod tests {
         fs::write(p, text).unwrap();
     }
 
+    /// [`migrate`], leaving out what stops setup over the release whose
+    /// default languages the rule runs (see [`defaults_problem`]), for tests
+    /// of its other stops whose rules run bazel-gazelle's own binary or
+    /// aspect-gazelle's defaults.
+    fn migrate_listing(root: &Path, target: &str) -> Result<Migration> {
+        let mut m = migrate(root, target)?;
+        m.unsupported
+            .retain(|u| !u.contains(", which change across "));
+        Ok(m)
+    }
+
+    /// A root `MODULE.bazel` that takes bazel-gazelle and aspect-gazelle's
+    /// prebuilt module at releases whose default languages setup knows.
+    const MODULE_BAZEL: &str = "module(name = \"m\")\nbazel_dep(name = \"gazelle\", version = \"0.54.0\")\nbazel_dep(name = \"aspect_gazelle_prebuilt\", version = \"0.0.30\")\n";
+
     fn strings(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
     }
@@ -2430,7 +2782,7 @@ alias(name = "b", actual = "//:a")
     fn splits_labels_of_the_main_repository() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         let pair = |p: &str, n: &str| (p.to_owned(), n.to_owned());
         for (label, want) in [
             ("//tools:gazelle", pair("tools", "gazelle")),
@@ -2466,7 +2818,7 @@ alias(name = "b", actual = "//:a")
     fn follows_local_aliases_as_bazel_reads_their_labels() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "BUILD.bazel",
@@ -2577,7 +2929,7 @@ aspect_gazelle(name = "kwargs_unset", languages = ["js"], with_check = False, **
     fn reads_the_orion_extension_files_a_rule_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "tools/BUILD.bazel",
@@ -2622,7 +2974,7 @@ aspect_gazelle(name = "kwargs_unset", languages = ["js"], with_check = False, **
     fn follows_extension_labels_to_their_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(root, "ext/h.axl", "");
         write(
             root,
@@ -2672,7 +3024,7 @@ aspect_gazelle(name = "kwargs_unset", languages = ["js"], with_check = False, **
     fn extension_labels_name_rules_before_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         for f in ["ext/h.axl", "ext/shadowed.axl", "plain/p.axl"] {
             write(root, f, "");
         }
@@ -2762,7 +3114,7 @@ aspect_gazelle(name = "kwargs_unset", languages = ["js"], with_check = False, **
     fn reads_orion_extensions_entries_as_the_runner_expands_them() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "ext/BUILD.bazel",
@@ -2878,7 +3230,7 @@ gazelle_binary(name = "bin", languages = ASPECT)
     fn reports_attributes_setup_reads_that_are_not_literal() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "BUILD.bazel",
@@ -2896,11 +3248,11 @@ gazelle(name = "kwargs", **COMMON)
 "#,
         );
         let languages_message = "languages: not a literal list of language names, so setup cannot tell which languages the rule runs; write the names out (aspect-gazelle's DEFAULT_LANGUAGES, loaded from its def.bzl, may stay)";
-        let m = migrate(root, "//:defaults").unwrap();
+        let m = migrate_listing(root, "//:defaults").unwrap();
         assert!(m.unsupported.is_empty() && !m.incomplete, "{m:?}");
         assert_eq!(m.languages, ["visibility", "proto", "starlark", "py", "js"]);
         for target in ["//:constant", "//:plus"] {
-            let m = migrate(root, target).unwrap();
+            let m = migrate_listing(root, target).unwrap();
             assert_eq!(m.unsupported, [languages_message], "{target}");
             assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
         }
@@ -2910,7 +3262,7 @@ gazelle(name = "kwargs", **COMMON)
             languages_message
         );
 
-        let m = migrate(root, "//:runner").unwrap();
+        let m = migrate_listing(root, "//:runner").unwrap();
         assert_eq!(
             m.unsupported,
             ["build_tags", "command", "external", "extra_args", "prefix"].map(|a| format!(
@@ -2919,13 +3271,13 @@ gazelle(name = "kwargs", **COMMON)
         );
         assert_eq!(m.languages, ["visibility", "proto", "go"]);
         assert!(!m.incomplete, "{m:?}");
-        let m = migrate(root, "//:args").unwrap();
+        let m = migrate_listing(root, "//:args").unwrap();
         assert_eq!(
             m.unsupported,
             ["args: not written out literally, so setup cannot read it; write it out"]
         );
 
-        let m = migrate(root, "//:binary").unwrap();
+        let m = migrate_listing(root, "//:binary").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -2933,11 +3285,11 @@ gazelle(name = "kwargs", **COMMON)
             ]
         );
         assert!(m.languages.is_empty() && m.incomplete, "{m:?}");
-        let m = migrate(root, "//:binary_enabled").unwrap();
+        let m = migrate_listing(root, "//:binary_enabled").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.languages, ["go"]);
 
-        let m = migrate(root, "//:kwargs").unwrap();
+        let m = migrate_listing(root, "//:kwargs").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -3153,7 +3505,7 @@ gazelle(name = "own_built", gazelle = ":own")
     fn an_aspect_gazelle_of_the_source_runner_module_runs_no_extensions() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "source/BUILD.bazel",
@@ -3241,7 +3593,7 @@ gazelle(name = "expanded", args = ["-exclude=$(location //:x)"])
         );
         let derived = "aspect generate derives the repository configuration from MODULE.bazel, as bazel-gazelle's go_deps extension writes it to @bazel_gazelle_go_repository_config//:WORKSPACE (from the WORKSPACE file without a MODULE.bazel), so another changes how imports resolve";
         let go_deps_without_module = migrate(root, "//:go_deps").unwrap().unsupported;
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         for target in ["//:none", "//:go_deps"] {
             let m = migrate(root, target).unwrap();
             assert!(m.unsupported.is_empty(), "{target}: {m:?}");
@@ -3304,7 +3656,7 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
             )
         };
         assert_eq!(
-            migrate(root, "//:split").unwrap().unsupported,
+            migrate_listing(root, "//:split").unwrap().unsupported,
             [
                 split("-exclude=d e"),
                 split("-go_prefix='x'"),
@@ -3317,7 +3669,7 @@ gazelle(name = "gazelle", args = ["-exclude=d e"])
             ]
         );
         for target in ["//:source", "//:gazelle"] {
-            let m = migrate(root, target).unwrap();
+            let m = migrate_listing(root, target).unwrap();
             assert!(m.unsupported.is_empty(), "{target}: {m:?}");
             assert_eq!(m.directives, [("exclude".to_owned(), "d e".to_owned())]);
         }
@@ -3380,31 +3732,31 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        let m = migrate(root, "//:runner").unwrap();
+        let m = migrate_listing(root, "//:runner").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(
             m.directives,
             directives(&[("go_prefix", "x"), ("exclude", "a")])
         );
-        let m = migrate(root, "//:macro").unwrap();
+        let m = migrate_listing(root, "//:macro").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert!(m.directives.is_empty() && m.flags.is_empty(), "{m:?}");
 
         assert_eq!(
-            migrate(root, "//:twice").unwrap().unsupported,
+            migrate_listing(root, "//:twice").unwrap().unsupported,
             [
                 "-progress: aspect-gazelle's runner reads only one -progress or --progress, without a value, and passes this one on to Gazelle, which does not define it; remove it",
                 "-cache: aspect-gazelle's runner reads only one -cache or --cache, and passes this one on to Gazelle, which does not define it; remove it",
             ]
         );
         assert_eq!(
-            migrate(root, "//:bad_cache").unwrap().unsupported,
+            migrate_listing(root, "//:bad_cache").unwrap().unsupported,
             [
                 "--cache=nope: not a value of aspect-gazelle's runner's --cache, which takes disk or watchman, so the runner fails; remove it"
             ]
         );
 
-        let m = migrate(root, "//:plain").unwrap();
+        let m = migrate_listing(root, "//:plain").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -3412,7 +3764,7 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
             ]
         );
         assert_eq!(m.directives, directives(&[("go_prefix", "-cache")]));
-        let m = migrate(root, "//:other").unwrap();
+        let m = migrate_listing(root, "//:other").unwrap();
         let unknown = |a: &str| {
             format!(
                 "{a}: an aspect-gazelle runner option, but gazelle @multitool//tools/gazelle is a binary of another repository, so setup cannot tell whether the binary //:other runs reads it; remove it"
@@ -3432,56 +3784,60 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
             )
         };
         assert_eq!(
-            migrate(root, "//:other_mode_after_dir")
+            migrate_listing(root, "//:other_mode_after_dir")
                 .unwrap()
                 .unsupported,
             [unknown_mode("-mode=diff", "//:other_mode_after_dir")]
         );
         assert_eq!(
-            migrate(root, "//:other_mode_as_value").unwrap().unsupported,
+            migrate_listing(root, "//:other_mode_as_value")
+                .unwrap()
+                .unsupported,
             [unknown_mode("-mode", "//:other_mode_as_value")]
         );
-        let m = migrate(root, "//:other_mode_flag").unwrap();
+        let m = migrate_listing(root, "//:other_mode_flag").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.flags, ["dir"]);
-        let m = migrate(root, "//:other_mode_set").unwrap();
+        let m = migrate_listing(root, "//:other_mode_set").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.flags, ["dir", "-mode=diff"]);
 
         // A gazelle that names aspect-gazelle's runner: the runner reads its
         // options wherever they stand, and the first -mode when the rule
         // passes none, its value after = or in the next argument.
-        let m = migrate(root, "//:runner_binary").unwrap();
+        let m = migrate_listing(root, "//:runner_binary").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.directives, directives(&[("go_prefix", "x")]));
         assert_eq!(m.flags, ["dir", "-mode", "print"]);
-        let m = migrate(root, "//:runner_binary_mode").unwrap();
+        let m = migrate_listing(root, "//:runner_binary_mode").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.flags, ["dir", "--mode=diff"]);
-        let m = migrate(root, "//:runner_binary_next").unwrap();
+        let m = migrate_listing(root, "//:runner_binary_next").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(m.flags, ["dir"]);
         assert_eq!(
-            migrate(root, "//:runner_binary_last").unwrap().unsupported,
+            migrate_listing(root, "//:runner_binary_last")
+                .unwrap()
+                .unsupported,
             ["-mode: needs a value"]
         );
 
         // A mode not written out literally may pass the runner a -mode
         // ahead of the arguments' or not, so one among them stops setup.
         assert_eq!(
-            migrate(root, "//:runner_binary_opaque_mode")
+            migrate_listing(root, "//:runner_binary_opaque_mode")
                 .unwrap()
                 .unsupported,
             [
                 "-mode=diff: mode is not written out literally, so setup cannot tell whether aspect-gazelle's runner reads this -mode as its own (as it does when the rule passes none) or passes it on to Gazelle; write mode out"
             ]
         );
-        let m = migrate(root, "//:runner_binary_opaque_mode_unused").unwrap();
+        let m = migrate_listing(root, "//:runner_binary_opaque_mode_unused").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
 
         // **kwargs may set gazelle, so setup cannot tell the binary, but
         // not beside a gazelle passed by keyword.
-        let m = migrate(root, "//:kwargs").unwrap();
+        let m = migrate_listing(root, "//:kwargs").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -3490,7 +3846,9 @@ gazelle(name = "kwargs_runner", gazelle = "@aspect_gazelle_runner//bin/gazelle",
             ]
         );
         assert_eq!(
-            migrate(root, "//:kwargs_runner").unwrap().unsupported,
+            migrate_listing(root, "//:kwargs_runner")
+                .unwrap()
+                .unsupported,
             [unread_message(&GazelleRule::default(), UNNAMED).unwrap()]
         );
     }
@@ -3586,11 +3944,11 @@ aspect_gazelle_runner(name = "configured_runner", env = {"ENABLE_LANGUAGES": "go
 "#,
         );
         let reset = [format!("-repo_config: {REPO_CONFIG_DERIVED}; remove it")];
-        let unsupported = |target: &str| migrate(root, target).unwrap().unsupported;
+        let unsupported = |target: &str| migrate_listing(root, target).unwrap().unsupported;
         for target in ["//:gazelle", "//:source", "//:prebuilt", "//:runner"] {
             assert!(unsupported(target).is_empty(), "{target}");
         }
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         for target in [
             "//:gazelle",
             "//:source",
@@ -3615,7 +3973,7 @@ aspect_gazelle_runner(name = "configured_runner", env = {"ENABLE_LANGUAGES": "go
     fn an_extensions_directory_leaves_the_migration_incomplete() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "BUILD.bazel",
@@ -3661,7 +4019,7 @@ gazelle(name = "built", env = {"ORION_EXTENSIONS_DIR": "tools/ext"})
     fn extension_files_out_of_reach_leave_the_migration_incomplete() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(root, "ext/BUILD.bazel", "genrule(name = \"gen\")\n");
         write(root, "bad/BUILD.bazel", "filegroup(\n");
         write(
@@ -3733,7 +4091,7 @@ gazelle(name = "opaque_env", gazelle = "@multitool//tools/gazelle", env = {"ENAB
     fn a_build_file_that_cannot_be_read_is_named() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "BUILD.bazel",
@@ -3760,7 +4118,7 @@ gazelle(name = "opaque_env", gazelle = "@multitool//tools/gazelle", env = {"ENAB
     fn migrates_arguments_to_directives_and_flags() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        write(root, "MODULE.bazel", "module(name = \"m\")\n");
+        write(root, "MODULE.bazel", MODULE_BAZEL);
         write(
             root,
             "BUILD.bazel",
@@ -3840,7 +4198,7 @@ gazelle(name = "gazelle", args = [
 ])
 "#,
         );
-        let m = migrate(root, "//:gazelle").unwrap();
+        let m = migrate_listing(root, "//:gazelle").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -3894,9 +4252,9 @@ gazelle(name = "set", args = [
 ])
 "#,
         );
-        let m = migrate(root, "//:defaults").unwrap();
+        let m = migrate_listing(root, "//:defaults").unwrap();
         assert!(m.unsupported.is_empty() && m.flags.is_empty(), "{m:?}");
-        let m = migrate(root, "//:set").unwrap();
+        let m = migrate_listing(root, "//:set").unwrap();
         assert_eq!(
             m.unsupported,
             [
@@ -3982,7 +4340,7 @@ gazelle(name = "gazelle", prefix = "example.com/m ", args = [
 ])
 "#,
         );
-        let m = migrate(root, "//:gazelle").unwrap();
+        let m = migrate_listing(root, "//:gazelle").unwrap();
         let message = |key: &str, value: &str| {
             format!(
                 "{key} {value:?}: a directive's value is the rest of its line with the space around it trimmed, so no # aspect:{key} line holds this one, which Gazelle reads as the rule gives it; remove the space around it and any line break"
@@ -4029,11 +4387,11 @@ gazelle(name = "bad", args = [
 gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
 "#,
         );
-        let m = migrate(root, "//:reset").unwrap();
+        let m = migrate_listing(root, "//:reset").unwrap();
         assert!(m.flags.is_empty() && m.unsupported.is_empty(), "{m:?}");
-        let m = migrate(root, "//:last").unwrap();
+        let m = migrate_listing(root, "//:last").unwrap();
         assert_eq!(m.flags, ["--index=none", "--strict", "pkg"]);
-        let m = migrate(root, "//:spellings").unwrap();
+        let m = migrate_listing(root, "//:spellings").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
         assert_eq!(
             m.flags,
@@ -4045,9 +4403,9 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
                 "pkg"
             ]
         );
-        let m = migrate(root, "//:recursive").unwrap();
+        let m = migrate_listing(root, "//:recursive").unwrap();
         assert_eq!(m.flags, ["--recursive=true", "pkg"]);
-        let m = migrate(root, "//:bad").unwrap();
+        let m = migrate_listing(root, "//:bad").unwrap();
         let boolean = |flag: &str, value: &str| {
             format!("-{flag}={value}: not a value of -{flag}, which takes true or false")
         };
@@ -4150,9 +4508,9 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
             "tools/BUILD.bazel",
             "gazelle(name = \"gazelle\", prefix = \"example.com/m\")\ngazelle(name = \"named\", prefix = \"example.com/m\", args = [\"-build_file_name=BUILD\"])\n",
         );
-        let m = migrate(root, "//tools:named").unwrap();
+        let m = migrate_listing(root, "//tools:named").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
-        let m = migrate(root, "//tools:gazelle").unwrap();
+        let m = migrate_listing(root, "//tools:gazelle").unwrap();
         if root.join("BUILD.bazel").exists() {
             assert_eq!(
                 m.unsupported,
@@ -4165,7 +4523,7 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
             assert_eq!(root_build_file(root, &m.directives).unwrap(), "BUILD.bazel");
         }
         fs::rename(root.join("build.bazel"), root.join("BUILD.bazel")).unwrap();
-        let m = migrate(root, "//tools:gazelle").unwrap();
+        let m = migrate_listing(root, "//tools:gazelle").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
     }
 
@@ -4186,20 +4544,20 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
         let root = tmp.path();
         write(root, "tools/BUILD.bazel", rules);
         write(root, "BUILD", "");
-        let m = migrate(root, "//tools:gazelle").unwrap();
+        let m = migrate_listing(root, "//tools:gazelle").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
-        let m = migrate(root, "//tools:named").unwrap();
+        let m = migrate_listing(root, "//tools:named").unwrap();
         assert_eq!(m.unsupported, [message("BUILD", "BUILD")]);
         fs::remove_file(root.join("BUILD")).unwrap();
         fs::create_dir(root.join("BUILD")).unwrap();
-        let m = migrate(root, "//tools:named").unwrap();
+        let m = migrate_listing(root, "//tools:named").unwrap();
         assert!(m.unsupported.is_empty(), "{m:?}");
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         write(root, "tools/BUILD.bazel", rules);
         write(root, "build", "");
-        let m = migrate(root, "//tools:gazelle").unwrap();
+        let m = migrate_listing(root, "//tools:gazelle").unwrap();
         if root.join("BUILD").exists() {
             assert_eq!(
                 m.unsupported,
@@ -4538,6 +4896,170 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         assert!(
             refused("axl_local_dep(name = \"go\", path = \"go\", **FLAGS)\n")
                 .contains("not passed by keyword may set auto_use_generate_languages"),
+        );
+    }
+
+    /// Module versions compare as Bazel orders them: identifiers in turn,
+    /// numbers by value, a pre-release before its release, build metadata
+    /// ignored, and a BCR suffix after the release it patches.
+    #[test]
+    fn compares_module_versions_as_bazel_does() {
+        for (v, floor, is_below) in [
+            ("0.45.0", "0.46.0", Some(true)),
+            ("0.46.0-rc2", "0.46.0", Some(true)),
+            ("0.46.0", "0.46.0", Some(false)),
+            ("0.46.0+build", "0.46.0", Some(false)),
+            ("0.46.0.bcr.1", "0.46.0", Some(false)),
+            ("0.54.0", "0.46.0", Some(false)),
+            ("0.0.8", "0.0.9", Some(true)),
+            ("0.0.10", "0.0.9", Some(false)),
+            ("1", "0.46.0", Some(false)),
+            ("", "0.46.0", None),
+            ("0..1", "0.46.0", None),
+        ] {
+            assert_eq!(below(v, floor), is_below, "{v} below {floor}");
+        }
+    }
+
+    /// The problem `aspect setup generate //:gazelle` reports, if any, about
+    /// the release whose default languages the rule runs, with `build` the
+    /// root BUILD file and `module` the root MODULE.bazel (none for None).
+    fn defaults_stop(build: &str, module: Option<&str>) -> Option<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "BUILD.bazel", build);
+        if let Some(module) = module {
+            write(root, "MODULE.bazel", module);
+        }
+        let m = migrate(root, "//:gazelle").unwrap();
+        let found: Vec<&String> = m
+            .unsupported
+            .iter()
+            .filter(|u| u.contains("which change across"))
+            .collect();
+        assert!(found.len() <= 1, "{found:?}");
+        found.first().map(|s| s.to_string())
+    }
+
+    /// A rule that runs bazel-gazelle's defaults, through its own binary or a
+    /// `gazelle_binary` naming `DEFAULT_LANGUAGES`, needs the root module to
+    /// take bazel-gazelle at v0.46.0 or later, the first release with
+    /// visibility among them: by its repository name, through an include,
+    /// and with no override that replaces the version.
+    #[test]
+    fn bazel_gazelle_defaults_need_a_release_that_has_them() {
+        let own = "load(\"@gazelle//:def.bzl\", \"gazelle\")\ngazelle(name = \"gazelle\")\n";
+        let dep = |v: &str| format!("bazel_dep(name = \"gazelle\", version = \"{v}\")\n");
+        assert_eq!(defaults_stop(own, Some(&dep("0.46.0"))), None);
+        assert_eq!(defaults_stop(own, Some(&dep("0.54.0"))), None);
+        assert_eq!(
+            defaults_stop(own, Some(&dep("0.45.0"))).as_deref(),
+            Some(
+                "//:gazelle runs bazel-gazelle's own binary, built with its DEFAULT_LANGUAGES, which change across bazel-gazelle's releases, and MODULE.bazel depends on gazelle 0.45.0, before 0.46.0; setup knows those of 0.46.0 and later: name a gazelle_binary that lists the language labels in the rule's gazelle"
+            )
+        );
+        assert_eq!(
+            defaults_stop(own, None).as_deref(),
+            Some(
+                "//:gazelle runs bazel-gazelle's own binary, built with its DEFAULT_LANGUAGES, which change across bazel-gazelle's releases, and the repository has no MODULE.bazel to say which release it uses; setup knows those of 0.46.0 and later: name a gazelle_binary that lists the language labels in the rule's gazelle"
+            )
+        );
+        assert!(
+            defaults_stop(own, Some("bazel_dep(name = \"rules_go\", version = \"0.59.0\")\n"))
+                .unwrap()
+                .contains("and MODULE.bazel has no bazel_dep whose repository is @gazelle to say which release it uses;")
+        );
+        for (overridden, says) in [
+            (
+                "git_override(module_name = \"gazelle\", remote = \"https://x\", commit = \"abc\")\n",
+                "and MODULE.bazel takes gazelle from a git_override, whose release setup cannot tell;",
+            ),
+            (
+                "local_path_override(module_name = \"gazelle\", path = \"../gazelle\")\n",
+                "and MODULE.bazel takes gazelle from a local_path_override, whose release setup cannot tell;",
+            ),
+            (
+                "single_version_override(module_name = \"gazelle\", version = \"0.45.0\")\n",
+                "and MODULE.bazel pins gazelle to 0.45.0 with a single_version_override, before 0.46.0;",
+            ),
+            (
+                "single_version_override(module_name = \"gazelle\", version = V)\n",
+                "and MODULE.bazel pins gazelle with a single_version_override whose version is not written out;",
+            ),
+        ] {
+            let module = format!("{}{overridden}", dep("0.54.0"));
+            assert!(
+                defaults_stop(own, Some(&module)).unwrap().contains(says),
+                "{overridden}"
+            );
+        }
+        let patched = format!(
+            "{}single_version_override(module_name = \"gazelle\", patches = [\"//:p.patch\"])\n",
+            dep("0.54.0")
+        );
+        assert_eq!(defaults_stop(own, Some(&patched)), None);
+
+        let renamed = "load(\"@bazel_gazelle//:def.bzl\", \"DEFAULT_LANGUAGES\", \"gazelle\", \"gazelle_binary\")\ngazelle_binary(name = \"bin\", languages = DEFAULT_LANGUAGES + [\"@rules_python_gazelle_plugin//python\"])\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+        let module = "include(\"//tools:deps.MODULE.bazel\")\n";
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "BUILD.bazel", renamed);
+        write(root, "MODULE.bazel", module);
+        write(
+            root,
+            "tools/deps.MODULE.bazel",
+            "bazel_dep(name = \"gazelle\", version = \"0.44.0\", repo_name = \"bazel_gazelle\")\n",
+        );
+        let m = migrate(root, "//:gazelle").unwrap();
+        assert!(
+            m.unsupported.contains(&"//:gazelle runs a gazelle_binary whose languages name bazel-gazelle's DEFAULT_LANGUAGES, which change across bazel-gazelle's releases, and MODULE.bazel depends on gazelle 0.44.0, before 0.46.0; setup knows those of 0.46.0 and later: list the language labels in the gazelle_binary's languages in place of DEFAULT_LANGUAGES".to_owned()),
+            "{:?}",
+            m.unsupported
+        );
+
+        let listed = "gazelle_binary(name = \"bin\", languages = [\"@gazelle//language/go\"])\ngazelle(name = \"gazelle\", gazelle = \":bin\")\n";
+        assert_eq!(defaults_stop(listed, None), None);
+    }
+
+    /// An `aspect_gazelle` rule that runs aspect-gazelle's defaults (no
+    /// `languages`, an empty one, or its `DEFAULT_LANGUAGES`) needs the root
+    /// module to take the module it loads the macro from at v0.0.9 or later:
+    /// before, the list was visibility, proto and Go, or the runner's own.
+    #[test]
+    fn aspect_gazelle_defaults_need_a_release_that_has_them() {
+        let dep =
+            |v: &str| format!("bazel_dep(name = \"aspect_gazelle_prebuilt\", version = \"{v}\")\n");
+        let load = "load(\"@aspect_gazelle_prebuilt//:def.bzl\", \"DEFAULT_LANGUAGES\", \"aspect_gazelle\")\n";
+        for (rule, relies) in [
+            (
+                "aspect_gazelle()\n",
+                "is an aspect_gazelle rule that sets no languages",
+            ),
+            (
+                "aspect_gazelle(languages = [])\n",
+                "is an aspect_gazelle rule whose languages are empty",
+            ),
+            (
+                "aspect_gazelle(languages = DEFAULT_LANGUAGES + [\"go\"], repo_config = \"@bazel_gazelle_go_repository_config//:WORKSPACE\")\n",
+                "is an aspect_gazelle rule whose languages name aspect-gazelle's DEFAULT_LANGUAGES",
+            ),
+        ] {
+            let build = format!("{load}{rule}");
+            assert_eq!(defaults_stop(&build, Some(&dep("0.0.9"))), None, "{rule}");
+            assert_eq!(
+                defaults_stop(&build, Some(&dep("0.0.8"))),
+                Some(format!(
+                    "//:gazelle {relies}, which change across aspect-gazelle's releases, and MODULE.bazel depends on aspect_gazelle_prebuilt 0.0.8, before 0.0.9; setup knows those of 0.0.9 and later: list them in the rule's languages"
+                )),
+                "{rule}"
+            );
+        }
+        let listed = format!("{load}aspect_gazelle(languages = [\"js\"])\n");
+        assert_eq!(defaults_stop(&listed, None), None);
+        assert!(
+            defaults_stop("aspect_gazelle()\n", Some(&dep("0.0.30")))
+                .unwrap()
+                .contains("and its BUILD file does not load aspect_gazelle, so setup cannot tell which module's release it uses;")
         );
     }
 }
