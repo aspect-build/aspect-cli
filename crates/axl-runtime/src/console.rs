@@ -568,6 +568,7 @@ macro_rules! full_phase {
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
+    // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
     header: task_heading!(),
     phase: full_phase!(""),
