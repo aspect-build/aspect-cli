@@ -48,7 +48,6 @@ struct Fixture {
 impl Fixture {
     /// One whose deployment `acme` has its issuer at `issuer`.
     fn new(issuer: &str) -> Self {
-        warm_cli();
         let dir = tempfile::tempdir().expect("temp dir");
         let aspect = dir.path().join("home/.aspect");
         std::fs::create_dir_all(&aspect).expect("home");
@@ -62,7 +61,9 @@ impl Fixture {
         for sub in ["tmp", "bin"] {
             std::fs::create_dir(dir.path().join(sub)).expect("dir");
         }
-        Fixture { dir }
+        let fixture = Fixture { dir };
+        warm_cli(&fixture);
+        fixture
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -117,12 +118,14 @@ impl Fixture {
 
 /// Run the CLI once, to no effect, before any test times it: the first
 /// launch from a test process can wait seconds on the system's security
-/// assessment (macOS), which a test would count against the helper.
-fn warm_cli() {
+/// assessment (macOS), which a test would count against the helper. Run in
+/// `fixture` with an empty request, which names no deployment, so it reads
+/// nothing of the host's and sends nothing.
+fn warm_cli(fixture: &Fixture) {
     static WARM: std::sync::Once = std::sync::Once::new();
     WARM.call_once(|| {
-        let warmed = common::aspect_command()
-            .arg("get")
+        let warmed = fixture
+            .helper(None)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -338,6 +341,36 @@ fn parallel_helpers_of_a_job_share_one_api_token_lookup() {
     assert_ne!(next_job, bearers[0]);
     assert_eq!(runs(&count), 2);
     assert_eq!(exchanges.load(Ordering::SeqCst), 2);
+}
+
+/// A secret store that fails other than for a secret not defined (the
+/// agent's API unavailable, say) fails only the helper that read it: the
+/// next helper of the job reads it again and gets the token.
+#[test]
+fn a_failed_secret_store_read_is_not_shared_with_the_job() {
+    let (issuer, exchanges) = exchanging_issuer();
+    let fixture = Fixture::new(&issuer);
+    let count = fixture.path("count");
+    fixture.agent(&format!(
+        "echo run >> '{count}'\n\
+         if [ \"$(grep -c . '{count}')\" -eq 1 ]; then\n\
+         echo 'buildkite-agent: fatal: GET https://agent.buildkite.com/v3/jobs/j/secrets: \
+         503 Service Unavailable' >&2\nexit 1\nfi\n\
+         echo client-id:job-secret",
+        count = count.display()
+    ));
+
+    let (failed, _) = run(fixture.helper(Some("job-1")));
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("not logged in"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+
+    bearer(&run(fixture.helper(Some("job-1"))).0);
+    assert_eq!(runs(&count), 2, "the secret store is read again");
+    assert_eq!(exchanges.load(Ordering::SeqCst), 1);
 }
 
 /// A secret-store read that never returns is killed, and the helper fails

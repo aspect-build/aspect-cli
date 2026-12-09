@@ -2637,7 +2637,8 @@ impl ApiTokenSource {
 /// Exchange `deployment`'s API token from an explicit source, its env var (see
 /// [`api_token_env_var`]) or the Buildkite secret store, for a fresh
 /// credentials entry, by `deadline` ([`lookup_api_token`]). Returns Ok(None)
-/// only when no such source is present; a malformed token, a failed exchange
+/// only when no such source holds a token, or the secret store gives no
+/// answer ([`SecretRead::Unread`]); a malformed token, a failed exchange
 /// or one out of time is surfaced as an error so CI misconfigurations fail
 /// loudly instead of falling through to whatever happens to be stored (e.g.
 /// from a previous job on a persistent runner).
@@ -2673,7 +2674,10 @@ fn credentials_from_api_token_env(
         Err(e) => {
             return match source {
                 ApiTokenSource::Buildkite { .. }
-                    if buildkite_secret(agent, &var, deadline)?.is_none() =>
+                    if !matches!(
+                        buildkite_secret(agent, &var, deadline)?,
+                        SecretRead::Value(_)
+                    ) =>
                 {
                     Ok(None)
                 }
@@ -2700,7 +2704,9 @@ fn credentials_from_api_token_env(
 /// ([`ApiTokenSource::cache_key`]): the first process to take the key's lock
 /// reads the secret store when that is the source, exchanges, and writes what
 /// it found, a Buildkite job's lack of a token included; the rest wait for the
-/// lock and read that. Only the exchanged token, short-lived, is written, never
+/// lock and read that. A secret store that gives no answer
+/// ([`SecretRead::Unread`]) is neither written nor held in memory, so the next
+/// lookup reads it again. Only the exchanged token, short-lived, is written, never
 /// the API token. A cached token is used until its `exp` falls inside the
 /// 60-second skew buffer ([`is_expired_jwt`]), then exchanged again; this
 /// process's latest lookup is also held in memory ([`API_TOKEN_LOOKUP`]).
@@ -2743,7 +2749,11 @@ fn lookup_api_token(
         None => {
             let token = match source {
                 ApiTokenSource::Env { token, .. } => Some(token.clone()),
-                ApiTokenSource::Buildkite { .. } => buildkite_secret(agent, var, deadline)?,
+                ApiTokenSource::Buildkite { .. } => match buildkite_secret(agent, var, deadline)? {
+                    SecretRead::Value(token) => Some(token),
+                    SecretRead::Undefined => None,
+                    SecretRead::Unread => return Ok(None),
+                },
             };
             let found = match token {
                 Some(token) => {
@@ -2777,17 +2787,36 @@ fn lookup_api_token(
 /// The program [`buildkite_secret`] reads the Buildkite secret store with.
 const BUILDKITE_AGENT: &str = "buildkite-agent";
 
+/// What `buildkite-agent secret get` answered ([`buildkite_secret`]).
+#[derive(Debug, PartialEq, Eq)]
+enum SecretRead {
+    /// The secret's value.
+    Value(String),
+    /// The job defines no such secret: the agent's API answered
+    /// [`SECRET_NOT_FOUND`], or the value is empty.
+    Undefined,
+    /// No answer: the agent could not be started, or failed some other way,
+    /// which may pass (a network error, the API unavailable).
+    Unread,
+}
+
+/// What `buildkite-agent secret get` prints, in the failed request it reports
+/// as a fatal error and exits 1 with, when the job defines no such secret: the
+/// HTTP status of the agent API's answer. Every failure exits 1, so only this
+/// tells a secret that is not defined from one that could not be read.
+const SECRET_NOT_FOUND: &str = ": 404 Not Found";
+
 /// Read the secret `var` from the Buildkite job's secret store with `agent
-/// secret get`, by `deadline`. `None` when `agent` cannot be started, exits
-/// unsuccessfully or prints nothing, which is how a secret the job does not
-/// define reads; callers fall through to the "not authenticated" path rather
-/// than surface that. One still running at `deadline` is killed, and that is
-/// an error.
+/// secret get`, by `deadline`. An agent that cannot be started, or fails
+/// other than with [`SECRET_NOT_FOUND`], reads as [`SecretRead::Unread`]
+/// (traced); callers fall through to the "not authenticated" path rather than
+/// surface either. One still running at `deadline` is killed, and that is an
+/// error.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,
     deadline: Deadline,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<SecretRead> {
     use std::io::Read;
     use std::process::Stdio;
     const POLL: Duration = Duration::from_millis(10);
@@ -2795,13 +2824,13 @@ fn buildkite_secret(
         .args(["secret", "get", var])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
     {
         Ok(child) => child,
         Err(e) => {
             crate::trace!("reading {var} from the Buildkite secret store: {e}");
-            return Ok(None);
+            return Ok(SecretRead::Unread);
         }
     };
     let status = loop {
@@ -2819,14 +2848,29 @@ fn buildkite_secret(
         std::thread::sleep(POLL.min(deadline.left()));
     };
     if !status.success() {
-        return Ok(None);
+        let mut err = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut err);
+        }
+        if err.contains(SECRET_NOT_FOUND) {
+            return Ok(SecretRead::Undefined);
+        }
+        crate::trace!(
+            "reading {var} from the Buildkite secret store: {status}: {}",
+            err.trim()
+        );
+        return Ok(SecretRead::Unread);
     }
     let mut out = String::new();
     if let Some(mut stdout) = child.stdout.take() {
         stdout.read_to_string(&mut out)?;
     }
     let token = out.trim();
-    Ok((!token.is_empty()).then(|| token.to_string()))
+    Ok(if token.is_empty() {
+        SecretRead::Undefined
+    } else {
+        SecretRead::Value(token.to_string())
+    })
 }
 
 /// The length of the hex fingerprint that closes a Web UI personal token.
@@ -11924,6 +11968,12 @@ mod tests {
         assert_eq!(issuer.finish().len(), 2);
     }
 
+    /// What `buildkite-agent secret get` prints to stderr, and exits 1 with,
+    /// for a secret the job does not define.
+    const NOT_FOUND_BODY: &str = "echo 'buildkite-agent: fatal: Failed to fetch some secrets:' >&2\n\
+         echo ' - secret \"ASPECT_API_TOKEN\": GET https://agent.buildkite.com/v3/jobs/j/secrets?key=ASPECT_API_TOKEN: \
+         404 Not Found: No secret found' >&2\nexit 1";
+
     /// A job whose secret store defines no token reads it once: every later
     /// lookup of the job finds that in the shared cache.
     #[test]
@@ -11932,7 +11982,7 @@ mod tests {
         let count = dir.path().join("count");
         let agent = fake_agent(
             dir.path(),
-            &format!("echo run >> '{}'\nexit 1", count.display()),
+            &format!("echo run >> '{}'\n{NOT_FOUND_BODY}", count.display()),
         );
         let cache = dir.path().join("cache");
         std::fs::create_dir(&cache).unwrap();
@@ -11945,6 +11995,44 @@ mod tests {
         forget_api_token_lookup();
         assert!(look_up(&source, &env, &cache, &agent).unwrap().is_none());
         assert_eq!(runs(&count), 1);
+    }
+
+    /// A secret store that fails other than for a secret not defined (the
+    /// agent's API unavailable, say) is read again by the next lookup of the
+    /// job, in this process or another, which finds the token once it answers.
+    #[test]
+    fn a_secret_store_that_fails_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count");
+        let agent = fake_agent(
+            dir.path(),
+            &format!(
+                "echo run >> '{count}'\n\
+                 if [ \"$(grep -c . '{count}')\" -le 2 ]; then\n\
+                 echo 'buildkite-agent: fatal: GET https://agent.buildkite.com/v3/jobs/j/secrets: \
+                 503 Service Unavailable' >&2\nexit 1\nfi\n\
+                 echo client-id:store-secret",
+                count = count.display()
+            ),
+        );
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        let issuer = api_token_issuer(1);
+        let env = api_token_env(issuer.url());
+        let source = ApiTokenSource::Buildkite {
+            job: Some("job-unavailable".to_string()),
+        };
+
+        assert!(look_up(&source, &env, &cache, &agent).unwrap().is_none());
+        assert!(
+            look_up(&source, &env, &cache, &agent).unwrap().is_none(),
+            "not remembered in this process"
+        );
+        forget_api_token_lookup();
+        let found = look_up(&source, &env, &cache, &agent).unwrap();
+        assert!(found.is_some(), "not shared with the job's other processes");
+        assert_eq!(runs(&count), 3);
+        assert_eq!(issuer.finish().len(), 1);
     }
 
     /// A lookup is shared only with lookups of the same token (or secret),
@@ -12141,7 +12229,7 @@ mod tests {
     }
 
     #[test]
-    fn the_secret_store_answers_a_token_or_none() {
+    fn the_secret_store_answers_a_value_undefined_or_unread() {
         let dir = tempfile::tempdir().unwrap();
         let deadline = || Deadline::after(Duration::from_secs(5));
         let read = |body: &str| {
@@ -12151,14 +12239,20 @@ mod tests {
 
         assert_eq!(
             read("[ \"$*\" = 'secret get ASPECT_API_TOKEN' ] && echo ' id:secret '"),
-            Some("id:secret".to_string())
+            SecretRead::Value("id:secret".to_string())
         );
-        assert_eq!(read("echo id:secret; exit 1"), None, "not defined");
-        assert_eq!(read("exit 0"), None, "empty");
+        assert_eq!(read(NOT_FOUND_BODY), SecretRead::Undefined, "not defined");
+        assert_eq!(read("exit 0"), SecretRead::Undefined, "empty");
+        assert_eq!(
+            read("echo id:secret; echo 'fatal: 500 Internal Server Error' >&2; exit 1"),
+            SecretRead::Unread,
+            "failed"
+        );
+        assert_eq!(read("kill -9 $$"), SecretRead::Unread, "killed");
         let missing = dir.path().join("missing");
         assert_eq!(
             buildkite_secret(missing.as_os_str(), "ASPECT_API_TOKEN", deadline()).unwrap(),
-            None,
+            SecretRead::Unread,
             "no agent"
         );
     }

@@ -11,7 +11,8 @@
 //! `flock` of its own ([`lock`]): the first process holds it over its lookup,
 //! the rest wait for it and read what that one wrote. The key is a digest that
 //! names the job or the token it is for, so a persistent runner never hands one
-//! job's token to the next. Files a day old are removed whenever one is written.
+//! job's token to the next. Files a day old, other than a lock in use, are
+//! removed whenever one is written ([`prune`]).
 
 use std::fs;
 use std::io::Write;
@@ -148,6 +149,9 @@ fn replace(path: &Path, cached: &Cached) -> std::io::Result<()> {
 
 /// Remove the files in `dir` last written [`KEEP`] ago or more, other than
 /// `written` and its lock: the lookups of jobs long finished, and their locks.
+/// A lock is never written, so one in use can be that old too (a token kept
+/// for weeks); it is removed only while this process holds it, so no other
+/// process loses a lock it holds to a fresh file in its place.
 fn prune(dir: &Path, written: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -158,9 +162,18 @@ fn prune(dir: &Path, written: &Path) {
             .metadata()
             .and_then(|meta| meta.modified())
             .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= KEEP));
-        if stale && !entry.file_name().to_string_lossy().contains(&*own) {
-            let _ = fs::remove_file(entry.path());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !stale || name.contains(&*own) {
+            continue;
         }
+        let _free = match name.strip_prefix('.').and_then(|n| n.strip_suffix(".lock")) {
+            Some(locked) => match crate::user_config::try_lock(&dir.join(locked)) {
+                Ok(Some(lock)) => Some(lock),
+                _ => continue,
+            },
+            None => None,
+        };
+        let _ = fs::remove_file(entry.path());
     }
 }
 
@@ -278,5 +291,39 @@ mod tests {
         assert!(!old.exists());
         assert!(recent.exists());
         assert_eq!(held.read(), Some(Some("jwt".to_string())));
+    }
+
+    /// A day-old lock is removed only while no process holds it: a key in use
+    /// for longer than a day keeps its lock, and so stays held by one process.
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_an_old_lock_that_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let in_use = lock(dir.path(), "in-use", deadline).unwrap().unwrap();
+        let free = lock(dir.path(), "free", deadline).unwrap().unwrap();
+        drop(free);
+        let day_ago = std::time::SystemTime::now() - KEEP - Duration::from_secs(60);
+        for key in ["in-use", "free"] {
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join(format!(".{key}.json.lock")))
+                .unwrap()
+                .set_modified(day_ago)
+                .unwrap();
+        }
+
+        lock(dir.path(), "k", deadline)
+            .unwrap()
+            .unwrap()
+            .write(Some("jwt"));
+
+        assert!(dir.path().join(".in-use.json.lock").exists());
+        assert!(!dir.path().join(".free.json.lock").exists());
+        assert!(
+            lock(dir.path(), "in-use", Instant::now()).is_err(),
+            "the lock in use is still the one held"
+        );
+        drop(in_use);
     }
 }
