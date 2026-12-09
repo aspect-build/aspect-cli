@@ -317,7 +317,7 @@ async fn work(
         max_acked: 0,
         last_message_sent: false,
     };
-    let finished = tokio::select! {
+    let upload_or_timeout = tokio::select! {
         outcome = upload(
             &mut client,
             &build_id,
@@ -326,29 +326,46 @@ async fn work(
             &mut state,
             &endpoint,
             &retry,
-        ) => Some(outcome),
-        () = build_end_deadline(retry.timeout, ended_rx) => None,
+        ) => Ok(outcome),
+        timeout = build_end_deadline(retry.timeout, ended_rx) => Err(timeout),
     };
-    let stats = SinkStats::from_counters(state.next_seq, state.max_acked);
-    let outcome = finished.unwrap_or_else(|| {
-        let streamed = stats.sent + event_rx.len() as u64;
-        Err(finalize(
-            &endpoint,
-            format!(
-                "timeout ({:?}) reached after the build ended, with {} of {streamed} events acknowledged",
-                retry.timeout.unwrap_or_default(),
-                stats.acked,
-            ),
-        ))
-    });
+    let mut stats = SinkStats::from_counters(state.next_seq, state.max_acked);
+    let outcome = match upload_or_timeout {
+        Ok(outcome) => outcome,
+        Err(timeout) => {
+            // Events still queued never reached the backend, so they count
+            // against the upload the summary line reports.
+            stats.sent += event_rx.len() as u64;
+            Err(timed_out(&endpoint, timeout, stats))
+        }
+    };
     (stats, outcome)
+}
+
+/// The error for an upload `timeout` cut short after the build ended, with
+/// `stats` counting every event of the build.
+fn timed_out(endpoint: &str, timeout: std::time::Duration, stats: SinkStats) -> SinkError {
+    let cause = format!(
+        "timeout ({timeout:?}) reached after the build ended, with {} of {} events acknowledged",
+        stats.acked, stats.sent,
+    );
+    if stats.acked < stats.sent {
+        return finalize(endpoint, cause);
+    }
+    fail(
+        endpoint,
+        &format!(
+            "every build event was delivered, but the backend did not confirm the end of the build within the timeout ({timeout:?})"
+        ),
+        cause,
+    )
 }
 
 /// Everything a sink sends once its client is built: the opening lifecycle
 /// events, the event stream with its reconnects and replays, and the closing
-/// lifecycle events. Every wait inside is bounded, but a backend that keeps
-/// acking, however slowly, keeps it going; [`work`] puts the `timeout` deadline
-/// around it.
+/// lifecycle events. Once the build has ended, each wait inside is bounded,
+/// but a backend that keeps acking, however slowly, keeps it going; [`work`]
+/// puts the `timeout` deadline around it.
 async fn upload(
     client: &mut Client,
     build_id: &str,
@@ -500,19 +517,20 @@ async fn upload(
     .await
 }
 
-/// Resolve `timeout` after the build has ended, which `ended` reports: the
-/// forwarder sets it on Bazel's last event and drops it when the build's event
-/// stream closes. With no timeout it never resolves.
+/// Resolve to `timeout` once it has passed since the build ended, which
+/// `ended` reports: the forwarder sets it on Bazel's last event and drops it
+/// when the build's event stream closes. With no timeout it never resolves.
 async fn build_end_deadline(
     timeout: Option<std::time::Duration>,
     mut ended: tokio::sync::watch::Receiver<bool>,
-) {
+) -> std::time::Duration {
     let Some(timeout) = timeout else {
         return std::future::pending().await;
     };
     // An error means the forwarder dropped the sender: the stream closed.
     let _ = ended.wait_for(|ended| *ended).await;
     tokio::time::sleep(timeout).await;
+    timeout
 }
 
 /// Bound for the `event_rx.recv()` wait inside `preload_first_event`.
@@ -2149,7 +2167,29 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+        assert_eq!(stats.sent, 200, "every event of the build is counted");
         assert!(stats.acked < 200, "{stats:?}");
+    }
+
+    /// A build whose event stream closes without a last event (Bazel was
+    /// killed) starts the deadline too, trimmed or not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_starts_when_the_stream_closes_without_a_last_message() {
+        for trim in [false, true] {
+            let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
+            let retry = RetryConfig {
+                timeout: Some(Duration::from_millis(300)),
+                ..Default::default()
+            };
+            let events: Vec<BuildEvent> = (0..200).map(|_| progress_event(64)).collect();
+            let (_, outcome) = work_against_trimmed(endpoint, events, retry, trim).await;
+            let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
+            assert!(
+                err.last_error.contains("timeout (300ms)"),
+                "trim={trim}: {}",
+                err.last_error
+            );
+        }
     }
 
     /// The deadline starts when Bazel's last event arrives, even while the
@@ -2182,8 +2222,12 @@ mod tests {
         )
         .await
         .expect("the deadline never started");
-        assert!(outcome.is_err());
-        drop(broadcaster);
+        let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
+        assert!(
+            err.last_error.contains("timeout (300ms)"),
+            "{}",
+            err.last_error
+        );
     }
 
     /// The deadline does not run while the build does: a build that lasts
@@ -2194,7 +2238,7 @@ mod tests {
         let broadcaster = Broadcaster::new();
         let recv = broadcaster.subscribe();
         let retry = RetryConfig {
-            timeout: Some(Duration::from_millis(100)),
+            timeout: Some(Duration::from_secs(1)),
             ..Default::default()
         };
         let work = tokio::spawn(work(
@@ -2206,7 +2250,7 @@ mod tests {
             false,
         ));
         broadcaster.send(envelope(progress_event(64)));
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         let mut last = progress_event(64);
         last.last_message = true;
         broadcaster.send(envelope(last));

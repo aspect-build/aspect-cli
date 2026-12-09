@@ -5,10 +5,11 @@
 //! reconnects. Ack progress during an attempt resets the budget, so only
 //! consecutive no-progress attempts count against it and a server that
 //! periodically ends streams with a retryable status (e.g. UNAVAILABLE)
-//! is rejoined for as long as events keep landing. The replay buffer is
-//! bounded by bytes rather than event count and sheds its oldest entries when
-//! full, so a slow-acking backend costs replay coverage but never ends the
-//! upload — see [`RetryBuffer`].
+//! is rejoined for as long as events keep landing, until the `timeout` after
+//! the build ends, if one is set. The replay buffer is bounded by bytes rather
+//! than event count and sheds its oldest entries when full, so a slow-acking
+//! backend costs replay coverage but never ends the upload by itself; see
+//! [`RetryBuffer`].
 //!
 //! Terminal failures are surfaced via the sink's outcome — the caller decides
 //! what to do (warn, fail the task, etc.); the runtime never tries to

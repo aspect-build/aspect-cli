@@ -43,7 +43,7 @@ _MAX_INT64 = 9223372036854775807
 
 _MAX_RETRIES = 4
 _RETRY_MIN_DELAY = "1s"
-_TIMEOUT = "0s"
+_TIMEOUT = "60s"
 _MAX_EVENT_BYTES = 4 * 1024 * 1024
 
 _UsageError = error.type(traceback = False)
@@ -106,7 +106,7 @@ BuildEvents = feature(
         ),
         "timeout": args.string(
             default = _TIMEOUT,
-            description = "How long each backend's upload may go on after the build ends, as a duration; past it the CLI gives up on the events not yet acknowledged, with a warning, and exits. '0s' (the default) sets none. Mirrors Bazel's --bes_timeout.",
+            description = "How long each backend's upload may go on after the build ends, as a duration; past it the CLI gives up on the events not yet acknowledged, with a warning, and the task goes on. '60s' by default; '0s' sets none. Mirrors Bazel's --bes_timeout.",
         ),
         "max_event_bytes": args.int(
             default = _MAX_EVENT_BYTES,
