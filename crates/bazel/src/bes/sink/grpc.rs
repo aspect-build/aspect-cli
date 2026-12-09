@@ -330,26 +330,41 @@ async fn work(
         timeout = build_end_deadline(retry.timeout, ended_rx) => Err(timeout),
     };
     let mut stats = SinkStats::from_counters(state.next_seq, state.max_acked);
+    if matches!(upload_or_timeout, Ok(Ok(()))) {
+        return (stats, Ok(()));
+    }
+    let total = stats.sent + count_unsent(&mut event_rx).await;
+    // A sink that never streamed an event reports none, which reads as a
+    // failure to connect rather than a partial upload.
+    if stats.sent > 0 {
+        stats.sent = total;
+    }
     let outcome = match upload_or_timeout {
         Ok(outcome) => outcome,
-        Err(timeout) => {
-            // Events still queued never reached the backend, so they count
-            // against the upload the summary line reports.
-            stats.sent += event_rx.len() as u64;
-            Err(timed_out(&endpoint, timeout, stats))
-        }
+        Err(timeout) => Err(timed_out(&endpoint, timeout, stats.acked, total)),
     };
     (stats, outcome)
 }
 
-/// The error for an upload `timeout` cut short after the build ended, with
-/// `stats` counting every event of the build.
-fn timed_out(endpoint: &str, timeout: std::time::Duration, stats: SinkStats) -> SinkError {
+/// The build's events a failed upload never sent: those still queued, and
+/// every one the build writes until its event stream closes. Counting them
+/// lets `sent` say how much of the build the backend is missing, whenever the
+/// upload stopped.
+async fn count_unsent(event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<SinkEvent>) -> u64 {
+    let mut unsent = 0;
+    while event_rx.recv().await.is_some() {
+        unsent += 1;
+    }
+    unsent
+}
+
+/// The error for an upload `timeout` cut short after the build ended, `acked`
+/// of the build's `total` events acknowledged.
+fn timed_out(endpoint: &str, timeout: std::time::Duration, acked: u64, total: u64) -> SinkError {
     let cause = format!(
-        "timeout ({timeout:?}) reached after the build ended, with {} of {} events acknowledged",
-        stats.acked, stats.sent,
+        "timeout ({timeout:?}) reached after the build ended, with {acked} of {total} events acknowledged",
     );
-    if stats.sent == 0 || stats.acked < stats.sent {
+    if total == 0 || acked < total {
         return finalize(endpoint, cause);
     }
     fail(
@@ -2113,6 +2128,62 @@ mod tests {
         assert_eq!(stats.acked, 0);
     }
 
+    /// A sink the backend rejects partway through the build still counts the
+    /// events the build writes after, so the summary says how much of the
+    /// build the backend is missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_upload_counts_the_rest_of_the_build() {
+        let endpoint = start_server(ServerMode::StopReadingThenFatal(5)).await;
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            "test-invocation".to_string(),
+            RetryConfig::default(),
+            false,
+        ));
+        for _ in 0..10 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        // Past the server's rejection, 300ms after its fifth ack.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..39 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        let mut last = progress_event(64);
+        last.last_message = true;
+        broadcaster.send(envelope(last));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        let err = outcome.expect_err("the backend rejected the stream");
+        assert!(
+            err.last_error.contains("non-retryable"),
+            "{}",
+            err.last_error
+        );
+        assert_eq!(stats, SinkStats { sent: 50, acked: 5 });
+    }
+
+    /// A sink that streamed nothing reports nothing sent, which the summary
+    /// reads as a failure to connect, however many events the build wrote.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_upload_that_never_streamed_counts_nothing() {
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let mut events: Vec<BuildEvent> = (0..3).map(|_| progress_event(64)).collect();
+        events.last_mut().unwrap().last_message = true;
+        let (stats, outcome) = work_against("http://127.0.0.1:1".to_string(), events, retry).await;
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats::default());
+    }
+
     /// The backend pod is terminated mid-stream: tonic maps the h2 protocol
     /// error to UNKNOWN. The stream never reached the application beyond the
     /// acked prefix, so the sink must reconnect and replay the rest.
@@ -2158,7 +2229,10 @@ mod tests {
         let (stats, outcome) = work_against(endpoint, events, retry).await;
         let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
         assert!(
-            err.last_error.contains("timeout (300ms)"),
+            err.last_error.contains(&format!(
+                "timeout (300ms) reached after the build ended, with {} of 200 events acknowledged",
+                stats.acked
+            )),
             "{}",
             err.last_error
         );
@@ -2193,7 +2267,10 @@ mod tests {
     }
 
     /// The deadline starts when Bazel's last event arrives, even while the
-    /// build's event stream is still open behind it.
+    /// build's event stream is still open behind it. The sink then counts the
+    /// events it never sent until the stream closes, here 2s in: started at
+    /// the last event, a 1s deadline has passed by then, so the sink ends
+    /// with the close, not 1s after it, and long before the 10s drain.
     #[tokio::test(flavor = "multi_thread")]
     async fn timeout_starts_at_the_last_message() {
         let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
@@ -2206,28 +2283,36 @@ mod tests {
         last.last_message = true;
         broadcaster.send(envelope(last));
         let retry = RetryConfig {
-            timeout: Some(Duration::from_millis(300)),
+            timeout: Some(Duration::from_secs(1)),
             ..Default::default()
         };
-        let (_, outcome) = tokio::time::timeout(
-            Duration::from_secs(5),
-            work(
-                recv,
-                endpoint,
-                HashMap::new(),
-                "test-invocation".to_string(),
-                retry,
-                false,
-            ),
-        )
-        .await
-        .expect("the deadline never started");
-        let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
+        let started = std::time::Instant::now();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            "test-invocation".to_string(),
+            retry,
+            false,
+        ));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
         assert!(
-            err.last_error.contains("timeout (300ms)"),
+            started.elapsed() < Duration::from_millis(2700),
+            "the deadline started late: {:?}",
+            started.elapsed()
+        );
+        let err = outcome.expect_err("a 10s drain must not fit in a 1s timeout");
+        assert!(
+            err.last_error.contains("timeout (1s)"),
             "{}",
             err.last_error
         );
+        assert_eq!(stats.sent, 200, "every event of the build is counted");
     }
 
     /// The deadline does not run while the build does: a build that lasts
