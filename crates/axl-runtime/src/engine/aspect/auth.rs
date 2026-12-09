@@ -874,6 +874,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// minutes on macOS. The refresh as a whole is bounded by [`REFRESH_DEADLINE`];
 /// this bound keeps one stalled request from taking all of it when the others
 /// were quick.
+///
 /// Tests use 1s, so one against a stalled provider waits out its requests
 /// quickly.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
@@ -888,10 +889,10 @@ const REFRESH_TIMEOUT: Duration = if cfg!(test) {
 /// ([`refresh_access_token`]) if it still needs one, from building its client
 /// to any tenant restore. A renewal runs in Bazel's credential helper, which
 /// Bazel kills after `--credential_helper_timeout`, 10s by default, reporting
-/// only that the helper timed out. Within this deadline a stalled provider fails the renewal with its
-/// own error instead, for each of the helpers Bazel runs in parallel, and the 3s
-/// left cover the helper's start and its config and keychain reads on a loaded
-/// machine.
+/// only that the helper timed out. Within this deadline a stalled provider
+/// fails the renewal with its own error instead, for each of the helpers Bazel
+/// runs in parallel, and the 3s left cover the helper's start and its config
+/// and keychain reads on a loaded machine.
 ///
 /// Tests use 3.5s: room for a refresh against a loopback issuer on a loaded
 /// machine, and short of [`DISCOVERY_TIMEOUT`] plus [`REFRESH_TIMEOUT`], so a
@@ -3485,11 +3486,12 @@ enum RefreshFailure {
     /// The renewal ran out of its [`REFRESH_DEADLINE`], for `why`: waiting for
     /// another caller's renewal of the credential, before a grant could be sent
     /// with [`MIN_GRANT_TIME`] left, or during its requests. `rotated` is the
-    /// refresh token a grant that landed in another tenant rotated the stored one
-    /// to before the tenant was restored ([`restore_default_tenant`]), which
-    /// [`renew_stored`] stores in its place. The stored credential is kept, or
-    /// given `rotated`, so the message asks for another try before a login; a
-    /// grant the deadline cut may still have spent it, which that try reports.
+    /// refresh token the issuer last minted when time ran out restoring the
+    /// tenant after a grant landed in another one ([`restore_default_tenant`]),
+    /// which [`renew_stored`] stores in place of the spent one. The stored
+    /// credential is kept, or given `rotated`, so the message asks for another
+    /// try before a login; a grant the deadline cut may still have spent it,
+    /// which that try reports.
     OutOfTime {
         why: String,
         rotated: Option<String>,
@@ -9681,6 +9683,58 @@ mod tests {
         );
     }
 
+    /// A restore whose grant lands in another tenant again rotates the refresh
+    /// token once more, so a restore that then runs out of time hands back that
+    /// latest token, not the one the first grant minted, which it spent. The
+    /// restore's grant answers inside its [`REFRESH_TIMEOUT`] with less than
+    /// [`MIN_GRANT_TIME`] left.
+    #[test]
+    fn a_tenant_restore_out_of_time_hands_back_its_latest_refresh_token() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let deadline = Instant::now() + MIN_GRANT_TIME * 2 + Duration::from_millis(200);
+        let grants = AtomicUsize::new(0);
+        let issuer = MockIssuer::start(4, move |request| match request.path.as_str() {
+            "/.well-known/openid-configuration" => (404, String::new()),
+            TENANT_API_SWITCH_PATH => (200, "{}".into()),
+            "/oauth/token" => {
+                let grant = grants.fetch_add(1, Ordering::SeqCst) + 1;
+                if grant == 2 {
+                    let answer_at = deadline - MIN_GRANT_TIME + Duration::from_millis(100);
+                    std::thread::sleep(answer_at.saturating_duration_since(Instant::now()));
+                }
+                (
+                    200,
+                    format!(
+                        r#"{{"access_token":"{}","refresh_token":"r{grant}"}}"#,
+                        jwt_with_payload(r#"{"tenantId":"t2"}"#)
+                    ),
+                )
+            }
+            other => panic!("unexpected request to {other}"),
+        });
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+
+        let failure =
+            current_thread_runtime().block_on(refresh_access_token(&entry, None, deadline));
+
+        let Err(RefreshFailure::OutOfTime { why, rotated }) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(why.starts_with("token refresh not sent"), "{why}");
+        assert_eq!(rotated.as_deref(), Some("r2"));
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                "/oauth/token",
+                TENANT_API_SWITCH_PATH,
+                "/oauth/token"
+            ]
+        );
+    }
+
     /// A renewal that ran out of time after a grant rotated the refresh token
     /// stores the rotated token in place of the spent one, and keeps the rest of
     /// the credential, its tenant and expired bearer included, so the next caller
@@ -9763,7 +9817,7 @@ mod tests {
                 "waited {:?}",
                 started.elapsed()
             );
-            assert!(!held.is_finished(), "the stalled renewal was still running");
+            assert!(!held.is_finished(), "the stalled renewal ended first");
             assert!(held.join().unwrap().is_err());
         });
         let kept = credential_in(&store, "default", "fine").unwrap().unwrap();
