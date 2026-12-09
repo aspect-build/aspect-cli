@@ -141,9 +141,11 @@ is one. With `appearance` `auto`, the CLI looks in this order:
 
 With the background unknown, the roles in the theme's `follow_terminal` list
 (status colours, `muted`, `subtle`, `tip.important`, and the full-screen
-backgrounds) take the terminal's own ANSI colours at every depth, so they
-follow whatever palette the terminal has. The other roles keep their fixed
-values. `ctx.std.theme.info()["follows_terminal"]` says when this is so.
+backgrounds) take the terminal's own ANSI colours at every depth, so they follow
+whatever palette the terminal has. The other roles keep their fixed values. A
+role that would follow the terminal into a reference cycle (its `16` style names
+a role that names it back) keeps its colours for a known background, with a
+warning. `ctx.std.theme.info()["follows_terminal"]` says when this is so.
 
 The system appearance is probed only when colour is on, the theme is a family
 and `appearance` is `auto`. Linux and Windows have no probe yet; there the
@@ -198,6 +200,23 @@ following the terminal, defaults to `16`.
 Nothing fails a run over a theme. A value that doesn't parse, a reference to a
 role that doesn't exist, a reference cycle, or an `extends` cycle is a warning,
 and the role keeps its parent's value. A misspelt role gets a "did you mean".
+The order of the roles in a file or call never changes the outcome. A role whose
+value names a role that isn't there (`"@nope"`, or a `fg` or `bg` colour, its
+`16` style's included, that refers to none) gives way first, whole: it keeps its
+parent's value, or, with none, isn't there at all, as if never set, so a
+reference to it gives way too. A role that refers to one the same file broke
+follows that role's kept value (`{"go.a": "@go.b", "go.b": "@nope"}` over a
+`go.b` of `46` is `46` for both). A cycle is one at a colour depth: a role whose
+`fg` names a role that names it back only in its `16` style makes none. Of the
+roles in cycles, one gives way, the first by name of the first of these to have
+one: a role with a parent value whose giving way leaves it in no cycle at any
+depth; a role with no parent value; a role whose giving way leaves it in none at
+the depth of a cycle it is in; a role whose parent value names none of a cycle's
+roles at its depth. Once nothing fails, a role that gave way takes its own value
+back if it now resolves, so none is lost that could keep its own value alone,
+though the roles lost are not always the fewest that would do. A role that only
+refers into the cycle follows what it settles to. Each role that loses its own
+value has one warning.
 
 ## Roles
 

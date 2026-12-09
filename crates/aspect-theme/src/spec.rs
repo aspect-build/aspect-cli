@@ -86,6 +86,26 @@ fn is_tiers(map: &serde_json::Map<String, Value>) -> bool {
 }
 
 impl RoleSpec {
+    /// The roles this value names at the 16-colour depth (`at16`) or at a
+    /// richer one, as resolving it follows them: a reference's, and a
+    /// style's `fg` and `bg` references, its `16` style's in their place at
+    /// the 16-colour depth when it has one.
+    pub(crate) fn referenced_roles(&self, at16: bool) -> Vec<&str> {
+        match self {
+            RoleSpec::Ref(role) => vec![role.as_str()],
+            RoleSpec::None => Vec::new(),
+            RoleSpec::Style(style) => style.referenced_roles(at16),
+        }
+    }
+
+    /// The roles this value names at any depth: [`Self::referenced_roles`]
+    /// at the 16-colour depth and at the richer ones.
+    pub(crate) fn referenced_roles_at_any_depth(&self) -> Vec<&str> {
+        let mut out = self.referenced_roles(false);
+        out.extend(self.referenced_roles(true));
+        out
+    }
+
     pub(crate) fn parse(value: &Value) -> Result<RoleSpec, String> {
         match value {
             Value::String(s) if s.starts_with('@') => Ok(RoleSpec::Ref(reference(s)?)),
@@ -116,6 +136,23 @@ impl RoleSpec {
 }
 
 impl StyleSpec {
+    /// The roles this style's `fg` and `bg` name at the 16-colour depth
+    /// (`at16`) or at a richer one: its `16` style's at the 16-colour depth
+    /// when it has one, else its own.
+    fn referenced_roles(&self, at16: bool) -> Vec<&str> {
+        let style = match (&self.sixteen, at16) {
+            (Some(sixteen), true) => sixteen,
+            _ => self,
+        };
+        [&style.fg, &style.bg]
+            .into_iter()
+            .filter_map(|c| match c {
+                Some(ColourSpec::Ref(role)) => Some(role.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn parse(value: &Value) -> Result<StyleSpec, String> {
         let Value::Object(map) = value else {
             return Err(format!("a style is an object, got {value}"));
