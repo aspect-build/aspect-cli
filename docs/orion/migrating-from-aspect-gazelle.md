@@ -497,9 +497,9 @@ Starting from a clean tree where the repository's own Gazelle check passes:
    Go:
 
    ```python
-   axl_local_dep(name = "generate_visibility", path = "<aspect-cli>/orion/extensions/visibility", auto_use_tasks = True)
-   axl_local_dep(name = "generate_proto", path = "<aspect-cli>/orion/extensions/proto", auto_use_tasks = True)
-   axl_local_dep(name = "generate_go", path = "<aspect-cli>/orion/extensions/go", auto_use_tasks = True)
+   axl_local_dep(name = "generate_visibility", path = "<aspect-cli>/orion/extensions/visibility", auto_use_generate_languages = True)
+   axl_local_dep(name = "generate_proto", path = "<aspect-cli>/orion/extensions/proto", auto_use_generate_languages = True)
+   axl_local_dep(name = "generate_go", path = "<aspect-cli>/orion/extensions/go", auto_use_generate_languages = True)
    ```
 
 2. **Move the Gazelle target's arguments** to directives, once:
@@ -546,7 +546,7 @@ the CLI loads:
 
 ```python
 # MODULE.aspect at the repository root
-axl_local_dep(name = "generate_js", path = "third_party/generate/js", auto_use_tasks = True)
+axl_local_dep(name = "generate_js", path = "third_party/generate/js", auto_use_generate_languages = True)
 use_generate_language("tools/generate/jest.axl", "jest")
 
 generate_language_order([
@@ -556,11 +556,16 @@ generate_language_order([
 ```
 
 - Your own extensions: one `use_generate_language` line per file, in the root
-  `MODULE.aspect`. A module of their own, declared with `axl_local_dep`, works too.
+  `MODULE.aspect`. A module of their own works too, declared with `axl_local_dep`
+  and `auto_use_generate_languages = True`.
 - A language that lives in another module (Go, proto, Python, JS and the rest, which
   are AXL modules under `orion/extensions/` of the Aspect CLI repository until they
-  move to their rulesets): an AXL module dependency with `auto_use_tasks = True`,
-  whose own `MODULE.aspect` declares its languages. `axl_local_dep` is exercised by
+  move to their rulesets): an AXL module dependency with
+  `auto_use_generate_languages = True`, whose own `MODULE.aspect` declares its
+  languages. Without the flag its languages do not run, and a
+  `generate_language_order` or `--lang` that names one fails, saying to set it.
+  The flag takes all of a module's languages; `--lang` and `# aspect:lang` choose
+  what a run runs. `axl_local_dep` is exercised by
   the CLI's tests; remote module dependencies (`axl_archive_dep`) are **untested**
   for generate languages.
 - The run order matters, as in Gazelle: new rules land in a BUILD file in run
@@ -579,8 +584,9 @@ generate_language_order([
   generate` writes it in your Gazelle target's order, so keep it, and add each new
   language to it.
 - Without it, languages run in declaration order: the root `MODULE.aspect` from top
-  to bottom, each `use_generate_language` line where it stands and each module
-  dependency's languages, in that module's order, where the dependency is declared.
+  to bottom, each `use_generate_language` line where it stands and the languages of
+  each module dependency with `auto_use_generate_languages = True`, in that module's
+  order, where the dependency is declared.
   So extensions declared after the languages run after them, as aspect-gazelle ran
   them.
 - `aspect generate --mode=languages` prints the run order, with the module and file

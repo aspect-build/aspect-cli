@@ -84,9 +84,10 @@ Check each one. If any fails, stop and report which.
 3. **Declare the other languages.** For each built-in language the old generator ran
    (`-lang`, `languages = [...]`, or the gazelle binary's languages), add the AXL
    module that provides it as a dependency in the root `MODULE.aspect`, with
-   `auto_use_tasks = True`, in the order the old generator ran them (proto before
-   the languages that read it). If no module provides a language the repository
-   needs, stop (see Stop conditions).
+   `auto_use_generate_languages = True` (without it the module's languages do not
+   run), in the order the old generator ran them (proto before the languages that
+   read it). If no module provides a language the repository needs, stop (see Stop
+   conditions).
 
 4. **Declare the extensions.** In the root `MODULE.aspect`, after the dependencies
    of step 3, add one line per rewritten file:

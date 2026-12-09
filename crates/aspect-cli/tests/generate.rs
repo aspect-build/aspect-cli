@@ -21,7 +21,10 @@
 //! lists, which must name each once and which only the root may set, or else
 //! in declaration order, the root's own languages among its dependencies';
 //! `--lang` and a watch session keep that order, and `--mode=languages` prints
-//! it. Two modules defining a task of one name are an error naming both.
+//! it. A dependency's languages run only when it sets
+//! `auto_use_generate_languages`, and an error over a language of one that
+//! does not names the flag. Two modules defining a task of one name are an
+//! error naming both.
 //!
 //! Spawns the real CLI in a scratch workspace whose `ext/example` module holds
 //! the toy extension of `orion/extensions/example`, and `ext/visibility` the
@@ -60,8 +63,7 @@ const VISIBILITY: &[(&str, &str)] = &[
     ),
 ];
 
-const USE_EXAMPLE: &str =
-    "axl_local_dep(name = \"generate_example\", path = \"ext/example\", auto_use_tasks = True)\n";
+const USE_EXAMPLE: &str = "axl_local_dep(name = \"generate_example\", path = \"ext/example\", auto_use_generate_languages = True)\n";
 
 /// Run `aspect <args>` in a scratch workspace holding `files`, under an empty
 /// `$HOME` so no user-level configuration applies.
@@ -76,16 +78,18 @@ fn run_reading(
     args: &[&str],
     read: &[&str],
 ) -> (Output, Vec<Option<String>>) {
-    run_linked(files, &[], args, read)
+    run_linked(files, &[], args, read, &[])
 }
 
 /// [`run_reading`] in a workspace that holds too, for each of `links`, a
-/// symbolic link at its first path to its second.
+/// symbolic link at its first path to its second, with the variables `env`
+/// (name, value) set as well.
 fn run_linked(
     files: &[(&str, &str)],
     links: &[(&str, &str)],
     args: &[&str],
     read: &[&str],
+    env: &[(&str, &str)],
 ) -> (Output, Vec<Option<String>>) {
     let dir = tempfile::tempdir().expect("temp dir");
     for (path, content) in files {
@@ -103,6 +107,7 @@ fn run_linked(
         .envs(base_env())
         .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
         .env("HOME", dir.path().join("home"))
+        .envs(env.iter().copied())
         .output()
         .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
     let contents = read
@@ -539,7 +544,7 @@ fn setup_generate_moves_gazelle_arguments_to_root_directives() {
     let mut files = vec![
         (
             "MODULE.aspect",
-            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_generate_languages = True)\n",
         ),
         ("MODULE.bazel", ""),
         ("BUILD.bazel", GAZELLE_BUILD),
@@ -798,7 +803,7 @@ fn language_file(name: &str) -> String {
     )
 }
 
-const USE_VISIBILITY: &str = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n";
+const USE_VISIBILITY: &str = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_generate_languages = True)\n";
 
 /// aspect-gazelle runs its extensions after its languages, so the order
 /// written puts the ported ones after `visibility`, in the order of the
@@ -814,7 +819,7 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     let mut files = vec![
         (
             "MODULE.aspect",
-            "use_generate_language(\"tools/ported.axl\", \"ported\")\nuse_generate_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\naxl_local_dep(name = \"own\", path = \"tools/own\", auto_use_tasks = True)\n",
+            "use_generate_language(\"tools/ported.axl\", \"ported\")\nuse_generate_language(\"tools/other.axl\", \"other\")\naxl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_generate_languages = True)\naxl_local_dep(name = \"own\", path = \"tools/own\", auto_use_generate_languages = True)\n",
         ),
         ("MODULE.bazel", ""),
         (
@@ -838,7 +843,7 @@ fn setup_generate_counts_the_ported_extensions_an_aspect_gazelle_rule_runs() {
     assert_ok(&output);
     assert!(
         read[0].as_deref().is_some_and(|m| m.ends_with(
-            "auto_use_tasks = True)\n\ngenerate_language_order([\n    \"visibility\",\n    \"other\",\n    \"ported\",\n    \"in_module\",\n])\n"
+            "auto_use_generate_languages = True)\n\ngenerate_language_order([\n    \"visibility\",\n    \"other\",\n    \"ported\",\n    \"in_module\",\n])\n"
         )),
         "{read:?}"
     );
@@ -865,7 +870,7 @@ fn setup_generate_puts_the_ported_extensions_where_the_rule_lists_orion() {
     let mut files = vec![
         (
             "MODULE.aspect",
-            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\nuse_generate_language(\"tools/ported.axl\", \"ported\")\n",
+            "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\", auto_use_generate_languages = True)\nuse_generate_language(\"tools/ported.axl\", \"ported\")\n",
         ),
         ("MODULE.bazel", ""),
         (
@@ -942,6 +947,33 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
         "{out}"
     );
     assert_eq!(read, [Some(String::new()), Some(build.to_owned())]);
+}
+
+/// A language the target runs that a dependency declares without
+/// `auto_use_generate_languages` is one no used module declares, and the
+/// error names the dependency and the flag that uses it.
+#[test]
+fn setup_generate_names_the_flag_a_dependency_lacks_for_a_language_it_declares() {
+    let module = "axl_local_dep(name = \"generate_visibility\", path = \"ext/visibility\")\n";
+    let mut files = vec![
+        ("MODULE.aspect", module),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", GAZELLE_BUILD),
+    ];
+    files.extend_from_slice(VISIBILITY);
+    let (output, read) = run_reading(
+        &files,
+        &["setup", "generate", "//:gazelle"],
+        &["MODULE.aspect"],
+    );
+    let out = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("ERROR: //:gazelle runs visibility, which no module declares: declare the generate languages visibility in MODULE.aspect. Module `generate_visibility` declares visibility, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.\n"),
+        "{out}"
+    );
+    assert_eq!(read, [Some(module.to_owned())]);
 }
 
 /// A port of the target's extension file at another path is not the file
@@ -1214,6 +1246,7 @@ fn setup_generate_writes_nothing_through_a_link_to_no_file() {
         &[("BUILD.bazel", "gone/BUILD.bazel")],
         &["setup", "generate", "//tools:gazelle"],
         &["MODULE.aspect", "gone/BUILD.bazel"],
+        &[],
     );
     let out = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
@@ -1233,7 +1266,7 @@ fn setup_generate_writes_nothing_through_a_link_to_no_file() {
 fn languages_run_in_the_order_their_modules_are_declared() {
     let mut files = vec![(
         "MODULE.aspect",
-        "axl_local_dep(name = \"z_example\", path = \"ext/example\", auto_use_tasks = True)\naxl_local_dep(name = \"a_visibility\", path = \"ext/visibility\", auto_use_tasks = True)\n",
+        "axl_local_dep(name = \"z_example\", path = \"ext/example\", auto_use_generate_languages = True)\naxl_local_dep(name = \"a_visibility\", path = \"ext/visibility\", auto_use_generate_languages = True)\n",
     )];
     files.extend_from_slice(EXAMPLE);
     files.extend_from_slice(VISIBILITY);
@@ -1261,7 +1294,7 @@ fn interleaved(root_extra: &str, mid_extra: &str) -> Vec<(String, String)> {
         (
             "MODULE.aspect",
             format!(
-                "use_generate_language(\"tools/a.axl\", \"a\")\naxl_local_dep(name = \"mid\", path = \"mid\", auto_use_tasks = True)\nuse_generate_language(\"tools/c.axl\", \"c\")\n{root_extra}"
+                "use_generate_language(\"tools/a.axl\", \"a\")\naxl_local_dep(name = \"mid\", path = \"mid\", auto_use_generate_languages = True)\nuse_generate_language(\"tools/c.axl\", \"c\")\n{root_extra}"
             ),
         ),
         (
@@ -1341,6 +1374,74 @@ fn root_languages_take_their_place_among_the_dependencies() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "Run order, from declaration order (the root MODULE.aspect has no generate_language_order):\n  a  the root module, tools/a.axl\n  b  module mid, b.axl\n  c  the root module, tools/c.axl\n"
+    );
+}
+
+/// A dependency's languages run only under `auto_use_generate_languages`.
+/// Without it, a debug line names them when the dependency's
+/// `MODULE.aspect` is read for another flag, and a `generate_language_order`
+/// or `--lang` naming one fails, naming the dependency and the flag, whether
+/// that file was read or not. With it, an order that leaves them out fails.
+#[test]
+fn a_dependency_contributes_its_languages_only_under_auto_use_generate_languages() {
+    let with = |flags: &str, root_extra: &str| {
+        let mut files = interleaved(root_extra, "");
+        files[0].1 = files[0]
+            .1
+            .replace("auto_use_generate_languages = True", flags);
+        files
+    };
+    let hint = "Module `mid` declares b, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.";
+    for flags in ["", "auto_use_tasks = True"] {
+        let files = with(flags, "");
+        let (output, _) = run_linked(
+            &borrowed(&files),
+            &[],
+            &["generate", "--mode=languages"],
+            &[],
+            &[("ASPECT_DEBUG", "1")],
+        );
+        assert_ok(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Run order, from declaration order (the root MODULE.aspect has no generate_language_order):\n  a  the root module, tools/a.axl\n  c  the root module, tools/c.axl\n",
+            "{flags}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).contains(
+                "DEBUG: module @mid: not using its generate languages b (set auto_use_generate_languages = True to use them)"
+            ),
+            !flags.is_empty(),
+            "{flags}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_exit_1_with(
+            &run(
+                &borrowed(&with(
+                    flags,
+                    "generate_language_order([\"a\", \"b\", \"c\"])\n",
+                )),
+                &["generate"],
+            ),
+            &["it names b, which no module declares", hint],
+        );
+        assert_exit_1_with(
+            &run(&borrowed(&files), &["generate", "--lang=b"]),
+            &[
+                "--lang=b: no configured generate language is named `b`",
+                hint,
+            ],
+        );
+    }
+    assert_exit_1_with(
+        &run(
+            &borrowed(&with(
+                "auto_use_generate_languages = True",
+                "generate_language_order([\"a\", \"c\"])\n",
+            )),
+            &["generate"],
+        ),
+        &["it leaves out b (from b.axl of module mid)"],
     );
 }
 

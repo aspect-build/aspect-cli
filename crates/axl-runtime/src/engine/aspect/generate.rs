@@ -20,6 +20,11 @@
 //! With `ASPECT_GENERATE_TIMINGS` set, the run's stderr ends with how long loading the
 //! extensions, each stage and the callbacks took ([`orion_axl::timing`]).
 //!
+//! An error over a language no used module declares, in the root's
+//! `generate_language_order`, `--lang` or a Gazelle target `setup` reads,
+//! names the root dependency that declares it and the
+//! `auto_use_generate_languages` flag it lacks ([`unused_dependency_hints`]).
+//!
 //! `ctx.aspect.generate.setup` migrates a repository's Gazelle target once
 //! ([`orion_core::gazelle::migrate`]), for `aspect setup generate`, and
 //! `ctx.aspect.generate.languages` lists the languages in run order, for
@@ -57,7 +62,7 @@ use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
-use crate::module::AXL_MODULE_FILE;
+use crate::module::{AXL_MODULE_FILE, ModEvaluator, UseKind};
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<aspect.Generate>")]
@@ -73,16 +78,25 @@ impl<'v> values::StarlarkValue<'v> for Generate {
     }
 }
 
-/// The languages a run loads, every configured one, for the core to run
-/// those `lang` names (every one when it names none). Fails when `lang`
-/// names one no extension declares.
-fn select(
-    languages: Vec<orion_axl::LoadedLanguage>,
+/// The languages `declared` declares, loaded and in run order
+/// ([`orion_axl::Declarations::load`]). Fails as that fails, and when
+/// `lang` names a language none of them is. An error over a name no used
+/// module declares, in `generate_language_order` or `lang`, ends with how
+/// to use the root dependency that declares it
+/// ([`unused_dependency_hints`]); `root_dir` holds the root
+/// `MODULE.aspect`.
+fn load_declared(
+    declared: &orion_axl::Declarations,
     lang: &[String],
-) -> anyhow::Result<Vec<orion_axl::LanguageSpec>> {
-    let configured: Vec<&str> = languages.iter().map(|l| l.spec.name.as_str()).collect();
-    for name in lang {
-        if !configured.contains(&name.as_str()) {
+    root_dir: &Path,
+) -> anyhow::Result<orion_axl::Extensions> {
+    let loaded = declared.load().and_then(|extensions| {
+        let configured: Vec<&str> = extensions
+            .languages
+            .iter()
+            .map(|l| l.spec.name.as_str())
+            .collect();
+        if let Some(name) = lang.iter().find(|n| !configured.contains(&n.as_str())) {
             anyhow::bail!(
                 "--lang={name}: no configured generate language is named `{name}` (configured: {})",
                 if configured.is_empty() {
@@ -92,8 +106,79 @@ fn select(
                 }
             );
         }
+        Ok(extensions)
+    });
+    loaded.map_err(|e| {
+        let Ok(used) = orion_axl::load(&declared.refs) else {
+            return e;
+        };
+        let used: Vec<&str> = used
+            .languages
+            .iter()
+            .map(|l| l.spec.name.as_str())
+            .collect();
+        let mut unknown: Vec<&str> = Vec::new();
+        for name in declared.order.iter().flatten().chain(lang) {
+            if !used.contains(&name.as_str()) && !unknown.contains(&name.as_str()) {
+                unknown.push(name);
+            }
+        }
+        match unused_dependency_hints(declared, &unknown, root_dir) {
+            hints if hints.is_empty() => e,
+            hints => anyhow::anyhow!("{e:#} {}", hints.join(" ")),
+        }
+    })
+}
+
+/// For each language of `names` that a root dependency declares whose
+/// languages the root does not use ([`orion_axl::Declarations::unused_deps`]),
+/// a sentence naming that dependency and the flag that uses them; nothing
+/// for a name none of them declares, so a hint is never a guess. Reads
+/// those dependencies' `MODULE.aspect` files (`root_dir` holds the root's)
+/// and loads the languages they declare, which no run otherwise does, so
+/// only a failure calls it; a dependency whose files do not load gives no
+/// hint.
+fn unused_dependency_hints(
+    declared: &orion_axl::Declarations,
+    names: &[&str],
+    root_dir: &Path,
+) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
     }
-    Ok(languages.into_iter().map(|l| l.spec).collect())
+    let evaluator = ModEvaluator::new(root_dir.to_path_buf());
+    let mut hints = Vec::new();
+    for dep in &declared.unused_deps {
+        let Ok(r#mod) = evaluator.evaluate(dep.module.clone(), dep.root.clone()) else {
+            continue;
+        };
+        let refs: Vec<orion_axl::ExtensionRef> = r#mod
+            .uses(UseKind::GenerateLanguage)
+            .map(|u| orion_axl::ExtensionRef {
+                module: dep.module.clone(),
+                root: dep.root.clone(),
+                file: PathBuf::from(&u.label),
+                symbols: u.symbols.clone(),
+            })
+            .collect();
+        let Ok(extensions) = orion_axl::load(&refs) else {
+            continue;
+        };
+        let declares: Vec<&str> = extensions
+            .languages
+            .iter()
+            .map(|l| l.spec.name.as_str())
+            .filter(|n| names.contains(n))
+            .collect();
+        if !declares.is_empty() {
+            hints.push(format!(
+                "Module `{}` declares {}, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.",
+                dep.module,
+                declares.join(", ")
+            ));
+        }
+    }
+    hints
 }
 
 /// The driver `driver` names: `fix_update` of `@aspect//generate/driver.axl` when it
@@ -227,19 +312,19 @@ impl<'v> values::StarlarkValue<'v> for GenerateWatch {
     }
 }
 
-/// Loads the languages `declared`, in run order, every one or those `lang`
-/// names, adding what the files printed to `prints`.
+/// Loads the languages `declared`, in run order, as [`load_declared`] does,
+/// adding what the files printed to `prints`.
 fn load_languages(
     declared: &orion_axl::Declarations,
     lang: &[String],
+    root_dir: &Path,
     prints: &Mutex<Vec<String>>,
 ) -> anyhow::Result<Loaded> {
-    let extensions = declared.load()?;
+    let extensions = load_declared(declared, lang, root_dir)?;
     prints.lock().unwrap().extend(extensions.prints);
-    let files = extensions.files;
     Ok(Loaded {
-        specs: select(extensions.languages, lang)?,
-        files,
+        specs: extensions.languages.into_iter().map(|l| l.spec).collect(),
+        files: extensions.files,
     })
 }
 
@@ -360,9 +445,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         )?;
         options.prefetch = Some(orion_core::Prefetch::start(&options));
         let loading = orion_axl::timing::stage("load");
-        let extensions = env.generate_languages.load()?;
+        let extensions = load_declared(&env.generate_languages, &lang.items, &env.aspect_root_dir)?;
         drop(loading);
-        let specs = select(extensions.languages, &lang.items)?;
+        let specs: Vec<orion_axl::LanguageSpec> =
+            extensions.languages.into_iter().map(|l| l.spec).collect();
         let out = orion_core::run(&specs, &options);
         let heap = eval.heap();
         let mut stderr = String::new();
@@ -474,8 +560,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval)?;
-        let loaded = env.generate_languages.load()?.languages;
-        select(loaded.clone(), &lang.items)?;
+        let loaded =
+            load_declared(&env.generate_languages, &lang.items, &env.aspect_root_dir)?.languages;
         let heap = eval.heap();
         let languages: Vec<values::Value<'v>> = loaded
             .into_iter()
@@ -519,7 +605,8 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         let declared: orion_axl::Declarations = (*env.generate_languages).clone();
         let prints = Arc::new(Mutex::new(Vec::new()));
         let started = std::time::SystemTime::now();
-        let mut first = Some(load_languages(&declared, &lang.items, &prints)?);
+        let root_dir = env.aspect_root_dir.clone();
+        let mut first = Some(load_languages(&declared, &lang.items, &root_dir, &prints)?);
         let options = options(
             env,
             Flags {
@@ -542,7 +629,7 @@ fn generate_methods(registry: &mut MethodsBuilder) {
             if let Some(loaded) = first.take() {
                 return Ok(loaded);
             }
-            load_languages(&declared, &langs, &loading).map_err(|e| orion_core::Output {
+            load_languages(&declared, &langs, &root_dir, &loading).map_err(|e| orion_core::Output {
                 exit_code: 1,
                 stdout: Vec::new(),
                 stderr: format!("{e:#}\n"),
@@ -665,11 +752,16 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             .filter(|(_, l)| missing.contains(&l.as_str()))
             .map(|(e, _)| e.as_str())
             .collect();
-        problems.push(format!(
+        let mut problem = format!(
             "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
             missing.join(", "),
             extensions.join(", ")
-        ));
+        );
+        let hints = unused_dependency_hints(declared, &missing, &env.aspect_root_dir);
+        if !hints.is_empty() {
+            problem = format!("{problem}. {}", hints.join(" "));
+        }
+        problems.push(problem);
     }
     if !undeclared.is_empty() {
         problems.push(undeclared_files_problem(

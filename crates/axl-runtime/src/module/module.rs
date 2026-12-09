@@ -173,7 +173,10 @@ impl Mod {
     /// loaded, so they contribute nothing. Modules the root does not declare,
     /// the builtins, come first; a declared dependency missing from
     /// `modules`, or one whose languages the root does not take
-    /// ([`AutoUse::takes`]), contributes nothing.
+    /// (`auto_use_generate_languages`, [`AutoUse::takes`]), contributes
+    /// nothing. Each dependency of the second kind in `modules` is named in
+    /// [`orion_axl::Declarations::unused_deps`], so an error about a
+    /// language no used module declares can say which flag would use it.
     pub fn generate_languages(root: &Mod, modules: &[Mod]) -> orion_axl::Declarations {
         let mut refs = Vec::new();
         let mut push = |m: &Mod, u: &Use| {
@@ -204,9 +207,20 @@ impl Mod {
                 m.uses(UseKind::GenerateLanguage).for_each(|u| push(m, u));
             }
         }
+        let unused_deps = root
+            .deps
+            .iter()
+            .filter(|d| !d.auto_use().takes(UseKind::GenerateLanguage))
+            .filter_map(|d| modules.iter().find(|m| &m.name == d.name()))
+            .map(|m| orion_axl::ModuleRoot {
+                module: m.name.clone(),
+                root: m.root.clone(),
+            })
+            .collect();
         orion_axl::Declarations {
             refs,
             order: root.generate_language_order.clone(),
+            unused_deps,
         }
     }
 
@@ -244,35 +258,39 @@ impl Dep {
 }
 
 /// Which declarations in a dependency's own `MODULE.aspect` the workspace
-/// takes, set by `auto_use_tasks` and `auto_use_features` on its
-/// `axl_local_dep` or `axl_archive_dep`. `tasks` registers the tasks its
-/// `use_task` calls name, and the generate languages its
-/// `use_generate_language` calls name; `features` the features its
-/// `use_feature` calls name. With neither, the dependency is only a module
-/// to `load()` from. The builtins take both.
+/// takes, set by `auto_use_tasks`, `auto_use_features` and
+/// `auto_use_generate_languages` on its `axl_local_dep` or
+/// `axl_archive_dep`. `tasks` registers the tasks its `use_task` calls
+/// name, `features` the features its `use_feature` calls name, and
+/// `generate_languages` adds the languages its `use_generate_language`
+/// calls name to those `aspect generate` runs. With none, the dependency is
+/// only a module to `load()` from. The builtins take everything.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Allocative)]
 pub struct AutoUse {
     pub tasks: bool,
     pub features: bool,
+    pub generate_languages: bool,
 }
 
 impl AutoUse {
     pub const ALL: AutoUse = AutoUse {
         tasks: true,
         features: true,
+        generate_languages: true,
     };
 
     /// Whether the workspace takes anything from the dependency's
     /// `MODULE.aspect`, and so has to read it.
     pub fn any(self) -> bool {
-        self.tasks || self.features
+        UseKind::ALL.into_iter().any(|kind| self.takes(kind))
     }
 
     /// Whether the workspace takes the dependency's declarations of `kind`.
     pub fn takes(self, kind: UseKind) -> bool {
         match kind {
-            UseKind::Task | UseKind::GenerateLanguage => self.tasks,
+            UseKind::Task => self.tasks,
             UseKind::Feature => self.features,
+            UseKind::GenerateLanguage => self.generate_languages,
         }
     }
 
@@ -280,8 +298,9 @@ impl AutoUse {
     /// dependency's declarations of `kind`.
     pub fn flag(kind: UseKind) -> &'static str {
         match kind {
-            UseKind::Task | UseKind::GenerateLanguage => "auto_use_tasks",
+            UseKind::Task => "auto_use_tasks",
             UseKind::Feature => "auto_use_features",
+            UseKind::GenerateLanguage => "auto_use_generate_languages",
         }
     }
 }
@@ -400,6 +419,45 @@ mod tests {
             ]
         );
         assert_eq!(declarations.order, None);
+    }
+
+    /// The root's dependencies that do not use their generate languages are
+    /// named, with their roots, in declaration order; one that does, and
+    /// one that was not loaded, are not.
+    #[test]
+    fn the_dependencies_whose_languages_are_unused_are_named() {
+        let mut root = module(AXL_ROOT_MODULE_NAME, &[]);
+        root.add_dep(dep("used"));
+        for name in ["off", "unloaded", "also_off"] {
+            root.add_dep(Dep::Local(AxlLocalDep {
+                name: name.to_owned(),
+                path: PathBuf::from(name),
+                auto_use: AutoUse {
+                    tasks: true,
+                    ..AutoUse::default()
+                },
+            }));
+        }
+        let modules = [
+            module("also_off", &[]),
+            module("used", &[("u", 0)]),
+            module("off", &[]),
+        ];
+        let declarations = Mod::generate_languages(&root, &modules);
+        assert_eq!(order(&declarations), ["used:u"]);
+        assert_eq!(
+            declarations.unused_deps,
+            [
+                orion_axl::ModuleRoot {
+                    module: "off".to_owned(),
+                    root: PathBuf::from("/off"),
+                },
+                orion_axl::ModuleRoot {
+                    module: "also_off".to_owned(),
+                    root: PathBuf::from("/also_off"),
+                },
+            ]
+        );
     }
 
     #[test]

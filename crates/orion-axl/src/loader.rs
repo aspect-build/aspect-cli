@@ -156,6 +156,18 @@ pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
 pub struct Declarations {
     pub refs: Vec<ExtensionRef>,
     pub order: Option<Vec<String>>,
+    /// The root's dependencies whose languages it does not use (they do not
+    /// set `auto_use_generate_languages`), in declaration order, which an
+    /// error about a language no used module declares looks in to say how
+    /// to use it.
+    pub unused_deps: Vec<ModuleRoot>,
+}
+
+/// An AXL module: its name and root directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleRoot {
+    pub module: String,
+    pub root: PathBuf,
 }
 
 impl Declarations {
@@ -874,6 +886,7 @@ mod tests {
                 symbols: order(&["b", "a", "c"]),
             }],
             order: None,
+            unused_deps: Vec::new(),
         };
         assert_eq!(names(&declared.load().unwrap().languages), ["b", "a", "c"]);
         declared.order = Some(order(&["a", "c", "b"]));

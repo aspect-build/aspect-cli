@@ -1557,8 +1557,9 @@ the reports, as Gazelle's language order does:
   `aspect setup generate` writes it in the Gazelle target's order.
 - **Declaration order**, without that call: the root `MODULE.aspect` from top to
   bottom, each `use_generate_language` line where it stands among the `axl_local_dep`
-  and `axl_archive_dep` lines, and each dependency module's languages, in its own
-  declaration order, where the dependency is declared. The CLI loads only the root's
+  and `axl_archive_dep` lines, and the languages of each dependency module that sets
+  `auto_use_generate_languages`, in its own declaration order, where the dependency
+  is declared. The CLI loads only the root's
   dependencies, so a dependency's own dependencies add nothing. A dependency that
   adds a language later runs it at that dependency's place, with no change to the
   root.
@@ -1573,10 +1574,33 @@ the reports, as Gazelle's language order does:
 `MODULE.aspect`, beside `use_task` and `use_feature`, and takes the same path: each
 line is a `Use` of the module (`Mod::declare`), its file confined to the module
 root, with its place among the module's deps; `Mod::generate_languages` reads the
-language declarations from there in declaration order. A dependency's languages are
-used when its tasks are (`auto_use_tasks = True`). A flag of their own,
-`auto_use_generate_languages`, follows once main's #1856, which splits
-`auto_use_tasks` and adds `auto_use_features`, is merged into this branch.
+language declarations from there in declaration order.
+
+A dependency's languages are used only when the root declares it with
+`auto_use_generate_languages = True`, the third of the `auto_use_*` flags of
+`axl_local_dep` and `axl_archive_dep` beside `auto_use_tasks` and
+`auto_use_features` (`AutoUse`), and like them `False` by default:
+
+- The flag takes all of a dependency's languages or none. The root cannot pick one
+  language of a dependency instead, as it cannot pick one task: a root
+  `use_generate_language` names a file of the root module, and a language file
+  cannot load another module's file to re-export it. `--lang` and `# aspect:lang`
+  choose what a run runs.
+- An auto-used language takes the dependency's place in declaration order. With
+  `generate_language_order`, turning the flag on adds languages the call must name,
+  and turning it off removes some it must not: either fails the run until the call
+  is fixed, as any dependency that adds or removes a language does.
+- Without the flag, a dependency's `MODULE.aspect` is not read for its languages: a
+  debug line names them when another flag reads the file. A run that fails over a
+  name no used module declares, in `generate_language_order` or `--lang`, or an
+  `aspect setup generate` whose target runs one, then reads the `MODULE.aspect` of
+  each dependency without the flag and loads its languages; for one that declares
+  the name, the error names that dependency and says to set the flag. A name none
+  of them declares gets no such hint.
+- `aspect axl add` writes the flag when the added module's `MODULE.aspect` calls
+  `use_generate_language`, and, when the root `MODULE.aspect` has a
+  `generate_language_order`, says to add the module's languages to it.
+- The builtin `@aspect` module takes everything, as for tasks and features.
 
 Language files are evaluated by the generate engine, not the task runtime: they
 get AXL's dialect and base globals, the ones task files start from

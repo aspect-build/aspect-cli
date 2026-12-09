@@ -70,8 +70,11 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
     /// workspace opts in: `auto_use_tasks = True` registers the tasks its
-    /// `use_task` calls name, and `auto_use_features = True` the features its
-    /// `use_feature` calls name. Both default to `False`.
+    /// `use_task` calls name, `auto_use_features = True` the features its
+    /// `use_feature` calls name, and `auto_use_generate_languages = True`
+    /// adds the languages its `use_generate_language` calls name to those
+    /// `aspect generate` runs, at the place the dependency is declared. All
+    /// three default to `False`.
     ///
     /// Example:
     /// ```
@@ -92,6 +95,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] dev: bool,
         #[starlark(require = named, default = false)] auto_use_tasks: bool,
         #[starlark(require = named, default = false)] auto_use_features: bool,
+        #[starlark(require = named, default = false)] auto_use_generate_languages: bool,
         #[starlark(require = named, default = String::new())] strip_prefix: String,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
@@ -123,6 +127,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             auto_use: AutoUse {
                 tasks: auto_use_tasks,
                 features: auto_use_features,
+                generate_languages: auto_use_generate_languages,
             },
             urls: urls.items,
             dev: true,
@@ -140,8 +145,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// workspace root, the directory holding the workspace's `MODULE.aspect`.
     /// Files load from it as `@<name>//path.axl`.
     ///
-    /// `auto_use_tasks` and `auto_use_features` opt in to the dependency's
-    /// `use_task` and `use_feature` declarations, as for `axl_archive_dep`.
+    /// `auto_use_tasks`, `auto_use_features` and `auto_use_generate_languages`
+    /// opt in to the dependency's `use_task`, `use_feature` and
+    /// `use_generate_language` declarations, as for `axl_archive_dep`.
     ///
     /// Example:
     /// ```
@@ -156,6 +162,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         #[starlark(require = named)] path: String,
         #[starlark(require = named, default = false)] auto_use_tasks: bool,
         #[starlark(require = named, default = false)] auto_use_features: bool,
+        #[starlark(require = named, default = false)] auto_use_generate_languages: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::none::NoneType> {
         refuse_reserved_dep_name("axl_local_dep", &name)?;
@@ -182,6 +189,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             auto_use: AutoUse {
                 tasks: auto_use_tasks,
                 features: auto_use_features,
+                generate_languages: auto_use_generate_languages,
             },
         }));
 
@@ -555,38 +563,44 @@ mod tests {
         assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
     }
 
-    /// `auto_use_tasks` and `auto_use_features` each set their own half of
-    /// a dependency's [`AutoUse`], on both kinds of dependency, and both
+    /// `auto_use_tasks`, `auto_use_features` and
+    /// `auto_use_generate_languages` each set their own part of a
+    /// dependency's [`AutoUse`], on both kinds of dependency, and all
     /// default to off.
     #[test]
     fn auto_use_flags_set_what_a_dep_takes() {
-        for (flags, tasks, features) in [
-            ("", false, false),
-            (", auto_use_tasks = True", true, false),
-            (", auto_use_features = True", false, true),
-            (
-                ", auto_use_tasks = True, auto_use_features = True",
-                true,
-                true,
-            ),
-        ] {
+        let flags = [
+            "auto_use_tasks",
+            "auto_use_features",
+            "auto_use_generate_languages",
+        ];
+        for set in 0..8u8 {
+            let on = |i: usize| set & (1 << i) != 0;
+            let args: String = (0..flags.len())
+                .filter(|&i| on(i))
+                .map(|i| format!(", {} = True", flags[i]))
+                .collect();
+            let want = AutoUse {
+                tasks: on(0),
+                features: on(1),
+                generate_languages: on(2),
+            };
             for rule in [
-                format!(r#"axl_local_dep(name = "dep", path = "dep"{flags})"#),
+                format!(r#"axl_local_dep(name = "dep", path = "dep"{args})"#),
                 format!(
-                    r#"axl_archive_dep(name = "dep", urls = ["https://x/a.tar.gz"], dev = True{flags})"#
+                    r#"axl_archive_dep(name = "dep", urls = ["https://x/a.tar.gz"], dev = True{args})"#
                 ),
             ] {
                 let r#mod = evaluate(&rule).unwrap_or_else(|e| panic!("{rule}: {e:?}"));
                 let dep = r#mod.deps.iter().next().expect("one dep");
-                assert_eq!(dep.auto_use(), AutoUse { tasks, features }, "{rule}");
+                assert_eq!(dep.auto_use(), want, "{rule}");
             }
         }
     }
 
-    /// A dependency's module keeps the `use_task` entries only under
-    /// `tasks` and the `use_feature` entries only under `features`; one
-    /// that takes neither is not read, so a `MODULE.aspect` that would not
-    /// even parse costs nothing.
+    /// A dependency's module keeps the declarations of each kind only when
+    /// its [`AutoUse`] takes that kind; one that takes nothing is not read,
+    /// so a `MODULE.aspect` that would not even parse costs nothing.
     #[test]
     fn evaluate_dep_keeps_only_what_it_auto_uses() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -594,32 +608,36 @@ mod tests {
         std::fs::create_dir(&dep).expect("dep dir");
         std::fs::write(
             dep.join(AXL_MODULE_FILE),
-            "use_task(\"tasks.axl\", \"t\")\nuse_feature(\"feature.axl\", \"F\")\n",
+            "use_task(\"tasks.axl\", \"t\")\nuse_feature(\"feature.axl\", \"F\")\nuse_generate_language(\"go.axl\", \"go\")\n",
         )
         .expect("MODULE.aspect");
         let evaluator = ModEvaluator::new(dir.path().to_path_buf());
-        for (tasks, features) in [(true, false), (false, true), (true, true)] {
+        for set in 1..8u8 {
+            let auto_use = AutoUse {
+                tasks: set & 1 != 0,
+                features: set & 2 != 0,
+                generate_languages: set & 4 != 0,
+            };
             let r#mod = evaluator
-                .evaluate_dep("dep".to_string(), dep.clone(), AutoUse { tasks, features })
+                .evaluate_dep("dep".to_string(), dep.clone(), auto_use)
                 .expect("evaluates");
-            let task_labels: Vec<_> = r#mod
-                .uses(UseKind::Task)
-                .map(|u| u.label.as_str())
+            let kept: Vec<_> = r#mod
+                .uses
+                .iter()
+                .map(|u| (u.kind, u.symbols[0].as_str()))
                 .collect();
-            let feature_symbols: Vec<_> = r#mod
-                .uses(UseKind::Feature)
-                .map(|u| u.symbols[0].as_str())
-                .collect();
-            assert_eq!(
-                task_labels,
-                if tasks { vec!["tasks.axl"] } else { vec![] },
-                "tasks={tasks} features={features}"
-            );
-            assert_eq!(
-                feature_symbols,
-                if features { vec!["F"] } else { vec![] },
-                "tasks={tasks} features={features}"
-            );
+            let want: Vec<_> = [
+                (auto_use.tasks, (UseKind::Task, "t")),
+                (auto_use.features, (UseKind::Feature, "F")),
+                (
+                    auto_use.generate_languages,
+                    (UseKind::GenerateLanguage, "go"),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(on, kept)| on.then_some(kept))
+            .collect();
+            assert_eq!(kept, want, "{auto_use:?}");
         }
 
         std::fs::write(dep.join(AXL_MODULE_FILE), "use_task(").expect("MODULE.aspect");
