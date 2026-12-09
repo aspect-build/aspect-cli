@@ -1033,7 +1033,7 @@ def config(ctx):
 /// both files, a `config.axl` and the default. The value's rules and words
 /// are `axl-runtime`'s `settings::tests`.
 #[test]
-fn write_link_urls_takes_auto_or_never_and_shows_every_source() {
+fn write_link_urls_set_with_repo_and_shown_from_every_source() {
     let dir = tempfile::tempdir().unwrap();
     let config = r#"
 load("@aspect//feature/console.axl", "Console")

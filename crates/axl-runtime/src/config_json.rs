@@ -1223,7 +1223,8 @@ mod tests {
         let path = Path::new("/r/.aspect/config.json");
         let text = r#"{"settings": {"console.editor": "zed", "tips.silence": [],
             "theme.name": "ansi", "foo.bar": 1, "console.edtor": "zed", "theme.nme": "x",
-            "console": {"editor.x": 1}, "x.theme": 1, "consol": {"editor.x": 1, "editor": 1}}}"#;
+            "console": {"editor.x": 1}, "x.theme": 1, "consol": {"editor.x": 1, "editor": 1},
+            "theme.x": 1, "them.e": 1}}"#;
         let own = |typed: &str, key: &str| {
             format!(
                 r#"{typed} is not a setting; {key} is each person's own, in ~/.aspect/config.json, never read from the repository's file"#
@@ -1243,6 +1244,8 @@ mod tests {
                     r#""settings"."x.theme" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
                     r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
                     r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                    r#""settings"."theme.x" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
+                    r#""settings"."them.e" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
                 ],
             ),
             (
@@ -1258,6 +1261,8 @@ mod tests {
                     own(r#""settings"."x.theme""#, r#""settings"."theme""#),
                     r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
                     r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
+                    own(r#""settings"."theme.x""#, r#""settings"."theme""#),
+                    own(r#""settings"."them.e""#, r#""settings"."theme""#),
                 ],
             ),
         ] {
