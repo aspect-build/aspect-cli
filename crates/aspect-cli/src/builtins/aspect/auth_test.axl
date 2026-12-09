@@ -290,9 +290,9 @@ _UNIT_TESTS = [
     _test_login_options,
     _test_login_target_label,
     _test_organization_label,
+    _test_remote_hints,
     _test_shadowed_warning,
     _test_status_line,
-    _test_remote_hints,
     _test_use_command,
 ]
 
