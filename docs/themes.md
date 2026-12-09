@@ -141,9 +141,11 @@ is one. With `appearance` `auto`, the CLI looks in this order:
 
 With the background unknown, the roles in the theme's `follow_terminal` list
 (status colours, `muted`, `subtle`, `tip.important`, and the full-screen
-backgrounds) take the terminal's own ANSI colours at every depth, so they
-follow whatever palette the terminal has. The other roles keep their fixed
-values. `ctx.std.theme.info()["follows_terminal"]` says when this is so.
+backgrounds) take the terminal's own ANSI colours at every depth, so they follow
+whatever palette the terminal has. The other roles keep their fixed values. A
+role that would follow the terminal into a reference cycle (its `16` style names
+a role that names it back) keeps its colours for a known background, with a
+warning. `ctx.std.theme.info()["follows_terminal"]` says when this is so.
 
 The system appearance is probed only when colour is on, the theme is a family
 and `appearance` is `auto`. Linux and Windows have no probe yet; there the
@@ -204,12 +206,13 @@ value names a role that isn't there (`"@nope"`, or a `fg` or `bg` colour, its
 parent's value, or, with none, isn't there at all, as if never set, so a
 reference to it gives way too. A role that refers to one the same file broke
 follows that role's kept value (`{"go.a": "@go.b", "go.b": "@nope"}` over a
-`go.b` of `46` is `46` for both). Of a cycle, the first role by name whose
-giving way breaks it gives way (one with no parent value, or whose parent value
-names none of the cycle's roles; a cycle is one at a colour depth: a role whose
-`fg` names a role that names it back only in its `16` style makes none), and a
-role that only refers into the cycle follows what it settles to. Each role that
-loses its own value has one warning.
+`go.b` of `46` is `46` for both). A cycle is one at a colour depth: a role whose
+`fg` names a role that names it back only in its `16` style makes none. Of the
+roles in cycles, the first by name with no parent value, or whose parent value
+names none of its cycles' roles at any depth, gives way; failing one, the first
+by name whose parent value names none of them at the cycle's depth. A role that
+only refers into the cycle follows what it settles to. Each role that loses its
+own value has one warning.
 
 ## Roles
 

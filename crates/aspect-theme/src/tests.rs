@@ -1674,7 +1674,7 @@ fn each_role_a_level_loses_warns_once() {
     };
     // How many of `own` laid over `inherited` lost their own value, `out`
     // and `warnings` checked against them.
-    fn settled(
+    fn assert_settled(
         label: &str,
         inherited: &BTreeMap<String, RoleSpec>,
         own: &BTreeMap<String, RoleSpec>,
@@ -1723,7 +1723,7 @@ fn each_role_a_level_loses_warns_once() {
             .collect();
         let mut warnings = Vec::new();
         let out = overlay("l", inherited.clone(), &own, &mut warnings);
-        lost_laid += settled("l", &inherited, &specs, &out, &warnings);
+        lost_laid += assert_settled("l", &inherited, &specs, &out, &warnings);
         // Some of the roles then follow the terminal (`Seen::Unknown`).
         let swapped: BTreeMap<String, RoleSpec> = out
             .iter()
@@ -1731,8 +1731,14 @@ fn each_role_a_level_loses_warns_once() {
             .map(|(role, spec)| (role.clone(), spec.following_terminal()))
             .collect();
         let mut warnings = Vec::new();
-        let followed = settle("f", out.clone(), swapped.clone(), "k", &mut warnings);
-        lost_following += settled("f", &out, &swapped, &followed, &warnings);
+        let followed = settle(
+            &|_| "f".to_owned(),
+            out.clone(),
+            swapped.clone(),
+            "k",
+            &mut warnings,
+        );
+        lost_following += assert_settled("f", &out, &swapped, &followed, &warnings);
     }
     assert!(lost_laid > 1000, "{lost_laid}");
     assert!(lost_following > 100, "{lost_following}");
@@ -1754,12 +1760,49 @@ fn a_cycle_held_up_by_an_inherited_value_breaks_where_it_can() {
     assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
 }
 
+/// A role whose inherited value would make the cycle again at another
+/// depth keeps its own, and one whose inherited value names none of the
+/// cycle at any depth gives way: `go.a`'s inherited `16` style names `go.b`.
+#[test]
+fn a_cycle_breaks_where_no_depth_makes_it_again() {
+    let t = laid(
+        &[
+            json!({"go.a": {"fg": 1, "16": {"fg": "@go.b"}}, "go.b": 2}),
+            json!({"go.a": {"fg": "@go.b", "16": {"fg": 5}}, "go.b": {"fg": "@go.a"}}),
+        ],
+        DARK,
+    );
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+    assert_eq!(params(&t, "go.a", 256), "38;5;2");
+    assert_eq!(params(&t, "go.a", 16), "35");
+}
+
+/// With no role whose inherited value names none of the cycle at any
+/// depth, the first whose inherited value names none of it at the cycle's
+/// depth gives way: `go.b`, as `go.a`'s inherited value would make the
+/// cycle again.
+#[test]
+fn a_cycle_breaks_at_its_depth_when_no_role_breaks_it_at_every_depth() {
+    let t = laid(
+        &[
+            json!({"go.a": {"fg": "@go.b", "16": {"fg": 4}}, "go.b": {"fg": 2, "16": {"fg": "@go.a"}}}),
+            json!({"go.a": {"fg": "@go.b", "bold": true, "16": {"fg": 6}}, "go.b": {"fg": "@go.a"}}),
+        ],
+        DARK,
+    );
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+    assert_eq!(params(&t, "go.a", 256), "1;38;5;2");
+    assert_eq!(params(&t, "go.b", 16), "36");
+}
+
 /// A role that follows the terminal into a cycle the theme makes only then
 /// keeps its colours for a known background, with a warning, rather than
 /// going unstyled: `muted`'s `16` style names `go.x`, which names `muted`
 /// back at the richer depths.
 #[test]
-fn a_cycle_only_following_the_terminal_makes_warns() {
+fn following_the_terminal_into_a_cycle_keeps_known_background_colours() {
     let roles = json!({
         "muted": {"fg": 244, "16": {"fg": "@go.x"}},
         "go.x": {"fg": "@muted", "16": {"fg": 3}},
@@ -1777,4 +1820,10 @@ fn a_cycle_only_following_the_terminal_makes_warns() {
         assert_eq!(params(&t, role, 256), "38;5;244", "{role}");
         assert_eq!(params(&t, role, 16), "33", "{role}");
     }
+    // The warning names the override that set the role.
+    assert!(
+        t.warnings[0].starts_with("l \"roles\", following"),
+        "{:?}",
+        t.warnings
+    );
 }
