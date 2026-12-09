@@ -872,9 +872,11 @@ fn settle(
 
 /// Whether a role in a cycle giving way would leave it in none, over the
 /// level as it stands: given its inherited value, it is still in a cycle at
-/// a depth where a role that value names there reaches it (as one of its
-/// own cycle's roles, or any, at that depth), else in none. What reaches a
-/// cycle is walked once, backwards along the roles that name each other.
+/// a depth where a role that value names there reaches it: it reaches a
+/// role of its own cycle at that depth, or, in none there, the role itself.
+/// A value naming a role of its own cycle is in one at once; else what
+/// reaches a cycle is walked once, backwards along the roles that name
+/// each other.
 struct OutOfCycles<'a> {
     out: &'a BTreeMap<String, RoleSpec>,
     inherited: &'a BTreeMap<String, RoleSpec>,
@@ -882,7 +884,7 @@ struct OutOfCycles<'a> {
     cycle_of: &'a BTreeMap<String, [Option<usize>; 2]>,
     /// Who names each role at each depth (`[richer, 16-colour]`), indexed
     /// when first asked.
-    named_by: Option<[std::collections::HashMap<&'a str, Vec<&'a str>>; 2]>,
+    named_at_depth: Option<[std::collections::HashMap<&'a str, Vec<&'a str>>; 2]>,
     /// The roles that reach each cycle, by its index.
     reaching_cycle: std::collections::HashMap<usize, std::collections::HashSet<&'a str>>,
     /// What [`OutOfCycles::after_giving_way`] found, by role.
@@ -901,7 +903,7 @@ impl<'a> OutOfCycles<'a> {
             inherited,
             cycles,
             cycle_of,
-            named_by: None,
+            named_at_depth: None,
             reaching_cycle: Default::default(),
             found: Default::default(),
         }
@@ -940,8 +942,17 @@ impl<'a> OutOfCycles<'a> {
                 continue;
             }
             let d = usize::from(at16);
+            let cycle = self.cycle_of.get(role).and_then(|ids| ids[d]);
+            if let Some(id) = cycle
+                && targets
+                    .iter()
+                    .any(|t| self.cycles[id].iter().any(|(m, _)| m == t))
+            {
+                out_of[d] = false;
+                continue;
+            }
             let out = self.out;
-            let named_by = &self.named_by.get_or_insert_with(|| {
+            let named_by = &self.named_at_depth.get_or_insert_with(|| {
                 let mut named_by: [std::collections::HashMap<&str, Vec<&str>>; 2] =
                     Default::default();
                 for (role, spec) in out {
@@ -956,7 +967,7 @@ impl<'a> OutOfCycles<'a> {
                 }
                 named_by
             })[d];
-            let reaches = match self.cycle_of.get(role).and_then(|ids| ids[d]) {
+            let reaches = match cycle {
                 Some(id) => {
                     let cycles = self.cycles;
                     self.reaching_cycle.entry(id).or_insert_with(|| {

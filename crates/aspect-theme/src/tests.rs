@@ -1864,6 +1864,28 @@ fn overlapping_cycles_break_at_the_role_they_share() {
     }
 }
 
+/// The roles that gave way take their own values back the last first: of
+/// three cycles in a row, `go.a`, `go.b` and `go.c` give way in turn, and
+/// then `go.c` cannot take its own value back, `go.b` can, and `go.a` then
+/// cannot, so `go.a` and `go.c` warn. Taken back the first first, `go.a`
+/// would, and `go.b` and `go.c` would warn.
+#[test]
+fn the_last_to_give_way_takes_its_own_value_back_first() {
+    let t = laid(
+        &[
+            json!({"go.a": 5, "go.b": 7, "go.c": 8}),
+            json!({
+                "go.a": "@go.b",
+                "go.b": {"fg": "@go.a", "bg": "@go.c"},
+                "go.c": {"fg": "@go.b", "bg": "@go.d"},
+                "go.d": "@go.c",
+            }),
+        ],
+        DARK,
+    );
+    assert_eq!(warned(&t), ["go.a", "go.c"], "{:?}", t.warnings);
+}
+
 /// A new role in a cycle gives way to nothing, which takes the roles naming
 /// it with it; once the cycle's other roles gave way as they had to, it and
 /// they take their own values back: `go.b` and `go.d` alone warn.
