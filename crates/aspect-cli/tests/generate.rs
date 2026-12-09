@@ -777,7 +777,7 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("//:gazelle runs visibility, which no module declares"),
+        out.contains("//:gazelle runs visibility, which no module in use declares"),
         "{out}"
     );
     assert_eq!(read[0].as_deref(), Some(GAZELLE_BUILD));
@@ -787,7 +787,7 @@ fn setup_generate_writes_nothing_for_languages_no_module_declares() {
         setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs py, which no module declares: declare the generate languages python in MODULE.aspect\n"),
+        out.contains("ERROR: //:gazelle runs py, which no module in use declares: declare the generate languages python in MODULE.aspect\n"),
         "{out}"
     );
     assert_eq!(
@@ -928,10 +928,13 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
     ]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs tools/old.axl, root.axl, which no module declares: rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports), or remove each from the rule's extensions\n"),
+        out.contains("ERROR: //:gazelle runs tools/old.axl, root.axl, which no module in use declares: rewrite each in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to the path of the file it ports), or remove each from the rule's extensions\n"),
         "{out}"
     );
-    assert!(!out.contains("which no module declares: declare"), "{out}");
+    assert!(
+        !out.contains("which no module in use declares: declare"),
+        "{out}"
+    );
     assert!(out.contains("Nothing was written"), "{out}");
     assert_eq!(read, [Some(module), Some(build.to_owned())]);
 
@@ -939,11 +942,11 @@ fn setup_generate_writes_nothing_for_extension_files_no_module_declares() {
     let (output, out, read) = setup_gazelle(&[("MODULE.aspect", ""), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs visibility, which no module declares: declare the generate languages visibility in MODULE.aspect\n"),
+        out.contains("ERROR: //:gazelle runs visibility, which no module in use declares: declare the generate languages visibility in MODULE.aspect\n"),
         "{out}"
     );
     assert!(
-        out.contains("ERROR: //:gazelle runs tools/old.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/old.axl), or remove it from the rule's extensions\n"),
+        out.contains("ERROR: //:gazelle runs tools/old.axl, which no module in use declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/old.axl), or remove it from the rule's extensions\n"),
         "{out}"
     );
     assert_eq!(read, [Some(String::new()), Some(build.to_owned())]);
@@ -970,7 +973,7 @@ fn setup_generate_names_the_flag_a_dependency_lacks_for_a_language_it_declares()
         + &String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("ERROR: //:gazelle runs visibility, which no module declares: declare the generate languages visibility in MODULE.aspect. Module `generate_visibility` declares visibility, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.\n"),
+        out.contains("ERROR: //:gazelle runs visibility, which no module in use declares: declare the generate languages visibility in MODULE.aspect. Module `generate_visibility` declares visibility, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect.\n"),
         "{out}"
     );
     assert_eq!(read, [Some(module.to_owned())]);
@@ -992,7 +995,7 @@ fn setup_generate_refuses_a_port_at_another_path() {
     ]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("//:gazelle runs tools/moved.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/moved.axl), or remove it from the rule's extensions\n"),
+        out.contains("//:gazelle runs tools/moved.axl, which no module in use declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/moved.axl), or remove it from the rule's extensions\n"),
         "{out}"
     );
     assert!(!out.contains("is configured but"), "{out}");
@@ -1057,7 +1060,7 @@ fn setup_generate_refuses_extensions_of_the_source_runner_module() {
         out.contains("ERROR: extensions: an aspect_gazelle loaded from @aspect_gazelle_runner//:def.bzl never loads its extensions, a limitation of aspect-gazelle's source runner module (it passes ORION_EXTENSIONS on as unexpanded $(rootpath ...) text) that its prebuilt module does not have; remove extensions, or load aspect_gazelle from @aspect_gazelle_prebuilt//:def.bzl\n"),
         "{out}"
     );
-    assert!(!out.contains("which no module declares"), "{out}");
+    assert!(!out.contains("which no module in use declares"), "{out}");
     assert_eq!(read, [Some(module), Some(build.to_owned())]);
 }
 
@@ -1071,7 +1074,7 @@ fn setup_generate_reads_the_extension_files_of_orion_extensions() {
         setup_gazelle(&[("MODULE.aspect", USE_VISIBILITY), ("BUILD.bazel", build)]);
     assert_eq!(output.status.code(), Some(1), "{out}");
     assert!(
-        out.contains("//:gazelle runs tools/ported.axl, which no module declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/ported.axl), or remove it from the rule's ORION_EXTENSIONS\n"),
+        out.contains("//:gazelle runs tools/ported.axl, which no module in use declares: rewrite it in place and declare its languages with use_generate_language in MODULE.aspect (a port at another path does not count: move it to tools/ported.axl), or remove it from the rule's ORION_EXTENSIONS\n"),
         "{out}"
     );
     assert_eq!(read[0].as_deref(), Some(USE_VISIBILITY));
@@ -1423,7 +1426,7 @@ fn a_dependency_contributes_its_languages_only_under_auto_use_generate_languages
                 )),
                 &["generate"],
             ),
-            &["it names b, which no module declares", hint],
+            &["it names b, which no module in use declares", hint],
         );
         assert_exit_1_with(
             &run(&borrowed(&files), &["generate", "--lang=b"]),
@@ -1542,7 +1545,7 @@ fn an_explicit_order_must_name_every_language_once() {
     assert_exit_1_with(
         &output,
         &[
-            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: it leaves out a (from tools/a.axl of module root), b (from b.axl of module mid); it names x, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect.",
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules in use declare, each once: it leaves out a (from tools/a.axl of module root), b (from b.axl of module mid); it names x, which no module in use declares; it names c more than once. Fix the call in the root MODULE.aspect.",
         ],
     );
     assert_eq!(read[0], None);

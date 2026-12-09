@@ -220,7 +220,7 @@ pub fn in_order(
     }
     if !unknown.is_empty() {
         problems.push(format!(
-            "it names {}, which no module declares",
+            "it names {}, which no module in use declares",
             unknown.join(", ")
         ));
     }
@@ -229,7 +229,7 @@ pub fn in_order(
     }
     if !problems.is_empty() {
         anyhow::bail!(
-            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: {}. Fix the call in the root MODULE.aspect.",
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules in use declare, each once: {}. Fix the call in the root MODULE.aspect.",
             problems.join("; ")
         );
     }
@@ -859,7 +859,7 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "generate_language_order in the root MODULE.aspect must name every generate language the modules declare, each once: it leaves out a (from abc.axl of module fixture), b (from abc.axl of module fixture); it names x, y, which no module declares; it names c more than once. Fix the call in the root MODULE.aspect."
+            "generate_language_order in the root MODULE.aspect must name every generate language the modules in use declare, each once: it leaves out a (from abc.axl of module fixture), b (from abc.axl of module fixture); it names x, y, which no module in use declares; it names c more than once. Fix the call in the root MODULE.aspect."
         );
     }
 

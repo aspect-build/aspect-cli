@@ -483,10 +483,10 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// differs (see [`language_order`]). Nothing is written when anything
     /// stands in the way: an argument with no equivalent (an extension label
     /// setup cannot follow to a file of this repository among them),
-    /// languages the target runs that no module declares, or aspect-gazelle
+    /// languages the target runs that no module in use declares, or aspect-gazelle
     /// orion extension files it runs (an `aspect_gazelle` rule's
     /// `extensions`, or another rule's `ORION_EXTENSIONS` in its `env`) that
-    /// no module declares a language from. A language a module
+    /// no module in use declares a language from. A language a module
     /// declares from one of those files, as its port in place, counts as one
     /// the target runs, in the order of those files, at the place of
     /// aspect-gazelle's extension host `orion` among the target's languages,
@@ -681,7 +681,7 @@ fn undeclared_files_problem(target: &str, files: &[&str], from: &str) -> String 
         ),
     };
     format!(
-        "{target} runs {}, which no module declares: {rewrite}, or remove {remove} from the rule's {from}",
+        "{target} runs {}, which no module in use declares: {rewrite}, or remove {remove} from the rule's {from}",
         files.join(", ")
     )
 }
@@ -753,7 +753,7 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
             .map(|(e, _)| e.as_str())
             .collect();
         let mut problem = format!(
-            "{target} runs {}, which no module declares: declare the generate languages {} in MODULE.aspect",
+            "{target} runs {}, which no module in use declares: declare the generate languages {} in MODULE.aspect",
             missing.join(", "),
             extensions.join(", ")
         );
@@ -1106,7 +1106,7 @@ mod tests {
 
     /// The ported extensions take the place of the first `orion` the
     /// target lists, wherever it stands, or come last without one; a
-    /// language the target runs that no module declares is left out.
+    /// language the target runs that no module in use declares is left out.
     #[test]
     fn the_ported_extensions_run_where_the_target_lists_orion() {
         let configured = names(&["go", "proto"]);
