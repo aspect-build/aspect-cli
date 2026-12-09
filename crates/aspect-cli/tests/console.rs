@@ -1712,7 +1712,7 @@ fn an_invalid_user_editor_warns_and_falls_back_to_config_axl() {
         .unwrap_or_else(|| panic!("no editor warning in:\n{err}"));
     assert!(warning.contains(".aspect/config.json"), "{warning}");
     assert!(
-        warning.contains("\"nope\" is not a hyperlink format"),
+        warning.contains("\"nope\" is not auto, none, an editor's name (vscode"),
         "{warning}"
     );
 
@@ -1783,7 +1783,7 @@ fn a_repositorys_editor_is_a_default_under_the_users() {
         let output = run_with_files(BOGUS_CONFIG_FORMAT, &["check"], false, &[], &repo);
         let err = stderr(&output);
         assert!(
-            err.contains("a repository's config.json takes auto, none or an editor's name"),
+            err.contains("a URL template belongs in your own ~/.aspect/config.json"),
             "{refused}: {err}"
         );
         assert!(

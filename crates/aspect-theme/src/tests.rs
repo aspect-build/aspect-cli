@@ -894,11 +894,14 @@ fn config_json_layers_in_every_shape() {
         json!({"name": 3, "roles": [], "colour": 1, "appearance": "dim", "bazel_colors": "x"}),
         &mut warnings,
     );
-    assert_eq!(warnings.len(), 5, "{warnings:?}");
+    assert_eq!(
+        warnings.len(),
+        4,
+        "the unknown key is config.json's reader's: {warnings:?}"
+    );
     for said in [
         r#"~/.aspect/config.json "settings"."theme"."name": 3 is not a theme or family name"#,
         r#"~/.aspect/config.json "settings"."theme"."roles": [] is not an object of roles"#,
-        r#"~/.aspect/config.json "settings"."theme": unknown key "colour"; a selection takes name, appearance, bazel_colors, color_depth and roles"#,
         r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
         r#"~/.aspect/config.json "settings"."theme"."bazel_colors": "x" is neither theme nor bazel; ignoring it"#,
     ] {
@@ -1126,4 +1129,15 @@ fn text_on_the_cursor_and_a_chosen_row_reads() {
             contrast(fg, bg)
         );
     }
+}
+
+#[test]
+fn merged_roles_merge_each_appearance_role_by_role() {
+    let lower = json!({"info": 1, "dark": {"error": 2, "accent": 3}});
+    let higher = json!({"info": 4, "dark": {"error": 5}, "light": {"error": 6}});
+    let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
+    assert_eq!(
+        Value::Object(merged),
+        json!({"info": 4, "dark": {"error": 5, "accent": 3}, "light": {"error": 6}})
+    );
 }

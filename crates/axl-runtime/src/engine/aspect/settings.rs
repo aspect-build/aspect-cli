@@ -4,9 +4,8 @@
 //! `~/.aspect/config.json` or, with `repo = True`, the repository's
 //! `.aspect/config.json`.
 //!
-//! Each writer returns `None` when done (nothing to change included), and
-//! `unset` whether the file changed, else why not as a string, and then
-//! writes nothing: an unknown key, a bad
+//! Each writer returns `None` when done (nothing to change included), else
+//! why not as a string, and then writes nothing: an unknown key, a bad
 //! value, `repo = True` for a key of the user's alone or outside a
 //! repository, or a file it cannot keep. A repository's file is written
 //! under the user's lock, so the checkout gets no lock file.
@@ -59,6 +58,34 @@ fn target(
         return Ok((key, crate::settings::checked_repo_write_path()?, user));
     }
     Ok((key, user.clone(), user))
+}
+
+/// `key` and where it is set for this run (`crate::settings::sources`),
+/// warning of what is wrong with a file unless `quiet`.
+fn sources_of(
+    key: &str,
+    quiet: bool,
+    eval: &Evaluator,
+) -> anyhow::Result<(&'static crate::settings::Key, Vec<serde_json::Value>)> {
+    let key = crate::settings::key(key, false).map_err(|e| anyhow::anyhow!(e))?;
+    let user = crate::config_json::user_path().ok();
+    let repo = crate::settings::repo_read_path(user.as_deref());
+    let axl = axl_layers(eval);
+    let var = |name: &str| std::env::var(name).ok();
+    let cx = crate::settings::Context {
+        user: user.as_deref(),
+        repo: repo.as_deref(),
+        var: &var,
+        link: crate::out::link_args(),
+        axl: &axl,
+    };
+    let (found, warnings) = crate::settings::sources(key, &cx);
+    for w in warnings.iter().filter(|_| !quiet) {
+        if crate::config_json::not_yet_warned(w) {
+            crate::diag::warn(w);
+        }
+    }
+    Ok((key, found))
 }
 
 /// `result` as a writer returns it: `None`, or the reason.
@@ -151,6 +178,17 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// Why `repo = True` names no file here, outside a repository, `None`
+    /// when it names one (`crate::settings::repo_named_path`): for
+    /// `aspect settings path --repo`.
+    #[starlark(attribute)]
+    fn repo_path_error<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
+        Ok(match crate::settings::repo_named_path() {
+            Ok(_) => NoneOr::None,
+            Err(e) => NoneOr::Other(e),
+        })
+    }
+
     /// Why `repo = True` cannot write here, `None` when it can
     /// (`crate::settings::checked_repo_write_path`).
     #[starlark(attribute)]
@@ -177,37 +215,40 @@ fn settings_methods(registry: &mut MethodsBuilder) {
 
     /// Where setting `key` is set for this run, highest precedence first, as
     /// dicts: `source` (`flag`, `env`, `user_config`, `repo_config`,
-    /// `config_axl`, `default`) and `value`, with `path`, `name`, `absent`
-    /// and `ignored` (why the reader skips it) where they apply.
-    /// The `config.json` files are read now; what is wrong with one is
-    /// warned about once per process. A list key's sources are the
-    /// `config.json` files' alone. The repository's file is left out when
-    /// it is the user's own (from the home directory, outside any
+    /// `config_axl`, `default`) and `value`, with `path`, `name`, `absent`,
+    /// `defers` (a valid value that leaves it to the next, as
+    /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
+    /// skips it) where they apply. What is wrong with a `config.json` is
+    /// warned about once a run, unless `quiet` (for a caller that is about
+    /// to write the file, whose own error says it). A list key's sources
+    /// are the `config.json` files' alone. The repository's file is left
+    /// out when it is the user's own (from the home directory, outside any
     /// repository). Fails on an unknown key.
     fn sources<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
+        #[starlark(require = named, default = false)] quiet: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let key = crate::settings::key(key, false).map_err(|e| anyhow::anyhow!(e))?;
-        let user = crate::config_json::user_path().ok();
-        let repo = crate::settings::repo_read_path(user.as_deref());
-        let axl = axl_layers(eval);
-        let var = |name: &str| std::env::var(name).ok();
-        let cx = crate::settings::Context {
-            user: user.as_deref(),
-            repo: repo.as_deref(),
-            var: &var,
-            link: crate::out::link_args(),
-            axl: &axl,
-        };
-        let (found, warnings) = crate::settings::sources(key, &cx);
-        for w in warnings {
-            if crate::config_json::not_yet_warned(&w) {
-                crate::diag::warn(&w);
-            }
-        }
+        let (_, found) = sources_of(key, quiet, eval)?;
         Ok(eval.heap().alloc(serde_json::Value::Array(found)))
+    }
+
+    /// An object setting's value for this run (`theme.roles`, `themes`):
+    /// its sources' objects merged as the theme merges them, a higher
+    /// source's over a lower's, `theme.roles`' `dark` and `light` role by
+    /// role (`crate::settings::merged`). Fails on an unknown key or one
+    /// that is no object.
+    fn merged<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] key: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let (key, found) = sources_of(key, false, eval)?;
+        if key.kind != crate::settings::Kind::Object {
+            anyhow::bail!("{} is not an object setting", key.name);
+        }
+        Ok(eval.heap().alloc(crate::settings::merged(key, &found)))
     }
 
     /// Set `key` to `value`, as typed (`theme.color_depth`'s numbers are
@@ -238,9 +279,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Remove `key` from the file [`set`] writes, under `"settings"`; `theme`
-    /// is the whole theme, a `theme.*` field that field alone. Unlike the
-    /// other writers, `True` when the file changed and `False` when there
-    /// was nothing to remove, else why not, a string.
+    /// is the whole theme, a `theme.*` field that field alone. `None` when
+    /// done, nothing to remove included, else why not.
     fn unset<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -255,12 +295,11 @@ fn settings_methods(registry: &mut MethodsBuilder) {
             } else {
                 Change::Unset
             };
-            crate::settings::write(&path, &lock, key, change).map_err(|e| e.to_string())
+            crate::settings::write(&path, &lock, key, change)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         });
-        Ok(match result {
-            Ok(changed) => Value::new_bool(changed),
-            Err(e) => heap.alloc(e),
-        })
+        Ok(outcome(result, heap))
     }
 
     /// Add `values` (a list) to the list setting `key` in the file [`set`]

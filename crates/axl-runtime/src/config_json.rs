@@ -19,13 +19,15 @@
 //! any of `appearance`, `bazel_colors`, `color_depth` and `roles`, or a
 //! theme written in place (`extends` or `family`) ([`theme_field`]).
 //! Settings are read from `"settings"` alone ([`setting`]); any other
-//! top-level key but `deployments` is unknown and ignored, unsaid. Both files hold
-//! `console.editor`: what a link to a file opens ([`editor`]), the
-//! repository's a team's default that the user's overrides (see
-//! `crate::out::config_link_format`), and `tips.silence`, unioned (see
-//! `crate::user_config`). Only the user's file holds the theme
-//! ([`theme`]): what a user's terminal looks like is theirs, and
-//! `console.tui` ([`tui_mode`]): whether the terminal UI, the full screen
+//! top-level key but `deployments` is unknown and ignored, unsaid.
+//!
+//! Both files may hold two settings. `console.editor` ([`editor`]) is what
+//! a link to a file opens: the repository's is a team's default, and the
+//! user's overrides it (see `crate::out::config_link_format`).
+//! `tips.silence` is the tips silenced, the two files' lists joined (see
+//! `crate::user_config`). The rest are each person's own, in the user's
+//! file alone: the theme ([`theme`]), what their terminal looks like, and
+//! `console.tui` ([`tui_mode`]), whether the terminal UI, the full screen
 //! that runs tasks, opens for a command. A file that is not a JSON object
 //! is one warning however many of its keys are read ([`not_yet_warned`]).
 //!
@@ -40,8 +42,10 @@
 //! it restarts. Its own writes it does see: the locked writer
 //! (`crate::user_config`) reads the file from disk under the lock, never
 //! the snapshot, and puts what it wrote in the snapshot
-//! ([`replace_snapshot`]); a write through `std.fs` drops the file's
-//! snapshot ([`forget`]), so the next read is from disk.
+//! ([`replace_snapshot`]); `std.fs`'s `write`, `try_append`, `copy` (to
+//! the file), `rename` (from or to it), `remove_file` and `remove_dir_all`
+//! (of a folder holding it) drop its snapshot ([`forget`]), so the next
+//! read is from disk.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -77,28 +81,32 @@ fn read(path: &Path) -> anyhow::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(content)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(anyhow::anyhow!("failed to read {}: {}", path.display(), e)),
+        Err(e) => Err(anyhow::anyhow!("failed to read {}: {}", tilde(path), e)),
     }
 }
 
-/// What [`load`] gives: a file's object, `None` for no file, or why not.
+/// What [`parse_from_disk`] gives: a file's object, `None` for no file, or why not.
 type Loaded = Result<Option<Object>, String>;
 
 /// What [`snapshot`] keeps of each file, by the path it was asked for.
 static SNAPSHOTS: Mutex<Option<HashMap<PathBuf, Loaded>>> = Mutex::new(None);
 
 /// The top-level object of the `config.json` at `path`, as this run first
-/// read it ([`load`]); see the module docs for when it is read again.
+/// read it ([`parse_from_disk`]); see the module docs for when it is read again.
 pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
     if !caching() {
-        return load(path);
+        return parse_from_disk(path);
     }
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     snapshots
         .get_or_insert_with(HashMap::new)
         .entry(path.to_path_buf())
         .or_insert_with(|| {
-            let loaded = load(path);
+            let loaded = parse_from_disk(path);
+            READS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(tilde(path));
             if let Ok(Some(object)) = &loaded {
                 let repo = repo_path().is_some_and(|r| r == path)
                     && user_path().ok().is_none_or(|u| u != path);
@@ -116,19 +124,34 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
 /// What [`snapshot`]s found wrong, not printed yet ([`flush_warnings`]).
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// The files [`snapshot`] read from disk, not yet said under `ASPECT_DEBUG`
+/// ([`flush_warnings`]): one line a read, so a run shows it reads each once.
+static READS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// Print what the files read so far hold that no reader reads
-/// ([`unknown_settings`]), each once a run. The loader cannot print it: the
+/// ([`unknown_settings`]), each once a run, and under `ASPECT_DEBUG` each
+/// read of a file from disk. The loader cannot print it: the
 /// theme's resolution reads the user's file, and a warning asks for the
 /// theme. So the CLI calls this once the theme is resolved (`crate::theme`
 /// does, as it prints its own warnings), and at the run's end. A bridged
 /// child prints none: the terminal UI that started it read the same files
 /// and said so.
 pub fn flush_warnings() {
-    let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
     #[cfg(unix)]
     if crate::engine::bridge::accepted().is_some() {
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
         return;
     }
+    // Both files, whether or not a reader has asked for them yet: a run
+    // with colour off reads neither for its theme.
+    for path in user_path().ok().into_iter().chain(repo_path()) {
+        let _ = snapshot(&path);
+    }
+    let reads = std::mem::take(&mut *READS.lock().unwrap_or_else(|e| e.into_inner()));
+    for read in reads {
+        crate::diag::debug(&format!("config.json: read {read}"));
+    }
+    let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
     for warning in pending {
         if not_yet_warned(&warning) {
             crate::diag::warn(&warning);
@@ -150,20 +173,31 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
     };
     let shown = tilde(path);
     let keys: Vec<&str> = crate::settings::KEYS.iter().map(|k| k.name).collect();
-    let unknown = |key: &str| {
-        let last = key.rsplit('.').next().unwrap_or(key);
-        let near = renamed(last)
-            .filter(|n| *n != key)
-            .or_else(|| crate::suggest::closest(key, keys.iter().copied()))
-            .map(|n| format!("; did you mean {}?", spelled(n)))
-            .unwrap_or_default();
-        format!("{shown} {} is not a setting{near}", spelled(key))
-    };
     let personal = |key: &str| {
         format!(
             "{shown} {} is never read from the repository's file; it is each person's own, in \
-             ~/.aspect/config.json",
+             ~/.aspect/config.json, so remove it here",
             spelled(key)
+        )
+    };
+    let unknown = |key: &str| {
+        if key == "deployments" {
+            return format!(
+                "{shown} {} is not a setting; deployments goes at the top level, where `aspect \
+                 auth` keeps it",
+                spelled(key)
+            );
+        }
+        let Some(near) = suggestion(key, &keys) else {
+            return format!("{shown} {} is not a setting", spelled(key));
+        };
+        if repo && crate::settings::key(near, true).is_err() {
+            return personal(key);
+        }
+        format!(
+            "{shown} {} is not a setting; did you mean {}?",
+            spelled(key),
+            spelled(near)
         )
     };
     let mut out = Vec::new();
@@ -211,6 +245,32 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
     out
 }
 
+/// The setting `key`, dotted, that is no setting, most likely means: the one
+/// a flat name is now (`editor`, `console.editor`), the one key whose last
+/// word it is, case aside (`name`, `theme.name`), else the closest of
+/// `keys` and `theme`.
+fn suggestion(key: &str, keys: &[&'static str]) -> Option<&'static str> {
+    let last = key.rsplit('.').next().unwrap_or(key);
+    if let Some(new) = renamed(last).filter(|n| *n != key) {
+        return Some(new);
+    }
+    let same: Vec<&'static str> = keys
+        .iter()
+        .copied()
+        .filter(|k| {
+            k.rsplit('.')
+                .next()
+                .is_some_and(|l| l.eq_ignore_ascii_case(last))
+        })
+        .filter(|k| *k != key)
+        .collect();
+    if let [one] = same[..] {
+        return Some(one);
+    }
+    crate::suggest::closest(key, keys.iter().copied().chain(["theme"]))
+        .map(|near| keys.iter().copied().find(|k| *k == near).unwrap_or("theme"))
+}
+
 /// Make `object` the snapshot of the `config.json` at `path`: what a
 /// writer just wrote there.
 pub(crate) fn replace_snapshot(path: &Path, object: &Object) {
@@ -220,12 +280,17 @@ pub(crate) fn replace_snapshot(path: &Path, object: &Object) {
     }
 }
 
-/// Drop the snapshot of `path`, if any, so the next reader reads it from
-/// disk: for a write this process made to it some other way.
+/// Drop the snapshot of `path`, and of every file under it when it is a
+/// directory, so the next reader reads it from disk: for a write this
+/// process made some other way. `path` is made absolute first, against
+/// the working directory, as the snapshots' own paths are.
 pub(crate) fn forget(path: &Path) {
+    let Ok(path) = std::path::absolute(path) else {
+        return;
+    };
     let mut snapshots = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(snapshots) = snapshots.as_mut() {
-        snapshots.remove(path);
+        snapshots.retain(|kept, _| !kept.starts_with(&path));
     }
 }
 
@@ -246,7 +311,7 @@ fn caching() -> bool {
 /// with a byte order mark or holds a comment, which JSON allows neither),
 /// or is not an object. Readers go through [`snapshot`]; a writer reads
 /// with this, under its lock.
-pub(crate) fn load(path: &Path) -> Result<Option<Object>, String> {
+pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, String> {
     let Some(text) = read(path).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
@@ -255,7 +320,7 @@ pub(crate) fn load(path: &Path) -> Result<Option<Object>, String> {
     }
     match serde_json::from_str(&text) {
         Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
-        Ok(_) => Err(format!("{} is not a JSON object", path.display())),
+        Ok(_) => Err(format!("{} is not a JSON object", tilde(path))),
         Err(e) => {
             let why = if text.starts_with('\u{feff}') {
                 " (it starts with a byte order mark, which JSON does not allow)"
@@ -267,7 +332,7 @@ pub(crate) fn load(path: &Path) -> Result<Option<Object>, String> {
             } else {
                 ""
             };
-            Err(format!("failed to parse {}{why}: {e}", path.display()))
+            Err(format!("failed to parse {}{why}: {e}", tilde(path)))
         }
     }
 }
@@ -320,7 +385,7 @@ pub(crate) fn settings_object(object: &Object) -> Result<Option<&Object>, String
     match object.get("settings") {
         None => Ok(None),
         Some(serde_json::Value::Object(settings)) => Ok(Some(settings)),
-        Some(other) => Err(format!("\"settings\" must be an object, got {other}")),
+        Some(other) => Err(format!("\"settings\" is {other}, not an object")),
     }
 }
 
@@ -347,7 +412,7 @@ pub(crate) fn setting<'a>(
         }
         let serde_json::Value::Object(next) = value else {
             return Err(format!(
-                "{} must be an object, got {value}",
+                "{} is {value}, not an object",
                 spelled(&parts[..=i].join("."))
             ));
         };
@@ -380,13 +445,17 @@ pub(crate) fn theme_field(
             (field == "name").then(|| serde_json::Value::Object(theme.clone()))
         }
         Some(serde_json::Value::Object(theme)) => theme.get(field).cloned(),
-        Some(other) => {
-            return Err(format!(
-                "{} must be a theme name or an object, got {other}",
-                spelled("theme")
-            ));
-        }
+        Some(other) => return Err(not_a_theme(other)),
     })
+}
+
+/// Why `"theme"`, `value`, is none: the one wording [`theme_field`]'s and
+/// [`theme`]'s readers share, so the run warns of it once.
+pub(crate) fn not_a_theme(value: &serde_json::Value) -> String {
+    format!(
+        "{} is {value}, not a theme name, a family name or an object",
+        spelled("theme")
+    )
 }
 
 /// When the terminal UI, the full screen that runs tasks as its children,
@@ -440,7 +509,7 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
         Err(e) => {
             return (
                 TuiMode::Off,
-                Some(format!("{} {e}; ignoring it", path.display())),
+                Some(format!("{} {e}; ignoring it", tilde(path))),
             );
         }
     };
@@ -451,8 +520,8 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<String>) {
             Err(_) => (
                 TuiMode::Off,
                 Some(format!(
-                    "{} {} must be \"off\" or \"auto\", got {value}; using \"off\"",
-                    path.display(),
+                    "{} {} is {value}, not off or auto; using off",
+                    tilde(path),
                     spelled("console.tui")
                 )),
             ),
@@ -468,12 +537,12 @@ pub(crate) fn editor(path: &Path) -> Result<Option<String>, String> {
     let Some(json) = snapshot(path)? else {
         return Ok(None);
     };
-    match setting(&json, "console.editor").map_err(|e| format!("{} {e}", path.display()))? {
+    match setting(&json, "console.editor").map_err(|e| format!("{} {e}", tilde(path)))? {
         None => Ok(None),
         Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
         Some(other) => Err(format!(
-            "{} {} must be a string, got {other}",
-            path.display(),
+            "{} {} is {other}, not a string",
+            tilde(path),
             spelled("console.editor")
         )),
     }
@@ -501,15 +570,15 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
     let Some(json) = snapshot(path)? else {
         return Ok(ThemeKeys::default());
     };
-    settings_object(&json).map_err(|e| format!("{} {e}", path.display()))?;
     let shown = tilde(path);
+    settings_object(&json).map_err(|e| format!("{shown} {e}"))?;
     let mut warnings = Vec::new();
     let themes = match setting(&json, "themes").ok().flatten() {
         None => Default::default(),
         Some(serde_json::Value::Object(map)) => map.clone().into_iter().collect(),
         Some(other) => {
             warnings.push(format!(
-                "{shown} {}: {other} is not an object of themes by name; ignoring it",
+                "{shown} {} is {other}, not an object of themes by name; ignoring it",
                 spelled("themes")
             ));
             Default::default()
@@ -526,10 +595,7 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
             (Some(value.clone()), None)
         }
         Some(other) => {
-            warnings.push(format!(
-                "{shown} {}: {other} is neither a theme name nor an object; ignoring it",
-                spelled("theme")
-            ));
+            warnings.push(format!("{shown} {}; ignoring it", not_a_theme(other)));
             (None, None)
         }
     };
@@ -606,9 +672,8 @@ mod tests {
             let (mode, warning) = tui_mode_at(&path);
             assert_eq!(mode, TuiMode::Off, "{wrong}");
             assert!(
-                warning.is_some_and(
-                    |w| w.contains(r#""settings"."console"."tui" must be "off" or "auto""#)
-                ),
+                warning.is_some_and(|w| w.contains(r#""settings"."console"."tui" is "#)
+                    && w.ends_with(", not off or auto; using off")),
                 "{wrong}"
             );
         }
@@ -652,14 +717,14 @@ mod tests {
         std::fs::write(&path, r#"{"settings": {"console": {"editor": 1}}}"#).unwrap();
         let err = editor(&path).unwrap_err();
         assert!(
-            err.contains(r#""settings"."console"."editor" must be a string"#),
+            err.contains(r#""settings"."console"."editor" is 1, not a string"#),
             "{err}"
         );
         assert!(err.contains(&path.display().to_string()), "{err}");
         std::fs::write(&path, r#"{"settings": {"console": 1}}"#).unwrap();
         let err = editor(&path).unwrap_err();
         assert!(
-            err.contains(r#""settings"."console" must be an object"#),
+            err.contains(r#""settings"."console" is 1, not an object"#),
             "{err}"
         );
         std::fs::write(&path, "{").unwrap();
@@ -673,24 +738,28 @@ mod tests {
     }
 
     #[test]
-    fn load_reads_an_empty_file_as_empty_and_says_why_a_file_is_not_json() {
+    fn parse_from_disk_reads_an_empty_file_as_empty_and_says_why_a_file_is_not_json() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        assert_eq!(load(&path), Ok(None), "missing file");
+        assert_eq!(parse_from_disk(&path), Ok(None), "missing file");
         for empty in ["", "  \n\t"] {
             std::fs::write(&path, empty).unwrap();
-            assert_eq!(load(&path), Ok(Some(Default::default())), "{empty:?}");
+            assert_eq!(
+                parse_from_disk(&path),
+                Ok(Some(Default::default())),
+                "{empty:?}"
+            );
         }
         std::fs::write(&path, "\u{feff}{}").unwrap();
-        let err = load(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err();
         assert!(err.contains("byte order mark"), "{err}");
         std::fs::write(&path, "{\n  // mine\n  \"deployments\": {}\n}").unwrap();
-        let err = load(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err();
         assert!(err.contains("holds a comment"), "{err}");
         std::fs::write(&path, r#"{"x": "https://x"}"#).unwrap();
-        assert!(load(&path).is_ok(), "a URL is no comment");
+        assert!(parse_from_disk(&path).is_ok(), "a URL is no comment");
         std::fs::write(&path, "{").unwrap();
-        let err = load(&path).unwrap_err();
+        let err = parse_from_disk(&path).unwrap_err();
         assert!(
             !err.contains("comment") && !err.contains("byte order"),
             "{err}"
@@ -757,7 +826,7 @@ mod tests {
         let personal = |key: &str| {
             format!(
                 "{} is never read from the repository's file; it is each person's own, in \
-                 ~/.aspect/config.json",
+                 ~/.aspect/config.json, so remove it here",
                 at(key)
             )
         };
@@ -770,6 +839,53 @@ mod tests {
             ]
         );
         assert!(unknown_settings(path, &object(r#"{"settings": 1}"#), false).is_empty());
+    }
+
+    /// A key under `"settings"` named by a key's last word, case aside,
+    /// or close to `theme`, is named with it; `deployments` is said to go
+    /// at the top level; and in a repository's file a flat name for a
+    /// personal setting is said to be never read there.
+    #[test]
+    fn a_key_directly_under_settings_finds_its_setting() {
+        let object = |text: &str| match serde_json::from_str(text).unwrap() {
+            serde_json::Value::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let path = Path::new("/r/.aspect/config.json");
+        let said = unknown_settings(
+            path,
+            &object(
+                r#"{"settings": {"name": "ansi", "Roles": {}, "silence": [], "thme": "ansi",
+                    "deployments": []}}"#,
+            ),
+            false,
+        );
+        let ends = [
+            r#""settings"."name" is not a setting; did you mean "settings"."theme"."name"?"#,
+            r#""settings"."Roles" is not a setting; did you mean "settings"."theme"."roles"?"#,
+            r#""settings"."silence" is not a setting; did you mean "settings"."tips"."silence"?"#,
+            r#""settings"."thme" is not a setting; did you mean "settings"."theme"?"#,
+            r#""settings"."deployments" is not a setting; deployments goes at the top level, where `aspect auth` keeps it"#,
+        ];
+        assert_eq!(said.len(), ends.len(), "{said:?}");
+        for (said, end) in said.iter().zip(ends) {
+            assert!(said.ends_with(end), "{said} / {end}");
+        }
+        let said = unknown_settings(
+            path,
+            &object(r#"{"settings": {"tui": "auto", "editor": "zed"}}"#),
+            true,
+        );
+        assert!(
+            said[0].ends_with(
+                r#""settings"."tui" is never read from the repository's file; it is each person's own, in ~/.aspect/config.json, so remove it here"#
+            ),
+            "{said:?}"
+        );
+        assert!(
+            said[1].ends_with(r#"did you mean "settings"."console"."editor"?"#),
+            "{said:?}"
+        );
     }
 
     /// Each snapshot read keeps its warnings until they are flushed.
@@ -874,7 +990,7 @@ mod tests {
         std::fs::write(&path, r#"{"settings": {"themes": [], "theme": "ansi"}}"#).unwrap();
         let keys = theme(&path).unwrap();
         assert!(
-            keys.warnings[0].contains(r#""settings"."themes": [] is not an object of themes"#),
+            keys.warnings[0].contains(r#""settings"."themes" is [], not an object of themes"#),
             "{keys:?}"
         );
         assert!(keys.themes.is_empty());
@@ -882,15 +998,20 @@ mod tests {
         std::fs::write(&path, r#"{"settings": {"theme": 5}}"#).unwrap();
         let keys = theme(&path).unwrap();
         assert_eq!(keys.theme, None);
-        assert!(keys.warnings[0].contains("5 is neither a theme name nor an object"));
+        assert!(keys.warnings[0].contains(
+            r#""settings"."theme" is 5, not a theme name, a family name or an object; ignoring it"#
+        ));
         std::fs::write(&path, r#"{"settings": 1}"#).unwrap();
         assert!(
             theme(&path)
                 .unwrap_err()
-                .contains(r#""settings" must be an object"#)
+                .contains(r#""settings" is 1, not an object"#)
         );
         std::fs::write(&path, "{").unwrap();
-        assert_eq!(theme(&path).unwrap_err(), load(&path).unwrap_err());
+        assert_eq!(
+            theme(&path).unwrap_err(),
+            parse_from_disk(&path).unwrap_err()
+        );
         std::fs::write(&path, " \n").unwrap();
         assert_eq!(theme(&path), Ok(ThemeKeys::default()), "only whitespace");
     }
@@ -923,12 +1044,12 @@ mod tests {
         assert!(
             theme_field(&bad, "name")
                 .unwrap_err()
-                .contains("must be a theme name")
+                .contains("is 5, not a theme name")
         );
         let nested = object(r#"{"settings": {"tips": 1}}"#);
         assert_eq!(
             setting(&nested, "tips.silence"),
-            Err(r#""settings"."tips" must be an object, got 1"#.into())
+            Err(r#""settings"."tips" is 1, not an object"#.into())
         );
     }
 }

@@ -293,7 +293,7 @@ fn an_invalid_user_value_warns_and_is_ignored() {
         .filter(|l| l.contains("WARNING") && l.contains("\"tips\""))
         .collect();
     assert_eq!(warnings.len(), 1, "warned once:\n{err}");
-    assert!(warnings[0].contains("home/.aspect/config.json"), "{err}");
+    assert!(warnings[0].contains("~/.aspect/config.json"), "{err}");
     assert!(
         err.lines()
             .any(|l| l.starts_with("tips.silence ") && l.ends_with(" [\"from-repo\"]")),
@@ -406,10 +406,10 @@ fn a_write_into_a_broken_file_fails_with_the_parse_error() {
     ] {
         let error = refused(&run(dir.path(), "cache", args), &args.join(" "));
         assert!(
-            error.contains("failed to parse") && error.contains("home/.aspect/config.json"),
+            error.contains("failed to parse ~/.aspect/config.json"),
             "{error}"
         );
-        assert!(error.ends_with("; not writing it"), "{error}");
+        assert!(error.ends_with("; nothing written"), "{error}");
         assert_eq!(
             std::fs::read_to_string(user_file(dir.path())).unwrap(),
             "{",
@@ -451,7 +451,7 @@ fn a_broken_file_warns_once() {
     let err = ok(&output, "settings show");
     let warnings: Vec<&str> = err
         .lines()
-        .filter(|l| l.contains("WARNING") && l.contains("home/.aspect/config.json"))
+        .filter(|l| l.contains("WARNING") && l.contains("~/.aspect/config.json"))
         .collect();
     assert_eq!(warnings.len(), 1, "warned once:\n{err}");
     assert!(warnings[0].contains("failed to parse"), "{err}");
@@ -621,6 +621,33 @@ fn a_key_no_reader_reads_is_warned_about_once() {
         4,
         "these alone; a top-level key is unsaid:\n{err}"
     );
+    // Piped, with colour off, before the task's own lines and its verdict.
+    let at = |err: &str, what: &str| {
+        err.find(what)
+            .unwrap_or_else(|| panic!("no {what:?} in:\n{err}"))
+    };
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "set", "console.tui", "auto"],
+    );
+    let err = ok(&output, "settings set");
+    assert!(
+        at(&err, "\"settings\".\"editor\" is not a setting") < at(&err, "Set console.tui"),
+        "{err}"
+    );
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "set", "console.tui", "aut"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    let warned = at(&err, "\"settings\".\"editor\" is not a setting");
+    assert!(
+        warned < at(&err, "ERROR:") && warned < at(&err, "Failed settings"),
+        "{err}"
+    );
 }
 
 /// `unset theme` over a `"theme"` no reader takes removes it, and says so.
@@ -715,7 +742,7 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
         (
             &["settings", "set", "themes", "{}"],
             "themes is an object, which set does not write: edit \"settings\".\"themes\" in \
-             ~/.aspect/config.json (see docs/themes.md)",
+             ~/.aspect/config.json; nothing written",
         ),
         (
             &["settings", "set", "theme.bazel_colors", "tool"],
@@ -772,10 +799,7 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
         err.contains("Set console.editor to \"none\" in the repository's .aspect/config.json."),
         "{err}"
     );
-    assert!(
-        err.contains("commit it to share the change with everyone"),
-        "{err}"
-    );
+    assert!(err.contains("to share it with everyone."), "{err}");
     let err = ok(
         &run(
             dir.path(),
@@ -1235,5 +1259,118 @@ fn repo_writes_without_a_writable_home() {
     assert_eq!(
         read_json(&dir.path().join(".aspect/config.json")),
         json!({"settings": {"console": {"editor": "none"}}})
+    );
+}
+
+/// A run reads each `config.json` once, however many of its readers ask
+/// (the console's editor, the TUI's mode, the theme with colour forced, the
+/// tips, `show`'s every setting): `ASPECT_DEBUG` says each read from disk.
+#[test]
+fn a_run_reads_each_config_json_once() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(r#"{"settings": {"console": {"editor": "zed"}}}"#),
+    );
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"console": {"editor": "zed", "tui": "off"}, "theme": "ansi",
+            "tips": {"silence": ["a"]}}}"#,
+    )
+    .unwrap();
+    for args in [&["settings", "show"][..], &["settings", "get", "theme"]] {
+        let output = run_env(
+            dir.path(),
+            "cache",
+            args,
+            &[
+                ("ASPECT_DEBUG", "1"),
+                ("CLICOLOR_FORCE", "1"),
+                ("TERM", "xterm-256color"),
+            ],
+        );
+        let err = ok(&output, &args.join(" "));
+        assert_eq!(
+            err.matches("config.json: read ~/.aspect/config.json")
+                .count(),
+            1,
+            "{args:?}, the user's file once:\n{err}"
+        );
+        assert_eq!(
+            err.matches("config.json: read ").count(),
+            2,
+            "{args:?}, the repository's once too:\n{err}"
+        );
+    }
+}
+
+/// An object setting's value is its sources' merged as the theme merges
+/// them: `theme.roles`' `dark` role by role across sources. `show` counts
+/// names, in each source's row too; a valid `auto` depth defers, not
+/// ignored; and an object no source sets is `(none)`, `get` saying so.
+#[test]
+fn show_merges_objects_as_the_theme_does() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        r#"
+def config(ctx):
+    ctx.theme.roles({"accent": 1}, appearance = "dark")
+"#,
+        None,
+    );
+    std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"theme": {"color_depth": "auto", "roles": {"dark": {"error": 2}, "info": 3}}}}"#,
+    )
+    .unwrap();
+    let doc = show_doc(dir.path(), &[], &[("TERM", "xterm-256color")]);
+    let roles = entry(&doc, "theme.roles");
+    assert_eq!(roles["kind"], "object");
+    assert_eq!(
+        roles["value"],
+        json!({"dark": {"accent": 1, "error": 2}, "info": 3}),
+        "{roles}"
+    );
+    assert_eq!(entry(&doc, "themes")["value"], json!({}));
+    let depth = entry(&doc, "theme.color_depth");
+    assert_eq!(depth["sources"][0]["defers"], "the terminal decides");
+    assert!(depth["sources"][0].get("ignored").is_none(), "{depth}");
+    let err = ok(
+        &run_env(
+            dir.path(),
+            "cache",
+            &["settings", "show"],
+            &[("TERM", "xterm-256color")],
+        ),
+        "settings show",
+    );
+    for said in [
+        "theme.roles         3 overrides: accent (dark), error (dark), info",
+        "user_config  2 overrides: error (dark), info",
+        "your ~/.aspect/config.json; auto: the terminal decides",
+        "themes              (none)",
+    ] {
+        assert!(err.contains(said), "{said}:\n{err}");
+    }
+    let output = run(dir.path(), "cache", &["settings", "get", "themes"]);
+    let err = ok(&output, "settings get themes");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    assert!(err.contains("not set anywhere"), "{err}");
+    let err = refused(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "remove", "theme.roles", "x"],
+        ),
+        "settings remove theme.roles",
+    );
+    assert_eq!(
+        err,
+        "ERROR: theme.roles is an object, which add and remove do not edit: edit \
+         \"settings\".\"theme\".\"roles\" in ~/.aspect/config.json; nothing written"
     );
 }

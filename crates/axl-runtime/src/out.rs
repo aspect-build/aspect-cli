@@ -1809,14 +1809,32 @@ pub(crate) fn parse_editor(
     value: &str,
     named_only: bool,
 ) -> Result<Option<bazel::console::links::LinkFormat>, String> {
+    use bazel::console::links::LinkFormat;
     if value == "auto" {
         return Ok(None);
     }
-    let format = bazel::console::links::LinkFormat::parse(value)?;
+    let editors = LinkFormat::ALIASES
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let named = format!("auto, none or an editor's name ({editors})");
+    let file = value == "file" || value == "kitty" || value.trim_start().starts_with("file:");
+    let format = LinkFormat::parse(value).map_err(|_| {
+        if file {
+            format!(
+                "{value:?} is not {named}: a file:// link has the system open the file, which \
+                 may run it"
+            )
+        } else if named_only {
+            format!("{value:?} is not {named}")
+        } else {
+            format!("{value:?} is not {named} or a URL template naming {{path}}")
+        }
+    })?;
     if named_only && !repository_may_choose(value, &format) {
         return Err(format!(
-            "a repository's config.json takes auto, none or an editor's name, \
-             not {value:?}; a URL template belongs in your own ~/.aspect/config.json"
+            "{value:?} is not {named}; a URL template belongs in your own ~/.aspect/config.json"
         ));
     }
     Ok(Some(format))
@@ -2425,7 +2443,10 @@ mod tests {
         )
         .unwrap();
         let warning = super::editor_link_format(&path, true).unwrap_err();
-        assert!(warning.contains("not \"myeditor://{path}\""), "{warning}");
+        assert!(
+            warning.contains("\"myeditor://{path}\" is not auto, none or an editor's name"),
+            "{warning}"
+        );
         assert!(warning.contains(&path.display().to_string()), "{warning}");
         assert!(
             super::editor_link_format(&path, false).is_ok(),

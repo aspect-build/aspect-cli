@@ -3,7 +3,7 @@
 │ ▸ TIP[disk-full] warning: the disk is 98% full                                                   │
 │   TIP[remote-miss] suggestion: 41% of actions missed the cache                                   │
 │                                                                                                  │
-│ s silences a tip for you · for everyone: --repo · aspect.build/go/cli-tips-silence               │
+│ s silence for you · for everyone: aspect settings add --repo · aspect.build/go/cli-tips-silence  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

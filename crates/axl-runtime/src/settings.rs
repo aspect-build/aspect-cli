@@ -262,8 +262,7 @@ pub(crate) fn parse(
         }
         Kind::Object => {
             return Err(format!(
-                "{} is an object, which set does not write: edit {} in ~/.aspect/config.json \
-                 (see docs/themes.md)",
+                "{} is an object, which set does not write: edit {} in ~/.aspect/config.json",
                 key.name,
                 crate::config_json::spelled(key.name)
             ));
@@ -292,7 +291,7 @@ fn check(
     match key.name {
         "console.editor" => match value.as_str() {
             Some(text) => crate::out::parse_editor(text, repo).map(|_| ()),
-            None => Err(format!("must be a string, got {value}")),
+            None => Err(format!("{value} is not a string")),
         },
         "console.tui" => crate::config_json::parse_tui(value)
             .map(|_| ())
@@ -306,18 +305,18 @@ fn check(
                 }
             }),
             Value::Object(theme) if crate::config_json::is_inline_theme(theme) => Ok(()),
-            _ => Err(format!("must be a theme or family name, got {value}")),
+            _ => Err(format!("{value} is not a theme or family name")),
         },
         "theme.appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
         "theme.bazel_colors" => aspect_theme::BazelColors::parse(value).map(|_| ()),
         "theme.color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
         "theme.roles" | "themes" => match value {
             Value::Object(_) => Ok(()),
-            _ => Err(format!("must be an object, got {value}")),
+            _ => Err(format!("{value} is not an object")),
         },
         crate::user_config::SILENCE => match value {
             Value::Array(_) => Ok(()),
-            _ => Err(format!("must be a list, got {value}")),
+            _ => Err(format!("{value} is not a list")),
         },
         _ => Err(format!("{} has no rules to check a value by", key.name)),
     }
@@ -363,6 +362,14 @@ pub(crate) fn library(user: Option<&Path>, axl: &crate::theme::AxlLayers) -> asp
 /// the one list, takes (`crate::user_config::valid_id`). Else why not, for
 /// the first that is not.
 pub(crate) fn check_items(key: &Key, items: &[String]) -> Result<(), String> {
+    if key.kind == Kind::Object {
+        return Err(format!(
+            "{} is an object, which add and remove do not edit: edit {} in \
+             ~/.aspect/config.json",
+            key.name,
+            crate::config_json::spelled(key.name)
+        ));
+    }
     if key.kind != Kind::List {
         return Err(format!(
             "{0} is not a list: set it with `aspect settings set {0} <value>`",
@@ -444,9 +451,9 @@ fn with_theme_field(
         ),
         Some(Value::Object(theme)) => theme.clone(),
         Some(other) => anyhow::bail!(
-            "{} {}: {other} is neither a theme name nor an object; nothing written",
+            "{} {}; nothing written",
             crate::config_json::tilde(path),
-            crate::config_json::spelled("theme")
+            crate::config_json::not_a_theme(other)
         ),
     };
     match value {
@@ -474,12 +481,24 @@ fn with_theme_field(
 /// not it may be written ([`checked_repo_write_path`]), else why there is
 /// none: the working directory is in no repository.
 pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
+    repo_path_for("writes")
+}
+
+/// [`repo_write_path`], its reason worded for `aspect settings path
+/// --repo`, which `--repo` names rather than writes.
+pub(crate) fn repo_named_path() -> Result<PathBuf, String> {
+    repo_path_for("names")
+}
+
+/// The repository's `.aspect/config.json`, else why there is none, saying
+/// what `--repo` (`verb`) does with it.
+fn repo_path_for(verb: &str) -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     crate::project_root::find_aspect_root(&cwd)
         .and_then(|_| crate::config_json::repo_path())
         .ok_or_else(|| {
             format!(
-                "--repo writes a repository's .aspect/config.json, but {} is not inside one (no \
+                "--repo {verb} a repository's .aspect/config.json, but {} is not inside one (no \
                  MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it \
                  from inside the repository, or drop --repo",
                 cwd.display()
@@ -616,9 +635,13 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                 "theme.roles" if !layer.roles.is_empty() => {
                     Some(Value::Object(layer.roles.clone()))
                 }
-                "themes" if !layer.themes.is_empty() => {
-                    Some(json!(layer.themes.keys().collect::<Vec<_>>()))
-                }
+                "themes" if !layer.themes.is_empty() => Some(Value::Object(
+                    layer
+                        .themes
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )),
                 _ => None,
             };
             if let Some(value) = value {
@@ -692,7 +715,8 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                     && source["value"] == "auto"
                     && source.get("ignored").is_none()
                 {
-                    source["ignored"] = json!("auto: the terminal decides");
+                    // `auto` is valid, and decides nothing: not ignored.
+                    source["defers"] = json!("the terminal decides");
                 }
             }
             let colorterm = (cx.var)("COLORTERM").filter(|v| !v.is_empty());
@@ -760,6 +784,29 @@ fn falls_back(sources: &mut [Value]) {
                 json!("below a theme name that cannot be had, so the default applies");
         }
     }
+}
+
+/// An object setting's value for this run, from its `sources` (highest
+/// first): `theme.roles`' overrides merged as the theme lays them
+/// (`aspect_theme::merged_roles`), `themes`' themes by name, a higher
+/// source's over a lower's. A source ignored, or not an object, adds none.
+pub(crate) fn merged(key: &Key, sources: &[Value]) -> Value {
+    let objects: Vec<&serde_json::Map<String, Value>> = sources
+        .iter()
+        .filter(|s| s.get("ignored").is_none())
+        .filter_map(|s| s["value"].as_object())
+        .rev()
+        .collect();
+    if key.name == "theme.roles" {
+        return Value::Object(aspect_theme::merged_roles(objects));
+    }
+    let mut out = serde_json::Map::new();
+    for object in objects {
+        for (name, value) in object {
+            out.insert(name.clone(), value.clone());
+        }
+    }
+    Value::Object(out)
 }
 
 /// A `config.json` source of a key.
@@ -1000,7 +1047,7 @@ mod tests {
             found[2]["ignored"]
                 .as_str()
                 .unwrap()
-                .contains("a repository's config.json"),
+                .contains("a URL template belongs in your own"),
             "{found:?}"
         );
         let (found, _) = sources(key("console.tui", false).unwrap(), &cx);
@@ -1261,7 +1308,7 @@ mod tests {
             found[0]["ignored"]
                 .as_str()
                 .unwrap()
-                .contains("must be a list")
+                .contains("is \"x\", not a list of tip ids")
         );
         assert_eq!(warnings.len(), 1);
     }
@@ -1348,7 +1395,7 @@ mod tests {
         assert_eq!(used[0]["source"], "default", "{found:?}");
         let ignored = |i: usize| found[i]["ignored"].as_str().unwrap();
         assert!(
-            ignored(0).starts_with("must be a theme or family name"),
+            ignored(0).starts_with("5 is not a theme or family name"),
             "{found:?}"
         );
         assert!(!ignored(0).contains("default"), "its own reason alone");
@@ -1598,7 +1645,8 @@ mod tests {
         };
         let found = used(&|name| (name == "TERM").then(|| "xterm-256color".to_owned()));
         assert_eq!(found[0]["source"], "user_config");
-        assert_eq!(found[0]["ignored"], "auto: the terminal decides");
+        assert_eq!(found[0]["defers"], "the terminal decides");
+        assert!(found[0].get("ignored").is_none(), "{found:?}");
         assert_eq!(
             (&found[1]["name"], &found[1]["value"]),
             (&json!("TERM"), &json!(256))

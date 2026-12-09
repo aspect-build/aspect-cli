@@ -964,7 +964,7 @@ pub struct Layer {
     /// Named in warnings: a file, and the key or call.
     pub source: String,
     /// Whether `source` is a `config.json`, whose keys a warning spells
-    /// under `"settings"."theme"` ([`Layer::label`]).
+    /// under `"settings"."theme"` ([`Layer::spelled`]).
     pub in_settings: bool,
     /// A theme or family name, or a theme object written in place.
     pub theme: Option<Value>,
@@ -982,7 +982,7 @@ impl Layer {
     /// `key` of this layer as a warning names it: `"roles"` in a
     /// `config.axl`'s `ctx.theme`, `"settings"."theme"."roles"` in a
     /// `config.json` (a key of the theme's own, `theme.roles`, as it is).
-    pub fn label(&self, key: &str) -> String {
+    pub fn spelled(&self, key: &str) -> String {
         if !self.in_settings {
             return format!("{} \"{key}\"", self.source);
         }
@@ -1018,7 +1018,7 @@ impl Layer {
             warnings: &mut Vec<String>,
         ) {
             let Some(v) = value else { return };
-            let warned = |e: String| format!("{}: {e}; ignoring it", layer.label(key));
+            let warned = |e: String| format!("{}: {e}; ignoring it", layer.spelled(key));
             if key.ends_with("appearance") {
                 match Appearance::parse_setting(v) {
                     Ok(a) => layer.appearance = Some(a),
@@ -1046,7 +1046,7 @@ impl Layer {
                             Value::String(_) => layer.theme = Some(v.clone()),
                             _ => warnings.push(format!(
                                 "{}: {v} is not a theme or family name; ignoring it",
-                                layer.label("theme.name")
+                                layer.spelled("theme.name")
                             )),
                         },
                         "appearance" => setting("theme.appearance", Some(v), &mut layer, warnings),
@@ -1057,21 +1057,18 @@ impl Layer {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
                                 "{}: {v} is not an object of roles; ignoring it",
-                                layer.label("theme.roles")
+                                layer.spelled("theme.roles")
                             )),
                         },
-                        other => warnings.push(format!(
-                            "{}: unknown key {other:?}; a selection takes name, appearance, \
-                             bazel_colors, color_depth and roles, and a theme written in place \
-                             needs \"extends\"",
-                            layer.label("theme")
-                        )),
+                        // `config.json`'s reader names a key it does not read,
+                        // with a "did you mean" (`crate::config_json`).
+                        _ => {}
                     }
                 }
             }
             Some(other) => warnings.push(format!(
-                "{}: {other} is neither a theme or family name nor an object; ignoring it",
-                layer.label("theme")
+                "{}: {other} is not a theme name, a family name or an object; ignoring it",
+                layer.spelled("theme")
             )),
         }
         layer
@@ -1121,7 +1118,7 @@ pub fn select(
         Some(name) => Some(("ASPECT_THEME".to_string(), Value::String(name.to_string()))),
         None => layers
             .iter()
-            .find_map(|l| l.theme.clone().map(|t| (l.label("theme"), t))),
+            .find_map(|l| l.theme.clone().map(|t| (l.spelled("theme"), t))),
     };
     let (mut theme, follow) = match named {
         None => library
@@ -1152,16 +1149,16 @@ pub fn select(
             Some(other) => {
                 theme.warnings.push(format!(
                     "{}: {other} is not an object of roles; ignoring it",
-                    layer.label(&format!("roles.{}", theme.appearance.name()))
+                    layer.spelled(&format!("roles.{}", theme.appearance.name()))
                 ));
                 Default::default()
             }
             None => Default::default(),
         };
         for (label, roles) in [
-            (layer.label("roles"), every),
+            (layer.spelled("roles"), every),
             (
-                layer.label(&format!("roles.{}", theme.appearance.name())),
+                layer.spelled(&format!("roles.{}", theme.appearance.name())),
                 own,
             ),
         ] {
@@ -1247,6 +1244,31 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
         Some(0) => Ok(Some(None)),
         _ => Err(err()),
     }
+}
+
+/// The role overrides of `layers`, the lowest first, as [`select`] lays
+/// them: each layer's on top of those below it, role by role, and `dark`
+/// and `light` each merged role by role on their own, so a higher layer's
+/// `dark` keeps a lower one's `dark` roles it does not set.
+pub fn merged_roles<'a>(
+    layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for roles in layers {
+        for (key, value) in roles {
+            match (key.as_str(), value, out.get_mut(key)) {
+                ("dark" | "light", Value::Object(bucket), Some(Value::Object(merged))) => {
+                    for (role, v) in bucket {
+                        merged.insert(role.clone(), v.clone());
+                    }
+                }
+                _ => {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `key`, dotted, as `config.json` holds it under `"settings"`:

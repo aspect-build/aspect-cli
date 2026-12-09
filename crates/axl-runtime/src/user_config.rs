@@ -89,8 +89,8 @@ fn update_warning(
         refuse(&target, &meta, None)?;
     }
     // From disk, never the run's snapshot: a concurrent edit is kept.
-    let mut object = crate::config_json::load(&target)
-        .map_err(|e| anyhow::anyhow!("{e}; not writing it"))?
+    let mut object = crate::config_json::parse_from_disk(&target)
+        .map_err(|e| anyhow::anyhow!("{e}; nothing written"))?
         .unwrap_or_default();
     if !change(&mut object)? {
         return Ok(false);
@@ -151,7 +151,9 @@ pub(crate) fn update_setting(
 ) -> anyhow::Result<bool> {
     update_locked_by(path, lock_of, |object| {
         let current = crate::config_json::setting(object, key)
-            .map_err(|e| anyhow::anyhow!("{} {e}; not writing it", path.display()))?
+            .map_err(|e| {
+                anyhow::anyhow!("{} {e}; nothing written", crate::config_json::tilde(path))
+            })?
             .cloned();
         let new = change(current.as_ref())?;
         if new == current {
@@ -214,15 +216,18 @@ fn remove(object: &mut Map<String, Value>, parts: &[&str]) {
 /// user's.
 fn refuse(path: &Path, meta: &fs::Metadata, uid: Option<u32>) -> anyhow::Result<()> {
     if meta.permissions().readonly() {
-        anyhow::bail!("{} is read-only; not writing it", path.display());
+        anyhow::bail!(
+            "{} is read-only; nothing written",
+            crate::config_json::tilde(path)
+        );
     }
     #[cfg(unix)]
     if let Some(uid) = uid {
         let owner = std::os::unix::fs::MetadataExt::uid(meta);
         if owner != uid {
             anyhow::bail!(
-                "{} is owned by another user (uid {owner}); not writing it",
-                path.display()
+                "{} is owned by another user (uid {owner}); nothing written",
+                crate::config_json::tilde(path)
             );
         }
     }
@@ -355,7 +360,8 @@ pub(crate) fn silence_of(
     object: &Map<String, Value>,
     path: &Path,
 ) -> Result<(Vec<String>, Vec<String>, bool), String> {
-    let (entries, set) = silence_list(object).map_err(|e| format!("{} {e}", path.display()))?;
+    let shown = crate::config_json::tilde(path);
+    let (entries, set) = silence_list(object).map_err(|e| format!("{shown} {e}"))?;
     let mut ids = Vec::new();
     let mut warnings = Vec::new();
     for entry in entries {
@@ -367,8 +373,7 @@ pub(crate) fn silence_of(
                     _ => "",
                 };
                 warnings.push(format!(
-                    "{} {} {entry} is not a tip id, so it silences nothing{hint}",
-                    path.display(),
+                    "{shown} {} {entry} is not a tip id, so it silences nothing{hint}",
                     crate::config_json::spelled(SILENCE)
                 ));
             }
@@ -430,7 +435,7 @@ fn silence_list(object: &Map<String, Value>) -> Result<(Vec<Value>, bool), Strin
         None => Ok((Vec::new(), false)),
         Some(Value::Array(entries)) => Ok((entries.clone(), true)),
         Some(other) => Err(format!(
-            "{} must be a list of tip ids, got {other}",
+            "{} is {other}, not a list of tip ids",
             crate::config_json::spelled(SILENCE)
         )),
     }
@@ -461,8 +466,8 @@ pub(crate) fn edit_list(
             None => Vec::new(),
             Some(Value::Array(list)) => list.clone(),
             Some(other) => anyhow::bail!(
-                "{} {} must be a list, got {other}; not writing it",
-                path.display(),
+                "{} {} is {other}, not a list; nothing written",
+                crate::config_json::tilde(path),
                 crate::config_json::spelled(key)
             ),
         };
@@ -529,11 +534,11 @@ mod tests {
         for (text, wanted) in [
             (
                 r#"{"settings": {"tips": ["a"]}}"#,
-                "\"settings\".\"tips\" must be an object",
+                "\"settings\".\"tips\" is [\"a\"], not an object",
             ),
             (
                 r#"{"settings": {"tips": {"silence": "a"}}}"#,
-                "must be a list of tip ids",
+                "is \"a\", not a list of tip ids",
             ),
             ("[]", "is not a JSON object"),
             ("{", "failed to parse"),
@@ -683,7 +688,7 @@ mod tests {
         ] {
             fs::write(&path, text).unwrap();
             let err = set_tip_silenced(&path, "a", true).unwrap_err().to_string();
-            assert!(err.contains("not writing it"), "{text}: {err}");
+            assert!(err.contains("nothing written"), "{text}: {err}");
             assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
         }
         assert!(set_tip_silenced(&path, "", true).is_err());
@@ -816,7 +821,10 @@ mod tests {
         ] {
             fs::write(&path, text).unwrap();
             let err = set_tip_silenced(&path, "b", true).unwrap_err().to_string();
-            assert!(err.contains(why) && err.contains("not writing it"), "{err}");
+            assert!(
+                err.contains(why) && err.contains("nothing written"),
+                "{err}"
+            );
             assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
         }
     }
@@ -945,7 +953,7 @@ mod tests {
             fs::write(&path, text).unwrap();
             let err = set_tip_silenced(&path, "a", true).unwrap_err().to_string();
             assert!(
-                err.contains("must be an object") && err.ends_with("not writing it"),
+                err.contains("not an object") && err.ends_with("nothing written"),
                 "{err}"
             );
             assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");

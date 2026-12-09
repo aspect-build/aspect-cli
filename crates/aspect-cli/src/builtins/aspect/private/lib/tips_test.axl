@@ -291,7 +291,7 @@ def _test_silence_tip_writes_the_users_file(ctx):
     _eq("nor silences it in the task", "l3" in silenced_tips(ctx), False)
     _eq("a bad id", "is not a tip id" in silence_tip(ctx, "a b", path = path), True)
     ctx.std.fs.write(path, "[]")
-    _eq("a file it cannot keep", "not writing it" in silence_tip(ctx, "x", path = path), True)
+    _eq("a file it cannot keep", "nothing written" in silence_tip(ctx, "x", path = path), True)
     _eq("left as it was", ctx.std.fs.read_to_string(path), "[]")
     _reset(ctx)
 

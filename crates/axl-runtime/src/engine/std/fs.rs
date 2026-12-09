@@ -775,6 +775,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: values::StringValue,
     ) -> anyhow::Result<NoneType> {
         io(fs::remove_dir_all(path.as_str()))?;
+        crate::config_json::forget(std::path::Path::new(path.as_str()));
         Ok(NoneType)
     }
 
@@ -906,6 +907,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
             .append(true)
             .open(path.as_str())
             .and_then(|mut f| f.write_all(content.as_str().as_bytes()));
+        crate::config_json::forget(std::path::Path::new(path.as_str()));
         Ok(result.is_ok())
     }
 

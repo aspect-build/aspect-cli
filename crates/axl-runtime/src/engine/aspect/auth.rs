@@ -5615,7 +5615,7 @@ mod tests {
             })
             .unwrap_err();
             assert!(
-                err.to_string().contains("not writing it"),
+                err.to_string().contains("nothing written"),
                 "{existing}: {err}"
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);

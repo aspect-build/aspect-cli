@@ -31,7 +31,7 @@ history = task_group(
 )
 
 settings = task_group(
-    description = "Your settings: editor, theme, TUI, silenced tips",
+    description = "Your settings: the console (editor, TUI), the theme, silenced tips",
     category = "cli",
 )
 

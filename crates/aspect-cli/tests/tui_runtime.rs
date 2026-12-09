@@ -2865,7 +2865,7 @@ plain = task(implementation = _impl, summary = "x")
         r#"{"settings": {"console": {"tui": "always"}, "editr": 1}}"#,
     )
     .expect("config.json");
-    const WARNING: &str = r#""tui" must be "off" or "auto""#;
+    const WARNING: &str = r#""tui" is "always", not off or auto"#;
     const UNKNOWN: &str = r#""settings"."editr" is not a setting"#;
     let output = cli(dir.path()).arg("plain").output().expect("aspect plain");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2881,7 +2881,7 @@ plain = task(implementation = _impl, summary = "x")
         serde_json::Value::Array(got)
     );
     assert!(
-        !said.contains(r#"must be \"off\""#)
+        !said.contains(r#"not off or auto"#)
             && !said.contains(WARNING)
             && !said.contains("is not a setting"),
         "{said}"

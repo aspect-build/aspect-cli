@@ -93,7 +93,7 @@ fn theme_warnings_print_when_the_run_ends_early() {
     assert!(!output.status.success(), "{output:?}");
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"settings\".\"theme\"")
+        err.matches("~/.aspect/config.json \"settings\".\"theme\"")
             .count(),
         1,
         "{err:?}"
@@ -104,7 +104,9 @@ fn theme_warnings_print_when_the_run_ends_early() {
 /// resolves, and a key no reader reads warns once it has: each once, and
 /// the run ends, on a terminal's environment and on CI's. Reading
 /// `config.json` asks for no theme (a reader that printed from there once
-/// waited forever on the theme it was resolving).
+/// waited forever on the theme it was resolving). With colour off, the
+/// theme reads no `config.json`, and the key no reader reads still warns
+/// once.
 #[test]
 fn config_warnings_with_colour_forced_end_and_print_once() {
     let config =
@@ -117,12 +119,23 @@ fn config_warnings_with_colour_forced_end_and_print_once() {
         assert!(output.status.success(), "{vars:?}: {output:?}");
         let err = text(&output.stderr);
         for said in [
-            r#"theme: ~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+            r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
             r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
         ] {
             assert_eq!(err.matches(said).count(), 1, "{vars:?} {said}: {err:?}");
         }
         assert!(err.contains("\x1b["), "coloured: {err:?}");
+    }
+    for vars in [
+        &[("NO_COLOR", "1")][..],
+        &[("NO_COLOR", "1"), ("BUILDKITE", "true"), ("CI", "true")],
+    ] {
+        let output = aspect(&["version"], "", &[], Some(config), vars);
+        assert!(output.status.success(), "{vars:?}: {output:?}");
+        let err = text(&output.stderr);
+        let said = r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#;
+        assert_eq!(err.matches(said).count(), 1, "{vars:?}: {err:?}");
+        assert!(!err.contains("\x1b["), "plain: {err:?}");
     }
 }
 
@@ -207,13 +220,13 @@ fn a_bad_theme_warns_once_and_falls_back() {
     );
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"settings\".\"theme\"")
+        err.matches("~/.aspect/config.json \"settings\".\"theme\"")
             .count(),
         1,
         "{err:?}"
     );
     assert!(
-        err.contains("\x1b[1;38;5;221mWARNING\x1b[0m: theme:"),
+        err.contains("\x1b[1;38;5;221mWARNING\x1b[0m: ~/.aspect/config.json"),
         "{err:?}"
     );
     assert!(

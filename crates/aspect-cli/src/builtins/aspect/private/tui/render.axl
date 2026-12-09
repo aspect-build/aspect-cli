@@ -787,14 +787,12 @@ def tips_lines(state: dict, width: int) -> list:
     return out
 
 def _tips_footer(width: int) -> str:
-    """The Tips tab's last line, how to silence a tip: `s` for you, then
-    `--repo` in the repository's `.aspect/config.json` for everyone, as the
-    CLI's hint says (`aspect settings add --repo tips.silence <id>`), then
-    the docs, the last part dropped
-    while the line is wider than `width`. It is never cut mid-word while
-    the first part fits, on a screen 28 columns wide or more; the TUI opens
-    only at 40 or more."""
-    parts = ["s silences a tip for you", "for everyone: --repo", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
+    """The Tips tab's last line, how to silence a tip: `s` for you, then the
+    CLI's command for everyone (`aspect settings add --repo`, as the hint
+    gives it whole), then the docs, the last part dropped while the line is
+    wider than `width`. It is never cut mid-word while the first part fits,
+    on a screen 28 columns wide or more; the TUI opens only at 40 or more."""
+    parts = ["s silence for you", "for everyone: aspect settings add --repo", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
     for n in range(len(parts), 1, -1):
         line = " · ".join(parts[:n])
         if term_text.text_width(line) <= width:

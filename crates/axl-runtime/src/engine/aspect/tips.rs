@@ -104,8 +104,8 @@ fn tips_methods(registry: &mut MethodsBuilder) {
 
     /// Add `id` (one id, or a list) to the `tips.silence` setting of the
     /// user's `~/.aspect/config.json` (or the file at `path`) in one write,
-    /// under `"settings"`, its top-level copy dropped, creating the file when
-    /// missing, under a lock and atomically, every other key kept.
+    /// under `"settings"`, creating the file when missing, under a lock and
+    /// atomically, every other key kept.
     /// `None` when done, already silenced included; else why not, as a
     /// string, and nothing written (one bad id writes none).
     fn silence<'v>(

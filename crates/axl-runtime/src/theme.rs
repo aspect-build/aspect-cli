@@ -38,7 +38,7 @@
 //! Problems with any of it are warnings naming their source, each printed
 //! once; none fails a run.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
@@ -417,26 +417,18 @@ pub fn shown(env: &crate::engine::store::Env, show_colour: Option<bool>) -> Arc<
 const WHOLE_FILE: &str = "\u{1}config.json\u{1}";
 
 /// Print each of `warnings` that has not been printed yet, styled with
-/// `palette`, not the process's: this runs while that is being resolved. One
-/// about the whole `config.json` ([`WHOLE_FILE`]) is as the file's other
-/// readers print it, once among them (`crate::config_json::not_yet_warned`).
+/// `palette`, not the process's: this runs while that is being resolved.
+/// Each is printed once a run among every reader of the files it names
+/// (`crate::config_json::not_yet_warned`), so one the settings' own
+/// readers word alike (the whole file's, [`WHOLE_FILE`], or a `"theme"`
+/// of no shape a reader takes) shows once.
 fn warn_once(palette: &Palette, warnings: Vec<String>) {
-    static PRINTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let Ok(mut printed) = PRINTED.lock() else {
-        return;
-    };
-    let printed = printed.get_or_insert_with(HashSet::new);
     let palette = crate::color::console_supports_color().then_some(palette);
     for w in warnings {
-        if !printed.insert(w.clone()) {
-            continue;
+        let text = w.strip_prefix(WHOLE_FILE).unwrap_or(&w);
+        if crate::config_json::not_yet_warned(text) {
+            crate::diag::emit_with(crate::diag::Severity::Warning, palette, text);
         }
-        let text = match w.strip_prefix(WHOLE_FILE) {
-            Some(w) if crate::config_json::not_yet_warned(w) => w.to_owned(),
-            Some(_) => continue,
-            None => format!("theme: {w}"),
-        };
-        crate::diag::emit_with(crate::diag::Severity::Warning, palette, &text);
     }
 }
 
