@@ -326,7 +326,7 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
     );
     assert!(
         stderr.contains(
-            "TIP[tips-hint] note: Silence a tip for yourself with `aspect settings add tips.silence server-crash`, or for everyone with `--repo`; see https://aspect.build/go/cli-tips-silence"
+            "TIP[tips-hint] note: Silence tip `server-crash` for yourself with `aspect settings add tips.silence server-crash`, or for everyone with `aspect settings add --repo tips.silence server-crash`; see https://aspect.build/go/cli-tips-silence"
         ),
         "the hint, naming the tip shown:\n{stderr}"
     );

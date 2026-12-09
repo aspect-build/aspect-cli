@@ -206,7 +206,7 @@ fn settings_inherit_unless_the_child_sets_them() {
     assert_eq!(bad.bazel_colors, Some(BazelColors::Theme), "_base's");
     assert_eq!(bad.warnings.len(), 2, "{:?}", bad.warnings);
     assert!(
-        bad.warnings[0].contains("\"theme\" or \"bazel\""),
+        bad.warnings[0].contains("\"bazel_colors\": \"off\" is neither theme nor bazel"),
         "{:?}",
         bad.warnings
     );
@@ -803,7 +803,7 @@ fn overrides_by_appearance_and_on_an_unknown_background() {
         &mut || DARK,
     );
     assert!(
-        bad.warnings[0].contains("\"roles.dark\" must be an object"),
+        bad.warnings[0].contains("\"roles.dark\": \"red\" is not an object of roles"),
         "{:?}",
         bad.warnings
     );
@@ -865,7 +865,7 @@ fn config_json_layers_in_every_shape() {
     let mut warnings = Vec::new();
     let from = |theme: Value, warnings: &mut Vec<String>| {
         Layer::from_config_json(
-            "~/.aspect/config.json \"settings\"",
+            "~/.aspect/config.json",
             Some(&theme),
             BTreeMap::new(),
             warnings,
@@ -895,12 +895,18 @@ fn config_json_layers_in_every_shape() {
         &mut warnings,
     );
     assert_eq!(warnings.len(), 5, "{warnings:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|w| w.starts_with("~/.aspect/config.json \"settings\" \"")),
-        "{warnings:?}"
-    );
+    for said in [
+        r#"~/.aspect/config.json "settings"."theme"."name": 3 is not a theme or family name"#,
+        r#"~/.aspect/config.json "settings"."theme"."roles": [] is not an object of roles"#,
+        r#"~/.aspect/config.json "settings"."theme": unknown key "colour"; a selection takes name, appearance, bazel_colors, color_depth and roles"#,
+        r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+        r#"~/.aspect/config.json "settings"."theme"."bazel_colors": "x" is neither theme nor bazel; ignoring it"#,
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.starts_with(said)),
+            "{said}: {warnings:?}"
+        );
+    }
 }
 
 #[test]

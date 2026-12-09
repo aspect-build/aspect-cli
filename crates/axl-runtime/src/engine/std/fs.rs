@@ -484,7 +484,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] from: values::StringValue,
         #[starlark(require = pos)] to: values::StringValue,
     ) -> anyhow::Result<u64> {
-        Ok(io(fs::copy(from.as_str(), to.as_str()))?)
+        let copied = io(fs::copy(from.as_str(), to.as_str()))?;
+        crate::config_json::forget(std::path::Path::new(to.as_str()));
+        Ok(copied)
     }
 
     /// Creates a new, empty directory at the provided path.
@@ -790,6 +792,7 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: values::StringValue,
     ) -> anyhow::Result<NoneType> {
         io(fs::remove_file(path.as_str()))?;
+        crate::config_json::forget(std::path::Path::new(path.as_str()));
         Ok(NoneType)
     }
 
@@ -807,6 +810,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] to: values::StringValue,
     ) -> anyhow::Result<NoneType> {
         io(fs::rename(from.as_str(), to.as_str()))?;
+        for path in [from.as_str(), to.as_str()] {
+            crate::config_json::forget(std::path::Path::new(path));
+        }
         Ok(NoneType)
     }
 
@@ -871,6 +877,9 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] content: values::StringValue,
     ) -> anyhow::Result<NoneType> {
         io(fs::write(path.as_str(), content.as_str()))?;
+        // A `config.json` this run has read is read again: the run sees
+        // its own writes (`crate::config_json`).
+        crate::config_json::forget(std::path::Path::new(path.as_str()));
         Ok(NoneType)
     }
 

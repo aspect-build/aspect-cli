@@ -2,8 +2,8 @@
 //! `"settings"` in the user's `~/.aspect/config.json`, or with `--repo` the
 //! repository's `.aspect/config.json`), what it refuses, where `show` says a
 //! setting comes from (the `config.json` files under `"settings"`, a
-//! `config.axl`, the environment, a flag, the default), what a setting left
-//! at the top level warns, and that concurrent writers lose nothing.
+//! `config.axl`, the environment, a flag, the default), that a top-level
+//! key is not read, and that concurrent writers lose nothing.
 //!
 //! Each test builds its own repository and `$HOME` in a temp folder, so the
 //! developer's real home is never read or written.
@@ -581,87 +581,51 @@ fn set_writes_under_settings_and_leaves_the_top_level_alone() {
     );
 }
 
-/// Each setting at the top level of a `config.json` is ignored with one
-/// warning per key and file, on stderr, naming the command that sets it
-/// under `"settings"` (or to move it, for an object); `deployments` and a
-/// key the CLI does not know are left alone, and the JSON on stdout is
-/// unchanged.
+/// Reading `config.json` takes no theme while the theme is being resolved:
+/// with colour forced on, a theme value its reader refuses is warned about
+/// once, and the run ends (it once waited forever on itself).
 #[test]
-fn a_top_level_setting_warns_once_in_each_file() {
+fn a_bad_theme_value_with_colour_forced_warns_once_and_ends() {
     let dir = tempfile::tempdir().unwrap();
-    repo(
-        dir.path(),
-        "",
-        Some(r#"{"editor": "zed", "tips": {"silence": ["r"]}}"#),
-    );
+    repo(dir.path(), "", None);
     std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
     std::fs::write(
         user_file(dir.path()),
-        r#"{"deployments": {}, "mine": 1, "tui": "auto", "theme": "ansi",
-            "appearance": "dark", "color_depth": 256, "bazel": "tool",
-            "themes": {}, "tips": {"silence": ["u"]}}"#,
+        r#"{"tui": "auto", "settings": {"theme": {"appearance": "dim"}}}"#,
     )
     .unwrap();
-    let output = run(dir.path(), "cache", &["settings", "show", "--output=json"]);
-    let err = ok(&output, "settings show");
-    let doc: Value = serde_json::from_slice(&output.stdout).expect("stdout is the JSON alone");
-    assert_eq!(entry(&doc, "console.tui")["value"], "off", "not read");
-    assert_eq!(entry(&doc, "tips.silence")["value"], json!([]), "not read");
-    let warned = |file: &str, line: &str| {
-        let found: Vec<&str> = err
-            .lines()
-            .filter(|l| l.contains(file) && l.contains(line))
-            .collect();
-        assert_eq!(found.len(), 1, "{file}: {line}, once:\n{err}");
-    };
-    let user = "~/.aspect/config.json: ";
-    for (old, how) in [
-        ("tui", "Move it with aspect settings set console.tui auto."),
-        ("theme", "Move it with aspect settings set theme.name ansi."),
-        (
-            "appearance",
-            "Move it with aspect settings set theme.appearance dark.",
-        ),
-        (
-            "color_depth",
-            "Move it with aspect settings set theme.color_depth 256.",
-        ),
-        (
-            "bazel",
-            "Move it with aspect settings set theme.bazel_colors bazel.",
-        ),
-        ("themes", "Move it under \"settings\"."),
-        ("tips", "Move it under \"settings\"."),
-    ] {
-        warned(
-            user,
-            &format!(
-                "\"{old}\" at the top level is ignored; settings live under \"settings\". {how}"
-            ),
-        );
+    let mut child = Command::new(aspect_cli())
+        .arg("version")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("HOME", dir.path().join("home"))
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("CLICOLOR_FORCE", "1")
+        .env("TERM", "xterm-256color")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("aspect version");
+    // Bounded: a hang fails the test rather than the suite.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().expect("wait").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("aspect version did not end within 60s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // The repository's file, named by its path: its own warnings, once.
-    let repo = |old: &str| -> Vec<&str> {
-        err.lines()
-            .filter(|l| {
-                l.contains(&format!("\"{old}\" at the top level is ignored")) && !l.contains(user)
-            })
-            .collect()
-    };
-    assert_eq!(repo("editor").len(), 1, "{err}");
+    let output = child.wait_with_output().expect("output");
+    assert!(output.status.success(), "{output:?}");
+    let err = String::from_utf8_lossy(&output.stderr);
+    let said = r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#;
+    assert_eq!(err.matches(said).count(), 1, "{err}");
     assert!(
-        repo("editor")[0].contains(".aspect/config.json: ")
-            && repo("editor")[0].contains("aspect settings set console.editor zed"),
-        "{err}"
+        !err.contains("\"tui\""),
+        "a top-level key is unknown, unsaid: {err}"
     );
-    assert_eq!(repo("tips").len(), 1, "{err}");
-    for quiet in [
-        "\"deployments\" at the top level",
-        "\"mine\" at the top level",
-    ] {
-        assert!(!err.contains(quiet), "{quiet}:\n{err}");
-    }
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("top level"));
 }
 
 /// An earlier build's name for a setting, typed as a key, names the
@@ -719,7 +683,7 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
         ),
         (
             &["settings", "set", "theme.appearance", "dim"],
-            "\"appearance\" is \"auto\", \"light\" or \"dark\"",
+            "theme.appearance: \"dim\" is not auto, light or dark; nothing written",
         ),
         (
             &["settings", "set", "theme", "colorblnd"],
@@ -729,18 +693,26 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
             &["settings", "set", "tips.silence", "x"],
             "tips.silence is a list: add to it with `aspect settings add tips.silence <value>`",
         ),
-        (&["settings", "set", "themes", "{}"], "themes is an object"),
+        (
+            &["settings", "set", "themes", "{}"],
+            "themes is an object, which set does not write: edit \"settings\".\"themes\" in \
+             ~/.aspect/config.json (see docs/themes.md)",
+        ),
+        (
+            &["settings", "set", "theme.bazel_colors", "tool"],
+            "theme.bazel_colors: \"tool\" is neither theme nor bazel; nothing written",
+        ),
         (
             &["settings", "set", "theme.roles", "{}"],
             "theme.roles is an object",
         ),
         (
             &["settings", "add", "console.editor", "x"],
-            "console.editor is no list: set it with `aspect settings set console.editor <value>`",
+            "console.editor is not a list: set it with `aspect settings set console.editor <value>`",
         ),
         (
             &["settings", "set", "deployments", "x"],
-            "deployments is no setting",
+            "deployments is not a setting",
         ),
         (
             &["settings", "get", "thme"],
@@ -818,11 +790,12 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
     for (args, wanted) in [
         (
             &["settings", "set", "--repo", "console.tui", "auto"][..],
-            "console.tui is yours alone; drop --repo",
+            "console.tui is a personal setting, which the repository's .aspect/config.json does \
+             not hold; drop --repo to set it in your ~/.aspect/config.json",
         ),
         (
             &["settings", "set", "--repo", "theme", "ansi"],
-            "theme is yours alone; drop --repo",
+            "theme is a personal setting",
         ),
         (
             &[
@@ -935,7 +908,11 @@ fn repo_outside_a_repository_fails() {
     ] {
         let output = run_in(&cwd, &home, &dir.path().join("cache"), args, &[]);
         let error = refused(&output, &args.join(" "));
-        assert!(error.contains("is in none"), "{}: {error}", args.join(" "));
+        assert!(
+            error.contains("is not inside one") && error.contains("or drop --repo"),
+            "{}: {error}",
+            args.join(" ")
+        );
     }
     assert!(!cwd.join(".aspect").exists(), "nothing written");
     let output = run_in(

@@ -20,7 +20,7 @@
 //!
 //! [`update_setting`] writes one setting under `"settings"`, where every
 //! setting lives (`crate::config_json::setting`); [`edit_list`] edits a
-//! list one there. Where no lock can be taken, or the folder of another
+//! list setting there. Where no lock can be taken, or the folder of another
 //! file's lock cannot be made (a repository's file under the user's lock),
 //! the write goes on without it, with the warning; for the user's own file,
 //! a folder that cannot be made is an error.
@@ -56,7 +56,7 @@ pub(crate) fn update_locked_by(
     change: impl FnOnce(&mut Map<String, Value>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
     update_warning(path, lock_of, change, |w| {
-        if crate::config_json::first_time(w) {
+        if crate::config_json::not_yet_warned(w) {
             crate::diag::warn(w)
         }
     })
@@ -88,7 +88,8 @@ fn update_warning(
     if let Ok(meta) = fs::metadata(&target) {
         refuse(&target, &meta, None)?;
     }
-    let mut object = crate::config_json::object(&target)
+    // From disk, never the run's snapshot: a concurrent edit is kept.
+    let mut object = crate::config_json::load(&target)
         .map_err(|e| anyhow::anyhow!("{e}; not writing it"))?
         .unwrap_or_default();
     if !change(&mut object)? {
@@ -98,6 +99,9 @@ fn update_warning(
         .map_err(|e| anyhow::anyhow!("failed to serialize {}: {e}", target.display()))?
         + "\n";
     replace(&target, text.as_bytes())?;
+    for written in [path, target.as_path()] {
+        crate::config_json::replace_snapshot(written, &object);
+    }
     if let Some(e) = unlocked {
         warn(&format!(
             "cannot lock {} ({e}), so {} was written without a lock; a concurrent change may be lost",
@@ -336,10 +340,10 @@ pub(crate) fn path_or_user(path: Option<&str>) -> anyhow::Result<PathBuf> {
 /// (`crate::config_json::setting`), and a warning naming the file for each
 /// entry that is not a tip id ([`valid_id`]), which is left out, the rest
 /// kept. Empty when the file or a key is missing, else an error naming the
-/// file: the file's own (`crate::config_json::object`), or that a step on
+/// file: the file's own (`crate::config_json::snapshot`), or that a step on
 /// the way is not an object or `silence` not a list.
 pub(crate) fn read_silence(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    let Some(object) = crate::config_json::object(path)? else {
+    let Some(object) = crate::config_json::snapshot(path)? else {
         return Ok(Default::default());
     };
     silence_of(&object, path).map(|(ids, warnings, _)| (ids, warnings))

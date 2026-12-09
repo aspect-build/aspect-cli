@@ -1747,7 +1747,7 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
             let user = crate::config_json::user_path().ok();
             let repo = crate::config_json::repo_path();
             layered_editor(user.as_deref(), repo.as_deref(), |w| {
-                if crate::config_json::first_time(w) {
+                if crate::config_json::not_yet_warned(w) {
                     crate::diag::warn(w)
                 }
             })
@@ -1781,7 +1781,7 @@ pub(crate) fn layered_editor(
 /// the file or the key is missing, else a format or `None` for `auto`, or a
 /// warning naming the file when the file is unreadable or not a JSON object
 /// (worded as every reader of the file words it, see
-/// `crate::config_json::object`) or the value is not one [`parse_editor`]
+/// `crate::config_json::snapshot`) or the value is not one [`parse_editor`]
 /// takes.
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
@@ -1800,7 +1800,7 @@ pub(crate) fn editor_link_format(
     })
 }
 
-/// An `console.editor` value: `auto` (`None`), else a format (`file` and every
+/// A `console.editor` value: `auto` (`None`), else a format (`file` and every
 /// `file://` one are not). With `named_only`, for a repository's
 /// `config.json`, an editor's name, `auto` or `none` only, never a URL
 /// template, so a cloned repository's data cannot make a click open any

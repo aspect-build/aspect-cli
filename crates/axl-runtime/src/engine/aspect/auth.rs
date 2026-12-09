@@ -467,11 +467,11 @@ fn config_path() -> anyhow::Result<PathBuf> {
 }
 
 /// The `deployments` of the `config.json` at `path`: none for a missing or
-/// empty file. Read through [`crate::config_json::object`], so a file it
+/// empty file. Read through [`crate::config_json::snapshot`], so a file it
 /// refuses (a byte order mark, a comment, not an object) is refused here
 /// with the same reason.
 fn load_config_file(path: &PathBuf) -> anyhow::Result<Vec<Deployment>> {
-    let Some(object) = crate::config_json::object(path).map_err(|e| anyhow::anyhow!(e))? else {
+    let Some(object) = crate::config_json::snapshot(path).map_err(|e| anyhow::anyhow!(e))? else {
         return Ok(Vec::new());
     };
     let cfg: DeploymentsConfig = serde_json::from_value(serde_json::Value::Object(object))

@@ -345,8 +345,7 @@ your own choice is the `console.editor` setting in `~/.aspect/config.json`
 team default of `console.editor` in the repository's `.aspect/config.json`
 (`aspect settings set --repo console.editor cursor`: an editor's name,
 `auto` or `none` there, never a URL template, so a cloned repository
-cannot make a click open a scheme of its choosing),
-which beats
+cannot make a click open a scheme of its choosing), which beats
 `ctx.features[Console].args.file_hyperlink_format = "cursor"` in any
 `config.axl`: the repository's, as below, or your own `~/.aspect/config.axl`.
 By default, your editor at the line, the one whose terminal this is, else the
@@ -646,11 +645,11 @@ Console = feature(
                           "the one $VISUAL or $EDITOR starts, else the first installed of cursor, code, " +
                           "code-insiders, zed, codium, idea, mvim and mate (its command on PATH, or on macOS " +
                           "its app in /Applications or ~/Applications), else `none`. ASPECT_FILE_HYPERLINK_FORMAT and " +
-                          "the \"editor\" setting of the user's ~/.aspect/config.json and of the repository's " +
-                          ".aspect/config.json (`aspect settings set [--repo] editor <value>`) take the same values; the command line beats " +
-                          "ASPECT_FILE_HYPERLINK_FORMAT, which beats the user's \"editor\", which beats the " +
+                          "the console.editor setting of the user's ~/.aspect/config.json and of the repository's " +
+                          ".aspect/config.json (`aspect settings set [--repo] console.editor <value>`) take the same values; the command line beats " +
+                          "ASPECT_FILE_HYPERLINK_FORMAT, which beats the user's console.editor, which beats the " +
                           "repository's (an editor's name, auto or none only, never a URL template), which beats any config.axl (the repository's or ~/.aspect/config.axl), " +
-                          "and these are what config.axl's own lines follow. An invalid \"editor\" is a warning " +
+                          "and these are what config.axl's own lines follow. An invalid console.editor is a warning " +
                           "naming its file and is ignored, so the next decides. A directory, a binary file, and anything under /bin, /sbin, /usr/bin and " +
                           "the system's other directories never link. In Terminal.app, " +
                           "which shows no such link, the link's URL is written after the path and its line, " +

@@ -812,7 +812,8 @@ Each writer checks the value by its reader's rules, writes it under
 `theme.name` for `set`, and the whole theme for `unset`; a theme with its
 name alone is written as the string `"theme": "<name>"`. Read a setting
 through `sources`, never by opening the file: only `"settings"` is read,
-and a key at the top level is ignored with a warning.
+once a run (a long-running task does not see a hand edit until it
+restarts, though it sees its own writes).
 `sources("tips.silence")` gives the `config.json` files' lists alone: the
 ids a `config.axl` (`ctx.features[Tips].args.silence`) or `--tips:silence`
 adds are the `Tips` feature's, which `aspect settings show` lists beside

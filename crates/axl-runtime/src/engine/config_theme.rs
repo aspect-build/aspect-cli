@@ -107,13 +107,17 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
             if let Some(a) = appearance.into_option() {
                 match aspect_theme::Appearance::parse_setting(&text(a)) {
                     Ok(a) => layer.appearance = Some(a),
-                    Err(e) => crate::diag::warn(&format!("theme: {source}: {e}; ignoring it")),
+                    Err(e) => {
+                        crate::diag::warn(&format!("theme: {source} appearance: {e}; ignoring it"))
+                    }
                 }
             }
             if let Some(b) = bazel_colors.into_option() {
                 match aspect_theme::BazelColors::parse(&text(b)) {
                     Ok(b) => layer.bazel_colors = Some(b),
-                    Err(e) => crate::diag::warn(&format!("theme: {source}: {e}; ignoring it")),
+                    Err(e) => crate::diag::warn(&format!(
+                        "theme: {source} bazel_colors: {e}; ignoring it"
+                    )),
                 }
             }
         })?;

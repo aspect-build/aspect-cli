@@ -409,13 +409,13 @@ pub fn shown(env: &crate::engine::store::Env, show_colour: Option<bool>) -> Arc<
 }
 
 /// Marks a warning about the user's `config.json` as a whole, worded as
-/// every reader of the file words it (`crate::config_json::object`).
+/// every reader of the file words it (`crate::config_json::snapshot`).
 const WHOLE_FILE: &str = "\u{1}config.json\u{1}";
 
 /// Print each of `warnings` that has not been printed yet, styled with
 /// `palette`, not the process's: this runs while that is being resolved. One
 /// about the whole `config.json` ([`WHOLE_FILE`]) is as the file's other
-/// readers print it, once among them (`crate::config_json::first_time`).
+/// readers print it, once among them (`crate::config_json::not_yet_warned`).
 fn warn_once(palette: &Palette, warnings: Vec<String>) {
     static PRINTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let Ok(mut printed) = PRINTED.lock() else {
@@ -428,7 +428,7 @@ fn warn_once(palette: &Palette, warnings: Vec<String>) {
             continue;
         }
         let text = match w.strip_prefix(WHOLE_FILE) {
-            Some(w) if crate::config_json::first_time(w) => w.to_owned(),
+            Some(w) if crate::config_json::not_yet_warned(w) => w.to_owned(),
             Some(_) => continue,
             None => format!("theme: {w}"),
         };
@@ -471,7 +471,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         return (palette, Vec::new());
     }
     let mut warnings = Vec::new();
-    const SOURCE: &str = "~/.aspect/config.json \"settings\"";
+    const SOURCE: &str = "~/.aspect/config.json";
     let keys = match &inputs.home {
         Some(home) => crate::config_json::theme(&home.join(".aspect").join("config.json"))
             .unwrap_or_else(|e| {
@@ -483,7 +483,12 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     warnings.extend(keys.warnings.iter().cloned());
     let color_depth = keys.color_depth.as_ref().and_then(|v| {
         aspect_theme::parse_depth(v)
-            .map_err(|e| warnings.push(format!("{SOURCE} {e}; ignoring it")))
+            .map_err(|e| {
+                warnings.push(format!(
+                    "{SOURCE} {}: {e}; ignoring it",
+                    aspect_theme::spelled_setting("theme.color_depth")
+                ))
+            })
             .ok()
     });
     let user_json =

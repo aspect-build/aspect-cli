@@ -885,7 +885,7 @@ def _test_terminal_format(_):
     _eq("more", terminal_more_line("x", TIP_WARNING, "T", 3), "TIP[x] 🟡 warning: 3 more; the last: T")
     _eq("now", terminal_now_line("x", TIP_INFO, "T"), "TIP[x] 💬 note: now: T")
     _eq("hint", [ansi.strip(l) for l in terminal_hint_lines(id = "remote-miss")], [
-        "TIP[tips-hint] 💬 note: Silence a tip for yourself with `aspect settings add tips.silence remote-miss`, or for everyone with `--repo`; see https://aspect.build/go/cli-tips-silence",
+        "TIP[tips-hint] 💬 note: Silence tip `remote-miss` for yourself with `aspect settings add tips.silence remote-miss`, or for everyone with `aspect settings add --repo tips.silence remote-miss`; see https://aspect.build/go/cli-tips-silence",
     ])
     _eq("hint, no id given: its own", "`aspect settings add tips.silence tips-hint`" in terminal_hint_lines()[0], True)
     _eq("hint, an id quoted to paste", "`aspect settings add tips.silence 'a$b'`" in terminal_hint_lines(id = "a$b")[0], True)

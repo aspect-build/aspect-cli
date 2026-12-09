@@ -58,9 +58,7 @@ Three places set the theme, from the user's own to the team's:
    there, checking the value first: a name alone as the string, another
    field making it an object. `aspect settings unset theme` removes the
    whole theme, `unset theme.<field>` one field. `aspect settings show` says
-   where each comes from. Only `"settings"` is read: a `theme`,
-   `appearance`, `bazel_colors` or `color_depth` at the top level of the
-   file is ignored, with a warning naming the command that sets it.
+   where each comes from. Only `"settings"` is read.
 
 2. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
 3. **The repository's `.aspect/config.axl`**, for everyone working in it:

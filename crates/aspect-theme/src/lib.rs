@@ -124,15 +124,14 @@ impl Appearance {
         }
     }
 
-    /// `config.json`'s `appearance`: `"auto"` (None), `"light"` or `"dark"`.
+    /// The `theme.appearance` setting: `"auto"` (None), `"light"` or
+    /// `"dark"`; else why not, without the key, which the caller names.
     pub fn parse_setting(value: &Value) -> Result<Option<Appearance>, String> {
         match value.as_str() {
             Some("auto") => Ok(None),
             Some("dark") => Ok(Some(Appearance::Dark)),
             Some("light") => Ok(Some(Appearance::Light)),
-            _ => Err(format!(
-                "\"appearance\" is \"auto\", \"light\" or \"dark\", got {value}"
-            )),
+            _ => Err(format!("{value} is not auto, light or dark")),
         }
     }
 }
@@ -178,9 +177,7 @@ impl BazelColors {
         match value.as_str() {
             Some("theme") => Ok(BazelColors::Theme),
             Some("bazel") => Ok(BazelColors::Bazel),
-            _ => Err(format!(
-                "\"bazel_colors\" is \"theme\" or \"bazel\", got {value}"
-            )),
+            _ => Err(format!("{value} is neither theme nor bazel")),
         }
     }
 }
@@ -465,7 +462,7 @@ impl Library {
             None => parent.as_ref().and_then(|p| p.bazel_colors),
             Some(Ok(b)) => Some(b),
             Some(Err(e)) => {
-                warnings.push(format!("theme {name:?}: {e}"));
+                warnings.push(format!("theme {name:?}: \"bazel_colors\": {e}"));
                 parent.as_ref().and_then(|p| p.bazel_colors)
             }
         };
@@ -966,6 +963,9 @@ impl Palette {
 pub struct Layer {
     /// Named in warnings: a file, and the key or call.
     pub source: String,
+    /// Whether `source` is a `config.json`, whose keys a warning spells
+    /// under `"settings"."theme"` ([`Layer::label`]).
+    pub in_settings: bool,
     /// A theme or family name, or a theme object written in place.
     pub theme: Option<Value>,
     /// The family's variant: `Some(None)` is an explicit `auto`.
@@ -979,9 +979,24 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// `key` of this layer as a warning names it: `"roles"` in a
+    /// `config.axl`'s `ctx.theme`, `"settings"."theme"."roles"` in a
+    /// `config.json` (a key of the theme's own, `theme.roles`, as it is).
+    pub fn label(&self, key: &str) -> String {
+        if !self.in_settings {
+            return format!("{} \"{key}\"", self.source);
+        }
+        let key = if key == "theme" || key.starts_with("theme.") {
+            key.to_owned()
+        } else {
+            format!("theme.{key}")
+        };
+        format!("{} {}", self.source, spelled_setting(&key))
+    }
+
     /// The theme settings of `config.json` as a layer. `theme` is a name, a
     /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of
-    /// them), or a theme written in place (an object with `extends` or
+    /// them; `color_depth` is the caller's), or a theme written in place (an object with `extends` or
     /// `family`). A value of the wrong shape is a warning in `warnings` and
     /// left out.
     pub fn from_config_json(
@@ -992,6 +1007,7 @@ impl Layer {
     ) -> Layer {
         let mut layer = Layer {
             source: source.to_string(),
+            in_settings: true,
             themes,
             ..Layer::default()
         };
@@ -1002,7 +1018,7 @@ impl Layer {
             warnings: &mut Vec<String>,
         ) {
             let Some(v) = value else { return };
-            let warned = |e: String| format!("{} \"{key}\": {e}; ignoring it", layer.source);
+            let warned = |e: String| format!("{}: {e}; ignoring it", layer.label(key));
             if key.ends_with("appearance") {
                 match Appearance::parse_setting(v) {
                     Ok(a) => layer.appearance = Some(a),
@@ -1029,7 +1045,8 @@ impl Layer {
                         "name" => match v {
                             Value::String(_) => layer.theme = Some(v.clone()),
                             _ => warnings.push(format!(
-                                "{source} \"theme.name\" must be a theme or family name, got {v}; ignoring it"
+                                "{}: {v} is not a theme or family name; ignoring it",
+                                layer.label("theme.name")
                             )),
                         },
                         "appearance" => setting("theme.appearance", Some(v), &mut layer, warnings),
@@ -1039,19 +1056,22 @@ impl Layer {
                         "roles" => match v {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
-                                "{source} \"theme.roles\" must be an object, got {v}; ignoring it"
+                                "{}: {v} is not an object of roles; ignoring it",
+                                layer.label("theme.roles")
                             )),
                         },
                         other => warnings.push(format!(
-                            "{source} \"theme\": unknown key {other:?}; a selection takes name, \
-                             appearance, bazel_colors and roles, and a theme written in place needs \
-                             \"extends\""
+                            "{}: unknown key {other:?}; a selection takes name, appearance, \
+                             bazel_colors, color_depth and roles, and a theme written in place \
+                             needs \"extends\"",
+                            layer.label("theme")
                         )),
                     }
                 }
             }
             Some(other) => warnings.push(format!(
-                "{source} \"theme\" must be a theme or family name or an object, got {other}; ignoring it"
+                "{}: {other} is neither a theme or family name nor an object; ignoring it",
+                layer.label("theme")
             )),
         }
         layer
@@ -1099,11 +1119,9 @@ pub fn select(
     };
     let named = match aspect_theme {
         Some(name) => Some(("ASPECT_THEME".to_string(), Value::String(name.to_string()))),
-        None => layers.iter().find_map(|l| {
-            l.theme
-                .clone()
-                .map(|t| (format!("{} \"theme\"", l.source), t))
-        }),
+        None => layers
+            .iter()
+            .find_map(|l| l.theme.clone().map(|t| (l.label("theme"), t))),
     };
     let (mut theme, follow) = match named {
         None => library
@@ -1133,18 +1151,17 @@ pub fn select(
             Some(Value::Object(roles)) => roles.clone(),
             Some(other) => {
                 theme.warnings.push(format!(
-                    "{} \"roles.{}\" must be an object of roles, got {other}; ignoring it",
-                    layer.source,
-                    theme.appearance.name()
+                    "{}: {other} is not an object of roles; ignoring it",
+                    layer.label(&format!("roles.{}", theme.appearance.name()))
                 ));
                 Default::default()
             }
             None => Default::default(),
         };
         for (label, roles) in [
-            (format!("{} \"roles\"", layer.source), every),
+            (layer.label("roles"), every),
             (
-                format!("{} \"roles.{}\"", layer.source, theme.appearance.name()),
+                layer.label(&format!("roles.{}", theme.appearance.name())),
                 own,
             ),
         ] {
@@ -1212,10 +1229,11 @@ pub fn hyperlinks(var: impl Fn(&str) -> Option<String>, ci: bool) -> bool {
             .is_some_and(|v| v >= 5000)
 }
 
-/// `config.json`'s `color_depth`: `"auto"` (None), 24, 256, 16 or 0
-/// (Some(None): no colour), a number or the same written as a string.
+/// The `theme.color_depth` setting: `"auto"` (None), 24, 256, 16 or 0
+/// (Some(None): no colour), a number or the same written as a string; else
+/// why not, without the key, which the caller names.
 pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
-    let err = || format!("\"color_depth\" is \"auto\", 24, 256, 16 or 0, got {value}");
+    let err = || format!("{value} is not auto, 24, 256, 16 or 0");
     let number = match value {
         Value::String(s) if s == "auto" => return Ok(None),
         Value::String(s) => s.parse::<u64>().ok(),
@@ -1229,6 +1247,16 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
         Some(0) => Ok(Some(None)),
         _ => Err(err()),
     }
+}
+
+/// `key`, dotted, as `config.json` holds it under `"settings"`:
+/// `"settings"."theme"."roles"`.
+pub fn spelled_setting(key: &str) -> String {
+    std::iter::once("settings")
+        .chain(key.split('.'))
+        .map(|part| format!("{part:?}"))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn parse_json(source: &str, text: &str) -> Result<Value, String> {

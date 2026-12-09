@@ -176,7 +176,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
 
     /// Where setting `key` is set for this run, highest precedence first, as
     /// dicts: `source` (`flag`, `env`, `user_config`, `repo_config`,
-    /// `config_axl`, `default`) and `value`, with `path`, `name`, `unset`
+    /// `config_axl`, `default`) and `value`, with `path`, `name`, `absent`
     /// and `ignored` (why the reader skips it) where they apply.
     /// The `config.json` files are read now; what is wrong with one is
     /// warned about once per process. A list key's sources are the
@@ -202,7 +202,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         };
         let (found, warnings) = crate::settings::sources(key, &cx);
         for w in warnings {
-            if crate::config_json::first_time(&w) {
+            if crate::config_json::not_yet_warned(&w) {
                 crate::diag::warn(&w);
             }
         }

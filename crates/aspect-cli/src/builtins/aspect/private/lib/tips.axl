@@ -1207,13 +1207,12 @@ TIPS_HINT_ID = "tips-hint"
 def terminal_hint_lines(color_on = False, console = None, verdict = "", id = TIPS_HINT_ID, on_ci = False):
     """The end-of-task `tips-hint` tip, on one line, for tip `id` (a tip the
     run printed, see `_finish`), and the docs, which name the rest. Off CI
-    it leads with the command that silences `id` for this user
-    (`settings_command_line`) and says `--repo` does it for everyone (the
-    whole `--repo` command for an id that starts with `-`, which follows
-    `--`). With `on_ci`, where no developer's `~/.aspect/config.json` is
-    read, it leads with the command that silences `id` for everyone, in the
-    repository's `.aspect/config.json` (a file named to commit, so
-    `unlinked`), then gives the flag for one run."""
+    it gives the command that silences `id` for this user and the one that
+    silences it for everyone (`settings_command_line`). With `on_ci`, where
+    no developer's `~/.aspect/config.json` is read, it leads with the
+    command that silences `id` for everyone, in the repository's
+    `.aspect/config.json` (a file named to commit, so `unlinked`), then
+    gives the flag for one run."""
     if on_ci:
         title = "Silence tip `%s` for everyone with `%s` and commit `%s`, or for one run pass `%s`; see %s" % (
             id,
@@ -1222,16 +1221,11 @@ def terminal_hint_lines(color_on = False, console = None, verdict = "", id = TIP
             shell_quote("--tips:silence=" + id),
             CLI_TIPS_SILENCE_URL,
         )
-    elif id.startswith("-"):
-        # After `--`, a `--repo` would be read as a value: name it whole.
-        title = "Silence a tip for yourself with `%s`, or for everyone with `%s`; see %s" % (
+    else:
+        title = "Silence tip `%s` for yourself with `%s`, or for everyone with `%s`; see %s" % (
+            id,
             settings_command_line("add", _SILENCE, id),
             settings_command_line("add", _SILENCE, id, repo = True),
-            CLI_TIPS_SILENCE_URL,
-        )
-    else:
-        title = "Silence a tip for yourself with `%s`, or for everyone with `--repo`; see %s" % (
-            settings_command_line("add", _SILENCE, id),
             CLI_TIPS_SILENCE_URL,
         )
     return terminal_tip_lines(TIPS_HINT_ID, TIP_NOTE, title, "", color_on, console, verdict)

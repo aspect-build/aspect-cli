@@ -9,7 +9,7 @@
 //! name alone), `themes` and `tips.silence`. `theme` is `theme.name` for
 //! `set` and `get`, and the whole theme for `unset`. A key the repository's
 //! file is read for (`console.editor`, `tips.silence`) may be written there;
-//! the rest are the user's alone. `deployments` is no setting: `aspect auth`
+//! the rest are the user's alone. `deployments` is not a setting: `aspect auth`
 //! owns it. A value is checked before anything is written, and an unknown
 //! key or a bad value names the valid ones, with a "did you mean" for a near
 //! miss ([`crate::suggest`]) or for a name an earlier build used
@@ -50,7 +50,7 @@ pub(crate) enum Repo {
     SameAsUser,
     /// Read there, taking less (`console.editor`: no URL template);
     /// `{editors}` stands for the editors' names.
-    Narrower(&'static str),
+    NarrowerThanUser(&'static str),
 }
 
 /// A setting.
@@ -83,7 +83,7 @@ impl Key {
         match self.repo {
             Repo::UserOnly => None,
             Repo::SameAsUser => Some(self.accepts()),
-            Repo::Narrower(text) => Some(with_editor_names(text)),
+            Repo::NarrowerThanUser(text) => Some(with_editor_names(text)),
         }
     }
 
@@ -117,7 +117,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "console.editor",
         kind: Kind::Value,
-        repo: Repo::Narrower("auto, none or an editor's name ({editors})"),
+        repo: Repo::NarrowerThanUser("auto, none or an editor's name ({editors})"),
         accepts: "auto, none, an editor's name ({editors}) or, in your own file, a URL \
                   template over {path}, {line}, {column} and {host}, never a file:// one",
         default: Some("auto"),
@@ -202,7 +202,7 @@ fn choices(key: &str) -> Vec<&'static str> {
 pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
     if name == "deployments" {
         return Err(
-            "deployments is no setting: `aspect auth configure` and `aspect auth login` manage it"
+            "deployments is not a setting: `aspect auth configure` and `aspect auth login` manage it"
                 .into(),
         );
     }
@@ -212,20 +212,23 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
         return Err(unknown(name, &names));
     };
     if repo && !key.repo_writable() {
-        return Err(format!("{name} is yours alone; drop --repo"));
+        return Err(format!(
+            "{name} is a personal setting, which the repository's .aspect/config.json does not \
+             hold; drop --repo to set it in your ~/.aspect/config.json"
+        ));
     }
     Ok(key)
 }
 
 /// Why `name` is no setting of `names`: the closest named, then every one.
 /// A name an earlier build used is named by the setting that holds it now
-/// (`crate::config_json::moved_to`). Keys are snake_case, one spelling
+/// (`crate::config_json::renamed`). Keys are snake_case, one spelling
 /// only, and a hyphen for an underscore is the likeliest slip, so the key
 /// it spells with `-` read as `_` is named however many edits away it is.
 fn unknown(name: &str, names: &[&str]) -> String {
     let every = names.join(", ");
     let snake = name.replace('-', "_");
-    let spelled = crate::config_json::moved_to(&snake)
+    let spelled = crate::config_json::renamed(&snake)
         .or_else(|| names.iter().find(|n| **n == snake).copied());
     let near = match spelled {
         Some(n) => format!("; did you mean {n:?}? The settings are {every}"),
@@ -258,7 +261,12 @@ pub(crate) fn parse(
             ));
         }
         Kind::Object => {
-            return Err(format!("{} is an object: {}", key.name, key.accepts()));
+            return Err(format!(
+                "{} is an object, which set does not write: edit {} in ~/.aspect/config.json \
+                 (see docs/themes.md)",
+                key.name,
+                crate::config_json::spelled(key.name)
+            ));
         }
         Kind::Value => {}
     }
@@ -357,7 +365,7 @@ pub(crate) fn library(user: Option<&Path>, axl: &crate::theme::AxlLayers) -> asp
 pub(crate) fn check_items(key: &Key, items: &[String]) -> Result<(), String> {
     if key.kind != Kind::List {
         return Err(format!(
-            "{0} is no list: set it with `aspect settings set {0} <value>`",
+            "{0} is not a list: set it with `aspect settings set {0} <value>`",
             key.name
         ));
     }
@@ -380,7 +388,7 @@ pub(crate) enum Change<'a> {
 /// Make `change` to `key` in the `config.json` at `path`, under the lock of
 /// the one at `lock_of` (`crate::user_config::update_locked_by`), under
 /// `"settings"`. A `theme.*` field is set in the theme object, a name
-/// alone written as the string shorthand ([`theme_change`]). Whether the
+/// alone written as the string shorthand ([`with_theme_field`]). Whether the
 /// file changed.
 pub(crate) fn write(
     path: &Path,
@@ -395,10 +403,10 @@ pub(crate) fn write(
     match (change, key.theme_field()) {
         (Change::UnsetTheme, _) => update("theme", &mut |_| Ok(None)),
         (Change::Set(value), Some(field)) => update("theme", &mut |current| {
-            theme_change(path, current, field, Some(value.clone()))
+            with_theme_field(path, current, field, Some(value.clone()))
         }),
         (Change::Unset, Some(field)) => update("theme", &mut |current| {
-            theme_change(path, current, field, None)
+            with_theme_field(path, current, field, None)
         }),
         (Change::Set(value), None) => update(key.name, &mut |_| Ok(Some(value.clone()))),
         (Change::Unset, None) => update(key.name, &mut |_| Ok(None)),
@@ -417,7 +425,7 @@ pub(crate) fn write(
 /// an object left with its name alone goes back to the string; nothing
 /// left is `None`. A theme written in place is edited in the file, so it
 /// fails, naming the file at `path`, as does a `"theme"` of another shape.
-fn theme_change(
+fn with_theme_field(
     path: &Path,
     current: Option<&Value>,
     field: &str,
@@ -430,14 +438,14 @@ fn theme_change(
         }
         Some(Value::Object(theme)) if crate::config_json::is_inline_theme(theme) => anyhow::bail!(
             "{} {} is a theme written in place; edit the file to change it, or `aspect settings \
-             unset theme` first; not writing it",
-            path.display(),
+             unset theme` first; nothing written",
+            crate::config_json::tilde(path),
             crate::config_json::spelled("theme")
         ),
         Some(Value::Object(theme)) => theme.clone(),
         Some(other) => anyhow::bail!(
-            "{} {} must be a theme name or an object, got {other}; not writing it",
-            path.display(),
+            "{} {}: {other} is neither a theme name nor an object; nothing written",
+            crate::config_json::tilde(path),
             crate::config_json::spelled("theme")
         ),
     };
@@ -465,8 +473,9 @@ pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
         .and_then(|_| crate::config_json::repo_path())
         .ok_or_else(|| {
             format!(
-                "--repo names a repository's .aspect/config.json, and {} is in none (no \
-                 MODULE.aspect, .aspect/version.axl or Bazel workspace file above it)",
+                "--repo writes a repository's .aspect/config.json, but {} is not inside one (no \
+                 MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it \
+                 from inside the repository, or drop --repo",
                 cwd.display()
             )
         })
@@ -514,7 +523,7 @@ pub(crate) struct Context<'a> {
 /// Where `key` is set for this run, each source a JSON object, highest
 /// precedence first: `source` (`flag`, `env`, `user_config`, `repo_config`,
 /// `config_axl`, `default`), `value`, and where it applies `path` (a
-/// file), `name` (the variable, flag or arg), `unset` (an environment
+/// file), `name` (the variable, flag or arg), `absent` (an environment
 /// variable that decides by being unset or empty) and `ignored` (why the
 /// reader skips it, so the next decides; for `theme.name`, a name that
 /// cannot be had hands it to the default). A file's value is its
@@ -551,7 +560,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
         |which: &str, path: Option<&Path>, out: &mut Vec<Value>, warnings: &mut Vec<String>| {
             let Some(path) = path else { return };
             let repo = which == "repo_config";
-            let object = match crate::config_json::object(path) {
+            let object = match crate::config_json::snapshot(path) {
                 Ok(Some(object)) => object,
                 Ok(None) => return,
                 Err(e) => {
@@ -666,7 +675,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
             if let Some(name) = off {
                 let mut source = json!({"source": "env", "name": name, "value": 0});
                 if name == "TERM" && (cx.var)("TERM").is_none() {
-                    source["unset"] = json!(true);
+                    source["absent"] = json!(true);
                 }
                 out.push(source);
             }
@@ -692,7 +701,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<String>) {
                 let name = if truecolor { "COLORTERM" } else { "TERM" };
                 let mut source = json!({"source": "env", "name": name, "value": depth.number()});
                 if !truecolor && term.is_none() {
-                    source["unset"] = json!(true);
+                    source["absent"] = json!(true);
                 }
                 out.push(source);
             }
@@ -785,7 +794,8 @@ mod tests {
         );
         assert_eq!(
             key("console.tui", true).unwrap_err(),
-            "console.tui is yours alone; drop --repo"
+            "console.tui is a personal setting, which the repository's .aspect/config.json does \
+             not hold; drop --repo to set it in your ~/.aspect/config.json"
         );
         assert!(key("console.editor", true).is_ok());
         assert!(key("tips.silence", true).is_ok());
@@ -866,7 +876,7 @@ mod tests {
         assert!(parse(get("theme.bazel_colors"), "bazel", false, &lib()).is_ok());
         let err = parse(get("theme.bazel_colors"), "tool", false, &lib()).unwrap_err();
         assert!(
-            err.contains("\"bazel_colors\" is \"theme\" or \"bazel\""),
+            err == "theme.bazel_colors: \"tool\" is neither theme nor bazel",
             "{err}"
         );
         assert!(
@@ -887,7 +897,10 @@ mod tests {
         for object in ["themes", "theme.roles"] {
             let err = parse(get(object), "{}", false, &lib()).unwrap_err();
             assert!(
-                err.starts_with(&format!("{object} is an object: an object of ")),
+                err.starts_with(&format!(
+                    "{object} is an object, which set does not write: edit {} in ",
+                    crate::config_json::spelled(object)
+                )),
                 "{err}"
             );
         }
@@ -1479,7 +1492,7 @@ mod tests {
             (&found[0]["name"], &found[0]["value"]),
             (&json!("TERM"), &json!(0))
         );
-        assert_eq!(found[0]["unset"], true, "{found:?}");
+        assert_eq!(found[0]["absent"], true, "{found:?}");
         let var = |name: &str| match name {
             "COLORTERM" => Some("truecolor".to_owned()),
             "CI" => Some("true".to_owned()),
@@ -1489,7 +1502,7 @@ mod tests {
         let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
         assert_eq!(found[0]["value"], json!(24), "{found:?}");
         assert!(
-            found[0].get("unset").is_none(),
+            found[0].get("absent").is_none(),
             "COLORTERM decides: {found:?}"
         );
         for term in [None, Some("")] {
@@ -1500,7 +1513,7 @@ mod tests {
             };
             let cx = context(&user, &repo, &var, &axl);
             let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
-            assert_eq!(found[0]["unset"], true, "TERM {term:?}: {found:?}");
+            assert_eq!(found[0]["absent"], true, "TERM {term:?}: {found:?}");
         }
         let var = |name: &str| match name {
             "CI" => Some("true".to_owned()),
@@ -1509,7 +1522,7 @@ mod tests {
         };
         let cx = context(&user, &repo, &var, &axl);
         let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
-        assert!(found[0].get("unset").is_none(), "{found:?}");
+        assert!(found[0].get("absent").is_none(), "{found:?}");
         let var = |name: &str| (name == "CI").then(|| "true".to_owned());
         let cx = context(&user, &repo, &var, &axl);
         let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);

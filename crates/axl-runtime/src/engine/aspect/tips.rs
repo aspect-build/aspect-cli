@@ -41,12 +41,12 @@ fn chosen(path: NoneOr<String>, default: impl FnOnce() -> Option<PathBuf>) -> Op
 }
 
 /// `warnings` less those already shown in this process
-/// (`crate::config_json::first_time`), so each shows once however many
+/// (`crate::config_json::not_yet_warned`), so each shows once however many
 /// readers meet it.
 fn unseen(warnings: Vec<String>) -> Vec<String> {
     warnings
         .into_iter()
-        .filter(|w| crate::config_json::first_time(w))
+        .filter(|w| crate::config_json::not_yet_warned(w))
         .collect()
 }
 
@@ -81,7 +81,7 @@ fn tips_methods(registry: &mut MethodsBuilder) {
 
     /// The tips the `config.json` files silence, as a struct: `user`, the
     /// ids in the `tips.silence` setting of the user's
-    /// `~/.aspect/config.json` (under `"settings"`, else at the top level); `repo`,
+    /// `~/.aspect/config.json` (under `"settings"`); `repo`,
     /// those of the repository's `.aspect/config.json`; and `warnings`, what
     /// is wrong with an invalid one, whose ids are left out, each warning
     /// returned once per process. `user` and `repo` name other files (`""`
