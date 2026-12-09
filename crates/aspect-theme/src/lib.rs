@@ -578,15 +578,16 @@ impl Library {
 /// colour, its `16` style's included, that refers to none). A culprit that is
 /// not there once it gives way makes culprits of the roles that name it, in the
 /// same round, and their warnings say it gave way. Then, with no culprit left,
-/// any role that still fails is in a cycle or refers into one: the first by
-/// name of the roles that reach themselves at some depth (through the roles
-/// their values name there, a style's `16` one at the 16-colour depth:
-/// [`RoleSpec::referenced_roles`]) gives way, and a role that only refers into
-/// the cycle follows what it settles to. So a reference to a role the level
-/// broke follows that role's inherited value (`{"go.a": "@go.b", "go.b":
-/// "@nope"}` over `{"go.b": 46}` is 46 for both), and breaks where there is
-/// none. Each role that loses its own value has one warning, those of a round
-/// in order by name.
+/// any role that still fails is in a cycle or refers into one. A cycle is one
+/// at some depth (through the roles its roles' values name there, a style's
+/// `16` one at the 16-colour depth: [`RoleSpec::referenced_roles`]), and of its
+/// roles the first by name whose giving way breaks it gives way: one with no
+/// inherited value, or whose inherited value names none of the cycle's roles at
+/// that depth. A role that only refers into the cycle follows what it settles
+/// to. So a reference to a role the level broke follows that role's inherited
+/// value (`{"go.a": "@go.b", "go.b": "@nope"}` over `{"go.b": 46}` is 46 for
+/// both), and breaks where there is none. Each role that loses its own value
+/// has one warning, those of a round in order by name.
 fn overlay(
     label: &str,
     inherited: BTreeMap<String, RoleSpec>,
@@ -594,8 +595,7 @@ fn overlay(
     warnings: &mut Vec<String>,
 ) -> BTreeMap<String, RoleSpec> {
     let known = role_names();
-    let mut out = inherited.clone();
-    let mut laid = std::collections::BTreeSet::new();
+    let mut own = BTreeMap::new();
     let fallback = |role: &str| match inherited.contains_key(role) {
         true => "the inherited value",
         false => "no styling",
@@ -612,8 +612,7 @@ fn overlay(
         }
         match RoleSpec::parse(value) {
             Ok(spec) => {
-                out.insert(role.clone(), spec);
-                laid.insert(role.clone());
+                own.insert(role.clone(), spec);
             }
             Err(e) => warnings.push(format!(
                 "{label}: role {role:?}: {e}; using {}",
@@ -621,6 +620,29 @@ fn overlay(
             )),
         }
     }
+    settle(label, inherited, own, "the inherited value", warnings)
+}
+
+/// `own` laid over `inherited` and settled as [`overlay`] says, each
+/// warning starting with `label` and calling a role's inherited value
+/// `kept`.
+fn settle(
+    label: &str,
+    inherited: BTreeMap<String, RoleSpec>,
+    own: BTreeMap<String, RoleSpec>,
+    kept: &str,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, RoleSpec> {
+    let mut out = inherited.clone();
+    let mut laid = std::collections::BTreeSet::new();
+    for (role, spec) in own {
+        out.insert(role.clone(), spec);
+        laid.insert(role);
+    }
+    let fallback = |role: &str| match inherited.contains_key(role) {
+        true => kept,
+        false => "no styling",
+    };
     // Who names whom among the roles laid: a role that gives way with
     // nothing below it makes culprits of those that name it.
     let mut named_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -661,9 +683,9 @@ fn overlay(
             cycles.push(cycle.into_iter().map(|(r, b)| (r.to_owned(), b)).collect());
         }
     };
-    // What a reference to a role this level removed says: that it gave way,
+    // The roles this level removed: a reference to one says it gave way,
     // not that it is no role.
-    let mut gone: std::collections::HashMap<String, String> = Default::default();
+    let mut gone = std::collections::BTreeSet::new();
     let mut walked = false;
     loop {
         if giving_way.is_empty() {
@@ -673,7 +695,29 @@ fn overlay(
                 record_cycles(&mut cycles, &mut cycle_of, cycles_from(&out, &laid));
                 walked = true;
             }
-            let Some(first) = laid.iter().find(|role| cycle_of.contains_key(*role)) else {
+            // The first by name whose giving way breaks its cycle: one with
+            // no inherited value, or whose inherited value names none of
+            // the cycle's roles at that depth. One always does, as the
+            // inherited roles make no cycle; failing that, the first in one.
+            let breaks = |role: &&String| {
+                cycle_of.get(*role).is_some_and(|ids| {
+                    ids.iter().enumerate().any(|(at16, id)| {
+                        id.is_some_and(|id| {
+                            inherited.get(*role).is_none_or(|spec| {
+                                !spec
+                                    .referenced_roles(at16 == 1)
+                                    .iter()
+                                    .any(|t| cycles[id].iter().any(|(m, _)| m == t))
+                            })
+                        })
+                    })
+                })
+            };
+            let Some(first) = laid
+                .iter()
+                .find(breaks)
+                .or_else(|| laid.iter().find(|role| cycle_of.contains_key(*role)))
+            else {
                 break;
             };
             giving_way.insert(first.clone());
@@ -686,7 +730,12 @@ fn overlay(
             }
             gave_way.push(role.clone());
             if let Err(err) = check(&out, &role) {
-                let err = gone.get(&err).cloned().unwrap_or(err);
+                let err = match err {
+                    Unresolved::NotARole(target) if gone.contains(&target) => {
+                        format!("refers to {target:?}, which gave way with nothing below")
+                    }
+                    err => err.to_string(),
+                };
                 round_warnings.insert(
                     role.clone(),
                     format!("{label}: role {role:?}: {err}; using {}", fallback(&role)),
@@ -701,10 +750,7 @@ fn overlay(
                     if let Some(by) = named_by.get(&role) {
                         giving_way.extend(by.iter().filter(|r| laid.contains(*r)).cloned());
                     }
-                    gone.insert(
-                        missing_role(&role),
-                        format!("refers to {role:?}, which gave way with nothing below"),
-                    );
+                    gone.insert(role.clone());
                 }
             }
         }
@@ -833,7 +879,7 @@ fn cycles_from<'a, 'f>(
 }
 
 /// Whether `role` resolves at every depth.
-fn check(roles: &BTreeMap<String, RoleSpec>, role: &str) -> Result<(), String> {
+fn check(roles: &BTreeMap<String, RoleSpec>, role: &str) -> Result<(), Unresolved> {
     for depth in Depth::ALL {
         let target = Target {
             depth: Some(depth),
@@ -858,14 +904,32 @@ fn resolve(
     role: &str,
     target: Target,
     stack: &mut Vec<String>,
-) -> Result<Style, String> {
-    let spec = roles.get(role).ok_or_else(|| missing_role(role))?;
+) -> Result<Style, Unresolved> {
+    let spec = roles
+        .get(role)
+        .ok_or_else(|| Unresolved::NotARole(role.to_owned()))?;
     resolve_spec(roles, role, spec, target, stack)
 }
 
-/// What resolving a reference to `role` says when there is no such role.
-fn missing_role(role: &str) -> String {
-    format!("refers to {role:?}, which is not a role")
+/// Why a role does not resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unresolved {
+    /// It refers, maybe through others, to this role, which is not there.
+    NotARole(String),
+    /// Its references come back to a role: the roles in turn, that one
+    /// last.
+    Cycle(Vec<String>),
+}
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unresolved::NotARole(role) => write!(f, "refers to {role:?}, which is not a role"),
+            Unresolved::Cycle(roles) => {
+                write!(f, "its references make a cycle ({})", roles.join(" -> "))
+            }
+        }
+    }
 }
 
 fn resolve_spec(
@@ -874,13 +938,10 @@ fn resolve_spec(
     spec: &RoleSpec,
     target: Target,
     stack: &mut Vec<String>,
-) -> Result<Style, String> {
+) -> Result<Style, Unresolved> {
     if stack.iter().any(|r| r == role) {
-        let cycle: Vec<&str> = stack.iter().map(String::as_str).chain([role]).collect();
-        return Err(format!(
-            "its references make a cycle ({})",
-            cycle.join(" -> ")
-        ));
+        let cycle = stack.iter().cloned().chain([role.to_owned()]).collect();
+        return Err(Unresolved::Cycle(cycle));
     }
     stack.push(role.to_string());
     let out = match spec {
@@ -897,7 +958,7 @@ fn resolve_style(
     spec: &StyleSpec,
     target: Target,
     stack: &mut Vec<String>,
-) -> Result<Style, String> {
+) -> Result<Style, Unresolved> {
     let spec = match (&spec.sixteen, target.depth) {
         (Some(sixteen), Some(Depth::Ansi16)) => sixteen,
         _ => spec,
@@ -930,7 +991,7 @@ fn resolve_colour(
     spec: &ColourSpec,
     target: Target,
     stack: &mut Vec<String>,
-) -> Result<Option<Colour>, String> {
+) -> Result<Option<Colour>, Unresolved> {
     let depth = target.depth;
     let at = |rgb: [u8; 3]| match depth {
         Some(Depth::TrueColor) | None => Colour::Rgb(rgb[0], rgb[1], rgb[2]),
@@ -984,14 +1045,26 @@ impl Theme {
 
     /// This theme for a background nobody could tell: every role in
     /// [`Theme::follow_terminal`] takes its `ansi` colour (else its `16` one)
-    /// or its `16` style, at every depth.
+    /// or its `16` style, at every depth. They settle as a level over the
+    /// theme (`overlay`): one whose terminal colours do not resolve among
+    /// the others' (a cycle that only following the terminal makes) keeps
+    /// its colours for a known background, with a warning.
     pub fn following_terminal(mut self) -> Theme {
-        for role in &self.follow_terminal {
-            if let Some(spec) = self.roles.get(role) {
-                let spec = spec.following_terminal();
-                self.roles.insert(role.clone(), spec);
-            }
-        }
+        let swapped: BTreeMap<String, RoleSpec> = self
+            .follow_terminal
+            .iter()
+            .filter_map(|role| {
+                let spec = self.roles.get(role)?;
+                Some((role.clone(), spec.following_terminal()))
+            })
+            .collect();
+        self.roles = settle(
+            &format!("theme {:?}, following the terminal", self.name),
+            std::mem::take(&mut self.roles),
+            swapped,
+            "its colours for a known background",
+            &mut self.warnings,
+        );
         self.follows_terminal = true;
         self
     }
@@ -1134,7 +1207,8 @@ impl Palette {
         match default {
             Some(v) => {
                 let spec = RoleSpec::parse(v)?;
-                let style = resolve_spec(&self.theme.roles, role, &spec, self.target, &mut vec![])?;
+                let style = resolve_spec(&self.theme.roles, role, &spec, self.target, &mut vec![])
+                    .map_err(|e| e.to_string())?;
                 Ok(Entry::of(style, self.target.depth))
             }
             None => Err(format!(
@@ -1465,18 +1539,18 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// [`select`] lays as it lays them all: each layer's on top of those below
 /// it, role by role; `dark` and `light` each merged role by role on their
 /// own, a layer's own bucket over its flat roles; a layer's flat role
-/// removing a lower layer's bucket value of it, as it lays over that; and
-/// a value `select` would not take left out, so the one below stands: no
+/// removing a lower layer's bucket value of it, as it lays over that; and a
+/// value `select` would not take left out, so the one below stands: no
 /// role, a bad value, or one that names a role (a reference, or a `fg` or
-/// `bg` colour, its `16` style's included) that is none of the theme's and that no
-/// layer so far (this one's flat roles included) sets to a value it takes,
-/// counting one that reaches such a role. A role a layer sets to a value
-/// that does not reach keeps the value below it, or is none at all, so a
-/// reference to it reaches it only when there is one below, and a style
-/// with one such colour gives way whole (`overlay`'s settling). Two corners
-/// may settle differently laid at once than in turn, and this follows
-/// neither: a reference to a role a bucket sets, and roles that name each
-/// other in a cycle.
+/// `bg` colour, its `16` style's included) that is none of the theme's and
+/// that no layer so far (this one's flat roles included) sets to a value it
+/// takes, counting one that reaches such a role. A role a layer sets to a
+/// value that does not reach keeps the value below it, or is none at all,
+/// so a reference to it reaches it only when there is one below, and a
+/// style with one such colour gives way whole (`overlay`'s settling). Two
+/// corners may settle differently laid at once than in turn, and this
+/// follows neither: a reference to a role a bucket sets, and roles that
+/// name each other in a cycle.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {

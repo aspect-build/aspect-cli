@@ -1632,7 +1632,8 @@ fn roles_naming_each_other_at_different_depths_make_no_cycle() {
 /// or to nothing) has exactly one warning, and one that keeps its own has
 /// none; every role left resolves at 24, 256 and 16 colours. The values
 /// name each other through `fg`, `bg` and `16` styles, so a cycle at one
-/// depth need not be one at another.
+/// depth need not be one at another, and some are the same as below. The
+/// same holds of some of the roles then following the terminal.
 #[test]
 fn each_role_a_level_loses_warns_once() {
     let roles = ["error", "accent", "go.a", "go.b", "go.c"];
@@ -1671,45 +1672,109 @@ fn each_role_a_level_loses_warns_once() {
         }
         map
     };
-    let mut lost_any = 0;
-    for _ in 0..20000 {
-        let inherited = overlay("below", BTreeMap::new(), &level(&mut next), &mut Vec::new());
-        let own = level(&mut next);
-        let mut warnings = Vec::new();
-        let out = overlay("l", inherited.clone(), &own, &mut warnings);
-        let mut said_all = 0;
-        for (role, value) in &own {
-            let spec = RoleSpec::parse(value).unwrap();
+    // How many of `own` laid over `inherited` lost their own value, `out`
+    // and `warnings` checked against them.
+    fn settled(
+        label: &str,
+        inherited: &BTreeMap<String, RoleSpec>,
+        own: &BTreeMap<String, RoleSpec>,
+        out: &BTreeMap<String, RoleSpec>,
+        warnings: &[String],
+    ) -> usize {
+        let mut lost = 0;
+        for (role, spec) in own {
             let said = warnings
                 .iter()
-                .filter(|w| w.starts_with(&format!("l: role {role:?}:")))
+                .filter(|w| w.starts_with(&format!("{label}: role {role:?}:")))
                 .count();
-            said_all += said;
-            let kept = out.get(role) == Some(&spec);
-            // A role given back an inherited value equal to its own may
-            // have warned: its own value is that one.
-            if kept && inherited.get(role) == Some(&spec) {
-                assert!(
-                    said <= 1,
-                    "{role}: {own:?} over {inherited:?}: {warnings:?}"
-                );
-                continue;
-            }
-            lost_any += usize::from(!kept);
+            let kept = out.get(role) == Some(spec);
+            lost += usize::from(!kept);
             assert_eq!(
                 said,
                 usize::from(!kept),
-                "{role}: {own:?} over {inherited:?}: {warnings:?}"
+                "{label} {role}: {own:?} over {inherited:?}: {warnings:?}"
             );
         }
-        assert_eq!(said_all, warnings.len(), "{own:?}: {warnings:?}");
+        assert_eq!(lost, warnings.len(), "{label} {own:?}: {warnings:?}");
         for role in out.keys() {
             assert_eq!(
-                check(&out, role),
+                check(out, role),
                 Ok(()),
-                "{role}: {own:?} over {inherited:?}"
+                "{label} {role}: {own:?} over {inherited:?}"
             );
         }
+        lost
     }
-    assert!(lost_any > 1000, "{lost_any}");
+    let (mut lost_laid, mut lost_following) = (0, 0);
+    for _ in 0..20000 {
+        let below = level(&mut next);
+        let inherited = overlay("below", BTreeMap::new(), &below, &mut Vec::new());
+        // Some of the level's values the same as below: a role given back
+        // its inherited value then keeps its own.
+        let mut own = level(&mut next);
+        for (role, value) in &below {
+            if next(3) == 0 {
+                own.insert(role.clone(), value.clone());
+            }
+        }
+        let specs = own
+            .iter()
+            .map(|(role, value)| (role.clone(), RoleSpec::parse(value).unwrap()))
+            .collect();
+        let mut warnings = Vec::new();
+        let out = overlay("l", inherited.clone(), &own, &mut warnings);
+        lost_laid += settled("l", &inherited, &specs, &out, &warnings);
+        // Some of the roles then follow the terminal (`Seen::Unknown`).
+        let swapped: BTreeMap<String, RoleSpec> = out
+            .iter()
+            .filter(|_| next(2) == 0)
+            .map(|(role, spec)| (role.clone(), spec.following_terminal()))
+            .collect();
+        let mut warnings = Vec::new();
+        let followed = settle("f", out.clone(), swapped.clone(), "k", &mut warnings);
+        lost_following += settled("f", &out, &swapped, &followed, &warnings);
+    }
+    assert!(lost_laid > 1000, "{lost_laid}");
+    assert!(lost_following > 100, "{lost_following}");
+}
+
+/// The role picked to break a cycle is one whose giving way breaks it: a
+/// role whose inherited value still names the cycle keeps its own.
+#[test]
+fn a_cycle_held_up_by_an_inherited_value_breaks_where_it_can() {
+    let t = laid(
+        &[
+            json!({"go.a": {"fg": "@go.b"}, "go.b": 3}),
+            json!({"go.a": {"fg": "@go.b", "bold": true}, "go.b": {"fg": "@go.a"}}),
+        ],
+        DARK,
+    );
+    assert_eq!(params(&t, "go.a", 256), "1;38;5;3", "{:?}", t.warnings);
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("role \"go.b\""), "{:?}", t.warnings);
+}
+
+/// A role that follows the terminal into a cycle the theme makes only then
+/// keeps its colours for a known background, with a warning, rather than
+/// going unstyled: `muted`'s `16` style names `go.x`, which names `muted`
+/// back at the richer depths.
+#[test]
+fn a_cycle_only_following_the_terminal_makes_warns() {
+    let roles = json!({
+        "muted": {"fg": 244, "16": {"fg": "@go.x"}},
+        "go.x": {"fg": "@muted", "16": {"fg": 3}},
+    });
+    let t = laid(&[roles], Seen::Unknown);
+    assert!(t.follow_terminal.iter().any(|r| r == "muted"));
+    assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
+    assert!(
+        t.warnings[0]
+            .contains("following the terminal: role \"muted\": its references make a cycle"),
+        "{:?}",
+        t.warnings
+    );
+    for role in ["muted", "go.x"] {
+        assert_eq!(params(&t, role, 256), "38;5;244", "{role}");
+        assert_eq!(params(&t, role, 16), "33", "{role}");
+    }
 }
