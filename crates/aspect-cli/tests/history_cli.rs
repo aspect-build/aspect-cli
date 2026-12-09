@@ -597,13 +597,14 @@ fn info_lists_a_long_tasks_dropped_builds_as_one() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    let failed = axl_runtime::console::verdict_mark("failed").unwrap().0;
     assert!(
-        stdout.contains(
+        stdout.contains(&format!(
             "\nBazel 1-13 dropped (13 builds, 2 failed): a task keeps its newest 10 builds\n\
              Bazel 14   build //... · exit 1\n           \
              targets 0 built, 1 failed, 0 skipped · tests 0 passed, 0 failed\n           \
-             ✗ //a:b  Genrule\n               /"
-        ),
+             {failed} //a:b  Genrule\n               /"
+        )),
         "{stdout}"
     );
     assert!(

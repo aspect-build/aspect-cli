@@ -1,5 +1,10 @@
 use crate::errln;
-use std::{io, os::unix::ffi::OsStrExt, path::PathBuf, str::FromStr};
+use std::{
+    io,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    path::{Component, Path, PathBuf},
+    str::FromStr,
+};
 
 use anyhow::anyhow;
 use dirs::cache_dir;
@@ -190,6 +195,15 @@ impl DiskStore {
         }
     }
 
+    /// Unpack the archive of `dep` from the CAS into `dep_path`, a new,
+    /// empty directory, dropping the leading `strip_prefix` from each entry
+    /// and skipping the entries outside it. Symlinks and hard links are
+    /// skipped, so every directory under `dep_path` is a real one. An entry
+    /// whose path, once stripped, has a `..`, root or prefix component would
+    /// land outside `dep_path` and fails the unpack: the integrity pins the
+    /// archive's bytes, not where they go. Each directory keeps its mode
+    /// plus `u+rwx`, so later entries can go in it and the tree can be
+    /// removed, after a failed unpack or when the dep changes.
     async fn expand_dep(&self, dep: &AxlArchiveDep, dep_path: &PathBuf) -> Result<(), io::Error> {
         let integrity = dep.integrity.as_ref().expect("integrity must be set");
         let cas_path = self.cas_path_for_integrity(integrity);
@@ -201,32 +215,39 @@ impl DiskStore {
         let mut found_matching_entries = false;
         for entry in entries {
             let mut entry = entry?;
-            let path = entry.path()?;
-            if entry.link_name().is_ok_and(|f| f.is_some()) {
-                // We don't know how to safely handle symlinks yet so forbid it
-                // for now.
-                // TODO: implement this with a chroot style symlink normalization.
+            let kind = entry.header().entry_type();
+            if kind.is_symlink() || kind.is_hard_link() {
                 continue;
             }
+            let path = entry.path()?.into_owned();
 
-            // If the strip_prefix is specified and entry does not start with it
-            // skip the entry as we won't need it.
             if !dep.strip_prefix.is_empty() && !path.starts_with(&dep.strip_prefix) {
                 continue;
             }
-
-            // Set it to true since, there was at least one matching entry.
             found_matching_entries = true;
 
-            let new_dst = path
+            let stripped = path
                 .strip_prefix(&dep.strip_prefix)
                 .expect("entry must have had strip_prefix. please file a bug");
-            if new_dst.as_os_str().eq("/") || new_dst.as_os_str().eq("") {
+            let Some(relative) = confined_entry_path(stripped) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "archive entry `{}` of @{} would unpack outside the dependency's directory",
+                        path.display(),
+                        dep.name
+                    ),
+                ));
+            };
+            if relative.as_os_str().is_empty() {
                 continue;
             }
-            let new_dst_abs = dep_path.join(new_dst);
 
-            entry.unpack(new_dst_abs)?;
+            let dst = dep_path.join(relative);
+            if !matches!(entry.unpack(&dst)?, tar::Unpacked::File(_)) && dst.is_dir() {
+                let mode = std::fs::metadata(&dst)?.permissions().mode();
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode | 0o700))?;
+            }
         }
 
         if !dep.strip_prefix.is_empty() && !found_matching_entries {
@@ -447,6 +468,21 @@ impl DiskStore {
     }
 }
 
+/// `path`, an archive entry's path relative to the dep directory, with its
+/// `.` components dropped: empty for the directory itself, and `None` when a
+/// `..`, root or prefix component would take it outside the directory.
+fn confined_entry_path(path: &Path) -> Option<PathBuf> {
+    let mut confined = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => confined.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(confined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +529,115 @@ mod tests {
                 .unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// A gzipped tarball holding one regular file per `(path, body)`.
+    fn raw_tarball(files: &[(&str, &str)]) -> Vec<u8> {
+        let entries: Vec<_> = files
+            .iter()
+            .map(|&(path, body)| (path, tar::EntryType::Regular, body))
+            .collect();
+        raw_tarball_of(&entries)
+    }
+
+    /// A gzipped tarball holding one entry per `(path, kind, data)`, where
+    /// `data` is a regular file's body or a link's target. Each path and
+    /// target is written into the header as is, since `tar::Builder` refuses
+    /// a `..` or absolute path, which is what a hostile archive holds. One
+    /// longer than the header's field goes in a GNU long-name or long-link
+    /// entry before it. A directory is read-only (0o555), any other entry
+    /// 0o644.
+    fn raw_tarball_of(entries: &[(&str, tar::EntryType, &str)]) -> Vec<u8> {
+        type Gz = flate2::write::GzEncoder<Vec<u8>>;
+        fn set(
+            builder: &mut tar::Builder<Gz>,
+            field: &mut [u8],
+            value: &str,
+            kind: tar::EntryType,
+        ) {
+            if value.len() > field.len() {
+                let mut long = tar::Header::new_gnu();
+                long.as_gnu_mut().unwrap().name[..13].copy_from_slice(b"././@LongLink");
+                long.set_entry_type(kind);
+                long.set_size(value.len() as u64 + 1);
+                long.set_cksum();
+                builder
+                    .append(&long, format!("{value}\0").as_bytes())
+                    .unwrap();
+            }
+            let short = &value.as_bytes()[..value.len().min(field.len())];
+            field[..short.len()].copy_from_slice(short);
+        }
+        let mut builder = tar::Builder::new(Gz::new(Vec::new(), flate2::Compression::fast()));
+        for &(path, kind, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            let gnu = header.as_gnu_mut().unwrap();
+            set(
+                &mut builder,
+                &mut gnu.name,
+                path,
+                tar::EntryType::GNULongName,
+            );
+            let body = if kind == tar::EntryType::Regular {
+                data.as_bytes()
+            } else {
+                set(
+                    &mut builder,
+                    &mut gnu.linkname,
+                    data,
+                    tar::EntryType::GNULongLink,
+                );
+                b""
+            };
+            header.set_entry_type(kind);
+            header.set_mode(if kind == tar::EntryType::Directory {
+                0o555
+            } else {
+                0o644
+            });
+            header.set_size(body.len() as u64);
+            header.set_cksum();
+            builder.append(&header, body).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// Expand a store under `dir` whose one dep, `@dep`, is `archive` with
+    /// `strip_prefix`, served from a local port, and return the store and
+    /// the result.
+    async fn expand_archive(
+        dir: &tempfile::TempDir,
+        archive: Vec<u8>,
+        strip_prefix: &str,
+    ) -> (
+        DiskStore,
+        Result<Vec<(String, PathBuf, AutoUse)>, StoreError>,
+    ) {
+        let integrity = IntegrityOpts::new()
+            .algorithm(Algorithm::Sha256)
+            .chain(&archive)
+            .result();
+        let url = serve(archive, 1).await;
+        let mut root = root_mod(dir);
+        root.add_dep(Dep::Remote(AxlArchiveDep {
+            urls: vec![url],
+            integrity: Some(integrity),
+            dev: true,
+            name: "dep".to_string(),
+            strip_prefix: strip_prefix.to_string(),
+            auto_use: AutoUse::ALL,
+        }));
+        let store = store(dir);
+        let result = store.expand_store(&root, vec![]).await;
+        (store, result)
+    }
+
+    /// The names under the store's `deps/` directory.
+    fn deps_entries(store: &DiskStore) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(store.deps_path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
     }
 
     /// Serve `body` to `requests` HTTP requests on a local port and return
@@ -694,6 +839,138 @@ mod tests {
                 assert_eq!(integrity, expected);
             }
             other => panic!("expected MissingIntegrity, got {other:?}"),
+        }
+    }
+
+    /// An archive entry that would land outside the dep's directory, by a
+    /// `..` after the `strip_prefix` or without one, by an absolute path, or
+    /// by a `..` in a GNU long name, fails the unpack with an error naming
+    /// it, and nothing is written outside the dep or left behind. Unchecked,
+    /// the first case would land in `cache/deps/<sha>/` and the others at
+    /// `outside.axl` beside `cache`.
+    #[tokio::test]
+    async fn refuses_an_archive_entry_outside_the_dep() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.axl");
+        let absolute = outside.to_str().unwrap().to_string();
+        let long = format!("{}../../../../outside.axl", "./".repeat(60));
+        for (strip_prefix, entry) in [
+            ("dep", "dep/../escape.axl"),
+            ("dep", "dep/../../../../outside.axl"),
+            ("", "../../../../outside.axl"),
+            ("", absolute.as_str()),
+            ("", long.as_str()),
+        ] {
+            let module = Path::new(strip_prefix).join("MODULE.aspect");
+            let archive = raw_tarball(&[(module.to_str().unwrap(), ""), (entry, "x = 1\n")]);
+            let (store, result) = expand_archive(&dir, archive, strip_prefix).await;
+            let err = result.expect_err(&format!("{entry} is refused"));
+            assert!(
+                err.to_string().contains(&format!(
+                    "archive entry `{entry}` of @dep would unpack outside the dependency's directory"
+                )),
+                "{entry}: {err}"
+            );
+            let deps = deps_entries(&store);
+            assert!(deps.is_empty(), "{entry}: left {deps:?}");
+            assert!(!outside.exists(), "{entry}: wrote {}", outside.display());
+        }
+    }
+
+    /// Symlinks and hard links are skipped, whatever they point at, so a
+    /// later entry cannot be written through one: a file under a skipped
+    /// symlink fails the unpack, as its directory does not exist, and
+    /// nothing outside the dep is touched.
+    #[tokio::test]
+    async fn skips_links_in_an_archive() {
+        use tar::EntryType::{Directory, Link, Regular, Symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let victim = outside.join("victim.axl");
+        std::fs::write(&victim, "safe\n").unwrap();
+        let outside_dir = outside.to_str().unwrap();
+        let victim_path = victim.to_str().unwrap();
+
+        let archive = raw_tarball_of(&[
+            ("dep/", Directory, ""),
+            ("dep/MODULE.aspect", Regular, ""),
+            ("dep/out", Symlink, outside_dir),
+            ("dep/hard.axl", Link, victim_path),
+            ("dep/up", Symlink, ".."),
+        ]);
+        let (store, result) = expand_archive(&dir, archive, "dep").await;
+        result.unwrap();
+        let mut unpacked: Vec<_> = std::fs::read_dir(store.dep_path("dep"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        unpacked.sort();
+        assert_eq!(unpacked, vec!["MODULE.aspect"]);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "safe\n");
+
+        let through = tempfile::tempdir().unwrap();
+        let target = through.path().join("outside");
+        std::fs::create_dir(&target).unwrap();
+        let archive = raw_tarball_of(&[
+            ("dep/MODULE.aspect", Regular, ""),
+            ("dep/out", Symlink, target.to_str().unwrap()),
+            ("dep/out/victim.axl", Regular, "x = 1\n"),
+        ]);
+        let (store, result) = expand_archive(&through, archive, "dep").await;
+        assert!(
+            matches!(result, Err(StoreError::UnpackError(_))),
+            "{result:?}"
+        );
+        assert!(deps_entries(&store).is_empty());
+        assert!(!target.join("victim.axl").exists());
+    }
+
+    /// A directory the archive makes read-only unpacks writable by its
+    /// owner, so the entries under it unpack, and the tree is removed both
+    /// when the dep changes and after a failed unpack, leaving no staging
+    /// directory behind.
+    #[tokio::test]
+    async fn unpacks_and_removes_read_only_directories() {
+        use tar::EntryType::{Directory, Regular};
+        let dir = tempfile::tempdir().unwrap();
+        let entries = [
+            ("dep/MODULE.aspect", Regular, ""),
+            ("dep/ro/", Directory, ""),
+            ("dep/ro/a.axl", Regular, "a = 1\n"),
+        ];
+        let (store, result) = expand_archive(&dir, raw_tarball_of(&entries), "dep").await;
+        result.unwrap();
+        let unpacked = store.dep_path("dep").join("ro").join("a.axl");
+        assert_eq!(std::fs::read_to_string(unpacked).unwrap(), "a = 1\n");
+
+        let mut failing = entries.to_vec();
+        failing.push(("dep/ro/../../escape.axl", Regular, ""));
+        let (store, result) = expand_archive(&dir, raw_tarball_of(&failing), "dep").await;
+        assert!(
+            matches!(result, Err(StoreError::UnpackError(_))),
+            "{result:?}"
+        );
+        assert_eq!(deps_entries(&store), vec!["dep@marker"]);
+    }
+
+    /// `.` components and the archive's own top directory are allowed.
+    #[test]
+    fn confines_entry_paths_to_the_dep() {
+        for (path, want) in [
+            ("", Some("")),
+            (".", Some("")),
+            ("./a/./b.axl", Some("a/b.axl")),
+            ("a/b.axl", Some("a/b.axl")),
+            ("..", None),
+            ("a/../b.axl", None),
+            ("/a.axl", None),
+        ] {
+            assert_eq!(
+                confined_entry_path(Path::new(path)),
+                want.map(PathBuf::from),
+                "{path}"
+            );
         }
     }
 }

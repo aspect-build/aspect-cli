@@ -425,6 +425,31 @@ stopped = task(summary = "Test fixture.", implementation = _impl)
     assert!(wait_gone(child_pid, Duration::from_secs(5)));
 }
 
+/// A stop another process sent is still told from the terminal's where the
+/// hook that notes its sender runs late, after tokio's part of the handler
+/// has woken the signal watcher (`ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS`, as a
+/// loaded machine can preempt the thread between the two): the child gets
+/// the SIGINT the runtime owes it, not only the SIGTERM a rung later, which
+/// [`WAITING`]'s shell ignores.
+#[test]
+fn a_late_origin_hook_still_reads_a_kill_as_from_a_process() {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("MODULE.bazel"), "").expect("MODULE.bazel");
+        std::fs::create_dir(dir.path().join(".aspect")).expect(".aspect");
+        std::fs::write(dir.path().join(".aspect/fixture.axl"), WAITING).expect("fixture");
+        let mut cmd = cli_in(dir.path());
+        cmd.arg("waiting")
+            .env("ASPECT_TEST_SIGNAL_ORIGIN_DELAY_MS", "300");
+        let mut run = Watched::spawn(cmd);
+        run.wait_for("ready");
+        run.signal(signal);
+        let (status, seen) = run.finish();
+        assert_eq!(status.code(), Some(130), "signal {signal}: {seen}");
+        assert!(seen.contains("child took INT"), "signal {signal}: {seen}");
+    }
+}
+
 /// A task that ignores the cancel and has nothing bound is ended a second
 /// after the signal, with the conventional code, its hooks and defers intact.
 #[test]
@@ -925,8 +950,8 @@ quits = task(summary = "Test fixture.", implementation = _impl)
     std::fs::write(dir.path().join(".aspect").join("fixture.axl"), QUITS).expect("fixture");
     for (preset, want) in [
         ("full", "\n■ Cancelled quits task (exit 8) "),
-        ("emoji", "\n→ ⛔ Cancelled quits task (exit 8) "),
-        ("compact", "→ ⛔ Cancelled quits task (exit 8) "),
+        ("emoji", "\n→ ■ Cancelled quits task (exit 8) "),
+        ("compact", "→ ■ Cancelled quits task (exit 8) "),
         ("agent", "→ Cancelled quits task (exit 8) "),
     ] {
         let output = common::aspect_command()

@@ -1,5 +1,5 @@
 version(
-    "2026.45.9",
+    "2026.50.26-pre",
     sources = [
         # Cargo build
         local("target/debug/aspect-cli"),

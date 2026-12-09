@@ -335,7 +335,7 @@ def _emit_final(ph, exit_code, message = None):
         data = data,
         progress = _progress(status, data),
     ))
-    print_repro_and_fix(ctx.std, data, status)
+    print_repro_and_fix(ctx, data, status)
 
     return TaskConclusion(
         exit_code = exit_code,

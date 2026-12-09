@@ -14,6 +14,7 @@ Usage:
 
 load("@std//base64.axl", "base64")
 load("@std//hash.axl", "sha512")
+load("@std//theme.axl", "theme")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/environment.axl", "error")
 
@@ -25,8 +26,9 @@ def progress_bar(current: int, total: int, width: int = 30, color: bool = True) 
     return ansi.style("[" + bar + "]", ansi.PROGRESS, color) + " " + str(percent) + "%"
 
 def show_phase(ctx: TaskContext, phases: list, current: int):
-    """Display phases with checkmarks and progress bar, on a terminal stdout
-    only, colored as `std.io.stdout.color` allows."""
+    """Display phases, each one done led by the passed verdict's mark
+    (`theme.mark("passed")`) in `verdict.success`, and a progress bar, on a
+    terminal stdout only, colored as `std.io.stdout.color` allows."""
     if not ctx.std.io.stdout.is_tty:
         # Non-TTY: just print current phase
         print(phases[current] + "...")
@@ -49,7 +51,7 @@ def show_phase(ctx: TaskContext, phases: list, current: int):
     lines = []
     for i, phase in enumerate(phases):
         if i < current:
-            lines.append(ansi.style("✓", ansi.SUCCESS, color) + " " + phase)
+            lines.append(ansi.style(theme.mark("passed"), "verdict.success", color) + " " + phase)
         elif i == current:
             lines.append("  " + phase + "...")
         else:
@@ -465,7 +467,7 @@ def _impl(ctx: TaskContext) -> int:
     if version == "latest" and not ctx.args.yes:
         color = ctx.std.io.stderr.color
         print("")
-        print(ansi.style("📦 Release", ansi.HEADING, color))
+        print(ansi.style(ctx.console.icon("release") + "Release", ansi.HEADING, color))
         print(ansi.style("   ─────────────────────────────────────", ansi.MUTED, color))
         print(ansi.style("   Version   ", ansi.MUTED, color) + ansi.style(tag_name, ansi.STRONG, color))
         print(ansi.style("   Author    ", ansi.MUTED, color) + author_login + (ansi.style(" <" + author_url + ">", ansi.ACCENT, color) if author_url else ""))
@@ -490,7 +492,7 @@ def _impl(ctx: TaskContext) -> int:
     clear_progress(ctx, len(phases) + 1)
     flags = auto_use_flags(auto_use)
     uses = " with " + _and_list(flags) if flags else "; it declares no tasks, features or generate languages to auto-use"
-    print("📐 Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
+    print(ctx.console.icon("dependency") + "Added " + module_name + " (" + tag_name + ") to MODULE.aspect" + uses)
     if auto_use["generate_languages"] and _has_call(_code(current_content), "generate_language_order"):
         print("MODULE.aspect sets generate_language_order, which must name every generate language: add those of " + module_name + " to it. `aspect generate --mode=languages` names the ones it leaves out.")
     return 0

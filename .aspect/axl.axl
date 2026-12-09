@@ -3058,7 +3058,7 @@ def test_linter_error_message(tc: int) -> int:
     single = linter_error_message({"PMD": True})
     tc = test_case(tc, "exited non-zero: PMD." in single, "linter_error_message: names the single tool")
     tc = test_case(tc, "hard strategy" in single, "linter_error_message: names the hard strategy")
-    tc = test_case(tc, "🔬 Lint phase" in single, "linter_error_message: points at the raw output")
+    tc = test_case(tc, "linters' own output above" in single, "linter_error_message: points at the raw output")
 
     # Multiple tools are sorted for a stable message.
     multi = linter_error_message({"Ruff": True, "PMD": True})

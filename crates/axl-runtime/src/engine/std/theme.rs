@@ -254,6 +254,26 @@ fn theme_methods(registry: &mut MethodsBuilder) {
         Ok(starlark::values::none::NoneType)
     }
 
+    /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
+    /// `cancelled`), unstyled: `✓`, `✓`, `✗` or `■`
+    /// ([`crate::console::verdict_mark`]), the glyph every console preset
+    /// marks a verdict with. The caller styles it in the role it draws it
+    /// in; `ctx.console.mark` is the same glyph in its `verdict.*` role.
+    /// Any other verdict fails, naming the near miss.
+    fn mark<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] verdict: &str,
+    ) -> anyhow::Result<&'static str> {
+        crate::console::verdict_mark(verdict)
+            .map(|(glyph, _)| glyph)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "theme.mark: {}",
+                    crate::console::unknown_verdict_error(verdict)
+                )
+            })
+    }
+
     /// The SGR reset, `"\x1b[0m"`.
     #[starlark(attribute)]
     fn reset<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<&'static str> {
@@ -369,6 +389,34 @@ def _impl(ctx):
     want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "shared", False, True]"#,
             true,
             &[("TERM", "xterm-256color")],
+        );
+    }
+
+    /// `theme.mark` is the glyph `ctx.console.mark` draws (in its role), for
+    /// each verdict, and an unknown verdict fails, naming the near miss.
+    #[test]
+    fn mark_is_the_consoles_glyph() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    verdicts = ["passed", "flagged", "failed", "cancelled"]
+    got = [theme.mark(v) for v in verdicts] + [theme.mark(v) in ctx.console.mark(v) for v in verdicts]
+    want = ["✓", "✓", "✗", "■", True, True, True, True]"#,
+            false,
+            DARK_CI,
+        );
+        let result = crate::test::eval(
+            "load(\"@std//theme.axl\", \"theme\")\n\ndef _impl(ctx):\n    return theme.mark(\"faild\")\n\ncheck = task(implementation = _impl)\n",
+        )
+        .with_loader()
+        .with_host_env(false, false, DARK_CI)
+        .run_task(0);
+        let err = format!("{:?}", result.unwrap_err());
+        assert!(
+            err.contains(r#"theme.mark: unknown verdict "faild"; did you mean "failed"?"#),
+            "{err}"
         );
     }
 

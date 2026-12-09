@@ -2,7 +2,8 @@
 //! task declares and the `task_group()` declarations, builtin and the repo's
 //! own alike; `aspect describe` reports the same, and how the TUI shows
 //! each task (`display`). The commands and features a dependency adds follow
-//! its `auto_use_tasks` and `auto_use_features`.
+//! its `auto_use_tasks` and `auto_use_features`, and its own dependencies
+//! are ignored.
 //!
 //! Spawns the real CLI so the help reaches the user as it would in a repo.
 
@@ -347,6 +348,59 @@ fn a_dependency_contributes_what_its_auto_use_flags_take() {
                 .any(|c| c["command"] == "aspect mine" && c["summary"] == "From dep."),
             "{module}: {doc}"
         );
+    }
+}
+
+/// A dependency's own `axl_local_dep` and `axl_archive_dep` are ignored,
+/// each named in a debug line, so a `path` that exists only inside the
+/// dependency does not fail the run. Its `@shared//` load resolves to the
+/// repo's own `shared`, not to the dependency's `shared` of the same name.
+#[test]
+fn a_dependencys_own_deps_are_ignored() {
+    let files = repo_files(&[
+        (
+            "MODULE.aspect",
+            "axl_local_dep(name = \"dep\", path = \"dep\", auto_use_tasks = True)\naxl_local_dep(name = \"shared\", path = \"shared\")",
+        ),
+        ("shared/lib.axl", "SUMMARY = \"From the repo's shared.\""),
+        (
+            "dep/MODULE.aspect",
+            "axl_local_dep(name = \"shared\", path = \"vendored\")\naxl_archive_dep(name = \"remote\", urls = [\"https://example.invalid/a.tar.gz\"], dev = True)\nuse_task(\"tasks.axl\", \"deptask\")",
+        ),
+        (
+            "dep/vendored/lib.axl",
+            "SUMMARY = \"From the dep's shared.\"",
+        ),
+        (
+            "dep/tasks.axl",
+            "load(\"@shared//lib.axl\", \"SUMMARY\")\n\ndeptask = task(summary = SUMMARY, implementation = _impl)",
+        ),
+    ]);
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_str()))
+        .collect();
+    let output = run_in_repo_with_env(
+        &files,
+        &["describe"],
+        "en_US.UTF-8",
+        &[("ASPECT_DEBUG", "1")],
+    );
+    let doc: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        doc["commands"]
+            .as_array()
+            .expect("commands")
+            .iter()
+            .any(|c| c["command"] == "aspect deptask" && c["summary"] == "From the repo's shared."),
+        "{doc}"
+    );
+    for line in [
+        "DEBUG: module @dep: ignoring its axl_local_dep `shared`: only the workspace's own dependencies are used",
+        "DEBUG: module @dep: ignoring its axl_archive_dep `remote`: only the workspace's own dependencies are used",
+    ] {
+        assert!(stderr.contains(line), "want {line:?} in: {stderr}");
     }
 }
 

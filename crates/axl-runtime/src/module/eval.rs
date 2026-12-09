@@ -66,7 +66,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// from `urls`, checked against `integrity` and unpacked with its
     /// leading `strip_prefix` directory removed. Files load from it as
     /// `@<name>//path.axl`. `dev` must be `True`: only the workspace's own
-    /// dependencies are supported.
+    /// dependencies are supported, and in a dependency's own `MODULE.aspect`
+    /// the declaration is ignored, as Bazel ignores the dev dependencies of a
+    /// module that is not the root.
     ///
     /// The dependency's own `MODULE.aspect` takes effect only as far as the
     /// workspace opts in: `auto_use_tasks = True` registers the tasks its
@@ -112,13 +114,16 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             }
         }
 
-        let store = Mod::from_eval(eval)?;
-
         let integrity = if integrity.is_empty() {
             None
         } else {
             Some(integrity.parse()?)
         };
+
+        let store = Mod::from_eval(eval)?;
+        if ignored_in_dep(store, "axl_archive_dep", &name) {
+            return Ok(values::none::NoneType);
+        }
 
         let success = store.add_dep(Dep::Remote(AxlArchiveDep {
             name: name.to_owned(),
@@ -145,6 +150,10 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
     /// workspace root, the directory holding the workspace's `MODULE.aspect`.
     /// Files load from it as `@<name>//path.axl`.
     ///
+    /// In a dependency's own `MODULE.aspect` the declaration is ignored and
+    /// its `path` never read, as Bazel ignores a `local_path_override` in a
+    /// module that is not the root.
+    ///
     /// `auto_use_tasks`, `auto_use_features` and `auto_use_generate_languages`
     /// opt in to the dependency's `use_task`, `use_feature` and
     /// `use_generate_language` declarations, as for `axl_archive_dep`.
@@ -169,6 +178,9 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         validate_module_name(&name)?;
 
         let store = Mod::from_eval(eval)?;
+        if ignored_in_dep(store, "axl_local_dep", &name) {
+            return Ok(values::none::NoneType);
+        }
 
         let mut abs_path = PathBuf::from(path);
         if !abs_path.is_absolute() {
@@ -319,6 +331,21 @@ fn refuse_reserved_dep_name(rule: &str, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `r#mod` is a dependency rather than the workspace, so that its
+/// `rule` declaring the dependency `name` is ignored: dependencies of
+/// dependencies are not fetched or loaded. Names the ignored dependency in a
+/// debug line.
+fn ignored_in_dep(r#mod: &Mod, rule: &str, name: &str) -> bool {
+    if r#mod.is_root() {
+        return false;
+    }
+    crate::trace!(
+        "module @{}: ignoring its {rule} `{name}`: only the workspace's own dependencies are used",
+        r#mod.name
+    );
+    true
+}
+
 /// Evaluator for MODULE.aspect
 #[derive(Debug)]
 pub struct ModEvaluator {
@@ -384,7 +411,8 @@ impl ModEvaluator {
     /// that kind ([`AutoUse::takes`]). A dependency that takes nothing is
     /// only a module to `load()` from, so its `MODULE.aspect` is not read.
     /// The declarations it reads but leaves out are named in a debug line
-    /// per kind.
+    /// per kind, as are the dependency's own `axl_local_dep` and
+    /// `axl_archive_dep` declarations, which are ignored.
     pub fn evaluate_dep(
         &self,
         name: String,
@@ -652,5 +680,61 @@ mod tests {
                 .is_err(),
             "a dependency that is used is read"
         );
+    }
+
+    /// A dependency's own `axl_local_dep` and `axl_archive_dep` are ignored:
+    /// its `MODULE.aspect` evaluates with its `use_task` entries and no
+    /// deps, and no `path` is read, whether it would resolve inside the
+    /// dependency, outside it or nowhere. The workspace's own still fails on
+    /// a missing path, and a dependency's `axl_archive_dep(dev = False)`
+    /// still fails, as it does in the workspace.
+    #[test]
+    fn a_dependencys_own_deps_are_ignored() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let dep = dir.path().join("dep");
+        std::fs::create_dir_all(dep.join(".aspect/modules/demo")).expect("dep dirs");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).expect("outside dir");
+        let declarations = format!(
+            r#"
+axl_local_dep(name = "demo", path = ".aspect/modules/demo", auto_use_tasks = True)
+axl_local_dep(name = "up", path = "../outside")
+axl_local_dep(name = "abs", path = {outside:?})
+axl_local_dep(name = "gone", path = "missing")
+axl_archive_dep(name = "remote", urls = ["https://x/a.tar.gz"], dev = True)
+"#
+        );
+        std::fs::write(
+            dep.join(AXL_MODULE_FILE),
+            format!("{declarations}use_task(\"tasks.axl\", \"t\")\n"),
+        )
+        .expect("MODULE.aspect");
+        let evaluator = ModEvaluator::new(dir.path().to_path_buf());
+        let r#mod = evaluator
+            .evaluate_dep("dep".to_string(), dep.clone(), AutoUse::ALL)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(r#mod.deps.is_empty(), "{:?}", r#mod.deps);
+        let task_labels: Vec<_> = r#mod
+            .uses(UseKind::Task)
+            .map(|u| u.label.as_str())
+            .collect();
+        assert_eq!(task_labels, ["tasks.axl"]);
+
+        std::fs::write(
+            dep.join(AXL_MODULE_FILE),
+            r#"axl_archive_dep(name = "remote", urls = ["https://x/a.tar.gz"], dev = False)"#,
+        )
+        .expect("MODULE.aspect");
+        let err = evaluator
+            .evaluate_dep("dep".to_string(), dep, AutoUse::ALL)
+            .expect_err("a dependency's non-dev dependency fails");
+        assert!(
+            format!("{err:?}").contains("does not support transitive dependencies"),
+            "{err:?}"
+        );
+
+        let err = evaluate(r#"axl_local_dep(name = "gone", path = "missing")"#)
+            .expect_err("the workspace's own missing path fails");
+        assert!(format!("{err:?}").contains("No such file"), "{err:?}");
     }
 }

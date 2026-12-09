@@ -1496,7 +1496,7 @@ def _emit_final(ph, exit_code):
         data = data,
         progress = _progress(final_status, data),
     ))
-    print_repro_and_fix(ctx.std, data, final_status)
+    print_repro_and_fix(ctx, data, final_status)
 
     # Fire the customer's announce hook last — a slow/failing hook mustn't
     # block the file write, upload, or terminal surfaces (all committed above).

@@ -141,11 +141,6 @@ def _prefixes(names: list) -> list:
     """The recordings of a case's files: `9.3.3`, `9.3.3.noall`, …"""
     return sorted([n[:-len(".exit")] for n in names if n.endswith(".exit")])
 
-def _glyphs(text: str) -> str:
-    """`text` as the `mono` theme draws it, so a golden compares under any
-    theme."""
-    return text.replace("✗", "x").replace("│", "|")
-
 def _impl(ctx: TaskContext) -> int:
     fs = ctx.std.fs
     root = "%s/%s" % (ctx.std.env.aspect_root_dir(), _FIXTURES)
@@ -163,7 +158,7 @@ def _impl(ctx: TaskContext) -> int:
                 fs.write(path, got)
                 continue
             want = fs.read_to_string(path) if fs.exists(path) else None
-            if want == None or _glyphs(got) != _glyphs(want):
+            if want == None or got != want:
                 stale.append((entry + "/" + prefix, got, want))
     for name, got, want in stale:
         print("replay %s differs (aspect dev test-failure-replay --update rewrites it):" % name)
@@ -171,7 +166,7 @@ def _impl(ctx: TaskContext) -> int:
         for i in range(max(len(g), len(w))):
             a = g[i] if i < len(g) else "<none>"
             b = w[i] if i < len(w) else "<none>"
-            if _glyphs(a) != _glyphs(b):
+            if a != b:
                 print("  line %d\n    got:  %r\n    want: %r" % (i, a, b))
                 break
     if stale:

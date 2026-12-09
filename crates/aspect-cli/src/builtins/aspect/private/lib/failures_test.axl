@@ -9,11 +9,15 @@ Run with:
   aspect dev test-failures
 """
 
+load("@std//theme.axl", "theme")
 load("./failure_records.axl", "failure_records")
 load("./failure_ties.axl", "failure_ties")
 load("./failures.axl", "failures")
 load("./term_text.axl", "term_text")
 load("./test_theme.axl", "test_theme")
+
+# The failed verdict's mark, as the code under test draws it.
+_FAILED_MARK = theme.mark("failed")
 
 def _eq(label, got, want):
     if got != want:
@@ -349,7 +353,7 @@ def _test_interrupted(ctx):
     _eq("interrupted: one entry, marked", [(e["exited"], e["interrupted"]) for e in found["entries"]], [(8, True)])
     _eq("interrupted: no failure counted", (failures.build_pair(state), failures.target_counts(state)[1]), ((0, 0), 0))
     got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
-    _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or "✗" in l]), (["■ Bazel was interrupted (exit 8)"], []))
+    _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or _FAILED_MARK in l]), (["■ Bazel was interrupted (exit 8)"], []))
     _eq("interrupted: the counts say so", got[-1].startswith("interrupted · "), True)
     _eq("no history pointer: the Console feature says it once, as the task ends", [l for l in got if "history info" in l], [])
 
@@ -379,7 +383,7 @@ def _test_interrupted(ctx):
     for name in ("BUILD_FAILURE", None):
         state = ended(struct(exit_code = struct(name = name, code = 8)) if name else None)
         got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
-        _eq("%s: a failure" % name, ("── Failures (1) ──" in got, "✗ Bazel exited 8" in got), (True, True))
+        _eq("%s: a failure" % name, ("── Failures (1) ──" in got, _FAILED_MARK + " Bazel exited 8" in got), (True, True))
 
     # As Bazel ends a real Ctrl+C: its console says `ERROR: build
     # interrupted`, its `BuildFinished` the same as its `failure_detail`'s

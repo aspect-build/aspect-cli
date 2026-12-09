@@ -1547,10 +1547,10 @@ fn run_deferred<'v>(context: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) {
 /// exit code, its `flagged` bit and whether it reads as cancelled
 /// ([`crate::eval::outcome::Outcome::cancelled`]):
 ///
-///   exit 0, !flagged       → Passed     (✓ in `full`, ✅ in `emoji`)
-///   exit 0,  flagged       → Flagged    (✓ in `full`, ⚠️ in `emoji`)
-///   exit non-0, cancelled  → Cancelled  (■ in `full`, ⛔ in `emoji`)
-///   exit non-0             → Failed     (✗ in `full`, ❌ in `emoji`)
+///   exit 0, !flagged       → Passed     (✓)
+///   exit 0,  flagged       → Flagged    (✓)
+///   exit non-0, cancelled  → Cancelled  (■)
+///   exit non-0             → Failed     (✗)
 ///
 /// A cancelled run keeps the `failed` name, so a template that branches on
 /// `verdict` still treats it as a failure; the template context's
@@ -1564,19 +1564,24 @@ struct Verdict<'a> {
     /// `verdict` key of the template context.
     name: &'a str,
     /// Buildkite emoji shortcode (e.g. `:white_check_mark:`): the `shortcode`
-    /// key of the verdict and outcome context, for a user's template.
+    /// key of the verdict and outcome context, for a user's template; no
+    /// built-in preset prints it.
     bk_shortcode: &'a str,
-    /// Unicode glyph (e.g. `✅`): the `glyph` key, which the `emoji` and
-    /// `compact` verdict lines show. `⚠️` carries a trailing space: it
-    /// pre-dates the emoji standard and renders 1-cell-wide in some
-    /// terminals where ✅/❌ are reliably 2-cell, so the space keeps the line
-    /// aligned across verdicts.
+    /// The verdict's text glyph, the `glyph` key: `✓` passed or flagged, `✗`
+    /// failed, `■` cancelled, as the built-in presets draw it.
     glyph: &'a str,
     verb: &'a str,
     /// The escape opening the verdict's `label.*` role. Empty when the console's
     /// [`crate::console::Console::color`] is off. Paired with `reset` at the
     /// call site.
     color: &'a str,
+}
+
+/// The glyph of `verdict` ([`crate::console::verdict_mark`]).
+fn mark(verdict: &str) -> &'static str {
+    crate::console::verdict_mark(verdict)
+        .expect("a built-in verdict")
+        .0
 }
 
 impl<'a> Verdict<'a> {
@@ -1597,7 +1602,7 @@ impl<'a> Verdict<'a> {
             return Self {
                 name,
                 bk_shortcode: ":no_entry:",
-                glyph: "⛔",
+                glyph: mark("cancelled"),
                 verb: "Cancelled",
                 color: warning_style,
             };
@@ -1606,21 +1611,21 @@ impl<'a> Verdict<'a> {
             "passed" => Self {
                 name,
                 bk_shortcode: ":white_check_mark:",
-                glyph: "✅",
+                glyph: mark("passed"),
                 verb: "Passed",
                 color: success_style,
             },
             "flagged" => Self {
                 name,
                 bk_shortcode: ":warning:",
-                glyph: "⚠️ ",
+                glyph: mark("flagged"),
                 verb: "Flagged",
                 color: warning_style,
             },
             _ => Self {
                 name,
                 bk_shortcode: ":x:",
-                glyph: "❌",
+                glyph: mark("failed"),
                 verb: "Failed",
                 color: error_style,
             },
