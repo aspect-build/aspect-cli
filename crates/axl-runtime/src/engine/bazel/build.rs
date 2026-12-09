@@ -1518,7 +1518,9 @@ impl Build {
     /// the history.
     fn reaped(&self, status: &std::process::ExitStatus) {
         if let Some(slot) = &self.history_slot {
-            slot.exited(status.code(), self.sink_invocation_id());
+            // The latest attempt the sinks reached by the time bazel exited.
+            let latest = self.sink_invocation_ids().pop().unwrap_or_default();
+            slot.exited(status.code(), latest);
         }
         if let Some(gone) = &self.console_gone {
             gone.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2347,14 +2349,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
             // and the sinks stream each attempt as an invocation of its own.
             // Empty without sinks. Complete once every gRPC sink's `wait()`
             // has returned True.
-            "sink_invocation_ids" => Some(
-                heap.alloc(AllocList(
-                    self.sink_invocation_ids
-                        .as_ref()
-                        .map(|ids| ids.all())
-                        .unwrap_or_default(),
-                )),
-            ),
+            "sink_invocation_ids" => Some(heap.alloc(AllocList(self.sink_invocation_ids()))),
             // Whether a `fatal` stage of the `output` processor matched.
             // False without one.
             "output_fatal" => Some(Value::new_bool(
@@ -2934,6 +2929,16 @@ impl Build {
         self.sink_invocation_ids
             .as_ref()
             .map(|ids| ids.get(1))
+            .unwrap_or_default()
+    }
+
+    /// The id of every attempt the gRPC BES sinks streamed so far, the first
+    /// attempt's first, empty without sinks: what the `sink_invocation_ids`
+    /// attribute reads.
+    pub(super) fn sink_invocation_ids(&self) -> Vec<String> {
+        self.sink_invocation_ids
+            .as_ref()
+            .map(|ids| ids.all())
             .unwrap_or_default()
     }
 

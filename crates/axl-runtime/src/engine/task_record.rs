@@ -242,7 +242,9 @@ pub struct BazelRecord {
     /// Why its client never got going (a stream that could not be bound).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
-    /// The id every gRPC BES sink indexed it under.
+    /// The id every gRPC BES sink indexed it under: of the latest attempt
+    /// the sinks had reached when bazel exited, when bazel retried the build
+    /// within the invocation.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sink_invocation_id: String,
     /// What its build event stream said, when it had one.

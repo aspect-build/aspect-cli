@@ -7,7 +7,7 @@ Run with:
   aspect dev test-bes-sinks
 """
 
-load("@aspect//bazel/build_events.axl", "advertised_results_url", "bazel_bes_backend", "bes_link_data", "bes_results_line", "bes_results_url_flag", "bes_retry_results_line", "bes_streamed_by_bazel", "bes_upload_line", "collect_bes_from_args", "collect_bes_sinks", "dropped_bes_backends", "grpc_backends", "grpc_sink")
+load("@aspect//bazel/build_events.axl", "advertised_results_url", "bazel_bes_backend", "bes_link_data", "bes_results_line", "bes_results_url_flag", "bes_retry_results_line", "bes_streamed_by_bazel", "bes_upload_line", "collect_bes_from_args", "collect_bes_sinks", "dropped_bes_backends", "grpc_backends", "grpc_sink", "last_sink_invocation_id")
 
 def _eq(label, got, want):
     if got != want:
@@ -179,6 +179,12 @@ def _test_bes_retry_results_line(_):
     _eq("no token left", "tok1234567" in bes_retry_results_line("https://app.acme/i?token=tok1234567&x=", "sink-2", 1), False)
     _eq("no viewer advertised", bes_retry_results_line("", "sink-2", 1), "")
     _eq("no sink id", bes_retry_results_line("https://app.acme/i", "", 1), "")
+
+def _test_last_sink_invocation_id(_):
+    """The page the result is on: the last run Bazel made of the build."""
+    _eq("no sinks", last_sink_invocation_id(struct(sink_invocation_ids = [])), "")
+    _eq("one run", last_sink_invocation_id(struct(sink_invocation_ids = ["sink-1"])), "sink-1")
+    _eq("a run Bazel retried", last_sink_invocation_id(struct(sink_invocation_ids = ["sink-1", "sink-2"])), "sink-2")
 
 def _test_dropped_bes_backends(t):
     """What `collect_bes_sinks` skipped because Bazel uploads there itself — computed
@@ -547,6 +553,7 @@ _UNIT_TESTS = [
     _test_missing_uri,
     _test_bes_results_line,
     _test_bes_retry_results_line,
+    _test_last_sink_invocation_id,
     _test_dropped_bes_backends,
     _test_grpc_backends_filters_file_sinks,
     _test_bazel_bes_backend,

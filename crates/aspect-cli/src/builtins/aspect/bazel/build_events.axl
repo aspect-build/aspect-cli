@@ -442,6 +442,16 @@ def announce_bes_retry_results_url(ctx, results_url: str, invocation_id: str, re
     if line:
         detail(ctx.std, line)
 
+def last_sink_invocation_id(build) -> str:
+    """The invocation ID of the last attempt of `build` (a `ctx.bazel.build` handle,
+    or its runs) that the gRPC sinks streamed, or `""` without sinks: where its
+    result is. Bazel runs the build again in the same invocation when a remote cache
+    eviction failed it, and the sinks stream each run as an invocation of its own,
+    so a link to the first page would show the evicted run. Read it once every
+    sink's `wait()` has returned."""
+    ids = build.sink_invocation_ids
+    return ids[-1] if ids else ""
+
 def summarize_bes_upload(ctx, sinks: list):
     """Log one line per CLI-streamed BES backend summarizing how many build events
     it received (see `bes_upload_line`). Call after `sink.wait()`.

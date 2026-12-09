@@ -291,7 +291,7 @@ See https://aspect.build/docs/cli/guides/delivery-manifest.
 User-facing migration guide: https://aspect.build/docs/cli/migration/delivery
 """
 
-load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/flags.axl", "arg_origin", "overlay_rc")
 load("@aspect//bazel/rc.axl", "flags_and_origins")
 load("@aspect//bazel.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of", "may_retry", "retry_attempts")
@@ -1000,6 +1000,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         for sink in build_events:
             sink.wait()
         summarize_bes_upload(ctx, build_events)
+        data["sink_invocation_id"] = last_sink_invocation_id(build)
 
         dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(status))
 
