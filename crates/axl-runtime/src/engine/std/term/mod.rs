@@ -60,7 +60,7 @@ mod fd;
 mod keys;
 mod replies;
 mod rows;
-mod width;
+pub(crate) mod width;
 
 use std::fs::File;
 use std::io::Write;

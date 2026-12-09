@@ -5,7 +5,7 @@
 //!
 //! ```python
 //! def config(ctx: ConfigContext):
-//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme")
+//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = True)
 //!     ctx.theme.roles({"accent": "#FF8A3D"})
 //!     ctx.theme.roles({"error": 160}, appearance = "light")
 //!     ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -90,13 +90,17 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
     /// `colorblind`, `ansi`, `mono`, or one defined with `define` or a
     /// theme file) or a variant (`aspect-light`); `appearance`, `auto`,
     /// `light` or `dark`; `bazel_colors`, `theme` (Bazel's labels take the
-    /// theme's colours) or `bazel` (Bazel's own). Each is optional, and the user's
-    /// `~/.aspect/config.json` overrides each.
+    /// theme's colours) or `bazel` (Bazel's own); `show_icons`, whether the
+    /// console shows the theme's icons under every layout but `agent`, over
+    /// the theme's own (a run a coding agent starts shows none whatever this
+    /// says). Each is optional, and the user's `~/.aspect/config.json`
+    /// overrides each.
     fn select<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] name: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] appearance: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] bazel_colors: NoneOr<&str>,
+        #[starlark(require = named, default = NoneOr::None)] show_icons: NoneOr<bool>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         with_layer(eval, "ctx.theme.select", |layer, source| {
@@ -117,6 +121,9 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
                         crate::diag::warn(&format!("{source} bazel_colors: {e}; ignoring it"))
                     }
                 }
+            }
+            if let Some(show) = show_icons.into_option() {
+                layer.show_icons = Some(show);
             }
         })?;
         Ok(NoneType)

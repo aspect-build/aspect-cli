@@ -37,6 +37,7 @@ Three places set the theme, from the user's own to the team's:
          "name": "colorblind",
          "appearance": "auto",
          "bazel_colors": "theme",
+         "show_icons": false,
          "color_depth": "auto",
          "roles": {
            "error": "#FF5555",
@@ -54,7 +55,8 @@ Three places set the theme, from the user's own to the team's:
 
    `"theme": "colorblind"` is shorthand for `{"name": "colorblind"}`.
    `aspect settings set theme colorblind` (`theme.name`, and
-   `theme.appearance`, `theme.bazel_colors`, `theme.color_depth`) writes one
+   `theme.appearance`, `theme.bazel_colors`, `theme.show_icons`,
+   `theme.color_depth`) writes one
    there, checking the value first: a name alone as the string, another
    field making it an object. `aspect settings unset theme` removes the
    whole theme, `unset theme.<field>` one field. `aspect settings show` says
@@ -65,7 +67,7 @@ Three places set the theme, from the user's own to the team's:
 
    ```python
    def config(ctx: ConfigContext):
-       ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme")
+       ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = False)
        ctx.theme.roles({"accent": "#FF8A3D"})
        ctx.theme.roles({"error": 160}, appearance = "light")
        ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -77,6 +79,7 @@ Three places set the theme, from the user's own to the team's:
 | The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, or one of your own), or a variant (`aspect-light`) | `aspect` |
 | Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
 | Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
+| The theme's icons | `theme.show_icons` | `select(show_icons = …)` | `true`: the console shows the theme's [icons](#icons-and-marks) under every layout but `agent`. `false`: under `emoji` alone. A run a coding agent starts shows none whatever this says | the theme's, else `false` |
 | Role overrides | `theme.roles` | `ctx.theme.roles({...})` | role names to role values; under `dark` or `light` (`appearance =` in AXL), only for that appearance | |
 | Themes of your own | `themes` | `ctx.theme.define(name, {...})` | a theme by name; name two `<family>-dark` and `<family>-light` to make a family | |
 | Colour depth | `theme.color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
@@ -102,7 +105,7 @@ Then, personal before team, the first that says wins:
 6. The repository's `.aspect/config.axl`.
 7. The built-in default, the `aspect` family.
 
-That holds for the theme, `appearance` and `bazel_colors` each. **Role overrides
+That holds for the theme, `appearance`, `bazel_colors` and `show_icons` each. **Role overrides
 stack**: every source's apply to whichever theme is selected, the repository's
 first and the user's on top, so a user who picks another theme still gets the
 team's overrides of roles they leave alone. Within a source, the overrides for
@@ -180,8 +183,10 @@ picks between them; `"theme": "mine-dark"` pins the dark one. A file named
 | `follow_terminal` | The roles that take ANSI colours when the background is unknown |
 | `syntax_theme` | A syntect theme name for the full-screen console's code peek |
 | `roles` | Role values, below |
+| `icons`, `marks`, `show_icons` | The console's icons and verdict marks, and where the icons show; see [Icons and marks](#icons-and-marks) |
 
-`bazel_colors`, `follow_terminal` and `syntax_theme` inherit unless the child sets them.
+`bazel_colors`, `follow_terminal`, `syntax_theme` and `show_icons` inherit
+unless the child sets them; `icons` and `marks` inherit name by name.
 
 A **role value** is a colour (the foreground), `"@role"` (that role's whole
 style), `"none"`, or a style object with any of `fg`, `bg`, `bold`, `dim`,
@@ -322,6 +327,121 @@ stages that tell Bazel's messages apart work the same in either mode.
 A plugin may use a role of its own (`go.command`) with a default; a theme can
 then set it.
 
+## Icons and marks
+
+A theme can also say what the console's icons and verdict marks look like,
+next to its colours:
+
+```json
+{
+  "extends": "aspect-dark",
+  "show_icons": true,
+  "icons": { "lint": "🔔", "fix": "", "phase.build": "🎁", "phase.test": "🍪" },
+  "marks": { "passed": "🎄", "failed": "🪨", "cancelled": "⛄" }
+}
+```
+
+| Key | Names | Default | Used for |
+|---|---|---|---|
+| `icons` | `lint`, `release`, `dependency`, `fix`, `reproduce` | 🧹, 📦, 📐, 🛠️, 🔁 | the icon a task's own line leads with (`ctx.console.icon`): the linters that ran, a release's details, a dependency added, the commands that fix what failed, the commands that reproduce the run |
+| `icons` | `phase.<id>`, such as `phase.setup`, `phase.build`, `phase.test` | the phase's own emoji (`Phase(emoji = …)`: 🔧 Setup, 🔨 Build, 🧪 Test) | the phase whose id is `<id>`, and a retry of it (`build_retry_2`) that has no icon of its own: its heading and log group title, and its row in the verdict's phase breakdown |
+| `marks` | `passed`, `flagged`, `failed`, `cancelled` | `✓`, `✓` (the passed mark), `✗`, `■` | the verdict line, the outcome's log group title (`+++ ✓ Passed` on Buildkite), `ctx.console.mark` and `theme.mark`, and the lines that use them: a finding, gazelle's clean line, the failure summary, `aspect history info` and the full-screen console. Not in a run a coding agent starts, nor under the `agent` layout: they keep `✓`, `✗` and `■`, which an agent reads |
+| `show_icons` | | `false` | `true` shows the icons under every console layout but `agent`, not only `emoji`; not in a run a coding agent starts. Also a setting (`theme.show_icons`, `select(show_icons = …)`), which overrides the theme's |
+
+An icon or a mark is a string without control characters or bidirectional
+formatting characters (which would reorder the text after it). An icon of
+`""` hides it. A mark is one word with a visible character: never empty,
+no space, and not only zero-width or blank-looking characters (`U+2800`).
+A single wide code point, such as 🎄, with no variation selector or
+joiner, aligns best: the phase breakdown counts cells as the terminal's
+width tables do, and terminals differ on joined sequences (🧑‍🎄) and on
+newer emoji. A theme that sets `passed` but
+not `flagged` marks a flagged run with its `passed` mark. The colours stay
+the `verdict.*` roles'.
+
+Under the `emoji` layout the icons always show, and `show_icons` adds no
+second one. With `show_icons`, the `full` layout shows them in the same
+places:
+
+```
+▸ Running ship task
+
+▸ 🔧 Setup
+▹ Running setup
+
+▸ 🔨 Build
+▹ Building 12 targets
+🧹 Linters (2): ruff, shellcheck
+▹ Built 12 targets
+
+✓ Passed ship task in 1.5s
+    🔧 Setup  402ms  Running setup
+    🔨 Build   1.1s  Building 12 targets
+```
+
+That is, a phase's heading, its log group title on Buildkite (`--- ▸ 🔨
+Build`) and GitHub Actions, the phase breakdown after the verdict, and a
+task's own lines (`ctx.console.icon`). `compact` shows them in its log
+group titles and on a task's own lines, `answer` and `bare` on a task's own
+lines, and `agent`, whose reader is a coding agent, never does. A phase
+with no emoji of its own and no `phase.<id>` icon shows none.
+
+`show_icons` is also a setting, so you can turn a theme's icons on or off
+without writing a theme: `aspect settings set theme.show_icons true`, or
+`ctx.theme.select(show_icons = True)` in a `config.axl`. Unset, it is the
+theme's own, and `aspect settings show` names that theme.
+
+`icons` and `marks` are the theme's alone. A `"settings"."theme"`
+selection that names them is a warning, and `aspect settings set
+theme.icons…` is refused the same way: give a theme of your own the icons,
+one that extends a built-in theme, and select it. A theme written in place
+is one theme, so it extends one of a family's themes (`aspect-dark`), or a
+single theme (`ansi`), never the family:
+
+```json
+{ "settings": { "theme": { "extends": "aspect-dark", "show_icons": true, "icons": { "lint": "🔔" } } } }
+```
+
+To keep the appearance `auto`, define a family of your own, a
+`<name>-dark` and a `<name>-light`, and pick it by name:
+
+```json
+{
+  "settings": {
+    "theme": "my-aspect",
+    "themes": {
+      "my-aspect-dark": { "extends": "aspect-dark", "show_icons": true, "icons": { "lint": "🔔" } },
+      "my-aspect-light": { "extends": "aspect-light", "show_icons": true, "icons": { "lint": "🔔" } }
+    }
+  }
+}
+```
+
+A theme whose `extends` names a family (`"aspect"`) is a warning naming the
+family's themes to extend instead, and it extends the hidden `_base`.
+
+A name the console does not know (`"lnt"`) is a warning with a "did you
+mean", printed once, and the entry is ignored. A value of the wrong kind
+is a warning naming the key, and the entry keeps its parent's.
+
+Icons and marks belong to the theme, so they show where it does: a run
+with no colour on either stream (`NO_COLOR`, both piped, `TERM=dumb`) uses
+no theme, and gets the default icons and marks. A run whose other stream
+is a terminal still uses the theme, so output piped from it carries the
+theme's marks. A run a coding agent starts (`CLAUDECODE`, `AI_AGENT`, ...)
+keeps the theme's colours but not its icons, marks or `show_icons`, under
+every layout and in the full-screen console.
+
+A family's variants (`mine-dark`, `mine-light`) must set the same icons,
+marks and `show_icons`. The console takes them once, as the run starts, and the run can
+switch variant later, when the terminal reports its background; variants
+that differ are a warning.
+
+A phase with no emoji, or one a theme hides with `""`, shows none, its
+heading and log group title `▸ <title>`. A `phase.<id>` icon is
+matched to the phase's id exactly, `phase.build` for `build`, and an id
+no phase has is not warned about, since a task declares its own phases.
+
 ## In AXL
 
 `ctx.std.theme`, or `load("@std//theme.axl", "theme")` where there is no
@@ -340,10 +460,10 @@ writes no SGR, so `True` gives `""` too.
 | `fg(role, ...)`, `bg(role, ...)` | only the foreground, or the background, as an escape |
 | `params(role, default = None)` | the SGR parameters (`"1;38;5;203"`), ungated |
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
-| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles` |
-| `mark(verdict)` | the verdict's glyph, unstyled: `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
+| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons` |
+| `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
 | `reset` | `"\x1b[0m"` |
-| `testonly_pin(name, depth = 256, appearance = "dark")` | pins the run's theme to a built-in, its background known, for a test that asserts the escapes; only from a `*_test.axl` file, and it fails anywhere else |
+| `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |
 
 `default` is a role value (`"@highlight"`) for a role the theme may not define;
 an unknown role with no default fails.

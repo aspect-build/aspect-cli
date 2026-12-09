@@ -526,7 +526,7 @@ def _keep_run(state: dict, block: dict, run: dict) -> None:
 def end_terminal_block(state: dict, words: tuple, took_ms: int, record: dict | None, never_ran: bool = False) -> None:
     """Close the block of a task that needed the terminal, back from it:
     from the record its run wrote, where it keeps one, its command line as
-    the record redacted it, its line (`└ ✔ ok · 3.2s · 4abdb61f`) and its
+    the record redacted it, its line (`└ ✓ ok · 3.2s · 4abdb61f`) and its
     view opened from it; else its line from how it ended (`words`), its
     input line as typed, nothing to open (`never_ran` where it could not
     start)."""

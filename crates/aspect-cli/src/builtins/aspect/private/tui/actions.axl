@@ -363,7 +363,7 @@ def phase_status(state: dict, bar: bool = False) -> list:
     grows after too, as Bazel walks the graph), or before it counts, what it
     is doing (`loading`, `analyzing`, else `starting`); with the bar drawn,
     which has the count, Bazel's own status (`bazel_status`). Once the task
-    has ended, only what its ✔/✗ cannot say, from the last build's
+    has ended, only what its ✓/✗ cannot say, from the last build's
     `BuildFinished` (`interrupted`, or `ended without a result` when none
     came); the bar has its actions. Otherwise the task's phase and its
     latest update; a run started again here that the user stopped,

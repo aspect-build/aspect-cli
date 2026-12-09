@@ -222,7 +222,10 @@ commands that fix what failed), `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails. `ctx.console.mark(verdict)` is the
 verdict's glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled`
 `■`) in its `verdict.*` role, the same under every preset; `theme.mark`
-(`@std//theme.axl`) is the glyph unstyled:
+(`@std//theme.axl`) is the glyph unstyled. A theme may draw its own
+icons, phase icons and marks, and with `show_icons` show the icons under
+every preset but `agent`, `full`'s phase headings and titles included
+(`▸ 🔨 Build`; see `docs/themes.md`):
 
     print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     print(ctx.console.mark("passed") + " All BUILD files are up to date.")
@@ -589,12 +592,13 @@ Console = feature(
             default = {},
             description = "Jinja2 overrides on top of `template_preset`, keyed by slot: \"banner\" " +
                           "(`line`, `version`, `debug_build`, `docs_url`), \"header\" (`label`), " +
-                          "\"phase\" (`text`, `title`, `emoji`, `continued`: an update to the phase " +
+                          "\"phase\" (`text`, `name` and `retry_of` (its id and the id it retries), `title`, " +
+                          "`emoji` (the theme's `phase.<id>` icon, else its own), `continued`: an update to the phase " +
                           "already shown; the built-in presets print `text` as a line of its own " +
                           "under the phase's heading) and \"progress\" (`text`, `title`, `emoji`; no `title` or " +
                           "`emoji` for an update inside its phase's own group), \"verdict\" " +
                           "(`verdict`, `cancelled` (a run cancelled before it concluded that exited " +
-                          "non-zero, whose `verb` reads `Cancelled`), `glyph` (`✓`, `✗` or `■`), " +
+                          "non-zero, whose `verb` reads `Cancelled`), `glyph` (`✓`, `✗` or `■`, or the theme's mark), " +
                           "`shortcode` (a Buildkite emoji for a user's template; no built-in preset " +
                           "prints it), `verb`, `label`, `exit_code`, `exit`, " +
                           "`elapsed`, `elapsed_ms`, `timing`, `conclusion`, `breakdown`, " +
@@ -609,8 +613,10 @@ Console = feature(
                           "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
                           "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
-                          "group, on Buildkite or GitHub Actions) and `task` (`kind`, `group`, " +
-                          "`name`, `path`); all but \"section\", and a \"progress\" update that " +
+                          "group, on Buildkite or GitHub Actions), `task` (`kind`, `group`, " +
+                          "`name`, `path`), `marks` (each verdict's mark by `passed`, `flagged`, `failed`, " +
+                          "`cancelled`) and `icons_on` (whether the theme shows icons outside `emoji`, " +
+                          "never under `agent`); all but \"section\", and a \"progress\" update that " +
                           "names no phase or prints inside its phase's own group, get " +
                           "`highlight_style` and `highlight_reset`, the ANSI " +
                           "codes around the line's highlight (empty when color is off). Every slot gets " +

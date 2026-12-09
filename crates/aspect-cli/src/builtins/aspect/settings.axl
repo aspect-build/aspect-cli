@@ -90,6 +90,11 @@ def _where(ctx: TaskContext, source: dict) -> str:
     if kind == "config_axl":
         return "%s in %s" % (source["name"], tilde(source.get("path") or "a config.axl", _home(ctx)))
     if kind == "default":
+        # `theme.show_icons` unset is the theme's own: the one it names.
+        if source.get("in_place"):
+            return "your theme written in place"
+        if source.get("name"):
+            return "the %s theme's own" % source["name"]
         return "the default"
     owner = "your " if kind == "user_config" else "the repository's "
     return owner + tilde(source["path"], _home(ctx))
@@ -194,7 +199,8 @@ def _show_impl(ctx: TaskContext) -> int:
             values = [_value(s["value"]) for s in r["sources"]]
         col = max([len(v) for v in values] + [0])
         for s, v in zip(r["sources"], values):
-            where = "" if s["source"] == "default" else _where(ctx, s)
+            plain_default = s["source"] == "default" and not s.get("name") and not s.get("in_place")
+            where = "" if plain_default else _where(ctx, s)
             line = "  %s  %s  %s" % (pad(s["source"], source_width), pad(v, col), where)
             if s.get("defers"):
                 line += "; %s: %s" % (s["value"], s["defers"])

@@ -17,6 +17,8 @@
 //! ([`crate::theme::learn_background`]). Each call answers for the theme as
 //! it is then.
 
+use std::collections::BTreeMap;
+
 use allocative::Allocative;
 use derive_more::Display;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
@@ -181,14 +183,25 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// else None), `follows_terminal` (whether the background is unknown, so
     /// its status roles take the terminal's own colours), `bazel_colors`
     /// (`theme` or `bazel`), `hyperlinks` (whether the terminal opens OSC 8 links),
-    /// `syntax_theme` (a syntect theme name, or None) and `roles` (every
-    /// role name).
+    /// `syntax_theme` (a syntect theme name, or None), `roles` (every
+    /// role name), and the console's `icons` and `marks` the theme sets, by
+    /// name, and its `show_icons`: none and false for a task whose console
+    /// lays out as `agent`, which draws the built-in ones (as `theme.mark`
+    /// does).
     fn info<'v>(
         #[allow(unused)] this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let palette = RuntimeEnv::from_eval(eval)?.theme.get();
+        let env = RuntimeEnv::from_eval(eval)?;
+        let palette = env.theme.get();
         let theme = palette.theme();
+        let none = BTreeMap::new();
+        let (icons, marks, show_icons) =
+            if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+                (&none, &none, false)
+            } else {
+                (&theme.icons, &theme.marks, theme.show_icons)
+            };
         let info = serde_json::json!({
             "name": theme.name,
             "family": theme.family,
@@ -199,20 +212,28 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "hyperlinks": palette.hyperlinks(),
             "syntax_theme": theme.syntax_theme,
             "roles": theme.roles().collect::<Vec<_>>(),
+            "icons": icons,
+            "marks": marks,
+            "show_icons": show_icons,
         });
         Ok(eval.heap().alloc(info))
     }
 
-    /// Pin the run's theme to the built-in `name` (a family takes its
-    /// `appearance` variant) at `depth` (24, 256 or 16), its background
-    /// known: for a test that asserts the escapes a theme writes, whatever
-    /// the environment it runs in. Only a test may call it: code in a
-    /// `*_test.axl` file, or the runtime's own tests; anywhere else it fails.
+    /// Pin the run's theme to `name` (a family takes its `appearance`
+    /// variant) at `depth` (24, 256 or 16), its background known: for a test
+    /// that asserts the escapes, icons or marks a theme draws, whatever the
+    /// environment it runs in. `name` is a built-in theme or family, or one
+    /// that `themes` defines: a dict of themes by name, as `config.json`'s
+    /// `themes` holds them, for a test that brings a theme of its own. A
+    /// theme with anything wrong with it fails, saying what. Only a test may
+    /// call it: code in a `*_test.axl` file, or the runtime's own tests;
+    /// anywhere else it fails.
     fn testonly_pin<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] name: &str,
         #[starlark(require = named, default = 256)] depth: i32,
         #[starlark(require = named, default = "dark")] appearance: &str,
+        #[starlark(require = named, default = NoneOr::None)] themes: NoneOr<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let caller = RuntimeEnv::current_script_path(eval)?;
@@ -241,9 +262,30 @@ fn theme_methods(registry: &mut MethodsBuilder) {
                 ));
             }
         };
-        let theme = aspect_theme::Library::default()
+        let config = match themes.into_option() {
+            None => Default::default(),
+            Some(themes) => match themes.to_json_value()? {
+                serde_json::Value::Object(map) => map.into_iter().collect(),
+                other => {
+                    return Err(anyhow::anyhow!(
+                        "themes is a dict of themes by name, got {other}"
+                    ));
+                }
+            },
+        };
+        let library = aspect_theme::Library {
+            config,
+            ..Default::default()
+        };
+        let theme = library
             .choose(name, Some(appearance), &mut || aspect_theme::Seen::Unknown)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if !theme.warnings.is_empty() {
+            return Err(anyhow::anyhow!(
+                "theme.testonly_pin: {}",
+                theme.warnings.join("; ")
+            ));
+        }
         let palette = aspect_theme::Palette::new(theme, Some(depth), false);
         RuntimeEnv::from_eval(eval)?
             .theme
@@ -252,23 +294,30 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
-    /// `cancelled`), unstyled: `✓`, `✓`, `✗` or `■`
-    /// ([`crate::console::verdict_mark`]), the glyph every console preset
-    /// marks a verdict with. The caller styles it in the role it draws it
-    /// in; `ctx.console.mark` is the same glyph in its `verdict.*` role.
-    /// Any other verdict fails, naming the near miss.
+    /// `cancelled`), unstyled: the run's theme's `marks` entry, else `✓`,
+    /// `✓`, `✗` or `■` ([`crate::console::theme_mark`]), the glyph the
+    /// task's console marks a verdict with. A task whose console lays out as
+    /// `agent` draws the built-in ones whatever the theme
+    /// ([`RuntimeEnv::builtin_marks`]). The caller styles it in the role it
+    /// draws it in; `ctx.console.mark` is the same glyph in its `verdict.*`
+    /// role. Any other verdict fails, naming the near miss.
     fn mark<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] verdict: &str,
-    ) -> anyhow::Result<&'static str> {
-        crate::console::verdict_mark(verdict)
-            .map(|(glyph, _)| glyph)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "theme.mark: {}",
-                    crate::console::unknown_verdict_error(verdict)
-                )
-            })
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<String> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let mark = if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::console::verdict_mark(verdict).map(|(glyph, _)| glyph.to_owned())
+        } else {
+            crate::console::theme_mark(env.theme.get().theme(), verdict).map(str::to_owned)
+        };
+        mark.ok_or_else(|| {
+            anyhow::anyhow!(
+                "theme.mark: {}",
+                crate::console::unknown_verdict_error(verdict)
+            )
+        })
     }
 
     /// The SGR reset, `"\x1b[0m"`.
@@ -413,6 +462,98 @@ def _impl(ctx):
         let err = format!("{:?}", result.unwrap_err());
         assert!(
             err.contains(r#"theme.mark: unknown verdict "faild"; did you mean "failed"?"#),
+            "{err}"
+        );
+    }
+
+    /// A repository's `config.axl` that defines a theme with a mark for
+    /// each verdict, an icon for the `build` phase and `show_icons`, and
+    /// picks it.
+    const FESTIVE: &str = r#"
+def config(ctx):
+    ctx.theme.define("festive", {
+        "extends": "aspect-dark",
+        "show_icons": True,
+        "icons": {"phase.build": "🧸"},
+        "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
+    })
+    ctx.theme.select(name = "festive")
+"#;
+
+    /// [`check`] with [`FESTIVE`] as the repository's `config.axl`.
+    fn check_festive(body: &str, vars: &[(&str, &str)]) {
+        let code = format!(
+            "{body}\n    if got != want:\n        fail(\"got \" + repr(got) + \" want \" + repr(want))\n    return 0\n\ncheck = task(implementation = _impl)\n"
+        );
+        let result = crate::test::eval(&code)
+            .with_loader()
+            .with_config(FESTIVE)
+            .with_host_env(false, true, vars)
+            .run_task(0);
+        assert!(matches!(result, Ok(Some(0))), "{result:?}");
+    }
+
+    /// `theme.mark` is the run's theme's mark where the theme sets one, and
+    /// `info` says what it sets.
+    #[test]
+    fn mark_follows_the_themes_marks() {
+        check_festive(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    info = theme.info()
+    got = [theme.mark(v) for v in ["passed", "flagged", "failed", "cancelled"]]
+    got += [info["show_icons"], info["marks"]["failed"], info["icons"]["phase.build"]]
+    want = ["🎄", "🔔", "🪨", "⛄", True, "🪨", "🧸"]"#,
+            &[("CLICOLOR_FORCE", "1")],
+        );
+    }
+
+    /// A run a coding agent starts draws the built-in marks whatever its
+    /// theme: `theme.mark` and `ctx.console.mark` agree on `✗`, where a
+    /// person's run of the same theme draws its `🪨`.
+    #[test]
+    fn a_coding_agents_run_keeps_the_built_in_marks() {
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.mark("failed"), ctx.std.theme.info()["marks"].get("failed", ""), theme.info()["show_icons"]]
+    want = [{want}]"#
+            )
+        };
+        let colour = ("CLICOLOR_FORCE", "1");
+        check_festive(&body(r#""🪨", "🪨", True"#), &[colour]);
+        check_festive(&body(r#""✗", "", False"#), &[colour, ("CLAUDECODE", "1")]);
+    }
+
+    /// `testonly_pin` pins a theme the test defines (`themes`), and fails,
+    /// saying why, on one with anything wrong with it.
+    #[test]
+    fn testonly_pin_takes_a_tests_own_theme_and_refuses_a_broken_one() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    theme.testonly_pin("mine", themes = {"mine": {"extends": "aspect-dark", "marks": {"failed": "x"}}})
+    got = [theme.info()["name"], theme.mark("failed")]
+    want = ["mine", "x"]"#,
+            false,
+            DARK_CI,
+        );
+        let result = crate::test::eval(
+            "load(\"@std//theme.axl\", \"theme\")\n\ndef _impl(ctx):\n    theme.testonly_pin(\"bad\", themes = {\"bad\": {\"extends\": \"aspect-dark\", \"marks\": {\"failed\": \"\"}}})\n    return 0\n\ncheck = task(implementation = _impl)\n",
+        )
+        .with_loader()
+        .with_host_env(false, false, DARK_CI)
+        .run_task(0);
+        let err = format!("{:?}", result.unwrap_err());
+        assert!(
+            err.contains(r#"theme.testonly_pin: theme "bad": "marks.failed" must not be empty"#),
             "{err}"
         );
     }

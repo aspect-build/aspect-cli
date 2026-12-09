@@ -27,16 +27,21 @@
 //! # Theme format
 //!
 //! A theme is `{name, family, description, appearance, extends,
-//! syntax_theme, bazel_colors, follow_terminal, roles}`. A theme without `extends`
-//! extends the hidden `_base`. A role in a child replaces the parent's whole
-//! role; `bazel_colors`, `follow_terminal` and `syntax_theme` inherit unless the
-//! child sets them. A role value is a colour (the foreground), a style
+//! syntax_theme, bazel_colors, follow_terminal, roles, icons, marks,
+//! show_icons}`. A theme without `extends` extends the hidden `_base`. A
+//! role in a child replaces the parent's whole role; `bazel_colors`,
+//! `follow_terminal`, `syntax_theme` and `show_icons` inherit unless the
+//! child sets them, and `icons` and `marks` inherit name by name. A role
+//! value is a colour (the foreground), a style
 //! object (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `reverse`, each
 //! true, false or `"hyperlinks"`; `sgr`; and `16`, the style used at 16
 //! colours and when following the terminal), `"@role"` for another role's
 //! style, or `"none"`. A colour is `#rrggbb`, a 256 index, an ANSI name,
 //! `"default"`, `"@role"` (that role's colour), or `{"rgb", "256", "16",
 //! "ansi"}` by depth, `ansi` being the value when following the terminal.
+//! `icons` and `marks` map names to the text the console draws for them
+//! ([`Theme::icons`], [`Theme::marks`]); which names mean something is the
+//! console's to say.
 //!
 //! Nothing here fails over a theme: a value that does not parse, refers to a
 //! role that does not exist or ends in a reference cycle is reported in
@@ -250,6 +255,16 @@ pub struct Theme {
     /// The terminal's background, when the probe knew it ([`Seen::Known`]);
     /// None when it is unknown, a guess, or never asked.
     pub background: Option<Appearance>,
+    /// The console's icons by name (`lint`, `phase.build`) as this theme
+    /// draws them, over the console's own; `""` hides one.
+    pub icons: BTreeMap<String, String>,
+    /// The console's verdict marks by verdict (`passed`, `flagged`,
+    /// `failed`, `cancelled`) as this theme draws them, over its `✓`, `✗`
+    /// and `■`; each one word, never empty.
+    pub marks: BTreeMap<String, String>,
+    /// Whether the console shows [`Theme::icons`] under its layouts without
+    /// emoji too, not only under `emoji`.
+    pub show_icons: bool,
     roles: BTreeMap<String, RoleSpec>,
     /// What was wrong with the theme and its parents, each fixed by falling
     /// back to the parent's value.
@@ -395,7 +410,50 @@ impl Library {
         }
         let mut theme = self.load(&file)?;
         theme.background = known;
+        let other = format!(
+            "{name}-{}",
+            if suffix == "light" { "dark" } else { "light" }
+        );
+        if let Some(warning) = self.variants_differ(name, &file, &theme, &other) {
+            theme.warnings.push(warning);
+        }
         Ok((theme, follow))
+    }
+
+    /// Why the family `name`'s variant `other` would draw other icons or
+    /// marks than `chosen`, its variant `file`, or show its icons where
+    /// `chosen` would not, if it would. A family's variants must share them:
+    /// the console takes its icons, marks and `show_icons` once, and a run can
+    /// switch variant later, when the terminal reports its background. Only a
+    /// family of the user's own is checked; the built-in ones are tested.
+    fn variants_differ(
+        &self,
+        name: &str,
+        file: &str,
+        chosen: &Theme,
+        other: &str,
+    ) -> Option<String> {
+        let own = |n: &str| {
+            self.config.contains_key(n)
+                || self.extra.iter().any(|m| m.contains_key(n))
+                || self
+                    .dir
+                    .as_ref()
+                    .is_some_and(|d| d.join(format!("{n}.json")).is_file())
+        };
+        if !own(file) && !own(other) {
+            return None;
+        }
+        let other_theme = self.load(other).ok()?;
+        (other_theme.icons != chosen.icons
+            || other_theme.marks != chosen.marks
+            || other_theme.show_icons != chosen.show_icons)
+            .then(|| {
+                format!(
+                    "theme family {name:?}: {file:?} and {other:?} set different icons, marks or \
+                     show_icons; give a family's variants the same ones, or the run may draw either"
+                )
+            })
     }
 
     fn build(
@@ -424,6 +482,9 @@ impl Library {
                     | "bazel_colors"
                     | "follow_terminal"
                     | "roles"
+                    | "icons"
+                    | "marks"
+                    | "show_icons"
             ) {
                 warnings.push(format!("theme {name:?}: unknown key {key:?}"));
             }
@@ -506,6 +567,45 @@ impl Library {
                 ));
             }
         }
+        let glyphs = |key: &str, mark: bool, warnings: &mut Vec<String>| {
+            let inherited = parent.as_ref().map(|p| match key {
+                "icons" => p.icons.clone(),
+                _ => p.marks.clone(),
+            });
+            let mut out = inherited.unwrap_or_default();
+            match def.get(key) {
+                None => {}
+                Some(Value::Object(map)) => {
+                    for (k, v) in map {
+                        match glyph(v, mark) {
+                            Ok(text) => {
+                                out.insert(k.clone(), text);
+                            }
+                            Err(e) => warnings.push(format!(
+                                "theme {name:?}: \"{key}.{k}\" {e}; ignoring it"
+                            )),
+                        }
+                    }
+                }
+                Some(other) => warnings.push(format!(
+                    "theme {name:?}: \"{key}\" must be an object of names to text, got {other}; ignoring it"
+                )),
+            }
+            out
+        };
+        let icons = glyphs("icons", false, warnings);
+        let marks = glyphs("marks", true, warnings);
+        let inherited_show_icons = parent.as_ref().is_some_and(|p| p.show_icons);
+        let show_icons = match def.get("show_icons") {
+            None => inherited_show_icons,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => {
+                warnings.push(format!(
+                    "theme {name:?}: \"show_icons\" must be true or false, got {other}; ignoring it"
+                ));
+                inherited_show_icons
+            }
+        };
         Theme {
             name: text("name").unwrap_or_else(|| name.to_string()),
             family: text("family"),
@@ -517,6 +617,9 @@ impl Library {
             follow_terminal,
             follows_terminal: false,
             background: None,
+            icons,
+            marks,
+            show_icons,
             roles,
             warnings: Vec::new(),
         }
@@ -541,8 +644,19 @@ impl Library {
         match self.find(wanted) {
             Some(Ok(def)) => self.build(wanted, &def, chain, warnings),
             found => {
+                // A family is no theme to extend: name its variants instead
+                // of a "did you mean" that names the family itself.
+                let variants: Vec<String> = ["dark", "light"]
+                    .iter()
+                    .map(|v| format!("{wanted}-{v}"))
+                    .filter(|v| matches!(self.find(v), Some(Ok(_))))
+                    .collect();
                 let why = match found {
                     Some(Err(e)) => e,
+                    _ if !variants.is_empty() => format!(
+                        "{wanted:?} is a family; extend one of its themes: {}",
+                        variants.join(" or ")
+                    ),
                     _ => format!(
                         "no theme named {wanted:?}{}",
                         did_you_mean(wanted, self.names().iter().map(String::as_str))
@@ -563,6 +677,56 @@ impl Library {
             .expect("a built-in");
         let def = parse_json(name, text).expect("built-in themes parse");
         Library::default().build(name, &def, chain, warnings)
+    }
+}
+
+/// An icon's text, or with `mark` a mark's, `value`: a string with no
+/// control character, which would break the console's line or a log group's
+/// title, nor a bidirectional formatting character, which would reorder the
+/// text after it unseen. A mark is one word besides, never empty or holding
+/// a space: it leads a line as `<mark> <words>`, which readers split at the
+/// first space, and has a visible character: not only zero-width ones,
+/// joiners, selectors, combining marks or blank-looking fillers (`U+2800`).
+fn glyph(value: &Value, mark: bool) -> Result<String, String> {
+    let blank = |c: char| {
+        matches!(
+            c,
+            '\u{0300}'..='\u{036f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200d}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+    };
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+    };
+    match value {
+        Value::String(s) if s.chars().any(char::is_control) => {
+            Err("must not hold a control character".to_string())
+        }
+        Value::String(s) if s.chars().any(hidden) => {
+            Err("must not hold a bidirectional formatting character".to_string())
+        }
+        Value::String(s) if mark && s.is_empty() => Err("must not be empty".to_string()),
+        Value::String(s) if mark && s.chars().any(char::is_whitespace) => {
+            Err("must not hold a space".to_string())
+        }
+        Value::String(s) if mark && s.chars().all(blank) => {
+            Err("must have a visible character".to_string())
+        }
+        Value::String(s) => Ok(s.clone()),
+        other => Err(format!("must be a string, got {other}")),
     }
 }
 
@@ -1476,6 +1640,9 @@ pub struct Layer {
     /// The family's variant: `Some(None)` is an explicit `auto`.
     pub appearance: Option<Option<Appearance>>,
     pub bazel_colors: Option<BazelColors>,
+    /// Whether the console shows the theme's icons under its layouts
+    /// ([`Theme::show_icons`]), over the theme's own.
+    pub show_icons: Option<bool>,
     /// Role overrides for whichever theme is selected: role names to values,
     /// and `dark` and `light` to overrides for that appearance only.
     pub roles: serde_json::Map<String, Value>,
@@ -1500,7 +1667,8 @@ impl Layer {
     }
 
     /// The theme settings of `config.json` as a layer. `theme` is a name, a
-    /// selection (`{"name", "appearance", "bazel_colors", "roles"}`, any of
+    /// selection (`{"name", "appearance", "bazel_colors", "show_icons",
+    /// "roles"}`, any of
     /// them; `color_depth` is the caller's), or a theme written in place (an object with `extends` or
     /// `family`). A value of the wrong shape is a warning in `warnings` and
     /// left out.
@@ -1558,6 +1726,13 @@ impl Layer {
                         "bazel_colors" => {
                             setting("theme.bazel_colors", Some(v), &mut layer, warnings)
                         }
+                        "show_icons" => match v {
+                            Value::Bool(b) => layer.show_icons = Some(*b),
+                            _ => warnings.push(format!(
+                                "{}: {v} is not true or false; ignoring it",
+                                layer.spelled("theme.show_icons")
+                            )),
+                        },
                         "roles" => match v {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
@@ -1588,7 +1763,8 @@ impl Layer {
 ///   `appearance` of the first layer that sets one, an explicit `auto`
 ///   included; with `auto`, or none set, it is what `probe` sees
 ///   ([`Library::choose`]). `probe` is called at most once, and only then.
-/// * `bazel_colors`: the first layer's that sets it, else the theme's.
+/// * `bazel_colors` and `show_icons`: the first layer's that sets each, else
+///   the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
 ///   override wins and a lower one's applies to whatever theme is selected.
 ///   Each layer's overrides for every appearance come before those for the
@@ -1641,6 +1817,9 @@ pub fn select(
     };
     if let Some(bazel_colors) = layers.iter().find_map(|l| l.bazel_colors) {
         theme.bazel_colors = Some(bazel_colors);
+    }
+    if let Some(show_icons) = layers.iter().find_map(|l| l.show_icons) {
+        theme.show_icons = show_icons;
     }
     // The override that set each role it set, for a warning when it then
     // follows the terminal.

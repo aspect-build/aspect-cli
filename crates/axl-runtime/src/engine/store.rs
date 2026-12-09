@@ -89,6 +89,11 @@ pub struct Env {
     /// `config_link_format` itself, which reads no file in this crate's unit
     /// tests.
     pub config_editor: fn() -> Option<Option<bazel::console::links::LinkFormat>>,
+    /// Whether the task's console lays out as `agent`, so every mark the run
+    /// draws is the built-in one whatever the theme: `theme.mark` reads it,
+    /// as the console does ([`crate::console::Console::with_palette`]). Set
+    /// when the task's console resolves.
+    pub builtin_marks: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Env {
@@ -125,6 +130,7 @@ impl Env {
             coding_agent: crate::agent::detected(|name| std::env::var_os(name)),
             verbose: crate::diag::Verbose::from_env(|name| std::env::var_os(name)),
             config_editor: crate::out::config_link_format,
+            builtin_marks: Arc::default(),
         };
         crate::theme::register(&env.theme_inputs, &env.theme);
         env

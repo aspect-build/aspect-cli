@@ -154,6 +154,17 @@ pub(crate) const KEYS: &[Key] = &[
         default: Some("theme"),
     },
     Key {
+        name: "theme.show_icons",
+        kind: Kind::Value,
+        repo: Repo::UserOnly,
+        accepts: "true or false: whether the console shows the theme's icons under every layout \
+                  but agent, overriding the theme's own (a run a coding agent starts shows none)",
+        // Unset, the selected theme's own decides ([`sources`]); `false` is
+        // the default family's own, which decides when the selected theme
+        // cannot be had.
+        default: Some("false"),
+    },
+    Key {
         name: "theme.color_depth",
         kind: Kind::Value,
         repo: Repo::UserOnly,
@@ -191,6 +202,7 @@ fn choices(key: &str) -> Vec<&'static str> {
         "console.write_link_urls" => crate::out::WriteLinkUrls::VALUES.to_vec(),
         "theme.appearance" => vec!["auto", "light", "dark"],
         "theme.bazel_colors" => vec!["theme", "bazel"],
+        "theme.show_icons" => vec!["true", "false"],
         "theme.color_depth" => vec!["auto", "24", "256", "16", "0"],
         _ => Vec::new(),
     }
@@ -200,13 +212,21 @@ fn choices(key: &str) -> Vec<&'static str> {
 /// an earlier build's name is now, the closest, a hyphen read as an
 /// underscore, and every one), `deployments`, or, with `repo`, one the
 /// repository's file is not read for (a name that most likely means one
-/// said so up front). `theme` is `theme.name`.
+/// said so up front). `theme` is `theme.name`. `theme.icons` and
+/// `theme.marks`, and any name under them, are a theme's own, and are
+/// refused saying how to write one ([`theme_only_message`]).
 pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
     if name == "deployments" {
         return Err(
             "deployments is not a setting: `aspect auth configure` and `aspect auth login` manage it"
                 .into(),
         );
+    }
+    if let Some(part) = ["icons", "marks"].into_iter().find(|part| {
+        name.strip_prefix("theme.")
+            .is_some_and(|rest| rest == *part || rest.starts_with(&format!("{part}.")))
+    }) {
+        return Err(theme_only_message(part));
     }
     let wanted = if name == "theme" { "theme.name" } else { name };
     let personal = |name: &str| {
@@ -231,6 +251,28 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
         return Err(personal(name));
     }
     Ok(key)
+}
+
+/// The themes docs' section on a theme's icons and marks, with the worked
+/// examples. A GitHub link, as the `Console` feature's help gives one:
+/// `crate::links` holds `aspect.build/go` permalinks alone, and the docsite
+/// has no such section.
+const ICONS_AND_MARKS_DOCS: &str =
+    "https://github.com/aspect-build/aspect-cli/blob/main/docs/themes.md#icons-and-marks";
+
+/// Why `theme.icons` or `theme.marks` (`part`) is no setting, and the one
+/// way to have them that always works: a theme of the user's own in
+/// `"settings"."themes"`, selected. It names no family: whether a name is a
+/// family, a single theme or one of the user's own depends on files this
+/// message is said without ([`ICONS_AND_MARKS_DOCS`] has the worked
+/// examples).
+pub(crate) fn theme_only_message(part: &str) -> String {
+    format!(
+        "{} is part of a theme, not a setting: put \"{part}\" in a theme of your own under \
+         \"settings\".\"themes\" in ~/.aspect/config.json (one that extends a theme such as \
+         \"aspect-dark\"), and select it; see {ICONS_AND_MARKS_DOCS}",
+        crate::config_json::spelled(&format!("theme.{part}"))
+    )
 }
 
 /// The setting `name`, no setting of `names`, most likely means: the key it
@@ -286,6 +328,9 @@ pub(crate) fn parse(
     }
     let value = match (key.name, text.parse::<u64>()) {
         ("theme.color_depth", Ok(n)) => json!(n),
+        ("theme.show_icons", _) => text
+            .parse::<bool>()
+            .map_or_else(|_| json!(text), |b| json!(b)),
         _ => json!(text),
     };
     check(key, &value, repo, library).map_err(|why| {
@@ -329,6 +374,10 @@ fn check(
         "theme.appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
         "theme.bazel_colors" => aspect_theme::BazelColors::parse(value).map(|_| ()),
         "theme.color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
+        "theme.show_icons" => match value {
+            Value::Bool(_) => Ok(()),
+            _ => Err(format!("{value} is not true or false")),
+        },
         "theme.roles" | "themes" => match value {
             Value::Object(_) => Ok(()),
             _ => Err(format!("{value} is not an object")),
@@ -567,7 +616,9 @@ pub(crate) struct Context<'a> {
 /// Where `key` is set for this run, each source a JSON object, highest
 /// precedence first: `source` (`flag`, `env`, `user_config`, `repo_config`,
 /// `config_axl`, `default`), `value`, and where it applies `path` (a
-/// file), `name` (the variable, flag or arg), `absent` (an environment
+/// file), `name` (the variable, flag or arg; for `theme.show_icons`'
+/// default, the theme whose own value it is, or `in_place` for a theme
+/// written in place), `absent` (an environment
 /// variable that decides by being unset or empty) and `ignored` (why the
 /// reader skips it, so the next decides; for `theme.name`, a name that
 /// cannot be had hands it to the default). A file's value is its
@@ -673,6 +724,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                     .appearance
                     .map(|a| json!(a.map(|a| a.name()).unwrap_or("auto"))),
                 "theme.bazel_colors" => layer.bazel_colors.map(|b| json!(b.name())),
+                "theme.show_icons" => layer.show_icons.map(|b| json!(b)),
                 "theme.roles" if !layer.roles.is_empty() => {
                     Some(Value::Object(layer.roles.clone()))
                 }
@@ -798,7 +850,8 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                 out.push(source);
             }
         }
-        "theme.appearance" | "theme.bazel_colors" | "theme.roles" | "themes" => {
+        "theme.appearance" | "theme.bazel_colors" | "theme.show_icons" | "theme.roles"
+        | "themes" => {
             file("user_config", cx.user, &mut out, &mut warnings);
             axl(&mut out);
         }
@@ -809,7 +862,36 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             }
         }
     }
-    if let Some(default) = key.default {
+    if key.name == "theme.show_icons" {
+        // Unset, the theme decides: the one the sources above pick, else
+        // the key's default when that theme cannot be had.
+        let name_key = KEYS
+            .iter()
+            .find(|k| k.name == "theme.name")
+            .expect("theme.name is a setting");
+        let (theme, _) = sources(name_key, cx);
+        let fallback = key.default == Some("true");
+        let source = match theme
+            .iter()
+            .find(|s| s.get("ignored").is_none())
+            .map(|s| &s["value"])
+        {
+            Some(def @ Value::Object(_)) => json!({
+                "source": "default",
+                "in_place": true,
+                "value": library.inline(def).show_icons,
+            }),
+            Some(Value::String(name)) => json!({
+                "source": "default",
+                "name": name,
+                "value": library
+                    .choose(name, None, &mut || aspect_theme::Seen::Unknown)
+                    .map_or(fallback, |t| t.show_icons),
+            }),
+            _ => json!({"source": "default", "value": fallback}),
+        };
+        out.push(source);
+    } else if let Some(default) = key.default {
         out.push(json!({"source": "default", "value": default}));
     }
     if key.name == "theme.name" {
@@ -1104,6 +1186,106 @@ mod tests {
         assert!(parse(editor, "file://{path}", false, &lib()).is_err());
         let err = parse(editor, "vscod", false, &lib()).unwrap_err();
         assert!(err.contains("did you mean \"vscode\""), "{err}");
+    }
+
+    /// `theme.show_icons` takes true or false, as JSON; `theme.icons` and
+    /// `theme.marks`, and any name under them, are a theme's own, and say
+    /// how to write one.
+    #[test]
+    fn show_icons_is_a_setting_and_icons_and_marks_are_a_themes() {
+        let show = key("theme.show_icons", false).unwrap();
+        assert_eq!(parse(show, "true", false, &lib()), Ok(json!(true)));
+        assert_eq!(parse(show, "false", false, &lib()), Ok(json!(false)));
+        assert_eq!(
+            parse(show, "yes", false, &lib()),
+            Err("theme.show_icons: \"yes\" is not true or false".into())
+        );
+        assert!(key("theme.show_icons", true).is_err(), "each person's own");
+        for (name, part) in [
+            ("theme.icons", "icons"),
+            ("theme.icons.lint", "icons"),
+            ("theme.marks", "marks"),
+            ("theme.marks.passed", "marks"),
+        ] {
+            assert_eq!(
+                key(name, false).unwrap_err(),
+                format!(
+                    "\"settings\".\"theme\".\"{part}\" is part of a theme, not a setting: put \
+                     \"{part}\" in a theme of your own under \"settings\".\"themes\" in \
+                     ~/.aspect/config.json (one that extends a theme such as \"aspect-dark\"), and \
+                     select it; see \
+                     https://github.com/aspect-build/aspect-cli/blob/main/docs/themes.md#icons-and-marks"
+                ),
+                "{name}"
+            );
+        }
+        assert!(
+            key("theme.iconz", false)
+                .unwrap_err()
+                .starts_with("unknown setting")
+        );
+    }
+
+    /// `theme.show_icons`' own default is the default family's, which
+    /// decides when the selected theme cannot be had.
+    #[test]
+    fn show_icons_default_is_the_default_familys_own() {
+        let own = lib()
+            .choose(aspect_theme::DEFAULT_FAMILY, None, &mut || {
+                aspect_theme::Seen::Unknown
+            })
+            .unwrap()
+            .show_icons;
+        assert_eq!(
+            key("theme.show_icons", false).unwrap().default,
+            Some(if own { "true" } else { "false" })
+        );
+    }
+
+    /// Unset, `theme.show_icons` is the theme's own: the default source
+    /// names the theme the sources pick, and holds its value.
+    #[test]
+    fn show_icons_defaults_to_the_themes_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let var = |_: &str| None;
+        let axl = crate::theme::AxlLayers::default();
+        let cx = context(&user, &repo, &var, &axl);
+        let show = key("theme.show_icons", false).unwrap();
+        let last = || sources(show, &cx).0.last().cloned().unwrap();
+        std::fs::write(&user, "{}").unwrap();
+        assert_eq!(
+            last(),
+            json!({"source": "default", "name": "aspect", "value": false})
+        );
+        std::fs::write(
+            &user,
+            r#"{"settings": {"theme": "lit", "themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            last(),
+            json!({"source": "default", "name": "lit", "value": true})
+        );
+        std::fs::write(
+            &user,
+            r#"{"settings": {"theme": {"name": "lit", "show_icons": false},
+                "themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}}}"#,
+        )
+        .unwrap();
+        let (found, _) = sources(show, &cx);
+        assert_eq!(found[0]["source"], "user_config");
+        assert_eq!(found[0]["value"], false, "{found:?}");
+        std::fs::write(
+            &user,
+            r#"{"settings": {"theme": {"extends": "aspect-dark", "show_icons": true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            last(),
+            json!({"source": "default", "in_place": true, "value": true})
+        );
     }
 
     #[test]

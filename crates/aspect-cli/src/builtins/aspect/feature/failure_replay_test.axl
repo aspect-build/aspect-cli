@@ -25,6 +25,7 @@ goldens; review the diff.
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
 load("../private/lib/term_text.axl", "term_text")
+load("../private/lib/test_theme.axl", "test_theme")
 load("../private/tui/actions.axl", "tui_actions")
 load("../private/tui/render.axl", "tui_render")
 load("../private/tui/runs.axl", "tui_runs")
@@ -142,6 +143,10 @@ def _prefixes(names: list) -> list:
     return sorted([n[:-len(".exit")] for n in names if n.endswith(".exit")])
 
 def _impl(ctx: TaskContext) -> int:
+    # The marks these compare are the default theme's, whatever the caller's.
+    rerun = test_theme.rerun_in_default_theme(ctx, ["dev", "test-failure-replay"] + (["--update"] if ctx.args.update else []) + (["--case=" + ctx.args.case] if ctx.args.case else []) + (["--blocks"] if ctx.args.blocks else []))
+    if rerun != None:
+        return rerun
     fs = ctx.std.fs
     root = "%s/%s" % (ctx.std.env.aspect_root_dir(), _FIXTURES)
     stale = []

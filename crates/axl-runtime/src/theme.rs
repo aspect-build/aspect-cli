@@ -9,7 +9,8 @@
 //! 2. The user's `~/.aspect/config.json`, under `"settings"`
 //!    (`crate::config_json::theme`): `theme`, a name or an object of `name`,
 //!    `appearance` (`auto`, `light`, `dark`), `bazel_colors` (`theme`,
-//!    `bazel`), `color_depth` (`auto`, 24, 256, 16, 0) and `roles`, or a
+//!    `bazel`), `show_icons` (true, false), `color_depth` (`auto`, 24, 256,
+//!    16, 0) and `roles`, or a
 //!    theme written in place, with `extends`; and `themes`.
 //! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
@@ -35,8 +36,15 @@
 //! `NO_COLOR` turns off) gets plain text. When neither does, nothing is read:
 //! the palette is `mono` under `NO_COLOR`, for the full-screen console, which
 //! needs reverse video and asks for it ungated, and otherwise writes no SGR.
-//! Problems with any of it are warnings naming their source, each printed
-//! once; none fails a run.
+//! Neither has icons or marks of its own, so the console's built-in ones
+//! show then too (see `crate::console::Console::with_palette`), as they do
+//! for a run a coding agent starts ([`crate::agent::detected`]): its theme
+//! keeps its colours but drops its `icons`, `marks` and `show_icons`, so
+//! `theme.mark`, the console and the full-screen console all draw `✓`, `✗`
+//! and `■`, which an agent reads.
+//! Problems with any of it, an icon or mark name the console does not know
+//! included ([`crate::console::theme_icon_mark_warnings`]), are warnings naming
+//! their source, each printed once; none fails a run.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -83,6 +91,9 @@ pub struct Inputs {
     /// The background the terminal reported ([`learn_background`]), heeded
     /// where nothing surer says.
     learnt: Option<Appearance>,
+    /// Whether a coding agent runs the process ([`crate::agent::detected`]):
+    /// its theme then draws the console's built-in icons and marks.
+    coding_agent: bool,
 }
 
 impl Inputs {
@@ -107,6 +118,7 @@ impl Inputs {
             system,
             process: false,
             learnt: None,
+            coding_agent: crate::agent::detected(&var),
         }
     }
 
@@ -186,6 +198,7 @@ impl AxlLayers {
             l.theme.is_none()
                 && l.appearance.is_none()
                 && l.bazel_colors.is_none()
+                && l.show_icons.is_none()
                 && l.roles.is_empty()
                 && l.themes.is_empty()
         })
@@ -511,6 +524,12 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         &mut || seen(&|name| text(name), inputs.learnt, inputs.system),
     );
     warnings.append(&mut theme.warnings);
+    warnings.extend(crate::console::theme_icon_mark_warnings(&theme));
+    if inputs.coding_agent {
+        theme.icons.clear();
+        theme.marks.clear();
+        theme.show_icons = false;
+    }
     let depth = match color_depth.flatten() {
         Some(explicit) => explicit,
         None => depth(),
@@ -824,6 +843,147 @@ mod layer_tests {
             theme: theme.map(|t| json!(t)),
             roles: roles.as_object().cloned().unwrap_or_default(),
             ..Layer::default()
+        }
+    }
+
+    /// `show_icons` is a selection setting, as `bazel_colors` is: a
+    /// `config.json` selection, else a `config.axl` `select`, over the
+    /// theme's own, on or off; a run a coding agent starts shows no icons
+    /// whatever either says.
+    #[test]
+    fn a_selection_sets_show_icons_over_the_themes_own() {
+        let lit = r#""themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}"#;
+        let shows = |config: &str, axl: Option<bool>, agent: bool| {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
+            std::fs::write(home.path().join(".aspect/config.json"), config).unwrap();
+            let var = |name: &str| {
+                KNOWN_DARK
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| OsString::from(v))
+                    .or_else(|| (agent && name == "CLAUDECODE").then(|| "1".into()))
+            };
+            let on = StreamColor {
+                stdout: true,
+                stderr: true,
+            };
+            let inputs = Inputs::snapshot(on, var, Some(home.path()), || None);
+            let axl = AxlLayers {
+                repo: Layer {
+                    source: ".aspect/config.axl ctx.theme".into(),
+                    show_icons: axl,
+                    ..Layer::default()
+                },
+                ..AxlLayers::default()
+            };
+            let (p, w) = resolve_with(&inputs, &axl);
+            assert!(w.is_empty(), "{config}: {w:?}");
+            p.theme().show_icons
+        };
+        let named = |name: &str, show: &str| {
+            format!(r#"{{"settings": {{"theme": {{"name": "{name}"{show}}}, {lit}}}}}"#)
+        };
+        assert!(!shows("{}", None, false), "aspect shows none");
+        assert!(shows(
+            &named("aspect", r#", "show_icons": true"#),
+            None,
+            false
+        ));
+        assert!(shows(&named("lit", ""), None, false), "lit's own");
+        assert!(!shows(
+            &named("lit", r#", "show_icons": false"#),
+            None,
+            false
+        ));
+        assert!(shows("{}", Some(true), false), "config.axl on");
+        assert!(
+            !shows(&named("lit", ""), Some(false), false),
+            "config.axl off"
+        );
+        assert!(
+            !shows(
+                &named("aspect", r#", "show_icons": false"#),
+                Some(true),
+                false
+            ),
+            "config.json over config.axl"
+        );
+        assert!(
+            !shows(
+                &named("aspect", r#", "show_icons": true"#),
+                Some(true),
+                true
+            ),
+            "a coding agent's run"
+        );
+    }
+
+    /// The ways `docs/themes.md` gives a theme of your own icons work over
+    /// every built-in family and single theme: a theme written in place,
+    /// extending each theme the name stands for, and a theme of your own in
+    /// `"settings"."themes"`, selected (for a family, a `-dark` and `-light`
+    /// pair, so the appearance stays `auto`). Each loads with no warning,
+    /// the icon its own and `show_icons` on.
+    #[test]
+    fn a_theme_of_your_own_with_icons_loads_over_every_built_in() {
+        let lib = aspect_theme::Library::default();
+        let icons = r#""show_icons": true, "icons": {"lint": "x"}"#;
+        for name in aspect_theme::FAMILIES {
+            let variants: Vec<String> = ["dark", "light"]
+                .iter()
+                .map(|v| format!("{name}-{v}"))
+                .filter(|v| lib.load(v).is_ok())
+                .collect();
+            let single = variants.is_empty();
+            let parents = if single {
+                vec![name.to_owned()]
+            } else {
+                variants
+            };
+            let mut configs: Vec<(String, Option<String>)> = parents
+                .iter()
+                .map(|parent| {
+                    (
+                        format!(
+                            r#"{{"settings": {{"theme": {{"extends": "{parent}", {icons}}}}}}}"#
+                        ),
+                        None,
+                    )
+                })
+                .collect();
+            let mine = |parent: &str| {
+                let own = parent.replacen(name, &format!("my-{name}"), 1);
+                format!(r#""{own}": {{"extends": "{parent}", {icons}}}"#)
+            };
+            let themes: Vec<String> = parents.iter().map(|p| mine(p)).collect();
+            configs.push((
+                format!(
+                    r#"{{"settings": {{"theme": "my-{name}", "themes": {{{}}}}}}}"#,
+                    themes.join(", ")
+                ),
+                Some(if single {
+                    format!("my-{name}")
+                } else {
+                    format!("my-{name}-dark")
+                }),
+            ));
+            for (config, chosen) in configs {
+                let home = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
+                std::fs::write(home.path().join(".aspect/config.json"), &config).unwrap();
+                let (p, w) = resolve_with(&inputs(home.path()), &AxlLayers::default());
+                assert!(w.is_empty(), "{config}: {w:?}");
+                assert_eq!(
+                    p.theme().icons.get("lint").map(String::as_str),
+                    Some("x"),
+                    "{config}"
+                );
+                assert!(p.theme().show_icons, "{config}");
+                if let Some(chosen) = chosen {
+                    assert_eq!(p.theme().name, chosen, "{config}");
+                }
+            }
         }
     }
 

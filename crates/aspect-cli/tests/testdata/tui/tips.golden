@@ -1,4 +1,4 @@
- ✔ aspect build · 0ms
+ ✓ aspect build · 0ms
 ┌─ Output  Tips 2 ───────────────────────────────────────────────── ↑↓ choose · s silence for you ─┐
 │ ▸ TIP[disk-full] warning: the disk is 98% full                                                   │
 │   TIP[remote-miss] suggestion: 41% of actions missed the cache                                   │

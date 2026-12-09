@@ -32,10 +32,12 @@ load("./workspaces.axl", "tui_workspaces")
 load("../feature/bridge.axl", "cli_messages", "frames", "path_actions")
 load("../lib/console_settings.axl", "console_settings")
 load("../lib/failure_records.axl", "failure_records")
+load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
 load("../lib/history_records.axl", "civil", "kept_reader", "local_parts", "show_lines", "unlinked_under", show_command_parts = "command_parts")
 load("../lib/links.axl", "CLI_DOCS_URL", "CLI_GITHUB_URL")
 load("../lib/term_text.axl", "term_text")
+load("../lib/test_theme.axl", "test_theme")
 load("../lib/worktree_layout.axl", "slot_name")
 
 new_prompt = tui_prompt.new_prompt
@@ -415,7 +417,7 @@ def _test_screen(ctx):
     _eq("Enter shows it", (state["mode"], state["past"]["task"]["id"]), ("run", "bbbb2222"))
     shown = _visible(render(state, 120, 20))
     head = shown.split("\n")[0]
-    _eq("its header ended, nothing of the run going", (head.startswith(" ✔ aspect build //... · ok · 6.3s · "), "running" in head), (True, False))
+    _eq("its header ended, nothing of the run going", (head.startswith(" ✓ aspect build //... · ok · 6.3s · "), "running" in head), (True, False))
     _eq("no console kept: no replay", (" replay ─" in shown, "following" in shown), (False, False))
     _eq("opened from History, which its Esc and q go back to", (state["run_from"], "Esc back" in shown, "q quit" in shown), ("history", True, False))
     for tab in ("metrics", "details"):
@@ -652,7 +654,7 @@ def _test_layout(ctx):
     history_records(external)
     external["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
     _eq("in the list, an external label's target name stays whole", [w for w in range(40, 81) if ":target" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
-    _eq("its whole width no longer forcing the narrow plan", [w for w in range(51, 81) if "✔ ok" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
+    _eq("its whole width no longer forcing the narrow plan", [w for w in range(51, 81) if "✓ ok" not in _visible(table_rows(external, history_rows(external), w, -1)[0])], [])
     imaged = _history_state(ctx, [_record("iiii0001", argv = ["/bin/aspect", "build", "//services/payments/api:server_image", "--config=ci"], bazel = [{"command": "build", "patterns": ["//services/payments/api:server_image"]}])])
     history_records(imaged)
     imaged["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
@@ -698,14 +700,14 @@ def _test_layout(ctx):
     ])
     history_records(unpatterned)
     unpatterned["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
-    _eq("a run whose builds name no pattern: its command word, ` …` for the rest", _visible(table_rows(unpatterned, history_rows(unpatterned), 36, -1)[1]).rstrip(), "✔  2m    build …")
+    _eq("a run whose builds name no pattern: its command word, ` …` for the rest", _visible(table_rows(unpatterned, history_rows(unpatterned), 36, -1)[1]).rstrip(), "✓  2m    build …")
     valued = _history_state(ctx, [
         _record("pppp0002", argv = ["/bin/aspect", "build", "//examples/racetrack:demo"], bazel = [{"command": "build", "patterns": ["//examples/racetrack:demo"]}]),
         _record("vvvv0001", argv = ["/bin/aspect", "build", "//:abc", "--config", "ci", "-c", "opt", "--remote_cache", "grpc://c:1", "--platforms", "//p:linux", "--remote_header", "<REDACTED>"], bazel = [{"command": "build", "patterns": ["//:abc"]}]),
     ])
     history_records(valued)
     valued["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
-    _eq("no flag's value shown bare (not one that reads as a target either), nor a redacted one", _visible(table_rows(valued, history_rows(valued), 36, -1)[1]).rstrip(), "✔  2m    build //:abc …")
+    _eq("no flag's value shown bare (not one that reads as a target either), nor a redacted one", _visible(table_rows(valued, history_rows(valued), 36, -1)[1]).rstrip(), "✓  2m    build //:abc …")
     step = _history_state(ctx, [_record("ssss0003", "failed", started = "2026-11-21T15:36:39.143Z", argv = ["/bin/aspect", "build", "//examples/racetrack:step3"], bazel = [{"patterns": ["//examples/racetrack:step3"]}])])
     history_records(step)
     step["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
@@ -727,7 +729,7 @@ def _test_layout(ctx):
     _eq("a sub-workspace's runs named by it, the root's by .", (" e2e/very/long/sub/workspace " in rows_at(120)[0], "  .  " in rows_at(120)[1]), (True, True))
     _eq("one workspace's list with none in a sub-workspace: no column", " . " in _visible(table_rows(state, history_rows(state), 120, -1)[0]), False)
     _eq("then the workspace shortened, its end kept", "…" in rows_at(60)[0] and "build //" in rows_at(60)[0], True)
-    _eq("only then gone, the label whole in the room it leaves, no flags", rows_at(40)[0].rstrip(), "✔  2m    build //examples/racetrack:demo")
+    _eq("only then gone, the label whole in the room it leaves, no flags", rows_at(40)[0].rstrip(), "✓  2m    build //examples/racetrack:demo")
     _eq("names cut apart: from the left where that keeps them apart", cut_apart(["aspect-cli·e943aed2", "aspect-cli·9c1239a4", "ws2"], 10), {"aspect-cli·e943aed2": "…·e943aed2", "aspect-cli·9c1239a4": "…·9c1239a4", "ws2": "ws2"})
     _eq("else in the middle", cut_apart(["a/longname/x/repo", "b/longname/x/repo"], 10), {"a/longname/x/repo": "a/long…epo", "b/longname/x/repo": "b/long…epo"})
     aging = lambda now: [_visible(r).index("build") for r in table_rows(dict(subs, browser = dict(subs["browser"], now_ms = stamp_ms(now), rows = {})), history_rows(subs), 80, -1)]
@@ -2264,9 +2266,9 @@ def _test_pane_recaps(ctx):
     tui_pane.start_block(term, tui_child.typed_command(["aspect", "run", "//x", "--token=s3cret"], "/ws"))
     _eq("going: its words before the first flag", _visible(term["main_pane"]["blocks"][0]["input"]), "/ws ⬢ aspect run //x …")
     kept = _record(rid, "ok", argv = ["/bin/aspect", "run", "//x", "--token=<REDACTED>"], cwd = "/ws", duration_ms = 3200)
-    tui_pane.end_terminal_block(term, ("✔ ok", "success"), 3000, kept)
+    tui_pane.end_terminal_block(term, ("✓ ok", "success"), 3000, kept)
     block = term["main_pane"]["blocks"][0]
-    _eq("back: its record's redacted words, its line and ID, its view", (_visible(block["input"]), _visible(block["outcome"]), tui_pane.openable(term, 0)), ("/ws ⬢ aspect run //x '--token=<REDACTED>'", "└ ✔ ok · 3.2s · 0123abcd", True))
+    _eq("back: its record's redacted words, its line and ID, its view", (_visible(block["input"]), _visible(block["outcome"]), tui_pane.openable(term, 0)), ("/ws ⬢ aspect run //x '--token=<REDACTED>'", "└ ✓ ok · 3.2s · 0123abcd", True))
     tui_pane.start_block(term, tui_child.typed_command(["aspect", "run", "//y"], "/ws"))
     tui_pane.end_terminal_block(term, ("✗ exit 4", "error"), 1500, None)
     _eq("no record: how it ended, nothing to open", (_visible(term["main_pane"]["blocks"][1]["outcome"]), tui_pane.openable(term, 1)), ("└ ✗ exit 4 · 1.5s", False))
@@ -2873,13 +2875,13 @@ def _test_earlier_runs(ctx):
     _eq("and for aspect history, redacted as ever", show_command_parts(history_query.row(typed_record, 0))[1], ["'--token=<REDACTED>'", "'<REDACTED> two'", "'a$b'"])
 
     _eq("an inline run that handed over: its output, then its line", log[log.index("/ws ⬢ aspect dev shell") + 1:log.index("/ws ⬢ aspect dev shell") + 3], ["starting a shell", "└ ↪ replaced · 6.3s · rrrr0007"])
-    _eq("a run that had its run view with no build (display = \"view\"): its recap, not its output", log[log.index("/ws ⬢ aspect deploy") + 1].startswith("└ ✔ ok"), True)
+    _eq("a run that had its run view with no build (display = \"view\"): its recap, not its output", log[log.index("/ws ⬢ aspect deploy") + 1].startswith("└ ✓ ok"), True)
     at = lambda command: log.index("/ws ⬢ aspect " + command)
-    _eq("a run with no output kept: its line", log[at("info") + 1].startswith("└ ✔ ok · 6.3s · eeee0005"), True)
+    _eq("a run with no output kept: its line", log[at("info") + 1].startswith("└ ✓ ok · 6.3s · eeee0005"), True)
     _eq("an inline run's output whole", log[at("query //...") + 1:at("query //...") + 3], ["//a:a", "//b:b"])
     folded = log[at("lines") + 1:at("lines") + 46]
     _eq("a long one folded as a small task's is", (folded[39], folded[40], folded[41:44]), ("line 39", "… 17 more lines", ["line 57", "line 58", "line 59"]))
-    _eq("a build kept outside the TUI with its summary: its recap, by the rule History reads too", log[at("build //c") + 1].startswith("└ ✔ ok"), True)
+    _eq("a build kept outside the TUI with its summary: its recap, by the rule History reads too", log[at("build //c") + 1].startswith("└ ✓ ok"), True)
     _eq("one whose builds kept no summary: its output, all there is to show", log[at("build //b") + 1], "built //b")
 
     # A change of branch within a day splits no divider.
@@ -2958,11 +2960,11 @@ def _test_live_and_later_alike(ctx):
     term["prompt"] = {"cwd": "/ws"}
     term["main_pane"] = tui_pane.new_pane()
     tui_pane.start_block(term, tui_child.typed_command(["aspect", "run", "//x"], "/ws"))
-    tui_pane.end_terminal_block(term, ("✔ ok", "success"), 6300, kept)
+    tui_pane.end_terminal_block(term, ("✓ ok", "success"), 6300, kept)
     block = term["main_pane"]["blocks"][0]
     later = [_visible(l) for l in _earlier_runs(_history_state(ctx, [kept], outputs = {rid: ["the program's own"]}), 80)]
     _eq("given the terminal: live and later alike, its line alone", [_visible(block["input"])] + [_visible(l) for l in block["lines"]], later[later.index("/ws ⬢ aspect run //x"):])
-    _eq("its line and ID", later[-1], "└ ✔ ok · 6.3s · 0123abcd")
+    _eq("its line and ID", later[-1], "└ ✓ ok · 6.3s · 0123abcd")
 
 def _test_open_nothing(ctx):
     """Enter on a block with nothing to open says why in the prompt's
@@ -3011,7 +3013,7 @@ def _test_pane_per_workspace(ctx):
     st["prompt"] = {"cwd": "/ws"}
     st["main_pane"] = tui_pane.new_pane()
     tui_pane.start_block(st, tui_child.typed_command(["aspect", "lines"], "/ws"))
-    st["main_pane"]["blocks"][-1].update(live = False, record = here, lines = ["└ ✔ ok"], outcome = "└ ✔ ok")
+    st["main_pane"]["blocks"][-1].update(live = False, record = here, lines = ["└ ✓ ok"], outcome = "└ ✓ ok")
     st["main_pane"]["run"] = None
     inputs = lambda: [(b["kind"], _visible(b["input"])) for b in st["main_pane"]["blocks"] if b["kind"] in ("past", "run")]
     tui_pane.add_history(st)
@@ -3022,7 +3024,7 @@ def _test_pane_per_workspace(ctx):
     st["browser"]["workspace"] = "/ws"
     tui_pane.add_history(st, switched = True)
     _eq("switched back: this session's block again, its run once", inputs(), [("run", "/ws ⬢ aspect lines")])
-    _eq("the exit recap: every command of the session", [_visible(l) for l in tui_pane.exit_recap(st)], ["aspect lines", "└ ✔ ok"])
+    _eq("the exit recap: every command of the session", [_visible(l) for l in tui_pane.exit_recap(st)], ["aspect lines", "└ ✓ ok"])
 
     # Past the runs it shows, the history's other runs are said.
     many = _history_state(ctx, [_record("m" + str(100 + i), cwd = "/ws", argv = ["/bin/aspect", "info"], bazel = []) for i in range(101)])
@@ -3163,6 +3165,10 @@ def _test_resize_child(ctx):
     _eq("ended: not told", told, [(100, 30)])
 
 def _impl(ctx: TaskContext) -> int:
+    # The marks these compare are the default theme's, whatever the caller's.
+    rerun = test_theme.rerun_in_default_theme(ctx, ["dev", "test-tui-runs"])
+    if rerun != None:
+        return rerun
     _test_run_view_from_the_bridge(ctx)
     _test_scrollback(ctx)
     _test_long_label(ctx)
@@ -3202,4 +3208,133 @@ tui_runs_tests = task(
     kind = "test-tui-runs",
     group = ["dev"],
     implementation = _impl,
+)
+
+# A theme of the suite's own, its marks two cells wide, for
+# `theme.testonly_pin`.
+_FESTIVE = {"festive": {
+    "extends": "aspect-dark",
+    "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
+}}
+
+def _summary_lines(ctx, name: str) -> list:
+    """The failure summary, colour dropped, of a build whose `BuildFinished`
+    exit code is named `name` (`BUILD_FAILURE`, `INTERRUPTED`)."""
+    log = "INFO: Invocation ID: x\nERROR: build interrupted\n"
+    state = failure_records.new_state(lambda path, n: (log, 0) if path == "/log" else None, None, ctx.std.re.compile(term_text.ANSI))
+    state["inv"]["build_finished"] = struct(exit_code = struct(name = name, code = 8))
+    state.update(building = False, bazel_exit = 8, log_path = "/log")
+    return [term_text.plain(l) for l in failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)]
+
+def _failed_target_record():
+    """A run's record whose one build failed one action, `//a:b`."""
+    return _record("hhhh0001", "failed", bazel = [{"command": "build", "patterns": ["//..."], "exit_code": 1, "ended": "x", "summary": {
+        "targets_failed": 1,
+        "targets_failed_own": 1,
+        "failures": [{"kind": "action", "label": "//a:b", "detail": "Genrule"}],
+    }}])
+
+def _theme_marks_impl(ctx: TaskContext) -> int:
+    """A theme's marks reach every line of the full-screen console and the
+    failure summary that marks a verdict, through `theme.mark`: the failure
+    summary's entries, the Failures tab's rows of no record, a folded
+    build's row (passed, failed, interrupted in a cancelled run), how a run
+    ended (an exit, no code), the runs list's status at every width (its
+    narrowest plans keeping a two-cell mark whole) for a run failed, passed,
+    cancelled, abandoned, signalled (its time left out) and stopped, an
+    earlier run's failure rows, a run's record's failure (`aspect history
+    info`, a pruned run), a finished run's header (passed, failed,
+    cancelled), a run stopping and a run on the terminal's words. Its own
+    task, as it pins the run's theme."""
+    theme.testonly_pin("festive", themes = _FESTIVE)
+    _eq("the theme's marks", [theme.mark(v) for v in ["passed", "failed", "cancelled"]], ["🎄", "🪨", "⛄"])
+
+    for name, row in [("BUILD_FAILURE", "🪨 Bazel exited 8"), ("INTERRUPTED", "⛄ Bazel was interrupted (exit 8)")]:
+        _eq("the failure summary, %s" % name, row in _summary_lines(ctx, name), True)
+        tab = _screen(ctx, ["x"], building = False, ended = True, task = "build", bazel_exit = 8, log_path = "", panes = True, tab = "failures", focus = "output")
+        tab["inv"]["build_finished"] = struct(exit_code = struct(name = name, code = 8))
+        tab["counts"]["configured"] = 1
+        _eq("the Failures tab, %s" % name, [_visible(r).rstrip() for r in tui_render.testonly_failure_rows(tab, 10, 60)], [row])
+    for name, cancelled, mark in [("SUCCESS", False, "🎄"), (None, False, "🪨"), ("INTERRUPTED", True, "⛄")]:
+        built = _screen(ctx, ["x"], inv = {} if name == None else {"build_finished": struct(exit_code = struct(name = name, code = 0))})
+        fold_build(built, 0)
+        _eq("a folded build, %s, cancelled %s" % (name, cancelled), _visible(build_row(built["builds"][0], 100, cancelled)).startswith(" " + mark + " "), True)
+
+    _eq("ended: an exit", tui_runs_list.ended_status(dict(exit_code = 4))[0], "🪨 exit 4")
+    _eq("ended: no code", tui_runs_list.ended_status(dict(exit_code = None))[0], "🪨 failed")
+    kinds = _history_state(ctx, [
+        _record("cccc0001", "cancelled", cancelled = True),
+        _record("dddd0002", "abandoned"),
+        _record("eeee0003", "running"),
+        _record("ffff0004", "running"),
+    ])
+    history_records(kinds)
+    kinds["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    kinds["browser"]["signalled"] = {"eeee0003": 9}
+    kinds["browser"]["stopped"] = {"ffff0004": True}
+    rows = {r.split()[-1]: r for r in [_visible(r).strip("│ ").rstrip() for r in table_rows(kinds, history_rows(kinds), 160, -1)]}
+    _eq("cancelled, abandoned, signalled and stopped rows", [rows[i].split("  ")[0] for i in ["cccc0001", "dddd0002", "eeee0003", "ffff0004"]], ["⛄ cancelled", "⛄ abandoned", "🪨 ended by signal 9", "⛄ cancelled"])
+    _eq("a signalled running run's time left out, a stopped one's kept", ("2m00s" in rows["eeee0003"], "2m00s" in rows["ffff0004"]), (False, True))
+    state = _history_state(ctx, [_record("aaaa1111", "failed"), _record("bbbb2222")])
+    history_records(state)
+    state["browser"]["now_ms"] = stamp_ms("2026-11-21T15:41:39.143Z")
+    for width in (120, 42, 36, 30):
+        rows = [_visible(r) for r in table_rows(state, history_rows(state), width, -1)]
+        _eq("the runs list's marks at %d" % width, [r[:1] for r in rows], ["🪨", "🎄"])
+        _eq("the runs list's rows fit %d" % width, [r for r in rows if text_width(r) > width], [])
+    failed = tui_earlier_runs.failure_rows([{"label": "//a:b", "detail": "Genrule"}])
+    _eq("an earlier run's failure", _visible(failed[0]), "  🪨 //a:b  Genrule")
+    _eq("a run's record, as `aspect history info` and a pruned run show it", [l.strip() for l in show_lines(_failed_target_record()) if "//a:b" in l], ["🪨 //a:b  Genrule"])
+    h = _history_state(ctx, [])
+    show_run(h, dict(new_run(task = "fine", ended = True), exit_code = 0))
+    h["mode"] = "run"
+    _eq("a finished run's header", _visible(render(h, 120, 30)).split("\n")[0].startswith(" 🎄 "), True)
+    for name, run, mark in [
+        ("failed", dict(new_run(task = "bad", ended = True, succeeded = False), exit_code = 1), "🪨"),
+        ("cancelled", dict(new_run(task = "slow", ended = True), exit_code = 130, cancelled = True, stopped = True), "⛄"),
+    ]:
+        h = _history_state(ctx, [])
+        show_run(h, run)
+        h["mode"] = "run"
+        _eq("a %s run's header" % name, _visible(render(h, 120, 30)).split("\n")[0][:3], " " + mark + " ")
+    _eq("a run stopping", tui_runs_list.testonly_live_status({"cancelling": True, "ended": False})[0], "⛄ stopping")
+    words = tui_app.testonly_terminal_words
+    _eq("a run on the terminal", [words(False, 0, None)[0], words(False, 3, None)[0], words(False, None, 9)[0], words(True, 1, None)[0]], ["🎄 ok", "🪨 exit 3", "🪨 ended by signal 9", "🪨 could not start"])
+    print("runs_list_test.axl theme marks: OK")
+    return 0
+
+theme_marks_tests = task(
+    summary = "Run the tests of a theme's marks in the full-screen console and the failure summary.",
+    kind = "test-theme-marks",
+    group = ["dev"],
+    implementation = _theme_marks_impl,
+    # Pinned to full so a coding agent's run still draws the theme's marks.
+    console_template_preset = pinned("full"),
+)
+
+def _theme_marks_agent_impl(ctx: TaskContext) -> int:
+    """Under the `agent` layout, which this task pins, every mark the run
+    draws is the built-in one whatever the theme (one that sets marks, an
+    icon and `show_icons`), and `theme.info` says the theme sets none and
+    shows no icons: `theme.mark`,
+    `ctx.console.mark`, the failure summary's failed and interrupted
+    entries and a run's record. Its own task, as the layout is the task's."""
+    festive = dict(_FESTIVE["festive"], show_icons = True, icons = {"phase.build": "🧸"})
+    theme.testonly_pin("festive", themes = {"festive": festive})
+    _eq("theme.mark", [theme.mark(v) for v in ["passed", "flagged", "failed", "cancelled"]], ["✓", "✓", "✗", "■"])
+    info = theme.info()
+    _eq("theme.info, as theme.mark", (info["marks"], info["icons"], info["show_icons"]), ({}, {}, False))
+    _eq("ctx.console.mark", term_text.plain(ctx.console.mark("failed")), "✗")
+    for name, row in [("BUILD_FAILURE", "✗ Bazel exited 8"), ("INTERRUPTED", "■ Bazel was interrupted (exit 8)")]:
+        _eq("the failure summary, %s" % name, row in _summary_lines(ctx, name), True)
+    _eq("a run's record", [l.strip() for l in show_lines(_failed_target_record()) if "//a:b" in l], ["✗ //a:b  Genrule"])
+    print("runs_list_test.axl theme marks under agent: OK")
+    return 0
+
+theme_marks_agent_tests = task(
+    summary = "Run the tests of the built-in marks under the agent layout, whatever the theme.",
+    kind = "test-theme-marks-agent",
+    group = ["dev"],
+    implementation = _theme_marks_agent_impl,
+    console_template_preset = pinned("agent"),
 )

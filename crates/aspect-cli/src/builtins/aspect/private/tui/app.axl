@@ -26,6 +26,7 @@ signal (SIGINT 130, SIGTERM or a hangup 143: the run going asked to stop
 once and waited for first).
 """
 
+load("@std//theme.axl", "theme")
 load("@std//time.axl", "monotonic", "now_ms", "sleep")
 load("./actions.axl", "tui_actions")
 load("./child.axl", "tui_child")
@@ -598,7 +599,8 @@ def _stop(ctx, state: dict) -> int:
 
 def _note_ended(state: dict) -> None:
     """Keep each run the TUI started, once it ended (`ended_runs`): how it
-    ended (`✔ ok`, `✗ exit 1`, `■ cancelled`, for its line), its exit code
+    ended (`✓ ok`, `✗ exit 1`, `■ cancelled`, for its line, each led by its
+    verdict's `theme.mark`), its exit code
     or signal (the TUI's own exit code, `_run_code`), and the raw log of a
     build that failed before it handed over; and point its failures at the
     history's copies of their logs (`keep_logs`). The foot's notes that
@@ -674,18 +676,25 @@ def _run_on_terminal(ctx, state: dict, command: dict) -> None:
     took_ms = int(monotonic() * 1000) - started
     if why != None:
         say(state["prompt"], "cannot run it: " + why, 4000, warns = True)
-        words, code, signal = ("✗ could not start", "error"), 1, None
+        code, signal = 1, None
     else:
         code, signal = ended.code, ended.signal
-        if code == 0:
-            words = ("✔ ok", "success")
-        elif code != None:
-            words = ("✗ exit %d" % code, "error")
-        else:
-            words = ("✗ ended by signal %d" % signal, "error")
+    words = _terminal_words(why != None, code, signal)
     kept = _terminal_record(state, command, id, since) if why == None else None
     tui_pane.end_terminal_block(state, words, took_ms, kept, never_ran = why != None)
     state.setdefault("ended_runs", []).append({"words": words[0], "role": words[1], "code": code, "signal": signal, "raw_log": ""})
+
+def _terminal_words(never_ran: bool, code: int | None, signal: int | None) -> tuple:
+    """How a run on the terminal ended, `(words, role)`, led by its
+    verdict's `theme.mark`: `✗ could not start` where it `never_ran`, else
+    `✓ ok`, `✗ exit 3` or `✗ ended by signal 9`."""
+    if never_ran:
+        return (theme.mark("failed") + " could not start", "error")
+    if code == 0:
+        return (theme.mark("passed") + " ok", "success")
+    if code != None:
+        return (theme.mark("failed") + " exit %d" % code, "error")
+    return (theme.mark("failed") + " ended by signal %d" % signal, "error")
 
 def _new_task_id(ctx) -> str:
     """A task ID of the TUI's own, a random UUID's form."""
@@ -776,5 +785,6 @@ tui_app = namespace(
     testonly_open_block = _open_block,
     testonly_pane_key = _pane_key,
     testonly_stop = _stop,
+    testonly_terminal_words = _terminal_words,
     testonly_with_id = _with_id,
 )
