@@ -6,12 +6,15 @@
 //! first attempt's as the build ID, so a backend shows each attempt on its own
 //! page. Every gRPC sink of a build streams an attempt under the same ID, so
 //! the backends agree on it; [`InvocationIds`] is where they meet.
+//!
+//! A sink streams an attempt only while its upload has not failed, so one
+//! backend can lack the page of an attempt another backend has.
 
 use std::sync::Mutex;
 
 /// The invocation IDs of a build's attempts, shared by its gRPC sinks and the
 /// host that reports them. An attempt's ID is minted the first time a sink
-/// reaches it, so the list holds only attempts some backend was sent.
+/// starts to upload it, so the list holds only attempts some sink reached.
 #[derive(Debug)]
 pub struct InvocationIds(Mutex<Vec<String>>);
 
@@ -23,7 +26,8 @@ impl InvocationIds {
 
     /// The ID of `attempt`, counted from 1, minted when no sink asked yet.
     pub fn get(&self, attempt: u32) -> String {
-        let index = attempt.max(1) as usize - 1;
+        debug_assert!(attempt >= 1, "attempts are counted from 1");
+        let index = attempt.saturating_sub(1) as usize;
         let mut ids = self.0.lock().unwrap();
         while ids.len() <= index {
             ids.push(uuid::Uuid::new_v4().to_string());

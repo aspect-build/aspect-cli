@@ -36,6 +36,7 @@ load(
     "@aspect//bazel/build_events.axl",
     "advertised_results_url",
     "announce_bes_results_url",
+    "announce_bes_retry_results_url",
     "announce_bes_sinks",
     "announce_dropped_bes_sinks",
     "bes_args",
@@ -392,7 +393,8 @@ def _do_wait(inv: _Invocation, handle, xl: struct, console: bool, index: int):
     meanwhile), drain the execution log, block on
     the attempt (whose `output_end` hooks emit the console's tips), flush BES
     sinks (rebinding a still-Live gRPC sink on the next spawn errors; wait()
-    resets it to Idle), then fire `bazel_attempt_end` before the retry decision.
+    resets it to Idle), announce and link the page of each run Bazel retried
+    within the attempt, then fire `bazel_attempt_end` before the retry decision.
 
     Both drains precede the wait, and that order is load-bearing: a bound
     `exec_log_event` handle is a subscriber the log reader blocks for, and
@@ -412,7 +414,7 @@ def _do_wait(inv: _Invocation, handle, xl: struct, console: bool, index: int):
     # its own. The first was announced at the spawn.
     if inv.results_url:
         for retry, invocation_id in enumerate(handle.sink_invocation_ids[1:]):
-            announce_bes_results_url(inv.ctx, inv.results_url, invocation_id)
+            announce_bes_retry_results_url(inv.ctx, inv.results_url, invocation_id, retry + 1)
             inv.ctx.std.history.link(
                 _results_label(index, retry + 1),
                 join_url(inv.results_url, invocation_id),

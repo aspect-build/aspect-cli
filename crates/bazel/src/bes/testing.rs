@@ -91,9 +91,11 @@ pub(crate) fn announcing(event: BuildEvent, labels: &[&str]) -> BuildEvent {
 /// `event` as a feed hands it to subscribers.
 pub(crate) fn envelope(event: BuildEvent) -> Arc<BuildEventEnvelope> {
     let encoded = Bytes::from(event.encode_to_vec());
+    let ends_build = event.last_message;
     Arc::new(BuildEventEnvelope {
         event,
         encoded,
         attempt: 1,
+        ends_build,
     })
 }

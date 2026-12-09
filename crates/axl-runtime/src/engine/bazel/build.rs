@@ -2345,7 +2345,8 @@ impl<'v> values::StarlarkValue<'v> for Build {
             // so far, the first attempt's first: bazel runs the build again
             // in the same invocation when a remote cache eviction failed it,
             // and the sinks stream each attempt as an invocation of its own.
-            // Empty without sinks. Complete once `wait()` returns.
+            // Empty without sinks. Complete once every gRPC sink's `wait()`
+            // has returned True.
             "sink_invocation_ids" => Some(
                 heap.alloc(AllocList(
                     self.sink_invocation_ids

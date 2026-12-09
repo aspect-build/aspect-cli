@@ -449,6 +449,7 @@ mod tests {
             event,
             encoded,
             attempt: 1,
+            ends_build: false,
         })
     }
 

@@ -396,6 +396,7 @@ impl BuildEventStream {
                 }
 
                 let payload = frame.payload_bytes();
+                let ends_build = frame.ends_build();
                 let mut event = frame.event;
                 let redacted = redact_event(&mut event);
                 let mut changed = redacted;
@@ -423,6 +424,7 @@ impl BuildEventStream {
                     event,
                     encoded,
                     attempt,
+                    ends_build,
                 });
                 mirrors.write(frame_bytes, &envelope, redacted.then_some(&payload));
                 broadcaster.send(envelope);

@@ -65,6 +65,7 @@ pub struct Frame {
     prefix_len: usize,
     retry: bool,
     retried: bool,
+    ends_build: bool,
 }
 
 impl Frame {
@@ -91,6 +92,14 @@ impl Frame {
     /// attempt's tail included, belongs to the attempt bazel abandoned.
     pub fn starts_retried_attempt(&self) -> bool {
         self.retried
+    }
+
+    /// This is the build's last event: `last_message`, in an attempt that
+    /// did not end with a retry marker. The `last_message` of an attempt
+    /// bazel may retry, on the marker or on the tail after it, is not; when
+    /// no next attempt comes, the build ends with the stream.
+    pub fn ends_build(&self) -> bool {
+        self.ends_build
     }
 }
 
@@ -177,9 +186,7 @@ impl Reader {
     }
 }
 
-/// Whether `event` ends an attempt bazel retries: its `BuildFinished` with
-/// `REMOTE_CACHE_EVICTED`.
-pub(crate) fn is_retry_marker(event: &BuildEvent) -> bool {
+fn is_retry_marker(event: &BuildEvent) -> bool {
     matches!(
         &event.payload,
         Some(Payload::Finished(f)) if f.exit_code.as_ref().is_some_and(|c| c.code == REMOTE_CACHE_EVICTED)
@@ -244,6 +251,7 @@ impl Iterator for Reader {
             self.retried_whole = false;
             self.file.expect(Expect::Unknown);
         }
+        let ends_build = event.last_message && !self.retrying;
         if event.last_message {
             if self.retrying {
                 self.retried_whole = true;
@@ -262,6 +270,7 @@ impl Iterator for Reader {
             prefix_len: header.prefix.len(),
             retry,
             retried,
+            ends_build,
         }))
     }
 }
@@ -587,6 +596,28 @@ mod tests {
         drop(w);
         rig.next_attempt().write_all(&encoded(&started())).unwrap();
         assert!(rig.reader.next().unwrap().unwrap().starts_retried_attempt());
+    }
+
+    #[test]
+    fn only_the_last_message_of_an_attempt_not_retried_ends_the_build() {
+        let mut rig = Rig::new();
+        let mut w = rig.next_attempt();
+        for e in [started(), retry_marker(false), plain(true)] {
+            w.write_all(&encoded(&e)).unwrap();
+        }
+        let ends: Vec<bool> = (0..3)
+            .map(|_| rig.reader.next().unwrap().unwrap().ends_build())
+            .collect();
+        assert_eq!(ends, vec![false, false, false], "the tail does not end it");
+        drop(w);
+        let mut w = rig.next_attempt();
+        for e in [started(), plain(true)] {
+            w.write_all(&encoded(&e)).unwrap();
+        }
+        let ends: Vec<bool> = (0..2)
+            .map(|_| rig.reader.next().unwrap().unwrap().ends_build())
+            .collect();
+        assert_eq!(ends, vec![false, true]);
     }
 
     #[test]

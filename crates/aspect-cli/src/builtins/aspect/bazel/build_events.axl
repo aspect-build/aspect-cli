@@ -419,6 +419,29 @@ def announce_bes_results_url(ctx, results_url: str, invocation_id: str):
     if line:
         detail(ctx.std, line)
 
+def bes_retry_results_line(results_url: str, invocation_id: str, retry: int) -> str:
+    """The line naming where the results of Bazel's `retry`th run of the build
+    (from 1) are viewable, or `""` when either half is missing. Bazel runs the build
+    again in the same invocation when a remote cache eviction failed it, and the CLI
+    streams each run as an invocation of its own. Public so `build_events_test.axl`
+    can assert the shape.
+
+    Ends on the URL with no full stop, for the same reason as `announce_bes_sinks`."""
+    if not results_url or not invocation_id:
+        return ""
+    return "Bazel retried the build after a remote cache eviction; retry %d streamed build results to %s" % (
+        retry,
+        _shown_url(join_url(results_url, invocation_id)),
+    )
+
+def announce_bes_retry_results_url(ctx, results_url: str, invocation_id: str, retry: int):
+    """Announce where the results of Bazel's `retry`th run of the build are viewable
+    (`bes_retry_results_line`). Call once the sinks have streamed it. A no-op without
+    both halves."""
+    line = bes_retry_results_line(results_url, invocation_id, retry)
+    if line:
+        detail(ctx.std, line)
+
 def summarize_bes_upload(ctx, sinks: list):
     """Log one line per CLI-streamed BES backend summarizing how many build events
     it received (see `bes_upload_line`). Call after `sink.wait()`.

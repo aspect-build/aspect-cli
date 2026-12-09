@@ -1464,6 +1464,7 @@ mod tests {
             (keep.filter())(&Arc::new(BuildEventEnvelope {
                 encoded: Default::default(),
                 attempt: 1,
+                ends_build: false,
                 event: BuildEvent {
                     payload: Some(payload),
                     ..Default::default()
