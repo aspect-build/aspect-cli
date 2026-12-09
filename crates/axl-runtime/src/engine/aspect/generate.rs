@@ -1011,13 +1011,13 @@ struct Added {
 /// It does nothing to `declared` and `text` but returns the problems
 /// instead when the root declares a dependency of the name it would add
 /// (one that does not provide the language), when the CLI is a development
-/// build, when `ASPECT_TEST_CLI_ARCHIVES_URL` is no URL on this machine, when
-/// GitHub has no archive of the release, when the download fails, when the
-/// release has no folder of a language, when a folder does
-/// not load or does not declare its language, when it would add a language
-/// a module in use, or another folder it adds, declares too, or when the
-/// edited `MODULE.aspect` does not pass [`check_edit`]. Each problem says
-/// how to go on.
+/// build, when `ASPECT_TEST_CLI_ARCHIVES_URL` is no `http` or `https` URL
+/// on this machine, when GitHub has no archive of the release, when the
+/// download fails, when the release has no folder of a language, when a
+/// folder does not load or does not declare its language, when it would
+/// add a language a module in use, or another folder it adds, declares
+/// too, or when the edited `MODULE.aspect` does not pass [`check_edit`].
+/// Each problem says how to go on.
 /// Fails only when the task is cancelled during the download, with the
 /// task's exit, or when no directory can be made to unpack in.
 fn add_release_deps(
