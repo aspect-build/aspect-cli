@@ -1613,8 +1613,10 @@ def config(ctx):
     }
 }
 
-/// `unset` of a file that cannot be read says so and writes nothing; no
-/// traceback, with or without `--repo`, a field or the whole theme.
+/// `unset` of a file that cannot be read says so and writes nothing, no
+/// traceback, with or without `--repo`, a field or the whole theme:
+/// write-only, the error refers back to the warning that said it cannot be
+/// read; with no permission at all, it is refused as read-only.
 #[cfg(unix)]
 #[test]
 fn unset_of_an_unreadable_file_says_why() {
@@ -1626,29 +1628,51 @@ fn unset_of_an_unreadable_file_says_why() {
     let user = user_file(dir.path());
     std::fs::write(&user, json).unwrap();
     let repo_file = dir.path().join(".aspect/config.json");
-    for file in [&user, &repo_file] {
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    }
+    let mode = |m: u32| {
+        for file in [&user, &repo_file] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(m)).unwrap();
+        }
+    };
+    mode(0o200);
     if std::fs::read_to_string(&user).is_ok() {
         // As root every file reads; there is nothing to show.
+        mode(0o600);
         return;
     }
-    for args in [
-        &["settings", "unset", "console.editor"][..],
-        &["settings", "unset", "--repo", "console.editor"],
-        &["settings", "unset", "theme"],
+    let repo_shown = repo_file.display().to_string();
+    for (args, shown) in [
+        (
+            &["settings", "unset", "console.editor"][..],
+            "~/.aspect/config.json",
+        ),
+        (
+            &["settings", "unset", "--repo", "console.editor"],
+            repo_shown.as_str(),
+        ),
+        (&["settings", "unset", "theme"], "~/.aspect/config.json"),
     ] {
         let output = run(dir.path(), "cache", args);
         let err = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.status.code(), Some(1), "{args:?}:\n{err}");
         assert!(!err.contains("Traceback"), "{args:?}:\n{err}");
         assert!(
-            err.lines()
-                .any(|l| l.starts_with("ERROR:") && l.contains("nothing written")),
+            err.contains(&format!(
+                "ERROR: nothing written: {shown} cannot be read, as warned above"
+            )),
             "{args:?}:\n{err}"
         );
     }
-    for file in [&user, &repo_file] {
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    mode(0o000);
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "unset", "console.editor"],
+    );
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!err.contains("Traceback"), "{err}");
+    assert!(
+        err.contains("ERROR: ~/.aspect/config.json is read-only; nothing written"),
+        "{err}"
+    );
+    mode(0o600);
 }

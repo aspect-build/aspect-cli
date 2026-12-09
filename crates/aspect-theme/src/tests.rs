@@ -1146,7 +1146,7 @@ fn merged_roles_merge_each_appearance_role_by_role() {
     let merged = merged_roles([lower.as_object().unwrap(), higher.as_object().unwrap()]);
     assert_eq!(Value::Object(merged), json!({"accent": 1, "error": 46}));
     // References in a chain are taken, as `select` takes them.
-    let chain = json!({"go.a": "@error", "go.b": "@go.a", "info": "@go.a"});
+    let chain = json!({"go.a": "@error", "go.b": "@go.a", "go.c": "@go.b", "info": "@go.a"});
     let merged = merged_roles([chain.as_object().unwrap()]);
     assert_eq!(Value::Object(merged), chain);
     // A reference to a role nothing has is none, as `select` reverts it.
@@ -1168,10 +1168,21 @@ fn merged_roles_merge_each_appearance_role_by_role() {
 #[test]
 fn select_over_merged_roles_is_select_over_the_layers() {
     let lib = Library::default();
-    // `go.target`, a plugin's role, is set flat alone, to a colour or a
-    // reference to a theme's role, so the references to it make no cycle,
-    // break no link and run through no bucket.
-    let roles = ["error", "accent", "info", "notarole", "go.cmd", "go.target"];
+    // Plugin roles set flat alone, so their references make no cycle and
+    // run through no bucket: `go.target` to a colour or a reference to a
+    // theme's role, `go.cmd` to anything but a broken reference
+    // (`@go.target` among it), and
+    // `go.chain` to `@go.cmd`, so a reference may reach a theme's role three
+    // steps on.
+    let roles = [
+        "error",
+        "accent",
+        "info",
+        "notarole",
+        "go.cmd",
+        "go.target",
+        "go.chain",
+    ];
     let values = [
         json!(160),
         json!("#00FF00"),
@@ -1190,20 +1201,38 @@ fn select_over_merged_roles_is_select_over_the_layers() {
         seed ^= seed << 17;
         (seed % n as u64) as usize
     };
-    for _ in 0..400 {
+    for _ in 0..600 {
         let mut layers = Vec::new();
+        // Whether a lower layer set `go.target` to a value it takes.
+        let mut target_below = false;
         for _ in 0..1 + next(3) {
             let mut map = serde_json::Map::new();
-            for _ in 0..next(4) {
+            // Up to eight entries, so a layer often holds a whole chain.
+            for _ in 0..next(9) {
                 let role = roles[next(roles.len())];
                 let value = values[next(values.len())].clone();
+                if role == "go.chain" {
+                    map.insert(role.into(), json!("@go.cmd"));
+                    continue;
+                }
+                if role == "go.cmd" {
+                    // Never a broken reference, which `select` lays and
+                    // then takes back, a corner `merged_roles` leaves: so
+                    // `@go.target` only once a layer so far set it.
+                    let reaches = target_below || map.contains_key("go.target");
+                    let broken =
+                        value == json!("@notarole") || (value == json!("@go.target") && !reaches);
+                    if !broken {
+                        map.insert(role.into(), value);
+                    }
+                    continue;
+                }
                 if role == "go.target" {
                     // A reference it may take reaches a theme's role: no
                     // cycle, no broken link.
-                    if value
-                        .as_str()
-                        .is_none_or(|v| v != "@go.target" && v != "@notarole")
-                    {
+                    if value.as_str().is_none_or(|v| {
+                        v != "@go.target" && v != "@notarole" && v != "no-such-colour"
+                    }) {
                         map.insert(role.into(), value);
                     }
                     continue;
@@ -1225,6 +1254,7 @@ fn select_over_merged_roles_is_select_over_the_layers() {
                     }
                 }
             }
+            target_below |= map.contains_key("go.target");
             layers.push(map);
         }
         // `select` takes the highest layer first.

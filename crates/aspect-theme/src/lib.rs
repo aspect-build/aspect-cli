@@ -1254,11 +1254,11 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// a value `select` would not take left out, so the one below stands: no
 /// role, a bad value, or a reference to a role that is none of the
 /// theme's and that no layer so far (this one's flat roles included) sets
-/// to a value it takes, a reference that reaches one counting. Three
+/// to a value it takes, counting a reference that reaches one. Three
 /// corners may settle differently laid at once than in turn, and this
 /// follows none of them: a reference through a bucket's role, roles that
-/// name each other in a cycle, and a reference to a theme's role that a
-/// layer sets to a reference that is broken.
+/// name each other in a cycle, and a reference to a role that a layer
+/// sets to a reference that is broken.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {

@@ -1796,7 +1796,7 @@ pub(crate) fn editor_link_format(
     };
     let value = crate::config_json::editor(path).map_err(|e| {
         warning(
-            Some(crate::config_json::shape_at(path, "console.editor")),
+            Some(crate::config_json::break_at(path, "console.editor")),
             e,
         )
     })?;

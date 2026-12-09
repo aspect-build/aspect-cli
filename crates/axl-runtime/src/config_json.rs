@@ -144,7 +144,7 @@ pub(crate) enum ShapeBreak {
 
 /// A warning about a `config.json`, kept for [`flush_warnings`] to print:
 /// the file, its words, and for one about a shape no reader can read,
-/// where it breaks ([`shape_key`]), so a write that fails on that shape
+/// where it breaks ([`break_in`]), so a write that fails on that shape
 /// says it once ([`write_error`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Warning {
@@ -219,22 +219,22 @@ pub(crate) fn write_error(error: &anyhow::Error, run_file: bool) -> String {
     }
 }
 
-/// Why the `config.json` at `path` cannot be read at all, in brief, for an
-/// error that refers back to the warning that said it in full: it `cannot
-/// be read`, `is not valid JSON`, or `is not a JSON object`.
-pub(crate) fn file_failure(path: &Path) -> String {
-    let why = match std::fs::read_to_string(path) {
-        Err(_) => "cannot be read",
-        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-            Err(_) => "is not valid JSON",
-            Ok(_) => "is not a JSON object",
-        },
+/// The `config.json` at `path` that cannot be read at all (`why`), in
+/// brief, for an error that refers back to the warning that said it in
+/// full: it `cannot be read`, `is not valid JSON`, or `is not a JSON
+/// object`.
+pub(crate) fn file_brief(path: &Path, why: Unreadable) -> String {
+    let why = match why {
+        Unreadable::Io => "cannot be read",
+        Unreadable::NotJson => "is not valid JSON",
+        Unreadable::NotObject => "is not a JSON object",
     };
     format!("{} {why}", tilde(path))
 }
 
-/// `shape` as a warning names it: `"settings"` for [`ShapeBreak::File`] (the
-/// file's own errors name the file alone), else the setting spelled.
+/// Where a shape breaks ([`break_in`], [`break_at`]) as a warning names
+/// it: `"settings"` for [`ShapeBreak::File`] (the file's own errors name
+/// the file alone), else the setting spelled.
 pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
     match shape {
         ShapeBreak::File => "\"settings\"".to_owned(),
@@ -246,7 +246,7 @@ pub(crate) fn shape_spelled(shape: &ShapeBreak) -> String {
 /// `"settings"`), for a [`Warning`]: [`ShapeBreak::File`] for `"settings"`
 /// itself, else the step that is not an object, or `key` when its own value
 /// is wrong.
-pub(crate) fn shape_key(object: &Object, key: &str) -> ShapeBreak {
+pub(crate) fn break_in(object: &Object, key: &str) -> ShapeBreak {
     let Some(serde_json::Value::Object(mut here)) = object.get("settings").cloned() else {
         return ShapeBreak::File;
     };
@@ -525,7 +525,32 @@ fn caching() -> bool {
 /// or is not an object. Readers go through [`snapshot`]; a writer reads
 /// with this, under its lock.
 pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, String> {
-    let Some(text) = read(path).map_err(|e| e.to_string())? else {
+    load_from_disk(path).map_err(|e| e.text)
+}
+
+/// Why a `config.json` cannot be read at all, for a write's brief error
+/// ([`file_brief`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unreadable {
+    /// The file cannot be read.
+    Io,
+    /// It is not JSON.
+    NotJson,
+    /// It is JSON, but no object.
+    NotObject,
+}
+
+/// [`parse_from_disk`]'s failure: why, and its words.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LoadError {
+    pub why: Unreadable,
+    pub text: String,
+}
+
+/// [`parse_from_disk`], its failure with why ([`LoadError`]).
+pub(crate) fn load_from_disk(path: &Path) -> Result<Option<Object>, LoadError> {
+    let fail = |why, text| LoadError { why, text };
+    let Some(text) = read(path).map_err(|e| fail(Unreadable::Io, e.to_string()))? else {
         return Ok(None);
     };
     if text.trim().is_empty() {
@@ -533,7 +558,10 @@ pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, String> {
     }
     match serde_json::from_str(&text) {
         Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
-        Ok(_) => Err(format!("{} is not a JSON object", tilde(path))),
+        Ok(_) => Err(fail(
+            Unreadable::NotObject,
+            format!("{} is not a JSON object", tilde(path)),
+        )),
         Err(e) => {
             let why = if text.starts_with('\u{feff}') {
                 " (it starts with a byte order mark, which JSON does not allow)"
@@ -545,7 +573,10 @@ pub(crate) fn parse_from_disk(path: &Path) -> Result<Option<Object>, String> {
             } else {
                 ""
             };
-            Err(format!("failed to parse {}{why}: {e}", tilde(path)))
+            Err(fail(
+                Unreadable::NotJson,
+                format!("failed to parse {}{why}: {e}", tilde(path)),
+            ))
         }
     }
 }
@@ -722,7 +753,7 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
                 TuiMode::Off,
                 Some(Warning {
                     path: path.to_path_buf(),
-                    breaks_at: Some(shape_key(&json, "console.tui")),
+                    breaks_at: Some(break_in(&json, "console.tui")),
                     text: format!("{} {e}; ignoring it", tilde(path)),
                 }),
             );
@@ -749,10 +780,10 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
 }
 
 /// Where the `config.json` at `path` breaks on the way to `key`
-/// ([`shape_key`]), [`ShapeBreak::File`] when the file itself cannot be read.
-pub(crate) fn shape_at(path: &Path, key: &str) -> ShapeBreak {
+/// ([`break_in`]), [`ShapeBreak::File`] when the file itself cannot be read.
+pub(crate) fn break_at(path: &Path, key: &str) -> ShapeBreak {
     match snapshot(path) {
-        Ok(Some(object)) => shape_key(&object, key),
+        Ok(Some(object)) => break_in(&object, key),
         _ => ShapeBreak::File,
     }
 }
