@@ -295,7 +295,8 @@ fn an_invalid_user_value_warns_and_is_ignored() {
     assert_eq!(warnings.len(), 1, "warned once:\n{err}");
     assert!(warnings[0].contains("home/.aspect/config.json"), "{err}");
     assert!(
-        err.contains("tips.silence  [\"from-repo\"]"),
+        err.lines()
+            .any(|l| l.starts_with("tips.silence ") && l.ends_with(" [\"from-repo\"]")),
         "the rest kept:\n{err}"
     );
 }
@@ -336,7 +337,8 @@ fn a_comma_id_warns_once_and_silences_nothing() {
         "{repo_line}"
     );
     assert!(
-        err.contains("tips.silence  [\"kept\"]"),
+        err.lines()
+            .any(|l| l.starts_with("tips.silence ") && l.ends_with(" [\"kept\"]")),
         "the file's valid id counts:\n{err}"
     );
 }

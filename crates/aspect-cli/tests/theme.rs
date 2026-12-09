@@ -93,7 +93,7 @@ fn theme_warnings_print_when_the_run_ends_early() {
     assert!(!output.status.success(), "{output:?}");
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"theme\"")
+        err.matches("theme: ~/.aspect/config.json \"settings\" \"theme\"")
             .count(),
         1,
         "{err:?}"
@@ -181,7 +181,7 @@ fn a_bad_theme_warns_once_and_falls_back() {
     );
     let err = text(&output.stderr);
     assert_eq!(
-        err.matches("theme: ~/.aspect/config.json \"theme\"")
+        err.matches("theme: ~/.aspect/config.json \"settings\" \"theme\"")
             .count(),
         1,
         "{err:?}"
