@@ -1518,9 +1518,7 @@ impl Build {
     /// the history.
     fn reaped(&self, status: &std::process::ExitStatus) {
         if let Some(slot) = &self.history_slot {
-            // The latest attempt the sinks reached by the time bazel exited.
-            let latest = self.sink_invocation_ids().pop().unwrap_or_default();
-            slot.exited(status.code(), latest);
+            slot.exited(status.code(), self.sink_invocation_id());
         }
         if let Some(gone) = &self.console_gone {
             gone.store(true, std::sync::atomic::Ordering::SeqCst);

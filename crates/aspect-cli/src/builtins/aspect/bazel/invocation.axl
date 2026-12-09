@@ -373,7 +373,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
         index = index,
         events = iterator if iterator else [],
         sink_invocation_id = handle.sink_invocation_id,
-        latest_sink_invocation_id = lambda: last_sink_invocation_id(handle),
+        last_sink_invocation_id = lambda: last_sink_invocation_id(handle),
         on_event = lambda event: _do_on_event(inv, handle, xl, console, event),
         wait = lambda: _do_wait(inv, handle, xl, console, index),
     )

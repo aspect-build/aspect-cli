@@ -692,9 +692,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
         Ok(run.build.sink_invocation_id())
     }
 
-    /// The invocation id of every attempt the gRPC BES sinks streamed, the
-    /// first attempt's first, or empty without sinks. As on
-    /// `bazel.build.Build`.
+    /// The invocation id of every attempt the gRPC BES sinks streamed so far,
+    /// the first attempt's first, or empty without sinks. Complete once every
+    /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
         let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
@@ -837,9 +837,9 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         Ok(runs.build.sink_invocation_id())
     }
 
-    /// The invocation id of every attempt the gRPC BES sinks streamed, the
-    /// first attempt's first, or empty without sinks. As on
-    /// `bazel.build.Build`.
+    /// The invocation id of every attempt the gRPC BES sinks streamed so far,
+    /// the first attempt's first, or empty without sinks. Complete once every
+    /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
         let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;

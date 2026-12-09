@@ -1233,9 +1233,10 @@ def resolve_aspect_url(links, data):
 
       - `sink_invocation_id` when the CLI streamed it — the UUID the gRPC sink
         (`stream_sink.rs`) mints up-front when spawning BES subscribers. The
-        `results` handle's `invocation()` sets it from `build.sink_invocation_id`
-        right after `ctx.bazel.build(...)` (the runtime mints it inside
-        `Build::spawn`).
+        `results` handle's `invocation()` sets it right after the spawn (the
+        runtime mints it inside `Build::spawn`), and again once the sinks are
+        done, to the last run Bazel made of the build
+        (`last_sink_invocation_id`).
       - `data["bazel"]["invocation_id"]` when `bes_streamed_by_bazel` says Bazel
         uploaded it instead, in which case no sink — and so no sink id — exists.
 
@@ -5107,15 +5108,15 @@ def _results_new(ctx, command, report_uploader = None):
         Call it after the spawn, and again after `inv.wait()`: Bazel runs the
         build again in the same invocation when a remote cache eviction failed
         it, the sinks stream each run to a page of its own, and once they are
-        done the link moves to the last run's page, where the result is."""
-        latest = inv.latest_sink_invocation_id()
-        if latest == data["sink_invocation_id"]:
-            return
-        data["sink_invocation_id"] = latest
+        done the link moves to the last run's page, where the result is. The
+        call after the wait only records it: the verdict that follows carries
+        it to the surfaces."""
+        spawned = not data["sink_invocation_id"]
+        data["sink_invocation_id"] = inv.last_sink_invocation_id()
 
         # Surface the Aspect Workflows link now rather than on the next
         # heartbeat. Body only (no CLI re-print).
-        if latest:
+        if spawned and data["sink_invocation_id"]:
             ph.update(
                 _pick_status(command, data, had_failure = False, terminal = False),
                 phases.ProgressStyles(body = m["label"]),

@@ -109,6 +109,8 @@ for event in events:                             # `None` on a quiet tick_ms tic
             ph.update("running", …)              # streamed metadata + targets
 bazel_exec_log.close(ctx, xl)                    # the rest of the log; before wait()
 build_status = build.wait()
+for sink in bes_sinks: sink.wait()               # the CLI-streamed BES uploads
+data["sink_invocation_id"] = last_sink_invocation_id(build)  # the last run Bazel made
 dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))  # ArtifactUpload uploads
 ... task-specific work (run formatter, parse SARIF, etc.) ...
 ph.update("passed" | "failed", …, final = True)  # terminal, returns the TaskConclusion
@@ -838,7 +840,7 @@ The check-run / annotation features consume artifact URLs via the wrapper's deri
 The flow of a task that drives one Bazel invocation itself, condensed from [`warming.axl`](warming.axl). `build`, `test` and `run` get steps 3-6 from the `bazel_invocation.build(ctx)` handle ([bazel/invocation.axl](bazel/invocation.axl)) instead; `delivery.axl` repeats them once per phase.
 
 ```python
-load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/lifecycle.axl", "phases")
@@ -912,6 +914,10 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     for sink in bes_sinks:
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)
+
+    # The result is on the last run Bazel made of the build: it runs it again
+    # in the same invocation when a remote cache eviction failed it.
+    data["sink_invocation_id"] = last_sink_invocation_id(build)
     exit_code = exit_code_of(build_status)
     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code)
     dispatch_bazel_build_end(ctx, bazel_trait, exit_code)  # ArtifactUpload uploads
@@ -1039,7 +1045,7 @@ When writing a new task, feature, or library, sanity-check:
 **Task lifecycle / BES streaming**
 
 - [ ] If the task iterates BES events, create the iterator handle with `bazel.build_events.iterator(tick_ms = …)` *before* calling `ctx.bazel.build(...)`, and include it in the `build_events=[...]` list. The runtime subscribes it pre-spawn; the race is closed by construction. Omitting `tick_ms` makes the drain loop block in `recv()` and stop answering signals whenever BES goes quiet.
-- [ ] Capture `data["sink_invocation_id"] = build.sink_invocation_id` after `ctx.bazel.build` returns, then emit a running `task_update` so the Aspect Workflows link surfaces live.
+- [ ] Capture `data["sink_invocation_id"] = build.sink_invocation_id` after `ctx.bazel.build` returns, then emit a running `task_update` so the Aspect Workflows link surfaces live. After every sink's `wait()`, set it again to `last_sink_invocation_id(build)` (`bazel/build_events.axl`): when Bazel retried the build within the invocation after a remote cache eviction, the result is on the last run's page.
 - [ ] Call `ph.setup(subject, kind, ...)` on a `phases.new(ctx, data)` handle as the FIRST thing in `_impl`. It emits the Setup phase mark (the first `task_update`, which inits the status surfaces and renders their first body from `kind` + `data`), resolves Bazel flags, and runs `health_check` (a failed check concludes the surface and fails the task).
 - [ ] Iterate `bazel_trait.build_start` / `build_event` / `build_end` so features fire (BK section markers, artifact upload).
 - [ ] No `traits = [...]` in the `task(...)` call (`task()` rejects it); `ctx.traits[T]` works for any trait. Add the task to the definition comment of each trait whose hooks it fires.
