@@ -794,7 +794,7 @@ def _tips_footer(width: int) -> str:
     while the line is wider than `width`. It is never cut mid-word while
     the first part fits, on a screen 28 columns wide or more; the TUI opens
     only at 40 or more."""
-    parts = ["s silences a tip for you", "for everyone: --repo, in .aspect/config.json", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
+    parts = ["s silences a tip for you", "for everyone: --repo", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
     for n in range(len(parts), 1, -1):
         line = " · ".join(parts[:n])
         if term_text.text_width(line) <= width:
