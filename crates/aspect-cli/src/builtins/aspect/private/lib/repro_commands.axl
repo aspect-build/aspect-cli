@@ -15,10 +15,14 @@ terminal-emit time:
 
 `ReproFixCommand` carries `command` (the shell-ready line),
 `description` (optional, rendered as a `# <description>` comment above
-the command), and `slug` (a stable kebab-case identifier — catalogued
-in `phases.suggest_fixes` below — that lets
+the command), `slug` (a stable kebab-case identifier, catalogued
+in `phases.suggest_fixes` below, that lets
 `lifecycle.repro_fix_suggestion` hooks scope decisions without
-parsing the command string).
+parsing the command string), and `target` (the failing label a
+per-failure entry reproduces, `""` for an entry that covers the whole
+run). `whole_run_commands(commands)` keeps the `target == ""` entries:
+the combined Reproduce and Fix sections show those, and a surface that
+lists failures renders each per-failure entry beneath its failure.
 
 `build_aspect_command(subcommand, flags, targets)` is the canonical
 way producers compose the `command` string — handling flag
@@ -50,12 +54,13 @@ emit to supply rich `info` (exit_code, bazel_subcommand, targets,
 failed_targets, extras). The `_hooked` flag on each `ReproFixCommand`
 makes both paths idempotent.
 
-`print_repro_and_fix(ctx, data, status)` prints the same blocks to
-the CLI so a developer reading the raw CI log sees the actionable
-commands without opening the status surface.
+`print_repro_and_fix(ctx, data, status)` prints the same combined
+blocks to the CLI so a developer reading the raw CI log sees the
+actionable commands without opening the status surface.
 
 `build_aspect_command`, `repro_prefix`, `subdir_prefix`,
-`explicit_flags`, and `dedup_and_attribute` are pure (no I/O).
+`explicit_flags`, `repro_fix_command_field`, `whole_run_commands` and
+`dedup_and_attribute` are pure (no I/O).
 """
 
 load("./ansi.axl", "ansi")
@@ -725,16 +730,33 @@ def rehydrate_commands(commands):
         ))
     return out
 
+def repro_fix_command_field(c, name: str) -> str:
+    """Field `name` of a `ReproFixCommand`, read from the record (producer,
+    live) or its JSON-decoded dict (snapshot fixtures, a state-block round
+    trip), `""` when unset."""
+    if type(c) == "dict":
+        return c.get(name, "") or ""
+    return getattr(c, name, "") or ""
+
+def whole_run_commands(commands: list | None) -> list:
+    """The entries of a `repro_commands` or `fix_commands` list that cover
+    the whole run (`target == ""`), in order. Entries may be records or
+    their JSON-decoded dicts (`repro_fix_command_field`); `None` gives `[]`."""
+    return [c for c in commands or [] if not repro_fix_command_field(c, "target")]
+
 # ── CLI rendering ─────────────────────────────────────────────────────
 
 def print_repro_and_fix(ctx, data, status):
-    """Print the `data["fix_commands"]` and `data["repro_commands"]`
-    blocks to the CLI as a plain-text counterpart to the
-    `### 🛠️ Fix` / `### 🔁 Reproduce` Markdown sections that render on
-    status surfaces. Fix leads, Reproduce follows (matching the
-    surfaces). Mirrors the same content so a developer reading the raw
-    CI log can copy the actionable command without opening the status
-    surface.
+    """Print the whole-run entries of `data["fix_commands"]` and
+    `data["repro_commands"]` (`whole_run_commands`) to the CLI as a
+    plain-text counterpart to the `### 🛠️ Fix` / `### 🔁 Reproduce`
+    Markdown sections that render on status surfaces, which hold the
+    same entries. Fix leads, Reproduce follows (matching the surfaces),
+    so a developer reading the raw CI log can copy the actionable
+    command without opening the status surface. Per-failure entries
+    (`target` set) are left out, as in those sections: the whole-run
+    entry already reproduces every failure, and a surface that lists
+    failures shows each one's entry beneath it.
 
     Two independent gates, matching the status-surface behavior:
 
@@ -756,8 +778,8 @@ def print_repro_and_fix(ctx, data, status):
     person running aspect locally already has `aspect` on PATH; the hint
     is for someone reading the CI log later who doesn't.
     """
-    repros = data.get("repro_commands", []) or []
-    fixes = data.get("fix_commands", []) or []
+    repros = whole_run_commands(data.get("repro_commands"))
+    fixes = whole_run_commands(data.get("fix_commands"))
     std = ctx.std
     color = std.io.stderr.color
     on_ci = bool(std.env.var("CI"))

@@ -428,6 +428,19 @@ rust_test(
     ],
 )
 
+rust_test(
+    name = "repro_commands_test",
+    srcs = ["tests/repro_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/repro_commands.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
 # `aspect lint` and `aspect format` without a change set, against basil: a run
 # that needs one fails before the build and ends its Buildkite annotation with
 # the reason; `lint --strategy=hard` and `format --scope=all` build.

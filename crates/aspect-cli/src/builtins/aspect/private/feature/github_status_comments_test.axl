@@ -2289,6 +2289,28 @@ def _check_identical_command_merges_across_kinds(ctx):
     _eq("heading names both tasks", "(build-task · test-task)" in body, True)
     _eq("no doubled space from the empty kind", "####  (" in body, False)
 
+def _check_per_failure_commands_stay_out_of_the_rollup():
+    """The combined Reproduce and Fix rows take the whole-run commands only;
+    a `target`-set command renders under its failure's snippet instead."""
+    entries = [{
+        "kind": "build",
+        "name": "build-task",
+        "job": "ci",
+        "status": "failed",
+        "elapsed_ms": 1000,
+        "repro_commands": rehydrate_commands([
+            {"command": "aspect build -- //pkg:a //pkg:b", "slug": "build-repro-aspect"},
+            {"command": "aspect build -- //pkg:a", "slug": "build-repro-aspect", "target": "//pkg:a"},
+        ]),
+        "fix_commands": rehydrate_commands([
+            {"command": "aspect lint --fix -- //...", "slug": "lint-fix"},
+            {"command": "aspect lint --fix -- //pkg:a", "slug": "lint-fix", "target": "//pkg:a"},
+        ]),
+    }]
+    repro_rows, fix_rows = collect_repro_fix_rows(bucket_entries(prepare_for_render(entries)))
+    _eq("repro rows are whole-run", [r["command"] for r in repro_rows], ["aspect build -- //pkg:a //pkg:b"])
+    _eq("fix rows are whole-run", [r["command"] for r in fix_rows], ["aspect lint --fix -- //..."])
+
 def _check_body_has_no_start_date(ctx):
     """The built-in body carries no start-time line."""
     entries = [{
@@ -2428,6 +2450,7 @@ def _test_impl(ctx):
     _check_format_overflow_note()
     _check_no_fix_for_a_passing_task(ctx)
     _check_identical_command_merges_across_kinds(ctx)
+    _check_per_failure_commands_stay_out_of_the_rollup()
     _check_body_has_no_start_date(ctx)
     _check_footer(ctx)
 

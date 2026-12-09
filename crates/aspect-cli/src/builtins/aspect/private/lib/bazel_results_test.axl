@@ -9,7 +9,7 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -1236,8 +1236,19 @@ def _test_repro_targets_includes_target_failures(ctx):
     _eq(
         "build — action + target failures both surface",
         repro_targets(data, ["//..."]),
-        ["//pkg/broken:lib", "//pkg/analysis:bad", "//pkg/consumer:bin"],
+        ["//pkg/analysis:bad", "//pkg/broken:lib", "//pkg/consumer:bin"],
     )
+
+def _test_collapse_repro_targets_sorts_failed_labels(ctx):
+    """The same failures give the same whole-run command whatever order
+    their events arrived in, inline and collapsed alike."""
+    for failed in (["//:bad2", "//:bad1"], ["//:bad1", "//:bad2"], ["//:bad2", "//:bad1", "//:bad2"]):
+        _eq("inline %r" % failed, collapse_repro_targets(failed, ["//..."]), ["//:bad1", "//:bad2"])
+    many = ["//app/foo:t%d" % i for i in range(12)] + ["//app/foo:manual_b", "//app/foo:manual_a"]
+    original = ["//app/...", "//app/foo:manual_b", "//app/foo:manual_a"]
+    want = ["//app/foo:manual_a", "//app/foo:manual_b", "//app/foo:all"]
+    _eq("collapsed, forward", collapse_repro_targets(many, original), want)
+    _eq("collapsed, reversed", collapse_repro_targets(list(reversed(many)), original), want)
 
 def _test_failed_labels_by_subcommand(ctx):
     """Classifier splits failures by the subcommand that reproduces them:
@@ -2570,6 +2581,7 @@ _UNIT_TESTS = [
     _test_repro_targets_large_set_falls_back_when_no_common_root,
     _test_repro_targets_no_failures_falls_back,
     _test_repro_targets_includes_target_failures,
+    _test_collapse_repro_targets_sorts_failed_labels,
     _test_failed_labels_by_subcommand,
     _test_failed_labels_by_subcommand_build_only,
     _test_repro_by_target_groups_per_failure,

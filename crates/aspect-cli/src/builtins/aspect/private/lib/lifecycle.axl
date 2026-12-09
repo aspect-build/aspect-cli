@@ -237,6 +237,10 @@ ReproFixInfo = record(
     command = field(str),
     description = field(str),
     slug = field(str),
+    # The failing label a per-failure entry reproduces, one of
+    # `failed_targets`, or "" for a whole-run entry (`ReproFixCommand.target`).
+    # `targets` below holds the user's patterns instead.
+    target = field(str, default = ""),
 
     # Status the task is about to emit (`running`/`failing` mid-task,
     # terminal otherwise). Hooks fire on every emit.
@@ -593,8 +597,8 @@ def _suggest_fixes(
     (rerunning via `bazel build`, since `bazel test` on a non-test target errors).
     Each bazel slug recurs once per failing target as a PER-FAILURE entry (same
     slug, `target` set to the label) alongside the whole-run entry
-    (`target == ""`); a hook scoping by slug catches both, and can read `target`
-    to distinguish. Every "vanilla bazel for non-Aspect-CLI users" slug ends in
+    (`target == ""`); a hook scoping by slug catches both, and can read
+    `info.target` to tell them apart. Every "vanilla bazel for non-Aspect-CLI users" slug ends in
     `-vanilla-bazel`, so a hook can suffix-match across all producers.
 
     Args:
@@ -662,6 +666,7 @@ def _apply_chain(ctx, info_base, command_kind, entry, handlers):
             command = command,
             description = description,
             slug = slug,
+            target = entry.target,
             **info_base
         )
         verdict = handler(ctx, info)
