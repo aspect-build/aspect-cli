@@ -1445,6 +1445,56 @@ fn a_dependency_contributes_its_languages_only_under_auto_use_generate_languages
     );
 }
 
+/// The error over a language no used module declares names each
+/// dependency without `auto_use_generate_languages` that declares it, in
+/// declaration order, and none for a name no dependency declares; a
+/// dependency that declares other languages is not named.
+#[test]
+fn an_unused_language_error_names_each_dependency_that_declares_it_and_no_other() {
+    let mut files = interleaved("", "");
+    files[0].1 = files[0].1.replace(
+        "axl_local_dep(name = \"mid\", path = \"mid\", auto_use_generate_languages = True)\n",
+        "axl_local_dep(name = \"mid\", path = \"mid\")\naxl_local_dep(name = \"other\", path = \"other\")\naxl_local_dep(name = \"again\", path = \"again\")\n",
+    );
+    files.extend(
+        [
+            (
+                "again/MODULE.aspect",
+                "use_generate_language(\"b.axl\", \"b\")\n".to_owned(),
+            ),
+            ("again/b.axl", seeing("b")),
+            (
+                "other/MODULE.aspect",
+                "use_generate_language(\"d.axl\", \"d\")\n".to_owned(),
+            ),
+            ("other/d.axl", seeing("d")),
+        ]
+        .map(|(p, c)| (p.to_owned(), c)),
+    );
+    let hint = |module: &str| {
+        format!(
+            "Module `{module}` declares b, but the root does not use its generate languages: set auto_use_generate_languages = True on its dependency in the root MODULE.aspect."
+        )
+    };
+    let output = run(&borrowed(&files), &["generate", "--lang=b"]);
+    assert_exit_1_with(&output, &[&format!("{} {}", hint("mid"), hint("again"))]);
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("Module `other`"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = run(&borrowed(&files), &["generate", "--lang=z"]);
+    assert_exit_1_with(
+        &output,
+        &["--lang=z: no configured generate language is named `z`"],
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("auto_use_generate_languages"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn an_explicit_order_replaces_declaration_order() {
     let files = interleaved(REVERSED, "");

@@ -541,8 +541,8 @@ Starting from a clean tree where the repository's own Gazelle check passes:
 
 ### Declare the languages
 
-A repository runs the languages of its root `MODULE.aspect` and of every AXL module
-the CLI loads:
+A repository runs the languages of its root `MODULE.aspect` and of each AXL module
+dependency it declares with `auto_use_generate_languages = True`:
 
 ```python
 # MODULE.aspect at the repository root
@@ -578,9 +578,10 @@ generate_language_order([
   language, so a new rule of an extension lands among the other languages' new
   rules at that place.
 - `generate_language_order([...])` in the root `MODULE.aspect` is the run order, and
-  the one place to read it. It names every language the modules declare, yours and
-  your dependencies', exactly once; a missing, unknown or repeated name fails the
-  run, naming each, and only the root `MODULE.aspect` may call it. `aspect setup
+  the one place to read it. It names every language that runs, yours and those of
+  the dependencies with `auto_use_generate_languages = True`, exactly once; a
+  missing, unknown or repeated name fails the run, naming each, and only the root
+  `MODULE.aspect` may call it. `aspect setup
   generate` writes it in your Gazelle target's order, so keep it, and add each new
   language to it.
 - Without it, languages run in declaration order: the root `MODULE.aspect` from top

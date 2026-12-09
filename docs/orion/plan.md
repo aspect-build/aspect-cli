@@ -1525,7 +1525,8 @@ fixed before the freeze, since version 1 is add-only:
 ### Registration
 
 A module declares its languages in its `MODULE.aspect`, and `aspect generate` runs
-those of the root module and of every module the CLI loads:
+those of the root module and of each dependency module the root declares with
+`auto_use_generate_languages = True`:
 
 ```python
 use_generate_language("tools/go.axl", "go", "proto")
@@ -1549,10 +1550,11 @@ the reports, as Gazelle's language order does:
   ```
 
   It is strict: it names every language the run loads, those of the root and of
-  every dependency module, exactly once. A language it leaves out, a name no module
-  declares and a name listed twice fail the run, which names each and the module and
-  file of each one left out, so Orion never guesses where a language runs. Only the
-  root `MODULE.aspect` may call it, once; a dependency module's call fails at load.
+  every dependency module whose languages the root uses, exactly once. A language
+  it leaves out, a name no such module declares and a name listed twice fail the
+  run, which names each and the module and file of each one left out, so Orion
+  never guesses where a language runs. Only the root `MODULE.aspect` may call it,
+  once; a dependency module's call fails at load.
   A dependency that adds a language therefore fails the run until the root lists it.
   `aspect setup generate` writes it in the Gazelle target's order.
 - **Declaration order**, without that call: the root `MODULE.aspect` from top to
