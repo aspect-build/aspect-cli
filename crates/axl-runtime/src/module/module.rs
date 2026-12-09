@@ -258,6 +258,23 @@ impl Dep {
             Dep::Remote(remote) => remote.auto_use,
         }
     }
+
+    pub fn auto_use_mut(&mut self) -> &mut AutoUse {
+        match self {
+            Dep::Local(local) => &mut local.auto_use,
+            Dep::Remote(remote) => &mut remote.auto_use,
+        }
+    }
+
+    /// Whether `other` declares this dependency the same way in every
+    /// field, where `==` compares names alone.
+    pub fn same_declaration(&self, other: &Dep) -> bool {
+        match (self, other) {
+            (Dep::Local(a), Dep::Local(b)) => a == b,
+            (Dep::Remote(a), Dep::Remote(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Which declarations in a dependency's own `MODULE.aspect` the workspace
@@ -322,7 +339,7 @@ impl Hash for Dep {
     }
 }
 
-#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, Display)]
+#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, Display, PartialEq, Eq)]
 #[display("AxlLocalDep")]
 pub struct AxlLocalDep {
     pub name: String,
@@ -335,7 +352,7 @@ impl<'v> StarlarkValue<'v> for AxlLocalDep {}
 
 starlark_simple_value!(AxlLocalDep);
 
-#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, Display)]
+#[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative, Display, PartialEq, Eq)]
 #[display("AxlArchiveDep")]
 pub struct AxlArchiveDep {
     pub urls: Vec<String>,

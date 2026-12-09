@@ -64,7 +64,7 @@ use orion_core::{Index, Loaded, Mode, Options, Recursive};
 use orion_extract::Cache;
 
 use crate::engine::store::Env;
-use crate::module::{AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, AutoUse, Mod, ModEvaluator, UseKind};
+use crate::module::{AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, AutoUse, ModEvaluator, UseKind};
 
 #[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<aspect.Generate>")]
@@ -952,9 +952,10 @@ fn with_auto_use(text: &str, dep: &str, root_dir: &Path) -> anyhow::Result<Strin
 /// `auto_use_generate_languages = True` set on the dependency `dep`, as the
 /// CLI loads it: evaluated with [`ModEvaluator`], whose parser and dialect
 /// are stricter than the syntax tree the edit is made on, it must declare
-/// what `text` declares, with the flag set on `dep` and nothing else
-/// changed. Fails, saying what is wrong, when either file does not load or
-/// the declarations differ otherwise.
+/// what `text` declares, every dependency in full, the `use_*` calls and
+/// the run order, with the flag set on `dep` and nothing else changed.
+/// Fails, saying what is wrong, when either file does not load or the
+/// declarations differ otherwise.
 fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> anyhow::Result<()> {
     let flag = AutoUse::flag(UseKind::GenerateLanguage);
     let load = |text: &str| {
@@ -964,15 +965,7 @@ fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> 
             text.to_owned(),
         )
     };
-    let declared = |m: &Mod| {
-        let deps: Vec<(String, AutoUse)> = m
-            .deps
-            .iter()
-            .map(|d| (d.name().clone(), d.auto_use()))
-            .collect();
-        (deps, m.uses.clone(), m.generate_language_order.clone())
-    };
-    let before = load(text).map_err(|e| {
+    let mut want = load(text).map_err(|e| {
         anyhow::anyhow!(
             "the root MODULE.aspect does not load, so setup cannot set {flag} = True on it; fix it: {}",
             e.to_string().trim_end()
@@ -984,13 +977,18 @@ fn check_auto_use_edit(text: &str, edited: &str, dep: &str, root_dir: &Path) -> 
             e.to_string().trim_end()
         )
     })?;
-    let mut want = declared(&before);
-    for (name, auto_use) in &mut want.0 {
-        if name == dep {
-            auto_use.generate_languages = true;
-        }
+    for d in want.deps.iter_mut().filter(|d| d.name() == dep) {
+        d.auto_use_mut().generate_languages = true;
     }
-    if declared(&after) != want {
+    let same = want.deps.len() == after.deps.len()
+        && want
+            .deps
+            .iter()
+            .zip(&after.deps)
+            .all(|(w, a)| w.same_declaration(a))
+        && want.uses == after.uses
+        && want.generate_language_order == after.generate_language_order;
+    if !same {
         anyhow::bail!(
             "setup's edit of the root MODULE.aspect would not set {flag} = True on it alone; set {flag} = True yourself"
         );
@@ -1743,9 +1741,10 @@ mod tests {
 
     /// An edit passes the check only when the CLI loads the edited
     /// `MODULE.aspect` with the flag set on the dependency and nothing else
-    /// changed: not with a doubled comma, which the syntax tree the edit is
-    /// made on accepts, nor with the flag on another dependency or on none,
-    /// or another declaration changed.
+    /// changed, however it is formatted: not with a doubled comma, which the
+    /// syntax tree the edit is made on accepts, nor with the flag on another
+    /// dependency or on none, nor with any other field of a dependency, a
+    /// `use_*` call or the run order changed.
     #[test]
     fn an_auto_use_edit_must_load_with_the_flag_alone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1756,6 +1755,7 @@ mod tests {
         let text = "axl_local_dep(name = \"go\", path = \"go\")\naxl_local_dep(name = \"py\", path = \"py\")\n";
         let check = |edited: &str| check_auto_use_edit(text, edited, "go", root);
         check("axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n").unwrap();
+        check("# c\naxl_local_dep(\n    path = \"./go\",  # c\n    auto_use_generate_languages = True,\n    name = \"go\",\n)\naxl_local_dep(name = \"py\", path = \"py\")\n").unwrap();
         let doubled = "axl_local_dep(name = \"go\", path = \"go\", , auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n";
         let e = check(doubled).unwrap_err().to_string();
         assert!(
@@ -1767,10 +1767,32 @@ mod tests {
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True, auto_use_tasks = True)\naxl_local_dep(name = \"py\", path = \"py\")\n",
             "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\n",
             "axl_local_dep(name = \"go\", path = \"go\")  # edited\naxl_local_dep(name = \"py\", path = \"py\")\n",
+            "axl_local_dep(name = \"go\", path = \"py\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\nuse_task(\"t.axl\", \"t\")\n",
+            "axl_local_dep(name = \"go\", path = \"go\", auto_use_generate_languages = True)\naxl_local_dep(name = \"py\", path = \"py\")\ngenerate_language_order([])\n",
         ] {
             assert_eq!(
                 check(edited).unwrap_err().to_string(),
                 "setup's edit of the root MODULE.aspect would not set auto_use_generate_languages = True on it alone; set auto_use_generate_languages = True yourself",
+                "{edited}"
+            );
+        }
+        let archive = |field: &str| {
+            format!(
+                "axl_archive_dep(name = \"go\", urls = [\"https://x/a.tar.gz\"], strip_prefix = \"a\", dev = True, {field})\n"
+            )
+        };
+        let integrity = "integrity = \"sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\"";
+        let text = archive(integrity);
+        let flag = format!("{integrity}, auto_use_generate_languages = True");
+        check_auto_use_edit(&text, &archive(&flag), "go", root).unwrap();
+        for edited in [
+            archive(&flag).replace("a.tar.gz", "b.tar.gz"),
+            archive(&flag).replace("strip_prefix = \"a\"", "strip_prefix = \"b\""),
+            archive("auto_use_generate_languages = True"),
+        ] {
+            assert!(
+                check_auto_use_edit(&text, &edited, "go", root).is_err(),
                 "{edited}"
             );
         }
