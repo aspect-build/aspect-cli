@@ -999,9 +999,9 @@ fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
 
 /// The background a role's parameters leave set (`44`, `104`, `48;5;n`,
 /// `48;2;r;g;b`, each as written), "" for the terminal's default. The last
-/// background wins, and `49` and `0` (or an empty parameter) reset it. A
-/// `48` among a text or
-/// underline colour's arguments (`38;5;48`, `58;2;48;…`) is not one.
+/// background wins, and `49` and `0` (or an empty parameter) reset it. A `48`
+/// among a text or underline colour's arguments (`38;5;48`, `58;2;48;…`) is
+/// not one.
 fn bg_of(params: &str) -> String {
     let mut bg = String::new();
     for attribute in sgr_attributes(params) {
@@ -1114,27 +1114,35 @@ fn sgr_attributes(params: &str) -> Vec<Vec<&str>> {
     out
 }
 
-/// The attributes SGR `params` set, extended colours (`sgr_attributes`)
-/// skipped, an underline's style (`4:3`) read as an underline (`4`), but
-/// `4:0`, which turns it off.
+/// The attributes SGR `params` leave set, in order, extended colours
+/// (`sgr_attributes`) skipped and an underline's style (`4:3`) read as an
+/// underline (`4`). `0` (or an empty parameter) clears those seen so far, and
+/// `4:0` clears an underline.
 fn marks(params: &str) -> Vec<&str> {
-    sgr_attributes(params)
-        .into_iter()
-        .map(|attribute| attribute[0])
-        .filter(|code| !["38", "48", "58", "4:0"].contains(code))
-        .map(|code| code.split(':').next().unwrap_or(code))
-        .collect()
+    let mut out = vec![];
+    for attribute in sgr_attributes(params) {
+        match attribute[0] {
+            "38" | "48" | "58" => {}
+            "0" => out.clear(),
+            "4:0" => out.retain(|m| *m != "4"),
+            code => out.push(code.split(':').next().unwrap_or(code)),
+        }
+    }
+    out
 }
 
 #[test]
-fn marks_skip_colours_and_read_underline_styles() {
+fn marks_skip_colours_and_honour_resets() {
     for (params, want) in [
         ("", vec![]),
         ("1;7", vec!["1", "7"]),
         ("38;5;4;48;2;1;7;4", vec![]),
         ("4:3;58;5;4", vec!["4"]),
         ("4:0;1", vec!["1"]),
+        ("4;7;4:0", vec!["7"]),
         ("38;1", vec!["1"]),
+        ("1;0;7", vec!["7"]),
+        ("1;;4", vec!["4"]),
     ] {
         assert_eq!(marks(params), want, "{params:?}");
     }
