@@ -1556,6 +1556,9 @@ fn unset_of_an_unreadable_file_says_why() {
     let user = user_file(dir.path());
     std::fs::write(&user, json).unwrap();
     let repo_file = dir.path().join(".aspect/config.json");
+    // As the CLI finds it, through the temp dir's links (`/private/var` on
+    // macOS for `/var`).
+    let repo_shown = repo_file.canonicalize().unwrap().display().to_string();
     let mode = |m: u32| {
         for file in [&user, &repo_file] {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(m)).unwrap();
@@ -1567,7 +1570,6 @@ fn unset_of_an_unreadable_file_says_why() {
         mode(0o600);
         return;
     }
-    let repo_shown = repo_file.display().to_string();
     for (args, shown) in [
         (
             &["settings", "unset", "console.editor"][..],
