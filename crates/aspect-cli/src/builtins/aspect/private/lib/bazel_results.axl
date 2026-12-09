@@ -2760,10 +2760,10 @@ def build_invocation_rows(ctx, data, render_ctx, status, links = None, run_date 
         pr_number = meta.get("PR_NUMBER", "")
         if pr_id and pr_number:
             pr_url = vcs["repo_url"] + vcs["pr_path"] + "/" + pr_id
-            row3.append(_item(":twisted_rightwards_arrows:", "[#" + pr_number + "](" + pr_url + ")"))
+            row3.append(_item("🔀", "[#" + pr_number + "](" + pr_url + ")"))
         elif pr_number:
             # No PR_ID for a deep link — show the number unlinked.
-            row3.append(_item(":twisted_rightwards_arrows:", "#" + pr_number))
+            row3.append(_item("🔀", "#" + pr_number))
 
         branch = meta.get("BRANCH_NAME", "")
         if branch:
@@ -2836,12 +2836,12 @@ def build_invocation_rows(ctx, data, render_ctx, status, links = None, run_date 
         pct = (cached_t * 100) // total_tests if total_tests > 0 else 0
         if exec_t == 0:
             row4.append(_item(
-                ":test_tube:",
+                "🧪",
                 pluralize(total_tests, "test") + " (" + str(pct) + "% cached)",
             ))
         else:
             row4.append(_item(
-                ":test_tube:",
+                "🧪",
                 format_int_comma(exec_t) + " of " + format_int_comma(total_tests) + " tests executed (" + str(pct) + "% cached)",
             ))
 
@@ -2942,8 +2942,8 @@ SUMMARY_TEMPLATE = """{% if detail_rows %}{% for row in detail_rows %}
 {% for item in row %}{{ item.icon }} {{ item.value }}{% if not loop.last %} · {% endif %}{% endfor %}{% if not loop.last %}  {% endif %}
 {%- endfor %}{% endif %}
 {% if config_items %}
-:gear: {% for item in config_items %}**{{ item.key }}:** `{{ item.value }}`{% if not loop.last %} · {% endif %}{% endfor %}{% if last_update %}  {% endif %}{% endif %}{% if last_update %}
-:speech_balloon: **Last update:** `{{ last_update }}`{% endif %}""" + TIPS_BLOCK
+⚙️ {% for item in config_items %}**{{ item.key }}:** `{{ item.value }}`{% if not loop.last %} · {% endif %}{% endfor %}{% if last_update %}  {% endif %}{% endif %}{% if last_update %}
+💬 **Last update:** `{{ last_update }}`{% endif %}""" + TIPS_BLOCK
 
 # Reusable Jinja snippets: iterate producer-authored repro_commands/fix_commands
 # into one fenced code block per entry + optional italic description. These
@@ -3009,7 +3009,7 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 
 {% if no_targets_info %}
 {%- if targets_pending %}
-:hourglass_flowing_sand: **Build in progress** — target data will appear here as Bazel reports them.
+⏳ **Build in progress** — target data will appear here as Bazel reports them.
 {% endif %}
 {%- else %}
 {%- if build_failures or build_failures_snippets or derived_failures %}
@@ -3393,7 +3393,7 @@ SHARED_DETAILS_BODY_TEMPLATE = SNIPPET_MACRO + """{% if artifacts_browse_url or 
 # own copy too; the redefinition is harmless — see the note there.)
 DETAILS_TEMPLATE = SNIPPET_MACRO + """
 {% if aborted %}
-> :warning: **Build aborted**{% if abort_reason %} (`{{ abort_reason }}`){% endif %}{% if abort_description %}: {{ abort_description }}{% endif %}
+> ⚠️ **Build aborted**{% if abort_reason %} (`{{ abort_reason }}`){% endif %}{% if abort_description %}: {{ abort_description }}{% endif %}
 
 {% endif %}
 """ + BAZEL_TARGETS_TEMPLATE + SHARED_DETAILS_BODY_TEMPLATE

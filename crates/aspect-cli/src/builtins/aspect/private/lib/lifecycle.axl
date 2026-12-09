@@ -158,8 +158,9 @@ Phase = record(
     # progress text when empty.
     description = field(str, default = ""),
 
-    # Emoji prefixed onto the phase label by the `emoji` layout. Empty →
-    # `:aspect:` on its BK section headers, no icon elsewhere.
+    # Emoji prefixed onto the phase label by the `emoji` layout, on a
+    # terminal and in its CI log group titles. Empty → `▸` in those titles,
+    # no icon elsewhere.
     emoji = field(str, default = ""),
 
     # Display-label override; wins over titlecase(name) when non-empty.

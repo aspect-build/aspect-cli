@@ -304,11 +304,11 @@ def _test_templates_impl(ctx: TaskContext) -> int:
 
     default_out = bazel_render_check_output(ctx, data, "passed", rc, _bk_links(), None, None)
     default_body = format_body(default_out, "bazel_results", "passed", final = True)
-    _contains("default summary line", default_body, ":speech_balloon: **Last update:**")
+    _contains("default summary line", default_body, "💬 **Last update:**")
 
     # The patch-the-default pattern from the feature docstring: anchor on the
     # built-in's last-update line and swap it for a Buildkite-native one.
-    anchor = ":speech_balloon: **Last update:** `{{ last_update }}`{% endif %}"
+    anchor = "💬 **Last update:** `{{ last_update }}`{% endif %}"
     _contains("anchor present in exported template", BAZEL_SUMMARY_TEMPLATE, anchor)
     patched = BAZEL_SUMMARY_TEMPLATE.replace(
         anchor,
@@ -318,7 +318,7 @@ def _test_templates_impl(ctx: TaskContext) -> int:
     custom_out = bazel_render_check_output(ctx, data, "passed", rc, _bk_links(), {"summary": patched}, None)
     custom_body = format_body(custom_out, "bazel_results", "passed", final = True)
     _contains("custom summary line rendered", custom_body, ":buildkite: **Status:**")
-    _not_contains("default summary line replaced", custom_body, ":speech_balloon: **Last update:**")
+    _not_contains("default summary line replaced", custom_body, "💬 **Last update:**")
 
     # An override of one key must leave the other's output untouched. The
     # summary is asserted by substring, not equality — it embeds a live
@@ -338,7 +338,7 @@ def _test_templates_impl(ctx: TaskContext) -> int:
     _contains(
         "summary untouched by details override",
         details_out.get("summary"),
-        ":speech_balloon: **Last update:** `build task complete`",
+        "💬 **Last update:** `build task complete`",
     )
 
     # The summary being byte-identical across kinds is what lets one
@@ -671,7 +671,7 @@ def _assert_title_overrides(ctx, data, rc):
     _contains(
         "summary untouched by title override",
         override_out.get("summary"),
-        ":speech_balloon: **Last update:** `build task complete`",
+        "💬 **Last update:** `build task complete`",
     )
     _eq("details untouched by title override", override_out.get("text"), default_out.get("text"))
 

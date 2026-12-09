@@ -154,8 +154,8 @@ pub enum Slot {
     /// The title of a log group a task or feature opens itself
     /// (`ctx.console.open_group("section", ...)`), such as the Workflows
     /// runner metadata's; rendered only where log groups open, Buildkite's
-    /// or GitHub Actions' (`group_title`). Context: `icon` (a Buildkite emoji
-    /// shortcode, or empty), `title`.
+    /// or GitHub Actions' (`group_title`). Context: `icon` (an emoji, or
+    /// empty), `title`.
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
@@ -458,10 +458,10 @@ macro_rules! phase_title {
 /// one title each kind of log group takes under `full`, `compact` and
 /// `agent`, so they never drift apart. The task's and each phase's title
 /// lead with the heading glyph, as `full`'s terminal headings do, so a
-/// phase stands out from a task's own sections, which have none. `emoji`
-/// takes the siblings on GitHub Actions; on Buildkite it leads its header
-/// and phases with an emoji in place of the glyph, and a task's own section
-/// with its icon. A preset uses them where `group_title` holds (a Buildkite
+/// phase stands out from a task's own sections, which have none. On both
+/// hosts `emoji` puts a phase's own emoji, where it has one, in place of
+/// the glyph and leads a task's own section with its icon; on Buildkite it
+/// leads its header with `:aspect:`. A preset uses them where `group_title` holds (a Buildkite
 /// section, unless `buildkite_groups` is off, or a GitHub Actions group;
 /// the header titles only the former) and keeps its own form elsewhere.
 macro_rules! task_heading {
@@ -554,29 +554,36 @@ const FULL: Preset = Preset {
 /// and every later one are `→ …` lines under it. Under it a task's own lines take
 /// their `ctx.console.icon` icons.
 ///
-/// On Buildkite it leads its header and phases with an emoji in place of the
-/// glyph, and a task's own section with its icon: `:aspect: Running <label>`,
-/// `🔨 Build` (`:aspect: <Title>` for a phase without one) and
-/// `:rocket: Runner metadata` (a section without an icon has none). The
-/// outcome takes the shared title (`✓ Passed`); on GitHub Actions, which
-/// shows no shortcode, every group does (`▸ Build`). As under every preset,
-/// a phase that runs Bazel and the outcome open expanded (`+++`); the
-/// markers are the runtime's, not the templates'.
+/// In a log group's title, on Buildkite and GitHub Actions alike, a phase
+/// takes its own emoji in place of the glyph (`🔨 Build`; `▸ Setup` for a
+/// phase without one) and a task's own section its icon
+/// (`🚀 Runner metadata`; a section without an icon has none). The header,
+/// which titles a group only on Buildkite, is `:aspect: Running <label>`
+/// there: the Aspect logo has no Unicode emoji, and Buildkite draws the
+/// shortcode. As a GitHub Actions title it would be `▸ Running <label>`,
+/// as GitHub draws no shortcode. The outcome takes the shared title
+/// (`✓ Passed`). As under every preset, a phase that runs Bazel and the
+/// outcome open expanded (`+++`); the markers are the runtime's, not the
+/// templates'.
 const EMOJI: Preset = Preset {
     name: "emoji",
     verbose: true,
     // Jinja drops one trailing newline, so two keep the blank line under it.
     banner: "{{ line }}\n\n",
     header: concat!(
-        "{% if group_title %}:aspect: ",
+        "{% if group_title %}",
+        "{% if buildkite %}:aspect: ",
         task_heading_text!(),
+        "{% else %}",
+        task_heading!(),
+        "{% endif %}",
         "{% else %}→ 🎬 ",
         emoji_header_text!(),
         "{% endif %}"
     ),
     phase: concat!(
         "{% if group_title %}",
-        "{% if buildkite and title %}{{ emoji or ':aspect:' }} ",
+        "{% if emoji and title %}{{ emoji }} ",
         phase_title!(),
         "{% else %}",
         group_phase!(),
@@ -599,7 +606,7 @@ const EMOJI: Preset = Preset {
     ),
     outcome: group_outcome!(),
     section: concat!(
-        "{% if buildkite and icon and title %}{{ icon }} {% endif %}",
+        "{% if icon and title %}{{ icon }} {% endif %}",
         group_section!()
     ),
     tip: tip_line!("{{ emoji }} "),
@@ -1896,7 +1903,7 @@ mod tests {
     /// [`with_group_title`].
     fn section_title_context(github: bool) -> JinjaValue {
         with_group_title(
-            minijinja::context! { icon => ":rocket:", title => "Runner metadata" },
+            minijinja::context! { icon => "🚀", title => "Runner metadata" },
             github,
         )
     }
@@ -1906,8 +1913,8 @@ mod tests {
     /// heading glyph (no `:aspect:`), a phase's heading (the glyph and its
     /// title, no emoji, `:aspect:` or first update), a task's own section's
     /// title alone (no glyph or icon) and the outcome. They are the same on
-    /// Buildkite and for a line that titles a GitHub Actions group, where
-    /// `emoji`'s are the same too. On a terminal `compact` and `agent` print
+    /// Buildkite and for a line that titles a GitHub Actions group. On a
+    /// terminal `compact` and `agent` print
     /// no header or phase line; `answer` and `bare` title no group anywhere.
     /// A phase without a title titles no group under any preset, on
     /// Buildkite or GitHub Actions, the glyph or `emoji`'s emoji
@@ -1945,8 +1952,6 @@ mod tests {
         assert_eq!(gh_titles("full"), ["▸ Build", "Runner metadata"]);
         for preset in ["compact", "agent"] {
             assert_eq!(bk_titles(preset), full, "{preset}");
-        }
-        for preset in ["emoji", "compact", "agent"] {
             assert_eq!(gh_titles(preset), gh_titles("full"), "{preset}");
         }
         for preset in ["compact", "agent"] {
@@ -1993,57 +1998,131 @@ mod tests {
         }
     }
 
-    /// `emoji` on Buildkite leads its header and phases with an emoji in
-    /// place of the glyph, and a task's own section with its icon: the
-    /// header with `:aspect:`, a phase with its own (`:aspect:` for one
-    /// without); a section without an icon has none. The
-    /// outcome takes the shared title for each verdict, whatever shortcode
-    /// the context carries.
+    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions,
+    /// but for the header: a phase with its own emoji takes it in place of
+    /// the glyph (`🔨 Build`), one without takes the glyph (`▸ Setup`), a
+    /// task's own section with an icon leads with it (`🚀 Runner metadata`)
+    /// and one without is plain. The header is `:aspect: Running` on
+    /// Buildkite and `▸ Running` as a GitHub Actions title. The outcome takes
+    /// the shared title for each verdict, whatever shortcode the context
+    /// carries.
     #[test]
-    fn emoji_leads_its_buildkite_sections_with_an_emoji() {
-        let c = console("emoji", &Overrides::default(), true);
-        assert_eq!(
-            c.render(Slot::Header, header()),
-            ":aspect: Running test task"
-        );
-        assert_eq!(
-            c.render(Slot::Phase, phase_title_context(false)),
-            "🔨 Build"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Phase,
-                minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
-            ),
-            ":aspect: Setup"
-        );
-        assert_eq!(
-            c.render(Slot::Section, section_title_context(false)),
-            ":rocket: Runner metadata"
-        );
-        assert_eq!(
-            c.render(
-                Slot::Section,
-                minijinja::context! { icon => "", title => "Runner metadata" }
-            ),
-            "Runner metadata"
-        );
-        let outcome = |verdict: &str, shortcode: &str, verb: &str| {
-            c.render(
-                Slot::Outcome,
-                minijinja::context! {
-                    verdict, shortcode, verb, cancelled => verb == "Cancelled",
-                    label => "test task", exit_code => 0,
-                },
-            )
-        };
-        assert_eq!(
-            outcome("passed", ":white_check_mark:", "Passed"),
-            "✓ Passed"
-        );
-        assert_eq!(outcome("failed", ":x:", "Failed"), "✗ Failed");
-        assert_eq!(outcome("flagged", ":warning:", "Flagged"), "✓ Flagged");
-        assert_eq!(outcome("failed", ":no_entry:", "Cancelled"), "■ Cancelled");
+    fn emoji_titles_phases_and_sections_by_their_own_emoji_on_both_hosts() {
+        for (buildkite, github) in [(true, false), (false, true)] {
+            let host = if buildkite { "buildkite" } else { "github" };
+            let c = console("emoji", &Overrides::default(), buildkite);
+            let render = |slot, context| c.render(slot, with_group_title(context, github));
+            let want_header = if buildkite {
+                ":aspect: Running test task"
+            } else {
+                "▸ Running test task"
+            };
+            assert_eq!(render(Slot::Header, header()), want_header, "{host}");
+            assert_eq!(
+                render(Slot::Phase, phase_title_context(false)),
+                "🔨 Build",
+                "{host}"
+            );
+            assert_eq!(
+                render(
+                    Slot::Phase,
+                    minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
+                ),
+                "▸ Setup",
+                "{host}"
+            );
+            assert_eq!(
+                render(Slot::Section, section_title_context(false)),
+                "🚀 Runner metadata",
+                "{host}"
+            );
+            assert_eq!(
+                render(
+                    Slot::Section,
+                    minijinja::context! { icon => "", title => "Runner metadata" }
+                ),
+                "Runner metadata",
+                "{host}"
+            );
+            let outcome = |verdict: &str, shortcode: &str, verb: &str| {
+                render(
+                    Slot::Outcome,
+                    minijinja::context! {
+                        verdict, shortcode, verb, cancelled => verb == "Cancelled",
+                        label => "test task", exit_code => 0,
+                    },
+                )
+            };
+            assert_eq!(
+                outcome("passed", ":white_check_mark:", "Passed"),
+                "✓ Passed"
+            );
+            assert_eq!(outcome("failed", ":x:", "Failed"), "✗ Failed");
+            assert_eq!(outcome("flagged", ":warning:", "Flagged"), "✓ Flagged");
+            assert_eq!(outcome("failed", ":no_entry:", "Cancelled"), "■ Cancelled");
+        }
+    }
+
+    /// No built-in preset puts a shortcode in a log group's title, on
+    /// Buildkite or GitHub Actions, but `emoji`'s `:aspect:` on its
+    /// Buildkite header: the Aspect logo has no Unicode emoji. Every other
+    /// emoji in a title is Unicode, whatever the slot, verdict or host.
+    #[test]
+    fn no_preset_titles_a_group_with_a_shortcode_but_the_aspect_logo() {
+        let verdicts = [
+            verdict(false),
+            minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) },
+            verdict(true),
+            cancelled_verdict(),
+        ];
+        for preset in PRESETS {
+            for (buildkite, github) in [(true, false), (false, true)] {
+                let c = console(preset.name, &Overrides::default(), buildkite);
+                let render = |slot, context| c.render(slot, with_group_title(context, github));
+                let mut titles = vec![
+                    (Slot::Header, render(Slot::Header, header())),
+                    (Slot::Phase, render(Slot::Phase, phase_title_context(false))),
+                    (
+                        Slot::Phase,
+                        render(
+                            Slot::Phase,
+                            minijinja::context! { title => "Setup", emoji => "" },
+                        ),
+                    ),
+                    (
+                        Slot::Section,
+                        render(Slot::Section, section_title_context(false)),
+                    ),
+                ];
+                for v in &verdicts {
+                    titles.push((Slot::Outcome, render(Slot::Outcome, v.clone())));
+                }
+                for (slot, title) in titles {
+                    let title = match (preset.name, slot, buildkite) {
+                        ("emoji", Slot::Header, true) => title
+                            .strip_prefix(":aspect: ")
+                            .unwrap_or_else(|| panic!("emoji's Buildkite header: {title:?}"))
+                            .to_owned(),
+                        _ => title,
+                    };
+                    let parts: Vec<&str> = title.split(':').collect();
+                    let shortcode = parts.len() > 2
+                        && parts[1..parts.len() - 1].iter().any(|name| {
+                            name.chars().any(|c| c.is_ascii_lowercase())
+                                && name.chars().all(|c| {
+                                    c.is_ascii_lowercase()
+                                        || c.is_ascii_digit()
+                                        || "_+-".contains(c)
+                                })
+                        });
+                    assert!(
+                        !shortcode,
+                        "{} {slot:?} buildkite={buildkite}: {title:?}",
+                        preset.name
+                    );
+                }
+            }
+        }
     }
 
     /// No built-in preset's phase heading carries the phase's first update,
@@ -2098,7 +2177,7 @@ mod tests {
                     Slot::Section,
                     true,
                     "metadata",
-                    minijinja::context! { icon => ":rocket:", title => "" },
+                    minijinja::context! { icon => "🚀", title => "" },
                 ),
                 "{preset}: a blank section"
             );
@@ -2518,7 +2597,7 @@ mod tests {
         assert_eq!(
             bk.render(
                 Slot::Section,
-                minijinja::context! { icon => ":rocket:", title => "Runner metadata" }
+                minijinja::context! { icon => "🚀", title => "Runner metadata" }
             ),
             "Runner metadata"
         );
