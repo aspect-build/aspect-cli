@@ -79,8 +79,8 @@ terminal lines, with no emoji or shortcode: the header `▸ Running <task>`,
 a phase's heading `▸ <Title>`, a task's own section's title alone, and the
 outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so a phase
 stands out from the sections in it. `emoji` takes the same outcome; on
-Buildkite and GitHub Actions alike it titles a phase with its own emoji in
-place of the glyph and a task's own section with its icon (`🔨 Build`,
+Buildkite and GitHub Actions alike it puts a phase's own emoji after the
+glyph and leads a task's own section with its icon (`▸ 🔨 Build`,
 `▸ <Title>` for a phase without one, `🚀 Runner metadata` for a section
 with an icon), and on Buildkite it leads its header with the Aspect logo
 (`--- :aspect: Running <task>`), which has no Unicode emoji. No built-in
@@ -211,8 +211,8 @@ phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s
 glyph on the verdict (`→ ✗ Failed`), and a phase's updates, its first
 included, as `→ …` lines under its heading (`→ Building`). In its CI log
 group titles, on Buildkite and GitHub Actions alike, a phase with an emoji
-takes it in place of the glyph and a task's own section leads with its
-icon; on Buildkite its header leads with `:aspect:`.
+takes it after the glyph (`▸ 🔨 Build`) and a task's own section leads
+with its icon; on Buildkite its header leads with `:aspect:`.
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`

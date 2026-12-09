@@ -2340,7 +2340,7 @@ fn raw_group_lines(err: &str) -> Vec<String> {
 /// glyph or icon), each phase's heading (`▸ <title>`, no emoji, `:aspect:`
 /// or first update) and the outcome; on GitHub Actions, where only sections
 /// and phases open groups, those two. On both hosts `emoji` titles a phase
-/// with its own emoji in place of the glyph (`▸` for one without) and a
+/// with its own emoji after the glyph (`▸ 🔨 Work`, `▸ Finish`) and a
 /// task's own section with its icon; on Buildkite it leads its header with
 /// `:aspect:`, and its outcome is `full`'s.
 #[test]
@@ -2405,7 +2405,7 @@ fn group_opening_presets_share_ci_titles() {
             &[
                 "--- :aspect: Running ci [titled]",
                 "--- 🚀 Runner metadata",
-                "--- 🔨 Work",
+                "--- ▸ 🔨 Work",
                 "--- ▸ Finish",
                 "+++ ✓ Passed",
             ]
@@ -2413,7 +2413,7 @@ fn group_opening_presets_share_ci_titles() {
             &[
                 "--- :aspect: Running ci [titled]",
                 "--- 🚀 Runner metadata",
-                "--- 🔨 Work",
+                "--- ▸ 🔨 Work",
                 "--- ▸ Finish",
                 "^^^ +++",
                 "+++ ✗ Failed",
@@ -2425,7 +2425,7 @@ fn group_opening_presets_share_ci_titles() {
             [
                 "::group::🚀 Runner metadata",
                 "::endgroup::",
-                "::group::🔨 Work",
+                "::group::▸ 🔨 Work",
                 "::endgroup::",
                 "::group::▸ Finish",
                 "::endgroup::",
@@ -2525,7 +2525,7 @@ fn has_shortcode(line: &str) -> bool {
 fn has_emoji_or_shortcode_tells_emoji_from_text() {
     for line in [
         "--- :aspect: Running ci [titled]",
-        "--- 🔨 Work",
+        "--- ▸ 🔨 Work",
         "+++ :white_check_mark: Passed",
         "a :+1: thumb",
         "⏱ 1.2s",
@@ -2550,9 +2550,9 @@ fn has_emoji_or_shortcode_tells_emoji_from_text() {
 /// `agent` or `answer`, its section titles, tips and named icons included,
 /// has an emoji or a shortcode, on a pass, a failure, a flag or a cancel,
 /// though the run's phase has an emoji and its own section an icon. `emoji`
-/// leads its header and phases with an emoji in place of the glyph, and a
-/// task's own section with its icon, and `bare` its tips with their
-/// severity's.
+/// puts a phase's emoji after the glyph, leads a task's own section with
+/// its icon and its header with `:aspect:`, and `bare` leads its tips with
+/// their severity's.
 #[test]
 fn only_emoji_and_bare_print_emoji_on_buildkite() {
     for preset in ["full", "compact", "agent", "answer"] {
@@ -2799,9 +2799,9 @@ fn console_template_presets_hold_the_runtimes_templates() {
 }
 
 /// Copying `emoji`'s phase template from `CONSOLE_TEMPLATE_PRESETS` into
-/// `templates` on Buildkite titles each phase's section with its emoji (or
-/// `▸`), every other line staying `full`'s; elsewhere the config copies
-/// nothing, and the phase headings are `full`'s.
+/// `templates` on Buildkite titles each phase's section with the glyph and
+/// its emoji, if it has one, every other line staying `full`'s; elsewhere
+/// the config copies nothing, and the phase headings are `full`'s.
 #[test]
 fn a_copied_emoji_phase_template_titles_buildkite_phases() {
     let config = r#"if ctx.std.env.var("BUILDKITE"):
@@ -2816,13 +2816,13 @@ fn a_copied_emoji_phase_template_titles_buildkite_phases() {
         [
             "--- ▸ Running ci [titled]",
             "--- Runner metadata",
-            "--- 🔨 Work",
+            "--- ▸ 🔨 Work",
             "--- ▸ Finish",
             "+++ ✓ Passed",
         ],
         "{err}"
     );
-    assert!(err.contains("--- 🔨 Work\n▹ phase progress\n"), "{err}");
+    assert!(err.contains("--- ▸ 🔨 Work\n▹ phase progress\n"), "{err}");
 
     // Off Buildkite the config sets nothing: `full`'s phase headings.
     let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], false)));

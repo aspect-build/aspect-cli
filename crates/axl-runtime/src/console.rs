@@ -459,8 +459,8 @@ macro_rules! phase_title {
 /// `agent`, so they never drift apart. The task's and each phase's title
 /// lead with the heading glyph, as `full`'s terminal headings do, so a
 /// phase stands out from a task's own sections, which have none. On both
-/// hosts `emoji` puts a phase's own emoji, where it has one, in place of
-/// the glyph and leads a task's own section with its icon; on Buildkite it
+/// hosts `emoji` puts a phase's own emoji, where it has one, after the
+/// glyph and leads a task's own section with its icon; on Buildkite it
 /// leads its header with `:aspect:`. A preset uses them where `group_title` holds (a Buildkite
 /// section, unless `buildkite_groups` is off, or a GitHub Actions group;
 /// the header titles only the former) and keeps its own form elsewhere.
@@ -475,24 +475,43 @@ macro_rules! task_heading {
 }
 
 /// A phase's heading, `▸ <title>`: `full`'s on a terminal and its group
-/// title (see [`task_heading`]).
+/// title (see [`task_heading`]). With a template fragment `$icon` that
+/// renders the phase's icon and a space, or nothing, the heading takes it
+/// between the glyph and the title, `▸ 🔨 Build`, as `emoji`'s group
+/// titles do ([`phase_emoji`]); every preset's heading has that one shape.
 macro_rules! phase_heading {
     () => {
+        phase_heading!("")
+    };
+    ($icon:expr) => {
         concat!(
             styled!("phase_style", heading_glyph!()),
             " ",
+            $icon,
             phase_title!()
         )
     };
 }
 
-/// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`,
-/// or nothing for a phase without a title, so it opens no group. A phase's
-/// first update is no part of it: it is the phase's first progress line,
-/// inside the group, rather than its name.
+/// A phase's emoji and a space where it has one, else nothing: the icon
+/// `emoji` puts in a phase's group title ([`phase_heading`]).
+macro_rules! phase_emoji {
+    () => {
+        "{% if emoji %}{{ emoji }} {% endif %}"
+    };
+}
+
+/// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`
+/// (with `$icon`, see [`phase_heading`]), or nothing for a phase without a
+/// title, so it opens no group. A phase's first update is no part of it: it
+/// is the phase's first progress line, inside the group, rather than its
+/// name.
 macro_rules! group_phase {
     () => {
-        concat!("{% if title %}", phase_heading!(), "{% endif %}")
+        group_phase!("")
+    };
+    ($icon:expr) => {
+        concat!("{% if title %}", phase_heading!($icon), "{% endif %}")
     };
 }
 
@@ -555,8 +574,8 @@ const FULL: Preset = Preset {
 /// their `ctx.console.icon` icons.
 ///
 /// In a log group's title, on Buildkite and GitHub Actions alike, a phase
-/// takes its own emoji in place of the glyph (`🔨 Build`; `▸ Setup` for a
-/// phase without one) and a task's own section its icon
+/// takes its own emoji after the glyph (`▸ 🔨 Build`; `▸ Setup` for a phase
+/// without one) and a task's own section, which has no glyph, its icon
 /// (`🚀 Runner metadata`; a section without an icon has none). The header,
 /// which titles a group only on Buildkite, is `:aspect: Running <label>`
 /// there: the Aspect logo has no Unicode emoji, and Buildkite draws the
@@ -583,11 +602,7 @@ const EMOJI: Preset = Preset {
     ),
     phase: concat!(
         "{% if group_title %}",
-        "{% if emoji and title %}{{ emoji }} ",
-        phase_title!(),
-        "{% else %}",
-        group_phase!(),
-        "{% endif %}",
+        group_phase!(phase_emoji!()),
         "{% else %}",
         "{% if not continued %}",
         "\n→ {{ highlight_style }}{% if emoji %}{{ emoji }} {% endif %}",
@@ -1999,8 +2014,8 @@ mod tests {
     }
 
     /// `emoji` titles its log groups alike on Buildkite and GitHub Actions,
-    /// but for the header: a phase with its own emoji takes it in place of
-    /// the glyph (`🔨 Build`), one without takes the glyph (`▸ Setup`), a
+    /// but for the header: a phase with its own emoji takes it after the
+    /// glyph (`▸ 🔨 Build`), one without the glyph alone (`▸ Setup`), a
     /// task's own section with an icon leads with it (`🚀 Runner metadata`)
     /// and one without is plain. The header is `:aspect: Running` on
     /// Buildkite and `▸ Running` as a GitHub Actions title. The outcome takes
@@ -2020,7 +2035,7 @@ mod tests {
             assert_eq!(render(Slot::Header, header()), want_header, "{host}");
             assert_eq!(
                 render(Slot::Phase, phase_title_context(false)),
-                "🔨 Build",
+                "▸ 🔨 Build",
                 "{host}"
             );
             assert_eq!(
