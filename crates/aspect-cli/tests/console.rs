@@ -919,10 +919,10 @@ fn full_on_buildkite_opens_a_section_per_phase() {
     assert!(!task.contains("\n\n"), "no blank lines: {task:?}");
 }
 
-/// `emoji` on a terminal: the arrow layout, with an emoji on the header and
-/// phase lines (`→ 🎬 Running`, `→ 🔨 Build`) and `full`'s glyph on the
-/// verdict (`→ ✗ Failed`); a phase's updates, its first included, are
-/// `→ …` lines under its heading.
+/// `emoji` on a terminal: `full`'s lines with an emoji on the header
+/// (`▸ 🎬 Running`) and on a phase that has one (`▸ Work` has none),
+/// `full`'s `▹` updates under each heading, its first included, and
+/// `full`'s verdict (`✗ Failed`).
 #[test]
 fn emoji_lays_out_a_terminal_with_emojis() {
     let output = run(
@@ -932,11 +932,11 @@ fn emoji_lays_out_a_terminal_with_emojis() {
     );
     assert_task_behaviour(&output, "emoji", 3);
     let err = stderr(&output);
-    assert!(err.starts_with("→ 🎬 Running check task\n"), "{err}");
+    assert!(err.starts_with("▸ 🎬 Running check task\n"), "{err}");
     for line in [
-        "\n\n→ Work\n→ phase progress\n→ heartbeat progress\n",
-        "\n\n→ Finish\n→ final progress\n",
-        "\n\n→ ✗ Failed check task (exit 3) in ",
+        "\n\n▸ Work\n▹ phase progress\n▹ heartbeat progress\n",
+        "\n\n▸ Finish\n▹ final progress\n",
+        "\n\n✗ Failed check task (exit 3) in ",
     ] {
         assert!(err.contains(line), "{line:?} in\n{err}");
     }
@@ -2298,25 +2298,26 @@ fn every_update_in_a_github_group_is_a_progress_line() {
 }
 
 /// Under `emoji` on Buildkite a phase's updates, inside the section its
-/// title opens (`▸ Work`, for a phase without an emoji), do not name the
-/// phase again, the first or a later one. A phase whose title renders blank
-/// opens no section, so its updates land in another's and name it.
+/// title opens (`▸ Work`, for a phase without an emoji), are `full`'s `▹`
+/// lines, the first and a later one, and do not name the phase again. A
+/// phase whose title renders blank opens no section, so its updates land in
+/// another's, still as `▹` lines.
 #[test]
-fn emoji_names_the_phase_once_under_its_section() {
+fn emoji_prints_fulls_updates_under_a_section() {
     let output = run("", &["twice", "--console:template-preset=emoji"], true);
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("--- ▸ Work\n→ phase progress\n→ more progress\n"),
+        err.contains("--- ▸ Work\n▹ phase progress\n▹ more progress\n"),
         "{err}"
     );
-    assert!(!err.contains("→ Work · "), "{err}");
+    assert!(!err.contains("Work · "), "{err}");
 
     let blank = r#"ctx.features[Console].args.templates = {"phase": ""}"#;
     let output = run(blank, &["twice", "--console:template-preset=emoji"], true);
     let err = without_colour(&stderr(&output));
     assert!(!err.contains("--- ▸ Work"), "{err}");
     assert!(
-        err.contains("→ Work · phase progress\n→ Work · more progress\n"),
+        err.contains("\n▹ phase progress\n▹ more progress\n"),
         "{err}"
     );
 }
@@ -2449,7 +2450,7 @@ fn only_emoji_leads_the_buildkite_header_with_aspect() {
         (
             "emoji",
             "--- :aspect: Running ci [check]",
-            "→ 🎬 Running ci [check]",
+            "▸ 🎬 Running ci [check]",
         ),
         ("compact", "--- ▸ Running ci [check]", ""),
         ("agent", "--- ▸ Running ci [check]", ""),
@@ -2886,8 +2887,8 @@ fn terminal_lines(err: &str) -> String {
 }
 
 /// Each preset that titles CI groups lays out a terminal its own way: `full`
-/// with `▸` headings and `▹` updates, `emoji` with `→` headings and updates
-/// and emojis, `compact` and `agent` with the verdict alone. A phase's first
+/// with `▸` headings and `▹` updates, `emoji` the same with an emoji on
+/// its header and on a phase that has one, `compact` and `agent` with the verdict alone. A phase's first
 /// update is a line under its heading, never part of it.
 #[test]
 fn each_preset_keeps_its_terminal_layout() {
@@ -2895,8 +2896,7 @@ fn each_preset_keeps_its_terminal_layout() {
     let quiet_lead = "WARNING: task warning\nINFO: task info\n";
     let full_body =
         "\n▸ Work\n▹ phase progress\n▹ heartbeat progress\n\n▸ Finish\n▹ final progress\n\n";
-    let emoji_body =
-        "\n→ Work\n→ phase progress\n→ heartbeat progress\n\n→ Finish\n→ final progress\n\n";
+    let emoji_body = full_body;
     for (preset, code, want) in [
         (
             "full",
@@ -2914,14 +2914,14 @@ fn each_preset_keeps_its_terminal_layout() {
             "emoji",
             "0",
             format!(
-                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✓ Passed check task · task conclusion"
+                "▸ 🎬 Running check task\n{lead}{emoji_body}✓ Passed check task · task conclusion"
             ),
         ),
         (
             "emoji",
             "3",
             format!(
-                "→ 🎬 Running check task\n{lead}{emoji_body}→ ✗ Failed check task (exit 3) · task conclusion"
+                "▸ 🎬 Running check task\n{lead}{emoji_body}✗ Failed check task (exit 3) · task conclusion"
             ),
         ),
         (

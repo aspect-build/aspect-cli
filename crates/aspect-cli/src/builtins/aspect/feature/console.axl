@@ -121,10 +121,11 @@ here `emoji`'s phase titles on Buildkite, with every other line `full`'s:
 
 Copying the `header` slot the same way gives the header `emoji`'s
 Buildkite title, `--- :aspect: Running <task>`. The recipes assume
-Buildkite's sections are on: with `buildkite_groups = False`, phase lines
-take `emoji`'s arrow form while progress lines stay `▹`, and the header is
-`→ 🎬 Running <task>`. For all of `emoji` on Buildkite, its header, section
-icons, task icons and `→` lines too, set the preset instead:
+Buildkite's sections are on: with `buildkite_groups = False`, a phase's
+heading takes its emoji (`▸ 🔨 Build`) and the header is
+`▸ 🎬 Running <task>`. For all of `emoji` on
+Buildkite, its header, section icons, task icons and terminal lines too,
+set the preset instead:
 
     def config(ctx):
         if ctx.std.env.var("BUILDKITE"):
@@ -206,11 +207,10 @@ nest.
 
 Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 `phase.update`, `phase.text` and `verdict.*` roles (see `docs/themes.md`).
-`emoji` on a terminal is the arrow layout, with an emoji on the header,
-phase, breakdown and tip lines (`→ 🎬 Running`, `→ 🔨 Build`), `full`'s
-glyph on the verdict (`→ ✗ Failed`), and a phase's updates, its first
-included, as `→ …` lines under its heading (`→ Building`). In its CI log
-group titles, on Buildkite and GitHub Actions alike, a phase with an emoji
+`emoji` on a terminal prints `full`'s lines with an emoji on the header,
+phase, breakdown and tip lines (`▸ 🎬 Running`, `▸ 🔨 Build`, `▸ Work` for
+a phase without one, `✗ Failed … — 🔨 Build 1.0s`). In its CI log group
+titles, on Buildkite and GitHub Actions alike, a phase with an emoji
 takes it after the glyph (`▸ 🔨 Build`) and a task's own section leads
 with its icon; on Buildkite its header leads with `:aspect:`.
 
@@ -562,7 +562,7 @@ Console = feature(
             description = "Built-in layout of the lines Aspect prints around a task, never of the " +
                           "task's own output, Bazel's console or stdout: 'full' (the banner, the " +
                           "header, each phase's heading and updates, and the verdict with its phase " +
-                          "breakdown; default), 'emoji' (full's lines as arrows, with an emoji on the " +
+                          "breakdown; default), 'emoji' (full's lines with an emoji on the " +
                           "header, phase, breakdown and tip lines and a task's `ctx.console.icon` " +
                           "icons), " +
                           "'compact' (the verdict alone, on one line), 'agent' (compact without " +
