@@ -14,8 +14,9 @@ While another run is shown, the run going here waits aside (`aside`), and
 what it sends goes there (`child.axl`'s `pump_child`).
 
 It also holds what every screen's keys row shares: fitting its labels and
-its note (`fit_ranked`, `fit_note`), drawing its keys in `hint.key` and
-the rest muted (`key_parts`) and naming keys as this machine's
+its note (`fit_ranked`, `fit_note`), its labels each a `(keys, words)`
+pair whose keys draw in `hint.key` and the rest muted (`label_parts`),
+and naming keys as this machine's
 keyboard does (`key_names`, `help_keys`: Fn with the arrows on a Mac,
 `on_mac`; over SSH, where the keyboard is unknown, a PC's in the row and
 both in `?`).
@@ -258,6 +259,65 @@ def warned(row: str, again: str = "^C again") -> str:
 # The fewest cells of a note a keys row shows: a shorter cut says nothing.
 MIN_NOTE = 6
 
+# The label every keys row ends with where `?` lists the keys.
+HELP_LABEL = ("?", "keys")
+
+def label_text(label: tuple) -> str:
+    """A keys row's label, `(keys, words)` (`("Enter", "run")`), as the row
+    reads it: `Enter run`; the keys or the words alone where it has no
+    other (`("", "any other key closes")`)."""
+    keys, words = label
+    return keys + " " + words if keys and words else keys + words
+
+def labels_text(labels: list, lead: str = " ") -> str:
+    """`labels` as a keys row reads them, after `lead`, ` · ` between."""
+    return lead + " · ".join([label_text(l) for l in labels])
+
+def label_parts(labels: list, cols: int | None = None, lead: str = " ") -> list:
+    """`labels` (`(keys, words)` each) as a keys row draws them,
+    `(style, text)` parts: each label's keys in `hint.key`, its words,
+    the ` · ` between them and `lead` muted. With `cols`, the row cut
+    (`fit`, its `…` muted, as what follows the cut is) or padded to that
+    many cells. One muted part where `hint.key` draws as `muted` does
+    (the default), so the row draws as a muted row always has."""
+    text = labels_text(labels, lead)
+    shown = _fit(text, cols) if cols != None else text
+    muted = _c("muted")
+    key = _c("hint.key")
+    if key == muted:
+        return [(muted, shown)]
+
+    # Each label's keys up to where the cut leaves the text, the rest muted.
+    same = 0
+    for i in range(min(len(text), len(shown))):
+        if text[i] != shown[i]:
+            break
+        same = i + 1
+    spans = [(muted, lead)]
+    for i, (keys, words) in enumerate(labels):
+        spans += [(muted, " · " if i else ""), (key, keys), (muted, (" " if keys and words else "") + words)]
+    pieces = []
+    at = 0
+    for style, piece in spans:
+        if at >= same:
+            break
+        pieces.append((style, shown[at:min(at + len(piece), same)]))
+        at += len(piece)
+    pieces.append((muted, shown[same:]))
+    parts = []
+    for style, bit in pieces:
+        if not bit:
+            continue
+        if parts and parts[-1][0] == style:
+            parts[-1] = (style, parts[-1][1] + bit)
+        else:
+            parts.append((style, bit))
+    return parts
+
+def paint_parts(parts: list) -> str:
+    """`label_parts`' parts drawn, each in its style and a reset."""
+    return "".join([style + piece + _RESET for style, piece in parts])
+
 def _ranked_kept(parts: list, cols: int, with_help: bool = True) -> list:
     """The labels `fit_ranked` keeps of `parts` in `cols`, `(label, rank,
     first)` in reading order (`first`: one of the first two): the least
@@ -279,18 +339,20 @@ def _ranked_kept(parts: list, cols: int, with_help: bool = True) -> list:
 
 def _ranked_row(labels: list, with_help: bool = True) -> str:
     """A keys row of `labels`, `? keys` after them `with_help`, not yet
-    padded."""
-    return " " + " · ".join(labels + (["? keys"] if with_help else []))
+    padded, as it reads."""
+    return labels_text(labels + ([HELP_LABEL] if with_help else []))
 
-def fit_ranked(parts: list, cols: int, with_help: bool = True) -> str:
+def fit_ranked(parts: list, cols: int, with_help: bool = True) -> list:
     """A keys row of `parts`, `(label, rank)` in reading order (rank 0 the
-    most wanted), `cols` wide: the least wanted dropped first until the
+    most wanted, a label `(keys, words)`), as `label_parts` draws it,
+    `cols` wide: the least wanted dropped first until the
     rest fit, `? keys` after them `with_help` (never dropped); the first
     two only once every other is gone, and one of a rank below 0 (a
     neighbour on the strip, the way out) never; drawn in reading order.
     Without `with_help`, no `? keys`: for a row where `?` types a
     character (a line, a search, a filter)."""
-    return _fit(_ranked_row([l for l, _, _ in _ranked_kept(parts, cols, with_help)], with_help), cols)
+    kept = [l for l, _, _ in _ranked_kept(parts, cols, with_help)]
+    return label_parts(kept + ([HELP_LABEL] if with_help else []), cols)
 
 def ranked_min_width(parts: list, cols: int, with_help: bool = True, note: int = MIN_NOTE) -> int:
     """How wide `fit_ranked`'s row of `parts` in `cols` is at its
@@ -390,14 +452,14 @@ def keys_labels(state: dict) -> list:
     never dropped (rank -1)."""
     b = state["browser"]
     if b["typing"]:
-        return [("Enter keep", 0), ("Esc clear", 0)]
-    leave = [("← workspaces", -1), ("→ pane", -1)] + ([("Esc clear", 2)] if b["text"] else [])
+        return [(("Enter", "keep"), 0), (("Esc", "clear"), 0)]
+    leave = [(("←", "workspaces"), -1), (("→", "pane"), -1)] + ([(("Esc", "clear"), 2)] if b["text"] else [])
     if not b["records"] and not (b["census"] or {}).get("runs"):
-        return [("/ filter", 4)] + leave if b["text"] else leave
-    shows = "f " + b["labels"][_FILTERS[(_FILTERS.index(b["filter"]) + 1) % len(_FILTERS)]]
-    chosen = [("Enter open", 0), ("↑↓ choose", 6)] if b["records"] else []
-    copy = [("y copy command", 7)] if b["records"] else []
-    return chosen + [(shows, 3), ("/ filter", 4)] + copy + leave
+        return [(("/", "filter"), 4)] + leave if b["text"] else leave
+    shows = ("f", b["labels"][_FILTERS[(_FILTERS.index(b["filter"]) + 1) % len(_FILTERS)]])
+    chosen = [(("Enter", "open"), 0), (("↑↓", "choose"), 6)] if b["records"] else []
+    copy = [(("y", "copy command"), 7)] if b["records"] else []
+    return chosen + [(shows, 3), (("/", "filter"), 4)] + copy + leave
 
 # The keys a Mac keyboard has none of, as its own keys send them (Fn with
 # an arrow), each `(PC name, Mac name)`, in the order they are replaced.
@@ -420,14 +482,20 @@ def maybe_mac(state: dict) -> bool:
     return state.get("os") == "macos" or tui_pointer.remote(state.get("env"))
 
 def key_names(state: dict, text: str) -> str:
-    """`text`, keys as a PC keyboard names them (a keys row's label), as
-    this machine's names them: on a Mac (`on_mac`), Fn with an arrow for
-    the keys it has none of (`_MAC_KEYS`: `fn↑↓` for `PgUp PgDn`)."""
+    """`text`, keys as a PC keyboard names them (a keys row's label's
+    keys), as this machine's names them: on a Mac (`on_mac`), Fn with an
+    arrow for the keys it has none of (`_MAC_KEYS`: `fn↑↓` for `PgUp
+    PgDn`)."""
     if not on_mac(state):
         return text
     for pc, mac in _MAC_KEYS:
         text = text.replace(pc, mac)
     return text
+
+def labels_named(state: dict, labels: list) -> list:
+    """`labels`, each one's keys as this machine's keyboard names them
+    (`key_names`)."""
+    return [(key_names(state, keys), words) for keys, words in labels]
 
 def _other_names(keys: str, mac_first: bool) -> str:
     """`keys` (a `?` list's keys column, a PC keyboard's names) with each
@@ -480,81 +548,44 @@ def help_list(state: dict, groups: list) -> list:
         out.append((name, rows))
     return out
 
+# A `?` list's keys row as a PC keyboard names its keys (`key_names` for
+# this machine's): how to scroll it and close it (`help_hint`).
+HELP_HINT = [("↑↓ PgUp PgDn", "scroll"), ("", "any other key closes")]
+
 # The shortest a `?` list's keys row says how to scroll it, which a note
 # beside it leaves it (`help_hint`).
-HELP_HINT_SHORT = " ↑↓ scroll"
+HELP_HINT_SHORT = [("↑↓", "scroll")]
 
 # A `?` list's keys row without its page keys, between the whole hint and
 # `HELP_HINT_SHORT` (`help_hint`).
-_HELP_HINT_MIDDLE = " ↑↓ scroll · any other key closes"
+_HELP_HINT_MIDDLE = [("↑↓", "scroll"), ("", "any other key closes")]
 
-def _help_hints(hint: str) -> list:
+def _help_hints(hint: list) -> list:
     """`hint`'s forms, longest first: whole, `_HELP_HINT_MIDDLE`,
     `HELP_HINT_SHORT`."""
     return [hint, _HELP_HINT_MIDDLE, HELP_HINT_SHORT]
 
-def _names_key(word: str) -> bool:
-    """Whether a keys row's word names a key (`Enter`, `^R`, `↑↓`, `fn↑↓`,
-    `n`) rather than says what it does (`run`, `older/newer`, a word cut to
-    `rec…`): a verb is two or more lowercase letters, `/` and `…`."""
-    if len(word) < 2:
-        return word != ""
-    return not all([c.islower() or c in "/…" for c in word.elems()])
-
-def key_parts(text: str) -> list:
-    """A keys row's text (its labels as fitted, `fit_ranked`, a hint) as
-    `(style, text)` parts: each label's leading words that name keys
-    (`_names_key`: `Enter` of `Enter run`, `n N` of `n N next/prev
-    match`) in `hint.key`, the rest muted. Where `hint.key` draws as
-    `muted` does (the default), one muted part, so the row is drawn as a
-    muted row always was."""
-    muted = _c("muted")
-    key = _c("hint.key")
-    if key == muted:
-        return [(muted, text)]
-    parts = []
-    for i, label in enumerate(text.split(" · ")):
-        lead = label[:len(label) - len(label.lstrip(" "))]
-        words = label[len(lead):].split(" ")
-        n = 0
-        for word in words:
-            if not _names_key(word):
-                break
-            n += 1
-        keys = " ".join(words[:n])
-        for style, piece in [(muted, (" · " if i else "") + lead), (key, keys), (muted, label[len(lead) + len(keys):])]:
-            if not piece:
-                continue
-            if parts and parts[-1][0] == style:
-                parts[-1] = (style, parts[-1][1] + piece)
-            else:
-                parts.append((style, piece))
-    return parts
-
-def paint_keys(text: str) -> str:
-    """A keys row's text drawn in its parts' styles (`key_parts`)."""
-    return "".join([style + piece + _RESET for style, piece in key_parts(text)])
-
-def help_hint(hint: str, cols: int) -> str:
-    """A `?` list's keys row, `hint` (` ↑↓ … scroll · any other key closes`),
-    in `cols` cells: the first of its forms that fits (`_help_hints`:
-    whole, then without the page keys, then `HELP_HINT_SHORT`), so a note
-    beside it (a copy's) shows with it."""
+def help_hint(hint: list, cols: int) -> list:
+    """A `?` list's keys row, `hint`'s labels (`HELP_HINT`, its keys named
+    as this machine's keyboard names them), as `label_parts` draws it in
+    `cols` cells: the first of its forms that fits (`_help_hints`: whole,
+    then without the page keys, then `HELP_HINT_SHORT`), so a note beside
+    it (a copy's) shows with it."""
     for form in _help_hints(hint):
-        if _text_width(form) <= cols:
-            return form
-    return _fit(HELP_HINT_SHORT, cols)
+        if _text_width(labels_text(form)) <= cols:
+            return label_parts(form, cols)
+    return label_parts(HELP_HINT_SHORT, cols)
 
-def help_floor(hint: str, cols: int, note: str, short: list = [], warns: bool = False) -> int:
+def help_floor(hint: list, cols: int, note: str, short: list = [], warns: bool = False) -> int:
     """The cells a `?` list's keys row keeps beside `note` (`fit_note`'s,
     with `short` and `warns`): those of the first of `hint`'s forms
     (`_help_hints`) beside which the note shows at all, so the note is fitted
     beside the whole hint first, then the middle form, then
     `HELP_HINT_SHORT`."""
     for form in _help_hints(hint):
-        if note and fit_note(note, cols - _text_width(form), short, warns):
-            return _text_width(form)
-    return _text_width(HELP_HINT_SHORT)
+        if note and fit_note(note, cols - _text_width(labels_text(form)), short, warns):
+            return _text_width(labels_text(form))
+    return _text_width(labels_text(HELP_HINT_SHORT))
 
 # The fewest cells a `?` list leaves what each key does, beside its keys.
 _HELP_WHAT_MIN = 14
@@ -1750,8 +1781,13 @@ tui_runs_list = namespace(
     show_past = show_past,
     set_text = set_text,
     status_text = _status_text,
-    key_parts = key_parts,
-    paint_keys = paint_keys,
+    HELP_HINT = HELP_HINT,
+    HELP_LABEL = HELP_LABEL,
+    label_text = label_text,
+    labels_text = labels_text,
+    label_parts = label_parts,
+    labels_named = labels_named,
+    paint_parts = paint_parts,
     ended_status = ended_status,
     table_rows = table_rows,
     header_away = header_away,

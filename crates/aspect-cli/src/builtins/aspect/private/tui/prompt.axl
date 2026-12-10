@@ -686,10 +686,10 @@ def _search_row(state: dict, cols: int) -> str:
     return _styled([(_c("muted"), head), ("", text[:at]), (_c("accent") + _BOLD, query), ("", text[at + len(query):])], cols)
 
 def foot_keys(state: dict) -> list:
-    """The keys row's keys, `(label, rank)` as `fit_ranked` takes them, for
-    what has the keys (`_foot_keys`), named as this machine's keyboard
-    names them (`key_names`: `fn↑↓` on a Mac)."""
-    return [(tui_runs_list.key_names(state, label), rank) for label, rank in _foot_keys(state)]
+    """The keys row's keys, `(label, rank)` as `fit_ranked` takes them (a
+    label `(keys, words)`), for what has the keys (`_foot_keys`), named as
+    this machine's keyboard names them (`key_names`: `fn↑↓` on a Mac)."""
+    return [((tui_runs_list.key_names(state, keys), words), rank) for (keys, words), rank in _foot_keys(state)]
 
 def _foot_keys(state: dict) -> list:
     """`foot_keys` as a PC keyboard names them, for what has the keys:
@@ -697,17 +697,17 @@ def _foot_keys(state: dict) -> list:
     recalled line; a line typed, where ← and → move the cursor; else the
     empty prompt."""
     if state["prompt"]["search"] != None:
-        return [("Enter run", -1), ("^R older", 1), ("→ edit", 2), ("Esc cancel", -1)]
+        return [(("Enter", "run"), -1), (("^R", "older"), 1), (("→", "edit"), 2), (("Esc", "cancel"), -1)]
     pane = state.get("main_pane") or {}
     if pane.get("focused"):
-        return [("↑↓ runs", 0), ("Enter view", 0), ("Esc prompt", 1), ("← history", 2), ("PgUp PgDn Home End scroll", 5)]
+        return [(("↑↓", "runs"), 0), (("Enter", "view"), 0), (("Esc", "prompt"), 1), (("←", "history"), 2), (("PgUp PgDn Home End", "scroll"), 5)]
     if child_running(state):
-        return [("Enter view", -1), ("^C stop", -1), ("← history", 1)]
+        return [(("Enter", "view"), -1), (("^C", "stop"), -1), (("←", "history"), 1)]
     if recalled_block(state) != None:
-        return [("Enter run", 0), ("⌥↑ its run", 0), ("↑↓ older/newer", 1)]
+        return [(("Enter", "run"), 0), (("⌥↑", "its run"), 0), (("↑↓", "older/newer"), 1)]
     if state["prompt"]["line"]["chars"]:
-        return [("Enter run", -1), ("↑↓ recall", 1), ("^R search", 3), ("PgUp PgDn scroll", 5)]
-    return [("← history", -1), ("⌥↑ runs", 1), ("^R search", 3), ("PgUp PgDn scroll", 5)]
+        return [(("Enter", "run"), -1), (("↑↓", "recall"), 1), (("^R", "search"), 3), (("PgUp PgDn", "scroll"), 5)]
+    return [(("←", "history"), -1), (("⌥↑", "runs"), 1), (("^R", "search"), 3), (("PgUp PgDn", "scroll"), 5)]
 
 def foot_note(state: dict) -> tuple:
     """What the keys row says at its right end, `(text, role, short)`: the
@@ -852,7 +852,7 @@ def keys_row(state: dict, cols: int) -> str:
     """The keys row under the box and its notice: the keys for what has
     them (`foot_keys`, as many as fit, and `? keys` but where `?` types a
     character, `_question_mark_types`; each key in `hint.key`, its words
-    muted, `key_parts`), the note at its
+    muted, `label_parts`), the note at its
     right end (`foot_note`), cut to leave the keys their narrowest whole
     beside its shortest form (`ranked_min_width`, `note_room`: `stopping`
     after ^C); a warning only those the row never drops and
@@ -866,8 +866,7 @@ def keys_row(state: dict, cols: int) -> str:
     floor = tui_runs_list.floor_width(parts, with_help) if role == "warning" else tui_runs_list.ranked_min_width(parts, cols, with_help, tui_runs_list.note_room(short))
     tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning")
     room = max(0, cols - text_width(tag))
-    keys = tui_runs_list.fit_ranked(parts, room, with_help).rstrip(" ")
-    return _styled(tui_runs_list.key_parts(fit(keys, room)) + [(_c(role) if role else "", tag)], cols)
+    return _styled(tui_runs_list.fit_ranked(parts, room, with_help) + [(_c(role) if role else "", tag)], cols)
 
 def keys_screen(state: dict, cols: int, rows: int) -> list:
     """The keys' list (`?`, `PROMPT_HELP`, named as this machine's keyboard
@@ -894,12 +893,11 @@ def keys_screen(state: dict, cols: int, rows: int) -> list:
 
     # The keys row, the last note at its right end (a copy's), as the
     # prompt's own keys row has it.
-    keys = tui_runs_list.key_names(state, " ↑↓ PgUp PgDn scroll · any other key closes")
+    keys = tui_runs_list.labels_named(state, tui_runs_list.HELP_HINT)
     note, role, short = foot_note(state)
     floor = tui_runs_list.help_floor(keys, cols, note if role != "muted" else "", short, role == "warning")
     tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning") if role != "muted" else ""
-    hint = tui_runs_list.help_hint(keys, cols - text_width(tag))
-    return out + [_styled(tui_runs_list.key_parts(fit(hint, cols - text_width(tag))) + [(_c(role) if tag else "", tag)], cols)]
+    return out + [_styled(tui_runs_list.help_hint(keys, cols - text_width(tag)) + [(_c(role) if tag else "", tag)], cols)]
 
 def prompt_rows(state: dict, cols: int) -> list:
     """The prompt's rows, redrawn every frame at the foot of the main

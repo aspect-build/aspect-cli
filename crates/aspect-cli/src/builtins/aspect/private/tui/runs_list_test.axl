@@ -1571,7 +1571,7 @@ def _test_line_times(ctx):
     # it shows next. A run that never said its clock skips the time of
     # day, and shows a time of day asked for elsewhere as time since.
     def label(s):
-        said = [l.strip(" ") for l in tui_keys.keys_row(s, 300).split("·") if l.strip(" ").startswith("t ")]
+        said = [l.strip(" ") for l in _visible(tui_keys.keys_row(s, 300)).split("·") if l.strip(" ").startswith("t ")]
         return said[0] if said else None
 
     keyed = shown(live)
@@ -2386,7 +2386,7 @@ def _test_workspaces_screen(ctx):
     for c in "zz".elems():
         state["app"]["workspaces"]["text"] += c
     state["app"]["workspaces"]["listed"] = None
-    _eq("none listed: only the keys that act", tui_workspaces.keys_labels(state) if tui_workspaces.workspace_rows(state) == [] else None, [("/ filter", 4), ("→ history", -1), ("Esc clear", 2)])
+    _eq("none listed: only the keys that act", tui_workspaces.keys_labels(state) if tui_workspaces.workspace_rows(state) == [] else None, [(("/", "filter"), 4), (("→", "history"), -1), (("Esc", "clear"), 2)])
     state["app"]["workspaces"]["text"] = "oth"
     state["app"]["workspaces"]["listed"] = None
     _eq("Esc clears the filter first", (key(state, "esc", 10), state["app"]["workspaces"]["text"]), (None, ""))
@@ -2738,7 +2738,7 @@ def _test_copy_confirmed_at_any_width(ctx):
 
     # The row's narrowest whole leaves room for the note's shortest form
     # (`note_room`): a longer one costs the first two keys sooner.
-    parts = [("first one", 0), ("second", 1), ("third", 2), ("← out", -1)]
+    parts = [(("", "first one"), 0), (("", "second"), 1), (("", "third"), 2), (("←", "out"), -1)]
     room = tui_runs_list.note_room
     _eq("the note's room, its shortest form's", [room([]), room(["11 copied", "copied?"]), room(["stopping"]), room(["a much longer form"])], [n + gap for n in (tui_runs_list.MIN_NOTE, 7, 8, 18)])
     _eq("what the row keeps beside it", [tui_runs_list.ranked_min_width(parts, 40, True, n) for n in (room([]), room(["a much longer form"]))], [text_width(" first one · ← out · ? keys"), text_width(" ← out · ? keys")])

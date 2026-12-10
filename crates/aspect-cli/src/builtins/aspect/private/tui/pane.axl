@@ -684,18 +684,21 @@ def _block_lines(state: dict, at: int, block: dict, cols: int, rows) -> list:
         rows = list(rows if rows != None else block["lines"])
         if hinted:
             # Said whole, the row cut to leave it room.
-            hint = " · Enter view"
             if rows:
-                room = max(1, cols - text_width(hint))
+                hint = tui_runs_list.paint_parts(tui_runs_list.label_parts(_VIEW_HINT, lead = " · "))
+                room = max(1, cols - text_width(tui_runs_list.labels_text(_VIEW_HINT, lead = " · ")))
                 last = rows[-1] if text_width(_drawn(rows[-1])) <= room else _fit_row(rows[-1], room)
-                rows[-1] = last + _RESET + _c("muted") + hint + _RESET
+                rows[-1] = last + _RESET + hint
             else:
-                rows = [_c("muted") + hint.removeprefix(" · ") + _RESET]
+                rows = [tui_runs_list.paint_parts(tui_runs_list.label_parts(_VIEW_HINT, lead = ""))]
         out = [_input_row(block["input"], cols, selected)] + [_fit_row(r, cols) for r in rows]
     pane["fitted"] += len(out)
     if not block.get("live"):
         block["fit"] = (key, out)
     return out
+
+# What a block a run view opens from says it opens, after its last row.
+_VIEW_HINT = [("Enter", "view")]
 
 def _layout(state: dict) -> tuple:
     """`(spans, total)`: each block's `(at, first, sep, rows, height)` (its

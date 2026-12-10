@@ -771,12 +771,17 @@ pub const ICONS: [(&str, &str); 7] = [
     ("day", ""),
 ];
 
-/// The icon `theme` draws [`ICONS`]' `name` with: its `icons` entry (`""`
+/// The icon `theme` draws [`ICONS`]' `name` with ([`icon_over`]).
+pub fn theme_icon<'t>(theme: &'t aspect_theme::Theme, name: &str) -> Option<&'t str> {
+    icon_over(&theme.icons, name)
+}
+
+/// [`ICONS`]' `name` as `icons` (a theme's) draw it: its entry (`""`
 /// where it hides the icon), else the built-in one. `None` for a name
 /// [`ICONS`] doesn't hold.
-pub fn theme_icon<'t>(theme: &'t aspect_theme::Theme, name: &str) -> Option<&'t str> {
+fn icon_over<'t>(icons: &'t BTreeMap<String, String>, name: &str) -> Option<&'t str> {
     let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
-    Some(theme.icons.get(name).map_or(*builtin, String::as_str))
+    Some(icons.get(name).map_or(*builtin, String::as_str))
 }
 
 /// The prefix of a theme icon that replaces a phase's declared emoji:
@@ -1460,13 +1465,7 @@ impl Console {
     /// (`""` where it hides the icon), else the built-in one; `None` for a
     /// name [`ICONS`] doesn't hold. Whether it shows is the caller's.
     fn named_icon(&self, name: &str) -> Option<&str> {
-        let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
-        Some(
-            self.icons_and_marks
-                .icons
-                .get(name)
-                .map_or(*builtin, String::as_str),
-        )
+        icon_over(&self.icons_and_marks.icons, name)
     }
 
     /// The emoji a phase whose id is `id` shows: the theme's `phase.<id>`
