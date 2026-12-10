@@ -21,7 +21,7 @@ files that suit any background.
 | `colorblind` | `colorblind-dark`, `colorblind-light` | protanopia and deuteranopia: Okabe-Ito hues, no red-green pair |
 | `ansi` | `ansi` | the terminal's own 16 colours everywhere |
 | `mono` | `mono` | bold, underline and reverse only. The full-screen console uses it under `NO_COLOR` |
-| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
+| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, and in the full-screen console a tree [logo](#logo), a holly top bar, a pine prompt box, gold keys and a ❄ on each day's divider, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
 
 The files are in `crates/aspect-theme/themes/`.
 
@@ -249,7 +249,7 @@ value has one warning.
 | `prompt.border` | the full-screen console's prompt box, and the `?` keys list drawn in the same box: `@muted` |
 | `pane.border` | the boxes of the full-screen console's screens: the run view's panes (the Actions and Results panes at its top, and the pane its tabs show), History's and Workspaces' lists, the run view's `?` list, and a scrollbar's track; the top edge of the box that has the keys (the tabs' pane, History's and Workspaces' lists, a `?` list) is `accent`: `@border` |
 | `hint.key` | the keys in a full-screen keys row (`Enter` of `Enter run`, `^R` of `^R search`), their words staying `muted`: `@muted` |
-| `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every theme, so it reads as a bar on any background |
+| `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every built-in theme but christmas (a holly band with cream text), so it reads as a bar on any background |
 | `active` | a toggle that is on, the current search match (reverse, without bold) |
 | `chosen` | the shown tab and the chosen row of a list (History, Workspaces, Failures): a blue-grey background, the text in its own colours; reverse where no background colour can be drawn |
 | `cursor` | the prompt's cursor: a grey background under the character, dimmer than reverse video; reverse where no background colour can be drawn |

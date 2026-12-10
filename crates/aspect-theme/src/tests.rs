@@ -123,8 +123,9 @@ fn every_builtin_loads_clean_and_resolves_every_role() {
 
 /// The console layout's roles and the full-screen console's
 /// `prompt.border`, `hint.key` and `pane.border` default by reference, so
-/// every built-in theme draws each as the role it names, and `task` and
-/// `phase` as a bold accent.
+/// every built-in theme draws each as the role it names (but christmas,
+/// which sets `prompt.border` and `hint.key`), and `task` and `phase` as a
+/// bold accent.
 #[test]
 fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
     for name in builtin_names() {
@@ -147,6 +148,11 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 ("hint.key", "muted"),
                 ("pane.border", "border"),
             ] {
+                if theme.family.as_deref() == Some("christmas")
+                    && matches!(role, "prompt.border" | "hint.key")
+                {
+                    continue;
+                }
                 assert_eq!(
                     params(&theme, role, d),
                     params(&theme, like, d),
@@ -408,8 +414,38 @@ fn the_christmas_family() {
             t.name
         );
         assert_eq!(t.icons.get("phase.build").map(String::as_str), Some("🧸"));
+        assert_eq!(t.icons.get("day").map(String::as_str), Some("❄"));
+        // The full-screen console: a holly band with cream text (a reversed
+        // bar at 16 colours), gold keys and a gold cursor, a tree logo.
+        assert_eq!(
+            params(t, "status_bar", 24),
+            "1;38;2;255;243;214;48;2;23;74;44",
+            "{}",
+            t.name
+        );
+        assert_eq!(params(t, "status_bar", 16), "1;7", "{}", t.name);
+        assert_eq!(params(t, "hint.key", 24), params(t, "accent", 24));
+        let logo = t.logo.as_ref().expect("a logo");
+        assert_eq!(
+            (
+                logo.rows.len(),
+                logo.name_row,
+                logo.link_rows,
+                logo.tagline.as_str()
+            ),
+            (4, 0, [2, 3], "Happy holidays from Aspect")
+        );
+        assert!(logo.rows[0].contains('✦'), "{}", t.name);
     }
     assert_eq!((&dark.icons, &dark.marks), (&light.icons, &light.marks));
+    assert_eq!(
+        dark.logo.as_ref().unwrap().rows,
+        light.logo.as_ref().unwrap().rows
+    );
+    assert_eq!(params(&dark, "prompt.border", 24), "38;2;46;155;87");
+    assert_eq!(params(&light, "prompt.border", 24), "38;2;20;113;58");
+    assert_eq!(params(&dark, "input", 24), "48;2;30;51;38");
+    assert_eq!(params(&light, "input", 24), "48;2;227;238;230");
     assert_eq!(params(&dark, "accent", 24), "38;2;255;210;94");
     assert_eq!(
         params(&dark, "verdict.success", 24),

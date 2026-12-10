@@ -3417,3 +3417,46 @@ theme_logo_tests = task(
     group = ["dev"],
     implementation = _theme_logo_impl,
 )
+
+def _christmas_impl(ctx: TaskContext) -> int:
+    """The christmas theme in the full-screen console, each variant: a
+    holly title bar with cream text; the tree logo in its colours (a gold
+    star, pine needles) with its tagline on the welcome card; the prompt's
+    box in pine; each key in the keys row in gold, its words muted; a ❄
+    before the date on a day's divider. Its own task, as it pins the run's
+    theme."""
+    drawn = tui_pane.testonly_drawn
+    reset = term_text.RESET
+    holly_bar = "\x1b[1;38;2;255;243;214;48;2;23;74;44m"
+    for variant, pine, star in [("christmas-dark", "\x1b[38;2;46;155;87m", "\x1b[1;38;2;255;210;94m"), ("christmas-light", "\x1b[38;2;20;113;58m", "\x1b[1;38;2;154;108;0m")]:
+        theme.testonly_pin(variant, depth = 24)
+        st = _pane_state(ctx, [])
+        st["browser"] = new_browser(_history([]), workspace = "/ws")
+        st["cli_version"] = "2026.50.1"
+        tui_pane.add_history(st)
+        rows = tui_pane.pane_rows(st, 80, 30)
+        _eq(variant + ": the holly bar", (term_text.c("status_bar"), tui_pane.title_bar(st, 80).startswith(holly_bar + " aspect ")), (holly_bar, True))
+        _eq(variant + ": the tree, the name and the tagline", [drawn(r).rstrip() for r in rows[2:6]], [
+            "     ✦       Aspect CLI  v2026.50.1",
+            "   ▗▟█▙▖     Happy holidays from Aspect",
+            "  ▗▟███▙▖    Docs    aspect.build/go/cli",
+            "  ▀▀▀█▀▀▀    GitHub  github.com/aspect-build/aspect-cli",
+        ])
+        _eq(variant + ": the star gold, the needles pine", ((star + "✦" + reset) in rows[2], (pine + "▟█▙" + reset) in rows[3]), (True, True))
+        _eq(variant + ": the tagline muted", (term_text.c("muted") + "Happy holidays from Aspect" + reset) in rows[3], True)
+        box = tui_prompt.prompt_rows(st, 80)
+        _eq(variant + ": the prompt's box in pine", (term_text.c("prompt.border"), box[0].startswith(pine + "╭"), box[2].startswith(pine + "╰")), (pine, True, True))
+        gold = term_text.c("hint.key")
+        _eq(variant + ": the keys gold, the words muted", (gold == term_text.c("accent"), (gold + "^R" + reset + term_text.c("muted") + " search · ") in box[-1]), (True, True))
+        _eq(variant + ": a ❄ before the day", _visible(tui_earlier_runs.divider("Wed Dec 9", 30)), "── ❄ Wed Dec 9 " + "─" * 15)
+    print("runs_list_test.axl christmas: OK")
+    return 0
+
+theme_christmas_tests = task(
+    summary = "Run the tests of the christmas theme in the full-screen console.",
+    kind = "test-theme-christmas",
+    group = ["dev"],
+    implementation = _christmas_impl,
+    # Pinned to full so a coding agent's run still draws the theme's icons.
+    console_template_preset = pinned("full"),
+)
