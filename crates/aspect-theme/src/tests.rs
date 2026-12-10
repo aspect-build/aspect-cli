@@ -124,8 +124,7 @@ fn every_builtin_loads_clean_and_resolves_every_role() {
 /// The console layout's roles and the full-screen console's
 /// `prompt.border`, `hint.key` and `pane.border` default by reference, so
 /// every built-in theme draws each as the role it names (but christmas,
-/// which sets `prompt.border` and `hint.key`), and `task` and `phase` as a
-/// bold accent.
+/// which sets all three), and `task` and `phase` as a bold accent.
 #[test]
 fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
     for name in builtin_names() {
@@ -149,7 +148,7 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 ("pane.border", "border"),
             ] {
                 if theme.family.as_deref() == Some("christmas")
-                    && matches!(role, "prompt.border" | "hint.key")
+                    && matches!(role, "prompt.border" | "hint.key" | "pane.border")
                 {
                     continue;
                 }
@@ -432,6 +431,25 @@ fn the_christmas_family() {
             t.name
         );
         assert_eq!(params(t, "hint.key", 24), params(t, "accent", 24));
+        // The panes' borders are the prompt box's pine, a green at 256 too,
+        // never one of the cube's or the ramp's greys.
+        for d in [24, 256, 16] {
+            assert_eq!(
+                params(t, "pane.border", d),
+                params(t, "prompt.border", d),
+                "{} at {d}",
+                t.name
+            );
+        }
+        let index: u8 = params(t, "pane.border", 256)
+            .strip_prefix("38;5;")
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        assert!(
+            index < 232 && ![16, 59, 102, 145, 188, 231].contains(&index),
+            "{}: {index}",
+            t.name
+        );
         let logo = t.logo.as_ref().expect("a logo");
         assert_eq!(
             (

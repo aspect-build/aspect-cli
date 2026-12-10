@@ -3422,9 +3422,9 @@ def _christmas_impl(ctx: TaskContext) -> int:
     """The christmas theme in the full-screen console, each variant: a
     holly title bar with cream text; the tree logo in its colours (a gold
     star, pine needles) with its tagline on the welcome card; the prompt's
-    box in pine; each key in the keys row in gold, its words muted; a ❄
-    before the date on a day's divider. Its own task, as it pins the run's
-    theme."""
+    box and the run view's panes in pine; each key in the keys row in
+    gold, its words muted; a ❄ before the date on a day's divider. Its own
+    task, as it pins the run's theme."""
     drawn = tui_pane.testonly_drawn
     reset = term_text.RESET
     holly_bar = "\x1b[1;38;2;255;243;214;48;2;23;74;44m"
@@ -3449,6 +3449,8 @@ def _christmas_impl(ctx: TaskContext) -> int:
         gold = term_text.c("hint.key")
         _eq(variant + ": the keys gold, the words muted", (gold == term_text.c("accent"), (gold + "^R" + reset + term_text.c("muted") + " search · ") in box[-1]), (True, True))
         _eq(variant + ": a ❄ before the day", _visible(tui_earlier_runs.divider("Wed Dec 9", 30)), "── ❄ Wed Dec 9 " + "─" * 15)
+        view = tui_render.render(_screen(ctx, ["line %d" % i for i in range(200)]), 100, 30).rows
+        _eq(variant + ": the run view's panes in pine", (term_text.c("pane.border"), any([(pine + "│") in r for r in view]), any([(pine + "└") in r for r in view])), (pine, True, True))
     print("runs_list_test.axl christmas: OK")
     return 0
 

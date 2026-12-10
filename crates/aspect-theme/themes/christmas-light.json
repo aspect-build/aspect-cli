@@ -1,7 +1,7 @@
 {
   "name": "christmas-light",
   "family": "christmas",
-  "description": "A festive family's light variant: the dark one's gold, holly, tangerine and cranberry deepened to 4.5:1 or better on white, the gold toward olive so headings never read as warnings; the same icons, verdict marks and full-screen look, its tree and prompt box in deeper pine.",
+  "description": "A festive family's light variant: the dark one's gold, holly, tangerine and cranberry deepened to 4.5:1 or better on white, the gold toward olive so headings never read as warnings; the same icons, verdict marks and full-screen look, its tree, prompt box and pane borders in deeper pine.",
   "appearance": "light",
   "extends": "aspect-light",
   "show_icons": true,
@@ -22,6 +22,7 @@
     "input": { "bg": "#e3eee6", "16": { "bold": true } },
     "cursor": { "fg": "#ffffff", "bg": "@accent", "16": { "reverse": true } },
     "prompt.border": "#14713a",
+    "pane.border": "#14713a",
     "hint.key": "@accent",
     "muted": {
       "rgb": "#526070",

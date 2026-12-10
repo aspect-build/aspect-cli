@@ -1,7 +1,7 @@
 {
   "name": "christmas-dark",
   "family": "christmas",
-  "description": "A festive family's dark variant: star gold for Aspect's voice, holly green, tangerine and cranberry for outcomes, frost for routine text; festive icons and verdict marks shown under every layout but `agent`'s; in the full-screen console a tree logo, a holly top bar, a pine prompt box, gold keys and a snowflake on each day's divider.",
+  "description": "A festive family's dark variant: star gold for Aspect's voice, holly green, tangerine and cranberry for outcomes, frost for routine text; festive icons and verdict marks shown under every layout but `agent`'s; in the full-screen console a tree logo, a holly top bar, a pine prompt box and pane borders, gold keys and a snowflake on each day's divider.",
   "appearance": "dark",
   "extends": "aspect-dark",
   "show_icons": true,
@@ -22,6 +22,7 @@
     "input": { "bg": { "rgb": "#1e3326", "256": 237 }, "16": { "bold": true } },
     "cursor": { "fg": "#000000", "bg": "@accent", "16": { "reverse": true } },
     "prompt.border": "#2e9b57",
+    "pane.border": "#2e9b57",
     "hint.key": "@accent",
     "muted": {
       "rgb": "#a9b7c6",
