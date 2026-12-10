@@ -28,10 +28,10 @@
 //!
 //! A theme is `{name, family, description, appearance, extends,
 //! syntax_theme, bazel_colors, follow_terminal, roles, icons, marks,
-//! show_icons}`. A theme without `extends` extends the hidden `_base`. A
+//! show_icons, logo}`. A theme without `extends` extends the hidden `_base`. A
 //! role in a child replaces the parent's whole role; `bazel_colors`,
-//! `follow_terminal`, `syntax_theme` and `show_icons` inherit unless the
-//! child sets them, and `icons` and `marks` inherit name by name. A role
+//! `follow_terminal`, `syntax_theme`, `show_icons` and `logo` inherit unless
+//! the child sets them, and `icons` and `marks` inherit name by name. A role
 //! value is a colour (the foreground), a style
 //! object (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `reverse`, each
 //! true, false or `"hyperlinks"`; `sgr`; and `16`, the style used at 16
@@ -41,7 +41,8 @@
 //! "ansi"}` by depth, `ansi` being the value when following the terminal.
 //! `icons` and `marks` map names to the text the console draws for them
 //! ([`Theme::icons`], [`Theme::marks`]); which names mean something is the
-//! console's to say.
+//! console's to say. `logo` is art for the full-screen console's welcome
+//! card ([`Logo`]).
 //!
 //! Nothing here fails over a theme: a value that does not parse, refers to a
 //! role that does not exist or ends in a reference cycle is reported in
@@ -55,9 +56,11 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 mod colour;
+mod logo;
 mod spec;
 
 pub use colour::{ANSI_NAMES, Colour, Depth, nearest16, nearest256, rgb256};
+pub use logo::Logo;
 use spec::{Attr, ColourSpec, RoleSpec, StyleSpec};
 
 /// The built-in themes, `_base` first, as `(name, JSON)`.
@@ -265,6 +268,9 @@ pub struct Theme {
     /// Whether the console shows [`Theme::icons`] under its layouts without
     /// emoji too, not only under `emoji`.
     pub show_icons: bool,
+    /// The full-screen console's welcome card's art, None for the Aspect
+    /// mark.
+    pub logo: Option<Logo>,
     roles: BTreeMap<String, RoleSpec>,
     /// What was wrong with the theme and its parents, each fixed by falling
     /// back to the parent's value.
@@ -485,6 +491,7 @@ impl Library {
                     | "icons"
                     | "marks"
                     | "show_icons"
+                    | "logo"
             ) {
                 warnings.push(format!("theme {name:?}: unknown key {key:?}"));
             }
@@ -606,6 +613,27 @@ impl Library {
                 inherited_show_icons
             }
         };
+        let inherited_logo = parent.as_ref().and_then(|p| p.logo.clone());
+        let logo = match def.get("logo") {
+            None => inherited_logo,
+            Some(Value::Null) => None,
+            Some(value) => {
+                let parsed = Logo::parse(value, &roles);
+                for warning in parsed.warnings {
+                    warnings.push(format!("theme {name:?}: \"logo\" {warning}"));
+                }
+                parsed.logo.map(Some).unwrap_or_else(|faults| {
+                    let kept = match inherited_logo {
+                        Some(_) => "its parent's",
+                        None => "the Aspect mark",
+                    };
+                    for fault in faults {
+                        warnings.push(format!("theme {name:?}: \"logo\" {fault}; it draws {kept}"));
+                    }
+                    inherited_logo
+                })
+            }
+        };
         Theme {
             name: text("name").unwrap_or_else(|| name.to_string()),
             family: text("family"),
@@ -620,6 +648,7 @@ impl Library {
             icons,
             marks,
             show_icons,
+            logo,
             roles,
             warnings: Vec::new(),
         }
@@ -680,10 +709,10 @@ impl Library {
     }
 }
 
-/// An icon's text, or with `mark` a mark's, `value`: a string with no
-/// control character, which would break the console's line or a log group's
-/// title, nor a bidirectional formatting character, which would reorder the
-/// text after it unseen. A mark is one word besides, never empty or holding
+/// An icon's text (a logo's row and tagline too), or with `mark` a mark's,
+/// `value`: a string with no control character, which would break the
+/// console's line or a log group's title, nor a bidirectional formatting
+/// character, which would reorder the text after it unseen. A mark is one word besides, never empty or holding
 /// a space: it leads a line as `<mark> <words>`, which readers split at the
 /// first space, and has a visible character: not only zero-width ones,
 /// joiners, selectors, combining marks or blank-looking fillers (`U+2800`).
@@ -1524,6 +1553,8 @@ pub struct Palette {
     theme: Theme,
     target: Target,
     entries: BTreeMap<String, Entry>,
+    /// The theme's logo's rows drawn at this depth ([`Palette::logo`]).
+    logo: Option<Vec<String>>,
 }
 
 impl Palette {
@@ -1537,10 +1568,12 @@ impl Palette {
                 (role.to_string(), Entry::of(style, depth))
             })
             .collect();
+        let logo = theme.logo.as_ref().map(|l| l.styled(&theme.roles, target));
         Palette {
             theme,
             target,
             entries,
+            logo,
         }
     }
 
@@ -1623,6 +1656,12 @@ impl Palette {
     /// `role`'s style, None for a role the theme does not have.
     pub fn style(&self, role: &str) -> Option<&Style> {
         self.entries.get(role).map(|e| &e.style)
+    }
+
+    /// The theme's logo's rows drawn at this depth ([`Logo::styled`]),
+    /// plain where the palette writes no SGR; None for a theme with none.
+    pub fn logo(&self) -> Option<&[String]> {
+        self.logo.as_deref()
     }
 }
 

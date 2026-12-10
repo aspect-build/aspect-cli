@@ -219,6 +219,36 @@ fn theme_methods(registry: &mut MethodsBuilder) {
         Ok(eval.heap().alloc(info))
     }
 
+    /// The theme's logo for the full-screen console's welcome card, or None
+    /// for a theme with none, or a run a coding agent starts: `drawn`, its
+    /// rows each in its paint's colours where `stream` takes colour, else
+    /// as `rows`; `rows`, the art unstyled, as the theme file has it;
+    /// `name_row`, the row the name and version sit beside; `link_rows`,
+    /// the two the links do; `tagline`, `""` for none.
+    fn logo<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let palette = env.theme.get();
+        let Some(logo) = palette.theme().logo.as_ref() else {
+            return Ok(Value::new_none());
+        };
+        let drawn = match gated(env, stream)? {
+            true => palette.logo().map(<[String]>::to_vec).unwrap_or_default(),
+            false => logo.rows.clone(),
+        };
+        let out = serde_json::json!({
+            "drawn": drawn,
+            "rows": logo.rows,
+            "name_row": logo.name_row,
+            "link_rows": logo.link_rows,
+            "tagline": logo.tagline,
+        });
+        Ok(eval.heap().alloc(out))
+    }
+
     /// Pin the run's theme to `name` (a family takes its `appearance`
     /// variant) at `depth` (24, 256 or 16), its background known: for a test
     /// that asserts the escapes, icons or marks a theme draws, whatever the
@@ -507,6 +537,7 @@ def config(ctx):
         "extends": "aspect-dark",
         "show_icons": True,
         "icons": {"phase.build": "🧸", "day": "☀", "fix": ""},
+        "logo": {"rows": ["a", "b", "c"], "paint": ["x", " ", " "], "colors": {"x": "red"}, "name_row": 0, "link_rows": [1, 2]},
         "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
     })
     ctx.theme.select(name = "festive")
@@ -544,7 +575,7 @@ def _impl(ctx):
 
     /// A run a coding agent starts draws the built-in marks whatever its
     /// theme: `theme.mark` and `ctx.console.mark` agree on `✗`, where a
-    /// person's run of the same theme draws its `🪨`.
+    /// person's run of the same theme draws its `🪨`; and no logo.
     #[test]
     fn a_coding_agents_run_keeps_the_built_in_marks() {
         let body = |want: &str| {
@@ -553,13 +584,16 @@ def _impl(ctx):
 load("@std//theme.axl", "theme")
 
 def _impl(ctx):
-    got = [theme.mark("failed"), ctx.std.theme.info()["marks"].get("failed", ""), theme.info()["show_icons"]]
+    got = [theme.mark("failed"), ctx.std.theme.info()["marks"].get("failed", ""), theme.info()["show_icons"], theme.logo() != None]
     want = [{want}]"#
             )
         };
         let colour = ("CLICOLOR_FORCE", "1");
-        check_festive(&body(r#""🪨", "🪨", True"#), &[colour]);
-        check_festive(&body(r#""✗", "", False"#), &[colour, ("CLAUDECODE", "1")]);
+        check_festive(&body(r#""🪨", "🪨", True, True"#), &[colour]);
+        check_festive(
+            &body(r#""✗", "", False, False"#),
+            &[colour, ("CLAUDECODE", "1")],
+        );
     }
 
     /// `theme.icon` is the run's theme's icon where it sets one (`""` where
@@ -601,6 +635,28 @@ def _impl(ctx):
         assert!(
             err.contains(r#"theme.icon: unknown icon "lnt"; did you mean "lint"?"#),
             "{err}"
+        );
+    }
+
+    /// `theme.logo` is None for a theme with none; for one with a logo, its
+    /// rows painted where the stream takes colour (`True`), plain where it
+    /// does not (`False`), and its rows, `name_row`, `link_rows` and
+    /// tagline.
+    #[test]
+    fn logo_is_the_themes_logo() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    none = theme.logo(stream = True)
+    logo = {"rows": ["ab", "cd", "ef", "gh"], "paint": ["x ", "  ", "  ", "  "], "colors": {"x": "#ff0000"}, "name_row": 1, "link_rows": [0, 2], "tagline": "hi"}
+    theme.testonly_pin("mine", themes = {"mine": {"extends": "aspect-dark", "logo": logo}})
+    drawn = theme.logo(stream = True)
+    got = [none, drawn["drawn"], theme.logo(stream = False)["drawn"], drawn["rows"], drawn["name_row"], drawn["link_rows"], drawn["tagline"]]
+    want = [None, ["\x1b[38;5;196ma\x1b[0mb", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], 1, [0, 2], "hi"]"##,
+            false,
+            DARK_CI,
         );
     }
 

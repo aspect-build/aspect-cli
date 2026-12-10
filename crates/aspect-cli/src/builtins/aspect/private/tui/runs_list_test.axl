@@ -3338,3 +3338,83 @@ theme_marks_agent_tests = task(
     implementation = _theme_marks_agent_impl,
     console_template_preset = pinned("agent"),
 )
+
+# A theme of the suite's own with a logo of five rows, a tagline and three
+# paint colours: a role reference made bold, a colour and another.
+_PEAK = {"peak": {
+    "extends": "aspect-dark",
+    "logo": {
+        "rows": ["  .  ", "  *  ", " *** ", "*****", "  #  "],
+        "paint": ["  s  ", "  s  ", " ggg ", "ggggg", "  t  "],
+        "colors": {"s": {"fg": "@accent", "bold": True}, "g": "#2e8b57", "t": "#8b5a2b"},
+        "name_row": 0,
+        "link_rows": [3, 4],
+        "tagline": "Hello from the test theme",
+    },
+}}
+
+def _theme_logo_impl(ctx: TaskContext) -> int:
+    """The welcome card draws the theme's logo in place of the Aspect mark:
+    under a built-in theme, the Aspect mark in the accent, byte for byte,
+    and `theme.logo` None; under a theme with a logo, its rows in their
+    paint's colours (plain where the stream takes no colour), the name
+    beside its `name_row`, the links beside its `link_rows`, its tagline
+    (muted) beside the first row left free where it fits whole, and the
+    card's two-line form below the logo's rows and
+    `_CARD_ROWS_PAST_MARK`. Its own task, as it pins the run's theme."""
+    drawn = tui_pane.testonly_drawn
+    reset = term_text.RESET
+
+    def launched():
+        st = _pane_state(ctx, [])
+        st["browser"] = new_browser(_history([]), workspace = "/ws")
+        st["cli_version"] = "2026.48.3"
+        tui_pane.add_history(st)
+        st["main_pane"]["card_rows"] = 30
+        return st
+
+    theme.testonly_pin("aspect-dark")
+    _eq("a built-in theme: no logo", theme.logo(stream = True), None)
+    lines = tui_pane.testonly_card_lines(launched(), 80)
+    _eq("a built-in theme: the Aspect mark in the accent", lines[1].startswith(" " + _role("accent") + "  ▗███▖  " + reset + "   "), True)
+    _eq("a built-in theme: the mark's rows", [drawn(r).rstrip() for r in lines], [
+        "",
+        "   ▗███▖     Aspect CLI  v2026.48.3",
+        "  ▖▜█▘▄▄▄",
+        " ▟█▖▘ ▝██▙   Docs    aspect.build/go/cli",
+        " ▝███▛▟██▘   GitHub  github.com/aspect-build/aspect-cli",
+    ])
+
+    theme.testonly_pin("peak", themes = _PEAK)
+    logo = theme.logo(stream = True)
+    star = _role("heading")
+    pine = "\x1b[38;5;29m"
+    _eq("theme.logo: the rows painted, a run of a colour at a time", logo["drawn"][:4], ["  " + star + "." + reset + "  ", "  " + star + "*" + reset + "  ", " " + pine + "***" + reset + " ", pine + "*****" + reset])
+    _eq("theme.logo: the rest", (logo["rows"], logo["name_row"], logo["link_rows"], logo["tagline"]), (_PEAK["peak"]["logo"]["rows"], 0, [3, 4], "Hello from the test theme"))
+    _eq("theme.logo: unstyled where the stream takes no colour", theme.logo(stream = False)["drawn"], logo["rows"])
+    st = launched()
+    full = tui_pane.testonly_card_lines(st, 80)
+    _eq("the full card beside the logo, the tagline in the free row", [drawn(r).rstrip() for r in full], [
+        "",
+        "   .     Aspect CLI  v2026.48.3",
+        "   *     Hello from the test theme",
+        "  ***",
+        " *****   Docs    aspect.build/go/cli",
+        "   #     GitHub  github.com/aspect-build/aspect-cli",
+    ])
+    _eq("the logo's own colours, the tagline muted", (full[3].startswith(" " + logo["drawn"][2]), (_role("muted") + "Hello from the test theme" + reset) in full[2]), (True, True))
+    _eq("40 columns: the links as words, the tagline whole in the same row, the second link's row left empty", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 40)][2:6], ["   *     Hello from the test theme", "  ***", " *****   Docs · GitHub", "   #"])
+    _eq("33 columns: no room for the tagline whole, none", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 33)][2], "   *")
+    st["main_pane"]["card_rows"] = 12
+    _eq("12 rows: fewer than the logo's 5 and 8, two lines", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 80)], ["", " Aspect CLI  v2026.48.3", " Docs · GitHub"])
+    st["main_pane"]["card_rows"] = 13
+    _eq("13 rows: the logo", len(tui_pane.testonly_card_lines(st, 80)), 6)
+    print("runs_list_test.axl theme logo: OK")
+    return 0
+
+theme_logo_tests = task(
+    summary = "Run the tests of a theme's logo on the TUI's welcome card.",
+    kind = "test-theme-logo",
+    group = ["dev"],
+    implementation = _theme_logo_impl,
+)

@@ -92,7 +92,8 @@ pub struct Inputs {
     /// where nothing surer says.
     learnt: Option<Appearance>,
     /// Whether a coding agent runs the process ([`crate::agent::detected`]):
-    /// its theme then draws the console's built-in icons and marks.
+    /// its theme then draws the console's built-in icons and marks, and no
+    /// logo.
     coding_agent: bool,
 }
 
@@ -529,6 +530,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         theme.icons.clear();
         theme.marks.clear();
         theme.show_icons = false;
+        theme.logo = None;
     }
     let depth = match color_depth.flatten() {
         Some(explicit) => explicit,
