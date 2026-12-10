@@ -228,9 +228,8 @@ task's own section leads with its icon; on Buildkite its header leads with `:asp
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
 under every other preset: `task` (🎬, the task's header, which takes it
-after its `▸` where icons show; `:aspect:` where `emoji`'s header titles a
-Buildkite section, unless the theme sets the icon), `lint` (🧹, the
-linters that ran), `release`
+after its `▸` where icons show), `lint` (🧹, the linters that ran),
+`release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed), `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails. `ctx.console.mark(verdict)` is the

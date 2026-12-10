@@ -343,7 +343,7 @@ next to its colours:
 
 | Key | Names | Default | Used for |
 |---|---|---|---|
-| `icons` | `task` | 🎬 (`:aspect:` as `emoji`'s Buildkite header title) | the task's header, after its `▸` (`▸ 🎬 Running <task>`), and `emoji`'s Buildkite header title in place of `:aspect:` (`--- 🎄 Running <task>`) |
+| `icons` | `task` | 🎬 | the task's header, after its `▸` (`▸ 🎬 Running <task>`), and `emoji`'s Buildkite header title in place of `:aspect:` (`--- 🎄 Running <task>`) |
 | `icons` | `lint`, `release`, `dependency`, `fix`, `reproduce` | 🧹, 📦, 📐, 🛠️, 🔁 | the icon a task's own line leads with (`ctx.console.icon`): the linters that ran, a release's details, a dependency added, the commands that fix what failed, the commands that reproduce the run |
 | `icons` | `phase.<id>`, such as `phase.setup`, `phase.build`, `phase.test` | the phase's own emoji (`Phase(emoji = …)`: 🔧 Setup, 🔨 Build, 🧪 Test) | the phase whose id is `<id>`, and a retry of it (`build_retry_2`) that has no icon of its own: its heading and log group title, and its row in the verdict's phase breakdown |
 | `marks` | `passed`, `flagged`, `failed`, `cancelled` | `✓`, `✓` (the passed mark), `✗`, `■` | the verdict line, the outcome's log group title (`+++ ✓ Passed` on Buildkite), `ctx.console.mark` and `theme.mark`, and the lines that use them: a finding, gazelle's clean line, the failure summary, `aspect history info` and the full-screen console. Not in a run a coding agent starts, nor under the `agent` layout: they keep `✓`, `✗` and `■`, which an agent reads |

@@ -804,8 +804,7 @@ A task's own lines follow the preset the run renders with through two more
 `ctx.console` members. `ctx.console.icon(name)` is a named icon and a space
 under `emoji`, and `""` under every other preset, so a line reads the same
 less its icon. The names are `task` (🎬, the task's header, which takes
-it after its `▸` where icons show; `:aspect:` where `emoji`'s header
-titles a Buildkite section), `lint` (🧹, the linters that ran), `release`
+it after its `▸` where icons show), `lint` (🧹, the linters that ran), `release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed) and `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails, naming the near miss.

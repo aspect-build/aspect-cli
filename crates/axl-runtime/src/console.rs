@@ -1428,14 +1428,9 @@ impl Console {
     /// `ctx.console.icon(name)`: the theme's icon of that name, else
     /// [`ICONS`]', and a space where this console shows icons
     /// ([`Console::shows_icons`]); `""` where it does not, or for an icon
-    /// the theme hides with `""`. `task` is the icon the task's header
-    /// draws: `:aspect:` where `emoji`'s titles a Buildkite section and the
-    /// theme sets none ([`Console::titles_header_with_logo`]). An error
-    /// naming the near miss for a name [`ICONS`] doesn't hold.
+    /// the theme hides with `""`. An error naming the near miss for a name
+    /// [`ICONS`] doesn't hold.
     pub fn icon(&self, name: &str) -> Result<String, String> {
-        if name == "task" && self.titles_header_with_logo() {
-            return Ok(concat!(aspect_logo!(), " ").to_owned());
-        }
         let Some(icon) = self.named_icon(name) else {
             return Err(format!(
                 "unknown icon {name:?}{} (known: {})",
@@ -1448,15 +1443,6 @@ impl Console {
         } else {
             String::new()
         })
-    }
-
-    /// Whether the task's icon here is the Aspect logo's shortcode, as
-    /// `emoji`'s header draws it: under `emoji` where Buildkite sections
-    /// open, the header titling one, and the theme sets no `task` icon.
-    fn titles_header_with_logo(&self) -> bool {
-        self.preset.name == EMOJI.name
-            && self.buildkite_groups()
-            && !self.icons_and_marks.icons.contains_key("task")
     }
 
     /// The icon of [`ICONS`]' `name` as the theme draws it: its `icons` entry
@@ -2934,7 +2920,7 @@ mod tests {
     /// `emoji`'s Buildkite title leads with `:aspect:` unless the theme
     /// sets the icon, the one header with the logo: `full`'s Buildkite
     /// title with `show_icons` takes 🎬. `ctx.console.icon("task")` is the
-    /// icon the header draws.
+    /// theme's icon or 🎬 wherever icons show, never `:aspect:`.
     #[test]
     fn the_task_header_takes_its_icon_where_icons_show() {
         let plain = |line: String| {
@@ -2960,15 +2946,8 @@ mod tests {
             ("full", &hidden, "▸ ", "▸ ", "", ""),
             ("compact", &tree, "", "▸ 🎄 ", "🎄 ", "🎄 "),
             ("agent", &tree, "", "▸ ", "", ""),
-            (
-                "emoji",
-                &plain_theme,
-                "▸ 🎬 ",
-                ":aspect: ",
-                "🎬 ",
-                ":aspect: ",
-            ),
-            ("emoji", &shown, "▸ 🎬 ", ":aspect: ", "🎬 ", ":aspect: "),
+            ("emoji", &plain_theme, "▸ 🎬 ", ":aspect: ", "🎬 ", "🎬 "),
+            ("emoji", &shown, "▸ 🎬 ", ":aspect: ", "🎬 ", "🎬 "),
             ("emoji", &tree, "▸ 🎄 ", "🎄 ", "🎄 ", "🎄 "),
             ("emoji", &hidden, "▸ ", "", "", ""),
         ];

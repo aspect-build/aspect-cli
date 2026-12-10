@@ -501,8 +501,7 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     /// ```
     ///
-    /// Names: `task` (🎬, the task's header; `:aspect:` where `emoji`'s
-    /// header titles a Buildkite section), `lint` (🧹, the linters that ran),
+    /// Names: `task` (🎬, the task's header), `lint` (🧹, the linters that ran),
     /// `release` (📦, a release's details), `dependency` (📐, a dependency
     /// added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
     /// commands that reproduce the run). The theme's `icons` replace them by
