@@ -522,20 +522,29 @@ the Aspect mark:
 ▸ Running build task
 ```
 
-It prints where the banner does (a terminal, or a CI host the CLI knows,
-unless `ASPECT_CLI_NO_BANNER` is set), under the `full` and `emoji`
-layouts, once a process: a later task in the same run prints the line.
-Anything else keeps the line, or no banner where the layout prints none:
-the `answer`, `compact`, `agent` and `bare` layouts, `--output=json`, a run
-a coding agent starts, and a run the full-screen console shows. On a
-terminal it fits the width: the whole card where it fits (55 columns for
-the Aspect mark), the links as words (`Docs · GitHub`) where the name and
-version still fit beside the logo (35), and the line where they do not. On CI it is the whole card, printed as plain lines before the
-task's first log group. Its links are OSC 8 links in the `link` role where
-the terminal opens them, their URLs written either way; with no colour the
-rows print plain; a run that uses no theme (`NO_COLOR`, or neither stream
-taking colour) prints the line. A family's variants must agree on
-`show_logo`.
+It prints at the start of a run where the banner does (a terminal, or a
+CI host the CLI knows, unless `ASPECT_CLI_NO_BANNER` is set), under the
+`full` and `emoji` layouts. Anything else keeps the line, or no banner
+where the layout prints none: the `answer`, `compact`, `agent` and `bare`
+layouts, `--output=json`, a run a coding agent starts, and a run the
+full-screen console shows. A debug build says so (`(debug build)`, in
+`muted`) beside the logo's free row, as the line does.
+
+Its links are OSC 8 links in the `link` role where the terminal is known to
+open them (iTerm2, WezTerm, VS Code, Ghostty, kitty, Windows Terminal and
+recent VTE terminals), each showing its URL without `https://`, as above.
+Anywhere else (tmux, Terminal.app, another terminal, a CI log) a link
+written as OSC 8 might not open, so each URL is written whole
+(`https://aspect.build/go/cli`) for the terminal or log viewer to link
+itself. On a terminal the card fits the width. Where it opens OSC 8: the
+whole card where it fits (55 columns for the Aspect mark), the links as
+words (`Docs · GitHub`) where the name and version still fit beside the
+logo (35), and the line where they do not. Elsewhere: the whole card from
+63 columns, the docs URL alone beside the logo from 40, and the line
+below. On CI it is the whole card, printed as plain lines before the task's
+first log group. With no colour the rows print plain; a run that uses no
+theme (`NO_COLOR`, or neither stream taking colour) prints the line. A
+family's variants must agree on `show_logo`.
 
 `show_logo` is also a setting, which overrides the theme's:
 `aspect settings set theme.show_logo false`, or
@@ -560,10 +569,10 @@ writes no SGR, so `True` gives `""` too.
 | `fg(role, ...)`, `bg(role, ...)` | only the foreground, or the background, as an escape |
 | `params(role, default = None)` | the SGR parameters (`"1;38;5;203"`), ungated |
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
-| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons`, `show_logo` |
+| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons`, `show_logo` (the theme's after the `theme.show_logo` setting and `ctx.theme.select`; false in a run a coding agent starts) |
 | `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
 | `logo(stream = "stderr")` | the theme's [logo](#logo), or None (and for a run a coding agent starts): `drawn`, the rows in their paint's colours where `stream` takes colour, else plain; `rows`, `name_row`, `link_rows` and `tagline` as the theme file has them |
-| `card(cols, version = None, stream = "stderr")` | the [logo card](#logo) `cols` wide, a string per row, or None where not even the name and version fit beside the art: the full card, else the links as words, as the banner lays it out; `version` is the CLI's own when None. `True` for `stream` draws for a full screen: links always OSC 8, the name bold and the links underlined where no colour is drawn |
+| `card(cols, version = None, screen = False, stream = "stderr")` | the [logo card](#logo) `cols` wide, a string per row, or None where it does not fit: as the banner lays it out (see [The card as the banner](#the-card-as-the-banner)), or with `screen` as a full screen draws it, links always OSC 8 and the name bold and the links underlined where no colour is drawn; `version` is the CLI's own when None |
 | `icon(name)` | the named icon (`task`, `lint`, ..., `day`, `tip`), unstyled: the theme's, `""` where it hides one, else the built-in, `""` for `day` and `tip`; whether it shows is the caller's (`ctx.console.icon` follows the layout and `show_icons`); an unknown name fails |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |

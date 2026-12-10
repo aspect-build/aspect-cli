@@ -3530,7 +3530,8 @@ fn on_screen(raw: &str) -> String {
 
 /// A theme with `show_logo` prints its logo card, once, where the banner's
 /// line goes at the start of a run on a terminal, a blank line under it:
-/// the Aspect mark with the name, the version and the links beside it. A
+/// the Aspect mark with the name, the version and the links beside it,
+/// their URLs whole on a terminal not known to open OSC 8 links. A
 /// run a program reads (`--output=json`), a coding agent's, the `agent`
 /// layout, or the theme's `show_logo` turned off with
 /// `ctx.theme.select(show_logo = False)` print no card: the line where the
@@ -3561,12 +3562,15 @@ fn a_theme_with_show_logo_prints_its_card_as_the_banner() {
         lines[0].starts_with("   ▗███▖     Aspect CLI  v"),
         "the card first: {out}"
     );
-    assert_eq!(lines[1], "  ▖▜█▘▄▄▄", "{out}");
+    assert!(
+        ["  ▖▜█▘▄▄▄", "  ▖▜█▘▄▄▄    (debug build)"].contains(&lines[1]),
+        "{out}"
+    );
     assert_eq!(
         &lines[2..6],
         [
-            " ▟█▖▘ ▝██▙   Docs    aspect.build/go/cli",
-            " ▝███▛▟██▘   GitHub  github.com/aspect-build/aspect-cli",
+            " ▟█▖▘ ▝██▙   Docs    https://aspect.build/go/cli",
+            " ▝███▛▟██▘   GitHub  https://github.com/aspect-build/aspect-cli",
             "",
             "▸ Running check task",
         ],

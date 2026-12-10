@@ -183,7 +183,7 @@ def _card_lines(state: dict, cols: int) -> list:
     the name and the links as words (`Docs · GitHub`) alone, on two lines.
     Where no colour is drawn the name is bold and the links underlined."""
     version = state.get("cli_version") or "?"
-    card = theme.card(cols, version = version, stream = True)
+    card = theme.card(cols, version = version, screen = True, stream = True)
     if card == None or state["main_pane"].get("card_rows", 0) < len(card) + _CARD_ROWS_PAST_MARK:
         name = (_c("strong") or _BOLD) + _CARD_NAME + _RESET + "  " + _c("muted") + "v" + version + _RESET
 

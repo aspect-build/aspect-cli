@@ -662,7 +662,7 @@ give (below).
 On a terminal or CI, `full`, `emoji` and `answer` print the banner
 (`Aspect CLI v<version>` and its docs link) first; under a theme with
 `show_logo`, `full` and `emoji` print the theme's logo card in its place
-for a run's first task (see [themes](themes.md#the-card-as-the-banner)). Buildkite opens a section
+at the start of a run (see [themes](themes.md#the-card-as-the-banner)). Buildkite opens a section
 for each non-blank title unless `buildkite_groups = False`. GitHub Actions
 opens groups only with `github_groups`, and then only for a phase that shows
 collapsed and a section the task opens itself: a phase that shows expanded

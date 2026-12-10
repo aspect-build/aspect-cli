@@ -187,8 +187,10 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// role name), and the console's `icons` and `marks` the theme sets, by
     /// name, and its `show_icons`: none and false for a task whose console
     /// lays out as `agent`, which draws the built-in ones (as `theme.mark`
-    /// does); and `show_logo`, whether the console's banner is the logo card
-    /// (`card`), false for a run a coding agent starts.
+    /// does); and `show_logo`, the theme's `show_logo` after the settings
+    /// that override it (`theme.show_logo`, `ctx.theme.select`): whether
+    /// the console's banner is the logo card (`card`), false for a run a
+    /// coding agent starts.
     fn info<'v>(
         #[allow(unused)] this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -259,22 +261,25 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// its two link rows (`Docs    aspect.build/go/cli`) where the full card
     /// fits, else `Docs · GitHub` beside the first; None where not even the
     /// name and version fit beside the art. `version` is the CLI's own when
-    /// None. `stream` as for `sgr`: `True` for a full-screen surface, which
-    /// links with OSC 8 always and bolds the name and underlines the links
-    /// where no colour is drawn; a stream links with OSC 8 only where the
-    /// terminal opens them, and is plain where it takes no colour. Rows are
-    /// not padded to `cols`.
+    /// None. `stream` as for `sgr`. With `screen`, drawn for a full-screen
+    /// surface: links always OSC 8, the name bold and the links underlined
+    /// where no colour is drawn. Without it, lines as the banner prints
+    /// them: OSC 8 links only where the terminal is known to open them,
+    /// each URL written whole (`https://…`) where not, the docs URL in place
+    /// of `Docs · GitHub`, and a debug build saying so beside the art.
+    /// Rows are not padded to `cols`.
     fn card<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] cols: i32,
         #[starlark(require = named, default = NoneOr::None)] version: NoneOr<&str>,
+        #[starlark(require = named, default = false)] screen: bool,
         #[starlark(require = named, default = "stderr")] stream: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let env = RuntimeEnv::from_eval(eval)?;
-        let surface = match stream.unpack_bool() {
-            Some(true) => crate::banner::Surface::Screen,
-            _ => crate::banner::Surface::Lines,
+        let surface = match screen {
+            true => crate::banner::Surface::Screen,
+            false => crate::banner::Surface::Lines,
         };
         let colored = gated(env, stream)?;
         let version = version
@@ -287,6 +292,7 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             surface,
             cols.max(0) as usize,
             &version,
+            !screen && aspect_telemetry::is_debug_build(),
         );
         Ok(match card {
             Some(rows) => eval.heap().alloc(rows),
@@ -707,8 +713,9 @@ def _impl(ctx):
 
     /// `theme.card` is the card `banner::card` lays out: None where even
     /// the name and version do not fit beside the art, the CLI's own
-    /// version unless given one, plain where the stream takes no colour and
-    /// drawn for a full screen with `True`.
+    /// version unless given one, plain where the stream takes no colour,
+    /// drawn for a full screen with `screen`, and a debug build marked in
+    /// lines alone.
     #[test]
     fn card_is_the_banners_card() {
         check(
@@ -717,9 +724,12 @@ load("@std//theme.axl", "theme")
 
 def _impl(ctx):
     plain = theme.card(80, version = "1.2.3", stream = False)
-    screen = theme.card(80, version = "1.2.3", stream = True)
-    got = [theme.card(30, version = "1.2.3"), len(plain), plain[0].rstrip(), "\x1b" in "".join(plain), "\x1b]8;;" in screen[2], ctx.std.env.aspect_cli_version() in theme.card(80, stream = False)[0]]
-    want = [None, 4, "   ▗███▖     Aspect CLI  v1.2.3", False, True, True]"##,
+    screen = theme.card(80, version = "1.2.3", screen = True, stream = False)
+    colored = theme.card(80, version = "1.2.3", stream = True)
+    got = [theme.card(30, version = "1.2.3"), len(plain), plain[0].rstrip(), "\x1b" in "".join(plain), "https://aspect.build/go/cli" in plain[2]]
+    got += ["\x1b]8;;" in screen[2], "\x1b[1m" in screen[0], "(debug build)" in screen[1], "\x1b[" in colored[0]]
+    got += [ctx.std.env.aspect_cli_version() in theme.card(80, stream = False)[0]]
+    want = [None, 4, "   ▗███▖     Aspect CLI  v1.2.3", False, True, True, True, False, True, True]"##,
             false,
             DARK_CI,
         );

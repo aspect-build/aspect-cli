@@ -12,7 +12,7 @@
 //! The card ([`card`]) is the theme's logo (else the Aspect mark) with
 //! `Aspect CLI`, the version, a theme's tagline and the docs and source links
 //! beside it. The full-screen console opens on it (`theme.card`), and a theme
-//! with `show_logo` prints it as the first runtime banner of the process
+//! with `show_logo` prints it as the banner at the start of a run
 //! ([`runtime_card`]), in the `banner` slot's `card`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +56,8 @@ const CARD_LINKS: [(&str, &str); 2] = [("Docs", DOCS_URL), ("GitHub", GITHUB_URL
 /// The cells between the art and what sits beside it.
 const CARD_GAP: usize = 3;
 
-/// Set once this process has printed the card as a banner ([`runtime_card`]).
+/// Set once this process has printed the card as a banner ([`runtime_card`]),
+/// so a process that ran a second task would print the line for it.
 static CARD_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// The banner line for `version`, e.g.
@@ -118,13 +119,19 @@ pub fn console_context(
     }
 }
 
+/// What marks a debug build on a line-mode card ([`card`]), as the line
+/// marks it.
+const DEBUG_NOTE: &str = "(debug build)";
+
 /// How a card is drawn ([`card`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     /// Lines in a log or on a terminal: plain where there is no colour, and
-    /// a link an OSC 8 one only where the terminal opens them
-    /// ([`Palette::hyperlinks`]); the full card writes each URL as its
-    /// link's text, so it reads either way.
+    /// a link an OSC 8 one only where the terminal is known to open them
+    /// ([`Palette::hyperlinks`]). Without OSC 8 each URL is written whole,
+    /// `https://` and all, so a terminal or log viewer that links URLs it
+    /// finds can open it, and the narrower card shows the docs URL in place
+    /// of `Docs · GitHub`, which nothing could open.
     Lines,
     /// A full-screen console, which draws regardless: links always OSC 8,
     /// the name bold and the links underlined where the palette writes no
@@ -134,22 +141,26 @@ pub enum Surface {
 }
 
 /// The logo card `cols` wide, a row for each of the art's rows, or None
-/// where it is too narrow for the art with the name and version beside it:
-/// the theme's logo (else the Aspect mark in `accent`) with `Aspect CLI`
-/// (`strong`) and `v<version>` (`muted`) beside its `name_row`; the docs and
-/// the source beside its `link_rows`, each label (`muted`) then its URL as a
-/// link (`link`), where the full card fits, else `Docs · GitHub` as links
-/// beside the first link row; and a logo's tagline (`muted`) beside its
-/// first row taking neither, where it fits whole. Each row is a space, the
-/// art's row, then what sits beside it [`CARD_GAP`] cells on; nothing pads a
-/// row out to `cols`. `colored` is whether the stream takes colour: without
-/// it, no role is styled and a logo's rows are plain.
+/// where it is too narrow for the art with the name and version, or the
+/// narrower card's links, beside it: the theme's logo (else the Aspect mark
+/// in `accent`) with `Aspect CLI` (`strong`) and `v<version>` (`muted`)
+/// beside its `name_row`; the docs and the source beside its `link_rows`,
+/// each label (`muted`) then its URL as a link (`link`), where the full card
+/// fits, else `Docs · GitHub` as links (the docs URL alone where there is
+/// no OSC 8, [`Surface::Lines`]) beside the first link row; and beside its
+/// first row taking neither, in `muted`, a logo's tagline and, with
+/// `debug_build`, [`DEBUG_NOTE`], the tagline left out where both do not fit
+/// and each where it does not fit whole. Each row is a space, the art's row,
+/// then what sits beside it [`CARD_GAP`] cells on; nothing pads a row out to
+/// `cols`. `colored` is whether the stream takes colour: without it, no
+/// role is styled and a logo's rows are plain.
 pub fn card(
     palette: &Palette,
     colored: bool,
     surface: Surface,
     cols: usize,
     version: &str,
+    debug_build: bool,
 ) -> Option<Vec<String>> {
     let screen = surface == Surface::Screen;
     let sgr = |role: &str| {
@@ -206,7 +217,10 @@ pub fn card(
     let lead = 1 + rows.iter().map(|r| width(r)).max().unwrap_or(0) + CARD_GAP;
     let label_cells = CARD_LINKS.iter().map(|(l, _)| width(l)).max().unwrap_or(0) + 2;
     let named = width(CARD_NAME) + 2 + width(&version);
-    let shown = |url: &str| url.trim_start_matches("https://").to_string();
+    let shown = |url: &str| match osc8 {
+        true => url.trim_start_matches("https://").to_string(),
+        false => url.to_string(),
+    };
     let full = lead
         + named.max(
             label_cells
@@ -217,7 +231,10 @@ pub fn card(
                     .unwrap_or(0),
         );
     let labels: Vec<&str> = CARD_LINKS.iter().map(|(l, _)| *l).collect();
-    let words_cells = width(&labels.join(" · "));
+    let words_cells = match osc8 {
+        true => width(&labels.join(" · ")),
+        false => width(&shown(DOCS_URL)),
+    };
     if cols < lead + named.max(words_cells) {
         return None;
     }
@@ -240,13 +257,22 @@ pub fn card(
                 ),
             );
         }
-    } else {
+    } else if osc8 {
         let words: Vec<String> = CARD_LINKS.iter().map(|(l, u)| linked(u, l)).collect();
         beside.insert(link_rows[0], words.join(&styled(sgr("muted"), " · ")));
+    } else {
+        beside.insert(link_rows[0], linked(DOCS_URL, &shown(DOCS_URL)));
+    }
+    let mut notes: Vec<&str> = [tagline, if debug_build { DEBUG_NOTE } else { "" }]
+        .into_iter()
+        .filter(|n| !n.is_empty())
+        .collect();
+    while !notes.is_empty() && lead + width(&notes.join("  ")) > cols {
+        notes.remove(0);
     }
     let free = (0..rows.len()).find(|at| *at != name_row && !link_rows.contains(at));
-    if let Some(at) = free.filter(|_| !tagline.is_empty() && lead + width(tagline) <= cols) {
-        beside.insert(at, styled(sgr("muted"), tagline));
+    if let Some(at) = free.filter(|_| !notes.is_empty()) {
+        beside.insert(at, styled(sgr("muted"), &notes.join("  ")));
     }
     Some(
         rows.iter()
@@ -312,10 +338,10 @@ impl CardGate<'_> {
 /// ([`show_runtime_banner`]), the theme's `show_logo` is on, the console's
 /// `preset` is `full` or `emoji`, the run writes for no program
 /// (`machine_output`), and neither a coding agent nor the TUI runs it. Once
-/// a card has printed, every later banner of the process is the line. The
+/// a card has printed, any later banner of the process is the line. The
 /// card fits the terminal's width, the line where it is narrower than the
 /// card's narrowest form; on CI, which has no width to read, it is the full
-/// card.
+/// card. A debug build says so beside it, as the line does.
 pub fn runtime_card(
     palette: &Palette,
     colored: bool,
@@ -342,6 +368,7 @@ pub fn runtime_card(
             Surface::Lines,
             cols,
             &cargo_pkg_short_version(),
+            is_debug_build(),
         )
     })
 }
@@ -468,27 +495,39 @@ mod tests {
             .collect()
     }
 
-    const FULL_CARD: [&str; 4] = [
-        "   ▗███▖     Aspect CLI  v2026.48.3",
-        "  ▖▜█▘▄▄▄",
-        " ▟█▖▘ ▝██▙   Docs    aspect.build/go/cli",
-        " ▝███▛▟██▘   GitHub  github.com/aspect-build/aspect-cli",
-    ];
+    /// A palette at 256 colours whose terminal opens OSC 8 links.
+    fn linking() -> Palette {
+        Palette::new(
+            aspect_theme::Theme::aspect_dark(),
+            Some(aspect_theme::Depth::Ansi256),
+            true,
+        )
+    }
 
-    /// The full card from 55 columns (the mark, a gap, the longest link
-    /// with its label), the links as words beside the mark down to 35 (the
-    /// name and version beside it), none below; no width at all is the
-    /// full card. A longer version needs more.
+    /// With OSC 8 (a terminal known to open it, or a full screen) the full
+    /// card from 55 columns (the mark, a gap, the longest link's text with
+    /// its label), the links as words beside the mark down to 35 (the name
+    /// and version beside it), none below. Without OSC 8 each URL is
+    /// written whole: the full card from 63 columns, the docs URL alone
+    /// down to 40, none below. No width at all is the full card. A longer
+    /// version needs more.
     #[test]
     fn the_card_has_three_widths() {
-        let p = dark();
-        let at = |cols| card(&p, false, Surface::Lines, cols, "2026.48.3");
+        let osc8 = linking();
+        let with =
+            |cols| card(&osc8, true, Surface::Lines, cols, "2026.48.3", false).map(|r| plain(&r));
+        let full = [
+            "   ▗███▖     Aspect CLI  v2026.48.3",
+            "  ▖▜█▘▄▄▄",
+            " ▟█▖▘ ▝██▙   Docs    aspect.build/go/cli",
+            " ▝███▛▟██▘   GitHub  github.com/aspect-build/aspect-cli",
+        ];
         for cols in [55, 80, usize::MAX] {
-            assert_eq!(plain(&at(cols).unwrap()), FULL_CARD, "{cols}");
+            assert_eq!(with(cols).unwrap(), full, "{cols}");
         }
         for cols in [35, 54] {
             assert_eq!(
-                plain(&at(cols).unwrap()),
+                with(cols).unwrap(),
                 [
                     "   ▗███▖     Aspect CLI  v2026.48.3",
                     "  ▖▜█▘▄▄▄",
@@ -498,10 +537,47 @@ mod tests {
                 "{cols}"
             );
         }
-        assert_eq!(at(34), None);
+        assert_eq!(with(34), None);
+        let p = dark();
+        let without =
+            |cols| card(&p, false, Surface::Lines, cols, "2026.48.3", false).map(|r| plain(&r));
+        for cols in [63, 80, usize::MAX] {
+            assert_eq!(
+                without(cols).unwrap(),
+                [
+                    "   ▗███▖     Aspect CLI  v2026.48.3",
+                    "  ▖▜█▘▄▄▄",
+                    " ▟█▖▘ ▝██▙   Docs    https://aspect.build/go/cli",
+                    " ▝███▛▟██▘   GitHub  https://github.com/aspect-build/aspect-cli",
+                ],
+                "{cols}"
+            );
+        }
+        for cols in [40, 62] {
+            assert_eq!(
+                without(cols).unwrap(),
+                [
+                    "   ▗███▖     Aspect CLI  v2026.48.3",
+                    "  ▖▜█▘▄▄▄",
+                    " ▟█▖▘ ▝██▙   https://aspect.build/go/cli",
+                    " ▝███▛▟██▘",
+                ],
+                "{cols}"
+            );
+        }
+        assert_eq!(without(39), None);
         let long = "2026.48.100-dev+abc1234";
-        assert_eq!(card(&p, false, Surface::Lines, 48, long), None);
-        assert!(card(&p, false, Surface::Lines, 49, long).is_some());
+        for surface in [Surface::Lines, Surface::Screen] {
+            assert_eq!(
+                card(&p, false, surface, 48, long, false),
+                None,
+                "{surface:?}"
+            );
+            assert!(
+                card(&p, false, surface, 49, long, false).is_some(),
+                "{surface:?}"
+            );
+        }
     }
 
     /// Without colour a card is plain text, links and all; with it, the
@@ -511,34 +587,30 @@ mod tests {
     #[test]
     fn a_cards_styles_and_links_follow_the_stream() {
         let p = dark();
-        let rows = card(&p, false, Surface::Lines, 80, "1.2.3").unwrap();
+        let rows = card(&p, false, Surface::Lines, 80, "1.2.3", false).unwrap();
         assert!(rows.iter().all(|r| !r.contains('\x1b')), "{rows:?}");
-        let rows = card(&p, true, Surface::Lines, 80, "1.2.3").unwrap();
+        let rows = card(&p, true, Surface::Lines, 80, "1.2.3", false).unwrap();
         let link = p.sgr("link");
         assert!(rows[0].starts_with(&format!(" {}  ▗███▖  {RESET}", p.sgr("accent"))));
         assert!(rows[0].contains(&format!("{}Aspect CLI{RESET}", p.sgr("strong"))));
         assert!(rows[0].contains(&format!("{MUTED}v1.2.3{RESET}")));
         assert!(rows[2].contains(&format!(
-            "{MUTED}Docs{RESET}    {link}aspect.build/go/cli{RESET}"
+            "{MUTED}Docs{RESET}    {link}https://aspect.build/go/cli{RESET}"
         )));
         assert!(rows.iter().all(|r| !r.contains("\x1b]8")), "{rows:?}");
-        let linking = Palette::new(
-            aspect_theme::Theme::aspect_dark(),
-            Some(aspect_theme::Depth::Ansi256),
-            true,
-        );
-        let rows = card(&linking, true, Surface::Lines, 80, "1.2.3").unwrap();
+        let osc8 = linking();
+        let rows = card(&osc8, true, Surface::Lines, 80, "1.2.3", false).unwrap();
         assert!(
             rows[2].ends_with(&format!(
                 "{}\x1b]8;;{DOCS_URL}\x1b\\aspect.build/go/cli\x1b]8;;\x1b\\{RESET}",
-                linking.sgr("link")
+                osc8.sgr("link")
             )),
             "{:?}",
             rows[2]
         );
-        let rows = card(&linking, false, Surface::Lines, 80, "1.2.3").unwrap();
+        let rows = card(&osc8, false, Surface::Lines, 80, "1.2.3", false).unwrap();
         assert!(rows.iter().all(|r| !r.contains('\x1b')), "plain: {rows:?}");
-        let words = card(&linking, true, Surface::Lines, 40, "1.2.3").unwrap();
+        let words = card(&osc8, true, Surface::Lines, 40, "1.2.3", false).unwrap();
         assert!(
             words[2].contains(&format!("\x1b]8;;{GITHUB_URL}\x1b\\GitHub\x1b]8;;\x1b\\")),
             "{:?}",
@@ -551,7 +623,7 @@ mod tests {
     /// styled run closed by a reset.
     #[test]
     fn a_screens_card_links_and_marks_without_colour() {
-        let rows = card(&Palette::plain(), true, Surface::Screen, 80, "1.2.3").unwrap();
+        let rows = card(&Palette::plain(), true, Surface::Screen, 80, "1.2.3", false).unwrap();
         assert!(
             rows[0].starts_with(&format!(
                 "   ▗███▖  {RESET}   \x1b[1mAspect CLI{RESET}  v1.2.3{RESET}"
@@ -575,6 +647,31 @@ mod tests {
     /// tagline beside the first free row where it fits whole.
     #[test]
     fn a_themes_logo_takes_the_marks_place() {
+        let p = peak();
+        let rows = card(&p, false, Surface::Screen, 80, "1.2.3", false).unwrap();
+        assert_eq!(
+            plain(&rows),
+            [
+                "   .     Aspect CLI  v1.2.3",
+                "   *     Hello from the test theme",
+                "  ***",
+                " *****   Docs    aspect.build/go/cli",
+                "   #     GitHub  github.com/aspect-build/aspect-cli",
+            ]
+        );
+        let rows = card(&p, false, Surface::Lines, 80, "1.2.3", false).unwrap();
+        assert_eq!(rows[2], "  *** ", "plain without colour");
+        let colored = card(&p, true, Surface::Lines, 80, "1.2.3", false).unwrap();
+        assert!(colored[2].starts_with(&format!(" {}", p.logo().unwrap()[2])));
+        assert_eq!(
+            plain(&card(&p, false, Surface::Screen, 33, "1.2.3", false).unwrap())[1],
+            "   *",
+            "no room for the tagline whole"
+        );
+    }
+
+    /// The `peak` test theme: a 5-row logo with a tagline.
+    fn peak() -> Palette {
         let lib = aspect_theme::Library {
             config: [(
                 "peak".to_string(),
@@ -590,26 +687,34 @@ mod tests {
         };
         let theme = lib.load("peak").unwrap();
         assert!(theme.warnings.is_empty(), "{:?}", theme.warnings);
-        let p = Palette::new(theme, Some(aspect_theme::Depth::Ansi256), false);
-        let rows = card(&p, false, Surface::Lines, 80, "1.2.3").unwrap();
-        assert_eq!(
-            plain(&rows),
-            [
-                "   .     Aspect CLI  v1.2.3",
-                "   *     Hello from the test theme",
-                "  ***",
-                " *****   Docs    aspect.build/go/cli",
-                "   #     GitHub  github.com/aspect-build/aspect-cli",
-            ]
+        Palette::new(theme, Some(aspect_theme::Depth::Ansi256), false)
+    }
+
+    /// A debug build says so in `muted` beside the art's free row, after a
+    /// tagline where both fit and in its place where they do not; no width
+    /// tier changes for it.
+    #[test]
+    fn a_debug_build_says_so_beside_the_art() {
+        let p = dark();
+        let rows = card(&p, true, Surface::Lines, 80, "1.2.3", true).unwrap();
+        assert!(
+            rows[1].ends_with(&format!("   {MUTED}(debug build){RESET}")),
+            "{:?}",
+            rows[1]
         );
-        assert_eq!(rows[2], "  *** ", "plain without colour");
-        let colored = card(&p, true, Surface::Lines, 80, "1.2.3").unwrap();
-        assert!(colored[2].starts_with(&format!(" {}", p.logo().unwrap()[2])));
-        assert_eq!(
-            plain(&card(&p, false, Surface::Lines, 33, "1.2.3").unwrap())[1],
-            "   *",
-            "no room for the tagline whole"
-        );
+        for cols in [39, 40, 62, 63] {
+            assert_eq!(
+                card(&p, false, Surface::Lines, cols, "1.2.3", true).map(|r| r.len()),
+                card(&p, false, Surface::Lines, cols, "1.2.3", false).map(|r| r.len()),
+                "{cols}"
+            );
+        }
+        let peak = peak();
+        let at = |cols| {
+            plain(&card(&peak, false, Surface::Lines, cols, "1.2.3", true).unwrap())[1].clone()
+        };
+        assert_eq!(at(80), "   *     Hello from the test theme  (debug build)");
+        assert_eq!(at(40), "   *     (debug build)");
     }
 
     fn gate(preset: &str) -> CardGate<'_> {
