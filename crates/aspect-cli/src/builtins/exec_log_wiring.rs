@@ -18,6 +18,11 @@
 //! than lingering; `pumps` is only reached when the file opens a handle at all,
 //! which leaves it recorded but unchecked on the two rows with `opens: 0`.
 //!
+//! A task that drains a `ctx.bazel.run_all` build itself ends it with
+//! `finish_runs` (`bazel/invocation.axl`), which closes the handle and then
+//! waits: each call of it counts as its caller's close, and the close in its
+//! own body as no file's.
+//!
 //! The source tree is embedded at compile time, the same way the CLI embeds it
 //! to ship it, so these assertions need no data dependency and no filesystem.
 
@@ -57,6 +62,44 @@ fn calls(source: &str, name: &str) -> Vec<usize> {
         })
         .map(|(i, _)| i + 1)
         .collect()
+}
+
+/// The lines of `def finish_runs(`'s body in `source`, from the `def` to the
+/// next line at the top level: the close there is made for each caller.
+fn finish_runs_body(source: &str) -> std::ops::RangeInclusive<usize> {
+    let lines: Vec<&str> = source.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.starts_with("def finish_runs(")) else {
+        return 1..=0;
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| !l.is_empty() && !l.starts_with(' '))
+        .map_or(lines.len(), |n| start + 1 + n);
+    start + 1..=end
+}
+
+/// Lines that close an `exec_log_event` handle opened in `source`: a
+/// `bazel_exec_log.close(` call outside [`finish_runs_body`], and each call of
+/// `finish_runs(`, which closes its caller's handle before the caller's
+/// `runs.wait()`.
+fn closes(source: &str) -> Vec<usize> {
+    let body = finish_runs_body(source);
+    let mut out: Vec<usize> = calls(source, "close")
+        .into_iter()
+        .filter(|line| !body.contains(line))
+        .collect();
+    out.extend(
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let t = line.trim_start();
+                !t.starts_with('#') && !t.starts_with("def ") && t.contains("finish_runs(")
+            })
+            .map(|(i, _)| i + 1),
+    );
+    out.sort();
+    out
 }
 
 /// Lines where the invocation handle is awaited. The receiver is named `build`,
@@ -282,7 +325,7 @@ fn every_opened_handle_is_closed_and_pumped_as_recorded() {
             continue; // defines or unit-tests the verbs rather than using them
         }
         assert_eq!(
-            calls(source, "close").len(),
+            closes(source).len(),
             opens,
             "{path}: one `exec_log.close` per `exec_log.open` — a handle that is \
              never drained loses every entry still in flight when `wait()` releases it",
@@ -338,6 +381,36 @@ fn every_drain_precedes_the_wait_it_guards() {
             );
         }
     }
+}
+
+/// `finish_runs` closes the handle it is given, then waits, since
+/// [`closes`] counts each call of it as its caller's close.
+/// [`every_drain_precedes_the_wait_it_guards`] holds that close to the order.
+#[test]
+fn finish_runs_closes_the_handle_before_it_waits() {
+    const PATH: &str = "bazel/invocation.axl";
+    let (_, source) = sources()
+        .into_iter()
+        .find(|(p, _)| p == PATH)
+        .unwrap_or_else(|| panic!("{PATH} should be embedded in the built-in tree"));
+    let body = finish_runs_body(source);
+    assert!(!body.is_empty(), "{PATH} should define `finish_runs`");
+    let closed: Vec<usize> = calls(source, "close")
+        .into_iter()
+        .filter(|line| body.contains(line))
+        .collect();
+    assert_eq!(
+        closed.len(),
+        1,
+        "{PATH}: `finish_runs` must close the handle it is given once: every task \
+         that ends a `ctx.bazel.run_all` build with it relies on that close",
+    );
+    assert!(
+        handle_waits(source)
+            .iter()
+            .any(|w| body.contains(w) && *w > closed[0]),
+        "{PATH}: `finish_runs` must wait on the build after its close",
+    );
 }
 
 /// `delivery.axl`'s phase 3 resolves its `execution_log` from `phase_1_2_runs`,

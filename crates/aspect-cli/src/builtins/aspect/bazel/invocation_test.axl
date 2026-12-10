@@ -11,9 +11,10 @@ Also covers `target_patterns`, which decides whether the `targets` arg's
 default reaches Bazel — get that wrong and a caller-forwarded
 `--target_pattern_file` collides with an invented pattern, which Bazel
 rejects outright — `resolve_targets`, which turns a task's args into the
-patterns and flags it spawns with, and `tty_flags`, which tells Bazel
+patterns and flags it spawns with, `tty_flags`, which tells Bazel
 whether it writes to a terminal, by the console processor when the trait
-has `output_stages`.
+has `output_stages`, and `drain_tick_ms`, how often a task draining a
+`ctx.bazel.run_all` build wakes.
 
 Every section but the last two is pure logic. Those spawn a real Bazel,
 because what they guard — an invocation Bazel rejects outright, and the
@@ -25,7 +26,7 @@ Run with:
 """
 
 load("@aspect//bazel/flags.axl", "testonly_eviction_retry_flag")
-load("@aspect//bazel/invocation.axl", "resolve_targets", "target_patterns", "tty_flags")
+load("@aspect//bazel/invocation.axl", "drain_tick_ms", "resolve_targets", "target_patterns", "tty_flags")
 load("@aspect//bazel.axl", "BazelTrait", "default_retry", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of", "exit_codes", "may_retry", "server_error")
 
 def _eq(label, got, want):
@@ -287,6 +288,12 @@ def _test_eviction_retries_are_left_to_the_loop_that_retries_them(ctx: TaskConte
     _eq("no rc", flags(None), [])
     _eq("the rc's own setting is kept", flags(ctx.bazel.new_rc(flags = [flag + "=2"])), [])
 
+def _test_drain_tick_follows_frame_hooks(_):
+    """A trait with `output_frame` hooks drains at the frame cadence, so its
+    frames are drawn on time; one without at the BES drain cadence."""
+    _eq("with frame hooks", drain_tick_ms(struct(output_frame = [lambda ctx, build: None])), 50)
+    _eq("without", drain_tick_ms(struct(output_frame = [])), 250)
+
 def _test_impl(ctx: TaskContext) -> int:
     _test_exit_codes_and_retries_for_a_signal_ended_client(ctx)
     _test_a_cache_eviction_is_retried_and_is_no_server_error(ctx)
@@ -308,12 +315,13 @@ def _test_impl(ctx: TaskContext) -> int:
     _test_resolve_targets_keeps_explicit_patterns(ctx)
     _test_tty_flags_follow_the_processor(ctx)
     _test_trait_accepts_output_stages(ctx)
+    _test_drain_tick_follows_frame_hooks(ctx)
 
     # Spawn a real Bazel; keep them last so a stall cannot mask the pure
     # sections above.
     _test_rejected_command_line_does_not_hang(ctx)
     _test_captured_console_sees_bazel_reject_a_flag(ctx)
-    print("invocation_test.axl: OK (22 sections)")
+    print("invocation_test.axl: OK (23 sections)")
     return 0
 
 invocation_tests = task(

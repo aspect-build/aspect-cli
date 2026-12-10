@@ -94,6 +94,12 @@ fn git(root: &Path, args: &[&str]) {
 /// `MODULE.bazel` and `MODULE.aspect`, committed to a one-commit git
 /// repository when `git_repo`.
 fn aspect(args: &[&str], git_repo: bool) -> Run {
+    aspect_configured(args, git_repo, None)
+}
+
+/// [`aspect`], with `.aspect/config.axl`'s `config` body `config`, its
+/// `BazelTrait` as `t`, when given.
+fn aspect_configured(args: &[&str], git_repo: bool, config: Option<&str>) -> Run {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path();
     let repo = root.join("repo");
@@ -102,6 +108,16 @@ fn aspect(args: &[&str], git_repo: bool) -> Run {
     }
     std::fs::write(repo.join("MODULE.bazel"), "").expect("MODULE.bazel");
     std::fs::write(repo.join("MODULE.aspect"), "").expect("MODULE.aspect");
+    if let Some(body) = config {
+        std::fs::create_dir_all(repo.join(".aspect")).expect(".aspect");
+        std::fs::write(
+            repo.join(".aspect/config.axl"),
+            format!(
+                "load(\"@aspect//traits.axl\", \"BazelTrait\")\n\ndef config(ctx: ConfigContext):\n    t = ctx.traits[BazelTrait]\n{body}"
+            ),
+        )
+        .expect("config.axl");
+    }
     if git_repo {
         git(root, &["init", "-q"]);
         git(root, &["add", "-A"]);
@@ -246,4 +262,50 @@ fn format_with_nothing_to_format_never_builds() {
 fn format_all_goes_on_to_build() {
     let run = format(&["--scope=all"], true);
     assert!(built(&run), "never built:\n{}\n{}", run.argv, run.stderr);
+}
+
+/// `run` built, through the console processor as `aspect build`'s does:
+/// its build carries the console's capture flags.
+fn assert_builds_through_the_console(run: &Run) {
+    let build = run
+        .argv
+        .lines()
+        .find(|line| line.split_whitespace().any(|word| word == "build"))
+        .unwrap_or_else(|| panic!("never built:\n{}\n{}", run.argv, run.stderr));
+    for flag in ["--isatty=0", "--curses=yes", "--show_progress"] {
+        assert!(
+            build.split_whitespace().any(|word| word == flag),
+            "{flag} in {build}"
+        );
+    }
+}
+
+#[test]
+fn format_builds_through_the_console() {
+    assert_builds_through_the_console(&format(&["--scope=all"], true));
+}
+
+#[test]
+fn gazelle_builds_through_the_console() {
+    assert_builds_through_the_console(&aspect(&["gazelle", "--gazelle-target=//:gz"], true));
+}
+
+#[test]
+fn format_runs_the_console_hooks() {
+    let run = aspect_configured(
+        &["format", "--formatter-target=//:fmt", "--scope=all"],
+        true,
+        Some(common::CONSOLE_HOOKS),
+    );
+    common::assert_console_hooks_ran(&run.stderr);
+}
+
+#[test]
+fn gazelle_runs_the_console_hooks() {
+    let run = aspect_configured(
+        &["gazelle", "--gazelle-target=//:gz"],
+        true,
+        Some(common::CONSOLE_HOOKS),
+    );
+    common::assert_console_hooks_ran(&run.stderr);
 }

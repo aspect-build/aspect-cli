@@ -1,10 +1,10 @@
 """A default 'run' task that builds a target with `bazel build` and runs the resulting binary."""
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
-load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "start_bazel")
+load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "drain_tick_ms", "finish_runs", "start_bazel")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "conclusion", "init_data", "process_event", "usable_bb_clientd_root")
+load("./private/lib/bazel_results.axl", "conclusion", "init_data", "process_event", "usable_bb_clientd_root")
 load("./private/lib/changedetector.axl", "changedetector")
 load("./private/lib/environment.axl", "error")
 load("./private/lib/incremental_build_protocol_host.axl", "incremental_build_protocol_host")
@@ -76,7 +76,8 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
     ))
 
     bb_root = usable_bb_clientd_root(ctx.std)
-    for _tick in sleep_iter(BES_DRAIN_TICK_MS):
+    for _tick in sleep_iter(drain_tick_ms(bazel_trait)):
+        runs.run_output_hooks()  # output_intercept and output_frame hooks
         bazel_exec_log.pump(ctx, xl)  # exec_log_event hooks
         for _ in range(10000):
             event = events.try_pop()
@@ -88,8 +89,7 @@ def _build_once(ctx: TaskContext, ph: struct, target: str, rc, announce_version:
         if events.done:
             break
 
-    bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
-    build_status = runs.wait()
+    build_status = finish_runs(ctx, runs, xl)
     for sink in bes_sinks:
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)
@@ -371,7 +371,8 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     ))
 
     bb_root = usable_bb_clientd_root(ctx.std)
-    for _tick in sleep_iter(BES_DRAIN_TICK_MS):
+    for _tick in sleep_iter(drain_tick_ms(bazel_trait)):
+        runs.run_output_hooks()  # output_intercept and output_frame hooks
         bazel_exec_log.pump(ctx, xl)  # exec_log_event hooks
         for _ in range(10000):
             event = events.try_pop()
@@ -383,8 +384,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
         if events.done:
             break
 
-    bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
-    build_status = runs.wait()
+    build_status = finish_runs(ctx, runs, xl)
     for sink in bes_sinks:
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)

@@ -2449,44 +2449,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] until_ended: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        // Called for every build event: when there is nothing to answer and
-        // no frame is due, skip reading the trait.
-        if build.console_events.borrow().is_none() && !until_ended && !build.frame_due() {
-            return Ok(NoneType);
-        }
-        let console = TraitConsole::of(eval);
-        if let Some(console) = &console {
-            build.frame(console, this, eval, false);
-        }
-        if build.console_events.borrow().is_none() && !until_ended {
-            return Ok(NoneType);
-        }
-        if until_ended {
-            build.answer_until_the_console_ends(console.as_ref(), this, eval);
-            return Ok(NoneType);
-        }
-        let Some(console) = console else {
-            return Ok(NoneType);
-        };
-        let mut wait = Duration::ZERO;
-        for _ in 0..HOOK_BUDGET {
-            let held = {
-                let events = build.console_events.borrow();
-                let Some(rx) = events.as_ref() else {
-                    break;
-                };
-                match rx.recv_timeout(wait) {
-                    Ok(held) => held,
-                    Err(_) => break,
-                }
-            };
-            if let Err(e) = console.answer(held, eval) {
-                build.hook_failed("intercept", e);
-                break;
-            }
-            wait = HOOK_FOLLOW;
-        }
+        self::run_output_hooks(this, until_ended, eval)?;
         Ok(NoneType)
     }
 
@@ -2525,27 +2488,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        let Some(feed) = &build.console_feed else {
-            return Ok(values::Value::new_none());
-        };
-        let got = feed.drain_with(&crate::out::secrets());
-        let times: Option<Vec<u64>> = got
-            .ended_at
-            .iter()
-            .map(|at| crate::engine::bridge::ms_at(*at))
-            .collect();
-        Ok(heap.alloc(serde_json::json!({
-            "times": times.unwrap_or_default(),
-            "lines": got.lines,
-            "links": got.links,
-            "colours": got.colours,
-            "kinds": got.kinds,
-            "bazel": got.bazel,
-            "seqs": got.seqs,
-            "dropped": got.dropped,
-            "progress": got.progress,
-        })))
+        self::output_feed(this, heap)
     }
 
     /// How many URLs the console wrote out beside its links, for a terminal
@@ -2735,31 +2678,118 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<BuildStatus> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        let console = TraitConsole::of(eval);
+        self::wait(this, eval)
+    }
+}
+
+/// `build.run_output_hooks()` for `this`, a `bazel.build.Build`; also what
+/// a `bazel.run` handle's `run_output_hooks()` calls for its build.
+pub(crate) fn run_output_hooks<'v>(
+    this: values::Value<'v>,
+    until_ended: bool,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<()> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    // Called for every build event: when there is nothing to answer and
+    // no frame is due, skip reading the trait.
+    if build.console_events.borrow().is_none() && !until_ended && !build.frame_due() {
+        return Ok(());
+    }
+    let console = TraitConsole::of(eval);
+    if let Some(console) = &console {
+        build.frame(console, this, eval, false);
+    }
+    if build.console_events.borrow().is_none() && !until_ended {
+        return Ok(());
+    }
+    if until_ended {
         build.answer_until_the_console_ends(console.as_ref(), this, eval);
-        let status = build.wait_status().inspect_err(|_| {
-            build.release_frames_screen();
-        })?;
-        build.exited.set(status.code);
-        if let Some(temp) = &build.console_temp {
-            let used = build.console_log_use.as_ref();
-            temp.0
-                .decide(used.is_some_and(|u| u.needed() || !status.success));
-        }
-        if let Some(console) = &console
-            && build.console_observations.is_some()
-            && !build.console_ended.replace(true)
-        {
-            build.frame(console, this, eval, true);
-            if let Err(e) = console.ended(this, eval) {
-                build.hook_failed("end", e);
+        return Ok(());
+    }
+    let Some(console) = console else {
+        return Ok(());
+    };
+    let mut wait = Duration::ZERO;
+    for _ in 0..HOOK_BUDGET {
+        let held = {
+            let events = build.console_events.borrow();
+            let Some(rx) = events.as_ref() else {
+                break;
+            };
+            match rx.recv_timeout(wait) {
+                Ok(held) => held,
+                Err(_) => break,
             }
+        };
+        if let Err(e) = console.answer(held, eval) {
+            build.hook_failed("intercept", e);
+            break;
         }
-        match build.hook_error.take() {
-            Some(e) => Err(e),
-            None => Ok(status),
+        wait = HOOK_FOLLOW;
+    }
+    Ok(())
+}
+
+/// `build.output_feed()` for `this`, a `bazel.build.Build`; also what a
+/// `bazel.run` handle's `output_feed()` calls for its build.
+pub(crate) fn output_feed<'v>(
+    this: values::Value<'v>,
+    heap: values::Heap<'v>,
+) -> anyhow::Result<values::Value<'v>> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    let Some(feed) = &build.console_feed else {
+        return Ok(values::Value::new_none());
+    };
+    let got = feed.drain_with(&crate::out::secrets());
+    let times: Option<Vec<u64>> = got
+        .ended_at
+        .iter()
+        .map(|at| crate::engine::bridge::ms_at(*at))
+        .collect();
+    Ok(heap.alloc(serde_json::json!({
+        "times": times.unwrap_or_default(),
+        "lines": got.lines,
+        "links": got.links,
+        "colours": got.colours,
+        "kinds": got.kinds,
+        "bazel": got.bazel,
+        "seqs": got.seqs,
+        "dropped": got.dropped,
+        "progress": got.progress,
+    })))
+}
+
+/// `build.wait()` for `this`, a `bazel.build.Build`; also what a `bazel.run`
+/// handle's waits call for its build, so its console hooks run as a
+/// build's do.
+pub(crate) fn wait<'v>(
+    this: values::Value<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<BuildStatus> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    let console = TraitConsole::of(eval);
+    build.answer_until_the_console_ends(console.as_ref(), this, eval);
+    let status = build.wait_status().inspect_err(|_| {
+        build.release_frames_screen();
+    })?;
+    build.exited.set(status.code);
+    if let Some(temp) = &build.console_temp {
+        let used = build.console_log_use.as_ref();
+        temp.0
+            .decide(used.is_some_and(|u| u.needed() || !status.success));
+    }
+    if let Some(console) = &console
+        && build.console_observations.is_some()
+        && !build.console_ended.replace(true)
+    {
+        build.frame(console, this, eval, true);
+        if let Err(e) = console.ended(this, eval) {
+            build.hook_failed("end", e);
         }
+    }
+    match build.hook_error.take() {
+        Some(e) => Err(e),
+        None => Ok(status),
     }
 }
 
@@ -2767,7 +2797,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
 /// is open.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
 
-/// Lines [`build_methods`]' `run_output_hooks` answers per call, so a burst
+/// Lines [`run_output_hooks`] answers per call, so a burst
 /// cannot monopolize a task's build loop.
 const HOOK_BUDGET: usize = 1000;
 

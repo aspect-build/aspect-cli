@@ -209,6 +209,228 @@ fn run_runs_the_built_target_as_bazel_run_does() {
     );
 }
 
+/// The build goes through the console processor, as `aspect build`'s does:
+/// it carries the console's capture flags, so Bazel's console takes the
+/// console's stages and the theme's colours.
+#[test]
+fn run_builds_through_the_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let argv = std::fs::read_to_string(ws.state().join("argv.log")).unwrap_or_default();
+    let build = argv
+        .lines()
+        .find(|l| l.split_whitespace().any(|a| a == "build"))
+        .unwrap_or_else(|| panic!("no build in {argv}"));
+    for flag in ["--isatty=0", "--curses=yes", "--show_progress"] {
+        assert!(
+            build.split_whitespace().any(|a| a == flag),
+            "{flag} in {build}"
+        );
+    }
+}
+
+/// `ws`'s config with [`common::CONSOLE_HOOKS`] added.
+fn with_console_hooks(ws: &Workspace) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!("{config}{}", common::CONSOLE_HOOKS),
+    );
+}
+
+/// The console's hooks run for the build as for `aspect build`'s
+/// ([`common::assert_console_hooks_ran`]).
+#[test]
+fn run_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    common::assert_console_hooks_ran(&stderr);
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// The same for the builds of `run --watch`.
+#[test]
+fn run_watch_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    let (_, stderr, _) = session.interrupt();
+    common::assert_console_hooks_ran(&stderr);
+}
+
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// waits for it, printing whether the run failed.
+const RUN_ONE_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    err, _ = catch(r.wait, types = [bazel.run.BuildError, bazel.run.NotBuilt, bazel.run.NotRunnable])
+    print("RUN-FAILED", err != None)
+    return 0
+
+run_one = task(implementation = _impl, summary = "Run //:t once.")
+"#;
+
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// ends its console with `run.status()`, then waits for its program through
+/// `run.child`.
+const RUN_STATUS_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    print("BUILD-SUCCESS", r.status().success)
+    r.child.block().wait()
+    print("PROGRAM-DONE")
+    return 0
+
+run_status = task(implementation = _impl, summary = "Run //:t once, through its child.")
+"#;
+
+/// `ws`'s config with `hooks`, lines of `config`'s body, added, and the
+/// `run-one` and `run-status` tasks.
+fn with_hooks(ws: &Workspace, hooks: &str) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(".aspect/config.axl", &format!("{config}{hooks}"));
+    ws.write(".aspect/run_one.axl", RUN_ONE_TASK);
+    ws.write(".aspect/run_status.axl", RUN_STATUS_TASK);
+}
+
+/// `run.status()` ends the console of a `ctx.bazel.run` whose program a
+/// task drives through `run.child`: the `output_end` hooks run.
+#[test]
+fn a_ctx_bazel_run_status_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let built = stderr.find("BUILD-SUCCESS True").expect(&stderr);
+    assert!(end < built, "{stderr}");
+    assert!(stderr.contains("PROGRAM-DONE"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// `run.status()` raises a console hook's error.
+#[test]
+fn a_ctx_bazel_run_status_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(!stderr.contains("BUILD-SUCCESS True"), "{stderr}");
+}
+
+/// `ctx.bazel.run` of a target that does not build ends its console all the
+/// same: `run.wait()` raises the build's failure after the `output_end`
+/// hooks ran and the console's end was shown.
+#[test]
+fn a_failed_ctx_bazel_run_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let footer = stderr.find("Bazel's raw log:").expect(&stderr);
+    let failed = stderr.find("RUN-FAILED True").expect(&stderr);
+    assert!(footer < failed && end < failed, "{stderr}");
+    assert!(ws.runs().is_empty());
+}
+
+/// A console hook's error on a `ctx.bazel.run` whose target does not build
+/// fails the task, ahead of the build's own failure, which the task catches.
+#[test]
+fn a_failed_ctx_bazel_run_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(
+        !stderr.contains("RUN-FAILED"),
+        "the build's failure came first:\n{stderr}"
+    );
+    assert!(ws.runs().is_empty());
+}
+
+/// A program that waits for `$RUN_LOG.release` (at most 20s), then says
+/// so on stderr and records its run.
+const WAITING_TARGET: &str = r#"#!/bin/sh
+i=0
+while [ ! -e "$RUN_LOG.release" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+echo PROGRAM-EXITING >&2
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// `run.wait()` ends the build's console before it waits for the program,
+/// so a feature drawing its own screen gets frames while a long-running
+/// program runs, not only once it exits.
+#[test]
+fn a_ctx_bazel_run_ends_its_console_before_its_program_exits() {
+    let ws = Workspace::new(WAITING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_display = \"none\"\n    t.output_frame.append(lambda ctx, build: print(\"FRAME-HOOK-RAN\"))\n",
+    );
+    let release = ws.state().join("runs.log.release");
+    let mut session = ws.start(&["run-one"]);
+    session
+        .cli
+        .wait_until("a frame", |stderr| stderr.contains("FRAME-HOOK-RAN"));
+    std::fs::write(&release, "").expect("releasing the program");
+    let (status, stderr, ws) = session.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let frame = stderr.find("FRAME-HOOK-RAN").expect(&stderr);
+    let exiting = stderr.find("PROGRAM-EXITING").expect(&stderr);
+    assert!(
+        frame < exiting,
+        "no frame before the program exited:\n{stderr}"
+    );
+    assert!(stderr.contains("RUN-FAILED False"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// A program that lets go of the CLI's streams, takes 3s, then records its
+/// run.
+const SLOW_TARGET: &str = r#"#!/bin/sh
+exec >/dev/null 2>&1
+sleep 3
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// A console hook's error raised by `run.wait()` waits for the program
+/// first, so none is left running past the task.
+#[test]
+fn a_ctx_bazel_run_hook_error_waits_for_its_program() {
+    let ws = Workspace::new(SLOW_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert_eq!(
+        ws.runs().len(),
+        1,
+        "the program outlived the task:\n{stderr}"
+    );
+}
+
 /// A target whose executable is a symlink to its source, as `sh_binary`
 /// makes it, runs as well.
 #[test]

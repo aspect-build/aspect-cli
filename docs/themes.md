@@ -287,9 +287,8 @@ word changes; the text, and tools' output, are never touched.
 
 | Role | Bazel's |
 |---|---|
-| `bazel.error`, `bazel.warning`, `bazel.info`, `bazel.debug` | `ERROR:`, `WARNING:`, `INFO:`, `DEBUG:` labels |
+| `bazel.error`, `bazel.warning`, `bazel.info`, `bazel.debug` | `ERROR:`, `WARNING:`, `INFO:`, `DEBUG:` labels, Bazel's closing `INFO: Build completed…` and `ERROR: Build did NOT complete…` included; `bazel.info` and `bazel.error` also colour the curses status row's `INFO:` and `FAILED:`, so every `INFO:` takes the one colour |
 | `bazel.progress` | `[n / m]`, `Loading:`, `Analyzing:` |
-| `bazel.status.success`, `bazel.status.failed` | the end-of-build status: the curses row's `INFO:` and `FAILED:`, and the message that stays, `INFO: Build completed…` and `ERROR: Build did NOT complete…`; a message that reports a test `FAILED` is a failure, and the `INFO:` row after it takes that message's role |
 | `bazel.fail` | a test's `FAIL:` and `TIMEOUT:` headers |
 | `bazel.test.passed`, `bazel.test.flaky`, `bazel.test.failed`, `bazel.test.no_status` | the test summary's `PASSED`, `FLAKY`, `FAILED`/`TIMEOUT`/`FAILED TO BUILD`, `NO STATUS`; the `PASSED:` and `FLAKY:` headers; the progress row's `N failed` and `last test:`; the footer's `N fails locally` |
 

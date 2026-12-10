@@ -1,8 +1,9 @@
 """`Console`: what a task shows in the terminal. On by default.
 
 It covers two things: the lines Aspect prints around a task, and Bazel's
-console on every `ctx.bazel.build` / `ctx.bazel.test` that leaves stdout and
-stderr to the CLI (`aspect build`, `aspect test`, `aspect lint`, ...).
+console on every `ctx.bazel.build` / `ctx.bazel.test` / `ctx.bazel.run` /
+`ctx.bazel.run_all` that leaves stdout and stderr to the CLI (`aspect build`,
+`aspect test`, `aspect lint`, `aspect format`, `aspect run`, ...).
 
 `--console=false` (or `--console:enabled=false`, or
 `ctx.features[Console].enabled = False`) sets

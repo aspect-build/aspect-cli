@@ -450,3 +450,30 @@ impl Drop for KillIfRunning {
         }
     }
 }
+
+/// Lines for a `config.axl`'s `config` body, its `BazelTrait` as `t`: a
+/// feature drawing its own screen from the feed with nothing shown, as the
+/// TUI's bridge does, with `output_frame`, `output_end` and `build_event`
+/// hooks that print markers for [`assert_console_hooks_ran`].
+#[allow(dead_code)]
+pub const CONSOLE_HOOKS: &str = r#"    t.output_display = "none"
+    t.output_frame.append(lambda ctx, build: print("FRAME-HOOK-RAN", build.output_feed() != None))
+    t.output_end.append(lambda ctx, build: print("END-HOOK-RAN"))
+    t.build_event.append(lambda ctx, event: print("BUILD-EVENT"))
+"#;
+
+/// With [`CONSOLE_HOOKS`], the console's hooks ran for a build as for
+/// `aspect build`'s: an `output_frame` while the build's events were
+/// drained (before the last of them), not only once it ended, and
+/// `output_end` after them.
+#[allow(dead_code)]
+pub fn assert_console_hooks_ran(stderr: &str) {
+    let first_frame = stderr.find("FRAME-HOOK-RAN True").expect(stderr);
+    let last_event = stderr.rfind("BUILD-EVENT").expect(stderr);
+    assert!(
+        first_frame < last_event,
+        "no frame while draining:\n{stderr}"
+    );
+    let end = stderr.find("END-HOOK-RAN").expect(stderr);
+    assert!(last_event < end, "{stderr}");
+}

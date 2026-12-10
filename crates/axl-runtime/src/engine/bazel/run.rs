@@ -14,6 +14,10 @@
 //! fileset they reference, have arrived. `run_all` hands those slots out as
 //! `Future[Runnable]` in completion order; `run` additionally spawns the one
 //! target's process as soon as it is ready and hands out `Future[Child]`.
+//!
+//! Bazel's console goes through the same console processor as
+//! `ctx.bazel.build`'s ([`super::console_for`]) wherever its stderr is left
+//! to the CLI: the trait's stages, the theme's colours for Bazel's own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -30,7 +34,7 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
-use starlark::values::none::NoneOr;
+use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{
     self, AllocValue, Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, ValueLike,
     starlark_value,
@@ -420,23 +424,24 @@ struct Started {
     given: HashMap<String, String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start<'v>(
+/// The build's command line, before the console's flags are added.
+struct Resolved {
+    flags: Vec<String>,
+    startup_flags: Vec<String>,
+    options: crate::engine::option_origins::OptionOrigins,
+    mode: SymlinksMode,
+}
+
+/// Resolve the build's command line: `rc`, the only build input, is the one
+/// given, else the active one from `use_rc`, else none, in which case Bazel
+/// reads its own rc files.
+fn resolve<'v>(
     this: values::Value<'v>,
     env: &Env,
-    targets: &[String],
-    build_events: (bool, Vec<super::build::BuildEventSink>, Vec<BuildEventIter>),
-    execution_log: (bool, Vec<ExecLogSink>, Vec<super::iter::ExecLogIter>),
     rc: Option<bazel::rc::Bazelrc>,
-    directory: Option<String>,
-    (build_stdout, build_stderr): (Stdio, Stdio),
-    announce: super::build::AnnounceSpawn,
     cancellation: &CancellationToken,
-    spawn: Option<SpawnSpec>,
-) -> anyhow::Result<Started> {
+) -> anyhow::Result<Resolved> {
     super::require_claimed_flags(this)?;
-    // `rc` is the only build input: the one given, else the active one from
-    // `use_rc`, else none, in which case Bazel reads its own rc files.
     let (mut flags, startup_flags, options) = match rc.or_else(|| super::read_active_rc(this)) {
         Some(rc) => {
             let (startup, cmd, options) = rc.resolve_with_options(BUILD_COMMAND)?;
@@ -457,7 +462,60 @@ fn start<'v>(
         ),
     };
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
+    Ok(Resolved {
+        flags,
+        startup_flags,
+        options,
+        mode,
+    })
+}
 
+/// The console processor for the build, as `ctx.bazel.build` gives one
+/// (`super::console_for`): from `BazelTrait`'s output stages, when Bazel's
+/// stderr is left to the CLI. Its flags are added to `flags`.
+fn console_config<'v>(
+    flags: &mut Vec<String>,
+    stderr_free: bool,
+    stdout_inherited: bool,
+    directory: Option<&str>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<Option<bazel::console::Config>> {
+    let (mut console, _) = super::console_for(
+        None,
+        stderr_free,
+        stdout_inherited,
+        flags,
+        BUILD_COMMAND,
+        eval,
+    )?;
+    // Bazel's own relative paths are the workspace's it runs in.
+    if let (Some(c), Some(root)) = (console.as_mut(), super::build::workspace_of(directory)) {
+        c.link_from(root);
+    }
+    Ok(console)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start(
+    env: &Env,
+    targets: &[String],
+    build_events: (bool, Vec<super::build::BuildEventSink>, Vec<BuildEventIter>),
+    execution_log: (bool, Vec<ExecLogSink>, Vec<super::iter::ExecLogIter>),
+    resolved: Resolved,
+    directory: Option<String>,
+    (build_stdout, build_stderr): (Stdio, Stdio),
+    console: Option<bazel::console::Config>,
+    stdout_inherited: bool,
+    announce: super::build::AnnounceSpawn,
+    cancellation: &CancellationToken,
+    spawn: Option<SpawnSpec>,
+) -> anyhow::Result<Started> {
+    let Resolved {
+        flags,
+        startup_flags,
+        options,
+        mode,
+    } = resolved;
     let dirs = dirs_from_env(env);
     let labels = dirs.labels(directory.as_deref());
     let mut given = HashMap::new();
@@ -502,8 +560,8 @@ fn start<'v>(
         options,
         build_stdout,
         build_stderr,
-        None,
-        false,
+        console,
+        stdout_inherited,
         directory,
         announce,
         env.signals.clone(),
@@ -561,10 +619,11 @@ fn runnable_future<'v>(shared: &SharedOutcome) -> FutureOf<'v, Runnable> {
 /// One target built for running: the handle `ctx.bazel.run` returns.
 #[derive(ProvidesStaticType, Display, Trace, NoSerialize, Allocative)]
 #[display("<bazel.run.Run {label}>")]
-pub struct Run {
+pub struct Run<'v> {
     label: String,
+    /// The `bazel.build.Build`, as the console hooks are given it.
     #[allocative(skip)]
-    build: Build,
+    build: values::Value<'v>,
     #[allocative(skip)]
     runnable: SharedOutcome,
     #[allocative(skip)]
@@ -575,34 +634,51 @@ pub struct Run {
     signals: Arc<Signals>,
 }
 
-impl std::fmt::Debug for Run {
+impl std::fmt::Debug for Run<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Run").field("label", &self.label).finish()
     }
 }
 
-impl<'v> AllocValue<'v> for Run {
+impl<'v> AllocValue<'v> for Run<'v> {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
     }
 }
 
 #[starlark_value(type = "bazel.run.Run")]
-impl<'v> StarlarkValue<'v> for Run {
+impl<'v> StarlarkValue<'v> for Run<'v> {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("run_methods", run_methods);
         Some(RES.methods())
     }
 }
 
-impl Run {
-    fn build_status(&self) -> anyhow::Result<BuildStatus> {
-        if let Some(status) = self.status.borrow().as_ref() {
-            return Ok(status.clone());
-        }
-        let status = self.build.wait_status()?;
-        self.status.replace(Some(status.clone()));
-        Ok(status)
+/// The build's status, as `build.wait()` gives it, kept in `status` for
+/// the next call.
+fn wait_cached<'v>(
+    build: values::Value<'v>,
+    status: &RefCell<Option<BuildStatus>>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<BuildStatus> {
+    if let Some(status) = status.borrow().as_ref() {
+        return Ok(status.clone());
+    }
+    let got = super::build::wait(build, eval)?;
+    status.replace(Some(got.clone()));
+    Ok(got)
+}
+
+/// `build`, a `bazel.build.Build` value.
+fn build_of(build: values::Value<'_>) -> &Build {
+    build
+        .downcast_ref::<Build>()
+        .expect("a run handle holds a bazel.build.Build")
+}
+
+impl<'v> Run<'v> {
+    fn build_status(&self, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<BuildStatus> {
+        wait_cached(self.build, &self.status, eval)
     }
 
     fn take_child(&self) -> anyhow::Result<oneshot::Receiver<Result<Child, Failure>>> {
@@ -620,7 +696,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// The target, as it was asked for.
     #[starlark(attribute)]
     fn label<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        Ok(this.downcast_ref::<Run>().unwrap().label.clone())
+        Ok(this.downcast_ref::<Run<'v>>().unwrap().label.clone())
     }
 
     /// The built target, once it is built and its runfiles tree exists.
@@ -630,7 +706,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn runnable<'v>(this: values::Value<'v>) -> anyhow::Result<FutureOf<'v, Runnable>> {
         Ok(runnable_future(
-            &this.downcast_ref::<Run>().unwrap().runnable,
+            &this.downcast_ref::<Run<'v>>().unwrap().runnable,
         ))
     }
 
@@ -640,7 +716,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// out once; a second access is an error.
     #[starlark(attribute)]
     fn child<'v>(this: values::Value<'v>) -> anyhow::Result<FutureOf<'v, Child>> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         let rx = run.take_child()?;
         Ok(FutureOf::from_future(async move {
             match rx.await {
@@ -653,43 +729,85 @@ fn run_methods(registry: &mut MethodsBuilder) {
         }))
     }
 
-    /// Block until the process exits and return its `std.process.ExitStatus`,
-    /// then join the build. Raises the build errors `runnable` would. Takes
-    /// `child`, so use one or the other.
+    /// Join the build as `status()` does, ending its console, then block
+    /// until the process exits and return its `std.process.ExitStatus`.
+    /// Raises the build errors `runnable` would, and a console hook's error
+    /// as `status()` does: before the build's error when the process never
+    /// started, and once the process has exited when it did. Takes `child`,
+    /// so use one or the other.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<crate::engine::std::process::ExitStatus> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
-        let env: &Env = Env::from_eval(eval)?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         let rx = run.take_child()?;
+        // The console first: its frames go on while the build runs, and its
+        // end hooks run whether or not the target ever starts. A hook's error
+        // waits for a started process, so none is left running past the task.
+        let built = run.build_status(eval);
+        let env: &Env = Env::from_eval(eval)?;
         let child = match env.signals.block(rx) {
             Ok(Ok(Ok(child))) => child,
-            Ok(Ok(Err(failure))) => return Err(failure_error(failure)),
-            Ok(Err(_)) => anyhow::bail!("the build ended before the process was spawned"),
+            Ok(Ok(Err(failure))) => {
+                built?;
+                return Err(failure_error(failure));
+            }
+            Ok(Err(_)) => {
+                built?;
+                anyhow::bail!("the build ended before the process was spawned")
+            }
             Err(exit) => return Err(exit.into()),
         };
         let status = child
             .wait_status(None)?
             .ok_or_else(|| anyhow::anyhow!("a wait without a timeout reports a status"))?;
-        run.build_status()?;
+        built?;
         Ok(crate::engine::std::process::ExitStatus(status))
     }
 
-    /// Block until the build finishes and return its `BuildStatus`. The
-    /// process, if it was spawned, keeps running.
-    fn status<'v>(this: values::Value<'v>) -> anyhow::Result<BuildStatus> {
-        this.downcast_ref_err::<Run>()
+    /// Block until the build finishes and return its `BuildStatus`, as
+    /// `bazel.build.Build`'s `wait()` does: the console's hooks answer every
+    /// line it holds until it ends, then its `output_frame` and `output_end`
+    /// hooks run, and a hook's error is raised here. The process, if it was
+    /// spawned, keeps running. A task that uses only `child` or `runnable`
+    /// calls this to end the console.
+    fn status<'v>(
+        this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<BuildStatus> {
+        this.downcast_ref_err::<Run<'v>>()
             .into_anyhow_result()?
-            .build_status()
+            .build_status(eval)
+    }
+
+    /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
+    /// task's build loop, so held console lines are answered and frames
+    /// drawn while the build runs.
+    fn run_output_hooks<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = named, default = false)] until_ended: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        super::build::run_output_hooks(run.build, until_ended, eval)?;
+        Ok(NoneType)
+    }
+
+    /// `output_feed()` of the build, as on `bazel.build.Build`.
+    fn output_feed<'v>(
+        this: values::Value<'v>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        super::build::output_feed(run.build, heap)
     }
 
     /// The invocation id every gRPC BES sink filed this build under, or `""`
     /// without sinks. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_id<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
-        Ok(run.build.sink_invocation_id())
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        Ok(build_of(run.build).sink_invocation_id())
     }
 
     /// The invocation id of every attempt the gRPC BES sinks streamed so far,
@@ -697,17 +815,17 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
-        Ok(run.build.sink_invocation_ids())
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        Ok(build_of(run.build).sink_invocation_ids())
     }
 
     /// The build's cancellation token: cancelling it interrupts Bazel. The
     /// process has its own, the one passed as `cancellation =`.
     #[starlark(attribute)]
     fn cancellation<'v>(this: values::Value<'v>) -> anyhow::Result<cancellation::Token> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         Ok(cancellation::Token::new(
-            run.build.cancellation_token().clone(),
+            build_of(run.build).cancellation_token().clone(),
             run.signals.clone(),
         ))
     }
@@ -716,9 +834,10 @@ fn run_methods(registry: &mut MethodsBuilder) {
 /// Many targets built for running: the handle `ctx.bazel.run_all` returns.
 #[derive(ProvidesStaticType, Display, Trace, NoSerialize, Allocative)]
 #[display("<bazel.run.Runs>")]
-pub struct Runs {
+pub struct Runs<'v> {
+    /// The `bazel.build.Build`, as the console hooks are given it.
     #[allocative(skip)]
-    build: Build,
+    build: values::Value<'v>,
     #[allocative(skip)]
     shared: HashMap<String, SharedOutcome>,
     #[allocative(skip)]
@@ -739,7 +858,7 @@ pub struct Runs {
     popped: Cell<usize>,
 }
 
-impl std::fmt::Debug for Runs {
+impl std::fmt::Debug for Runs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runs")
             .field("targets", &self.shared.len())
@@ -747,21 +866,21 @@ impl std::fmt::Debug for Runs {
     }
 }
 
-impl<'v> AllocValue<'v> for Runs {
+impl<'v> AllocValue<'v> for Runs<'v> {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
     }
 }
 
 #[starlark_value(type = "bazel.run.Runs")]
-impl<'v> StarlarkValue<'v> for Runs {
+impl<'v> StarlarkValue<'v> for Runs<'v> {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("runs_methods", runs_methods);
         Some(RES.methods())
     }
 }
 
-impl Runs {
+impl Runs<'_> {
     fn drain(&self) {
         let rx = self.completed.lock().unwrap();
         let mut queue = self.queue.borrow_mut();
@@ -780,7 +899,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     fn try_pop<'v>(
         this: values::Value<'v>,
     ) -> anyhow::Result<NoneOr<(String, FutureOf<'v, Runnable>)>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         runs.drain();
         let Some(key) = runs.queue.borrow_mut().pop_front() else {
             return Ok(NoneOr::None);
@@ -797,7 +916,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     /// Every target has settled and been popped.
     #[starlark(attribute)]
     fn done<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         runs.drain();
         Ok(runs.done.load(Ordering::SeqCst)
             && runs.queue.borrow().is_empty()
@@ -810,7 +929,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         #[starlark(require = pos)] label: String,
     ) -> anyhow::Result<FutureOf<'v, Runnable>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         let key = runs.labels.normalize(&label);
         let shared = runs.shared.get(&key).ok_or_else(|| {
             anyhow::anyhow!("{label} is not one of the targets this run_all was started with")
@@ -818,23 +937,46 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         Ok(runnable_future(shared))
     }
 
-    /// Block until the build finishes and return its `BuildStatus`.
-    fn wait<'v>(this: values::Value<'v>) -> anyhow::Result<BuildStatus> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        if let Some(status) = runs.status.borrow().as_ref() {
-            return Ok(status.clone());
-        }
-        let status = runs.build.wait_status()?;
-        runs.status.replace(Some(status.clone()));
-        Ok(status)
+    /// Block until the build finishes and return its `BuildStatus`, as
+    /// `bazel.build.Build`'s `wait()` does: the console's hooks first answer
+    /// every line it holds until it ends, then its last `output_frame` and
+    /// its `output_end` hooks run, and a hook's error is raised here.
+    fn wait<'v>(
+        this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<BuildStatus> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        wait_cached(runs.build, &runs.status, eval)
+    }
+
+    /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
+    /// task's build loop, so held console lines are answered and frames
+    /// drawn while the build runs.
+    fn run_output_hooks<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = named, default = false)] until_ended: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        super::build::run_output_hooks(runs.build, until_ended, eval)?;
+        Ok(NoneType)
+    }
+
+    /// `output_feed()` of the build, as on `bazel.build.Build`.
+    fn output_feed<'v>(
+        this: values::Value<'v>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        super::build::output_feed(runs.build, heap)
     }
 
     /// The invocation id every gRPC BES sink filed this build under, or `""`
     /// without sinks. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_id<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        Ok(runs.build.sink_invocation_id())
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        Ok(build_of(runs.build).sink_invocation_id())
     }
 
     /// The invocation id of every attempt the gRPC BES sinks streamed so far,
@@ -842,16 +984,16 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        Ok(runs.build.sink_invocation_ids())
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        Ok(build_of(runs.build).sink_invocation_ids())
     }
 
     /// The build's cancellation token: cancelling it interrupts Bazel.
     #[starlark(attribute)]
     fn cancellation<'v>(this: values::Value<'v>) -> anyhow::Result<cancellation::Token> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         Ok(cancellation::Token::new(
-            runs.build.cancellation_token().clone(),
+            build_of(runs.build).cancellation_token().clone(),
             runs.signals.clone(),
         ))
     }
@@ -913,6 +1055,12 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// `bazel.run.NotBuilt`, one with no executable as
     /// `bazel.run.NotRunnable`.
     ///
+    /// The process starts while Bazel's console is still open, so Bazel's
+    /// last lines and the console's recap can come between the process's
+    /// own. `run.wait()` and `run.status()` end the console, running its
+    /// hooks as `bazel.build.Build`'s `wait()` does; a task that uses only
+    /// `run.child` or `run.runnable` calls `run.status()` for that.
+    ///
     /// # Arguments
     ///
     /// * `target` - The label to run. A relative label resolves from
@@ -928,8 +1076,9 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `use_rc` when omitted.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
     ///   `announce_command` - As on `ctx.bazel.build`. The build's own
-    ///   stdout and stderr are inherited; the stdio knobs here are the
-    ///   process's.
+    ///   stdout and stderr are left to the CLI, so Bazel's console is shown
+    ///   through the `BazelTrait` output stages as `ctx.bazel.build` shows
+    ///   it; the stdio knobs here are the process's.
     /// * `cancellation` - The token the process and the build are bound to;
     ///   `ctx.cancellation.root` unless given.
     ///
@@ -968,7 +1117,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             &'v cancellation::Token,
         >,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Run> {
+    ) -> anyhow::Result<Run<'v>> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env_: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env_.signals, cancellation)?;
@@ -989,19 +1138,21 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             tx: child_tx,
         };
         let label = target.as_str().to_owned();
+        let signals = env_.signals.clone();
+        let mut resolved = resolve(this, env_, rc.into_option().cloned(), &token)?;
+        let directory = directory.into_option();
+        let console = console_config(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
+        let build_stdio = super::resolve_stdio(NoneOr::None, None, None, console.is_some())?;
         let started = start(
-            this,
-            env_,
+            Env::from_eval(eval)?,
             std::slice::from_ref(&label),
             super::partition_build_events(build_events),
             execution_log,
-            rc.into_option().cloned(),
-            directory.into_option(),
-            {
-                axl_types::terminal::note_untracked_writer(1);
-                axl_types::terminal::note_untracked_writer(2);
-                (Stdio::inherit(), Stdio::inherit())
-            },
+            resolved,
+            directory,
+            build_stdio,
+            console,
+            true,
             super::build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
@@ -1017,11 +1168,11 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("no slot for {label}"))?;
         Ok(Run {
             label,
-            build: started.build,
+            build: eval.heap().alloc(started.build),
             runnable,
             child: RefCell::new(Some(child_rx)),
             status: RefCell::new(None),
-            signals: env_.signals.clone(),
+            signals,
         })
     }
 
@@ -1044,6 +1195,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `use_rc` when omitted.
     /// * `stdout`, `stderr`, `stdio` - The build's streams, as on
     ///   `ctx.bazel.build`; nothing is spawned here, so these are Bazel's.
+    ///   Left to the CLI, Bazel's console is shown through the `BazelTrait`
+    ///   output stages, as `ctx.bazel.build` shows it.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
     ///   `announce_command` - As on `ctx.bazel.build`.
     /// * `cancellation` - The token the build is bound to;
@@ -1085,19 +1238,32 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             &'v cancellation::Token,
         >,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Runs> {
+    ) -> anyhow::Result<Runs<'v>> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env.signals, cancellation)?;
+        let mut resolved = resolve(this, env, rc.into_option().cloned(), &token)?;
+        let directory = directory.into_option();
+        let stdout_inherited = stdout.is_none() && stdio.is_none();
+        let console = console_config(
+            &mut resolved.flags,
+            stderr.is_none() && stdio.is_none(),
+            stdout_inherited,
+            directory.as_deref(),
+            eval,
+        )?;
+        let build_stdio = super::resolve_stdio(stdio, stdout, stderr, console.is_some())?;
+        let env: &Env = Env::from_eval(eval)?;
         let started = start(
-            this,
             env,
             &targets.items,
             super::partition_build_events(build_events),
             execution_log,
-            rc.into_option().cloned(),
-            directory.into_option(),
-            super::resolve_stdio(stdio, stdout, stderr, false)?,
+            resolved,
+            directory,
+            build_stdio,
+            console,
+            stdout_inherited,
             super::build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
@@ -1106,7 +1272,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             None,
         )?;
         Ok(Runs {
-            build: started.build,
+            build: eval.heap().alloc(started.build),
             shared: started.shared,
             given: started.given,
             completed: Mutex::new(started.completed),
@@ -1124,9 +1290,9 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
 pub(crate) fn register_run_types(globals: &mut starlark::environment::GlobalsBuilder) {
     const Runnable: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runnable> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
-    const Run: starlark::values::starlark_value_as_type::StarlarkValueAsType<Run> =
+    const Run: starlark::values::starlark_value_as_type::StarlarkValueAsType<Run<'static>> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
-    const Runs: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runs> =
+    const Runs: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runs<'static>> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
 }
 

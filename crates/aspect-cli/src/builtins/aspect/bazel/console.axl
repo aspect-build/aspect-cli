@@ -1,11 +1,12 @@
-"""Bazel's console on the `build`/`test` tasks: the stages the `Console`
-feature processes it with by default, and the tips its tip rules emit.
+"""Bazel's console on the tasks that run Bazel (`build`, `test`, `run`,
+`format`, `gazelle`, ...): the stages the `Console` feature processes it
+with by default, and the tips its tip rules emit.
 
 ## Default stages
 
 `default_stages` is what the `Console` feature (`@aspect//feature/console.axl`)
-puts on `BazelTrait.output_stages`, which every `ctx.bazel.build`/`test` of a
-task processes its console with:
+puts on `BazelTrait.output_stages`, which every `ctx.bazel.build`/`test`/`run`/
+`run_all` of a task processes its console with:
 
   `relativize_paths`  sandbox and workspace paths made relative to the cwd.
   `drop`              the caller's own patterns; nothing by default.
@@ -59,6 +60,10 @@ runtime calls both: from `build.run_output_hooks()`, which the invocation
 handles call for every build event and quiet tick and, with `until_ended`,
 before they close the execution log (whose close blocks until the client
 exits, and would leave a held line stalling Bazel), and inside `build.wait()`.
+A `ctx.bazel.run` or `ctx.bazel.run_all` handle has the same
+`run_output_hooks()` and runs them inside its own `wait()` (and `Run`'s
+`status()`); the tasks that drain one (`run`, `format`, `gazelle`) call it
+once per drain tick and end it with `finish_runs` (`bazel/invocation.axl`).
 """
 
 load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
