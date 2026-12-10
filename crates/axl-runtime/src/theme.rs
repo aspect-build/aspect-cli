@@ -16,7 +16,7 @@
 //!    ([`crate::engine::config_theme`]).
 //! 4. The repository's `.aspect/config.axl`, the same way.
 //! 5. The `aspect` family, or on December 25th in local time the
-//!    `christmas` family ([`christmas_day`]).
+//!    `christmas` family ([`default_family`]).
 //!
 //! Themes by name are one namespace: `config.json`'s `themes`, then
 //! `~/.aspect/themes/<name>.json`, then the user's `config.axl`, then the
@@ -82,7 +82,7 @@ const VARS: [&str; 18] = [
 /// What a theme is resolved from besides the `config.axl` layers: whether
 /// each stream takes colour, the environment, the home holding `.aspect/`,
 /// the system appearance probe, and for the process's own, its clock
-/// ([`Inputs::today`]).
+/// ([`default_family`]).
 #[derive(Debug, Clone)]
 pub struct Inputs {
     pub color: StreamColor,
@@ -178,18 +178,6 @@ impl Inputs {
 
     fn text(&self, name: &str) -> Option<String> {
         self.vars.get(name).filter(|v| !v.is_empty()).cloned()
-    }
-
-    /// The local date as (month, day): `ASPECT_TEST_TODAY` (`MM-DD`) when
-    /// set, for tests, nothing when it does not parse; else, for the
-    /// process's own inputs, its clock, read once ([`process_today`]); else
-    /// nothing.
-    fn today(&self) -> Option<(u32, u32)> {
-        if let Some(today) = self.text("ASPECT_TEST_TODAY") {
-            let (month, day) = today.split_once('-')?;
-            return Some((month.parse().ok()?, day.parse().ok()?));
-        }
-        self.process.then(process_today)
     }
 
     /// Whether `path`, a `config.axl`, is the user's own (under
@@ -539,13 +527,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         text("ASPECT_THEME").as_deref(),
         &layers,
         &library,
-        &|| {
-            if christmas_day(inputs) {
-                "christmas"
-            } else {
-                aspect_theme::DEFAULT_FAMILY
-            }
-        },
+        &|| default_family(&|name| text(name), inputs.process),
         &mut || seen(&|name| text(name), inputs.learnt, inputs.system),
     );
     warnings.append(&mut theme.warnings);
@@ -564,13 +546,28 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     (Palette::new(theme, depth, hyperlinks), warnings)
 }
 
-/// Whether the default family is `christmas`: December 25th in `inputs`'
-/// local date ([`Inputs::today`]), on CI too, where that is the runner's
-/// (often UTC). Asked only when nothing names a theme
-/// ([`aspect_theme::select`]), so naming any, `aspect` included, turns it
-/// off.
-fn christmas_day(inputs: &Inputs) -> bool {
-    inputs.today() == Some((12, 25))
+/// The family used when nothing names a theme ([`aspect_theme::select`],
+/// and `aspect settings show`'s default): `christmas` on December 25th,
+/// else [`aspect_theme::DEFAULT_FAMILY`]. Naming any theme, `aspect`
+/// included, so turns it off. The date is `ASPECT_TEST_TODAY` (`MM-DD`)
+/// read through `var` when set, for tests, and none when that does not
+/// parse; else, with `read_clock`, the process's local date, on CI the
+/// runner's (often UTC) ([`process_today`]); else none.
+pub(crate) fn default_family(
+    var: &dyn Fn(&str) -> Option<String>,
+    read_clock: bool,
+) -> &'static str {
+    let today = match var("ASPECT_TEST_TODAY").filter(|v| !v.is_empty()) {
+        Some(today) => today
+            .split_once('-')
+            .and_then(|(month, day)| Some((month.parse::<u32>().ok()?, day.parse::<u32>().ok()?))),
+        None => read_clock.then(process_today),
+    };
+    if today == Some((12, 25)) {
+        "christmas"
+    } else {
+        aspect_theme::DEFAULT_FAMILY
+    }
 }
 
 /// The process's local date as (month, day), read from its clock on the
@@ -1321,17 +1318,6 @@ mod christmas_tests {
         for other in ["12-24", "12-26", "01-25", "12-5", "xmas"] {
             assert_eq!(name(other, "{}", &[]), "aspect-dark", "{other}");
         }
-    }
-
-    /// Without the hook, inputs that are not the process's read no clock.
-    #[test]
-    fn a_snapshot_reads_no_clock() {
-        let on = StreamColor {
-            stdout: true,
-            stderr: true,
-        };
-        let inputs = Inputs::snapshot(on, |_| None, None, || None);
-        assert_eq!(inputs.today(), None);
     }
 
     /// Naming any theme, in any source, turns it off.

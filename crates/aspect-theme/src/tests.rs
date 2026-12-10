@@ -2991,3 +2991,45 @@ fn a_broken_logo_warns_of_each_fault() {
         assert_eq!(got, *want, "case {n}");
     }
 }
+
+/// A default family whose theme file of the user's own does not load (it
+/// shadows the built-in) is the built-in, with a warning, never a panic:
+/// when nothing names a theme, and when a name cannot be had.
+#[test]
+fn a_broken_file_shadowing_the_default_family_gives_the_built_in() {
+    for family in [DEFAULT_FAMILY, "christmas"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(format!("{family}-dark.json")), "{").unwrap();
+        let lib = Library {
+            dir: Some(dir.path().to_path_buf()),
+            ..Library::default()
+        };
+        let theme = select(None, &[], &lib, &|| family, &mut || DARK);
+        assert_eq!(theme.name, format!("{family}-dark"));
+        assert!(
+            theme.warnings[0].ends_with(&format!("; using the built-in {family:?}")),
+            "{family}: {:?}",
+            theme.warnings
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("aspect-dark.json"), "{").unwrap();
+    let lib = Library {
+        dir: Some(dir.path().to_path_buf()),
+        ..Library::default()
+    };
+    let named = [layer("config.json", Some(json!("nope")), json!({}))];
+    let theme = select(None, &named, &lib, &|| "christmas", &mut || DARK);
+    assert_eq!(theme.name, "aspect-dark");
+    assert_eq!(theme.warnings.len(), 2, "{:?}", theme.warnings);
+    assert!(
+        theme.warnings[0].contains("using \"aspect\""),
+        "{:?}",
+        theme.warnings
+    );
+    assert!(
+        theme.warnings[1].contains("using the built-in \"aspect\""),
+        "{:?}",
+        theme.warnings
+    );
+}
