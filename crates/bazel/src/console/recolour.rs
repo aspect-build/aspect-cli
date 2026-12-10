@@ -335,7 +335,7 @@ mod tests {
             [
                 "\x1b[1;38;5;203mERROR: \x1b[0m/ws/BUILD:1:1: no such target",
                 "\x1b[1;38;5;221mWARNING: \x1b[0mdeprecated",
-                "\x1b[1;38;5;79mINFO: \x1b[0mAnalyzed 3 targets",
+                "\x1b[1;38;5;247mINFO: \x1b[0mAnalyzed 3 targets",
                 "\x1b[38;5;247mDEBUG: \x1b[0m/ws/defs.bzl:1:6: hello",
                 "(12:00:00) \x1b[1;38;5;221mWARNING: \x1b[0mstamped",
                 "\x1b[38;5;247m[3 / 9]\x1b[0m Compiling a.cc",
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(
             out,
             [
-                "\x1b[1;38;5;79mINFO:\x1b[0m ",
+                "\x1b[1;38;5;247mINFO:\x1b[0m ",
                 "\x1b[1;38;5;203mFAILED:\x1b[0m ",
                 "\x1b[1;38;5;203mFAIL: \x1b[0m//:t_fail (Exit 1)",
                 "\x1b[0m\x1b[38;5;79mPASSED: \x1b[0m//:t_pass (see /tmp/test.log)",
@@ -440,7 +440,7 @@ mod tests {
                 "\x1b[32mINFO: \x1b[0mFound 1 target...",
             ],
         );
-        assert_eq!(out[3], "\x1b[1;38;5;79mINFO: \x1b[0mFound 1 target...");
+        assert_eq!(out[3], "\x1b[1;38;5;247mINFO: \x1b[0mFound 1 target...");
     }
 
     /// Bazel's closing message takes its label's role like any other: `INFO:`
@@ -458,17 +458,17 @@ mod tests {
         );
         assert_eq!(
             out[0],
-            "\x1b[1;38;5;79mINFO: \x1b[0mBuild completed successfully, 1 total action"
+            "\x1b[1;38;5;247mINFO: \x1b[0mBuild completed successfully, 1 total action"
         );
         assert_eq!(
             out[1],
-            "\x1b[1;38;5;79mINFO: \x1b[0mBuild completed, 1 test FAILED, 12 total actions"
+            "\x1b[1;38;5;247mINFO: \x1b[0mBuild completed, 1 test FAILED, 12 total actions"
         );
         assert_eq!(
             out[2],
             "\x1b[1;38;5;203mERROR: \x1b[0mBuild did NOT complete successfully"
         );
-        assert_eq!(out[3], "\x1b[1;38;5;79mINFO: \x1b[0mElapsed time: 3.7s");
+        assert_eq!(out[3], "\x1b[1;38;5;247mINFO: \x1b[0mElapsed time: 3.7s");
     }
 
     /// The progress row's `N failed` and `last test:`, and the summary
@@ -561,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             out[4],
-            "\x1b[1;38;5;79mINFO: \x1b[0mBuild completed, 1 test FAILED, 4 total actions"
+            "\x1b[1;38;5;247mINFO: \x1b[0mBuild completed, 1 test FAILED, 4 total actions"
         );
         assert_eq!(
             out[5],
@@ -602,7 +602,7 @@ mod tests {
             let mut all = vec![closing];
             all.extend(&rows);
             for row in &staged(&dark(), &all)[1..] {
-                assert!(row.contains("\x1b[1;38;5;79mINFO:"), "{row:?}");
+                assert!(row.contains("\x1b[1;38;5;247mINFO:"), "{row:?}");
             }
         }
     }

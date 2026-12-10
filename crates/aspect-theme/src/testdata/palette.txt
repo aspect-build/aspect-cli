@@ -42,7 +42,7 @@ aspect dark 24 yes tip.suggestion 1
 aspect dark 24 yes tip.note 38;2;151;158;168
 aspect dark 24 yes bazel.error 1;38;2;247;95;105
 aspect dark 24 yes bazel.warning 1;38;2;245;197;66
-aspect dark 24 yes bazel.info 1;38;2;82;208;174
+aspect dark 24 yes bazel.info 1;38;2;151;158;168
 aspect dark 24 yes bazel.debug 38;2;151;158;168
 aspect dark 24 yes bazel.progress 38;2;151;158;168
 aspect dark 24 yes bazel.fail 1;38;2;247;95;105
@@ -103,7 +103,7 @@ aspect dark 24 no tip.suggestion 1
 aspect dark 24 no tip.note 38;2;151;158;168
 aspect dark 24 no bazel.error 1;38;2;247;95;105
 aspect dark 24 no bazel.warning 1;38;2;245;197;66
-aspect dark 24 no bazel.info 1;38;2;82;208;174
+aspect dark 24 no bazel.info 1;38;2;151;158;168
 aspect dark 24 no bazel.debug 38;2;151;158;168
 aspect dark 24 no bazel.progress 38;2;151;158;168
 aspect dark 24 no bazel.fail 1;38;2;247;95;105
@@ -164,7 +164,7 @@ aspect dark 256 yes tip.suggestion 1
 aspect dark 256 yes tip.note 38;5;247
 aspect dark 256 yes bazel.error 1;38;5;203
 aspect dark 256 yes bazel.warning 1;38;5;221
-aspect dark 256 yes bazel.info 1;38;5;79
+aspect dark 256 yes bazel.info 1;38;5;247
 aspect dark 256 yes bazel.debug 38;5;247
 aspect dark 256 yes bazel.progress 38;5;247
 aspect dark 256 yes bazel.fail 1;38;5;203
@@ -225,7 +225,7 @@ aspect dark 256 no tip.suggestion 1
 aspect dark 256 no tip.note 38;5;247
 aspect dark 256 no bazel.error 1;38;5;203
 aspect dark 256 no bazel.warning 1;38;5;221
-aspect dark 256 no bazel.info 1;38;5;79
+aspect dark 256 no bazel.info 1;38;5;247
 aspect dark 256 no bazel.debug 38;5;247
 aspect dark 256 no bazel.progress 38;5;247
 aspect dark 256 no bazel.fail 1;38;5;203
@@ -286,7 +286,7 @@ aspect dark 16 yes tip.suggestion 1
 aspect dark 16 yes tip.note -
 aspect dark 16 yes bazel.error 1;91
 aspect dark 16 yes bazel.warning 1;33
-aspect dark 16 yes bazel.info 1;32
+aspect dark 16 yes bazel.info 1
 aspect dark 16 yes bazel.debug -
 aspect dark 16 yes bazel.progress -
 aspect dark 16 yes bazel.fail 1;91
@@ -347,7 +347,7 @@ aspect dark 16 no tip.suggestion 1
 aspect dark 16 no tip.note -
 aspect dark 16 no bazel.error 1;91
 aspect dark 16 no bazel.warning 1;33
-aspect dark 16 no bazel.info 1;32
+aspect dark 16 no bazel.info 1
 aspect dark 16 no bazel.debug -
 aspect dark 16 no bazel.progress -
 aspect dark 16 no bazel.fail 1;91
@@ -408,7 +408,7 @@ aspect light 24 yes tip.suggestion 1
 aspect light 24 yes tip.note 38;2;95;102;112
 aspect light 24 yes bazel.error 1;38;2;196;29;72
 aspect light 24 yes bazel.warning 1;38;2;122;78;0
-aspect light 24 yes bazel.info 1;38;2;10;115;96
+aspect light 24 yes bazel.info 1;38;2;95;102;112
 aspect light 24 yes bazel.debug 38;2;95;102;112
 aspect light 24 yes bazel.progress 38;2;95;102;112
 aspect light 24 yes bazel.fail 1;38;2;196;29;72
@@ -469,7 +469,7 @@ aspect light 24 no tip.suggestion 1
 aspect light 24 no tip.note 38;2;95;102;112
 aspect light 24 no bazel.error 1;38;2;196;29;72
 aspect light 24 no bazel.warning 1;38;2;122;78;0
-aspect light 24 no bazel.info 1;38;2;10;115;96
+aspect light 24 no bazel.info 1;38;2;95;102;112
 aspect light 24 no bazel.debug 38;2;95;102;112
 aspect light 24 no bazel.progress 38;2;95;102;112
 aspect light 24 no bazel.fail 1;38;2;196;29;72
@@ -530,7 +530,7 @@ aspect light 256 yes tip.suggestion 1
 aspect light 256 yes tip.note 38;5;241
 aspect light 256 yes bazel.error 1;38;5;161
 aspect light 256 yes bazel.warning 1;38;5;94
-aspect light 256 yes bazel.info 1;38;5;29
+aspect light 256 yes bazel.info 1;38;5;241
 aspect light 256 yes bazel.debug 38;5;241
 aspect light 256 yes bazel.progress 38;5;241
 aspect light 256 yes bazel.fail 1;38;5;161
@@ -591,7 +591,7 @@ aspect light 256 no tip.suggestion 1
 aspect light 256 no tip.note 38;5;241
 aspect light 256 no bazel.error 1;38;5;161
 aspect light 256 no bazel.warning 1;38;5;94
-aspect light 256 no bazel.info 1;38;5;29
+aspect light 256 no bazel.info 1;38;5;241
 aspect light 256 no bazel.debug 38;5;241
 aspect light 256 no bazel.progress 38;5;241
 aspect light 256 no bazel.fail 1;38;5;161
@@ -652,7 +652,7 @@ aspect light 16 yes tip.suggestion 1
 aspect light 16 yes tip.note -
 aspect light 16 yes bazel.error 1;31
 aspect light 16 yes bazel.warning 1;33
-aspect light 16 yes bazel.info 1;32
+aspect light 16 yes bazel.info 1
 aspect light 16 yes bazel.debug -
 aspect light 16 yes bazel.progress -
 aspect light 16 yes bazel.fail 1;31
@@ -713,7 +713,7 @@ aspect light 16 no tip.suggestion 1
 aspect light 16 no tip.note -
 aspect light 16 no bazel.error 1;31
 aspect light 16 no bazel.warning 1;33
-aspect light 16 no bazel.info 1;32
+aspect light 16 no bazel.info 1
 aspect light 16 no bazel.debug -
 aspect light 16 no bazel.progress -
 aspect light 16 no bazel.fail 1;31
@@ -774,7 +774,7 @@ aspect unknown 24 yes tip.suggestion 1
 aspect unknown 24 yes tip.note 90
 aspect unknown 24 yes bazel.error 1;31
 aspect unknown 24 yes bazel.warning 1;33
-aspect unknown 24 yes bazel.info 1;32
+aspect unknown 24 yes bazel.info 1;90
 aspect unknown 24 yes bazel.debug 90
 aspect unknown 24 yes bazel.progress 90
 aspect unknown 24 yes bazel.fail 1;31
@@ -835,7 +835,7 @@ aspect unknown 24 no tip.suggestion 1
 aspect unknown 24 no tip.note 90
 aspect unknown 24 no bazel.error 1;31
 aspect unknown 24 no bazel.warning 1;33
-aspect unknown 24 no bazel.info 1;32
+aspect unknown 24 no bazel.info 1;90
 aspect unknown 24 no bazel.debug 90
 aspect unknown 24 no bazel.progress 90
 aspect unknown 24 no bazel.fail 1;31
@@ -896,7 +896,7 @@ aspect unknown 256 yes tip.suggestion 1
 aspect unknown 256 yes tip.note 90
 aspect unknown 256 yes bazel.error 1;31
 aspect unknown 256 yes bazel.warning 1;33
-aspect unknown 256 yes bazel.info 1;32
+aspect unknown 256 yes bazel.info 1;90
 aspect unknown 256 yes bazel.debug 90
 aspect unknown 256 yes bazel.progress 90
 aspect unknown 256 yes bazel.fail 1;31
@@ -957,7 +957,7 @@ aspect unknown 256 no tip.suggestion 1
 aspect unknown 256 no tip.note 90
 aspect unknown 256 no bazel.error 1;31
 aspect unknown 256 no bazel.warning 1;33
-aspect unknown 256 no bazel.info 1;32
+aspect unknown 256 no bazel.info 1;90
 aspect unknown 256 no bazel.debug 90
 aspect unknown 256 no bazel.progress 90
 aspect unknown 256 no bazel.fail 1;31
@@ -1018,7 +1018,7 @@ aspect unknown 16 yes tip.suggestion 1
 aspect unknown 16 yes tip.note 90
 aspect unknown 16 yes bazel.error 1;31
 aspect unknown 16 yes bazel.warning 1;33
-aspect unknown 16 yes bazel.info 1;32
+aspect unknown 16 yes bazel.info 1;90
 aspect unknown 16 yes bazel.debug 90
 aspect unknown 16 yes bazel.progress 90
 aspect unknown 16 yes bazel.fail 1;31
@@ -1079,7 +1079,7 @@ aspect unknown 16 no tip.suggestion 1
 aspect unknown 16 no tip.note 90
 aspect unknown 16 no bazel.error 1;31
 aspect unknown 16 no bazel.warning 1;33
-aspect unknown 16 no bazel.info 1;32
+aspect unknown 16 no bazel.info 1;90
 aspect unknown 16 no bazel.debug 90
 aspect unknown 16 no bazel.progress 90
 aspect unknown 16 no bazel.fail 1;31
@@ -1140,7 +1140,7 @@ high-contrast dark 24 yes tip.suggestion 1;38;2;255;255;255
 high-contrast dark 24 yes tip.note 38;2;195;201;209
 high-contrast dark 24 yes bazel.error 1;38;2;255;122;133
 high-contrast dark 24 yes bazel.warning 1;38;2;255;217;90
-high-contrast dark 24 yes bazel.info 1;38;2;111;245;224
+high-contrast dark 24 yes bazel.info 1;38;2;195;201;209
 high-contrast dark 24 yes bazel.debug 38;2;195;201;209
 high-contrast dark 24 yes bazel.progress 38;2;195;201;209
 high-contrast dark 24 yes bazel.fail 1;38;2;255;122;133
@@ -1201,7 +1201,7 @@ high-contrast dark 24 no tip.suggestion 1;38;2;255;255;255
 high-contrast dark 24 no tip.note 38;2;195;201;209
 high-contrast dark 24 no bazel.error 1;38;2;255;122;133
 high-contrast dark 24 no bazel.warning 1;38;2;255;217;90
-high-contrast dark 24 no bazel.info 1;38;2;111;245;224
+high-contrast dark 24 no bazel.info 1;38;2;195;201;209
 high-contrast dark 24 no bazel.debug 38;2;195;201;209
 high-contrast dark 24 no bazel.progress 38;2;195;201;209
 high-contrast dark 24 no bazel.fail 1;38;2;255;122;133
@@ -1262,7 +1262,7 @@ high-contrast dark 256 yes tip.suggestion 1;38;5;231
 high-contrast dark 256 yes tip.note 38;5;251
 high-contrast dark 256 yes bazel.error 1;38;5;210
 high-contrast dark 256 yes bazel.warning 1;38;5;221
-high-contrast dark 256 yes bazel.info 1;38;5;86
+high-contrast dark 256 yes bazel.info 1;38;5;251
 high-contrast dark 256 yes bazel.debug 38;5;251
 high-contrast dark 256 yes bazel.progress 38;5;251
 high-contrast dark 256 yes bazel.fail 1;38;5;210
@@ -1323,7 +1323,7 @@ high-contrast dark 256 no tip.suggestion 1;38;5;231
 high-contrast dark 256 no tip.note 38;5;251
 high-contrast dark 256 no bazel.error 1;38;5;210
 high-contrast dark 256 no bazel.warning 1;38;5;221
-high-contrast dark 256 no bazel.info 1;38;5;86
+high-contrast dark 256 no bazel.info 1;38;5;251
 high-contrast dark 256 no bazel.debug 38;5;251
 high-contrast dark 256 no bazel.progress 38;5;251
 high-contrast dark 256 no bazel.fail 1;38;5;210
@@ -1384,7 +1384,7 @@ high-contrast dark 16 yes tip.suggestion 1;90
 high-contrast dark 16 yes tip.note -
 high-contrast dark 16 yes bazel.error 1;91
 high-contrast dark 16 yes bazel.warning 1;93
-high-contrast dark 16 yes bazel.info 1;92
+high-contrast dark 16 yes bazel.info 1
 high-contrast dark 16 yes bazel.debug -
 high-contrast dark 16 yes bazel.progress -
 high-contrast dark 16 yes bazel.fail 1;91
@@ -1445,7 +1445,7 @@ high-contrast dark 16 no tip.suggestion 1;90
 high-contrast dark 16 no tip.note -
 high-contrast dark 16 no bazel.error 1;91
 high-contrast dark 16 no bazel.warning 1;93
-high-contrast dark 16 no bazel.info 1;92
+high-contrast dark 16 no bazel.info 1
 high-contrast dark 16 no bazel.debug -
 high-contrast dark 16 no bazel.progress -
 high-contrast dark 16 no bazel.fail 1;91
@@ -1506,7 +1506,7 @@ high-contrast light 24 yes tip.suggestion 1;38;2;0;0;0
 high-contrast light 24 yes tip.note 38;2;59;64;72
 high-contrast light 24 yes bazel.error 1;38;2;154;15;69
 high-contrast light 24 yes bazel.warning 1;38;2;102;60;0
-high-contrast light 24 yes bazel.info 1;38;2;0;90;102
+high-contrast light 24 yes bazel.info 1;38;2;59;64;72
 high-contrast light 24 yes bazel.debug 38;2;59;64;72
 high-contrast light 24 yes bazel.progress 38;2;59;64;72
 high-contrast light 24 yes bazel.fail 1;38;2;154;15;69
@@ -1567,7 +1567,7 @@ high-contrast light 24 no tip.suggestion 1;38;2;0;0;0
 high-contrast light 24 no tip.note 38;2;59;64;72
 high-contrast light 24 no bazel.error 1;38;2;154;15;69
 high-contrast light 24 no bazel.warning 1;38;2;102;60;0
-high-contrast light 24 no bazel.info 1;38;2;0;90;102
+high-contrast light 24 no bazel.info 1;38;2;59;64;72
 high-contrast light 24 no bazel.debug 38;2;59;64;72
 high-contrast light 24 no bazel.progress 38;2;59;64;72
 high-contrast light 24 no bazel.fail 1;38;2;154;15;69
@@ -1628,7 +1628,7 @@ high-contrast light 256 yes tip.suggestion 1;38;5;16
 high-contrast light 256 yes tip.note 38;5;238
 high-contrast light 256 yes bazel.error 1;38;5;125
 high-contrast light 256 yes bazel.warning 1;38;5;58
-high-contrast light 256 yes bazel.info 1;38;5;23
+high-contrast light 256 yes bazel.info 1;38;5;238
 high-contrast light 256 yes bazel.debug 38;5;238
 high-contrast light 256 yes bazel.progress 38;5;238
 high-contrast light 256 yes bazel.fail 1;38;5;125
@@ -1689,7 +1689,7 @@ high-contrast light 256 no tip.suggestion 1;38;5;16
 high-contrast light 256 no tip.note 38;5;238
 high-contrast light 256 no bazel.error 1;38;5;125
 high-contrast light 256 no bazel.warning 1;38;5;58
-high-contrast light 256 no bazel.info 1;38;5;23
+high-contrast light 256 no bazel.info 1;38;5;238
 high-contrast light 256 no bazel.debug 38;5;238
 high-contrast light 256 no bazel.progress 38;5;238
 high-contrast light 256 no bazel.fail 1;38;5;125
@@ -1750,7 +1750,7 @@ high-contrast light 16 yes tip.suggestion 1;31
 high-contrast light 16 yes tip.note -
 high-contrast light 16 yes bazel.error 1;31
 high-contrast light 16 yes bazel.warning 1;33
-high-contrast light 16 yes bazel.info 1;32
+high-contrast light 16 yes bazel.info 1
 high-contrast light 16 yes bazel.debug -
 high-contrast light 16 yes bazel.progress -
 high-contrast light 16 yes bazel.fail 1;31
@@ -1811,7 +1811,7 @@ high-contrast light 16 no tip.suggestion 1;31
 high-contrast light 16 no tip.note -
 high-contrast light 16 no bazel.error 1;31
 high-contrast light 16 no bazel.warning 1;33
-high-contrast light 16 no bazel.info 1;32
+high-contrast light 16 no bazel.info 1
 high-contrast light 16 no bazel.debug -
 high-contrast light 16 no bazel.progress -
 high-contrast light 16 no bazel.fail 1;31
@@ -1872,7 +1872,7 @@ high-contrast unknown 24 yes tip.suggestion 1;38;2;255;255;255
 high-contrast unknown 24 yes tip.note -
 high-contrast unknown 24 yes bazel.error 1;91
 high-contrast unknown 24 yes bazel.warning 1;93
-high-contrast unknown 24 yes bazel.info 1;92
+high-contrast unknown 24 yes bazel.info 1
 high-contrast unknown 24 yes bazel.debug -
 high-contrast unknown 24 yes bazel.progress -
 high-contrast unknown 24 yes bazel.fail 1;91
@@ -1933,7 +1933,7 @@ high-contrast unknown 24 no tip.suggestion 1;38;2;255;255;255
 high-contrast unknown 24 no tip.note -
 high-contrast unknown 24 no bazel.error 1;91
 high-contrast unknown 24 no bazel.warning 1;93
-high-contrast unknown 24 no bazel.info 1;92
+high-contrast unknown 24 no bazel.info 1
 high-contrast unknown 24 no bazel.debug -
 high-contrast unknown 24 no bazel.progress -
 high-contrast unknown 24 no bazel.fail 1;91
@@ -1994,7 +1994,7 @@ high-contrast unknown 256 yes tip.suggestion 1;38;5;231
 high-contrast unknown 256 yes tip.note -
 high-contrast unknown 256 yes bazel.error 1;91
 high-contrast unknown 256 yes bazel.warning 1;93
-high-contrast unknown 256 yes bazel.info 1;92
+high-contrast unknown 256 yes bazel.info 1
 high-contrast unknown 256 yes bazel.debug -
 high-contrast unknown 256 yes bazel.progress -
 high-contrast unknown 256 yes bazel.fail 1;91
@@ -2055,7 +2055,7 @@ high-contrast unknown 256 no tip.suggestion 1;38;5;231
 high-contrast unknown 256 no tip.note -
 high-contrast unknown 256 no bazel.error 1;91
 high-contrast unknown 256 no bazel.warning 1;93
-high-contrast unknown 256 no bazel.info 1;92
+high-contrast unknown 256 no bazel.info 1
 high-contrast unknown 256 no bazel.debug -
 high-contrast unknown 256 no bazel.progress -
 high-contrast unknown 256 no bazel.fail 1;91
@@ -2116,7 +2116,7 @@ high-contrast unknown 16 yes tip.suggestion 1;90
 high-contrast unknown 16 yes tip.note -
 high-contrast unknown 16 yes bazel.error 1;91
 high-contrast unknown 16 yes bazel.warning 1;93
-high-contrast unknown 16 yes bazel.info 1;92
+high-contrast unknown 16 yes bazel.info 1
 high-contrast unknown 16 yes bazel.debug -
 high-contrast unknown 16 yes bazel.progress -
 high-contrast unknown 16 yes bazel.fail 1;91
@@ -2177,7 +2177,7 @@ high-contrast unknown 16 no tip.suggestion 1;90
 high-contrast unknown 16 no tip.note -
 high-contrast unknown 16 no bazel.error 1;91
 high-contrast unknown 16 no bazel.warning 1;93
-high-contrast unknown 16 no bazel.info 1;92
+high-contrast unknown 16 no bazel.info 1
 high-contrast unknown 16 no bazel.debug -
 high-contrast unknown 16 no bazel.progress -
 high-contrast unknown 16 no bazel.fail 1;91
@@ -2238,7 +2238,7 @@ colorblind dark 24 yes tip.suggestion 1
 colorblind dark 24 yes tip.note 38;2;151;158;168
 colorblind dark 24 yes bazel.error 1;38;2;255;122;69
 colorblind dark 24 yes bazel.warning 1;38;2;240;228;66
-colorblind dark 24 yes bazel.info 1;38;2;86;180;233
+colorblind dark 24 yes bazel.info 1;38;2;151;158;168
 colorblind dark 24 yes bazel.debug 38;2;151;158;168
 colorblind dark 24 yes bazel.progress 38;2;151;158;168
 colorblind dark 24 yes bazel.fail 1;38;2;255;122;69
@@ -2299,7 +2299,7 @@ colorblind dark 24 no tip.suggestion 1
 colorblind dark 24 no tip.note 38;2;151;158;168
 colorblind dark 24 no bazel.error 1;38;2;255;122;69
 colorblind dark 24 no bazel.warning 1;38;2;240;228;66
-colorblind dark 24 no bazel.info 1;38;2;86;180;233
+colorblind dark 24 no bazel.info 1;38;2;151;158;168
 colorblind dark 24 no bazel.debug 38;2;151;158;168
 colorblind dark 24 no bazel.progress 38;2;151;158;168
 colorblind dark 24 no bazel.fail 1;38;2;255;122;69
@@ -2360,7 +2360,7 @@ colorblind dark 256 yes tip.suggestion 1
 colorblind dark 256 yes tip.note 38;5;247
 colorblind dark 256 yes bazel.error 1;38;5;209
 colorblind dark 256 yes bazel.warning 1;38;5;221
-colorblind dark 256 yes bazel.info 1;38;5;74
+colorblind dark 256 yes bazel.info 1;38;5;247
 colorblind dark 256 yes bazel.debug 38;5;247
 colorblind dark 256 yes bazel.progress 38;5;247
 colorblind dark 256 yes bazel.fail 1;38;5;209
@@ -2421,7 +2421,7 @@ colorblind dark 256 no tip.suggestion 1
 colorblind dark 256 no tip.note 38;5;247
 colorblind dark 256 no bazel.error 1;38;5;209
 colorblind dark 256 no bazel.warning 1;38;5;221
-colorblind dark 256 no bazel.info 1;38;5;74
+colorblind dark 256 no bazel.info 1;38;5;247
 colorblind dark 256 no bazel.debug 38;5;247
 colorblind dark 256 no bazel.progress 38;5;247
 colorblind dark 256 no bazel.fail 1;38;5;209
@@ -2482,7 +2482,7 @@ colorblind dark 16 yes tip.suggestion 1
 colorblind dark 16 yes tip.note -
 colorblind dark 16 yes bazel.error 1;91
 colorblind dark 16 yes bazel.warning 1;93
-colorblind dark 16 yes bazel.info 1;94
+colorblind dark 16 yes bazel.info 1
 colorblind dark 16 yes bazel.debug -
 colorblind dark 16 yes bazel.progress -
 colorblind dark 16 yes bazel.fail 1;91
@@ -2543,7 +2543,7 @@ colorblind dark 16 no tip.suggestion 1
 colorblind dark 16 no tip.note -
 colorblind dark 16 no bazel.error 1;91
 colorblind dark 16 no bazel.warning 1;93
-colorblind dark 16 no bazel.info 1;94
+colorblind dark 16 no bazel.info 1
 colorblind dark 16 no bazel.debug -
 colorblind dark 16 no bazel.progress -
 colorblind dark 16 no bazel.fail 1;91
@@ -2604,7 +2604,7 @@ colorblind light 24 yes tip.suggestion 1
 colorblind light 24 yes tip.note 38;2;95;102;112
 colorblind light 24 yes bazel.error 1;38;2;184;74;0
 colorblind light 24 yes bazel.warning 1;38;2;162;56;126
-colorblind light 24 yes bazel.info 1;38;2;33;96;208
+colorblind light 24 yes bazel.info 1;38;2;95;102;112
 colorblind light 24 yes bazel.debug 38;2;95;102;112
 colorblind light 24 yes bazel.progress 38;2;95;102;112
 colorblind light 24 yes bazel.fail 1;38;2;184;74;0
@@ -2665,7 +2665,7 @@ colorblind light 24 no tip.suggestion 1
 colorblind light 24 no tip.note 38;2;95;102;112
 colorblind light 24 no bazel.error 1;38;2;184;74;0
 colorblind light 24 no bazel.warning 1;38;2;162;56;126
-colorblind light 24 no bazel.info 1;38;2;33;96;208
+colorblind light 24 no bazel.info 1;38;2;95;102;112
 colorblind light 24 no bazel.debug 38;2;95;102;112
 colorblind light 24 no bazel.progress 38;2;95;102;112
 colorblind light 24 no bazel.fail 1;38;2;184;74;0
@@ -2726,7 +2726,7 @@ colorblind light 256 yes tip.suggestion 1
 colorblind light 256 yes tip.note 38;5;241
 colorblind light 256 yes bazel.error 1;38;5;130
 colorblind light 256 yes bazel.warning 1;38;5;126
-colorblind light 256 yes bazel.info 1;38;5;26
+colorblind light 256 yes bazel.info 1;38;5;241
 colorblind light 256 yes bazel.debug 38;5;241
 colorblind light 256 yes bazel.progress 38;5;241
 colorblind light 256 yes bazel.fail 1;38;5;130
@@ -2787,7 +2787,7 @@ colorblind light 256 no tip.suggestion 1
 colorblind light 256 no tip.note 38;5;241
 colorblind light 256 no bazel.error 1;38;5;130
 colorblind light 256 no bazel.warning 1;38;5;126
-colorblind light 256 no bazel.info 1;38;5;26
+colorblind light 256 no bazel.info 1;38;5;241
 colorblind light 256 no bazel.debug 38;5;241
 colorblind light 256 no bazel.progress 38;5;241
 colorblind light 256 no bazel.fail 1;38;5;130
@@ -2848,7 +2848,7 @@ colorblind light 16 yes tip.suggestion 1
 colorblind light 16 yes tip.note -
 colorblind light 16 yes bazel.error 1;31
 colorblind light 16 yes bazel.warning 1;35
-colorblind light 16 yes bazel.info 1;34
+colorblind light 16 yes bazel.info 1
 colorblind light 16 yes bazel.debug -
 colorblind light 16 yes bazel.progress -
 colorblind light 16 yes bazel.fail 1;31
@@ -2909,7 +2909,7 @@ colorblind light 16 no tip.suggestion 1
 colorblind light 16 no tip.note -
 colorblind light 16 no bazel.error 1;31
 colorblind light 16 no bazel.warning 1;35
-colorblind light 16 no bazel.info 1;34
+colorblind light 16 no bazel.info 1
 colorblind light 16 no bazel.debug -
 colorblind light 16 no bazel.progress -
 colorblind light 16 no bazel.fail 1;31
@@ -2970,7 +2970,7 @@ colorblind unknown 24 yes tip.suggestion 1
 colorblind unknown 24 yes tip.note 90
 colorblind unknown 24 yes bazel.error 1;31
 colorblind unknown 24 yes bazel.warning 1;33
-colorblind unknown 24 yes bazel.info 1;34
+colorblind unknown 24 yes bazel.info 1;90
 colorblind unknown 24 yes bazel.debug 90
 colorblind unknown 24 yes bazel.progress 90
 colorblind unknown 24 yes bazel.fail 1;31
@@ -3031,7 +3031,7 @@ colorblind unknown 24 no tip.suggestion 1
 colorblind unknown 24 no tip.note 90
 colorblind unknown 24 no bazel.error 1;31
 colorblind unknown 24 no bazel.warning 1;33
-colorblind unknown 24 no bazel.info 1;34
+colorblind unknown 24 no bazel.info 1;90
 colorblind unknown 24 no bazel.debug 90
 colorblind unknown 24 no bazel.progress 90
 colorblind unknown 24 no bazel.fail 1;31
@@ -3092,7 +3092,7 @@ colorblind unknown 256 yes tip.suggestion 1
 colorblind unknown 256 yes tip.note 90
 colorblind unknown 256 yes bazel.error 1;31
 colorblind unknown 256 yes bazel.warning 1;33
-colorblind unknown 256 yes bazel.info 1;34
+colorblind unknown 256 yes bazel.info 1;90
 colorblind unknown 256 yes bazel.debug 90
 colorblind unknown 256 yes bazel.progress 90
 colorblind unknown 256 yes bazel.fail 1;31
@@ -3153,7 +3153,7 @@ colorblind unknown 256 no tip.suggestion 1
 colorblind unknown 256 no tip.note 90
 colorblind unknown 256 no bazel.error 1;31
 colorblind unknown 256 no bazel.warning 1;33
-colorblind unknown 256 no bazel.info 1;34
+colorblind unknown 256 no bazel.info 1;90
 colorblind unknown 256 no bazel.debug 90
 colorblind unknown 256 no bazel.progress 90
 colorblind unknown 256 no bazel.fail 1;31
@@ -3214,7 +3214,7 @@ colorblind unknown 16 yes tip.suggestion 1
 colorblind unknown 16 yes tip.note 90
 colorblind unknown 16 yes bazel.error 1;31
 colorblind unknown 16 yes bazel.warning 1;33
-colorblind unknown 16 yes bazel.info 1;34
+colorblind unknown 16 yes bazel.info 1;90
 colorblind unknown 16 yes bazel.debug 90
 colorblind unknown 16 yes bazel.progress 90
 colorblind unknown 16 yes bazel.fail 1;31
@@ -3275,7 +3275,7 @@ colorblind unknown 16 no tip.suggestion 1
 colorblind unknown 16 no tip.note 90
 colorblind unknown 16 no bazel.error 1;31
 colorblind unknown 16 no bazel.warning 1;33
-colorblind unknown 16 no bazel.info 1;34
+colorblind unknown 16 no bazel.info 1;90
 colorblind unknown 16 no bazel.debug 90
 colorblind unknown 16 no bazel.progress 90
 colorblind unknown 16 no bazel.fail 1;31
@@ -3336,7 +3336,7 @@ ansi dark 24 yes tip.suggestion 1
 ansi dark 24 yes tip.note -
 ansi dark 24 yes bazel.error 1;31
 ansi dark 24 yes bazel.warning 1;33
-ansi dark 24 yes bazel.info 1;32
+ansi dark 24 yes bazel.info 1
 ansi dark 24 yes bazel.debug -
 ansi dark 24 yes bazel.progress -
 ansi dark 24 yes bazel.fail 1;31
@@ -3397,7 +3397,7 @@ ansi dark 24 no tip.suggestion 1
 ansi dark 24 no tip.note -
 ansi dark 24 no bazel.error 1;31
 ansi dark 24 no bazel.warning 1;33
-ansi dark 24 no bazel.info 1;32
+ansi dark 24 no bazel.info 1
 ansi dark 24 no bazel.debug -
 ansi dark 24 no bazel.progress -
 ansi dark 24 no bazel.fail 1;31
@@ -3458,7 +3458,7 @@ ansi dark 256 yes tip.suggestion 1
 ansi dark 256 yes tip.note -
 ansi dark 256 yes bazel.error 1;31
 ansi dark 256 yes bazel.warning 1;33
-ansi dark 256 yes bazel.info 1;32
+ansi dark 256 yes bazel.info 1
 ansi dark 256 yes bazel.debug -
 ansi dark 256 yes bazel.progress -
 ansi dark 256 yes bazel.fail 1;31
@@ -3519,7 +3519,7 @@ ansi dark 256 no tip.suggestion 1
 ansi dark 256 no tip.note -
 ansi dark 256 no bazel.error 1;31
 ansi dark 256 no bazel.warning 1;33
-ansi dark 256 no bazel.info 1;32
+ansi dark 256 no bazel.info 1
 ansi dark 256 no bazel.debug -
 ansi dark 256 no bazel.progress -
 ansi dark 256 no bazel.fail 1;31
@@ -3580,7 +3580,7 @@ ansi dark 16 yes tip.suggestion 1
 ansi dark 16 yes tip.note -
 ansi dark 16 yes bazel.error 1;31
 ansi dark 16 yes bazel.warning 1;33
-ansi dark 16 yes bazel.info 1;32
+ansi dark 16 yes bazel.info 1
 ansi dark 16 yes bazel.debug -
 ansi dark 16 yes bazel.progress -
 ansi dark 16 yes bazel.fail 1;31
@@ -3641,7 +3641,7 @@ ansi dark 16 no tip.suggestion 1
 ansi dark 16 no tip.note -
 ansi dark 16 no bazel.error 1;31
 ansi dark 16 no bazel.warning 1;33
-ansi dark 16 no bazel.info 1;32
+ansi dark 16 no bazel.info 1
 ansi dark 16 no bazel.debug -
 ansi dark 16 no bazel.progress -
 ansi dark 16 no bazel.fail 1;31
@@ -3702,7 +3702,7 @@ ansi light 24 yes tip.suggestion 1
 ansi light 24 yes tip.note -
 ansi light 24 yes bazel.error 1;31
 ansi light 24 yes bazel.warning 1;33
-ansi light 24 yes bazel.info 1;32
+ansi light 24 yes bazel.info 1
 ansi light 24 yes bazel.debug -
 ansi light 24 yes bazel.progress -
 ansi light 24 yes bazel.fail 1;31
@@ -3763,7 +3763,7 @@ ansi light 24 no tip.suggestion 1
 ansi light 24 no tip.note -
 ansi light 24 no bazel.error 1;31
 ansi light 24 no bazel.warning 1;33
-ansi light 24 no bazel.info 1;32
+ansi light 24 no bazel.info 1
 ansi light 24 no bazel.debug -
 ansi light 24 no bazel.progress -
 ansi light 24 no bazel.fail 1;31
@@ -3824,7 +3824,7 @@ ansi light 256 yes tip.suggestion 1
 ansi light 256 yes tip.note -
 ansi light 256 yes bazel.error 1;31
 ansi light 256 yes bazel.warning 1;33
-ansi light 256 yes bazel.info 1;32
+ansi light 256 yes bazel.info 1
 ansi light 256 yes bazel.debug -
 ansi light 256 yes bazel.progress -
 ansi light 256 yes bazel.fail 1;31
@@ -3885,7 +3885,7 @@ ansi light 256 no tip.suggestion 1
 ansi light 256 no tip.note -
 ansi light 256 no bazel.error 1;31
 ansi light 256 no bazel.warning 1;33
-ansi light 256 no bazel.info 1;32
+ansi light 256 no bazel.info 1
 ansi light 256 no bazel.debug -
 ansi light 256 no bazel.progress -
 ansi light 256 no bazel.fail 1;31
@@ -3946,7 +3946,7 @@ ansi light 16 yes tip.suggestion 1
 ansi light 16 yes tip.note -
 ansi light 16 yes bazel.error 1;31
 ansi light 16 yes bazel.warning 1;33
-ansi light 16 yes bazel.info 1;32
+ansi light 16 yes bazel.info 1
 ansi light 16 yes bazel.debug -
 ansi light 16 yes bazel.progress -
 ansi light 16 yes bazel.fail 1;31
@@ -4007,7 +4007,7 @@ ansi light 16 no tip.suggestion 1
 ansi light 16 no tip.note -
 ansi light 16 no bazel.error 1;31
 ansi light 16 no bazel.warning 1;33
-ansi light 16 no bazel.info 1;32
+ansi light 16 no bazel.info 1
 ansi light 16 no bazel.debug -
 ansi light 16 no bazel.progress -
 ansi light 16 no bazel.fail 1;31
@@ -4068,7 +4068,7 @@ ansi unknown 24 yes tip.suggestion 1
 ansi unknown 24 yes tip.note -
 ansi unknown 24 yes bazel.error 1;31
 ansi unknown 24 yes bazel.warning 1;33
-ansi unknown 24 yes bazel.info 1;32
+ansi unknown 24 yes bazel.info 1
 ansi unknown 24 yes bazel.debug -
 ansi unknown 24 yes bazel.progress -
 ansi unknown 24 yes bazel.fail 1;31
@@ -4129,7 +4129,7 @@ ansi unknown 24 no tip.suggestion 1
 ansi unknown 24 no tip.note -
 ansi unknown 24 no bazel.error 1;31
 ansi unknown 24 no bazel.warning 1;33
-ansi unknown 24 no bazel.info 1;32
+ansi unknown 24 no bazel.info 1
 ansi unknown 24 no bazel.debug -
 ansi unknown 24 no bazel.progress -
 ansi unknown 24 no bazel.fail 1;31
@@ -4190,7 +4190,7 @@ ansi unknown 256 yes tip.suggestion 1
 ansi unknown 256 yes tip.note -
 ansi unknown 256 yes bazel.error 1;31
 ansi unknown 256 yes bazel.warning 1;33
-ansi unknown 256 yes bazel.info 1;32
+ansi unknown 256 yes bazel.info 1
 ansi unknown 256 yes bazel.debug -
 ansi unknown 256 yes bazel.progress -
 ansi unknown 256 yes bazel.fail 1;31
@@ -4251,7 +4251,7 @@ ansi unknown 256 no tip.suggestion 1
 ansi unknown 256 no tip.note -
 ansi unknown 256 no bazel.error 1;31
 ansi unknown 256 no bazel.warning 1;33
-ansi unknown 256 no bazel.info 1;32
+ansi unknown 256 no bazel.info 1
 ansi unknown 256 no bazel.debug -
 ansi unknown 256 no bazel.progress -
 ansi unknown 256 no bazel.fail 1;31
@@ -4312,7 +4312,7 @@ ansi unknown 16 yes tip.suggestion 1
 ansi unknown 16 yes tip.note -
 ansi unknown 16 yes bazel.error 1;31
 ansi unknown 16 yes bazel.warning 1;33
-ansi unknown 16 yes bazel.info 1;32
+ansi unknown 16 yes bazel.info 1
 ansi unknown 16 yes bazel.debug -
 ansi unknown 16 yes bazel.progress -
 ansi unknown 16 yes bazel.fail 1;31
@@ -4373,7 +4373,7 @@ ansi unknown 16 no tip.suggestion 1
 ansi unknown 16 no tip.note -
 ansi unknown 16 no bazel.error 1;31
 ansi unknown 16 no bazel.warning 1;33
-ansi unknown 16 no bazel.info 1;32
+ansi unknown 16 no bazel.info 1
 ansi unknown 16 no bazel.debug -
 ansi unknown 16 no bazel.progress -
 ansi unknown 16 no bazel.fail 1;31

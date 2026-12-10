@@ -59,7 +59,7 @@
     "tip.note": "@label.debug",
     "bazel.error": "@label.error",
     "bazel.warning": "@label.warning",
-    "bazel.info": "@label.success",
+    "bazel.info": { "fg": "@muted", "bold": true },
     "bazel.debug": { "fg": "@muted" },
     "bazel.progress": { "fg": "@muted" },
     "bazel.fail": "@label.error",
