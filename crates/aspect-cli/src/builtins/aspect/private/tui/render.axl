@@ -137,7 +137,6 @@ _run_folder = tui_runs_list.run_folder
 _past_note = tui_runs_list.past_note
 _past_running = tui_runs_list.past_running
 _table_rows = tui_runs_list.table_rows
-_screen_has_keys = tui_runs.screen_has_keys
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
@@ -1001,7 +1000,7 @@ def render(state: dict, cols: int, rows: int) -> Frame:
     title = "%s%s%s%s · %s" % (name, _FILTER_TITLES[state["filter"]], unfolded, found, where)
     if state.get("help"):
         title = tui_runs_list.key_names(state, "Keys · ↑↓ PgUp PgDn scroll · any other key closes")
-        out.append(_box_top(title, cols))
+        out.append(_box_top(title, cols, "accent"))
 
         # No tab drawn: none to click on under the list.
         state["tab_row"] = None
@@ -1101,7 +1100,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     `chosen` tint, what of the history it leaves out under it (`damaged_text`), and
     the keys (`keys_labels`, as many as fit, `? keys` and the version kept),
     or what the last one did; the `?` overlay over the box. The box's top is
-    in the accent while the screen has the keys."""
+    in the accent, as the screen has the keys."""
     b = state["browser"]
     records = _history_records(state)
     rows_shown = _history_rows(state)
@@ -1112,7 +1111,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     top = max(0, min(top, max(0, len(rows_shown) - height)))
     b["top"] = top
     out = [_app_header(state, cols)]
-    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent" if _screen_has_keys(state) else "pane.border"))
+    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent"))
     w = cols - 4
     body = []
     if state.get("help"):
@@ -1247,9 +1246,9 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     crumb is drawn is kept (`tab_spans`, on row `row`) for a click to take
     it, or go back to it, and the pointer to light it. Too narrow, the
     status is cut, then goes, then the other tabs, then the shown one's
-    middle crumbs. Its border is in the accent while the TUI's
-    screen has the keys (`screen_has_keys`). Only the tabs with something
-    to show are drawn (`visible_tabs`)."""
+    middle crumbs. Its border is in the accent, as the screen has the
+    keys. Only the tabs with something to show are drawn
+    (`visible_tabs`)."""
     failed, blocked = _build_pair(state)
     shown = state.get("tab", "output")
     names = {}
@@ -1268,8 +1267,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     # Every tab where the shown one keeps the room it is drawn in: `room`
     # below leaves it the row but its own two cells and the others'.
     tabs = [t for t, _ in _TABS if t in visible] if whole < cols else [shown]
-    edge = "accent" if _screen_has_keys(state) else "pane.border"
-    text = _c(edge) + "┌─" + _RESET
+    text = _c("accent") + "┌─" + _RESET
     at = 2
     spans = []
     for tab in tabs:
@@ -1308,7 +1306,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     rest = max(0, cols - at - 1)
     info = (" " + _fit(status, rest - 4).rstrip(" ") + " ") if status and rest > 7 else ""
     lead = rest - _text_width(info) - (1 if info else 0)
-    return text + _c(edge) + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c(edge) + "─" if info else _c(edge)) + "┐" + _RESET
+    return text + _c("accent") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("accent") + "─" if info else _c("accent")) + "┐" + _RESET
 
 def _targets_configured(build_metrics) -> int:
     """The targets Bazel configured for the build, as its `Analyzed N

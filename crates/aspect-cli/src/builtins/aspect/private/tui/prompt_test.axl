@@ -963,9 +963,12 @@ def _theme_roles_impl(ctx: TaskContext) -> int:
     `pane.border` and the `day` icon draws the box's border (the `?`
     list's too) in the first, each label's keys in the second, its words
     muted (`label_parts`: every label of every keys row, `e
-    errors+warnings` among them; a cut's `…` muted), every border of the
-    run view's, History's and Workspaces' panes in the third, and the
-    icon before the date. Its own task, as it pins the run's theme."""
+    errors+warnings` among them; a cut's `…` muted), every pane border in
+    the third (the run view's Actions and Results panes and the pane its
+    tabs show, scrolling or not, its Details tab and its `?` list,
+    History's list with a note under it, Workspaces' list: their sides,
+    bottoms and scrollbar tracks), and the icon before the date. Its own
+    task, as it pins the run's theme."""
     reset = term_text.RESET
     for name in ["aspect-dark", "aspect-light", "high-contrast-dark", "high-contrast-light", "colorblind-dark", "colorblind-light", "ansi", "mono"]:
         for depth in (24, 256, 16):
@@ -1049,12 +1052,15 @@ def _theme_roles_impl(ctx: TaskContext) -> int:
         ("the run view", view),
         ("a run view that scrolls", tui_testing.screen(ctx, ["line %d" % i for i in range(200)])),
         ("a run view's Details tab", dict(view, tab = "details")),
+        ("the run view's ? list", dict(view, help = True)),
         ("History", dict(listed, mode = "history", on_pane = False)),
         ("History, its records not all read", damaged),
         ("Workspaces", dict(spaces, on_pane = False)),
     ]:
         drawn = "\n".join(tui_render.render(screen, 100, 30).rows)
         _eq(name + ": its borders in pane.border, none in border", ((pane + "│") in drawn and (pane + "└") in drawn, term_text.c("border") in drawn), (True, False))
+    keys_list = tui_render.render(dict(view, help = True), 100, 30).rows
+    _eq("the run view's ? list: its top in the accent, as the screen has the keys", any([r.startswith(term_text.c("accent") + "┌─ ") for r in keys_list]), True)
     print("prompt_test.axl theme roles: OK")
     return 0
 

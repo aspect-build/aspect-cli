@@ -563,11 +563,6 @@ def screen_name(state: dict) -> str:
         return "pane"
     return _SCREENS.get(state.get("mode"), "run_view")
 
-def screen_has_keys(state: dict) -> bool:
-    """Whether a full-screen view (a run, History, Workspaces) has the
-    keys: whatever is shown that is not the pane (`on_pane`)."""
-    return not on_pane(state)
-
 tui_runs = namespace(
     real_path = real_path,
     end_build = end_build,
@@ -585,7 +580,6 @@ tui_runs = namespace(
     run_of = run_of,
     on_pane = on_pane,
     screen_name = screen_name,
-    screen_has_keys = screen_has_keys,
     show_run = show_run,
     take_event = take_event,
     use_context = use_context,
