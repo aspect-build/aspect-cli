@@ -126,7 +126,8 @@ other line `full`'s:
             }
 
 The recipe assumes Buildkite's sections are on: with
-`buildkite_groups = False`, the header is `▸ 🎬 Running <task>`. `emoji`'s
+`buildkite_groups = False`, the header is `full`'s, `▸ Running <task>`
+(`▸ 🎬 Running <task>` where icons show). `emoji`'s
 other slots are `full`'s, but for its tips: a phase's emoji and a
 section's icon show where the console shows icons, which a template
 doesn't change; a theme's `show_icons` turns them on under `full`. For all
@@ -226,7 +227,9 @@ task's own section leads with its icon; on Buildkite its header leads with `:asp
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
-under every other preset: `lint` (🧹, the linters that ran), `release`
+under every other preset: `task` (🎬, the task's header, which takes it
+after its `▸` where icons show), `lint` (🧹, the linters that ran),
+`release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed), `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails. `ctx.console.mark(verdict)` is the

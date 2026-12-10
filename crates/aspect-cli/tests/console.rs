@@ -2940,6 +2940,51 @@ fn a_themes_marks_and_icons_reach_the_console() {
     );
 }
 
+/// The task's header takes the `task` icon where icons show: 🎬 under
+/// `full` with `show_icons`, on a terminal and as its Buildkite title, and
+/// the theme's `icons.task` in its place. `emoji`'s Buildkite title keeps
+/// `:aspect:` unless the theme sets the icon. A coding agent's header, under
+/// `agent`, takes none.
+#[test]
+fn the_task_header_takes_the_themes_task_icon() {
+    let themes = |task_icon: &str| {
+        format!(
+            r#"{{"settings": {{"theme": "t", "themes": {{"t": {{"extends": "aspect-dark", "show_icons": true{task_icon}}}}}}}}}"#
+        )
+    };
+    let default = themes("");
+    let tree = themes(r#", "icons": {"task": "🎄"}"#);
+    let header = |theme: &str, preset: &str, buildkite: bool, agent: bool| {
+        let flag = format!("--console:template-preset={preset}");
+        let mut args = vec!["titled"];
+        if !agent {
+            args.push(&flag);
+        }
+        let mut env = vec![("CLICOLOR_FORCE", "1")];
+        if agent {
+            env.push(("CLAUDECODE", "1"));
+        }
+        let output = run_with_files("", &args, buildkite, &env, &[(USER_CONFIG_JSON, theme)]);
+        let err = without_colour(&stderr(&output));
+        err.lines()
+            .find(|l| l.contains("Running titled"))
+            .map(|l| l.split(" titled").next().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    assert_eq!(header(&default, "full", false, false), "▸ 🎬 Running");
+    assert_eq!(header(&default, "full", true, false), "--- ▸ 🎬 Running");
+    assert_eq!(header(&tree, "full", false, false), "▸ 🎄 Running");
+    assert_eq!(header(&tree, "full", true, false), "--- ▸ 🎄 Running");
+    assert_eq!(header(&default, "emoji", false, false), "▸ 🎬 Running");
+    assert_eq!(
+        header(&default, "emoji", true, false),
+        "--- :aspect: Running"
+    );
+    assert_eq!(header(&tree, "emoji", false, false), "▸ 🎄 Running");
+    assert_eq!(header(&tree, "emoji", true, false), "--- 🎄 Running");
+    assert_eq!(header(&tree, "", true, true), "--- ▸ Running");
+}
+
 /// Without `show_icons` a theme's icons show under `emoji` alone, `""`
 /// hiding one there; its marks show under every preset.
 #[test]

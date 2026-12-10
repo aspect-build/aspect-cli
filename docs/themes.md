@@ -343,6 +343,7 @@ next to its colours:
 
 | Key | Names | Default | Used for |
 |---|---|---|---|
+| `icons` | `task` | 🎬 | the task's header, after its `▸` (`▸ 🎬 Running <task>`), and `emoji`'s Buildkite header title in place of `:aspect:` (`--- 🎄 Running <task>`) |
 | `icons` | `lint`, `release`, `dependency`, `fix`, `reproduce` | 🧹, 📦, 📐, 🛠️, 🔁 | the icon a task's own line leads with (`ctx.console.icon`): the linters that ran, a release's details, a dependency added, the commands that fix what failed, the commands that reproduce the run |
 | `icons` | `phase.<id>`, such as `phase.setup`, `phase.build`, `phase.test` | the phase's own emoji (`Phase(emoji = …)`: 🔧 Setup, 🔨 Build, 🧪 Test) | the phase whose id is `<id>`, and a retry of it (`build_retry_2`) that has no icon of its own: its heading and log group title, and its row in the verdict's phase breakdown |
 | `marks` | `passed`, `flagged`, `failed`, `cancelled` | `✓`, `✓` (the passed mark), `✗`, `■` | the verdict line, the outcome's log group title (`+++ ✓ Passed` on Buildkite), `ctx.console.mark` and `theme.mark`, and the lines that use them: a finding, gazelle's clean line, the failure summary, `aspect history info` and the full-screen console. Not in a run a coding agent starts, nor under the `agent` layout: they keep `✓`, `✗` and `■`, which an agent reads |
@@ -361,10 +362,10 @@ the `verdict.*` roles'.
 
 Under the `emoji` layout the icons always show, and `show_icons` adds no
 second one. With `show_icons`, the `full` layout shows them in the same
-places, but for `emoji`'s header and tips:
+places, but for `emoji`'s tips and its Buildkite header:
 
 ```
-▸ Running ship task
+▸ 🎬 Running ship task
 
 ▸ 🔧 Setup
 ▹ Running setup
@@ -379,10 +380,10 @@ places, but for `emoji`'s header and tips:
     🔨 Build   1.1s  Building 12 targets
 ```
 
-That is, a phase's heading, its log group title on Buildkite (`--- ▸ 🔨
-Build`) and GitHub Actions (`::group::🔨 Build`), a task's own section
-titles (`--- 🚀 Runner metadata`), the phase breakdown after the verdict, and a task's own lines
-(`ctx.console.icon`). `compact` shows them in its log
+That is, the task's header, a phase's heading, its log group title on
+Buildkite (`--- ▸ 🔨 Build`) and GitHub Actions (`::group::🔨 Build`), a
+task's own section titles (`--- 🚀 Runner metadata`), the phase breakdown
+after the verdict, and a task's own lines (`ctx.console.icon`). `compact` shows them in its log
 group titles and on a task's own lines, `answer` on a task's own lines and
 in a failed run's breakdown, `bare` on a task's own lines, and `agent`, whose reader is a coding agent, never does. A phase
 with no emoji of its own and no `phase.<id>` icon shows none.

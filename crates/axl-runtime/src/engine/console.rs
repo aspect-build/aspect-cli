@@ -501,10 +501,11 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     /// ```
     ///
-    /// Names: `lint` (🧹, the linters that ran), `release` (📦, a release's
-    /// details), `dependency` (📐, a dependency added), `fix` (🛠️, commands that
-    /// fix what failed), `reproduce` (🔁, commands that reproduce the run).
-    /// The theme's `icons` replace them by name, and `""` there hides one.
+    /// Names: `task` (🎬, the task's header), `lint` (🧹, the linters that ran),
+    /// `release` (📦, a release's details), `dependency` (📐, a dependency
+    /// added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
+    /// commands that reproduce the run). The theme's `icons` replace them by
+    /// name, and `""` there hides one.
     /// An unknown name fails, naming the near miss.
     fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {
         downcast(this)?

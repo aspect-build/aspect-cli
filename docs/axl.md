@@ -669,7 +669,7 @@ collapsed and a section the task opens itself: a phase that shows expanded
 | Preset | For | Terminal | Buildkite | GitHub Actions |
 |---|---|---|---|---|
 | `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- ▸ Running <task> [build]`<br>`--- ▸ Setup`<br>`+++ ▸ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `▸ Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed, its title without the `▸`, as GitHub draws its own triangle before every group; a phase that shows expanded prints `▸ Build` in view |
-| `emoji` | `full`'s lines with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Detail lines shown. | `▸ 🎬 Running build task`<br>`▸ 🔨 Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 376ms · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- ▸ 🔧 Setup`<br>`+++ ▸ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | `::group::🔧 Setup`: as `full`, with each phase's emoji before its title, and a section's title led by its icon (`::group::🚀 Runner metadata`) |
+| `emoji` | `full`'s lines with an emoji (the `task` icon) on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Detail lines shown. | `▸ 🎬 Running build task`<br>`▸ 🔨 Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 376ms · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]` (a theme's `task` icon in place of `:aspect:`)<br>`--- ▸ 🔧 Setup`<br>`+++ ▸ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | `::group::🔧 Setup`: as `full`, with each phase's emoji before its title, and a section's title led by its icon (`::group::🚀 Runner metadata`) |
 | `compact` | A short log: the verdict alone, on one line. Detail lines hidden. | `→ ✓ Passed build task in 278ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 714ms · Failed to build` | As `full`: the header and phases open their sections, though no such line prints elsewhere | As `full` |
 | `agent` | A coding agent reading the output, and the default under one: `compact` without the verdict's mark. Detail lines hidden. | `→ Passed build task in 218ms · Successful build`<br>Failing: `→ Failed build task (exit 1) in 269ms · Failed to build` | As `full` | As `full` |
 | `answer` | A small task whose output is its answer (`aspect auth status`): a passing run prints only the banner, mid-run tips and INFO lines around it; one that doesn't pass also ends on `full`'s verdict and end-of-run tips. Detail lines hidden. | Passing: none<br>Failing: `✗ Failed build task (exit 1) in 224ms · Failed to build`, its breakdown under it | Passing: none<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | None |
@@ -726,7 +726,8 @@ def config(ctx):
 ```
 
 The recipe assumes Buildkite's sections are on: with
-`buildkite_groups = False`, a copied header is `▸ 🎬 Running <task>`.
+`buildkite_groups = False`, a copied header is `full`'s, `▸ Running <task>`
+(`▸ 🎬 Running <task>` where icons show).
 `emoji`'s other slots are `full`'s, but for its tips: a phase's emoji and
 a section's icon show where the console shows icons, which a template
 doesn't change; a theme's `show_icons` turns them on under `full` (see
@@ -802,7 +803,8 @@ def _post(ctx: TaskContext, outcome: TaskConclusion):
 A task's own lines follow the preset the run renders with through two more
 `ctx.console` members. `ctx.console.icon(name)` is a named icon and a space
 under `emoji`, and `""` under every other preset, so a line reads the same
-less its icon. The names are `lint` (🧹, the linters that ran), `release`
+less its icon. The names are `task` (🎬, the task's header, which takes
+it after its `▸` where icons show), `lint` (🧹, the linters that ran), `release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed) and `reproduce` (🔁, commands that reproduce
 the run); an unknown name fails, naming the near miss.
