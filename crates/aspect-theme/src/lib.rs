@@ -103,8 +103,8 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
 /// (`go.command`) is a plugin's own role and is accepted as is.
 const ROLE_FAMILIES: [&str; 6] = ["label", "tip", "bazel", "syntax", "link", "search"];
 
-/// `bazel.*` names that are not roles but that a theme may still set, each
-/// with the hint naming the role that colours what the name did.
+/// `bazel.*` names that are not roles, each with the hint naming the role
+/// that colours that output; a theme that sets one gets a warning.
 const REPLACED_ROLES: [(&str, &str); 2] = [
     (
         "bazel.status.success",
