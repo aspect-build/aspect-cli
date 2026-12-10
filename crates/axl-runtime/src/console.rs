@@ -123,7 +123,12 @@ pub enum Slot {
     /// host. Context: `line` (the whole built-in line, pre-styled), `version`,
     /// `debug_build` (bool), `docs_url`, `highlight_style`, `highlight_reset`.
     Banner,
-    /// Opening line. Context: `label`, `highlight_style`, `highlight_reset`.
+    /// Opening line. Context: `label`, `icon` (the task's: the theme's
+    /// `task` icon, else 🎬, or empty where the theme hides it; a built-in
+    /// layout shows it after the `▸` where `icons_on`), `theme_sets_icon`
+    /// (whether the theme sets that icon, so a layout can keep a default of
+    /// its own otherwise, as `emoji`'s Buildkite title keeps `:aspect:`),
+    /// `highlight_style`, `highlight_reset`.
     Header,
     /// A phase entry, or the title of a phase's log group where groups open:
     /// a Buildkite section ([`Console::buildkite_groups`]) or a GitHub
@@ -367,6 +372,15 @@ pub const LAYOUT_ROLES: [&str; 10] = [
     "verdict.verb",
 ];
 
+/// The Aspect logo's Buildkite shortcode: `emoji`'s task icon where its
+/// header titles a Buildkite section and the theme sets no `task` icon, as
+/// the logo has no Unicode emoji.
+macro_rules! aspect_logo {
+    () => {
+        ":aspect:"
+    };
+}
+
 /// A heading's glyph, the task's and each phase's.
 macro_rules! heading_glyph {
     () => {
@@ -480,8 +494,10 @@ macro_rules! phase_title {
     };
 }
 
-/// The task's heading, `▸ Running <label>`, with no emoji or shortcode:
-/// `full`'s header on a terminal and as a log group's title. It and its
+/// The task's heading, `▸ Running <label>`, with no shortcode: every
+/// preset's header that prints one, on a terminal and as a log group's
+/// title, its icon after the glyph where the console shows icons
+/// ([`task_icon`], `▸ 🎬 Running <label>`). It and its
 /// siblings ([`group_phase`], [`group_section`], [`group_outcome`]) are the
 /// one title each kind of log group takes under `full`, `emoji`, `compact`
 /// and `agent`, so they never drift apart, but for `emoji`'s Buildkite
@@ -494,19 +510,25 @@ macro_rules! phase_title {
 /// icon leads its title. A preset uses them where `group_title`
 /// holds (a Buildkite section, unless `buildkite_groups` is off, or a GitHub
 /// Actions group; the header titles only the former) and keeps its own form
-/// elsewhere. With `$icon`, an icon and a space, the heading takes it after
-/// the glyph: `emoji`'s terminal header, `▸ 🎬 Running <label>`.
+/// elsewhere.
 macro_rules! task_heading {
     () => {
-        task_heading!("")
-    };
-    ($icon:expr) => {
         concat!(
             styled!("task_style", heading_glyph!()),
             " ",
-            $icon,
+            task_icon!(),
             task_heading_text!(),
         )
+    };
+}
+
+/// The task's icon and a space where the console shows icons (`icons_on`)
+/// and the theme doesn't hide it, else nothing: the header's `icon`, the
+/// theme's `task` icon or 🎬 ([`ICONS`]), the one icon the task's heading
+/// takes ([`task_heading`]).
+macro_rules! task_icon {
+    () => {
+        "{% if icons_on and icon %}{{ icon }} {% endif %}"
     };
 }
 
@@ -617,10 +639,12 @@ const FULL: Preset = Preset {
 /// section's icon before its title (`🚀 Runner metadata`), the phases'
 /// emoji in the verdict's timings (`✓ Passed … · 🔨 Build 1.0s`), an
 /// emoji on its tips and a task's own lines' `ctx.console.icon` icons. Its
-/// header on a terminal is `▸ 🎬 Running <label>`. No host but Buildkite
+/// header on a terminal is `full`'s with icons on, `▸ 🎬 Running <label>`
+/// (the theme's `task` icon in place of 🎬). No host but Buildkite
 /// titles a group with the header; there it is `:aspect: Running <label>`,
 /// as the Aspect logo has no Unicode emoji and Buildkite draws the
-/// shortcode. Elsewhere, GitHub Actions included, the header prints in
+/// shortcode, or the theme's `task` icon in its place
+/// (`🎄 Running <label>`). Elsewhere, GitHub Actions included, the header prints in
 /// view. As under every preset, a phase that runs Bazel and the outcome
 /// open expanded (`+++`); the markers are the runtime's, not the
 /// templates'.
@@ -629,10 +653,12 @@ const EMOJI: Preset = Preset {
     verbose: true,
     banner: FULL.banner,
     header: concat!(
-        "{% if group_title %}:aspect: ",
+        "{% if group_title %}{% if not theme_sets_icon %}",
+        aspect_logo!(),
+        " {% elif icon %}{{ icon }} {% endif %}",
         task_heading_text!(),
         "{% else %}",
-        task_heading!("🎬 "),
+        task_heading!(),
         "{% endif %}"
     ),
     phase: FULL.phase,
@@ -733,7 +759,8 @@ const ANSWER: Preset = Preset {
 /// other but `agent` for a theme that sets `show_icons`. The names are
 /// public and stable: a theme's `icons` replace them by name ([`IconsAndMarks`]).
 /// The one place that knows the default characters.
-pub const ICONS: [(&str, &str); 5] = [
+pub const ICONS: [(&str, &str); 6] = [
+    ("task", "🎬"),
     ("lint", "🧹"),
     ("release", "📦"),
     ("dependency", "📐"),
@@ -1401,26 +1428,48 @@ impl Console {
     /// `ctx.console.icon(name)`: the theme's icon of that name, else
     /// [`ICONS`]', and a space where this console shows icons
     /// ([`Console::shows_icons`]); `""` where it does not, or for an icon
-    /// the theme hides with `""`. An error naming the near miss for a name
-    /// [`ICONS`] doesn't hold.
+    /// the theme hides with `""`. `task` is the icon the task's header
+    /// draws: `:aspect:` where `emoji`'s titles a Buildkite section and the
+    /// theme sets none ([`Console::titles_header_with_logo`]). An error
+    /// naming the near miss for a name [`ICONS`] doesn't hold.
     pub fn icon(&self, name: &str) -> Result<String, String> {
-        let Some((_, builtin)) = ICONS.iter().find(|(n, _)| *n == name) else {
+        if name == "task" && self.titles_header_with_logo() {
+            return Ok(concat!(aspect_logo!(), " ").to_owned());
+        }
+        let Some(icon) = self.named_icon(name) else {
             return Err(format!(
                 "unknown icon {name:?}{} (known: {})",
                 crate::suggest::did_you_mean(name, ICONS.map(|(n, _)| n)),
                 ICONS.map(|(n, _)| n).join(", ")
             ));
         };
-        let icon = self
-            .icons_and_marks
-            .icons
-            .get(name)
-            .map_or(*builtin, String::as_str);
         Ok(if self.shows_icons() && !icon.is_empty() {
             format!("{icon} ")
         } else {
             String::new()
         })
+    }
+
+    /// Whether the task's icon here is the Aspect logo's shortcode, as
+    /// `emoji`'s header draws it: under `emoji` where Buildkite sections
+    /// open, the header titling one, and the theme sets no `task` icon.
+    fn titles_header_with_logo(&self) -> bool {
+        self.preset.name == EMOJI.name
+            && self.buildkite_groups()
+            && !self.icons_and_marks.icons.contains_key("task")
+    }
+
+    /// The icon of [`ICONS`]' `name` as the theme draws it: its `icons` entry
+    /// (`""` where it hides the icon), else the built-in one; `None` for a
+    /// name [`ICONS`] doesn't hold. Whether it shows is the caller's.
+    fn named_icon(&self, name: &str) -> Option<&str> {
+        let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
+        Some(
+            self.icons_and_marks
+                .icons
+                .get(name)
+                .map_or(*builtin, String::as_str),
+        )
     }
 
     /// The emoji a phase whose id is `id` shows: the theme's `phase.<id>`
@@ -1670,11 +1719,19 @@ impl Console {
     fn render_warning(&self, slot: Slot, context: JinjaValue, warn: bool) -> String {
         let themed_emoji = self.themed_phase_emoji(slot, &context);
         // `merge_maps` takes a key from the last map that has it, so a
-        // context's own `group_title` beats the default.
+        // context's own `group_title` or header `icon` beats the default.
         let context = minijinja::value::merge_maps([
             minijinja::context! {
                 group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
                 github_group_title => false,
+            },
+            if slot == Slot::Header {
+                minijinja::context! {
+                    icon => self.named_icon("task"),
+                    theme_sets_icon => self.icons_and_marks.icons.contains_key("task"),
+                }
+            } else {
+                JinjaValue::default()
             },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
@@ -2605,6 +2662,7 @@ mod tests {
         assert_eq!(
             ICONS,
             [
+                ("task", "🎬"),
                 ("lint", "🧹"),
                 ("release", "📦"),
                 ("dependency", "📐"),
@@ -2624,7 +2682,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 err,
-                "unknown icon \"lnt\"; did you mean \"lint\"? (known: lint, release, dependency, fix, reproduce)",
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce)",
                 "{}",
                 preset.name
             );
@@ -2869,6 +2927,81 @@ mod tests {
         }
     }
 
+    /// The task's header takes the `task` icon after its glyph where the
+    /// console shows icons: 🎬, or the theme's `icons.task`, which `""`
+    /// hides; one icon at most, and none under `full` without `show_icons`
+    /// or under `agent`, a coding agent's preset, whatever the theme.
+    /// `emoji`'s Buildkite title leads with `:aspect:` unless the theme
+    /// sets the icon, the one header with the logo: `full`'s Buildkite
+    /// title with `show_icons` takes 🎬. `ctx.console.icon("task")` is the
+    /// icon the header draws.
+    #[test]
+    fn the_task_header_takes_its_icon_where_icons_show() {
+        let plain = |line: String| {
+            String::from_utf8_lossy(&bazel::console::ansi::strip(line.trim().as_bytes()))
+                .into_owned()
+        };
+        let plain_theme = palette(aspect_theme::Theme::aspect_dark());
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let tree = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"task": "🎄"},
+        })));
+        let hidden = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"task": ""},
+        })));
+        let label = "Running test task";
+        let cases: &[(&str, &aspect_theme::Palette, &str, &str, &str, &str)] = &[
+            // preset, theme, terminal, Buildkite, icon("task") on each
+            ("full", &plain_theme, "▸ ", "▸ ", "", ""),
+            ("full", &shown, "▸ 🎬 ", "▸ 🎬 ", "🎬 ", "🎬 "),
+            ("full", &tree, "▸ 🎄 ", "▸ 🎄 ", "🎄 ", "🎄 "),
+            ("full", &hidden, "▸ ", "▸ ", "", ""),
+            ("compact", &tree, "", "▸ 🎄 ", "🎄 ", "🎄 "),
+            ("agent", &tree, "", "▸ ", "", ""),
+            (
+                "emoji",
+                &plain_theme,
+                "▸ 🎬 ",
+                ":aspect: ",
+                "🎬 ",
+                ":aspect: ",
+            ),
+            ("emoji", &shown, "▸ 🎬 ", ":aspect: ", "🎬 ", ":aspect: "),
+            ("emoji", &tree, "▸ 🎄 ", "🎄 ", "🎄 ", "🎄 "),
+            ("emoji", &hidden, "▸ ", "", "", ""),
+        ];
+        for (preset, p, terminal, bk, icon, bk_icon) in cases {
+            let at = format!("{preset} {:?}", p.theme().icons);
+            let header = |buildkite: bool| {
+                let line = plain(themed(preset, buildkite, p).render(Slot::Header, header()));
+                assert!(
+                    line.matches(['🎬', '🎄']).count() <= 1,
+                    "{at}: one icon at most: {line:?}"
+                );
+                line
+            };
+            let want_terminal = if terminal.is_empty() {
+                String::new()
+            } else {
+                format!("{terminal}{label}")
+            };
+            assert_eq!(header(false), want_terminal, "{at} terminal");
+            assert_eq!(header(true), format!("{bk}{label}"), "{at} Buildkite");
+            assert_eq!(
+                themed(preset, false, p).icon("task").unwrap(),
+                *icon,
+                "{at} icon"
+            );
+            assert_eq!(
+                themed(preset, true, p).icon("task").unwrap(),
+                *bk_icon,
+                "{at} Buildkite icon"
+            );
+        }
+    }
+
     /// A theme's `phase.<id>` icon replaces the emoji a phase declares, by
     /// the phase's id (`name`), where the phase's line shows one; a phase
     /// it names no icon for keeps its own; `""` hides it.
@@ -2956,8 +3089,8 @@ mod tests {
         assert_eq!(
             theme_icon_mark_warnings(&t),
             [
-                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: lint, release, dependency, fix, reproduce, phase.<phase id>)",
-                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: lint, release, dependency, fix, reproduce, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, phase.<phase id>)",
                 "theme \"t\": \"marks\" names \"faild\", which is not a verdict; did you mean \"failed\"? (known: passed, flagged, failed, cancelled)",
             ]
         );
