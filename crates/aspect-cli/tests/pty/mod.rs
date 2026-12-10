@@ -18,19 +18,31 @@ use std::time::{Duration, Instant};
 /// slave and hold the terminal open, and a read of the master would see no
 /// end of file until that CLI exits. The caller's own CLI gets its copies of
 /// the slave dup2'ed into place as its stdio, which clears the flag on them.
+///
+/// Under parallel load macOS can refuse a pty for a moment, so a failed
+/// `openpty` is tried again, with backoff, for about 0.6 s.
 pub fn openpty_cloexec() -> (OwnedFd, OwnedFd) {
     let (mut master, mut slave) = (0, 0);
-    // SAFETY: openpty fills the two descriptors it returns.
-    let rc = unsafe {
-        libc::openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+    let mut backoff = Duration::from_millis(5);
+    loop {
+        // SAFETY: openpty fills the two descriptors it returns.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        assert!(backoff < Duration::from_millis(640), "openpty: {err}");
+        std::thread::sleep(backoff);
+        backoff *= 2;
+    }
     // SAFETY: both are ours from openpty.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
     for fd in [master.as_raw_fd(), slave.as_raw_fd()] {

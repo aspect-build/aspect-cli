@@ -315,7 +315,7 @@ rust_test(
 
 rust_test(
     name = "theme_test",
-    srcs = ["tests/theme.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    srcs = ["tests/theme.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
     crate_root = "tests/theme.rs",
     data = [":aspect-cli"],
     env = {

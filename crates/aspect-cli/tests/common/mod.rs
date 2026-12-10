@@ -207,6 +207,8 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
         "KITTY_WINDOW_ID",
         "WT_SESSION",
         "VTE_VERSION",
+        "INSIDE_EMACS",
+        "CODESPACES",
         "SSH_CONNECTION",
         "SSH_TTY",
     ];

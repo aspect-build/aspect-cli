@@ -1204,6 +1204,18 @@ fn tui_may_open() -> bool {
     args().len() == 1 || flag == Some(true) || tui_mode() == TuiMode::Auto
 }
 
+/// Whether the TUI asks the terminal's background itself, so the run's
+/// theme does not: a bare `aspect` that may open it, decided before the
+/// theme is first looked up (if the TUI then cannot open, as after a config
+/// error, the help printed instead is not asked). A command (`--tui`, or
+/// one the user's `console.tui` set to `auto` sends to the TUI) is known to
+/// open it only once parsed, which is after the first theme lookup, and the
+/// TUI may yet refuse it; its run asks as a plain one would, and the TUI
+/// reads that answer rather than asking again.
+fn tui_asks_background() -> bool {
+    args().len() == 1 && tui_may_open()
+}
+
 /// Whether a bare `aspect` opens the TUI: not `--tui=false` (whatever the
 /// user's `console.tui`), every file loaded (`loaded`), and a terminal the TUI
 /// can take ([`screen_check`]). Else it prints the help, after one line
@@ -1394,6 +1406,9 @@ fn main() -> ExitCode {
     };
     let _ = ARGS.set(args);
     axl_runtime::engine::set_tui_can_open(tui_can_open());
+    if tui_asks_background() {
+        axl_runtime::theme::leave_background_to_the_tui();
+    }
     axl_runtime::engine::history::set_tui_refusal_reason(tui_refusal_reason());
     axl_runtime::startup::mark_process_start();
     axl_runtime::out::copy_axl_output();
