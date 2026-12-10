@@ -282,6 +282,10 @@ mod tests {
     /// once.
     #[test]
     fn a_background_query_keeps_what_was_typed() {
+        // `ANSWER_DUE` is the process's, which the plain run's tests read.
+        let _one = super::super::crash::tests::CRASH_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let pty = private_pty();
         let mut master = File::from(pty.master);
         let mut tty = File::from(pty.slave);

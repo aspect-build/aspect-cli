@@ -2053,17 +2053,19 @@ fn a_bare_aspect_opens_tui() {
 }
 
 /// On a terminal known to answer that sets no `COLORFGBG`, a session asks
-/// the terminal its background once: with `--tui` the TUI asks it; a
-/// command the user's `console.tui` set to `auto` sends to the TUI asks as
-/// a plain run does, before it is known to be the TUI's, and the TUI reads
-/// that answer rather than asking again.
+/// the terminal its background once. A command the TUI opens for (`--tui`,
+/// or the user's `console.tui` set to `auto`) asks as a plain run does,
+/// before the TUI takes the screen, and the TUI reads that answer rather
+/// than asking again; a bare `aspect` leaves it to the TUI, which asks once
+/// it has the screen.
 #[test]
 fn the_tui_asks_the_terminal_its_background_once() {
     let dir = with_task(DRIVEN);
     let config = dir.path().join("home/.aspect/config.json");
-    for (args, mode) in [
-        (&["--tui", "lines", "--code=3"][..], "off"),
-        (&["lines", "--code=3"][..], "auto"),
+    for (args, mode, before_the_screen) in [
+        (&["--tui", "lines", "--code=3"][..], "off", true),
+        (&["lines", "--code=3"][..], "auto", true),
+        (&[][..], "off", false),
     ] {
         std::fs::write(
             &config,
@@ -2072,15 +2074,27 @@ fn the_tui_asks_the_terminal_its_background_once() {
         .expect("config.json");
         let env = [("TERM_PROGRAM", "iTerm.app"), ("COLORFGBG", "")];
         let mut s = Session::start_answering(dir.path(), args, &env);
-        s.wait_for("Failed lines task (exit 3)", 30);
-        wait_for_prompt(&s, "", 30);
+        let code = if args.is_empty() {
+            s.wait_for("│ ⬢ aspect", 30);
+            0
+        } else {
+            s.wait_for("Failed lines task (exit 3)", 30);
+            wait_for_prompt(&s, "", 30);
+            3
+        };
         s.keys("\x04");
-        let (code, written) = s.exit(30);
-        assert_eq!(code, Some(3), "{args:?}: {written}");
+        let (exit, written) = s.exit(30);
+        assert_eq!(exit, Some(code), "{args:?}: {written}");
         assert_eq!(
             written.matches("\x1b]11;?").count(),
             1,
             "{args:?} under {mode:?}: {written:?}"
+        );
+        let (asked, screen) = (written.find("\x1b]11;?"), written.find("\x1b[?1049h"));
+        assert_eq!(
+            asked < screen,
+            before_the_screen,
+            "{args:?} under {mode:?}: asked at {asked:?}, the screen taken at {screen:?}"
         );
     }
 }

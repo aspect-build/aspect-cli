@@ -583,7 +583,7 @@ fn log_clashes(user_json: &Layer, dir: Option<&Path>, axl: &AxlLayers) {
 /// say.
 static ASKED: OnceLock<Option<Appearance>> = OnceLock::new();
 
-/// Set when the full-screen TUI takes the terminal in this run
+/// Set for a bare `aspect` whose TUI asks the terminal's background itself
 /// ([`leave_background_to_the_screen`]).
 static SCREEN_ASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -676,7 +676,7 @@ const REMOTE: [&str; 5] = ["CI", "CIRCLECI", "GITLAB_CI", "SSH_CONNECTION", "SSH
 /// `KITTY_WINDOW_ID` or `TERM` of `xterm-kitty`); stdin, stdout and stderr
 /// are all a terminal (`ttys`), so no pager such as `less` reads the
 /// terminal meanwhile and has its modes undone; not a TUI's bridged child,
-/// whose TUI said it (`bridged`); not a run the full-screen TUI takes,
+/// whose TUI said it (`bridged`); not a bare `aspect` opening the TUI,
 /// which asks itself (`screen`); not run by a coding agent, whose output
 /// nobody sees on a terminal; not on CI ([`DARK_CI`], [`REMOTE`]), where
 /// nobody is at the terminal; not with `COLORFGBG` set, which says it; not
@@ -1260,7 +1260,7 @@ mod background_tests {
     const ITERM: (&str, &str) = ("TERM_PROGRAM", "iTerm.app");
 
     /// The process's query is asked once, and not at all in a TUI's bridged
-    /// child, in a run the TUI takes, or for inputs not the process's.
+    /// child, for a TUI that asks itself, or for inputs not the process's.
     #[test]
     fn the_plain_run_query_is_asked_once_where_the_gate_allows() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1321,8 +1321,9 @@ mod background_tests {
     }
 
     /// A plain run asks its terminal only with stdin, stdout and stderr all
-    /// a terminal, outside CI, SSH, Emacs, a coding agent, a TUI's bridged
-    /// child and a run the TUI takes, and without `COLORFGBG`.
+    /// a terminal, outside CI, SSH, a Codespace, Emacs, a coding agent, a
+    /// TUI's bridged child and a TUI that asks itself, and without
+    /// `COLORFGBG`.
     #[test]
     fn a_plain_run_asks_its_terminal_only_where_nothing_surer_says() {
         let plain = inputs(&[TERM, ITERM], None);
@@ -1363,7 +1364,8 @@ mod background_tests {
     }
 
     /// Only a terminal known to answer at once is asked: each of the list,
-    /// and kitty by its `TERM`, but no other, nor one that does not say.
+    /// and kitty by its `KITTY_WINDOW_ID` or `TERM`, but no other, nor one
+    /// that does not say.
     #[test]
     fn only_terminals_known_to_answer_are_asked() {
         let ttys = [true; 3];
