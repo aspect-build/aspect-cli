@@ -1138,7 +1138,8 @@ fn screen_check() -> &'static ScreenCheck {
     })
 }
 
-/// The user's `console.tui` setting ([`axl_runtime::config_json::tui_mode`]), read once,
+/// The `console.tui` setting, the user's `config.json`'s over the
+/// repository's ([`axl_runtime::config_json::tui_mode`]), read once,
 /// as [`screen_check`] is, so a config edit between the TUI's tasks loading
 /// and the command running changes neither. `Off` in a bridged child,
 /// which never opens the TUI: the file is not read, so a bad value is
@@ -1197,7 +1198,7 @@ fn screen_check_of(
 /// task files (and all they load) cost only a run that may run it
 /// (`MultiPhaseEval::load_internal_tasks`): no bridged child, no
 /// `--tui=false`, a terminal the TUI can take ([`screen_check`]), and a
-/// bare `aspect`, `--tui`, or the user's `console.tui` set to `auto`. Where it is
+/// bare `aspect`, `--tui`, or `console.tui` set to `auto`. Where it is
 /// false, neither [`opens_tui_bare`] nor [`tui_takes_command`] opens it.
 fn tui_may_open() -> bool {
     use axl_runtime::config_json::TuiMode;
@@ -1212,7 +1213,7 @@ fn tui_may_open() -> bool {
 /// theme does not: a bare `aspect` that may open it, decided before the
 /// theme is first looked up (if the TUI then cannot open, as after a config
 /// error, the help printed instead is not asked). A command (`--tui`, or
-/// one the user's `console.tui` set to `auto` sends to the TUI) is known to
+/// one `console.tui` set to `auto` sends to the TUI) is known to
 /// open it only once parsed, which is after the first theme lookup, and the
 /// TUI may yet refuse it; its run asks as a plain one would, and the TUI
 /// reads that answer rather than asking again.
@@ -1221,7 +1222,7 @@ fn tui_asks_background() -> bool {
 }
 
 /// Whether a bare `aspect` opens the TUI: not `--tui=false` (whatever the
-/// user's `console.tui`), every file loaded (`loaded`), and a terminal the TUI
+/// `console.tui`), every file loaded (`loaded`), and a terminal the TUI
 /// can take ([`screen_check`]). Else it prints the help, after one line
 /// on stderr saying why on a terminal ([`ScreenCheck::Note`]'s reason, or
 /// a task or config file that did not load): `ignored --tui: <reason>`
@@ -1247,7 +1248,7 @@ fn opens_tui_bare(loaded: bool) -> bool {
 }
 
 /// Whether the TUI runs the task `dispatch` selected, as its first run:
-/// wanted (`--tui`, else the user's `console.tui` set to `auto`,
+/// wanted (`--tui`, else `console.tui` set to `auto`,
 /// [`axl_runtime::config_json::tui_mode`], for a task that keeps history),
 /// this process no bridged child, the run's output no program's
 /// ([`machine_output`]), the task not one that needs the terminal

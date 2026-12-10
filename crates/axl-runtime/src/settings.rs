@@ -7,9 +7,10 @@
 //! Keys are grouped by what they set: `console.*` (the Console's terminal,
 //! with `--tui` and `--console:` flags), `theme.*` (one theme object, or its
 //! name alone), `themes` and `tips.silence`. `theme` is `theme.name` for
-//! `set` and `get`, and the whole theme for `unset`. A key the repository's
-//! file is read for (`console.editor`, `console.write_link_urls`,
-//! `tips.silence`) may be written there; the rest are the user's alone.
+//! `set` and `get`, and the whole theme for `unset`. Every key may be
+//! written to either file: the repository's sets it for the team, and the
+//! user's wins over it. The repository's file comes with a clone, so it
+//! takes less of `console.editor`: no URL template ([`Repo`]).
 //! `deployments` is not a setting: `aspect auth` owns it. A value is checked
 //! before anything is written, and an unknown key or a bad value names the
 //! valid ones, with a "did you mean" for a near miss ([`crate::suggest`]) or
@@ -40,16 +41,16 @@ impl Kind {
     }
 }
 
-/// Whether a repository's `.aspect/config.json` is read for a setting, so
-/// `--repo` may write it, and what it takes there.
+/// What a repository's `.aspect/config.json`, which `--repo` writes, takes
+/// of a setting. A cloned repository's file is untrusted, so a setting that
+/// could do harm from there takes less.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repo {
-    /// The user's alone.
-    UserOnly,
-    /// Read there, taking what the user's file takes.
+    /// What the user's file takes.
     SameAsUser,
-    /// Read there, taking less (`console.editor`: no URL template);
-    /// `{editors}` stands for the editors' names.
+    /// Less (`console.editor`: no URL template, so a clone cannot point
+    /// file links at any URL scheme); `{editors}` stands for the editors'
+    /// names.
     NarrowerThanUser(&'static str),
 }
 
@@ -72,18 +73,11 @@ impl Key {
         with_editor_names(self.accepts)
     }
 
-    /// Whether `--repo` may write the key.
-    pub(crate) fn repo_writable(&self) -> bool {
-        self.repo != Repo::UserOnly
-    }
-
-    /// What the key takes in a repository's file, `None` for one of the
-    /// user's alone.
-    pub(crate) fn repo_accepts(&self) -> Option<String> {
+    /// What the key takes in a repository's file.
+    pub(crate) fn repo_accepts(&self) -> String {
         match self.repo {
-            Repo::UserOnly => None,
-            Repo::SameAsUser => Some(self.accepts()),
-            Repo::NarrowerThanUser(text) => Some(with_editor_names(text)),
+            Repo::SameAsUser => self.accepts(),
+            Repo::NarrowerThanUser(text) => with_editor_names(text),
         }
     }
 
@@ -110,7 +104,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "console.tui",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "off or auto",
         default: Some("off"),
     },
@@ -132,7 +126,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "theme.name",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "a theme or family name: aspect, high-contrast, colorblind, ansi, mono, a \
                   built-in theme such as aspect-light, or one defined in themes, \
                   ~/.aspect/themes/<name>.json or a config.axl",
@@ -141,14 +135,14 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "theme.appearance",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "auto, light or dark",
         default: Some("auto"),
     },
     Key {
         name: "theme.bazel_colors",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "theme (Bazel's colours take the theme's bazel.* roles) or bazel (Bazel's own \
                   colours, untouched)",
         default: Some("theme"),
@@ -156,7 +150,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "theme.show_icons",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "true or false: whether the console shows the theme's icons under every layout \
                   but agent, overriding the theme's own (a run a coding agent starts shows none)",
         // Unset, the selected theme's own decides ([`sources`]); `false` is
@@ -167,7 +161,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "theme.show_logo",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "true or false: whether the console's banner is the theme's logo card rather \
                   than its one line, overriding the theme's own (a run a coding agent starts \
                   keeps the line)",
@@ -177,22 +171,22 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "theme.color_depth",
         kind: Kind::Value,
-        repo: Repo::UserOnly,
+        repo: Repo::SameAsUser,
         accepts: "auto, 24, 256, 16 or 0",
         default: Some("auto"),
     },
     Key {
         name: "theme.roles",
         kind: Kind::Object,
-        repo: Repo::UserOnly,
-        accepts: "an object of role overrides, written in ~/.aspect/config.json itself",
+        repo: Repo::SameAsUser,
+        accepts: "an object of role overrides, written in the config.json itself",
         default: None,
     },
     Key {
         name: "themes",
         kind: Kind::Object,
-        repo: Repo::UserOnly,
-        accepts: "an object of themes by name, written in ~/.aspect/config.json itself",
+        repo: Repo::SameAsUser,
+        accepts: "an object of themes by name, written in the config.json itself",
         default: None,
     },
     Key {
@@ -220,12 +214,10 @@ fn choices(key: &str) -> Vec<&'static str> {
 
 /// The setting `name`, else why not: no such setting (naming the setting
 /// an earlier build's name is now, the closest, a hyphen read as an
-/// underscore, and every one), `deployments`, or, with `repo`, one the
-/// repository's file is not read for (a name that most likely means one
-/// said so up front). `theme` is `theme.name`. `theme.icons` and
-/// `theme.marks`, and any name under them, are a theme's own, and are
-/// refused saying how to write one ([`theme_only_message`]).
-pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
+/// underscore, and every one), or `deployments`. `theme` is `theme.name`.
+/// `theme.icons` and `theme.marks`, and any name under them, are a theme's
+/// own, and are refused saying how to write one ([`theme_only_message`]).
+pub(crate) fn key(name: &str) -> Result<&'static Key, String> {
     if name == "deployments" {
         return Err(
             "deployments is not a setting: `aspect auth configure` and `aspect auth login` manage it"
@@ -239,28 +231,10 @@ pub(crate) fn key(name: &str, repo: bool) -> Result<&'static Key, String> {
         return Err(theme_only_message(part));
     }
     let wanted = if name == "theme" { "theme.name" } else { name };
-    let personal = |name: &str| {
-        format!(
-            "{name} is a personal setting, which the repository's .aspect/config.json does not \
-             hold; drop --repo to set it in your ~/.aspect/config.json"
-        )
-    };
-    let Some(key) = KEYS.iter().find(|k| k.name == wanted) else {
+    KEYS.iter().find(|k| k.name == wanted).ok_or_else(|| {
         let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
-        // With `--repo`, a slip for a personal setting is said up front:
-        // its "did you mean" would only lead to this refusal.
-        if repo
-            && let Some(near) = likeliest(name, &names)
-            && key(near, false).is_ok_and(|k| !k.repo_writable())
-        {
-            return Err(format!("unknown setting {name:?}; {}", personal(near)));
-        }
-        return Err(unknown(name, &names));
-    };
-    if repo && !key.repo_writable() {
-        return Err(personal(name));
-    }
-    Ok(key)
+        unknown(name, &names)
+    })
 }
 
 /// The themes docs' section on a theme's icons and marks, with the worked
@@ -328,8 +302,13 @@ pub(crate) fn parse(
             ));
         }
         Kind::Object => {
+            let file = if repo {
+                "the repository's .aspect/config.json"
+            } else {
+                "~/.aspect/config.json"
+            };
             return Err(format!(
-                "{} is an object, which set does not write: edit {} in ~/.aspect/config.json",
+                "{} is an object, which set does not write: edit {} in {file}",
                 key.name,
                 crate::config_json::spelled(key.name)
             ));
@@ -361,15 +340,15 @@ fn check(
     match key.name {
         "console.editor" => match value.as_str() {
             Some(text) => crate::out::parse_link_format(text, repo).map(|_| ()),
-            None => Err(format!("{value} is not a string")),
+            None => Err(format!("{} is not a string", aspect_theme::quoted(value))),
         },
         "console.write_link_urls" => match value.as_str() {
             Some(text) => crate::out::WriteLinkUrls::parse(text).map(|_| ()),
-            None => Err(format!("{value} is not a string")),
+            None => Err(format!("{} is not a string", aspect_theme::quoted(value))),
         },
         "console.tui" => crate::config_json::parse_tui(value)
             .map(|_| ())
-            .map_err(|_| format!("{value} is neither off nor auto")),
+            .map_err(|_| format!("{} is neither off nor auto", aspect_theme::quoted(value))),
         "theme.name" => match value {
             Value::String(name) => theme_exists(name, library).map_err(|e| {
                 if e.ends_with('?') {
@@ -379,22 +358,28 @@ fn check(
                 }
             }),
             Value::Object(theme) if crate::config_json::is_inline_theme(theme) => Ok(()),
-            _ => Err(format!("{value} is not a theme or family name")),
+            _ => Err(format!(
+                "{} is not a theme or family name",
+                aspect_theme::quoted(value)
+            )),
         },
         "theme.appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
         "theme.bazel_colors" => aspect_theme::BazelColors::parse(value).map(|_| ()),
         "theme.color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
         "theme.show_icons" | "theme.show_logo" => match value {
             Value::Bool(_) => Ok(()),
-            _ => Err(format!("{value} is not true or false")),
+            _ => Err(format!(
+                "{} is not true or false",
+                aspect_theme::quoted(value)
+            )),
         },
         "theme.roles" | "themes" => match value {
             Value::Object(_) => Ok(()),
-            _ => Err(format!("{value} is not an object")),
+            _ => Err(format!("{} is not an object", aspect_theme::quoted(value))),
         },
         crate::user_config::SILENCE => match value {
             Value::Array(_) => Ok(()),
-            _ => Err(format!("{value} is not a list")),
+            _ => Err(format!("{} is not a list", aspect_theme::quoted(value))),
         },
         _ => Err(format!("{} has no rules to check a value by", key.name)),
     }
@@ -422,17 +407,28 @@ fn theme_exists(name: &str, library: &aspect_theme::Library) -> Result<(), Strin
     }
 }
 
-/// The themes a theme name may come from: the user's `config.json`'s
-/// `themes` (`user`), `themes/` beside it, and those the `config.axl` files
-/// define (`axl`).
-pub(crate) fn library(user: Option<&Path>, axl: &crate::theme::AxlLayers) -> aspect_theme::Library {
-    aspect_theme::Library {
-        config: user
-            .and_then(|p| crate::config_json::theme(p).ok())
+/// The themes a theme name may come from, in the order the theme looks
+/// (`crate::theme::resolve_with`): the user's `config.json`'s `themes`
+/// (`user`), `themes/` beside it, the repository's `config.json`'s
+/// (`repo`), and those the `config.axl` files define (`axl`).
+pub(crate) fn library(
+    user: Option<&Path>,
+    repo: Option<&Path>,
+    axl: &crate::theme::AxlLayers,
+) -> aspect_theme::Library {
+    let themes = |path: Option<&Path>| {
+        path.and_then(|p| crate::config_json::theme(p).ok())
             .map(|k| k.themes)
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    };
+    aspect_theme::Library {
+        config: themes(user),
         dir: user.and_then(Path::parent).map(|d| d.join("themes")),
-        extra: vec![axl.user.themes.clone(), axl.repo.themes.clone()],
+        extra: vec![
+            themes(repo),
+            axl.user.themes.clone(),
+            axl.repo.themes.clone(),
+        ],
     }
 }
 
@@ -640,11 +636,12 @@ pub(crate) struct Context<'a> {
 /// a stream that takes colour, which is `crate::color`'s to decide:
 /// `NO_COLOR`, and without `CLICOLOR_FORCE` `CLICOLOR=0` or a `TERM` unset
 /// or `dumb` (with neither `CLICOLOR` nor `CI` set), turn it off first, and
-/// are listed as a depth of 0; a file's `auto` decides nothing, so
-/// `COLORTERM` or `TERM` does. And the warnings: a file that cannot be
+/// are listed as a depth of 0; a file's `auto` decides nothing, so the
+/// next file, else `COLORTERM` or `TERM`, does. Every key is read from
+/// both files, the user's first. And the warnings: a file that cannot be
 /// read, a list entry of no use.
 pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config_json::Warning>) {
-    let library = library(cx.user, cx.axl);
+    let library = library(cx.user, cx.repo, cx.axl);
     let mut out = Vec::new();
     let mut warnings = Vec::new();
     let checked = |mut source: Value, value: &Value, repo: bool| {
@@ -809,6 +806,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
         "theme.name" => {
             env("ASPECT_THEME", &mut out);
             file("user_config", cx.user, &mut out, &mut warnings);
+            file("repo_config", cx.repo, &mut out, &mut warnings);
             axl(&mut out);
         }
         "theme.color_depth" => {
@@ -836,14 +834,22 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                 out.push(source);
             }
             file("user_config", cx.user, &mut out, &mut warnings);
-            // An explicit `auto` decides nothing: the terminal does, below.
+            file("repo_config", cx.repo, &mut out, &mut warnings);
+            // An explicit `auto` is valid, so not ignored, and decides
+            // nothing: the repository's file's depth below it, else the
+            // terminal, does.
+            let auto = |s: &Value| s["value"] == "auto" && s.get("ignored").is_none();
+            let repo_depth = out
+                .iter()
+                .any(|s| s["source"] == "repo_config" && !auto(s) && s.get("ignored").is_none());
             for source in &mut out {
-                if source["source"] == "user_config"
-                    && source["value"] == "auto"
-                    && source.get("ignored").is_none()
-                {
-                    // `auto` is valid, and decides nothing: not ignored.
-                    source["defers"] = json!("the terminal decides");
+                let defers = match source["source"].as_str() {
+                    Some("user_config") if repo_depth => "the repository's file decides",
+                    Some("user_config" | "repo_config") => "the terminal decides",
+                    _ => continue,
+                };
+                if auto(source) {
+                    source["defers"] = json!(defers);
                 }
             }
             let colorterm = (cx.var)("COLORTERM").filter(|v| !v.is_empty());
@@ -866,13 +872,12 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
         "theme.appearance" | "theme.bazel_colors" | "theme.show_icons" | "theme.show_logo"
         | "theme.roles" | "themes" => {
             file("user_config", cx.user, &mut out, &mut warnings);
+            file("repo_config", cx.repo, &mut out, &mut warnings);
             axl(&mut out);
         }
         _ => {
             file("user_config", cx.user, &mut out, &mut warnings);
-            if key.repo_writable() {
-                file("repo_config", cx.repo, &mut out, &mut warnings);
-            }
+            file("repo_config", cx.repo, &mut out, &mut warnings);
         }
     }
     if let Some(own) = theme_flag(key.name) {
@@ -1005,7 +1010,7 @@ mod tests {
     }
     #[test]
     fn an_unknown_key_names_the_closest_and_every_key() {
-        let err = key("console.editr", false).unwrap_err();
+        let err = key("console.editr").unwrap_err();
         assert!(
             err.contains(
                 "unknown setting \"console.editr\"; did you mean \"console.editor\"? The \
@@ -1013,12 +1018,12 @@ mod tests {
             ),
             "{err}"
         );
-        let err = key("zzzzzz", false).unwrap_err();
+        let err = key("zzzzzz").unwrap_err();
         assert!(
             err.contains("unknown setting \"zzzzzz\"; the settings are console.tui"),
             "{err}"
         );
-        let err = key("console.edtor", false).unwrap_err();
+        let err = key("console.edtor").unwrap_err();
         assert!(
             err.starts_with(
                 "unknown setting \"console.edtor\"; did you mean \"console.editor\"? The \
@@ -1026,46 +1031,32 @@ mod tests {
             ),
             "{err}"
         );
-        let err = key("deployments", false).unwrap_err();
+        let err = key("deployments").unwrap_err();
         assert!(
             err.contains("deployments is not a setting") && err.contains("aspect auth"),
             "{err}"
         );
-        assert!(
-            key("theme", true)
-                .unwrap_err()
-                .starts_with("theme is a personal setting"),
-            "a theme is each person's own"
-        );
-        assert_eq!(
-            key("console.tui", true).unwrap_err(),
-            "console.tui is a personal setting, which the repository's .aspect/config.json does \
-             not hold; drop --repo to set it in your ~/.aspect/config.json"
-        );
-        assert!(key("console.editor", true).is_ok());
         for (typed, meant) in [
             ("thme", "theme"),
             ("tui", "console.tui"),
             ("colour_depth", "theme.color_depth"),
         ] {
-            assert_eq!(
-                key(typed, true).unwrap_err(),
-                format!(
-                    "unknown setting {typed:?}; {meant} is a personal setting, which the \
-                     repository's .aspect/config.json does not hold; drop --repo to set it in your \
-                     ~/.aspect/config.json"
-                )
+            assert!(
+                key(typed).unwrap_err().starts_with(&format!(
+                    "unknown setting {typed:?}; did you mean {meant:?}?"
+                )),
+                "{typed}"
             );
         }
-        assert!(key("tips.silence", true).is_ok());
-        assert_eq!(key("theme", false).unwrap().name, "theme.name");
-        assert!(key("settings.console.tui", false).is_err());
+        assert!(key("tips.silence").is_ok());
+        assert_eq!(key("theme").unwrap().name, "theme.name");
+        assert!(key("settings.console.tui").is_err());
     }
     /// A hyphen for an underscore is named, however many there are, and is
     /// no alias.
     #[test]
     fn a_hyphen_for_an_underscore_is_suggested_not_accepted() {
-        let err = key("theme.color-depth", false).unwrap_err();
+        let err = key("theme.color-depth").unwrap_err();
         assert!(
             err.starts_with(
                 "unknown setting \"theme.color-depth\"; did you mean \"theme.color_depth\"? \
@@ -1074,7 +1065,7 @@ mod tests {
             "{err}"
         );
         // Three edits as typed, two once `-` reads as `_`.
-        let err = key("theme.colour-dept", false).unwrap_err();
+        let err = key("theme.colour-dept").unwrap_err();
         assert!(err.contains("did you mean \"theme.color_depth\"?"), "{err}");
         let names = ["editor", "write_link_urls_when_far"];
         let err = unknown("write-link-urls-when-far", &names);
@@ -1104,7 +1095,7 @@ mod tests {
             ("theme.bazel", "theme.bazel_colors"),
             ("colour_depth", "theme.color_depth"),
         ] {
-            let err = key(old, false).unwrap_err();
+            let err = key(old).unwrap_err();
             assert!(
                 err.starts_with(&format!(
                     "unknown setting {old:?}; did you mean {new:?}? The settings are "
@@ -1116,7 +1107,7 @@ mod tests {
 
     #[test]
     fn values_are_checked_by_each_readers_rules() {
-        let get = |name| key(name, false).unwrap();
+        let get = |name| key(name).unwrap();
         assert_eq!(
             parse(get("console.tui"), "auto", false, &lib()),
             Ok(json!("auto"))
@@ -1208,7 +1199,7 @@ mod tests {
     /// file:// one nowhere.
     #[test]
     fn the_editor_takes_a_template_only_in_the_users_file() {
-        let editor = key("console.editor", false).unwrap();
+        let editor = key("console.editor").unwrap();
         for ok in ["auto", "none", "zed", "myeditor://open?f={path}"] {
             assert!(parse(editor, ok, false, &lib()).is_ok(), "{ok}");
         }
@@ -1228,14 +1219,13 @@ mod tests {
     #[test]
     fn show_icons_is_a_setting_and_icons_and_marks_are_a_themes() {
         for name in ["theme.show_icons", "theme.show_logo"] {
-            let show = key(name, false).unwrap();
+            let show = key(name).unwrap();
             assert_eq!(parse(show, "true", false, &lib()), Ok(json!(true)));
             assert_eq!(parse(show, "false", false, &lib()), Ok(json!(false)));
             assert_eq!(
                 parse(show, "yes", false, &lib()),
                 Err(format!("{name}: \"yes\" is not true or false"))
             );
-            assert!(key(name, true).is_err(), "{name}: each person's own");
         }
         for (name, part) in [
             ("theme.icons", "icons"),
@@ -1244,7 +1234,7 @@ mod tests {
             ("theme.marks.passed", "marks"),
         ] {
             assert_eq!(
-                key(name, false).unwrap_err(),
+                key(name).unwrap_err(),
                 format!(
                     "\"settings\".\"theme\".\"{part}\" is part of a theme, not a setting: put \
                      \"{part}\" in a theme of your own under \"settings\".\"themes\" in \
@@ -1256,7 +1246,7 @@ mod tests {
             );
         }
         assert!(
-            key("theme.iconz", false)
+            key("theme.iconz")
                 .unwrap_err()
                 .starts_with("unknown setting")
         );
@@ -1274,7 +1264,7 @@ mod tests {
         for name in ["theme.show_icons", "theme.show_logo"] {
             let own = theme_flag(name).unwrap()(&family);
             assert_eq!(
-                key(name, false).unwrap().default,
+                key(name).unwrap().default,
                 Some(if own { "true" } else { "false" }),
                 "{name}"
             );
@@ -1293,7 +1283,7 @@ mod tests {
             let var = |_: &str| None;
             let axl = crate::theme::AxlLayers::default();
             let cx = context(&user, &repo, &var, &axl);
-            let show = key(&format!("theme.{field}"), false).unwrap();
+            let show = key(&format!("theme.{field}")).unwrap();
             let last = || sources(show, &cx).0.last().cloned().unwrap();
             std::fs::write(&user, "{}").unwrap();
             assert_eq!(
@@ -1340,14 +1330,14 @@ mod tests {
 
     #[test]
     fn list_items_must_be_tip_ids() {
-        let silence = key("tips.silence", false).unwrap();
+        let silence = key("tips.silence").unwrap();
         assert!(check_items(silence, &["a".into(), "b-c".into()]).is_ok());
         assert_eq!(
             check_items(silence, &["a".into(), "b c".into()]),
             Err("\"b c\" is not a tip id".into())
         );
         assert_eq!(
-            check_items(key("console.editor", false).unwrap(), &["x".into()]),
+            check_items(key("console.editor").unwrap(), &["x".into()]),
             Err(
                 "console.editor is not a list: set it with `aspect settings set console.editor \
                  <value>`"
@@ -1355,7 +1345,7 @@ mod tests {
             )
         );
         assert_eq!(
-            check_items(key("theme.roles", false).unwrap(), &["x".into()]),
+            check_items(key("theme.roles").unwrap(), &["x".into()]),
             Err(
                 "theme.roles is an object, which add and remove do not edit: edit \
                  \"settings\".\"theme\".\"roles\" in ~/.aspect/config.json"
@@ -1393,13 +1383,13 @@ mod tests {
         .unwrap();
         std::fs::write(
             &repo,
-            r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
+            r#"{"settings": {"console": {"editor": "myeditor://{path}", "tui": "off"}}}"#,
         )
         .unwrap();
         let var = |name: &str| (name == "ASPECT_FILE_HYPERLINK_FORMAT").then(|| "none".to_owned());
         let axl = crate::theme::AxlLayers::default();
         let cx = context(&user, &repo, &var, &axl);
-        let (found, warnings) = sources(key("console.editor", false).unwrap(), &cx);
+        let (found, warnings) = sources(key("console.editor").unwrap(), &cx);
         assert!(warnings.is_empty(), "{warnings:?}");
         let kinds: Vec<&str> = found
             .iter()
@@ -1417,13 +1407,123 @@ mod tests {
                 .contains("a URL template belongs in your own"),
             "{found:?}"
         );
-        let (found, _) = sources(key("console.tui", false).unwrap(), &cx);
-        assert_eq!(found[0]["value"], "auto");
+        let (found, _) = sources(key("console.tui").unwrap(), &cx);
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|s| (s["source"].as_str().unwrap(), s["value"].as_str().unwrap()))
+            .collect();
         assert_eq!(
-            found.len(),
-            2,
-            "no repo source for a key of yours alone: {found:?}"
+            found,
+            [
+                ("user_config", "auto"),
+                ("repo_config", "off"),
+                ("default", "off")
+            ]
         );
+    }
+
+    /// Every setting is read from the repository's file, below the user's
+    /// and above a `config.axl`'s: each source decides once every one above
+    /// it is gone, and a valid value from it is kept.
+    #[test]
+    fn every_setting_reads_the_repositorys_file_below_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        // (key, the user's, the repository's, as each file holds it)
+        let cases = [
+            ("console.tui", json!("auto"), json!("off")),
+            ("console.editor", json!("zed"), json!("idea")),
+            ("console.write_link_urls", json!("never"), json!("auto")),
+            ("theme.name", json!("ansi"), json!("colorblind")),
+            ("theme.appearance", json!("dark"), json!("light")),
+            ("theme.bazel_colors", json!("bazel"), json!("theme")),
+            ("theme.show_icons", json!(true), json!(false)),
+            ("theme.show_logo", json!(false), json!(true)),
+            ("theme.color_depth", json!(16), json!(256)),
+            ("theme.roles", json!({"accent": 1}), json!({"accent": 2})),
+            ("themes", json!({"u": {}}), json!({"r": {}})),
+            ("tips.silence", json!(["u"]), json!(["r"])),
+        ];
+        assert_eq!(
+            cases.iter().map(|c| c.0).collect::<Vec<_>>(),
+            KEYS.iter().map(|k| k.name).collect::<Vec<_>>(),
+            "a case for every setting"
+        );
+        let mut axl = crate::theme::AxlLayers::default();
+        axl.repo.source = "/r/.aspect/config.axl ctx.theme".into();
+        axl.repo.theme = Some(json!("mono"));
+        axl.repo.appearance = Some(Some(aspect_theme::Appearance::Dark));
+        let var = |name: &str| (name == "TERM").then(|| "xterm-256color".to_owned());
+        let cx = context(&user, &repo, &var, &axl);
+        let settings = |name: &str, value: &Value| {
+            let mut here = value.clone();
+            for part in name.split('.').rev() {
+                here = json!({ part: here });
+            }
+            json!({ "settings": here }).to_string()
+        };
+        for (name, mine, team) in &cases {
+            let key = key(name).unwrap();
+            let decides = |found: &[Value]| {
+                found
+                    .iter()
+                    .find(|s| s.get("ignored").is_none() && s.get("defers").is_none())
+                    .map(|s| (s["source"].as_str().unwrap().to_owned(), s["value"].clone()))
+                    .unwrap()
+            };
+            std::fs::write(&user, settings(name, mine)).unwrap();
+            std::fs::write(&repo, settings(name, team)).unwrap();
+            let (found, warnings) = sources(key, &cx);
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            let files: Vec<(&str, &Value)> = found
+                .iter()
+                .filter(|s| {
+                    s.get("path")
+                        .is_some_and(|p| !p.as_str().unwrap().contains("axl"))
+                })
+                .map(|s| (s["source"].as_str().unwrap(), &s["value"]))
+                .collect();
+            assert_eq!(
+                files,
+                [("user_config", mine), ("repo_config", team)],
+                "{name}: both files, the user's first"
+            );
+            assert!(
+                found.iter().all(|s| s.get("ignored").is_none()),
+                "{name}: {found:?}"
+            );
+            assert_eq!(
+                found[found
+                    .iter()
+                    .position(|s| s["source"] == "repo_config")
+                    .unwrap()]["path"],
+                repo.display().to_string(),
+                "{name}"
+            );
+            if key.kind == Kind::Value {
+                assert_eq!(
+                    decides(&found),
+                    ("user_config".into(), mine.clone()),
+                    "{name}"
+                );
+                std::fs::write(&user, "{}").unwrap();
+                let (found, _) = sources(key, &cx);
+                assert_eq!(
+                    decides(&found),
+                    ("repo_config".into(), team.clone()),
+                    "{name}: the repository's, over a config.axl's and the default"
+                );
+            } else if *name == "theme.roles" {
+                assert_eq!(
+                    merged(key, &found),
+                    json!({"accent": 1}),
+                    "the user's on top"
+                );
+            } else if *name == "themes" {
+                assert_eq!(merged(key, &found), json!({"u": {}, "r": {}}));
+            }
+        }
     }
 
     #[test]
@@ -1440,7 +1540,7 @@ mod tests {
         let var = |_: &str| None;
         let axl = crate::theme::AxlLayers::default();
         let cx = context(&user, &repo, &var, &axl);
-        let (found, warnings) = sources(key("tips.silence", false).unwrap(), &cx);
+        let (found, warnings) = sources(key("tips.silence").unwrap(), &cx);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0]["value"], json!(["a"]));
         assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -1457,14 +1557,14 @@ mod tests {
         axl.repo.theme = Some(json!("ansi"));
         axl.repo.appearance = Some(Some(aspect_theme::Appearance::Light));
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme").unwrap(), &cx);
         let kinds: Vec<&str> = found
             .iter()
             .map(|s| s["source"].as_str().unwrap())
             .collect();
         assert_eq!(kinds, ["env", "config_axl", "default"]);
         assert_eq!(found[1]["path"], "/r/.aspect/config.axl");
-        let (found, _) = sources(key("theme.appearance", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.appearance").unwrap(), &cx);
         assert_eq!(found[0]["value"], "light");
     }
 
@@ -1495,7 +1595,7 @@ mod tests {
                 _ => None,
             };
             let cx = context(&user, &repo, &var, &axl);
-            let (found, _) = sources(key("theme", false).unwrap(), &cx);
+            let (found, _) = sources(key("theme").unwrap(), &cx);
             let last = found.last().unwrap();
             assert_eq!(last["source"], "default", "{config}: {found:?}");
             assert_eq!(
@@ -1516,7 +1616,7 @@ mod tests {
         let var = |name: &str| (name == "ASPECT_THEME").then(|| "bogus".to_owned());
         let axl = crate::theme::AxlLayers::default();
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme").unwrap(), &cx);
         let used: Vec<&Value> = found
             .iter()
             .filter(|s| s.get("ignored").is_none())
@@ -1536,7 +1636,7 @@ mod tests {
         );
         let var = |_: &str| None;
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme").unwrap(), &cx);
         assert_eq!(found[0]["value"], "colorblind", "a good name decides");
     }
     /// Each `theme.*` key is its field of the theme object, and the string
@@ -1555,13 +1655,13 @@ mod tests {
         let var = |name: &str| (name == "TERM").then(|| "xterm".to_owned());
         let axl = crate::theme::AxlLayers::default();
         let cx = context(&user, &repo, &var, &axl);
-        let first = |name: &str| sources(key(name, false).unwrap(), &cx).0[0].clone();
+        let first = |name: &str| sources(key(name).unwrap(), &cx).0[0].clone();
         assert_eq!(first("theme")["value"], "ansi");
         assert_eq!(first("theme.appearance")["value"], "dark");
         assert_eq!(first("theme.color_depth")["value"], 16);
         assert_eq!(first("theme.roles")["value"], json!({"error": 1}));
         assert_eq!(first("theme.bazel_colors")["source"], "default");
-        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme").unwrap(), &cx);
         assert_eq!(
             found.len(),
             2,
@@ -1571,9 +1671,7 @@ mod tests {
         assert_eq!(first("theme")["value"], "ansi");
         assert_eq!(first("theme.appearance")["source"], "default");
         assert!(
-            sources(key("theme.roles", false).unwrap(), &cx)
-                .0
-                .is_empty(),
+            sources(key("theme.roles").unwrap(), &cx).0.is_empty(),
             "no roles"
         );
     }
@@ -1584,7 +1682,7 @@ mod tests {
     fn setting_a_theme_keeps_the_object_and_refuses_an_inline_theme() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let theme = key("theme", false).unwrap();
+        let theme = key("theme").unwrap();
         let written =
             || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
         std::fs::write(
@@ -1599,10 +1697,7 @@ mod tests {
         );
         let inline = r#"{"settings": {"theme": {"extends": "aspect-dark"}}}"#;
         std::fs::write(&path, inline).unwrap();
-        for (key, value) in [
-            (theme, "mono"),
-            (key("theme.appearance", false).unwrap(), "dark"),
-        ] {
+        for (key, value) in [(theme, "mono"), (key("theme.appearance").unwrap(), "dark")] {
             let err = write(&path, &path, key, Change::Set(json!(value)))
                 .unwrap_err()
                 .to_string();
@@ -1623,7 +1718,7 @@ mod tests {
     fn a_theme_name_alone_is_the_string_shorthand() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let get = |name| key(name, false).unwrap();
+        let get = |name| key(name).unwrap();
         let written =
             || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
         std::fs::write(&path, r#"{"settings": {"theme": "mono"}}"#).unwrap();
@@ -1726,7 +1821,7 @@ mod tests {
         let var = |_: &str| None;
         let axl = crate::theme::AxlLayers::default();
         let cx = context(&user, &repo, &var, &axl);
-        let (found, warnings) = sources(key("tips.silence", false).unwrap(), &cx);
+        let (found, warnings) = sources(key("tips.silence").unwrap(), &cx);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0]["ignored"]
@@ -1755,7 +1850,7 @@ mod tests {
         ] {
             std::fs::write(&user, text).unwrap();
             let cx = context(&user, &repo, &var, &axl);
-            let (found, _) = sources(key("theme", false).unwrap(), &cx);
+            let (found, _) = sources(key("theme").unwrap(), &cx);
             let used: Vec<&Value> = found
                 .iter()
                 .filter(|s| s.get("ignored").is_none())
@@ -1769,7 +1864,7 @@ mod tests {
     fn unsetting_the_name_keeps_the_rest_of_the_theme() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let name = key("theme.name", false).unwrap();
+        let name = key("theme.name").unwrap();
         let written =
             || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
         let both = r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}}}}"#;
@@ -1811,7 +1906,7 @@ mod tests {
         axl.repo.source = "/r/.aspect/config.axl ctx.theme".into();
         axl.repo.theme = Some(json!("ansi"));
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme").unwrap(), &cx);
         let used: Vec<&Value> = found
             .iter()
             .filter(|s| s.get("ignored").is_none())
@@ -1841,12 +1936,12 @@ mod tests {
         ] {
             std::fs::write(&user, text).unwrap();
             let cx = context(&user, &repo, &var, &axl);
-            let (found, _) = sources(key("tips.silence", false).unwrap(), &cx);
+            let (found, _) = sources(key("tips.silence").unwrap(), &cx);
             assert!(found[0].get("ignored").is_some(), "{text}: {found:?}");
         }
         std::fs::write(&user, r#"{"tips": 5}"#).unwrap();
         let cx = context(&user, &repo, &var, &axl);
-        let (found, warnings) = sources(key("tips.silence", false).unwrap(), &cx);
+        let (found, warnings) = sources(key("tips.silence").unwrap(), &cx);
         assert!(
             found.is_empty() && warnings.is_empty(),
             "{found:?} {warnings:?}"
@@ -1872,7 +1967,7 @@ mod tests {
             ("console.editor", json!("none")),
             ("tips.silence", json!(["new"])),
         ] {
-            let (found, _) = sources(key(name, false).unwrap(), &cx);
+            let (found, _) = sources(key(name).unwrap(), &cx);
             let users: Vec<&Value> = found
                 .iter()
                 .filter(|s| s["source"] == "user_config")
@@ -1895,7 +1990,7 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         let named: Vec<(&str, &Value)> = found
             .iter()
             .map(|s| (s["name"].as_str().unwrap_or("default"), &s["value"]))
@@ -1911,7 +2006,7 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         assert_eq!(
             (&found[0]["name"], &found[0]["value"]),
             (&json!("COLORTERM"), &json!(24))
@@ -1923,7 +2018,7 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         let named: Vec<&str> = found
             .iter()
             .map(|s| s["name"].as_str().unwrap_or("default"))
@@ -1936,7 +2031,7 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         let named: Vec<(&str, &Value)> = found
             .iter()
             .map(|s| (s["name"].as_str().unwrap_or("default"), &s["value"]))
@@ -1950,23 +2045,22 @@ mod tests {
 
     #[test]
     fn the_editors_named_are_the_link_formats() {
-        let accepts = key("console.editor", false).unwrap().accepts();
+        let accepts = key("console.editor").unwrap().accepts();
         for (name, _, _) in bazel::console::links::LinkFormat::ALIASES {
             assert!(accepts.contains(name), "{name}: {accepts}");
         }
         assert!(!accepts.contains("{editors}"));
-        let repo = key("console.editor", false)
-            .unwrap()
-            .repo_accepts()
-            .unwrap();
+        let repo = key("console.editor").unwrap().repo_accepts();
         assert!(
             repo.starts_with("auto, none or an editor's name (vscode"),
             "{repo}"
         );
         assert!(!repo.contains("URL template"), "{repo}");
-        let silence = key("tips.silence", false).unwrap();
-        assert_eq!(silence.repo_accepts(), Some(silence.accepts()));
-        assert_eq!(key("console.tui", false).unwrap().repo_accepts(), None);
+        let silence = key("tips.silence").unwrap();
+        assert_eq!(silence.repo_accepts(), silence.accepts());
+        for key in KEYS.iter().filter(|k| k.name != "console.editor") {
+            assert_eq!(key.repo_accepts(), key.accepts(), "{}", key.name);
+        }
     }
 
     /// No `TERM` is no colour on a terminal, as `crate::color` has it,
@@ -1980,7 +2074,7 @@ mod tests {
         let axl = crate::theme::AxlLayers::default();
         let var = |name: &str| (name == "COLORTERM").then(|| "truecolor".to_owned());
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         assert_eq!(
             (&found[0]["name"], &found[0]["value"]),
             (&json!("TERM"), &json!(0))
@@ -1992,7 +2086,7 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         assert_eq!(found[0]["value"], json!(24), "{found:?}");
         assert!(
             found[0].get("absent").is_none(),
@@ -2005,7 +2099,7 @@ mod tests {
                 _ => None,
             };
             let cx = context(&user, &repo, &var, &axl);
-            let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+            let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
             assert_eq!(found[0]["absent"], true, "TERM {term:?}: {found:?}");
         }
         let var = |name: &str| match name {
@@ -2014,11 +2108,11 @@ mod tests {
             _ => None,
         };
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         assert!(found[0].get("absent").is_none(), "{found:?}");
         let var = |name: &str| (name == "CI").then(|| "true".to_owned());
         let cx = context(&user, &repo, &var, &axl);
-        let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
         assert_eq!(
             (&found[0]["name"], &found[0]["value"]),
             (&json!("TERM"), &json!(256)),
@@ -2036,15 +2130,7 @@ mod tests {
             r#"{"settings": {"theme": {"name": "ansi", "roles": {"error": 1}, "appearance": "dark", "bazel_colors": "bazel"}}}"#,
         )
         .unwrap();
-        assert!(
-            write(
-                &path,
-                &path,
-                key("theme.name", false).unwrap(),
-                Change::Unset
-            )
-            .unwrap()
-        );
+        assert!(write(&path, &path, key("theme.name").unwrap(), Change::Unset).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         let roles = text.find("roles").unwrap();
         let appearance = text.find("appearance").unwrap();
@@ -2064,7 +2150,7 @@ mod tests {
         let axl = crate::theme::AxlLayers::default();
         let used = |var: &dyn Fn(&str) -> Option<String>| {
             let cx = context(&user, &repo, var, &axl);
-            let (found, _) = sources(key("theme.color_depth", false).unwrap(), &cx);
+            let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
             found
         };
         let found = used(&|name| (name == "TERM").then(|| "xterm-256color".to_owned()));

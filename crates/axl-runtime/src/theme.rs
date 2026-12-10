@@ -12,17 +12,25 @@
 //!    `bazel`), `show_icons` and `show_logo` (true, false), `color_depth`
 //!    (`auto`, 24, 256, 16, 0) and `roles`, or a
 //!    theme written in place, with `extends`; and `themes`.
-//! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
+//! 3. The repository's `.aspect/config.json`, the same way: the team's,
+//!    below each person's own. A `color_depth` of `auto` in either file
+//!    decides nothing, so the other file's, else the terminal, does.
+//! 4. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
-//! 4. The repository's `.aspect/config.axl`, the same way.
-//! 5. The `aspect` family, or on December 25th in local time the
-//!    `christmas` family ([`default_family`]).
+//! 5. The repository's `.aspect/config.axl`, the same way.
+//! 6. The `aspect` family, or on December 25th in local time, when none of
+//!    the above names a theme, the `christmas` family ([`default_family`]).
 //!
-//! Themes by name are one namespace: `config.json`'s `themes`, then
-//! `~/.aspect/themes/<name>.json`, then the user's `config.axl`, then the
-//! repository's, then the built-ins. A run's theme is first resolved without
-//! the `config.axl` layers ([`of_process`]), and again once its configs have
-//! run ([`refresh`]).
+//! Themes by name are one namespace: the user's `config.json`'s `themes`,
+//! then `~/.aspect/themes/<name>.json`, then the repository's
+//! `config.json`'s `themes`, then the user's `config.axl`, then the
+//! repository's, then the built-ins. A repository's themes and roles are
+//! checked as the user's are, and every warning quotes their values
+//! escaped ([`aspect_theme::quoted`]). A run's theme is first resolved
+//! without the `config.axl` layers ([`of_process`]), so both `config.json`
+//! files settle the variant before a plain run would ask the terminal its
+//! background ([`asked_background`]), and again once its configs have run
+//! ([`refresh`]).
 //!
 //! With `appearance` `auto`, a family's variant comes from [`seen`], asked
 //! only then: a CI log viewer known to be dark (GitHub Actions, Buildkite)
@@ -84,13 +92,17 @@ const VARS: [&str; 20] = [
 
 /// What a theme is resolved from besides the `config.axl` layers: whether
 /// each stream takes colour, the environment, the home holding `.aspect/`,
-/// the system appearance probe, and for the process's own, its clock
-/// ([`default_family`]).
+/// the repository's `config.json`, the system appearance probe, and for
+/// the process's own, its clock ([`default_family`]).
 #[derive(Debug, Clone)]
 pub struct Inputs {
     pub color: StreamColor,
     vars: BTreeMap<String, String>,
     pub home: Option<PathBuf>,
+    /// The repository's `.aspect/config.json`, `None` outside a repository
+    /// or where it is the user's own
+    /// ([`crate::settings::repo_read_path`]).
+    repo_config: Option<PathBuf>,
     system: fn() -> Option<Appearance>,
     /// Whether these are the process's own, so a resolution is the
     /// process's too ([`refresh`]).
@@ -105,7 +117,8 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// A snapshot: `var` reads one environment variable.
+    /// A snapshot: `var` reads one environment variable. No repository's
+    /// `config.json` is read ([`Inputs::with_repo_config`]).
     pub fn snapshot(
         color: StreamColor,
         var: impl Fn(&str) -> Option<OsString>,
@@ -123,10 +136,19 @@ impl Inputs {
             color,
             vars,
             home: home.map(Path::to_path_buf),
+            repo_config: None,
             system,
             process: false,
             learnt: None,
             coding_agent: crate::agent::detected(&var),
+        }
+    }
+
+    /// These inputs with `path` as the repository's `config.json`.
+    pub fn with_repo_config(self, path: Option<PathBuf>) -> Inputs {
+        Inputs {
+            repo_config: path,
+            ..self
         }
     }
 
@@ -167,13 +189,16 @@ impl Inputs {
             };
             return Inputs::snapshot(off, |_| None, None, || None);
         }
+        let home = dirs::home_dir();
+        let user = home.as_ref().map(|h| h.join(".aspect").join("config.json"));
         Inputs {
             process: true,
             learnt,
+            repo_config: crate::settings::repo_read_path(user.as_deref()),
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
-                dirs::home_dir().as_deref(),
+                home.as_deref(),
                 system_appearance,
             )
         }
@@ -486,49 +511,28 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         return (palette, Vec::new());
     }
     let mut warnings = Vec::new();
-    const SOURCE: &str = "~/.aspect/config.json";
-    // What is wrong with the file's shape is the run's to print, once, with
-    // every other reader's (`crate::config_json::queue_warning`).
-    let keys = match &inputs.home {
-        Some(home) => {
-            let path = home.join(".aspect").join("config.json");
-            crate::config_json::theme(&path).unwrap_or_else(|e| {
-                crate::config_json::queue_warning(crate::config_json::Warning {
-                    path,
-                    breaks_at: Some(crate::config_json::ShapeBreak::File),
-                    text: format!("{e}; ignoring it"),
-                });
-                Default::default()
-            })
-        }
-        None => Default::default(),
-    };
-    for w in &keys.warnings {
-        crate::config_json::queue_warning(w.clone());
-    }
-    let color_depth = keys.color_depth.as_ref().and_then(|v| {
-        aspect_theme::parse_depth(v)
-            .map_err(|e| {
-                warnings.push(format!(
-                    "{SOURCE} {}: {e}; ignoring it",
-                    aspect_theme::spelled_setting("theme.color_depth")
-                ))
-            })
-            .ok()
-    });
-    let user_json =
-        Layer::from_config_json(SOURCE, keys.theme.as_ref(), keys.themes, &mut warnings);
+    let user_path = inputs
+        .home
+        .as_ref()
+        .map(|home| home.join(".aspect").join("config.json"));
+    let (user_json, user_depth) = config_json_layer(user_path.as_deref(), &mut warnings);
+    let (repo_json, repo_depth) = config_json_layer(inputs.repo_config.as_deref(), &mut warnings);
+    let color_depth = user_depth.or(repo_depth);
     let dir = inputs
         .home
         .as_ref()
         .map(|h| h.join(".aspect").join("themes"));
-    log_clashes(&user_json, dir.as_deref(), axl);
+    log_clashes(&user_json, &repo_json, dir.as_deref(), axl);
     let library = Library {
         config: user_json.themes.clone(),
         dir,
-        extra: vec![axl.user.themes.clone(), axl.repo.themes.clone()],
+        extra: vec![
+            repo_json.themes.clone(),
+            axl.user.themes.clone(),
+            axl.repo.themes.clone(),
+        ],
     };
-    let layers = [user_json, axl.user.clone(), axl.repo.clone()];
+    let layers = [user_json, repo_json, axl.user.clone(), axl.repo.clone()];
     let mut theme = aspect_theme::select(
         text("ASPECT_THEME").as_deref(),
         &layers,
@@ -548,17 +552,59 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         theme.show_logo = false;
         theme.logo = None;
     }
-    let depth = match color_depth.flatten() {
+    let depth = match color_depth {
         Some(explicit) => explicit,
         None => depth(),
     };
     (Palette::new(theme, depth, hyperlinks), warnings)
 }
 
+/// The theme settings of the `config.json` at `path` as a layer, named in
+/// warnings as the file (`~/.aspect/config.json`), and the depth its
+/// `color_depth` names (`Some(None)` for 0, no colour); `None` when it is
+/// `auto`, unset or not taken, which decides nothing. What is wrong with
+/// the file's shape is the run's to print, once, with every other reader's
+/// (`crate::config_json::queue_warning`); what is wrong with a value goes
+/// in `warnings`. Empty for no `path`.
+fn config_json_layer(
+    path: Option<&Path>,
+    warnings: &mut Vec<String>,
+) -> (Layer, Option<Option<Depth>>) {
+    let Some(path) = path else {
+        return Default::default();
+    };
+    let keys = crate::config_json::theme(path).unwrap_or_else(|e| {
+        crate::config_json::queue_warning(crate::config_json::Warning {
+            path: path.to_path_buf(),
+            breaks_at: Some(crate::config_json::ShapeBreak::File),
+            text: format!("{e}; ignoring it"),
+        });
+        Default::default()
+    });
+    for w in &keys.warnings {
+        crate::config_json::queue_warning(w.clone());
+    }
+    let source = crate::config_json::tilde(path);
+    let color_depth = keys.color_depth.as_ref().and_then(|v| {
+        aspect_theme::parse_depth(v)
+            .map_err(|e| {
+                warnings.push(format!(
+                    "{source} {}: {e}; ignoring it",
+                    aspect_theme::spelled_setting("theme.color_depth")
+                ))
+            })
+            .ok()
+            .flatten()
+    });
+    let layer = Layer::from_config_json(&source, keys.theme.as_ref(), keys.themes, warnings);
+    (layer, color_depth)
+}
+
 /// The family used when nothing names a theme ([`aspect_theme::select`],
 /// and `aspect settings show`'s default): `christmas` on December 25th,
 /// else [`aspect_theme::DEFAULT_FAMILY`]. Naming any theme, `aspect`
-/// included, so turns it off. The date is `ASPECT_TEST_TODAY` (`MM-DD`)
+/// included, in `ASPECT_THEME`, either `config.json` or a `config.axl`,
+/// so turns it off. The date is `ASPECT_TEST_TODAY` (`MM-DD`)
 /// read through `var` when set, for tests, and none when that does not
 /// parse; else, with `read_clock`, the process's local date, on CI the
 /// runner's (often UTC) ([`process_today`]); else none.
@@ -592,10 +638,11 @@ fn process_today() -> (u32, u32) {
 
 /// A debug line for each theme name more than one source defines: the first
 /// in [`Library`]'s order is the one used.
-fn log_clashes(user_json: &Layer, dir: Option<&Path>, axl: &AxlLayers) {
+fn log_clashes(user_json: &Layer, repo_json: &Layer, dir: Option<&Path>, axl: &AxlLayers) {
     let mut sources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let maps = [
         (user_json.source.as_str(), &user_json.themes),
+        (repo_json.source.as_str(), &repo_json.themes),
         (axl.user.source.as_str(), &axl.user.themes),
         (axl.repo.source.as_str(), &axl.repo.themes),
     ];
@@ -1175,6 +1222,162 @@ mod layer_tests {
         }
     }
 
+    fn on() -> StreamColor {
+        StreamColor {
+            stdout: true,
+            stderr: true,
+        }
+    }
+
+    fn asks_nothing() -> Option<Appearance> {
+        panic!("the system probe must not run")
+    }
+
+    /// The repository's `config.json` is read as the user's is, below it
+    /// and above both `config.axl` files: its name, appearance, depth,
+    /// `themes` and role overrides each apply where nothing above sets
+    /// them.
+    #[test]
+    fn the_repositorys_config_json_is_below_the_users_and_above_config_axl() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
+        let user = home.path().join(".aspect/config.json");
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path().join("config.json");
+        std::fs::write(
+            &repo,
+            r#"{"settings": {
+                "theme": {"name": "team", "color_depth": 24, "bazel_colors": "bazel",
+                          "roles": {"accent": 46, "error": 160}},
+                "themes": {"team-dark": {"extends": "aspect-dark", "roles": {"success": 21}},
+                           "team-light": {"extends": "aspect-light"}}}}"#,
+        )
+        .unwrap();
+        let axl = AxlLayers {
+            user: axl_layer(
+                "~/.aspect/config.axl ctx.theme",
+                Some("colorblind"),
+                json!({"accent": 201, "warning": 99}),
+            ),
+            ..AxlLayers::default()
+        };
+        let resolved = |config: &str| {
+            std::fs::write(&user, config).unwrap();
+            let inputs = inputs(home.path()).with_repo_config(Some(repo.clone()));
+            let (p, w) = resolve_with(&inputs, &axl);
+            assert!(w.is_empty(), "{config}: {w:?}");
+            p
+        };
+        let p = resolved("{}");
+        assert_eq!(
+            p.theme().name,
+            "team-dark",
+            "the repository's, over config.axl's"
+        );
+        assert_eq!(p.params("success"), "38;5;21", "its own theme's role");
+        assert_eq!(
+            p.params("accent"),
+            "38;5;46",
+            "its override, over config.axl's"
+        );
+        assert_eq!(
+            p.params("warning"),
+            "38;5;99",
+            "config.axl's below it applies"
+        );
+        assert_eq!(p.depth(), Some(Depth::TrueColor));
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Bazel);
+        let p = resolved(
+            r#"{"settings": {"theme": {"name": "ansi", "color_depth": 256, "bazel_colors": "theme",
+                "roles": {"error": 196}}}}"#,
+        );
+        assert_eq!(p.theme().name, "ansi", "the user's wins");
+        assert_eq!(p.depth(), Some(Depth::Ansi256));
+        assert_eq!(p.bazel_colors(), aspect_theme::BazelColors::Theme);
+        assert_eq!(p.params("error"), "38;5;196", "the user's override on top");
+        assert_eq!(p.params("accent"), "38;5;46", "the repository's under it");
+        let p = resolved(r#"{"settings": {"theme": {"color_depth": "auto"}}}"#);
+        assert_eq!(
+            p.depth(),
+            Some(Depth::TrueColor),
+            "the user's auto decides nothing"
+        );
+        let p = resolved(r#"{"settings": {"theme": "team-light"}}"#);
+        assert_eq!(
+            p.theme().name,
+            "team-light",
+            "the repository's themes, by name"
+        );
+        let (p, w) = resolve_with(&inputs(home.path()), &axl);
+        assert_eq!(
+            p.theme().name,
+            "aspect-dark",
+            "with no repository, its themes cannot be had"
+        );
+        assert!(
+            w[0].contains("no theme or family named \"team-light\""),
+            "{w:?}"
+        );
+    }
+
+    /// A repository's `config.json` that settles the variant (an
+    /// `appearance`, or a variant's name) is read at the first lookup, so
+    /// neither the system nor the terminal is asked, and the fixed colours
+    /// apply.
+    #[test]
+    fn the_repositorys_appearance_or_variant_asks_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path().join("config.json");
+        for (config, chosen) in [
+            (
+                r#"{"settings": {"theme": {"appearance": "light"}}}"#,
+                "aspect-light",
+            ),
+            (r#"{"settings": {"theme": "aspect-light"}}"#, "aspect-light"),
+        ] {
+            std::fs::write(&repo, config).unwrap();
+            let inputs = Inputs::snapshot(on(), |_| None, Some(home.path()), asks_nothing)
+                .with_repo_config(Some(repo.clone()));
+            let (p, w) = resolve_with(&inputs, &AxlLayers::default());
+            assert!(w.is_empty(), "{w:?}");
+            assert_eq!(p.theme().name, chosen, "{config}");
+            assert!(!p.theme().follows_terminal, "{config}: settled, so known");
+        }
+    }
+
+    /// A repository's theme values are checked as the user's are, and the
+    /// warnings name its file and quote its values escaped.
+    #[test]
+    fn the_repositorys_bad_values_warn_escaped() {
+        let home = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path().join("config.json");
+        std::fs::write(
+            &repo,
+            r#"{"settings": {"theme": {"name": "t", "appearance": "\u001b[2J\u009b",
+              "color_depth": "\u009b"},
+              "themes": {"t": {"extends": "aspect-dark", "show_icons": "\u009b",
+                "roles": {"accent": "\u009b"}}}}}"#,
+        )
+        .unwrap();
+        let dark = |name: &str| (name == "COLORFGBG").then(|| OsString::from("15;0"));
+        let inputs = Inputs::snapshot(on(), dark, Some(home.path()), asks_nothing)
+            .with_repo_config(Some(repo.clone()));
+        let (p, w) = resolve_with(&inputs, &AxlLayers::default());
+        assert_eq!(p.theme().name, "t");
+        assert_eq!(w.len(), 4, "{w:#?}");
+        for warning in &w {
+            assert!(!warning.chars().any(char::is_control), "{warning:?}");
+            assert!(warning.contains("\\u{9b}"), "{warning:?}");
+        }
+        assert!(
+            w.iter()
+                .any(|w| w.starts_with(&format!("{} \"settings\"", repo.display()))),
+            "names the file: {w:#?}"
+        );
+    }
+
     /// Personal beats team: `config.json`, then the user's `config.axl`, then
     /// the repository's, each role override stacked on the one below.
     #[test]
@@ -1663,6 +1866,43 @@ mod christmas_tests {
         ] {
             assert_eq!(on("12-25", "{}", &[], &axl).name, "aspect-dark", "{axl:?}");
         }
+    }
+
+    /// A theme the repository's `config.json` names turns it off too; its
+    /// appearance alone does not.
+    #[test]
+    fn a_theme_the_repositorys_config_json_names_turns_it_off() {
+        let repo = tempfile::tempdir().unwrap();
+        let path = repo.path().join("config.json");
+        let theme = |config: &str| {
+            std::fs::write(&path, config).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let var = |name: &str| {
+                [("ASPECT_TEST_TODAY", "12-25"), ("COLORFGBG", "15;0")]
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| OsString::from(v))
+            };
+            let on = StreamColor {
+                stdout: true,
+                stderr: true,
+            };
+            let inputs = Inputs::snapshot(on, var, Some(home.path()), || None)
+                .with_repo_config(Some(path.clone()));
+            let (p, w) = resolve_with(&inputs, &AxlLayers::default());
+            assert!(w.is_empty(), "{config}: {w:?}");
+            p.theme().name.clone()
+        };
+        assert_eq!(theme(r#"{"settings": {"theme": "aspect"}}"#), "aspect-dark");
+        assert_eq!(
+            theme(r#"{"settings": {"theme": {"name": "colorblind"}}}"#),
+            "colorblind-dark"
+        );
+        assert_eq!(
+            theme(r#"{"settings": {"theme": {"appearance": "dark"}}}"#),
+            "christmas-dark",
+            "no name, so still Christmas Day"
+        );
     }
 
     /// `appearance`, `bazel_colors`, `show_icons` and role overrides choose

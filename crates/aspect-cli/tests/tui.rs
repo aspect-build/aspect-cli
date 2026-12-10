@@ -2106,26 +2106,37 @@ fn recap(written: &str) -> String {
 }
 
 /// `--tui`, before the task or after it, opens the TUI with the command
-/// running in the pane, as does a command alone under the user's
-/// `console.tui` set to `auto`; a small task stays there (no run view). Once it ended,
-/// Ctrl+D leaves with that run's code, its command and how it ended
-/// written to the scrollback. After `--` it is the task's own argument. A
-/// command alone runs plainly by default (`"off"`), and under `"auto"`
-/// with `--tui=false`.
+/// running in the pane, as does a command alone under `console.tui` set to
+/// `auto`, in the user's `config.json` or the repository's; a small task
+/// stays there (no run view). Once it ended, Ctrl+D leaves with that run's
+/// code, its command and how it ended written to the scrollback. After
+/// `--` it is the task's own argument. A command alone runs plainly by
+/// default (`"off"`), under `"auto"` with `--tui=false`, and under the
+/// repository's `"auto"` with the user's `"off"`, which wins.
 #[test]
 fn tui_runs_the_command_and_exits_with_its_code() {
     let dir = with_task(DRIVEN);
     let config = dir.path().join("home/.aspect/config.json");
-    for (args, mode) in [
-        (&["lines", "--code=3", "--tui"][..], "off"),
-        (&["--tui", "lines", "--code=3"][..], "off"),
-        (&["lines", "--code=3"][..], "auto"),
+    let repo_config = dir.path().join(".aspect/config.json");
+    let tui = |mode: &str| format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#);
+    for (args, mode, repo_mode) in [
+        (&["lines", "--code=3", "--tui"][..], "off", None),
+        (&["--tui", "lines", "--code=3"][..], "off", None),
+        (&["lines", "--code=3"][..], "auto", None),
+        (&["lines", "--code=3"][..], "unset", Some("auto")),
     ] {
-        std::fs::write(
-            &config,
-            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
-        )
-        .expect("config.json");
+        let user = if mode == "unset" {
+            "{}".to_owned()
+        } else {
+            tui(mode)
+        };
+        std::fs::write(&config, user).expect("config.json");
+        match repo_mode {
+            Some(repo_mode) => std::fs::write(&repo_config, tui(repo_mode)).expect("config.json"),
+            None => {
+                let _ = std::fs::remove_file(&repo_config);
+            }
+        }
         let mut s = Session::start(dir.path(), args, &[]);
         s.wait_for("line 2 of the run", 30);
         s.wait_for("Failed lines task (exit 3)", 30);
@@ -2154,20 +2165,23 @@ fn tui_runs_the_command_and_exits_with_its_code() {
     );
     assert!(!out.contains("\x1b[?1049h"), "after --, no screen: {out}");
     assert_ne!(code, Some(0), "an argument the task does not take: {out}");
-    for (args, mode) in [
-        (&["lines", "--code=0"][..], "off"),
-        (&["lines", "--code=0", "--tui=false"][..], "auto"),
+    for (args, mode, repo_mode) in [
+        (&["lines", "--code=0"][..], "off", None),
+        (&["lines", "--code=0", "--tui=false"][..], "auto", None),
+        (&["lines", "--code=0"][..], "off", Some("auto")),
     ] {
-        std::fs::write(
-            &config,
-            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
-        )
-        .expect("config.json");
+        std::fs::write(&config, tui(mode)).expect("config.json");
+        match repo_mode {
+            Some(repo_mode) => std::fs::write(&repo_config, tui(repo_mode)).expect("config.json"),
+            None => {
+                let _ = std::fs::remove_file(&repo_config);
+            }
+        }
         let (out, code) = on_a_pty(dir.path(), args, (100, 30), &[]);
         assert!(!out.contains("\x1b[?1049h"), "{args:?} {mode}: {out}");
         assert_eq!(code, Some(0), "{args:?} {mode}: {out}");
     }
-    assert_eq!(outcomes(dir.path()).len(), 5, "one record a run");
+    assert_eq!(outcomes(dir.path()).len(), 7, "one record a run");
 }
 
 /// Ctrl+C with a run going, in the pane or in the run's view (Enter on

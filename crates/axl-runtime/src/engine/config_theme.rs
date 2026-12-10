@@ -1,7 +1,7 @@
 //! `ctx.theme` in a `config.axl`: the colour theme's settings for everyone
 //! working in the repository (`.aspect/config.axl`) or for the user
-//! (`~/.aspect/config.axl`), below the user's `~/.aspect/config.json` (see
-//! [`crate::theme`]).
+//! (`~/.aspect/config.axl`), below the user's `~/.aspect/config.json` and
+//! the repository's `.aspect/config.json` (see [`crate::theme`]).
 //!
 //! ```python
 //! def config(ctx: ConfigContext):

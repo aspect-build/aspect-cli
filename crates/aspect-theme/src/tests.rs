@@ -3034,3 +3034,113 @@ fn a_broken_file_shadowing_the_default_family_gives_the_built_in() {
         theme.warnings
     );
 }
+
+/// Whether `text` holds a character a terminal acts on rather than shows:
+/// a control (C0, `ESC` among them, or C1, `CSI` among them) or a
+/// bidirectional override.
+fn acts_on_a_terminal(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
+/// A value that is `ESC`, `CSI` (U+009B) and a bidirectional override, as a
+/// cloned repository's `config.json` could hold one.
+const HOSTILE: &str = "\u{1b}[31m\u{9b}2J\u{202e}x";
+
+/// Every warning about a theme's value quotes it escaped
+/// ([`crate::quoted`]): none carries `ESC`, `CSI` or a bidirectional
+/// override to the terminal, whichever key holds it.
+#[test]
+fn a_themes_warnings_quote_its_values_escaped() {
+    let bad = json!([HOSTILE]);
+    let lib = library(json!({"t": {
+        "extends": bad,
+        "follow_terminal": HOSTILE,
+        "roles": bad,
+        "show_icons": bad,
+        "marks": bad,
+        "icons": {HOSTILE: 3, "lint": bad},
+    }, "u": {
+        "roles": {
+            "accent": {"bold": HOSTILE},
+            "error": {"sgr": bad},
+            "warning": {"fg": {"rgb": HOSTILE}},
+            "muted": bad,
+            "label.warning": {"fg": {"ansi": HOSTILE}},
+            "label.error": {"fg": {"256": HOSTILE}},
+            "success": {"fg": bad},
+        },
+    }}));
+    let mut said = lib.load("t").unwrap().warnings;
+    said.extend(lib.load("u").unwrap().warnings);
+    for key in [
+        "\"extends\" must be a theme name, got [",
+        "\"follow_terminal\" must be a list of role names, got \"",
+        "\"roles\" must be an object, got [",
+        "\"show_icons\" must be true or false, got [",
+        "\"marks\" must be an object of names to text, got [",
+        "\"icons.lint\" must be a string, got [",
+        "\"icons.\\u{1b}[31m\\u{9b}2J\\u{202e}x\"",
+        "\"bold\" must be true, false or \"hyperlinks\", got \"",
+        "\"sgr\" must be a string, got [",
+        "\"rgb\" must be a #rrggbb colour, got \"",
+        "is not a colour",
+        "\"ansi\" must be an ANSI colour name or \"default\", got \"",
+        "is not a 256-colour index (0-255)",
+    ] {
+        assert!(said.iter().any(|w| w.contains(key)), "{key}: {said:#?}");
+    }
+    for warning in &said {
+        assert!(!acts_on_a_terminal(warning), "{warning:?}");
+    }
+    assert!(
+        said.iter().any(|w| w.contains("\\u{9b}2J\\u{202e}x")),
+        "CSI and the override written out: {said:#?}"
+    );
+}
+
+/// A `config.json` layer's warnings, and those of the settings' own
+/// parsers, quote a value escaped too.
+#[test]
+fn a_config_json_layers_warnings_quote_its_values_escaped() {
+    let bad = json!([HOSTILE]);
+    let mut said = Vec::new();
+    Layer::from_config_json(
+        "/r/.aspect/config.json",
+        Some(&json!({
+            "name": bad,
+            "appearance": HOSTILE,
+            "bazel_colors": HOSTILE,
+            "show_logo": bad,
+            "roles": bad,
+        })),
+        BTreeMap::new(),
+        &mut said,
+    );
+    Layer::from_config_json(
+        "/r/.aspect/config.json",
+        Some(&bad),
+        BTreeMap::new(),
+        &mut said,
+    );
+    let layer = Layer {
+        source: "/r/.aspect/config.json".into(),
+        in_settings: true,
+        roles: serde_json::Map::from_iter([("dark".to_owned(), bad.clone())]),
+        ..Layer::default()
+    };
+    let theme = select(
+        Some("aspect-dark"),
+        &[layer],
+        &Library::default(),
+        &|| DEFAULT_FAMILY,
+        &mut || Seen::Unknown,
+    );
+    said.extend(theme.warnings);
+    said.push(parse_depth(&json!(HOSTILE)).unwrap_err());
+    assert_eq!(said.len(), 8, "{said:#?}");
+    for warning in &said {
+        assert!(!acts_on_a_terminal(warning), "{warning:?}");
+        assert!(warning.contains("\\u{9b}"), "{warning:?}");
+    }
+}

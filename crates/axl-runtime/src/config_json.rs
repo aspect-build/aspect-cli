@@ -21,15 +21,18 @@
 //! Settings are read from `"settings"` alone ([`setting`]); any other
 //! top-level key but `deployments` is unknown and ignored, unsaid.
 //!
-//! Both files may hold two settings. `console.editor` ([`editor`]) is what
-//! a link to a file opens: the repository's is a team's default, and the
-//! user's overrides it (see `crate::out::config_link_format`).
-//! `tips.silence` is the tips silenced, the two files' lists joined (see
-//! `crate::user_config`). The rest are each person's own, in the user's
-//! file alone: the theme ([`theme`]), what their terminal looks like, and
-//! `console.tui` ([`tui_mode`]), whether the terminal UI, the full screen
-//! that runs tasks, opens for a command. A file that is not a JSON object
-//! is one warning however many of its keys are read ([`not_yet_warned`]).
+//! Both files hold every setting, the repository's a team's default that
+//! the user's overrides: `console.editor` ([`editor`], what a link to a
+//! file opens; see `crate::out::config_link_format`), the theme ([`theme`],
+//! read from each file by `crate::theme`), `console.tui` ([`tui_mode`],
+//! whether the terminal UI, the full screen that runs tasks, opens for a
+//! command), and the rest. `tips.silence` is the tips silenced, the two
+//! files' lists joined (see `crate::user_config`). The repository's file
+//! comes with a clone, so it is read as untrusted: its `console.editor`
+//! takes no URL template, its themes are checked as the user's are, and a
+//! value a warning quotes is escaped ([`aspect_theme::quoted`]). A file that
+//! is not a JSON object is one warning however many of its keys are read
+//! ([`not_yet_warned`]).
 //!
 //! A file is read the first time a run asks for it, and every reader after
 //! that gets the same snapshot, so a run reads each file once and its
@@ -117,9 +120,7 @@ pub(crate) fn snapshot(path: &Path) -> Result<Option<Object>, String> {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(tilde(path));
             if let Ok(Some(object)) = &loaded {
-                let repo = repo_path().is_some_and(|r| r == path)
-                    && user_path().ok().is_none_or(|u| u != path);
-                for text in unknown_settings(path, object, repo) {
+                for text in unknown_settings(path, object) {
                     queue_warning(Warning {
                         path: path.to_path_buf(),
                         breaks_at: None,
@@ -310,35 +311,17 @@ pub fn flush_warnings() {
 /// The keys under `"settings"` of `object`, the `config.json` at `path`,
 /// that no reader reads, each a warning naming it as `path` spells it: a
 /// key that is no setting (with the setting a flat name is now, `"editor"`
-/// for `"console"."editor"`, or the closest), and in a repository's file
-/// (`repo`) a setting of each person's own, which only their
-/// `~/.aspect/config.json` holds. A key written with its dots
+/// for `"console"."editor"`, or the closest). A key written with its dots
 /// (`"console.editor"`) is no setting either: a setting's says to nest it,
-/// a near one names it nested, and in a repository's file a personal one
-/// says so. A theme written in place, and `themes`, hold what they like; a
-/// group or value of the wrong shape is its reader's to warn about.
-pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<String> {
+/// a near one names it nested. A theme written in place, and `themes`, hold
+/// what they like; a group or value of the wrong shape is its reader's to
+/// warn about. Both files are read for every setting, so they warn alike.
+pub(crate) fn unknown_settings(path: &Path, object: &Object) -> Vec<String> {
     let Ok(Some(settings)) = settings_object(object) else {
         return Vec::new();
     };
     let shown = tilde(path);
     let keys: Vec<&str> = crate::settings::KEYS.iter().map(|k| k.name).collect();
-    let personal = |key: &str| {
-        format!(
-            "{shown} {} is never read from the repository's file; it is each person's own, in \
-             ~/.aspect/config.json, so remove it here",
-            spelled(key)
-        )
-    };
-    // `typed`, no setting, which in the repository's file is near `key`, a
-    // setting each person keeps in their own file.
-    let personal_there = |typed: &str, key: &str| {
-        format!(
-            "{shown} {typed} is not a setting; {} is each person's own, in \
-             ~/.aspect/config.json, never read from the repository's file",
-            spelled(key)
-        )
-    };
     // `key` (dotted, `console.tiu`), which no reader reads, as `typed`
     // spells it where it was found.
     let unknown = |key: &str, typed: &str| {
@@ -348,16 +331,13 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
                  `aspect auth` keeps it"
             );
         }
-        let Some(near) = suggestion(key, &keys) else {
-            return format!("{shown} {typed} is not a setting");
-        };
-        if repo && crate::settings::key(near, true).is_err() {
-            return personal_there(typed, near);
+        match suggestion(key, &keys) {
+            None => format!("{shown} {typed} is not a setting"),
+            Some(near) => format!(
+                "{shown} {typed} is not a setting; did you mean {}?",
+                spelled(near)
+            ),
         }
-        format!(
-            "{shown} {typed} is not a setting; did you mean {}?",
-            spelled(near)
-        )
     };
     let mut out = Vec::new();
     // A group's fields: each as a dotted key, and spelled as found, the
@@ -371,26 +351,14 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
             _ => Vec::new(),
         }
     };
-    // What the registry says of a key: `None` for no setting, else whether
-    // it is each person's own, never read from the repository's file.
-    let personal_key = |name: &str| {
-        crate::settings::KEYS
-            .iter()
-            .find(|k| k.name == name)
-            .map(|k| k.repo == crate::settings::Repo::UserOnly)
-    };
-    // The registry's keys in the group `group` (`console` for `console.tui`),
-    // and the group's own key when it is one (`themes`).
-    let group_keys = |group: &str| {
-        crate::settings::KEYS
-            .iter()
-            .filter(move |k| {
-                k.name == group
-                    || k.name
-                        .strip_prefix(group)
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-            .collect::<Vec<_>>()
+    let is_key = |name: &str| keys.contains(&name);
+    // Whether `group` (`console` for `console.tui`) holds any of the
+    // registry's keys.
+    let is_group = |group: &str| {
+        keys.iter().any(|k| {
+            k.strip_prefix(group)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
     };
     // `key` nested as `"settings"` holds it: `{"console": {"editor": ...}}`.
     let nested = |key: &str| {
@@ -400,41 +368,26 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
     };
     // A key written with its dots (`"console.editor"`), which no reader
     // reads: a setting's says to nest it, one near a setting names that one
-    // nested, and in the repository's file either says when the setting is
-    // each person's own.
+    // nested.
     let dotted = |key: &str| {
         let typed = format!("\"settings\".{key:?}");
-        match personal_key(key) {
-            None => match suggestion(key, &keys) {
-                None => format!("{shown} {typed} is not a setting"),
-                Some(near) if repo && crate::settings::key(near, true).is_err() => {
-                    personal_there(&typed, near)
-                }
-                Some(near) => format!(
-                    "{shown} {typed} is not a setting; did you mean \"settings\": {}?",
-                    nested(near)
-                ),
-            },
-            Some(true) if repo => personal_there(&typed, key),
-            Some(_) => format!(
+        if is_key(key) {
+            return format!(
                 "{shown} {typed} is not a setting; write it nested: \"settings\": {}",
                 nested(key)
+            );
+        }
+        match suggestion(key, &keys) {
+            None => format!("{shown} {typed} is not a setting"),
+            Some(near) => format!(
+                "{shown} {typed} is not a setting; did you mean \"settings\": {}?",
+                nested(near)
             ),
         }
     };
     for (key, value) in settings {
-        let group = group_keys(key);
         match key.as_str() {
             _ if key.contains('.') => out.push(dotted(key)),
-            // A group every key of which is each person's own.
-            _ if repo
-                && !group.is_empty()
-                && group
-                    .iter()
-                    .all(|k| k.repo == crate::settings::Repo::UserOnly) =>
-            {
-                out.push(personal(key))
-            }
             "theme" => {
                 if let serde_json::Value::Object(theme) = value
                     && !is_inline_theme(theme)
@@ -445,19 +398,17 @@ pub(crate) fn unknown_settings(path: &Path, object: &Object, repo: bool) -> Vec<
                                 "{shown} {}",
                                 crate::settings::theme_only_message(&field["theme.".len()..])
                             )),
-                            f if !keys.contains(&f) => out.push(unknown(&field, &typed)),
+                            f if !is_key(f) => out.push(unknown(&field, &typed)),
                             _ => {}
                         }
                     }
                 }
             }
-            _ if personal_key(key).is_some() => {}
-            _ if !group.is_empty() => {
+            _ if is_key(key) => {}
+            _ if is_group(key) => {
                 for (field, typed) in fields(key, value) {
-                    match personal_key(&field) {
-                        Some(true) if repo => out.push(personal(&field)),
-                        Some(_) => {}
-                        None => out.push(unknown(&field, &typed)),
+                    if !is_key(&field) {
+                        out.push(unknown(&field, &typed));
                     }
                 }
             }
@@ -698,7 +649,10 @@ pub(crate) fn settings_object(object: &Object) -> Result<Option<&Object>, String
     match object.get("settings") {
         None => Ok(None),
         Some(serde_json::Value::Object(settings)) => Ok(Some(settings)),
-        Some(other) => Err(format!("\"settings\" is {other}, not an object")),
+        Some(other) => Err(format!(
+            "\"settings\" is {}, not an object",
+            aspect_theme::quoted(other)
+        )),
     }
 }
 
@@ -725,8 +679,9 @@ pub(crate) fn setting<'a>(
         }
         let serde_json::Value::Object(next) = value else {
             return Err(format!(
-                "{} is {value}, not an object",
-                spelled(&parts[..=i].join("."))
+                "{} is {}, not an object",
+                spelled(&parts[..=i].join(".")),
+                aspect_theme::quoted(value)
             ));
         };
         here = next;
@@ -766,15 +721,16 @@ pub(crate) fn theme_field(
 /// [`theme`]'s readers share, so the run warns of it once.
 pub(crate) fn not_a_theme_message(value: &serde_json::Value) -> String {
     format!(
-        "{} is {value}, not a theme name, a family name or an object",
-        spelled("theme")
+        "{} is {}, not a theme name, a family name or an object",
+        spelled("theme"),
+        aspect_theme::quoted(value)
     )
 }
 
 /// When the terminal UI, the full screen that runs tasks as its children,
-/// opens for a command: the user's `console.tui` setting ([`tui_mode`]). A
-/// bare `aspect` on a terminal opens it either way, and `--tui` or
-/// `--tui=false` decides for one run.
+/// opens for a command: the `console.tui` setting ([`tui_mode`]). A bare
+/// `aspect` on a terminal opens it either way, and `--tui` or `--tui=false`
+/// decides for one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TuiMode {
     /// A command runs plainly unless `--tui`: the default.
@@ -789,37 +745,47 @@ pub(crate) fn parse_tui(value: &serde_json::Value) -> Result<TuiMode, String> {
     match value.as_str() {
         Some("off") => Ok(TuiMode::Off),
         Some("auto") => Ok(TuiMode::Auto),
-        _ => Err(format!("got {value}")),
+        _ => Err(format!("got {}", aspect_theme::quoted(value))),
     }
 }
 
-/// The user's `console.tui` setting ([`TuiMode`]), `Off` when it is not set or the file
-/// cannot be read (its own readers say what is wrong with it). Any other
-/// value is warned about once and means `Off`. Read from the user's file
-/// alone: whether a screen takes their terminal is theirs.
+/// The `console.tui` setting ([`TuiMode`]): the user's `config.json`'s, else
+/// the repository's, else `Off` ([`tui_mode_in`]).
 pub fn tui_mode() -> TuiMode {
-    let path = match user_path() {
-        Ok(path) => path,
-        Err(_) => return TuiMode::Off,
-    };
-    let (mode, warning) = tui_mode_at(&path);
-    if let Some(warning) = warning {
-        queue_warning(warning);
-    }
-    mode
+    let user = user_path().ok();
+    let repo = crate::settings::repo_read_path(user.as_deref());
+    tui_mode_in(user.iter().chain(&repo).map(PathBuf::as_path))
 }
 
-/// [`tui_mode`] for the `config.json` at `path`, and what is wrong with
-/// its `console.tui` (or what holds it), if anything.
-fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
+/// The `console.tui` of the first of `files`, highest precedence first,
+/// that sets it to a value it takes, else `Off`. A file that cannot be read
+/// sets nothing (its own readers say what is wrong with it); any other
+/// value is warned about once and sets nothing, so the next file decides.
+fn tui_mode_in<'a>(files: impl IntoIterator<Item = &'a Path>) -> TuiMode {
+    for path in files {
+        let (mode, warning) = tui_mode_at(path);
+        if let Some(warning) = warning {
+            queue_warning(warning);
+        }
+        if let Some(mode) = mode {
+            return mode;
+        }
+    }
+    TuiMode::Off
+}
+
+/// The `console.tui` the `config.json` at `path` sets, `None` when it sets
+/// none it takes, and what is wrong with it (or what holds it), if
+/// anything.
+fn tui_mode_at(path: &Path) -> (Option<TuiMode>, Option<Warning>) {
     let Some(json) = snapshot(path).ok().flatten() else {
-        return (TuiMode::Off, None);
+        return (None, None);
     };
     let found = match setting(&json, "console.tui") {
         Ok(found) => found,
         Err(e) => {
             return (
-                TuiMode::Off,
+                None,
                 Some(Warning {
                     path: path.to_path_buf(),
                     breaks_at: Some(shape_break(&json, "console.tui")),
@@ -829,18 +795,19 @@ fn tui_mode_at(path: &Path) -> (TuiMode, Option<Warning>) {
         }
     };
     match found {
-        None => (TuiMode::Off, None),
+        None => (None, None),
         Some(value) => match parse_tui(value) {
-            Ok(mode) => (mode, None),
+            Ok(mode) => (Some(mode), None),
             Err(_) => (
-                TuiMode::Off,
+                None,
                 Some(Warning {
                     path: path.to_path_buf(),
                     breaks_at: None,
                     text: format!(
-                        "{} {} is {value}, not off or auto; using off",
+                        "{} {} is {}, not off or auto; ignoring it",
                         tilde(path),
-                        spelled("console.tui")
+                        spelled("console.tui"),
+                        aspect_theme::quoted(value)
                     ),
                 }),
             ),
@@ -869,14 +836,15 @@ pub(crate) fn editor(path: &Path) -> Result<Option<String>, String> {
         None => Ok(None),
         Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
         Some(other) => Err(format!(
-            "{} {} is {other}, not a string",
+            "{} {} is {}, not a string",
             tilde(path),
-            spelled("console.editor")
+            spelled("console.editor"),
+            aspect_theme::quoted(other)
         )),
     }
 }
 
-/// The theme settings of the user's `config.json`, as written; see
+/// The theme settings of a `config.json`, as written; see
 /// `crate::theme` for what each means. `theme` is `"theme"` as
 /// `aspect_theme::Layer::from_config_json` takes it: a name, a selection
 /// (`color_depth` taken out of it), or a theme written in place.
@@ -909,8 +877,9 @@ pub(crate) fn theme(path: &Path) -> Result<ThemeKeys, String> {
                 path: path.to_path_buf(),
                 breaks_at: Some(ShapeBreak::Setting("themes".into())),
                 text: format!(
-                    "{shown} {} is {other}, not an object of themes by name; ignoring it",
-                    spelled("themes")
+                    "{shown} {} is {}, not an object of themes by name; ignoring it",
+                    spelled("themes"),
+                    aspect_theme::quoted(other)
                 ),
             });
             Default::default()
@@ -957,12 +926,9 @@ mod tests {
             crate::settings::Kind::Object => serde_json::json!({}),
             crate::settings::Kind::Value => serde_json::json!(key.default.unwrap_or("x")),
         };
-        for repo in [false, true] {
+        {
             let mut settings = serde_json::Map::new();
             for key in crate::settings::KEYS {
-                if repo && key.repo == crate::settings::Repo::UserOnly {
-                    continue;
-                }
                 let mut here = &mut settings;
                 let parts: Vec<&str> = key.name.split('.').collect();
                 for part in &parts[..parts.len() - 1] {
@@ -978,11 +944,7 @@ mod tests {
                 .into_iter()
                 .collect();
             let path = std::path::Path::new("/c/config.json");
-            assert_eq!(
-                super::unknown_settings(path, &object, repo),
-                Vec::<String>::new(),
-                "repo: {repo}"
-            );
+            assert_eq!(super::unknown_settings(path, &object), Vec::<String>::new());
         }
     }
 
@@ -1028,30 +990,56 @@ mod tests {
     fn tui_mode_reads_off_or_auto() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no file");
+        assert_eq!(tui_mode_at(&path), (None, None), "no file");
         std::fs::write(&path, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
-        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None), "no key");
+        assert_eq!(tui_mode_at(&path), (None, None), "no key");
         for (text, mode) in [("off", TuiMode::Off), ("auto", TuiMode::Auto)] {
             tui_file(&path, &format!("{text:?}"));
-            assert_eq!(tui_mode_at(&path), (mode, None), "{text}");
+            assert_eq!(tui_mode_at(&path), (Some(mode), None), "{text}");
         }
         std::fs::write(&path, "{not json").unwrap();
         assert_eq!(
             tui_mode_at(&path),
-            (TuiMode::Off, None),
-            "a broken file means off, its own readers saying why"
+            (None, None),
+            "a broken file sets nothing, its own readers saying why"
         );
         for wrong in [r#""always""#, r#""never""#, "false", r#""Auto""#, "null"] {
             tui_file(&path, wrong);
             let (mode, warning) = tui_mode_at(&path);
-            assert_eq!(mode, TuiMode::Off, "{wrong}");
+            assert_eq!(mode, None, "{wrong}");
             assert!(
                 warning.is_some_and(|w| w.text.contains(r#""settings"."console"."tui" is "#)
-                    && w.text.ends_with(", not off or auto; using off")
+                    && w.text.ends_with(", not off or auto; ignoring it")
                     && w.breaks_at.is_none()),
                 "{wrong}"
             );
         }
+    }
+
+    /// `console.tui` is the user's file's, else the repository's, else off:
+    /// a file that sets none, or one it does not take, leaves it to the
+    /// next.
+    #[test]
+    fn tui_mode_is_the_users_then_the_repositorys() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let mode = || tui_mode_in([user.as_path(), repo.as_path()]);
+        assert_eq!(mode(), TuiMode::Off, "neither file");
+        tui_file(&repo, r#""auto""#);
+        assert_eq!(mode(), TuiMode::Auto, "the repository's");
+        tui_file(&user, r#""off""#);
+        assert_eq!(mode(), TuiMode::Off, "the user's wins");
+        tui_file(&user, r#""always""#);
+        assert_eq!(
+            mode(),
+            TuiMode::Auto,
+            "the user's ignored, the repository's"
+        );
+        std::fs::write(&user, "{}").unwrap();
+        assert_eq!(mode(), TuiMode::Auto, "the user's unset");
+        tui_file(&repo, r#""sometimes""#);
+        assert_eq!(mode(), TuiMode::Off, "neither takes");
     }
 
     /// Settings are read from `"settings"` alone: a top-level copy is an
@@ -1066,7 +1054,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(editor(&path), Ok(None));
-        assert_eq!(tui_mode_at(&path), (TuiMode::Off, None));
+        assert_eq!(tui_mode_at(&path), (None, None));
         assert_eq!(theme(&path), Ok(ThemeKeys::default()));
     }
 
@@ -1143,8 +1131,8 @@ mod tests {
     }
 
     /// A key under `"settings"` that is no setting is named, with the
-    /// setting a flat name is now or the closest; in a repository's file, a
-    /// setting of each person's own is named as never read there.
+    /// setting a flat name is now or the closest; every setting is known in
+    /// the repository's file as in the user's.
     #[test]
     fn a_key_no_reader_reads_is_named() {
         let object = |text: &str| match serde_json::from_str(text).unwrap() {
@@ -1158,7 +1146,7 @@ mod tests {
                 "theme": {"name": "ansi", "bazel": "bazel", "colour_depth": 16},
                 "themes": {"x": {}}, "tips": {"silence": [], "silense": []}, "zzzzzz": 1}}"#,
         );
-        let said = unknown_settings(path, &user, false);
+        let said = unknown_settings(path, &user);
         let at = |key: &str| format!("/r/.aspect/config.json \"settings\".{key}");
         assert_eq!(
             said,
@@ -1192,14 +1180,14 @@ mod tests {
             "a top-level key is unsaid"
         );
         let inline = object(r#"{"settings": {"theme": {"extends": "ansi", "roles": {}, "x": 1}}}"#);
-        assert!(unknown_settings(path, &inline, false).is_empty());
+        assert!(unknown_settings(path, &inline).is_empty());
         // A theme's own keys in a selection say how to write a theme.
         let selection = object(
             r#"{"settings": {"theme": {"name": "aspect", "show_icons": true,
                 "icons": {"lint": "x"}, "marks": {"passed": "y"}}}}"#,
         );
         assert_eq!(
-            unknown_settings(path, &selection, false),
+            unknown_settings(path, &selection),
             ["icons", "marks"].map(|part| format!(
                 "/r/.aspect/config.json {}",
                 crate::settings::theme_only_message(part)
@@ -1209,28 +1197,17 @@ mod tests {
             r#"{"settings": {"console": {"editor": "zed", "tui": "auto"},
                 "theme": "ansi", "themes": {}, "tips": {"silence": []}}}"#,
         );
-        let said = unknown_settings(path, &repo, true);
-        let personal = |key: &str| {
-            format!(
-                "{} is never read from the repository's file; it is each person's own, in \
-                 ~/.aspect/config.json, so remove it here",
-                at(key)
-            )
-        };
         assert_eq!(
-            said,
-            [
-                personal("\"console\".\"tui\""),
-                personal("\"theme\""),
-                personal("\"themes\""),
-            ]
+            unknown_settings(path, &repo),
+            Vec::<String>::new(),
+            "every setting is read from either file"
         );
-        assert!(unknown_settings(path, &object(r#"{"settings": 1}"#), false).is_empty());
+        assert!(unknown_settings(path, &object(r#"{"settings": 1}"#)).is_empty());
     }
 
     /// A key written with its dots under `"settings"` is no setting: a
-    /// setting's says to nest it, or in the repository's file that it is
-    /// each person's own; any other is not a setting.
+    /// setting's says to nest it, a near one names it nested; any other is
+    /// not a setting.
     #[test]
     fn a_dotted_key_under_settings_says_to_nest_it() {
         let object = |text: &str| match serde_json::from_str(text).unwrap() {
@@ -1242,59 +1219,30 @@ mod tests {
             "theme.name": "ansi", "foo.bar": 1, "console.edtor": "zed", "theme.nme": "x",
             "console": {"editor.x": 1}, "x.theme": 1, "consol": {"editor.x": 1, "editor": 1},
             "theme.x": 1, "them.e": 1}}"#;
-        let own = |typed: &str, key: &str| {
-            format!(
-                r#"{typed} is not a setting; {key} is each person's own, in ~/.aspect/config.json, never read from the repository's file"#
-            )
-        };
-        for (repo, ends) in [
-            (
-                false,
-                [
-                    r#""settings"."console.editor" is not a setting; write it nested: "settings": {"console": {"editor": ...}}"#.to_owned(),
-                    r#""settings"."tips.silence" is not a setting; write it nested: "settings": {"tips": {"silence": ...}}"#.to_owned(),
-                    r#""settings"."theme.name" is not a setting; write it nested: "settings": {"theme": {"name": ...}}"#.to_owned(),
-                    r#""settings"."foo.bar" is not a setting"#.to_owned(),
-                    r#""settings"."console.edtor" is not a setting; did you mean "settings": {"console": {"editor": ...}}?"#.to_owned(),
-                    r#""settings"."theme.nme" is not a setting; did you mean "settings": {"theme": {"name": ...}}?"#.to_owned(),
-                    r#""settings"."console"."editor.x" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
-                    r#""settings"."x.theme" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
-                    r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
-                    r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
-                    r#""settings"."theme.x" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
-                    r#""settings"."them.e" is not a setting; did you mean "settings": {"theme": ...}?"#.to_owned(),
-                ],
-            ),
-            (
-                true,
-                [
-                    r#""settings"."console.editor" is not a setting; write it nested: "settings": {"console": {"editor": ...}}"#.to_owned(),
-                    r#""settings"."tips.silence" is not a setting; write it nested: "settings": {"tips": {"silence": ...}}"#.to_owned(),
-                    own(r#""settings"."theme.name""#, r#""settings"."theme"."name""#),
-                    r#""settings"."foo.bar" is not a setting"#.to_owned(),
-                    r#""settings"."console.edtor" is not a setting; did you mean "settings": {"console": {"editor": ...}}?"#.to_owned(),
-                    own(r#""settings"."theme.nme""#, r#""settings"."theme"."name""#),
-                    r#""settings"."console"."editor.x" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
-                    own(r#""settings"."x.theme""#, r#""settings"."theme""#),
-                    r#""settings"."consol"."editor.x" is not a setting"#.to_owned(),
-                    r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#.to_owned(),
-                    own(r#""settings"."theme.x""#, r#""settings"."theme""#),
-                    own(r#""settings"."them.e""#, r#""settings"."theme""#),
-                ],
-            ),
-        ] {
-            let said = unknown_settings(path, &object(text), repo);
-            assert_eq!(said.len(), ends.len(), "repo {repo}: {said:?}");
-            for (said, end) in said.iter().zip(&ends) {
-                assert!(said.ends_with(end.as_str()), "repo {repo}: {said} / {end}");
-            }
+        let ends = [
+            r#""settings"."console.editor" is not a setting; write it nested: "settings": {"console": {"editor": ...}}"#,
+            r#""settings"."tips.silence" is not a setting; write it nested: "settings": {"tips": {"silence": ...}}"#,
+            r#""settings"."theme.name" is not a setting; write it nested: "settings": {"theme": {"name": ...}}"#,
+            r#""settings"."foo.bar" is not a setting"#,
+            r#""settings"."console.edtor" is not a setting; did you mean "settings": {"console": {"editor": ...}}?"#,
+            r#""settings"."theme.nme" is not a setting; did you mean "settings": {"theme": {"name": ...}}?"#,
+            r#""settings"."console"."editor.x" is not a setting; did you mean "settings"."console"."editor"?"#,
+            r#""settings"."x.theme" is not a setting; did you mean "settings": {"theme": ...}?"#,
+            r#""settings"."consol"."editor.x" is not a setting"#,
+            r#""settings"."consol"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
+            r#""settings"."theme.x" is not a setting; did you mean "settings": {"theme": ...}?"#,
+            r#""settings"."them.e" is not a setting; did you mean "settings": {"theme": ...}?"#,
+        ];
+        let said = unknown_settings(path, &object(text));
+        assert_eq!(said.len(), ends.len(), "{said:?}");
+        for (said, end) in said.iter().zip(ends) {
+            assert!(said.ends_with(end), "{said} / {end}");
         }
     }
 
     /// A key under `"settings"` named by a key's last word, case aside,
-    /// or close to `theme`, is named with it; `deployments` is said to go
-    /// at the top level; and in a repository's file a flat name for a
-    /// personal setting is said to be never read there.
+    /// or close to `theme`, is named with it; and `deployments` is said to
+    /// go at the top level.
     #[test]
     fn a_key_directly_under_settings_finds_its_setting() {
         let object = |text: &str| match serde_json::from_str(text).unwrap() {
@@ -1308,7 +1256,6 @@ mod tests {
                 r#"{"settings": {"name": "ansi", "Roles": {}, "silence": [], "thme": "ansi",
                     "deployments": []}}"#,
             ),
-            false,
         );
         let ends = [
             r#""settings"."name" is not a setting; did you mean "settings"."theme"."name"?"#,
@@ -1321,45 +1268,7 @@ mod tests {
         for (said, end) in said.iter().zip(ends) {
             assert!(said.ends_with(end), "{said} / {end}");
         }
-        let said = unknown_settings(
-            path,
-            &object(
-                r#"{"settings": {"tui": "auto", "editor": "zed", "thme": "ansi",
-                    "console": {"tiu": "auto"}, "colour_depth": 16}}"#,
-            ),
-            true,
-        );
-        let personal = |typed: &str, meant: &str| {
-            format!(
-                r#"{typed} is not a setting; {meant} is each person's own, in ~/.aspect/config.json, never read from the repository's file"#
-            )
-        };
-        let ends = [
-            personal(r#""settings"."tui""#, r#""settings"."console"."tui""#),
-            r#""settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#
-                .to_owned(),
-            personal(r#""settings"."thme""#, r#""settings"."theme""#),
-            personal(
-                r#""settings"."colour_depth""#,
-                r#""settings"."theme"."color_depth""#,
-            ),
-            personal(
-                r#""settings"."console"."tiu""#,
-                r#""settings"."console"."tui""#,
-            ),
-        ];
-        assert_eq!(said.len(), ends.len(), "{said:?}");
-        for end in &ends {
-            assert!(
-                said.iter().any(|s| s.ends_with(end.as_str())),
-                "{end}: {said:?}"
-            );
-        }
-        let said = unknown_settings(
-            path,
-            &object(r#"{"settings": {"colour_depth": 16}}"#),
-            false,
-        );
+        let said = unknown_settings(path, &object(r#"{"settings": {"colour_depth": 16}}"#));
         assert!(
             said[0].ends_with(r#"did you mean "settings"."theme"."color_depth"?"#),
             "{said:?}"
@@ -1382,7 +1291,6 @@ mod tests {
                     "theme": {"theme": 1}, "THEME": 1, "tip": {"silence": []},
                     "consol": {"editor": "zed"}}}"#,
             ),
-            false,
         );
         for (typed, meant) in [
             (r#""console"."theme""#, r#""theme""#),
@@ -1531,7 +1439,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(editor(&path), Ok(Some("zed".into())));
-        assert_eq!(tui_mode_at(&path), (TuiMode::Auto, None));
+        assert_eq!(tui_mode_at(&path), (Some(TuiMode::Auto), None));
         assert_eq!(theme(&path).unwrap().theme, Some(serde_json::json!("ansi")));
         assert!(crate::user_config::tips_silence(&path).is_ok());
         assert_eq!(reads(&path), 1, "one read for every reader");
@@ -1550,7 +1458,7 @@ mod tests {
         );
         assert_eq!(
             tui_mode_at(&path),
-            (TuiMode::Off, None),
+            (None, None),
             "the writer read the file from disk, the hand edit included"
         );
         assert_eq!(reads(&path), 2, "the snapshot, and the writer's own read");

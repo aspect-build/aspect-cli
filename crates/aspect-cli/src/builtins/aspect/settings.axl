@@ -15,9 +15,9 @@ writers (`ctx.aspect.settings`) check a value by the rules of the
 setting's reader and write it under `"settings"`, locked and atomic,
 every other key kept; nothing is written when a key or value is wrong.
 Settings are read under `"settings"` alone. `--repo` writes the
-repository's `.aspect/config.json`, to commit for everyone, and takes the
-keys it is read for (`console.editor`, `console.write_link_urls`,
-`tips.silence`) alone.
+repository's `.aspect/config.json`, to commit for everyone: every setting
+is read from it, below the user's own file. It comes with a clone, so it
+takes less of `console.editor`: no URL template (`repo_accepts`).
 
 `show` prints what each setting takes (`takes …` in the text, `accepts`
 in the JSON, both the registry's `accepts`). `show` and `get` say where
@@ -41,7 +41,7 @@ frame it; a failure still ends on the verdict.
 load("./private/lib/environment.axl", "error")
 load("./private/lib/settings.axl", "setting_in", "settings_command_line")
 load("./private/lib/table.axl", "tilde")
-load("./private/lib/text.axl", "join_series")
+load("./private/lib/text.axl", "join_series", "printable")
 load(
     "./private/lib/tips.axl",
     "SILENCED_BY_CONFIG",
@@ -75,8 +75,10 @@ def _file(ctx: TaskContext, repo: bool) -> str:
     return tilde(ctx.aspect.settings.user_path, _home(ctx))
 
 def _value(value) -> str:
-    """A setting's value as `show` and the messages write it: JSON."""
-    return json.encode(value)
+    """A setting's value as `show` and the messages write it: JSON, with any
+    character a terminal would act on escaped (`printable`), as a cloned
+    repository's file may hold one."""
+    return printable(json.encode(value))
 
 def _where(ctx: TaskContext, source: dict) -> str:
     """Where `source` sets its value, in words."""
@@ -126,7 +128,7 @@ def _counted(key: str, value) -> str:
     if not names:
         return "(none)"
     noun = "override" if key == _ROLES else "theme"
-    return "%d %s%s: %s" % (len(names), noun, "" if len(names) == 1 else "s", ", ".join(names))
+    return "%d %s%s: %s" % (len(names), noun, "" if len(names) == 1 else "s", printable(", ".join(names)))
 
 def _tips_sources(ctx: TaskContext) -> list:
     """`tips.silence`'s `flag` and `config_axl` sources: the ids the `Tips`
@@ -212,11 +214,11 @@ def _show_impl(ctx: TaskContext) -> int:
     print("Change one with `aspect settings set <key> <value>` (`add`/`remove` for a list); add `--repo` to change the repository's .aspect/config.json instead.")
     return 0
 
-def _checked(ctx: TaskContext, repo: bool = False) -> dict | None:
+def _checked(ctx: TaskContext) -> dict | None:
     """The setting typed (`theme` is `theme.name`), else None once an
     `ERROR:` line says what is wrong with it (`ctx.aspect.settings.check`)."""
     name = ctx.args.key[0]
-    err = ctx.aspect.settings.check(name, repo = repo)
+    err = ctx.aspect.settings.check(name)
     if err != None:
         error(ctx.std, err)
         return None
@@ -285,7 +287,7 @@ def _set_impl(ctx: TaskContext) -> int:
 def _unset_impl(ctx: TaskContext) -> int:
     key = ctx.args.key[0]
     repo = ctx.args.repo
-    if _checked(ctx, repo) == None:
+    if _checked(ctx) == None:
         return 1
 
     # Whether it removed anything is whether the key's value in the file
@@ -346,7 +348,7 @@ def _edit(ctx: TaskContext, add: bool) -> int:
     repo = ctx.args.repo
     verb = "add" if add else "remove"
     written = "repo_config" if repo else "user_config"
-    checked = _checked(ctx, repo)
+    checked = _checked(ctx)
     if checked == None:
         return 1
 
@@ -404,7 +406,7 @@ _THEME_HELP = "`theme` is theme.name."
 
 # For `--repo`'s help: each setting the repository's file takes less of
 # than the user's, and what it takes there.
-_REPO_KEYS = " ".join(["In the repository's file, %s takes only %s." % (k["name"], k["repo_accepts"]) for k in _SETTINGS if k["repo"] and k["repo_accepts"] != k["accepts"]])
+_REPO_KEYS = " ".join(["In the repository's file, %s takes only %s." % (k["name"], k["repo_accepts"]) for k in _SETTINGS if k["repo_accepts"] != k["accepts"]])
 
 # The list settings: their names for `set`'s help, and each with what it
 # takes for `add`'s and `remove`'s.
@@ -417,17 +419,17 @@ _UNSET_KEY = args.positional(minimum = 1, maximum = 1, description = "The settin
 
 _LIST_KEY = args.positional(minimum = 1, maximum = 1, description = "The list setting: " + _LIST_NAMES + ".")
 
-_REPO_WRITES = "Write the repository's .aspect/config.json instead of your ~/.aspect/config.json, to commit for everyone. Only for the settings it is read for: "
+_REPO_WRITES = "Write the repository's .aspect/config.json instead of your ~/.aspect/config.json, to commit for everyone: it sets any setting for the team, and each person's own ~/.aspect/config.json wins over it."
 
 _REPO = args.boolean(
     default = False,
-    description = _REPO_WRITES + join_series([k["name"] for k in _SETTINGS if k["repo"]]) + "." + (" " + _REPO_KEYS if _REPO_KEYS else ""),
+    description = _REPO_WRITES + (" " + _REPO_KEYS if _REPO_KEYS else ""),
 )
 
 # For `add` and `remove`, which take the list settings alone.
 _LIST_REPO = args.boolean(
     default = False,
-    description = _REPO_WRITES + join_series([k["name"] for k in _SETTINGS if k["repo"] and k["kind"] == "list"]) + ".",
+    description = _REPO_WRITES,
 )
 
 settings_set = task(

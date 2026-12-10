@@ -3,15 +3,17 @@
 //! says what each role looks like.
 //!
 //! * [`Theme`]: a theme file with its inheritance flattened and every role
-//!   checked. Found by name through a [`Library`]: `config.json`'s `themes`,
-//!   the user's `~/.aspect/themes/<name>.json`, the themes a `config.axl`
+//!   checked. Found by name through a [`Library`]: the user's
+//!   `config.json`'s `themes`, the user's `~/.aspect/themes/<name>.json`,
+//!   the repository's `config.json`'s `themes`, the themes a `config.axl`
 //!   defines, then the built-ins ([`BUILTIN`], embedded from `themes/*.json`).
 //! * [`Palette`]: a theme rendered at one [`Depth`], each role's SGR
 //!   parameters computed once. What the console and the runtime write with.
 //! * [`select`]: which theme a process uses, from [`Layer`]s of settings
-//!   (the user's `config.json`, the user's and the repository's
-//!   `config.axl`), each able to pick a theme, override its roles and define
-//!   themes of its own.
+//!   (the user's and the repository's `config.json`, then the user's and
+//!   the repository's `config.axl`), each able to pick a theme, override its
+//!   roles and define themes of its own. A repository's come with a clone,
+//!   so every warning quotes a value escaped ([`quoted`]).
 //!
 //! # Families and the background
 //!
@@ -62,6 +64,49 @@ mod spec;
 pub use colour::{ANSI_NAMES, Colour, Depth, nearest16, nearest256, rgb256};
 pub use logo::Logo;
 use spec::{Attr, ColourSpec, RoleSpec, StyleSpec};
+
+/// The most characters of a value a warning quotes.
+const QUOTED_CHARS: usize = 40;
+
+/// `value` as a warning quotes it: compact JSON, each control or format
+/// character (C0, C1, bidirectional and zero-width ones) written as
+/// `\u{…}` so none reaches the terminal, cut to [`QUOTED_CHARS`] with `…`.
+/// Every warning that echoes a value from a theme or a `config.json` quotes
+/// it so: a repository's file comes with a clone, and a warning must not
+/// carry its escape sequences to a teammate's terminal.
+pub fn quoted(value: &Value) -> String {
+    let format = |c: char| {
+        matches!(
+            c,
+            '\u{00ad}'
+                | '\u{0600}'..='\u{0605}'
+                | '\u{061c}'
+                | '\u{06dd}'
+                | '\u{070f}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+        )
+    };
+    let mut out = String::new();
+    for (n, c) in value.to_string().chars().enumerate() {
+        if n == QUOTED_CHARS {
+            out.push('…');
+            break;
+        }
+        if c.is_control() || format(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 /// The built-in themes, `_base` first, as `(name, JSON)`.
 pub const BUILTIN: [(&str, &str); 11] = [
@@ -167,7 +212,7 @@ impl Appearance {
             Some("auto") => Ok(None),
             Some("dark") => Ok(Some(Appearance::Dark)),
             Some("light") => Ok(Some(Appearance::Light)),
-            _ => Err(format!("{value} is not auto, light or dark")),
+            _ => Err(format!("{} is not auto, light or dark", quoted(value))),
         }
     }
 }
@@ -213,7 +258,7 @@ impl BazelColors {
         match value.as_str() {
             Some("theme") => Ok(BazelColors::Theme),
             Some("bazel") => Ok(BazelColors::Bazel),
-            _ => Err(format!("{value} is neither theme nor bazel")),
+            _ => Err(format!("{} is neither theme nor bazel", quoted(value))),
         }
     }
 }
@@ -313,12 +358,12 @@ pub struct Theme {
 /// namespace: a name in an earlier source hides it in a later one.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
-    /// `config.json`'s `themes`.
+    /// The user's `config.json`'s `themes`.
     pub config: BTreeMap<String, Value>,
     /// The directory of the user's theme files.
     pub dir: Option<PathBuf>,
-    /// Themes defined further down, by precedence: the user's `config.axl`,
-    /// then the repository's.
+    /// Themes defined further down, by precedence: the repository's
+    /// `config.json`'s, the user's `config.axl`'s, then the repository's.
     pub extra: Vec<BTreeMap<String, Value>>,
 }
 
@@ -540,7 +585,8 @@ impl Library {
                 Some(Value::String(p)) => p.clone(),
                 Some(other) => {
                     warnings.push(format!(
-                        "theme {name:?}: \"extends\" must be a theme name, got {other}"
+                        "theme {name:?}: \"extends\" must be a theme name, got {}",
+                        quoted(other)
                     ));
                     BASE.to_string()
                 }
@@ -581,7 +627,8 @@ impl Library {
                 .collect(),
             Some(other) => {
                 warnings.push(format!(
-                    "theme {name:?}: \"follow_terminal\" must be a list of role names, got {other}"
+                    "theme {name:?}: \"follow_terminal\" must be a list of role names, got {}",
+                    quoted(other)
                 ));
                 parent
                     .as_ref()
@@ -597,7 +644,8 @@ impl Library {
             }
             Some(other) => {
                 warnings.push(format!(
-                    "theme {name:?}: \"roles\" must be an object, got {other}"
+                    "theme {name:?}: \"roles\" must be an object, got {}",
+                    quoted(other)
                 ));
                 inherited
             }
@@ -624,13 +672,15 @@ impl Library {
                                 out.insert(k.clone(), text);
                             }
                             Err(e) => warnings.push(format!(
-                                "theme {name:?}: \"{key}.{k}\" {e}; ignoring it"
+                                "theme {name:?}: {:?} {e}; ignoring it",
+                                format!("{key}.{k}")
                             )),
                         }
                     }
                 }
                 Some(other) => warnings.push(format!(
-                    "theme {name:?}: \"{key}\" must be an object of names to text, got {other}; ignoring it"
+                    "theme {name:?}: \"{key}\" must be an object of names to text, got {}; ignoring it",
+                    quoted(other)
                 )),
             }
             out
@@ -642,7 +692,8 @@ impl Library {
             Some(Value::Bool(b)) => *b,
             Some(other) => {
                 warnings.push(format!(
-                    "theme {name:?}: \"{key}\" must be true or false, got {other}; ignoring it"
+                    "theme {name:?}: \"{key}\" must be true or false, got {}; ignoring it",
+                    quoted(other)
                 ));
                 inherited
             }
@@ -792,7 +843,7 @@ fn glyph(value: &Value, mark: bool) -> Result<String, String> {
             Err("must have a visible character".to_string())
         }
         Value::String(s) => Ok(s.clone()),
-        other => Err(format!("must be a string, got {other}")),
+        other => Err(format!("must be a string, got {}", quoted(other))),
     }
 }
 
@@ -1703,8 +1754,9 @@ impl Palette {
     }
 }
 
-/// One source of theme settings: the user's `config.json`, the user's
-/// `config.axl`, or the repository's. Every field is optional.
+/// One source of theme settings: the user's or the repository's
+/// `config.json`, or the user's or the repository's `config.axl`. Every
+/// field is optional.
 #[derive(Debug, Clone, Default)]
 pub struct Layer {
     /// Named in warnings: a file, and the key or call.
@@ -1798,8 +1850,9 @@ impl Layer {
                         "name" => match v {
                             Value::String(_) => layer.theme = Some(v.clone()),
                             _ => warnings.push(format!(
-                                "{}: {v} is not a theme or family name; ignoring it",
-                                layer.spelled("theme.name")
+                                "{}: {} is not a theme or family name; ignoring it",
+                                layer.spelled("theme.name"),
+                                quoted(v)
                             )),
                         },
                         "appearance" => setting("theme.appearance", Some(v), &mut layer, warnings),
@@ -1815,15 +1868,17 @@ impl Layer {
                                 *slot = Some(*b);
                             }
                             _ => warnings.push(format!(
-                                "{}: {v} is not true or false; ignoring it",
-                                layer.spelled(&format!("theme.{key}"))
+                                "{}: {} is not true or false; ignoring it",
+                                layer.spelled(&format!("theme.{key}")),
+                                quoted(v)
                             )),
                         },
                         "roles" => match v {
                             Value::Object(roles) => layer.roles = roles.clone(),
                             _ => warnings.push(format!(
-                                "{}: {v} is not an object of roles; ignoring it",
-                                layer.spelled("theme.roles")
+                                "{}: {} is not an object of roles; ignoring it",
+                                layer.spelled("theme.roles"),
+                                quoted(v)
                             )),
                         },
                         // `config.json`'s reader names a key it does not read,
@@ -1833,8 +1888,9 @@ impl Layer {
                 }
             }
             Some(other) => warnings.push(format!(
-                "{}: {other} is not a theme name, a family name or an object; ignoring it",
-                layer.spelled("theme")
+                "{}: {} is not a theme name, a family name or an object; ignoring it",
+                layer.spelled("theme"),
+                quoted(other)
             )),
         }
         layer
@@ -1842,7 +1898,8 @@ impl Layer {
 }
 
 /// The theme a process uses, from `layers` in precedence order (the user's
-/// `config.json`, the user's `config.axl`, the repository's):
+/// `config.json`, the repository's, the user's `config.axl`, the
+/// repository's):
 ///
 /// * The theme: `aspect_theme` (`ASPECT_THEME`), else the first layer that
 ///   names one, else the built-in family `default_family` gives, asked only
@@ -1913,7 +1970,10 @@ pub fn select(
                 Err(e) => fallback(probe, format!("{source}: {e}")),
             }
         }
-        Some((source, other)) => fallback(probe, format!("{source}: {other} is not a theme")),
+        Some((source, other)) => fallback(
+            probe,
+            format!("{source}: {} is not a theme", quoted(&other)),
+        ),
     };
     if let Some(bazel_colors) = layers.iter().find_map(|l| l.bazel_colors) {
         theme.bazel_colors = Some(bazel_colors);
@@ -1939,8 +1999,9 @@ pub fn select(
             Some(Value::Object(roles)) => roles.clone(),
             Some(other) => {
                 theme.warnings.push(format!(
-                    "{}: {other} is not an object of roles; ignoring it",
-                    layer.spelled(&format!("roles.{}", theme.appearance.name()))
+                    "{}: {} is not an object of roles; ignoring it",
+                    layer.spelled(&format!("roles.{}", theme.appearance.name())),
+                    quoted(other)
                 ));
                 Default::default()
             }
@@ -2027,7 +2088,7 @@ pub fn hyperlinks(var: impl Fn(&str) -> Option<String>, ci: bool) -> bool {
 /// (Some(None): no colour), a number or the same written as a string; else
 /// why not, without the key, which the caller names.
 pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
-    let err = || format!("{value} is not auto, 24, 256, 16 or 0");
+    let err = || format!("{} is not auto, 24, 256, 16 or 0", quoted(value));
     let number = match value {
         Value::String(s) if s == "auto" => return Ok(None),
         Value::String(s) => s.parse::<u64>().ok(),
