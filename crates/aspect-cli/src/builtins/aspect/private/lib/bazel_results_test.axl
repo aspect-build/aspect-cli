@@ -2550,7 +2550,7 @@ def _test_stray_shortcodes_finds_shortcodes_and_only_them(ctx):
         "12:30:45",
         "(16:01:08) INFO: done",
         "a:b:c",
-        "::group::▸ 🔧 Setup",
+        "::group::🔧 Setup",
         "::endgroup::",
         "::error file=src/a.rs,line=3::boom",
         "::warning::Config value 'nope' is not defined",

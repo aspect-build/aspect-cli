@@ -617,8 +617,9 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// whether it opened (or continues), so what follows prints in it; a slot
     /// that renders blank opens nothing. On Buildkite a `---` or `+++`
     /// section; on GitHub Actions, where `github_groups` is on, a folded group
-    /// opens `::group::<title>` (rendered with `group_title` true, its escapes
-    /// dropped) and a shown one ends the open group, printing nothing. One
+    /// opens `::group::<title>` (rendered with `group_title` and
+    /// `github_group` true, its escapes dropped) and a shown one ends the
+    /// open group, printing nothing. One
     /// group is open at a time, each running to the next; a group of the same
     /// `id` (a phase's name), `title` and `text` still open is kept. Nothing
     /// opens elsewhere, or once the task's own code has ended: what prints

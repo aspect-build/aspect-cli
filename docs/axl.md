@@ -668,8 +668,8 @@ collapsed and a section the task opens itself: a phase that shows expanded
 
 | Preset | For | Terminal | Buildkite | GitHub Actions |
 |---|---|---|---|---|
-| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- ▸ Running <task> [build]`<br>`--- ▸ Setup`<br>`+++ ▸ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `▸ Build`), then `+++ ✗ Failed` | `::group::▸ Setup`: a group for each phase that shows collapsed |
-| `emoji` | `full`'s lines with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Detail lines shown. | `▸ 🎬 Running build task`<br>`▸ 🔨 Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 376ms · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- ▸ 🔧 Setup`<br>`+++ ▸ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | `::group::▸ 🔧 Setup`: as `full`, with each phase's emoji after the glyph, and a section's title led by its icon (`::group::🚀 Runner metadata`) |
+| `full` | The default for people: the header, each phase's heading and updates, and the verdict with its phase breakdown under it. No emojis; detail lines shown. | `▸ Running build task`<br>`▸ Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 14.3s · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 627ms · Failed to build` | `--- ▸ Running <task> [build]`<br>`--- ▸ Setup`<br>`+++ ▸ Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++` (re-opens `▸ Build`), then `+++ ✗ Failed` | `::group::Setup`: a group for each phase that shows collapsed, its title without the `▸`, as GitHub draws its own triangle before every group; a phase that shows expanded prints `▸ Build` in view |
+| `emoji` | `full`'s lines with an emoji on the header, phase, breakdown and tip lines and on a task's own lines that take `ctx.console.icon` (below). Detail lines shown. | `▸ 🎬 Running build task`<br>`▸ 🔨 Build`<br>`▹ Spawning bazel build`<br>`✓ Passed build task in 376ms · Successful build`<br>Failing: `✗ Failed build task (exit 1) in 272ms · Failed to build` | `--- :aspect: Running <task> [build]`<br>`--- ▸ 🔧 Setup`<br>`+++ ▸ 🔨 Build`<br>`+++ ✓ Passed`<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | `::group::🔧 Setup`: as `full`, with each phase's emoji before its title, and a section's title led by its icon (`::group::🚀 Runner metadata`) |
 | `compact` | A short log: the verdict alone, on one line. Detail lines hidden. | `→ ✓ Passed build task in 278ms · Successful build`<br>Failing: `→ ✗ Failed build task (exit 1) in 714ms · Failed to build` | As `full`: the header and phases open their sections, though no such line prints elsewhere | As `full` |
 | `agent` | A coding agent reading the output, and the default under one: `compact` without the verdict's mark. Detail lines hidden. | `→ Passed build task in 218ms · Successful build`<br>Failing: `→ Failed build task (exit 1) in 269ms · Failed to build` | As `full` | As `full` |
 | `answer` | A small task whose output is its answer (`aspect auth status`): a passing run prints only the banner, mid-run tips and INFO lines around it; one that doesn't pass also ends on `full`'s verdict and end-of-run tips. Detail lines hidden. | Passing: none<br>Failing: `✗ Failed build task (exit 1) in 224ms · Failed to build`, its breakdown under it | Passing: none<br>Failing: `^^^ +++`, then `+++ ✗ Failed` | None |
@@ -698,11 +698,14 @@ and `task_presets` or `task_templates` adjust one.
 
 **Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
 `agent`'s header is `--- ▸ Running <task>` and a phase's `--- ▸ <Title>`,
-with the heading glyph a task's own sections leave out. `emoji`, and any
-preset but `agent` under a theme with `show_icons`, puts an emoji in a
-title: on Buildkite and GitHub Actions alike a phase's own emoji after the
-glyph (`▸ 🔨 Build`, `▸ Setup` for one without) and a task's own section's
-icon before its title (`🚀 Runner metadata`). On Buildkite `emoji` also
+with the heading glyph a task's own sections leave out. A GitHub Actions
+group's title leaves the glyph out too (`::group::Setup`), as GitHub draws
+its own triangle before every group; a line GitHub Actions shows in view
+keeps it. `emoji`, and any preset but `agent` under a theme with
+`show_icons`, puts an emoji in a title: a phase's own emoji after the glyph
+on Buildkite (`▸ 🔨 Build`, `▸ Setup` for one without) and before its
+title on GitHub Actions (`🔨 Build`), and a task's own section's icon
+before its title (`🚀 Runner metadata`). On Buildkite `emoji` also
 leads its header with the Aspect logo, `:aspect:`, the one shortcode a
 built-in preset prints, as the logo has no Unicode emoji.
 `CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl` next

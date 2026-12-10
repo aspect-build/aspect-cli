@@ -93,13 +93,17 @@ use crate::suggest;
 /// `buildkite_groups = False`), `group_title` (bool: whether this line titles
 /// a log group: every `header`, `phase`, `outcome` and `section` line where
 /// Buildkite sections open, and the `phase` or `section` line that opens a
-/// GitHub Actions group), `task` (`kind`, `group`, `name`, `path`),
+/// GitHub Actions group), `github_group` (bool: whether this line is the
+/// title of a GitHub Actions group, `::group::<title>`, before which GitHub
+/// draws its own disclosure triangle, so a built-in layout leaves the
+/// heading glyph out of a phase's), `task` (`kind`, `group`, `name`, `path`),
 /// `marks` (each verdict's mark, `passed`, `flagged`, `failed` and
 /// `cancelled`: `✓`, `✓`, `✗` and `■`, or the theme's `marks`) and
 /// `icons_on` (bool: the console shows icons, under `emoji` or a theme that
 /// sets `show_icons` under any preset but `agent`, [`Console::shows_icons`];
 /// a built-in layout then puts a phase's emoji after the `▸` of its heading
-/// and group title, and a task's own section's icon before its title, and
+/// and group title (before the title alone in a GitHub Actions group's),
+/// and a task's own section's icon before its title, and
 /// the verdict's `timings` carry the phases' emoji).
 ///
 /// On CI a slot prints exactly what its template renders: a non-blank
@@ -483,7 +487,9 @@ macro_rules! phase_title {
 /// and `agent`, so they never drift apart, but for `emoji`'s Buildkite
 /// header, `:aspect: Running <label>`. The task's and each phase's title
 /// lead with the heading glyph, as `full`'s terminal headings do, so a
-/// phase stands out from a task's own sections, which have none. Where the
+/// phase stands out from a task's own sections, which have none; a GitHub
+/// Actions group's title leaves it out, as GitHub draws its own triangle
+/// before every group ([`group_phase`]). Where the
 /// console shows icons, a phase's emoji follows the glyph and a section's
 /// icon leads its title. A preset uses them where `group_title`
 /// holds (a Buildkite section, unless `buildkite_groups` is off, or a GitHub
@@ -529,12 +535,22 @@ macro_rules! phase_icon {
 }
 
 /// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`,
-/// or nothing for a phase without a title, so it opens no group. A phase's
-/// first update is no part of it: it is the phase's first progress line,
-/// inside the group, rather than its name.
+/// or nothing for a phase without a title, so it opens no group. A GitHub
+/// Actions group's title (`github_group`) leaves the glyph out, as GitHub
+/// draws its own disclosure triangle before every group: `<title>`, or
+/// `🔨 <title>` where the console shows icons. A phase's first update is no
+/// part of it: it is the phase's first progress line, inside the group,
+/// rather than its name.
 macro_rules! group_phase {
     () => {
-        concat!("{% if title %}", phase_heading!(), "{% endif %}")
+        concat!(
+            "{% if title %}{% if github_group %}",
+            phase_icon!(),
+            phase_title!(),
+            "{% else %}",
+            phase_heading!(),
+            "{% endif %}{% endif %}"
+        )
     };
 }
 
@@ -565,8 +581,9 @@ macro_rules! group_outcome {
 /// progress row are taken for Bazel's progress area. On CI the log groups
 /// take the shared titles ([`task_heading`], [`group_phase`],
 /// [`group_section`], [`group_outcome`]), the header and a phase titled by
-/// the same headings as on a terminal, and a phase's updates are `▹ …`
-/// lines in its group.
+/// the same headings as on a terminal (a GitHub Actions group's phase
+/// title without the glyph, `Build`), and a phase's updates are `▹ …` lines
+/// in its group.
 const FULL: Preset = Preset {
     name: "full",
     verbose: true,
@@ -595,7 +612,8 @@ const FULL: Preset = Preset {
 /// `full` with icons on ([`Console::shows_icons`]), plus a header and
 /// tips of its own: `full`'s lines, blank lines, styles and roles, with a
 /// phase's emoji after the glyph of its heading and group title
-/// (`▸ 🔨 Build`, `▸ Setup` for a phase without one), a task's own
+/// (`▸ 🔨 Build`, `▸ Setup` for a phase without one; `🔨 Build` and `Setup`
+/// as a GitHub Actions group's title), a task's own
 /// section's icon before its title (`🚀 Runner metadata`), the phases'
 /// emoji in the verdict's timings (`✓ Passed … · 🔨 Build 1.0s`), an
 /// emoji on its tips and a task's own lines' `ctx.console.icon` icons. Its
@@ -1490,9 +1508,12 @@ impl Console {
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
     ///   open group ends; a folded one opens `::group::<title>`, the slot
-    ///   rendered with `group_title` true and its ANSI escapes dropped (GitHub
-    ///   prints them as they are in a title); a shown one, or one whose title
-    ///   renders blank, opens none, GitHub showing what is not in a group.
+    ///   rendered with `group_title` and `github_group` true and its ANSI
+    ///   escapes dropped (GitHub prints them as they are in a title); a shown
+    ///   one, or one whose title renders blank, opens none, GitHub showing
+    ///   what is not in a group. The task's recorded output gets the title
+    ///   rendered with `github_group` false in the command's place, as a
+    ///   replay prints it in view, with no triangle of GitHub's before it.
     ///
     /// A phase whose title renders blank on Buildkite opens no section, so
     /// its lines land in the section still open, the previous phase's.
@@ -1524,14 +1545,19 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        let rendered = self.render(
-            slot,
-            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }]),
-        );
-        // GitHub prints a group title's escapes as they are.
-        let title =
+        let plain_title = |github_group: bool| {
+            let rendered = self.render(
+                slot,
+                minijinja::value::merge_maps([
+                    context.clone(),
+                    minijinja::context! { group_title => true, github_group },
+                ]),
+            );
+            // GitHub prints a group title's escapes as they are.
             String::from_utf8_lossy(&bazel::console::ansi::strip(rendered.trim().as_bytes()))
-                .into_owned();
+                .into_owned()
+        };
+        let title = plain_title(true);
         if is_blank_title(&title) {
             // Its lines would land in the open group otherwise.
             end_github_group(&mut groups);
@@ -1551,7 +1577,7 @@ impl Console {
         } else {
             ""
         };
-        github_command(&format!("{end}::group::{escaped}"), &title);
+        github_command(&format!("{end}::group::{escaped}"), &plain_title(false));
         groups.open = Some(key);
         true
     }
@@ -1647,6 +1673,7 @@ impl Console {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
                 group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
+                github_group => false,
             },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
@@ -2119,11 +2146,15 @@ mod tests {
     }
 
     /// `context` as a slot renders for a GitHub Actions group title when
-    /// `github`, `group_title` set as the runtime sets it there; as is for a
-    /// Buildkite render, which takes `group_title` from the console.
+    /// `github`, `group_title` and `github_group` set as the runtime sets
+    /// them there; as is for a Buildkite render, which takes `group_title`
+    /// from the console.
     fn with_group_title(context: JinjaValue, github: bool) -> JinjaValue {
         if github {
-            minijinja::value::merge_maps([context, minijinja::context! { group_title => true }])
+            minijinja::value::merge_maps([
+                context,
+                minijinja::context! { group_title => true, github_group => true },
+            ])
         } else {
             context
         }
@@ -2152,8 +2183,9 @@ mod tests {
     /// heading glyph (no `:aspect:`), a phase's heading (the glyph and its
     /// title, no emoji, `:aspect:` or first update), a task's own section's
     /// title alone (no glyph or icon) and the outcome. They are the same on
-    /// Buildkite and for a line that titles a GitHub Actions group. On a
-    /// terminal `compact` and `agent` print
+    /// Buildkite and for a line that titles a GitHub Actions group, but for
+    /// the phase's glyph, which a GitHub Actions group's title leaves out.
+    /// On a terminal `compact` and `agent` print
     /// no header or phase line; `answer` and `bare` title no group anywhere.
     /// A phase without a title titles no group under any preset, on
     /// Buildkite or GitHub Actions, the glyph or `emoji`'s emoji
@@ -2188,7 +2220,7 @@ mod tests {
                 "✗ Failed",
             ]
         );
-        assert_eq!(gh_titles("full"), ["▸ Build", "Runner metadata"]);
+        assert_eq!(gh_titles("full"), ["Build", "Runner metadata"]);
         for preset in ["compact", "agent"] {
             assert_eq!(bk_titles(preset), full, "{preset}");
             assert_eq!(gh_titles(preset), gh_titles("full"), "{preset}");
@@ -2237,10 +2269,76 @@ mod tests {
         }
     }
 
-    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions:
-    /// a phase with its own emoji takes it after the glyph (`▸ 🔨 Build`),
-    /// one without the glyph alone (`▸ Setup`), a task's own section with an
-    /// icon leads with it (`🚀 Runner metadata`) and one without is plain.
+    /// A phase's heading glyph is left out of a GitHub Actions group's title
+    /// alone, where GitHub draws its own triangle before every group: under
+    /// every preset, with icons shown or not, a group-titling preset's
+    /// GitHub Actions title is the phase's emoji where icons show and its
+    /// title (`🔨 Build`, `Build`), while its Buildkite title, a terminal's
+    /// heading and the lines GitHub Actions shows in view keep the glyph: a
+    /// phase line with `github_groups` off, or one for a phase shown
+    /// expanded with it on, which opens no group.
+    #[test]
+    fn only_a_github_actions_group_title_drops_the_heading_glyph() {
+        let plain = |line: String| {
+            String::from_utf8_lossy(&bazel::console::ansi::strip(line.trim().as_bytes()))
+                .into_owned()
+        };
+        let shown = palette(theme(
+            serde_json::json!({"extends": "aspect-dark", "show_icons": true}),
+        ));
+        let hidden = palette(aspect_theme::Theme::aspect_dark());
+        for preset in PRESETS {
+            for (icons, p) in [(true, &shown), (false, &hidden)] {
+                let at = format!("{} show_icons={icons}", preset.name);
+                let titles = matches!(preset.name, "full" | "emoji" | "compact" | "agent");
+                let icon = (preset.name == "emoji" || icons) && preset.name != "agent";
+                let title = if icon { "🔨 Build" } else { "Build" };
+                let bk = themed(preset.name, true, p);
+                let bk_title = plain(bk.render(Slot::Phase, phase_title_context(false)));
+                assert_eq!(
+                    bk_title,
+                    if titles {
+                        format!("▸ {title}")
+                    } else {
+                        String::new()
+                    },
+                    "{at} Buildkite"
+                );
+                for (github_actions, github_groups) in [(false, false), (true, false), (true, true)]
+                {
+                    let gh = Console::resolve(
+                        preset.name,
+                        &Overrides::default(),
+                        task(),
+                        &DeclaredPreset::default(),
+                        Host {
+                            github_actions,
+                            ..Host::default()
+                        },
+                    )
+                    .unwrap()
+                    .with_log_groups(true, github_groups)
+                    .with_palette(p);
+                    let at = format!("{at} github={github_actions} github_groups={github_groups}");
+                    let in_view = plain(gh.render(Slot::Phase, phase("", false)));
+                    if matches!(preset.name, "full" | "emoji") {
+                        assert_eq!(in_view, format!("▸ {title}"), "{at} in view");
+                    } else {
+                        assert!(!in_view.contains('▸'), "{at} in view: {in_view:?}");
+                    }
+                    let group = plain(gh.render(Slot::Phase, phase_title_context(true)));
+                    assert_eq!(group, if titles { title } else { "" }, "{at} group title");
+                }
+            }
+        }
+    }
+
+    /// `emoji` titles its log groups alike on Buildkite and GitHub Actions,
+    /// but for the glyph a GitHub Actions group's title leaves out: a phase
+    /// with its own emoji takes it after the glyph (`▸ 🔨 Build`; `🔨 Build`
+    /// on GitHub Actions), one without the glyph alone (`▸ Setup`; `Setup`),
+    /// a task's own section with an icon leads with it
+    /// (`🚀 Runner metadata`) and one without is plain.
     /// The header, which titles a group on Buildkite alone, is
     /// `:aspect: Running` there. The outcome takes the shared title for each
     /// verdict, whatever shortcode the context carries.
@@ -2253,9 +2351,10 @@ mod tests {
             if buildkite {
                 assert_eq!(render(Slot::Header, header()), ":aspect: Running test task");
             }
+            let glyph = if github { "" } else { "▸ " };
             assert_eq!(
                 render(Slot::Phase, phase_title_context(false)),
-                "▸ 🔨 Build",
+                format!("{glyph}🔨 Build"),
                 "{host}"
             );
             assert_eq!(
@@ -2263,7 +2362,7 @@ mod tests {
                     Slot::Phase,
                     minijinja::context! { title => "Setup", emoji => "", text => "Running setup" }
                 ),
-                "▸ Setup",
+                format!("{glyph}Setup"),
                 "{host}"
             );
             assert_eq!(
@@ -2708,7 +2807,8 @@ mod tests {
     /// Under `emoji`, which shows a phase's emoji whatever the theme, a theme
     /// with `show_icons` adds no second one: each phase heading has one
     /// emoji, on a terminal and as a Buildkite or GitHub Actions log group's
-    /// title, as under `full`, and a task's own section's title one icon.
+    /// title (the last without the glyph), as under `full`, and a task's own
+    /// section's title one icon.
     #[test]
     fn emoji_with_show_icons_draws_one_emoji_per_heading() {
         let shown = palette(theme(
@@ -2719,7 +2819,12 @@ mod tests {
                 let c = themed(preset, buildkite, &shown);
                 let heading = c.render(Slot::Phase, with_group_title(phase("", false), github));
                 let at = format!("{preset} buildkite={buildkite} github={github}");
-                assert_eq!(heading.trim_start_matches('\n'), "▸ 🔨 Build", "{at}");
+                let glyph = if github { "" } else { "▸ " };
+                assert_eq!(
+                    heading.trim_start_matches('\n'),
+                    format!("{glyph}🔨 Build"),
+                    "{at}"
+                );
                 assert_eq!(heading.matches('🔨').count(), 1, "{at}");
                 if buildkite || github {
                     let section = c.render(
