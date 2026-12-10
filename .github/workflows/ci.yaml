@@ -26,7 +26,12 @@ concurrency:
 # --with-api-token` and leaves only the short-lived JWT on disk, and an
 # ASPECT_API_TOKEN in the environment would override that stored credential
 # on every invocation.
+#
+# ASPECT_THEME runs the CLI under the christmas theme, to see it in CI logs.
+# The jobs that run test suites or check the CLI's output set it empty (no
+# theme override), so what they assert stays the default theme's.
 env:
+  ASPECT_THEME: christmas
   DASH0_ENDPOINT: ${{ secrets.DASH0_ENDPOINT }}
   DASH0_TOKEN: ${{ secrets.DASH0_TOKEN }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -380,6 +385,8 @@ jobs:
         working-directory: ${{ runner.temp }}/proj
         run: aspect build --task:name init-${{ matrix.preset }} -- //...
   cache-diff-integration:
+    env:
+      ASPECT_THEME: ""
     strategy:
       fail-fast: false
       matrix:
@@ -402,6 +409,8 @@ jobs:
   # Bazel shaped. Matrixed like cache-diff-integration because the compact log's
   # contents are Bazel's to change between releases.
   exec-log-integration:
+    env:
+      ASPECT_THEME: ""
     strategy:
       fail-fast: false
       matrix:
@@ -478,6 +487,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [pre-build]
     timeout-minutes: 15
+    env:
+      ASPECT_THEME: ""
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install-prebuilt-aspect-cli
@@ -500,6 +511,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [pre-build]
     timeout-minutes: 15
+    env:
+      ASPECT_THEME: ""
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install-prebuilt-aspect-cli
@@ -602,6 +615,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [pre-build]
     timeout-minutes: 15
+    env:
+      ASPECT_THEME: ""
     strategy:
       fail-fast: false
       matrix:
@@ -634,6 +649,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [pre-build]
     timeout-minutes: 10
+    env:
+      ASPECT_THEME: ""
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install-prebuilt-aspect-cli
@@ -661,6 +678,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [pre-build]
     timeout-minutes: 10
+    env:
+      ASPECT_THEME: ""
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/install-prebuilt-aspect-cli

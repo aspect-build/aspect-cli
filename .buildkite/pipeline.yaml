@@ -1,3 +1,8 @@
+# ASPECT_THEME runs the CLI under the christmas theme, to see it in CI logs.
+# The steps that run test suites set it empty (no theme override), so what
+# they assert stays the default theme's.
+env:
+  ASPECT_THEME: christmas
 steps:
   - key: runner-smoke
     label: ":aspect: Workflows Runner Smoke Test"
@@ -72,6 +77,8 @@ steps:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
+    env:
+      ASPECT_THEME: ""
     command: |
       echo "--- aspect build //crates/aspect-launcher //crates/aspect-cli"
       # --remote_download_toplevel materializes the binaries on local disk: the
@@ -179,6 +186,8 @@ steps:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
+    env:
+      ASPECT_THEME: ""
     command: |
       echo "--- Warm up Bazel server"
       bazel $$BAZEL_STARTUP_OPTS test $$BAZEL_BUILD_OPTS -c dbg //crates/bazel:bazel_test
@@ -341,6 +350,8 @@ steps:
       automatic:
         - exit_status: 78 # unhealthy signal from .buildkite/hooks/pre-command
           limit: 1
+    env:
+      ASPECT_THEME: ""
     command: |
       echo "--- aspect test --target-pattern-file"
       PATTERNS=$$(mktemp)
