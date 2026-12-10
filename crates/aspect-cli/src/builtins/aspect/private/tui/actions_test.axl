@@ -1086,11 +1086,11 @@ def _actions_tests(ctx):
             if bad:
                 fail("%s at %d columns: rows not as wide as the frame: %r\n%s" % (name, cols, bad, "\n".join(drawn)))
 
-def _counts_tint_tests(ctx):
+def _counts_tint_impl(ctx: TaskContext) -> int:
     """The failure summary's counts and the TUI's Tests and Targets rows
     tint a count alike (`term_text.tinted_count`): a built or passed count
     `success`, a failed one `error`, a flaky one `warning`, a zero plain;
-    plain with colour off. Pins the theme, so it runs last."""
+    plain with colour off. Its own task, as it pins the run's theme."""
     theme.testonly_pin("aspect-dark", depth = 256)
     ok, bad, flaky = [theme.sgr(role, stream = True) for role in ("success", "error", "warning")]
     _eq("the pinned theme draws each role", "" in (ok, bad, flaky), False)
@@ -1102,6 +1102,8 @@ def _counts_tint_tests(ctx):
     _eq("the summary's counts, colour off", failures.failure_summary(state, "", False), ["3 built, 0 failed · 2 tests passed, 1 failed, 1 flaky"])
     _eq("the TUI's Tests row, tinted alike", tui_actions.tests_words(state["counts"]), ok + "2 passed" + r + ", " + bad + "1 failed" + r + ", " + flaky + "1 flaky" + r)
     _eq("the TUI's narrow Targets row, a zero plain", count_rows("Targets", [("error", 0, "failed"), ("success", 3, "built")], 40), ["Targets 0 failed · " + ok + "3 built" + r])
+    print("counts tint: OK")
+    return 0
 
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.
@@ -1109,7 +1111,6 @@ def _impl(ctx: TaskContext) -> int:
     if rerun != None:
         return rerun
     _actions_tests(ctx)
-    _counts_tint_tests(ctx)
     print("actions_test.axl: OK")
     return 0
 
@@ -1118,4 +1119,11 @@ tui_actions_tests = task(
     kind = "test-tui-actions",
     group = ["dev"],
     implementation = _impl,
+)
+
+counts_tint_tests = task(
+    summary = "Run the tests of the counts' tint, the failure summary's and the TUI's alike.",
+    kind = "test-counts-tint",
+    group = ["dev"],
+    implementation = _counts_tint_impl,
 )

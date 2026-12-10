@@ -99,7 +99,7 @@ load("@aspect//private/lib/watch_supervisor_test.axl", "watch_supervisor_tests")
 load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
-load("@aspect//private/tui/actions_test.axl", "tui_actions_tests")
+load("@aspect//private/tui/actions_test.axl", "counts_tint_tests", "tui_actions_tests")
 load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests", "tui_theme_roles_tests")
 load("@aspect//private/tui/render_test.axl", "tui_tests")
 load("@aspect//private/tui/runs_list_test.axl", "theme_logo_tests", "theme_marks_agent_tests", "theme_marks_tests", "tui_runs_tests")
@@ -658,6 +658,10 @@ def config(ctx: ConfigContext):
     # The TUI's actions: the bar, the Actions rows and Metrics.
     # Run with: aspect dev test-tui-actions
     ctx.tasks.add(tui_actions_tests)
+
+    # The counts' tint, the failure summary's and the TUI's alike.
+    # Run with: aspect dev test-counts-tint
+    ctx.tasks.add(counts_tint_tests)
 
     # The TUI's runs list, its child runs and a run read back from the history.
     # Run with: aspect dev test-tui-runs
