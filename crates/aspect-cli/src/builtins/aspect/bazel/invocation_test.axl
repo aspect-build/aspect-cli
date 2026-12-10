@@ -11,7 +11,7 @@ Also covers `target_patterns`, which decides whether the `targets` arg's
 default reaches Bazel — get that wrong and a caller-forwarded
 `--target_pattern_file` collides with an invented pattern, which Bazel
 rejects outright — `resolve_targets`, which turns a task's args into the
-patterns and flags it spawns with, and `tty_flags`, which tells Bazel
+patterns and flags it spawns with, `tty_flags`, which tells Bazel
 whether it writes to a terminal, by the console processor when the trait
 has `output_stages`, and `drain_tick_ms`, how often a task draining a
 `ctx.bazel.run_all` build wakes.

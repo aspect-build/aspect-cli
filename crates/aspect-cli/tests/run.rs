@@ -273,11 +273,58 @@ const RUN_ONE_TASK: &str = r#"def _impl(ctx):
 run_one = task(implementation = _impl, summary = "Run //:t once.")
 "#;
 
-/// `ws`'s config with `hooks`, lines of `config`'s body, added.
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// ends its console with `run.status()`, then waits for its program through
+/// `run.child`.
+const RUN_STATUS_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    print("BUILD-SUCCESS", r.status().success)
+    r.child.block().wait()
+    print("PROGRAM-DONE")
+    return 0
+
+run_status = task(implementation = _impl, summary = "Run //:t once, through its child.")
+"#;
+
+/// `ws`'s config with `hooks`, lines of `config`'s body, added, and the
+/// `run-one` and `run-status` tasks.
 fn with_hooks(ws: &Workspace, hooks: &str) {
     let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
     ws.write(".aspect/config.axl", &format!("{config}{hooks}"));
     ws.write(".aspect/run_one.axl", RUN_ONE_TASK);
+    ws.write(".aspect/run_status.axl", RUN_STATUS_TASK);
+}
+
+/// `run.status()` ends the console of a `ctx.bazel.run` whose program a
+/// task drives through `run.child`: the `output_end` hooks run.
+#[test]
+fn a_ctx_bazel_run_status_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let built = stderr.find("BUILD-SUCCESS True").expect(&stderr);
+    assert!(end < built, "{stderr}");
+    assert!(stderr.contains("PROGRAM-DONE"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// `run.status()` raises a console hook's error.
+#[test]
+fn a_ctx_bazel_run_status_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(!stderr.contains("BUILD-SUCCESS True"), "{stderr}");
 }
 
 /// `ctx.bazel.run` of a target that does not build ends its console all the

@@ -2797,7 +2797,7 @@ pub(crate) fn wait<'v>(
 /// is open.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
 
-/// Lines [`build_methods`]' `run_output_hooks` answers per call, so a burst
+/// Lines [`run_output_hooks`] answers per call, so a burst
 /// cannot monopolize a task's build loop.
 const HOOK_BUDGET: usize = 1000;
 

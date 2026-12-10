@@ -90,8 +90,8 @@ def drain_tick_ms(trait) -> int:
     """How often a task draining a `ctx.bazel.run_all` build itself wakes,
     calling `runs.run_output_hooks()` each time: `_FRAME_TICK_MS` when
     `trait` (`BazelTrait`) has `output_frame` hooks, so frames are drawn on
-    time, else `_TICK_MS`. A frame hook with no captured console (only the
-    TUI's bridge under `--console=false`) also gets the frame cadence, which
+    time, else `_TICK_MS`. A frame hook gets the frame cadence even when the
+    build's stdout or stderr is redirected and no console is captured, which
     only wakes the loop more often."""
     return _FRAME_TICK_MS if trait.output_frame else _TICK_MS
 
