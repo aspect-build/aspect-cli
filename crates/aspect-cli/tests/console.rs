@@ -148,6 +148,27 @@ def _presets(ctx):
 
 presets = task(implementation = _presets, summary = "Print the built-in presets' templates.")
 
+def _showcase(ctx):
+    log_section(ctx, "🚀", "Runner metadata")
+    ph = phases.new(ctx, {})
+    ph.update("running", "phase progress", phase = Phase(name = "work", emoji = "🔨"))
+    add_tip(ctx, id = "showcase-mid", severity = TIP_SUGGESTION, title = "a tip mid-run", body = "its body")
+    add_tip(ctx, id = "showcase-end", severity = TIP_SUGGESTION, title = "a tip at the end", body = "its body", show = TIP_SHOW_END)
+    print(ctx.console.icon("lint") + "Linters (1): ruff")
+    return ph.update(
+        "failed" if ctx.args.code else "passed",
+        "final progress",
+        phase = Phase(name = "finish"),
+        final = True,
+        exit_code = ctx.args.code,
+    )
+
+showcase = task(
+    implementation = _showcase,
+    summary = "A section, a phase with an emoji and one without, tips mid-run and at the end, and an icon line.",
+    args = {"code": args.int(default = 0)},
+)
+
 titled = task(
     implementation = _titled,
     summary = "Open a section of its own, then a phase with an emoji and one without.",
@@ -1374,8 +1395,9 @@ ctx.features[Console].args.template_preset = "bare""#,
 
 /// The Workflows runner sections open through `log_section`: a folded group on
 /// Buildkite, and on GitHub Actions with groups on, titled alike under `full`
-/// and `compact` and with its icon under `emoji`; elsewhere, or with groups
-/// off, they print nothing, as their callers head them already.
+/// and `compact` and with its icon where the console shows icons, under
+/// `emoji` or a `show_icons` theme; elsewhere, or with groups off, they print
+/// nothing, as their callers head them already.
 #[test]
 fn a_task_owned_log_section_follows_the_preset() {
     for (preset, title) in [
@@ -1420,6 +1442,56 @@ fn a_task_owned_log_section_follows_the_preset() {
     );
     let output = run_with_env("", &["section"], false, github);
     assert!(!stderr(&output).contains("Runner metadata"), "groups off");
+
+    let theme = r#"{"settings": {"theme": "lit", "themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}}}"#;
+    let files = [(USER_CONFIG_JSON, theme)];
+    let colour = ("CLICOLOR_FORCE", "1");
+    let bk = run_with_files("", &["section"], true, &[colour], &files);
+    let bk = without_colour(&stderr(&bk));
+    assert!(bk.lines().any(|l| l == "--- 🚀 Runner metadata"), "{bk}");
+    let gh = run_with_files(
+        "",
+        &["section", "--console:github-groups"],
+        false,
+        &[colour, github[0]],
+        &files,
+    );
+    let gh = without_colour(&stderr(&gh));
+    assert!(
+        gh.lines().any(|l| l == "::group::🚀 Runner metadata"),
+        "{gh}"
+    );
+}
+
+/// `emoji`'s verdict is `full`'s, its timings with the phases' emoji:
+/// `✓ Passed … · 🔨 Work 0ms · Finish 0ms` where `full` prints
+/// `· Work 0ms · Finish 0ms`.
+#[test]
+fn emojis_verdict_is_fulls_with_the_phases_emoji() {
+    let verdict = |preset: &str| {
+        let flag = format!("--console:template-preset={preset}");
+        let err = without_colour(&stderr(&run(
+            "",
+            &["titled", &flag, "--task:timing-summary=short"],
+            false,
+        )));
+        err.lines()
+            .find(|l| l.starts_with("✓ Passed titled task"))
+            .unwrap_or_else(|| panic!("{preset}: no verdict in\n{err}"))
+            .to_owned()
+    };
+    let emoji = verdict("emoji");
+    let full = verdict("full");
+    assert!(emoji.contains(" · 🔨 Work "), "{emoji}");
+    assert!(emoji.contains(" · Finish "), "{emoji}");
+    assert!(!emoji.contains(" — "), "{emoji}");
+    let strip = |l: &str| {
+        l.split(' ')
+            .filter(|w| !is_duration(w))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(strip(&emoji).replace("🔨 ", ""), strip(&full));
 }
 
 /// A phase continues the group opened for it ahead of time by its id, plain
@@ -3075,7 +3147,8 @@ fn without_workflow_command(line: &str) -> &str {
 /// `emoji`'s Buildkite header, `--- :aspect: Running <task>`, the Aspect logo
 /// having no Unicode emoji: not its group titles (a phase with an emoji, a
 /// section with an icon), named icons, tips or verdict. The Workflows
-/// runner sections' own icons are checked where they are opened.
+/// runner sections' own icons are checked by
+/// [`the_workflows_runner_sections_take_unicode_icons`].
 #[test]
 fn no_preset_prints_a_shortcode_but_the_aspect_logo() {
     let github = [("GITHUB_ACTIONS", "true")];
@@ -3164,36 +3237,39 @@ fn console_template_presets_hold_the_runtimes_templates() {
     }
 }
 
-/// Copying `emoji`'s phase template from `CONSOLE_TEMPLATE_PRESETS` into
-/// `templates` on Buildkite titles each phase's section with the glyph and
-/// its emoji, if it has one, every other line staying `full`'s; elsewhere
-/// the config copies nothing, and the phase headings are `full`'s.
+/// `docs/axl.md` §20's recipe for `emoji`'s look on Buildkite under `full`,
+/// `show_icons` and `emoji`'s header and tip, prints what `emoji` does
+/// there, on a pass and a failure: its section, phases with and without an
+/// emoji, tips mid-run and at the end, an icon line and the verdict.
 #[test]
-fn a_copied_emoji_phase_template_titles_buildkite_phases() {
-    let config = r#"if ctx.std.env.var("BUILDKITE"):
-    ctx.features[Console].args.templates = {"phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"]}"#;
-    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], true)));
-    let lines: Vec<&str> = err
-        .lines()
-        .filter(|l| l.starts_with("--- ") || l.starts_with("+++ "))
-        .collect();
-    assert_eq!(
-        lines,
-        [
-            "--- ▸ Running ci [titled]",
-            "--- Runner metadata",
+fn the_recipe_for_emojis_buildkite_look_matches_emoji() {
+    const RECIPE: &str = r#"if ctx.std.env.var("BUILDKITE"):
+    ctx.theme.select(show_icons = True)
+    ctx.features[Console].args.templates = {
+        "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
+        "tip": CONSOLE_TEMPLATE_PRESETS["emoji"]["tip"],
+    }"#;
+    let colour = [("CLICOLOR_FORCE", "1")];
+    for code in ["0", "3"] {
+        let lines = |config: &str, preset: &[&str]| {
+            let args = [&["showcase", "--task:name=ci", "--code", code][..], preset].concat();
+            terminal_lines(&stderr(&run_with_env(config, &args, true, &colour)))
+        };
+        let recipe = lines(RECIPE, &[]);
+        let emoji = lines("", &["--console:template-preset=emoji"]);
+        for want in [
+            "--- :aspect: Running ci [showcase]",
+            "--- 🚀 Runner metadata",
             "--- ▸ 🔨 Work",
             "--- ▸ Finish",
-            "+++ ✓ Passed",
-        ],
-        "{err}"
-    );
-    assert!(err.contains("--- ▸ 🔨 Work\n▹ phase progress\n"), "{err}");
-
-    // Off Buildkite the config sets nothing: `full`'s phase headings.
-    let err = without_colour(&stderr(&run(config, &["titled", "--task:name=ci"], false)));
-    assert!(err.contains("\n▸ Work\n▹ phase progress\n"), "{err}");
-    assert!(!err.contains("🔨"), "{err}");
+            "🧹 Linters (1): ruff",
+        ] {
+            assert!(recipe.lines().any(|l| l == want), "{want:?} in\n{recipe}");
+        }
+        assert!(recipe.contains("TIP[showcase-mid] 💡 "), "{recipe}");
+        assert!(recipe.contains("TIP[showcase-end] 💡 "), "{recipe}");
+        assert_eq!(recipe, emoji, "code {code}");
+    }
 }
 
 /// Copying `emoji`'s header template on Buildkite titles the header

@@ -1401,7 +1401,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
                     exit_code: outcome.exit_code,
                     exit: &exit_suffix,
                     conclusion: &outcome.text,
-                    icons: console.theme_shows_icons(),
+                    icons: console.shows_icons(),
                 }
                 .context(elapsed, &phases, timing),
             );
@@ -1465,7 +1465,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             exit_code,
             exit: &exit_suffix,
             conclusion: &conclusion,
-            icons: console.theme_shows_icons(),
+            icons: console.shows_icons(),
         }
         .context(elapsed, &phases, timing);
         console.emit(Slot::Verdict, context);
@@ -1655,8 +1655,8 @@ struct Closing<'a> {
     exit_code: Option<u8>,
     exit: &'a str,
     conclusion: &'a str,
-    /// Whether `timings` leads each phase with its emoji: the theme shows
-    /// icons ([`Console::theme_shows_icons`]).
+    /// Whether `timings` leads each phase with its emoji: the console shows
+    /// icons ([`Console::shows_icons`]).
     icons: bool,
 }
 

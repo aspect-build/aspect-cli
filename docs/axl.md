@@ -698,18 +698,19 @@ and `task_presets` or `task_templates` adjust one.
 
 **Copying a preset's slot.** On Buildkite `full`'s, `compact`'s and
 `agent`'s header is `--- ▸ Running <task>` and a phase's `--- ▸ <Title>`,
-with the heading glyph a task's own sections leave out. Only `emoji` puts
-an emoji in a title: on Buildkite and GitHub Actions alike it puts a
-phase's own emoji after the glyph (`▸ 🔨 Build`, `▸ Setup` for one
-without) and leads a task's own section with its icon
-(`🚀 Runner metadata`), and on Buildkite it
+with the heading glyph a task's own sections leave out. `emoji`, and any
+preset but `agent` under a theme with `show_icons`, puts an emoji in a
+title: on Buildkite and GitHub Actions alike a phase's own emoji after the
+glyph (`▸ 🔨 Build`, `▸ Setup` for one without) and a task's own section's
+icon before its title (`🚀 Runner metadata`). On Buildkite `emoji` also
 leads its header with the Aspect logo, `:aspect:`, the one shortcode a
 built-in preset prints, as the logo has no Unicode emoji.
 `CONSOLE_TEMPLATE_PRESETS`, loaded from `@aspect//feature/console.axl` next
 to `Console`, holds every built-in preset's templates, preset name to slot
 to template, read-only.
 Assign one to `templates` to take that part of a preset alone. `emoji`'s
-phase titles on Buildkite, every other line `full`'s:
+Buildkite header, `--- :aspect: Running <task>`, every other line
+`full`'s:
 
 ```python
 load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
@@ -717,19 +718,36 @@ load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
 def config(ctx):
     if ctx.std.env.var("BUILDKITE"):
         ctx.features[Console].args.templates = {
-            "phase": CONSOLE_TEMPLATE_PRESETS["emoji"]["phase"],
+            "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
         }
 ```
 
-Copying the `header` slot the same way gives the header `emoji`'s
-Buildkite title, `--- :aspect: Running <task>`. The recipes assume
-Buildkite's sections are on: with `buildkite_groups = False`, a copied
-phase's heading takes its emoji (`▸ 🔨 Build`), and a copied header is
-`▸ 🎬 Running <task>`. Setting
-`ctx.features[Console].args.template_preset = "emoji"` under the same
-condition takes all of `emoji` there instead. Neither reaches a task with
-its own `task_presets` entry, nor a pinned one; `templates` also skip a
-task on the preset it declares, which `template_preset` replaces.
+The recipe assumes Buildkite's sections are on: with
+`buildkite_groups = False`, a copied header is `▸ 🎬 Running <task>`.
+`emoji`'s other slots are `full`'s, but for its tips: a phase's emoji and
+a section's icon show where the console shows icons, which a template
+doesn't change; a theme's `show_icons` turns them on under `full` (see
+`docs/themes.md`). So `emoji`'s look on Buildkite, under `full`, is
+`show_icons` and `emoji`'s header and tip:
+
+```python
+load("@aspect//feature/console.axl", "Console", "CONSOLE_TEMPLATE_PRESETS")
+
+def config(ctx):
+    if ctx.std.env.var("BUILDKITE"):
+        ctx.theme.select(show_icons = True)
+        ctx.features[Console].args.templates = {
+            "header": CONSOLE_TEMPLATE_PRESETS["emoji"]["header"],
+            "tip": CONSOLE_TEMPLATE_PRESETS["emoji"]["tip"],
+        }
+```
+
+Setting `ctx.features[Console].args.template_preset = "emoji"` under the
+same condition takes all of `emoji` there instead. The templates reach
+neither a task with its own `task_presets` entry nor a pinned one;
+`templates` also skip a task on the preset it declares, which
+`template_preset` replaces. `show_icons` applies to every task but an
+`agent` one.
 
 **Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
 dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
