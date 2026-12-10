@@ -242,6 +242,8 @@ value has one warning.
 | `progress` | the CLI's own progress bars |
 | `prompt` | interactive questions |
 | `marker`, `scrollbar`, `border` | the full-screen console's peek marker and current match, scrollbar thumb, and boxes |
+| `prompt.border` | the full-screen console's prompt box, and the `?` keys list drawn in the same box: `@muted` |
+| `hint.key` | the keys in a full-screen keys row (`Enter` of `Enter run`, `^R` of `^R search`), their words staying `muted`: `@muted` |
 | `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every theme, so it reads as a bar on any background |
 | `active` | a toggle that is on, the current search match (reverse, without bold) |
 | `chosen` | the shown tab and the chosen row of a list (History, Workspaces, Failures): a blue-grey background, the text in its own colours; reverse where no background colour can be drawn |
@@ -345,6 +347,7 @@ next to its colours:
 |---|---|---|---|
 | `icons` | `task` | 🎬 | the task's header, after its `▸` (`▸ 🎬 Running <task>`), and `emoji`'s Buildkite header title in place of `:aspect:` (`--- 🎄 Running <task>`) |
 | `icons` | `lint`, `release`, `dependency`, `fix`, `reproduce` | 🧹, 📦, 📐, 🛠️, 🔁 | the icon a task's own line leads with (`ctx.console.icon`): the linters that ran, a release's details, a dependency added, the commands that fix what failed, the commands that reproduce the run |
+| `icons` | `day` | none | the full-screen console's day dividers, before the date (`── ☀ Wed Dec 9 ──`), whatever `show_icons` says |
 | `icons` | `phase.<id>`, such as `phase.setup`, `phase.build`, `phase.test` | the phase's own emoji (`Phase(emoji = …)`: 🔧 Setup, 🔨 Build, 🧪 Test) | the phase whose id is `<id>`, and a retry of it (`build_retry_2`) that has no icon of its own: its heading and log group title, and its row in the verdict's phase breakdown |
 | `marks` | `passed`, `flagged`, `failed`, `cancelled` | `✓`, `✓` (the passed mark), `✗`, `■` | the verdict line, the outcome's log group title (`+++ ✓ Passed` on Buildkite), `ctx.console.mark` and `theme.mark`, and the lines that use them: a finding, gazelle's clean line, the failure summary, `aspect history info` and the full-screen console. Not in a run a coding agent starts, nor under the `agent` layout: they keep `✓`, `✗` and `■`, which an agent reads |
 | `show_icons` | | `false` | `true` shows the icons under every console layout but `agent`, not only `emoji`; not in a run a coding agent starts. Also a setting (`theme.show_icons`, `select(show_icons = …)`), which overrides the theme's |
@@ -464,6 +467,7 @@ writes no SGR, so `True` gives `""` too.
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
 | `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons` |
 | `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
+| `icon(name)` | the named icon (`task`, `lint`, ..., `day`), unstyled: the theme's, `""` where it hides one, else the built-in, `""` for `day`; whether it shows is the caller's (`ctx.console.icon` follows the layout and `show_icons`); an unknown name fails |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |
 

@@ -232,7 +232,7 @@ after its `▸` where icons show), `lint` (🧹, the linters that ran),
 `release`
 (📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
 commands that fix what failed), `reproduce` (🔁, commands that reproduce
-the run); an unknown name fails. `ctx.console.mark(verdict)` is the
+the run), `day` (none unless a theme sets one); an unknown name fails. `ctx.console.mark(verdict)` is the
 verdict's glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled`
 `■`) in its `verdict.*` role, the same under every preset; `theme.mark`
 (`@std//theme.axl`) is the glyph unstyled. A theme may draw its own

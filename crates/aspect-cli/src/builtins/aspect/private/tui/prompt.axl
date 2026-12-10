@@ -1,9 +1,9 @@
 """The TUI's prompt: `⬢ aspect` and the line typed after it, in a rounded
-box at the foot of the TUI's screen, under the main pane (pane.axl, which
-draws it: `prompt_rows`), the box's top border naming where commands run
-(`place`); under it, the notice (`notice`) and the keys row with the
-last note at its right end (`keys_row`). A command typed runs as a child
-run (`child.axl`).
+box at the foot of the TUI's screen (drawn in `prompt.border`), under the
+main pane (pane.axl, which draws it: `prompt_rows`), the box's top border
+naming where commands run (`place`); under it, the notice (`notice`) and
+the keys row with the last note at its right end (`keys_row`). A
+command typed runs as a child run (`child.axl`).
 
 Idle, the prompt has the keys (`prompt_key`): Enter runs the line (`aspect`
 before it may be left out; `exit` or `quit` leaves; `history` opens
@@ -635,9 +635,10 @@ def _styled(parts: list, cols: int) -> str:
 
 def _boxed(content: str, cols: int) -> str:
     """A row of the prompt's box: `content` (drawn, `cols - 4` cells or
-    fewer) between its muted sides, padded to the box's width."""
+    fewer) between its sides (`prompt.border`), padded to the box's
+    width."""
     pad = max(0, cols - 4 - text_width(_plain(content)))
-    return _c("muted") + "│" + _RESET + " " + content + _RESET + " " * pad + " " + _c("muted") + "│" + _RESET
+    return _c("prompt.border") + "│" + _RESET + " " + content + _RESET + " " * pad + " " + _c("prompt.border") + "│" + _RESET
 
 def _plain(text: str) -> str:
     return term_text.plain(text)
@@ -763,10 +764,10 @@ def _top_border(state: dict, cols: int) -> str:
     label = (" " + text + " ") if text else ""
     fill = max(0, cols - 3 - text_width(label))
     drawn = (_c("warning") if away else _c("muted")) + label + _RESET if label else ""
-    return _c("muted") + "╭" + "─" * fill + _RESET + drawn + _c("muted") + "─╮" + _RESET
+    return _c("prompt.border") + "╭" + "─" * fill + _RESET + drawn + _c("prompt.border") + "─╮" + _RESET
 
 def _bottom_border(cols: int) -> str:
-    return _c("muted") + "╰" + "─" * max(0, cols - 2) + "╯" + _RESET
+    return _c("prompt.border") + "╰" + "─" * max(0, cols - 2) + "╯" + _RESET
 
 # How many rows the box's line grows to, wrapped.
 _LINE_ROWS = 5
@@ -850,7 +851,8 @@ def _question_mark_types(state: dict) -> bool:
 def keys_row(state: dict, cols: int) -> str:
     """The keys row under the box and its notice: the keys for what has
     them (`foot_keys`, as many as fit, and `? keys` but where `?` types a
-    character, `_question_mark_types`), the note at its
+    character, `_question_mark_types`; each key in `hint.key`, its words
+    muted, `key_parts`), the note at its
     right end (`foot_note`), cut to leave the keys their narrowest whole
     beside its shortest form (`ranked_min_width`, `note_room`: `stopping`
     after ^C); a warning only those the row never drops and
@@ -865,7 +867,7 @@ def keys_row(state: dict, cols: int) -> str:
     tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning")
     room = max(0, cols - text_width(tag))
     keys = tui_runs_list.fit_ranked(parts, room, with_help).rstrip(" ")
-    return _styled([(_c("muted"), fit(keys, room)), (_c(role) if role else "", tag)], cols)
+    return _styled(tui_runs_list.key_parts(fit(keys, room)) + [(_c(role) if role else "", tag)], cols)
 
 def keys_screen(state: dict, cols: int, rows: int) -> list:
     """The keys' list (`?`, `PROMPT_HELP`, named as this machine's keyboard
@@ -887,7 +889,7 @@ def keys_screen(state: dict, cols: int, rows: int) -> list:
     shown = listed[top:top + height]
     if len(listed) - top > height:
         shown = shown[:-1] + [_styled([(_c("muted"), " … %d more: ↓" % (len(listed) - top - height + 1))], cols - 4)]
-    head = _c("muted") + "╭─ " + _RESET + _c("strong") + "Keys" + _RESET + " " + _c("muted") + "─" * max(0, cols - 9) + "╮" + _RESET
+    head = _c("prompt.border") + "╭─ " + _RESET + _c("strong") + "Keys" + _RESET + " " + _c("prompt.border") + "─" * max(0, cols - 9) + "╮" + _RESET
     out = [head] + [_boxed(r, cols) for r in shown] + [_boxed("", cols)] * (height - len(shown)) + [_bottom_border(cols)]
 
     # The keys row, the last note at its right end (a copy's), as the
@@ -897,7 +899,7 @@ def keys_screen(state: dict, cols: int, rows: int) -> list:
     floor = tui_runs_list.help_floor(keys, cols, note if role != "muted" else "", short, role == "warning")
     tag = tui_runs_list.fit_note(note, max(0, cols - floor), short, role == "warning") if role != "muted" else ""
     hint = tui_runs_list.help_hint(keys, cols - text_width(tag))
-    return out + [_styled([(_c("muted"), fit(hint, cols - text_width(tag))), (_c(role) if tag else "", tag)], cols)]
+    return out + [_styled(tui_runs_list.key_parts(fit(hint, cols - text_width(tag))) + [(_c(role) if tag else "", tag)], cols)]
 
 def prompt_rows(state: dict, cols: int) -> list:
     """The prompt's rows, redrawn every frame at the foot of the main

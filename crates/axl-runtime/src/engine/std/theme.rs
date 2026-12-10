@@ -320,6 +320,38 @@ fn theme_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// The named icon `name` (`task`, `lint`, `release`, `dependency`,
+    /// `fix`, `reproduce` or `day`), unstyled: the run's theme's `icons`
+    /// entry, else the built-in one ([`crate::console::theme_icon`]), `""`
+    /// where the theme hides it or there is none (`day`'s default). A task
+    /// whose console lays out as `agent` gets the built-in ones whatever the
+    /// theme, as with `mark`. Whether and where it shows is the caller's:
+    /// `ctx.console.icon` is the one that follows the console's layout and
+    /// `show_icons`. Any other name fails, naming the near miss.
+    fn icon<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] name: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<String> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let icon = if env.builtin_marks.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::console::ICONS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, glyph)| glyph.to_string())
+        } else {
+            crate::console::theme_icon(env.theme.get().theme(), name).map(str::to_owned)
+        };
+        icon.ok_or_else(|| {
+            let names = crate::console::ICONS.map(|(n, _)| n);
+            anyhow::anyhow!(
+                "theme.icon: unknown icon {name:?}{} (known: {})",
+                crate::suggest::did_you_mean(name, names),
+                names.join(", ")
+            )
+        })
+    }
+
     /// The SGR reset, `"\x1b[0m"`.
     #[starlark(attribute)]
     fn reset<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<&'static str> {
@@ -474,7 +506,7 @@ def config(ctx):
     ctx.theme.define("festive", {
         "extends": "aspect-dark",
         "show_icons": True,
-        "icons": {"phase.build": "🧸"},
+        "icons": {"phase.build": "🧸", "day": "☀", "fix": ""},
         "marks": {"passed": "🎄", "flagged": "🔔", "failed": "🪨", "cancelled": "⛄"},
     })
     ctx.theme.select(name = "festive")
@@ -528,6 +560,48 @@ def _impl(ctx):
         let colour = ("CLICOLOR_FORCE", "1");
         check_festive(&body(r#""🪨", "🪨", True"#), &[colour]);
         check_festive(&body(r#""✗", "", False"#), &[colour, ("CLAUDECODE", "1")]);
+    }
+
+    /// `theme.icon` is the run's theme's icon where it sets one (`""` where
+    /// it hides one), else the built-in one, `""` for `day`; a coding
+    /// agent's run gets the built-in ones; an unknown name fails, naming the
+    /// near miss.
+    #[test]
+    fn icon_follows_the_themes_icons() {
+        check(
+            r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.icon(n) for n in ["day", "lint", "fix", "task"]]
+    want = ["", "🧹", "🛠️", "🎬"]"#,
+            false,
+            DARK_CI,
+        );
+        let body = |want: &str| {
+            format!(
+                r#"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    got = [theme.icon(n) for n in ["day", "lint", "fix"]]
+    want = [{want}]"#
+            )
+        };
+        let colour = ("CLICOLOR_FORCE", "1");
+        check_festive(&body(r#""☀", "🧹", """#), &[colour]);
+        check_festive(&body(r#""", "🧹", "🛠️""#), &[colour, ("CLAUDECODE", "1")]);
+        let result = crate::test::eval(
+            "load(\"@std//theme.axl\", \"theme\")\n\ndef _impl(ctx):\n    return theme.icon(\"lnt\")\n\ncheck = task(implementation = _impl)\n",
+        )
+        .with_loader()
+        .with_host_env(false, false, DARK_CI)
+        .run_task(0);
+        let err = format!("{:?}", result.unwrap_err());
+        assert!(
+            err.contains(r#"theme.icon: unknown icon "lnt"; did you mean "lint"?"#),
+            "{err}"
+        );
     }
 
     /// `testonly_pin` pins a theme the test defines (`themes`), and fails,

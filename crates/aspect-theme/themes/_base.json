@@ -37,6 +37,8 @@
     "verdict.cancelled": "@warning",
     "verdict.verb": "@highlight",
     "border": "@subtle",
+    "prompt.border": "@muted",
+    "hint.key": "@muted",
     "scrollbar": "@accent",
     "active": { "reverse": true },
     "header": "@strong",

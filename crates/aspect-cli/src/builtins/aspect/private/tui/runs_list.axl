@@ -14,7 +14,8 @@ While another run is shown, the run going here waits aside (`aside`), and
 what it sends goes there (`child.axl`'s `pump_child`).
 
 It also holds what every screen's keys row shares: fitting its labels and
-its note (`fit_ranked`, `fit_note`) and naming keys as this machine's
+its note (`fit_ranked`, `fit_note`), drawing its keys in `hint.key` and
+the rest muted (`key_parts`) and naming keys as this machine's
 keyboard does (`key_names`, `help_keys`: Fn with the arrows on a Mac,
 `on_mac`; over SSH, where the keyboard is unknown, a PC's in the row and
 both in `?`).
@@ -491,6 +492,48 @@ def _help_hints(hint: str) -> list:
     """`hint`'s forms, longest first: whole, `_HELP_HINT_MIDDLE`,
     `HELP_HINT_SHORT`."""
     return [hint, _HELP_HINT_MIDDLE, HELP_HINT_SHORT]
+
+def _names_key(word: str) -> bool:
+    """Whether a keys row's word names a key (`Enter`, `^R`, `↑↓`, `fn↑↓`,
+    `n`) rather than says what it does (`run`, `older/newer`, a word cut to
+    `rec…`): a verb is two or more lowercase letters, `/` and `…`."""
+    if len(word) < 2:
+        return word != ""
+    return not all([c.islower() or c in "/…" for c in word.elems()])
+
+def key_parts(text: str) -> list:
+    """A keys row's text (its labels as fitted, `fit_ranked`, a hint) as
+    `(style, text)` parts: each label's leading words that name keys
+    (`_names_key`: `Enter` of `Enter run`, `n N` of `n N next/prev
+    match`) in `hint.key`, the rest muted. Where `hint.key` draws as
+    `muted` does (the default), one muted part, so the row is drawn as a
+    muted row always was."""
+    muted = _c("muted")
+    key = _c("hint.key")
+    if key == muted:
+        return [(muted, text)]
+    parts = []
+    for i, label in enumerate(text.split(" · ")):
+        lead = label[:len(label) - len(label.lstrip(" "))]
+        words = label[len(lead):].split(" ")
+        n = 0
+        for word in words:
+            if not _names_key(word):
+                break
+            n += 1
+        keys = " ".join(words[:n])
+        for style, piece in [(muted, (" · " if i else "") + lead), (key, keys), (muted, label[len(lead) + len(keys):])]:
+            if not piece:
+                continue
+            if parts and parts[-1][0] == style:
+                parts[-1] = (style, parts[-1][1] + piece)
+            else:
+                parts.append((style, piece))
+    return parts
+
+def paint_keys(text: str) -> str:
+    """A keys row's text drawn in its parts' styles (`key_parts`)."""
+    return "".join([style + piece + _RESET for style, piece in key_parts(text)])
 
 def help_hint(hint: str, cols: int) -> str:
     """A `?` list's keys row, `hint` (` ↑↓ … scroll · any other key closes`),
@@ -1707,6 +1750,8 @@ tui_runs_list = namespace(
     show_past = show_past,
     set_text = set_text,
     status_text = _status_text,
+    key_parts = key_parts,
+    paint_keys = paint_keys,
     ended_status = ended_status,
     table_rows = table_rows,
     header_away = header_away,

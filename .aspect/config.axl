@@ -100,7 +100,7 @@ load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
 load("@aspect//private/tui/actions_test.axl", "tui_actions_tests")
-load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests")
+load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests", "tui_theme_roles_tests")
 load("@aspect//private/tui/render_test.axl", "tui_tests")
 load("@aspect//private/tui/runs_list_test.axl", "theme_marks_agent_tests", "theme_marks_tests", "tui_runs_tests")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
@@ -688,6 +688,11 @@ def config(ctx: ConfigContext):
     # The TUI's prompt: its line editor, recall, search and the disabled prompt.
     # Run with: aspect dev test-tui-prompt
     ctx.tasks.add(tui_prompt_tests)
+
+    # The TUI's theme roles (the prompt's box, the keys rows) and the day
+    # dividers' icon, under each built-in theme and one of the suite's own.
+    # Run with: aspect dev test-tui-theme-roles
+    ctx.tasks.add(tui_theme_roles_tests)
 
     # aspect_endpoint_auth.axl: host parsing, suffix matching, credential gate.
     # Run with: aspect dev test-aspect-endpoint-auth
