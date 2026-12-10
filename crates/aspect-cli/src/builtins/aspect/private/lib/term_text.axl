@@ -315,6 +315,16 @@ def _counts(template: str, args) -> str:
     values = args if type(args) == "tuple" else (args,)
     return template.replace("%d", "%s") % tuple([_thousands(v) if type(v) == "int" else v for v in values])
 
+def tinted_count(text: str, n: int, role: str, color: bool = True) -> str:
+    """`text`, the words of a count of `n` (`3 built`), as the TUI's
+    Targets and Tests rows and the failure summary's counts draw it: in
+    `role` where `n` is not 0, `role` is not empty and `color`, else plain.
+    What went well is `success`, what failed `error` and a flaky test
+    `warning`. A role the theme draws as nothing (`mono`) leaves `text`
+    plain, with no reset."""
+    sgr = _c(role) if n and role and color else ""
+    return sgr + text + _RESET if sgr else text
+
 def _thousands(n: int) -> str:
     """`n` with commas between its thousands, as Bazel writes its counts."""
     digits = str(n)
@@ -369,6 +379,7 @@ term_text = namespace(
     tenths = _tenths,
     text_width = text_width,
     thousands = _thousands,
+    tinted_count = tinted_count,
     widths = _widths,
     wrap_line = wrap_line,
     wrap_words = wrap_words,

@@ -14,6 +14,7 @@ load("./term_text.axl", "term_text")
 _c = term_text.c
 _counts = term_text.counts
 _tenths = term_text.tenths
+_tinted_count = term_text.tinted_count
 _RESET = term_text.RESET
 _text_width = term_text.text_width
 _wrap_line = term_text.wrap_line
@@ -181,26 +182,27 @@ def _cancelled(state: dict) -> bool:
     replay sets)."""
     return bool(state.get("cancelling") or state.get("cancelled"))
 
-def summary_counts(state: dict) -> str:
+def summary_counts(state: dict, color: bool = False) -> str:
     """The failure summary's counts: targets built, failed and blocked,
     tests passed, failed, flaky and skipped, after `interrupted · ` where
     the build was cut short or the task cancelled before it returned
-    (between its builds too)."""
+    (between its builds too). With `color`, each count is tinted as the
+    TUI's Targets and Tests rows tint it (`tinted_count`)."""
     c = state["counts"]
     built_n, targets_failed, targets_blocked = target_counts(state)
     inv = state.get("inv") or {}
     interrupted = _build_outcome(inv) == "interrupted" or _cancelled(state)
-    return _counts("%s%d built, %d failed%s · %d %s passed, %d failed%s%s", (
+    tint = lambda text, n, role: _tinted_count(_counts(text, n), n, role, color)
+    return "%s%s, %s%s · %s, %s%s%s" % (
         "interrupted · " if interrupted else "",
-        built_n,
-        targets_failed,
+        tint("%d built", built_n, "success"),
+        tint("%d failed", targets_failed, "error"),
         _counts(", %d blocked", targets_blocked) if targets_blocked else "",
-        c["tests_passed"],
-        "test" if c["tests_passed"] == 1 else "tests",
-        c["tests_failed"],
-        _counts(", %d flaky", c["tests_flaky"]) if c.get("tests_flaky") else "",
+        tint("%d " + ("test" if c["tests_passed"] == 1 else "tests") + " passed", c["tests_passed"], "success"),
+        tint("%d failed", c["tests_failed"], "error"),
+        (", " + tint("%d flaky", c["tests_flaky"], "warning")) if c.get("tests_flaky") else "",
         _counts(", %d skipped", c["tests_skipped"]) if c.get("tests_skipped") else "",
-    ))
+    )
 
 def quoted_rows(line: str, width: int) -> list:
     """`line` as the summary quotes it in `width` cells: its tabs spaces to
@@ -676,7 +678,8 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
     Bazel's other errors, `… and N more failures · aspect history info
     <id>` (`history_command`'s, `history_command(std)` gives `open` on a
-    terminal); then the counts and Bazel's raw log (`log_path`, unless not
+    terminal); then the counts (`summary_counts`, tinted on a terminal as
+    the TUI's are) and Bazel's raw log (`log_path`, unless not
     `log_named`: `build.output_log_kept` false, a temp log removed when the
     task ends). A `task_id` of `""`, a run the history keeps no entry of
     (`ctx.std.history.entry()`), names no command. Where the
@@ -772,7 +775,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     if froms_not_kept:
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
     raw = (" · Bazel's raw log: " + log_path) if log_path and log_named else ""
-    out.append(summary_counts(state) + raw)
+    out.append(summary_counts(state, tty) + raw)
     return [linked(l) for l in out] if linked else out
 
 failures = namespace(

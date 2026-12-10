@@ -81,6 +81,7 @@ _slowest_title = tui_actions.slowest_title
 _count_rows = tui_actions.count_rows
 _test_progress = tui_actions.test_progress
 _tests_cached_text = tui_actions.tests_cached_text
+_tinted_count = term_text.tinted_count
 _tests_text = tui_actions.tests_text
 _output_row = tui_log.output_row
 _FILTER_TITLES = tui_log.FILTER_TITLES
@@ -600,9 +601,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
     c = view["counts"]
     built_n, targets_failed, targets_blocked = _target_counts(view)
 
-    # What went well green and what failed red, where they count any.
-    built = (_c("success") + _counts("%d built", built_n) + _RESET) if built_n else _counts("%d built", built_n)
-    failed = (_c("error") + _counts("%d failed", targets_failed) + _RESET) if targets_failed else _counts("%d failed", targets_failed)
+    built = _tinted_count(_counts("%d built", built_n), built_n, "success")
+    failed = _tinted_count(_counts("%d failed", targets_failed), targets_failed, "error")
     blocked_text_ = (_counts(", %d blocked", targets_blocked)) if targets_blocked else ""
     summary = [
         _counts("Targets  %d analyzed", c["configured"]),

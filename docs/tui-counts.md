@@ -528,7 +528,11 @@ land here. What the collector's caps left out is counted on a line of its own.
 
 `built` is each target whose `TargetComplete` succeeded; `failed` each label
 with an entry that is no test's; `blocked` the blocked targets;
-the tests' counts are the Tests row's (`summary_counts`). It starts with
+the tests' counts are the Tests row's (`summary_counts`). On a terminal each
+count is tinted as the TUI's Targets and Tests rows tint it, through the same
+function (`term_text.tinted_count`): a non-zero built or passed count in
+`success`, failed in `error`, flaky in `warning`; zeros, blocked and skipped
+plain. With colour off the line is plain. It starts with
 `interrupted · ` where `BuildFinished` says `INTERRUPTED` or the task was
 cancelled. The raw log is named when it is kept (`build.output_log_kept`): always in
 the history; for a task that keeps none, in a temp folder kept when the build
@@ -727,6 +731,7 @@ mapping` is listed, the mark after it.
 | `aspect dev test-failure-replay` (`feature/failure_replay_test.axl`) | Every recorded failure through the summary and the Failures tab, against its golden; the counts and the parts' sum |
 | `aspect dev test-failures` (`private/lib/failures_test.axl`) | One synthetic case per record, tie and entry rule |
 | `aspect dev test-tui-actions` (`private/tui/actions_test.axl`) | The split, the evaluated count (`build_progress`, `evaluated_count`), the parts and evaluated only, the hit rate, the bar, the Targets rows and the `?` overlay, against real Bazel 9.3.3 builds' `BuildMetrics` (`_REAL`) and live event sequences; every row as wide as the screen from 40 to 200 columns |
+| `aspect dev test-counts-tint` (`private/tui/actions_test.axl`) | The counts' tint, under a pinned theme: the failure summary's counts line and the TUI's Tests and Targets rows alike, zeros plain, and plain with colour off |
 | `aspect dev test-tui` (`private/tui/render_test.axl`) | Layout, keys and golden frames (`crates/aspect-cli/tests/testdata/tui`) |
 | `aspect dev test-tui-runs` (`private/tui/runs_list_test.axl`) | The bridge's messages into a run, and a run read back from what it sent equal to it live |
 | `aspect dev test-bazel-console`, `cargo test -p axl-runtime`, `cargo test -p bazel` | The capture's `--show_progress_rate_limit=0.2` after the user's flags, none for a console shown as Bazel wrote it, and plain lines paced to the user's rate |
