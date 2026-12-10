@@ -594,7 +594,7 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
 /// GitHub draws its own triangle before every log group, so on GitHub
 /// Actions with `github_groups` no preset leads a group's title with `▸`: a
 /// collapsed phase's group is titled by the phase alone (`::group::Setup`),
-/// under `emoji` led by its emoji (`::group::🔨 Work`). What GitHub shows in
+/// under `emoji` led by its emoji (`::group::🔧 Setup`, `::group::🔨 Work`). What GitHub shows in
 /// view keeps the glyph: a phase shown expanded (`▸ Bazel`), and every
 /// phase without `github_groups` (`▸ Setup`).
 #[test]
@@ -603,7 +603,12 @@ fn github_actions_group_titles_leave_the_glyph_to_github() {
     for preset in ["full", "emoji", "compact", "agent"] {
         let flag = format!("--console:template-preset={preset}");
         let (_, lines) = github_groups(&["groups", "--console:github-groups", &flag], github);
-        for title in ["::group::Setup", "::group::Work"] {
+        let setup = if preset == "emoji" {
+            "::group::🔧 Setup"
+        } else {
+            "::group::Setup"
+        };
+        for title in [setup, "::group::Work"] {
             assert!(lines.iter().any(|l| l == title), "{preset}: {lines:?}");
         }
         assert!(

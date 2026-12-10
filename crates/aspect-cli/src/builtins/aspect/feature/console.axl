@@ -82,15 +82,15 @@ terminal lines, with no emoji or shortcode unless a theme sets `show_icons`
 a phase's heading `▸ <Title>` (its title alone, `<Title>`, as a GitHub
 Actions group's), a task's own section's title alone, and the
 outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so on
-Buildkite a phase stands out from the sections in it. `emoji` takes the same outcome; on
-Buildkite and GitHub Actions alike it puts a phase's own emoji before its
-title, after the glyph where there is one, and leads a task's own section
-with its icon (`▸ 🔨 Build`, `▸ <Title>` for a phase without one, `🔨 Build`
-and `<Title>` on GitHub Actions, `🚀 Runner metadata` for a section with
-an icon), and on Buildkite it leads its header with the Aspect logo
-(`--- :aspect: Running <task>`), which has no Unicode emoji. No built-in
-preset marks a verdict with anything but `✓` (passed or
-flagged), `✗` (failed) or `■` (cancelled). A phase's first update is no
+Buildkite a phase stands out from the sections in it. `emoji` takes the
+same outcome; on Buildkite and GitHub Actions alike it puts a phase's own
+emoji before its title, after the glyph where there is one, and leads a
+task's own section with its icon (`▸ 🔨 Build`, `▸ <Title>` for a phase
+without one, `🔨 Build` and `<Title>` on GitHub Actions, `🚀 Runner
+metadata` for a section with an icon), and on Buildkite it leads its
+header with the Aspect logo (`--- :aspect: Running <task>`), which has no
+Unicode emoji. No built-in preset marks a verdict with anything but
+`✓` (passed or flagged), `✗` (failed) or `■` (cancelled). A phase's first update is no
 part of its title: it is the phase's first progress line, inside the group. On
 a terminal too, no built-in preset puts it in a phase's heading: it is a
 line of its own under it, as every later update is. `compact` and `agent`
@@ -221,8 +221,8 @@ Its parts take the theme's `task`, `task.label`, `phase`, `phase.title`,
 phase, breakdown and tip lines (`▸ 🎬 Running`, `▸ 🔨 Build`, `▸ Work` for
 a phase without one, `✗ Failed … · 🔨 Build 1.0s`). In its CI log group
 titles, a phase with an emoji takes it after the glyph on Buildkite
-(`▸ 🔨 Build`) and before its title on GitHub Actions (`🔨 Build`), and a task's own section leads
-with its icon; on Buildkite its header leads with `:aspect:`.
+(`▸ 🔨 Build`) and before its title on GitHub Actions (`🔨 Build`), and a
+task's own section leads with its icon; on Buildkite its header leads with `:aspect:`.
 
 A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
