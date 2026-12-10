@@ -464,7 +464,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
 
             match matches.subcommand_name() {
                 Some(cmd::VERSION_COMMAND) => {
+                    // Integrations parse the first line as a bare version.
                     outln!("{}", cargo_pkg_display_version());
+                    if let Ok(v) = std::env::var("ASPECT_LAUNCHER_VERSION") {
+                        outln!("aspect launcher {v}");
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some(cmd::HELP_COMMAND) => {
