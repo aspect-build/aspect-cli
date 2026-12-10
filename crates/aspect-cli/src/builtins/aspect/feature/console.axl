@@ -72,17 +72,17 @@ lines land in the section still open, the previous phase's; on GitHub
 Actions the open group ends first. A template tells a title from a terminal
 line by `buildkite` (Buildkite sections open) and `group_title` (this line
 titles a log group, on Buildkite or GitHub Actions), and a GitHub Actions
-group's title by `github_group`, as the built-in presets do: GitHub draws
-its own triangle before every group, so they leave the heading glyph out
-of a phase's title there (`::group::Setup`).
+group's title by `github_group_title`, as the built-in presets do: GitHub
+draws its own triangle before every group, so they leave the heading glyph
+out of a phase's title there (`::group::Setup`).
 
 `full`, `compact` and `agent` title their log groups alike, whatever their
 terminal lines, with no emoji or shortcode unless a theme sets `show_icons`
 (never under `agent`): the header `▸ Running <task>`,
 a phase's heading `▸ <Title>` (its title alone, `<Title>`, as a GitHub
 Actions group's), a task's own section's title alone, and the
-outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so a phase
-stands out from the sections in it. `emoji` takes the same outcome; on
+outcome, `✓ Passed` or `✗ Failed`. A section has no glyph, so on
+Buildkite a phase stands out from the sections in it. `emoji` takes the same outcome; on
 Buildkite and GitHub Actions alike it puts a phase's own emoji before its
 title, after the glyph where there is one, and leads a task's own section
 with its icon (`▸ 🔨 Build`, `▸ <Title>` for a phase without one, `🔨 Build`
@@ -170,8 +170,8 @@ anywhere else.
 
 On GitHub Actions, with `github_groups`, a phase that shows collapsed opens a
 log group titled by its `phase` line rendered with `group_title` and
-`github_group` true, its ANSI escapes dropped, and a task's own section one
-titled by its `section` line. A phase's title there has no `▸`, as GitHub
+`github_group_title` true, its ANSI escapes dropped, and a task's own section
+one titled by its `section` line. A phase's title there has no `▸`, as GitHub
 draws its own triangle before every group; a phase that prints in view keeps
 it, as does the task's recorded output, which `aspect history info` replays
 in view.
@@ -623,7 +623,7 @@ Console = feature(
                           "its body printed under it; a blank " +
                           "render hides the tip. Every slot also gets `buildkite` (whether Buildkite groups open, so false " +
                           "under `buildkite_groups = False`), `group_title` (whether the line titles a log " +
-                          "group, on Buildkite or GitHub Actions), `github_group` (whether the line titles a GitHub " +
+                          "group, on Buildkite or GitHub Actions), `github_group_title` (whether the line titles a GitHub " +
                           "Actions group, before which GitHub draws its own triangle, so the built-in " +
                           "presets leave the `▸` out of a phase's), `task` (`kind`, `group`, " +
                           "`name`, `path`), `marks` (each verdict's mark by `passed`, `flagged`, `failed`, " +

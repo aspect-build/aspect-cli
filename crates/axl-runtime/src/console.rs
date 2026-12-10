@@ -93,9 +93,9 @@ use crate::suggest;
 /// `buildkite_groups = False`), `group_title` (bool: whether this line titles
 /// a log group: every `header`, `phase`, `outcome` and `section` line where
 /// Buildkite sections open, and the `phase` or `section` line that opens a
-/// GitHub Actions group), `github_group` (bool: whether this line is the
-/// title of a GitHub Actions group, `::group::<title>`, before which GitHub
-/// draws its own disclosure triangle, so a built-in layout leaves the
+/// GitHub Actions group), `github_group_title` (bool: whether this line is
+/// the title of a GitHub Actions group, `::group::<title>`, before which
+/// GitHub draws its own disclosure triangle, so a built-in layout leaves the
 /// heading glyph out of a phase's), `task` (`kind`, `group`, `name`, `path`),
 /// `marks` (each verdict's mark, `passed`, `flagged`, `failed` and
 /// `cancelled`: `✓`, `✓`, `✗` and `■`, or the theme's `marks`) and
@@ -536,15 +536,15 @@ macro_rules! phase_icon {
 
 /// A phase's group title (see [`task_heading`]): its heading, `▸ <title>`,
 /// or nothing for a phase without a title, so it opens no group. A GitHub
-/// Actions group's title (`github_group`) leaves the glyph out, as GitHub
-/// draws its own disclosure triangle before every group: `<title>`, or
+/// Actions group's title (`github_group_title`) leaves the glyph out, as
+/// GitHub draws its own disclosure triangle before every group: `<title>`, or
 /// `🔨 <title>` where the console shows icons. A phase's first update is no
 /// part of it: it is the phase's first progress line, inside the group,
 /// rather than its name.
 macro_rules! group_phase {
     () => {
         concat!(
-            "{% if title %}{% if github_group %}",
+            "{% if title %}{% if github_group_title %}",
             phase_icon!(),
             phase_title!(),
             "{% else %}",
@@ -1508,12 +1508,13 @@ impl Console {
     ///   `---` (folded) or `+++` (shown) section titled by the rendered slot.
     /// - Where GitHub Actions groups open ([`Console::github_groups`]): the
     ///   open group ends; a folded one opens `::group::<title>`, the slot
-    ///   rendered with `group_title` and `github_group` true and its ANSI
-    ///   escapes dropped (GitHub prints them as they are in a title); a shown
-    ///   one, or one whose title renders blank, opens none, GitHub showing
-    ///   what is not in a group. The task's recorded output gets the title
-    ///   rendered with `github_group` false in the command's place, as a
-    ///   replay prints it in view, with no triangle of GitHub's before it.
+    ///   rendered with `group_title` and `github_group_title` true and its
+    ///   ANSI escapes dropped (GitHub prints them as they are in a title); a
+    ///   shown one, or one whose title renders blank, opens none, GitHub
+    ///   showing what is not in a group. The task's recorded output gets the
+    ///   title rendered with `github_group_title` false in the command's
+    ///   place, as a replay prints it in view, with no triangle of GitHub's
+    ///   before it.
     ///
     /// A phase whose title renders blank on Buildkite opens no section, so
     /// its lines land in the section still open, the previous phase's.
@@ -1545,12 +1546,12 @@ impl Console {
             end_github_group(&mut groups);
             return false;
         }
-        let plain_title = |github_group: bool| {
+        let plain_title = |github_group_title: bool| {
             let rendered = self.render(
                 slot,
                 minijinja::value::merge_maps([
                     context.clone(),
-                    minijinja::context! { group_title => true, github_group },
+                    minijinja::context! { group_title => true, github_group_title },
                 ]),
             );
             // GitHub prints a group title's escapes as they are.
@@ -1673,7 +1674,7 @@ impl Console {
         let context = minijinja::value::merge_maps([
             minijinja::context! {
                 group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
-                github_group => false,
+                github_group_title => false,
             },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
@@ -2146,14 +2147,14 @@ mod tests {
     }
 
     /// `context` as a slot renders for a GitHub Actions group title when
-    /// `github`, `group_title` and `github_group` set as the runtime sets
-    /// them there; as is for a Buildkite render, which takes `group_title`
+    /// `github`, `group_title` and `github_group_title` set as the runtime
+    /// sets them there; as is for a Buildkite render, which takes `group_title`
     /// from the console.
     fn with_group_title(context: JinjaValue, github: bool) -> JinjaValue {
         if github {
             minijinja::value::merge_maps([
                 context,
-                minijinja::context! { group_title => true, github_group => true },
+                minijinja::context! { group_title => true, github_group_title => true },
             ])
         } else {
             context
