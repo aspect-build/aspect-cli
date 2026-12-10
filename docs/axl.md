@@ -660,7 +660,9 @@ marks a verdict, all but `agent`, marks it `✓` (passed or flagged), `✗`
 (failed) or `■` (cancelled), the marks `ctx.console.mark` and `theme.mark`
 give (below).
 On a terminal or CI, `full`, `emoji` and `answer` print the banner
-(`Aspect CLI v<version>` and its docs link) first. Buildkite opens a section
+(`Aspect CLI v<version>` and its docs link) first; under a theme with
+`show_logo`, `full` and `emoji` print the theme's logo card in its place
+at the start of a run (see [themes](themes.md#the-card-as-the-banner)). Buildkite opens a section
 for each non-blank title unless `buildkite_groups = False`. GitHub Actions
 opens groups only with `github_groups`, and then only for a phase that shows
 collapsed and a section the task opens itself: a phase that shows expanded
@@ -832,7 +834,7 @@ def _impl(ctx: TaskContext):
 
 **§21 Settings.** A user's settings (`console.tui`, `console.editor`,
 `console.write_link_urls`, `theme.name`, `theme.appearance`,
-`theme.bazel_colors`, `theme.show_icons`, `theme.color_depth`,
+`theme.bazel_colors`, `theme.show_icons`, `theme.show_logo`, `theme.color_depth`,
 `theme.roles`, `themes`,
 `tips.silence`) live under `"settings"` in `~/.aspect/config.json`, which
 `aspect settings` writes; a repository's `.aspect/config.json` holds

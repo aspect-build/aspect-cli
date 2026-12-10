@@ -187,7 +187,10 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// role name), and the console's `icons` and `marks` the theme sets, by
     /// name, and its `show_icons`: none and false for a task whose console
     /// lays out as `agent`, which draws the built-in ones (as `theme.mark`
-    /// does).
+    /// does); and `show_logo`, the theme's `show_logo` after the settings
+    /// that override it (`theme.show_logo`, `ctx.theme.select`): whether
+    /// the console's banner is the logo card (`card`), false for a run a
+    /// coding agent starts.
     fn info<'v>(
         #[allow(unused)] this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -215,6 +218,7 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "icons": icons,
             "marks": marks,
             "show_icons": show_icons,
+            "show_logo": theme.show_logo,
         });
         Ok(eval.heap().alloc(info))
     }
@@ -247,6 +251,53 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "tagline": logo.tagline,
         });
         Ok(eval.heap().alloc(out))
+    }
+
+    /// The logo card, `cols` wide, as the console's banner and the
+    /// full-screen console's welcome card draw it: a row for each of the
+    /// art's rows (the theme's `logo`, else the Aspect mark), with
+    /// `Aspect CLI  v<version>` beside its name row, a theme's tagline beside
+    /// its first free row where it fits, and the docs and the source beside
+    /// its two link rows (`Docs    aspect.build/go/cli`) where the full card
+    /// fits, else `Docs · GitHub` beside the first; None where not even the
+    /// name and version fit beside the art. `version` is the CLI's own when
+    /// None. `stream` as for `sgr`. With `screen`, drawn for a full-screen
+    /// surface: links always OSC 8, the name bold and the links underlined
+    /// where no colour is drawn. Without it, lines as the banner prints
+    /// them: OSC 8 links only where the terminal is known to open them,
+    /// each URL written whole (`https://…`) where not, the docs URL in place
+    /// of `Docs · GitHub`, and a debug build saying so beside the art.
+    /// Rows are not padded to `cols`.
+    fn card<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] cols: i32,
+        #[starlark(require = named, default = NoneOr::None)] version: NoneOr<&str>,
+        #[starlark(require = named, default = false)] screen: bool,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let surface = match screen {
+            true => crate::banner::Surface::Screen,
+            false => crate::banner::Surface::Lines,
+        };
+        let colored = gated(env, stream)?;
+        let version = version
+            .into_option()
+            .unwrap_or(&env.cli_version)
+            .to_string();
+        let card = crate::banner::card(
+            &env.theme.get(),
+            colored,
+            surface,
+            cols.max(0) as usize,
+            &version,
+            !screen && aspect_telemetry::is_debug_build(),
+        );
+        Ok(match card {
+            Some(rows) => eval.heap().alloc(rows),
+            None => Value::new_none(),
+        })
     }
 
     /// Pin the run's theme to `name` (a family takes its `appearance`
@@ -655,6 +706,30 @@ def _impl(ctx):
     drawn = theme.logo(stream = True)
     got = [none, drawn["drawn"], theme.logo(stream = False)["drawn"], drawn["rows"], drawn["name_row"], drawn["link_rows"], drawn["tagline"]]
     want = [None, ["\x1b[38;5;196ma\x1b[0mb", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], ["ab", "cd", "ef", "gh"], 1, [0, 2], "hi"]"##,
+            false,
+            DARK_CI,
+        );
+    }
+
+    /// `theme.card` is the card `banner::card` lays out: None where even
+    /// the name and version do not fit beside the art, the CLI's own
+    /// version unless given one, plain where the stream takes no colour,
+    /// drawn for a full screen with `screen`, and a debug build marked in
+    /// lines alone.
+    #[test]
+    fn card_is_the_banners_card() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    plain = theme.card(80, version = "1.2.3", stream = False)
+    screen = theme.card(80, version = "1.2.3", screen = True, stream = False)
+    colored = theme.card(80, version = "1.2.3", stream = True)
+    got = [theme.card(30, version = "1.2.3"), len(plain), plain[0].rstrip(), "\x1b" in "".join(plain), "https://aspect.build/go/cli" in plain[2]]
+    got += ["\x1b]8;;" in screen[2], "\x1b[1m" in screen[0], "(debug build)" in screen[1], "\x1b[" in colored[0]]
+    got += [ctx.std.env.aspect_cli_version() in theme.card(80, stream = False)[0]]
+    want = [None, 4, "   ▗███▖     Aspect CLI  v1.2.3", False, True, True, True, False, True, True]"##,
             false,
             DARK_CI,
         );

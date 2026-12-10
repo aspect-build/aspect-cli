@@ -2571,7 +2571,6 @@ def _test_welcome_card(ctx):
 
     # A fresh workspace: the card alone, shown at launch, then a blank row.
     st = launched([])
-    _eq("the widths from the mark, the labels and the version", [tui_pane.testonly_card_widths(v)[2:] for v in ("v2026.48.3", "v2026.48.100-dev+abc1234")], [(55, 35), (55, 13 + 36)])
     _eq("a fresh workspace: the card alone", [b["kind"] for b in st["main_pane"]["blocks"]], ["card"])
     for cols in (80, 120):
         rows = tui_pane.pane_rows(st, cols, 30)

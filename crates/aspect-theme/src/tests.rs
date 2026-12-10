@@ -229,7 +229,7 @@ fn settings_inherit_unless_the_child_sets_them() {
 }
 
 /// `icons` and `marks` inherit name by name, a child's entry replacing its
-/// parent's; `show_icons` inherits unless the child sets it. An icon may be
+/// parent's; `show_icons` and `show_logo` inherit unless the child sets them. An icon may be
 /// `""`; a mark is one word, never empty.
 #[test]
 fn icons_and_marks_inherit_name_by_name() {
@@ -238,7 +238,9 @@ fn icons_and_marks_inherit_name_by_name() {
                    "icons": {"lint": "a", "phase.build": "b"},
                    "marks": {"passed": "+", "failed": "x"}},
         "child": {"extends": "parent", "icons": {"lint": "", "fix": "c"}, "marks": {"failed": "X"}},
-        "quiet": {"extends": "parent", "show_icons": false},
+        "quiet": {"extends": "parent", "show_icons": false, "show_logo": false},
+        "card": {"extends": "aspect-dark", "show_logo": true},
+        "card-child": {"extends": "card"},
     }));
     let child = lib.load("child").unwrap();
     assert!(child.warnings.is_empty(), "{:?}", child.warnings);
@@ -252,14 +254,20 @@ fn icons_and_marks_inherit_name_by_name() {
     assert_eq!(pairs(&child.marks), [("failed", "X"), ("passed", "+")]);
     assert!(child.show_icons, "inherited");
     assert!(!lib.load("quiet").unwrap().show_icons);
+    assert!(
+        lib.load("card-child").unwrap().show_logo,
+        "show_logo inherited"
+    );
+    assert!(!lib.load("quiet").unwrap().show_logo);
     let plain = Theme::aspect_dark();
     assert!(plain.icons.is_empty() && plain.marks.is_empty() && !plain.show_icons);
+    assert!(!plain.show_logo, "_base's is false");
     let inline = lib.inline(&json!({"extends": "parent", "marks": {"cancelled": "-"}}));
     assert_eq!(inline.marks.get("cancelled").map(String::as_str), Some("-"));
     assert_eq!(inline.marks.get("passed").map(String::as_str), Some("+"));
 }
 
-/// A bad `icons`, `marks` or `show_icons` value is a warning, and the
+/// A bad `icons`, `marks`, `show_icons` or `show_logo` value is a warning, and the
 /// entry, or the key, keeps its parent's.
 #[test]
 fn bad_icons_and_marks_warn_and_keep_the_parents() {
@@ -274,6 +282,7 @@ fn bad_icons_and_marks_warn_and_keep_the_parents() {
         "icons": {"lint": 3, "fix": "a\u{1b}b", "release": "", "reproduce": "a\u{202e}b"},
         "marks": {"passed": "\u{2800}", "failed": "two words", "flagged": "\n", "cancelled": "ok"},
         "show_icons": "yes",
+        "show_logo": "yes",
     }, "u": {"extends": "festive", "icons": ["lint"], "marks": "x"}}));
     let t = lib.load("t").unwrap();
     let joined = t.warnings.join("\n");
@@ -285,10 +294,11 @@ fn bad_icons_and_marks_warn_and_keep_the_parents() {
         "\"marks.failed\" must not hold a space",
         "\"marks.flagged\" must not hold a control character",
         "\"show_icons\" must be true or false, got \"yes\"",
+        "\"show_logo\" must be true or false, got \"yes\"",
     ] {
         assert!(joined.contains(says), "{says}\n{joined}");
     }
-    assert_eq!(t.warnings.len(), 7, "{joined}");
+    assert_eq!(t.warnings.len(), 8, "{joined}");
     let icon = |k: &str| t.icons.get(k).map(String::as_str);
     let mark = |k: &str| t.marks.get(k).map(String::as_str);
     assert_eq!(
@@ -342,8 +352,8 @@ fn bad_icons_and_marks_warn_and_keep_the_parents() {
     assert_eq!(u.marks.get("failed").map(String::as_str), Some("🪨"));
 }
 
-/// A family of the user's own whose variants set different icons, marks or
-/// `show_icons` is a warning, whichever variant is chosen: the run could switch between
+/// A family of the user's own whose variants set different icons, marks,
+/// `show_icons` or `show_logo` is a warning, whichever variant is chosen: the run could switch between
 /// them. Variants that agree, or a variant named on its own, are not.
 #[test]
 fn a_familys_variants_must_share_icons_and_marks() {
@@ -354,13 +364,15 @@ fn a_familys_variants_must_share_icons_and_marks() {
         "even-light": {"family": "even", "appearance": "light", "extends": "aspect-light", "icons": {"lint": "a"}},
         "mine-dark": {"family": "mine", "appearance": "dark", "extends": "aspect-dark", "show_icons": true},
         "mine-light": {"family": "mine", "appearance": "light", "extends": "aspect-light", "show_icons": false},
+        "logo-dark": {"family": "logo", "appearance": "dark", "extends": "aspect-dark", "show_logo": true},
+        "logo-light": {"family": "logo", "appearance": "light", "extends": "aspect-light"},
     }));
     for appearance in ["dark", "light"] {
-        for family in ["odd", "mine"] {
+        for family in ["odd", "mine", "logo"] {
             let differ = chosen(&lib, family, appearance);
             assert_eq!(differ.warnings.len(), 1, "{:?}", differ.warnings);
             assert!(
-                differ.warnings[0].contains("set different icons, marks or show_icons"),
+                differ.warnings[0].contains("set different icons, marks, show_icons or show_logo"),
                 "{:?}",
                 differ.warnings
             );
@@ -1054,18 +1066,28 @@ fn config_json_layers_in_every_shape() {
     assert_eq!(selection.bazel_colors, Some(BazelColors::Bazel));
     assert_eq!(selection.roles.get("error"), Some(&json!(196)));
     assert_eq!(selection.show_icons, None);
-    let shown = from(json!({"name": "aspect", "show_icons": true}), &mut warnings);
-    assert_eq!(shown.show_icons, Some(true));
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let bad = from(json!({"show_icons": "yes"}), &mut warnings);
-    assert_eq!(bad.show_icons, None);
-    assert_eq!(
-        warnings.pop().as_deref(),
-        Some(
-            "~/.aspect/config.json \"settings\".\"theme\".\"show_icons\": \"yes\" is not true or false; \
-             ignoring it"
-        )
+    assert_eq!(selection.show_logo, None);
+    let shown = from(
+        json!({"name": "aspect", "show_icons": true, "show_logo": false}),
+        &mut warnings,
     );
+    assert_eq!(
+        (shown.show_icons, shown.show_logo),
+        (Some(true), Some(false))
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let bad = from(json!({"show_icons": "yes", "show_logo": 1}), &mut warnings);
+    assert_eq!((bad.show_icons, bad.show_logo), (None, None));
+    assert_eq!(
+        warnings,
+        [
+            "~/.aspect/config.json \"settings\".\"theme\".\"show_icons\": \"yes\" is not true or false; \
+             ignoring it",
+            "~/.aspect/config.json \"settings\".\"theme\".\"show_logo\": 1 is not true or false; \
+             ignoring it",
+        ]
+    );
+    warnings.clear();
     // The first layer that sets it decides, over the theme's own.
     let lib = Library::default();
     let layer = |show_icons| Layer {
@@ -1076,6 +1098,24 @@ fn config_json_layers_in_every_shape() {
     assert!(!shows(&[]), "aspect shows none");
     assert!(shows(&[layer(None), layer(Some(true))]));
     assert!(!shows(&[layer(Some(false)), layer(Some(true))]));
+    let lit = library(json!({"lit": {"extends": "aspect-dark", "show_logo": true}}));
+    let logo_layer = |theme: Option<&str>, show_logo| Layer {
+        theme: theme.map(|t| json!(t)),
+        show_logo,
+        ..Layer::default()
+    };
+    let logo = |layers: &[Layer]| select(None, layers, &lit, &mut || DARK).show_logo;
+    assert!(!logo(&[]), "aspect shows its one-line banner");
+    assert!(logo(&[logo_layer(Some("lit"), None)]), "the theme's own");
+    assert!(!logo(&[logo_layer(Some("lit"), Some(false))]));
+    assert!(logo(&[
+        logo_layer(None, None),
+        logo_layer(None, Some(true))
+    ]));
+    assert!(!logo(&[
+        logo_layer(None, Some(false)),
+        logo_layer(None, Some(true))
+    ]));
     let only_roles = from(json!({"roles": {"error": 196}}), &mut warnings);
     assert_eq!(only_roles.theme, None, "overrides for the default family");
     let inline = from(

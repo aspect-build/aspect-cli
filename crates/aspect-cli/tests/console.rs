@@ -20,6 +20,8 @@
 //! verdict and end-of-run tips, on every CI host, with no log groups.
 
 mod common;
+#[cfg(unix)]
+mod pty;
 
 use axl_runtime::console::PRESETS;
 use common::base_env;
@@ -350,11 +352,28 @@ fn run_with_files(
     files: &[(&str, &str)],
 ) -> Output {
     let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
-    let aspect = dir.path().join(".aspect");
+    let mut cmd = command_in(dir.path(), config_body, args, buildkite, env, files);
+    let output = cmd
+        .output()
+        .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
+    dir.close().expect("removing temp dir");
+    output
+}
+
+/// The command [`run_with_files`] runs, its scratch workspace `dir`.
+fn command_in(
+    dir: &std::path::Path,
+    config_body: &str,
+    args: &[&str],
+    buildkite: bool,
+    env: &[(&str, &str)],
+    files: &[(&str, &str)],
+) -> std::process::Command {
+    std::fs::write(dir.join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.join(".aspect");
     std::fs::create_dir(&aspect).expect(".aspect");
     for (path, content) in files {
-        let path = dir.path().join(path);
+        let path = dir.join(path);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("parent dir");
         std::fs::write(&path, content).expect("file");
     }
@@ -369,20 +388,16 @@ fn run_with_files(
     std::fs::write(aspect.join("config.axl"), config).expect("config.axl");
     let mut cmd = common::aspect_command();
     cmd.args(args)
-        .current_dir(dir.path())
+        .current_dir(dir)
         .env_clear()
         .envs(base_env())
-        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
-        .env("HOME", dir.path().join("home"));
+        .env("ASPECT_CLI_CACHE", dir.join("cache"))
+        .env("HOME", dir.join("home"));
     if buildkite {
         cmd.env("BUILDKITE", "true");
     }
     cmd.envs(env.iter().copied());
-    let output = cmd
-        .output()
-        .unwrap_or_else(|e| panic!("running `aspect {}`: {e}", args.join(" ")));
-    dir.close().expect("removing temp dir");
-    output
+    cmd
 }
 
 fn stderr(output: &Output) -> String {
@@ -3486,5 +3501,111 @@ fn each_preset_keeps_its_terminal_layout() {
         let flag = format!("--console:template-preset={preset}");
         let output = run("", &["check", &flag, "--code", code], false);
         assert_eq!(terminal_lines(&stderr(&output)), want, "{preset} {code}");
+    }
+}
+
+/// A theme with `show_logo`, as the user's `config.json` selects it.
+const LOGO_THEME: &str = r#"{"settings": {"theme": "lit", "themes": {"lit": {"extends": "aspect-dark", "show_logo": true}}}}"#;
+
+/// A task that takes `--output`, so `--output=json` makes its run one a
+/// program reads.
+const JSON_TASK: &str = r#"
+def _impl(ctx):
+    print("ran")
+    return 0
+
+json_out = task(implementation = _impl, summary = "Print a line.", args = {"output": args.string(default = "text")})
+"#;
+
+/// What a terminal shows of `raw`: no SGR, no OSC 8 wrappers, no `\r`.
+#[cfg(unix)]
+fn on_screen(raw: &str) -> String {
+    let mut text = without_colour(raw).replace('\r', "");
+    while let Some(at) = text.find("\x1b]8;;") {
+        let end = text[at..].find("\x1b\\").map_or(text.len(), |e| at + e + 2);
+        text.replace_range(at..end, "");
+    }
+    text
+}
+
+/// A theme with `show_logo` prints its logo card, once, where the banner's
+/// line goes at the start of a run on a terminal, a blank line under it:
+/// the Aspect mark with the name, the version and the links beside it,
+/// their URLs whole on a terminal not known to open OSC 8 links. A
+/// run a program reads (`--output=json`), a coding agent's, the `agent`
+/// layout, or the theme's `show_logo` turned off with
+/// `ctx.theme.select(show_logo = False)` print no card: the line where the
+/// layout prints a banner, nothing where it prints none.
+#[cfg(unix)]
+#[test]
+fn a_theme_with_show_logo_prints_its_card_as_the_banner() {
+    let shown = |config_body: &str, args: &[&str], env: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cmd = command_in(
+            dir.path(),
+            config_body,
+            args,
+            false,
+            env,
+            &[
+                (USER_CONFIG_JSON, LOGO_THEME),
+                (".aspect/json.axl", JSON_TASK),
+            ],
+        );
+        let (status, raw) = pty::run(cmd, (100, 40));
+        assert!(status.success(), "{args:?} {env:?}: {status:?}\n{raw}");
+        on_screen(&raw)
+    };
+    let out = shown("", &["check"], &[]);
+    let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
+    assert!(
+        lines[0].starts_with("   ▗███▖     Aspect CLI  v"),
+        "the card first: {out}"
+    );
+    assert!(
+        ["  ▖▜█▘▄▄▄", "  ▖▜█▘▄▄▄    (debug build)"].contains(&lines[1]),
+        "{out}"
+    );
+    assert_eq!(
+        &lines[2..6],
+        [
+            " ▟█▖▘ ▝██▙   Docs    https://aspect.build/go/cli",
+            " ▝███▛▟██▘   GitHub  https://github.com/aspect-build/aspect-cli",
+            "",
+            "▸ Running check task",
+        ],
+        "{out}"
+    );
+    assert_eq!(out.matches("Aspect CLI").count(), 1, "once: {out}");
+    assert!(!out.contains("Aspect CLI v"), "no line: {out}");
+    for (what, config_body, args, env) in [
+        (
+            "--output=json",
+            "",
+            &["json-out", "--output=json"][..],
+            &[][..],
+        ),
+        (
+            "show_logo = False",
+            "ctx.theme.select(show_logo = False)",
+            &["check"][..],
+            &[][..],
+        ),
+    ] {
+        let out = shown(config_body, args, env);
+        assert!(out.starts_with("Aspect CLI v"), "{what}: the line: {out}");
+        assert!(!out.contains('▗'), "{what}: no card: {out}");
+    }
+    for (what, args, env) in [
+        (
+            "agent",
+            &["check", "--console:template-preset=agent"][..],
+            &[][..],
+        ),
+        ("a coding agent", &["check"][..], &[("CLAUDECODE", "1")][..]),
+    ] {
+        let out = shown("", args, env);
+        assert!(!out.contains("Aspect CLI"), "{what}: no banner: {out}");
+        assert!(!out.contains('▗'), "{what}: no card: {out}");
     }
 }

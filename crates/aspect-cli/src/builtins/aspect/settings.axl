@@ -90,7 +90,7 @@ def _where(ctx: TaskContext, source: dict) -> str:
     if kind == "config_axl":
         return "%s in %s" % (source["name"], tilde(source.get("path") or "a config.axl", _home(ctx)))
     if kind == "default":
-        # `theme.show_icons` unset is the theme's own: the one it names.
+        # `theme.show_icons` or `theme.show_logo` unset is the theme's own: the one it names.
         if source.get("in_place"):
             return "your theme written in place"
         if source.get("name"):

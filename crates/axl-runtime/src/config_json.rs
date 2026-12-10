@@ -16,7 +16,7 @@
 //! ```
 //!
 //! `"theme"` is a name, shorthand for `{"name": ...}`, or that object with
-//! any of `appearance`, `bazel_colors`, `show_icons`, `color_depth` and `roles`, or a
+//! any of `appearance`, `bazel_colors`, `show_icons`, `show_logo`, `color_depth` and `roles`, or a
 //! theme written in place (`extends` or `family`) ([`theme_field`]).
 //! Settings are read from `"settings"` alone ([`setting`]); any other
 //! top-level key but `deployments` is unknown and ignored, unsaid.
@@ -742,7 +742,7 @@ pub(crate) fn is_inline_theme(theme: &serde_json::Map<String, serde_json::Value>
 }
 
 /// The theme's `field` (`name`, `appearance`, `bazel_colors`,
-/// `show_icons`, `color_depth`, `roles`) in `object`: a string `"theme"` is its `name`,
+/// `show_icons`, `show_logo`, `color_depth`, `roles`) in `object`: a string `"theme"` is its `name`,
 /// a selection object holds each field, and a theme written in place is
 /// its `name` whole. `None` when unset, else why `"theme"` cannot be read.
 pub(crate) fn theme_field(

@@ -38,6 +38,7 @@ Three places set the theme, from the user's own to the team's:
          "appearance": "auto",
          "bazel_colors": "theme",
          "show_icons": false,
+         "show_logo": false,
          "color_depth": "auto",
          "roles": {
            "error": "#FF5555",
@@ -56,7 +57,7 @@ Three places set the theme, from the user's own to the team's:
    `"theme": "colorblind"` is shorthand for `{"name": "colorblind"}`.
    `aspect settings set theme colorblind` (`theme.name`, and
    `theme.appearance`, `theme.bazel_colors`, `theme.show_icons`,
-   `theme.color_depth`) writes one
+   `theme.show_logo`, `theme.color_depth`) writes one
    there, checking the value first: a name alone as the string, another
    field making it an object. `aspect settings unset theme` removes the
    whole theme, `unset theme.<field>` one field. `aspect settings show` says
@@ -67,7 +68,7 @@ Three places set the theme, from the user's own to the team's:
 
    ```python
    def config(ctx: ConfigContext):
-       ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = False)
+       ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = False, show_logo = True)
        ctx.theme.roles({"accent": "#FF8A3D"})
        ctx.theme.roles({"error": 160}, appearance = "light")
        ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -80,6 +81,7 @@ Three places set the theme, from the user's own to the team's:
 | Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
 | Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | The theme's icons | `theme.show_icons` | `select(show_icons = …)` | `true`: the console shows the theme's [icons](#icons-and-marks) under every layout but `agent`. `false`: under `emoji` alone. A run a coding agent starts shows none whatever this says | the theme's, else `false` |
+| The logo card as the banner | `theme.show_logo` | `select(show_logo = …)` | `true`: the console's banner is the theme's [logo card](#logo), under `full` and `emoji`. `false`: the one-line banner. A run a coding agent starts prints the line whatever this says | the theme's, else `false` |
 | Role overrides | `theme.roles` | `ctx.theme.roles({...})` | role names to role values; under `dark` or `light` (`appearance =` in AXL), only for that appearance | |
 | Themes of your own | `themes` | `ctx.theme.define(name, {...})` | a theme by name; name two `<family>-dark` and `<family>-light` to make a family | |
 | Colour depth | `theme.color_depth` | | `auto`, `24`, `256`, `16`, or `0` for none | `auto`: 24-bit when `COLORTERM` is `truecolor` or `24bit`, 16 for a `TERM` that only does 16, else 256 |
@@ -105,7 +107,7 @@ Then, personal before team, the first that says wins:
 6. The repository's `.aspect/config.axl`.
 7. The built-in default, the `aspect` family.
 
-That holds for the theme, `appearance`, `bazel_colors` and `show_icons` each. **Role overrides
+That holds for the theme, `appearance`, `bazel_colors`, `show_icons` and `show_logo` each. **Role overrides
 stack**: every source's apply to whichever theme is selected, the repository's
 first and the user's on top, so a user who picks another theme still gets the
 team's overrides of roles they leave alone. Within a source, the overrides for
@@ -184,10 +186,10 @@ picks between them; `"theme": "mine-dark"` pins the dark one. A file named
 | `syntax_theme` | A syntect theme name for the full-screen console's code peek |
 | `roles` | Role values, below |
 | `icons`, `marks`, `show_icons` | The console's icons and verdict marks, and where the icons show; see [Icons and marks](#icons-and-marks) |
-| `logo` | Art for the full-screen console's welcome card; see [Logo](#logo) |
+| `logo`, `show_logo` | Art for the full-screen console's welcome card, and whether the card is also the console's banner; see [Logo](#logo) |
 
-`bazel_colors`, `follow_terminal`, `syntax_theme`, `show_icons` and `logo`
-inherit unless the child sets them; `icons` and `marks` inherit name by name.
+`bazel_colors`, `follow_terminal`, `syntax_theme`, `show_icons`, `show_logo`
+and `logo` inherit unless the child sets them; `icons` and `marks` inherit name by name.
 
 A **role value** is a colour (the foreground), `"@role"` (that role's whole
 style), `"none"`, or a style object with any of `fg`, `bg`, `bold`, `dim`,
@@ -443,7 +445,7 @@ keeps the theme's colours but not its icons, marks or `show_icons`, under
 every layout and in the full-screen console.
 
 A family's variants (`mine-dark`, `mine-light`) must set the same icons,
-marks and `show_icons`. The console takes them once, as the run starts, and the run can
+marks, `show_icons` and `show_logo`. The console takes them once, as the run starts, and the run can
 switch variant later, when the terminal reports its background; variants
 that differ are a warning.
 
@@ -500,6 +502,55 @@ it shows the Aspect mark. A run a coding agent starts shows no logo. A
 family's variants can each have their own, such as colours tuned for a
 light background.
 
+### The card as the banner
+
+With `"show_logo": true` a theme prints the same card, its logo or the
+Aspect mark, as the console's banner, in place of the one-line banner
+(`Aspect CLI v<version>` and the docs link). With no `logo`, as here, it is
+the Aspect mark:
+
+```json
+{ "extends": "aspect-dark", "show_logo": true }
+```
+
+```
+   ▗███▖     Aspect CLI  v2026.50.1
+  ▖▜█▘▄▄▄
+ ▟█▖▘ ▝██▙   Docs    aspect.build/go/cli
+ ▝███▛▟██▘   GitHub  github.com/aspect-build/aspect-cli
+
+▸ Running build task
+```
+
+It prints at the start of a run where the banner does (a terminal, or a
+CI host the CLI knows, unless `ASPECT_CLI_NO_BANNER` is set), under the
+`full` and `emoji` layouts. Anything else keeps the line, or no banner
+where the layout prints none: the `answer`, `compact`, `agent` and `bare`
+layouts, `--output=json`, a run a coding agent starts, and a run the
+full-screen console shows. A debug build says so (`(debug build)`, in
+`muted`) beside the logo's free row, as the line does.
+
+Its links are OSC 8 links in the `link` role where the terminal is known to
+open them (iTerm2, WezTerm, VS Code, Ghostty, kitty, Windows Terminal and
+recent VTE terminals), each showing its URL without `https://`, as above.
+Anywhere else (tmux, Terminal.app, another terminal, a CI log) a link
+written as OSC 8 might not open, so each URL is written whole
+(`https://aspect.build/go/cli`) for the terminal or log viewer to link
+itself. On a terminal the card fits the width. Where it opens OSC 8: the
+whole card where it fits (55 columns for the Aspect mark), the links as
+words (`Docs · GitHub`) where the name and version still fit beside the
+logo (35), and the line where they do not. Elsewhere: the whole card from
+63 columns, the docs URL alone beside the logo from 40, and the line
+below. On CI it is the whole card, printed as plain lines before the task's
+first log group. With no colour the rows print plain; a run that uses no
+theme (`NO_COLOR`, or neither stream taking colour) prints the line. A
+family's variants must agree on `show_logo`.
+
+`show_logo` is also a setting, which overrides the theme's:
+`aspect settings set theme.show_logo false`, or
+`ctx.theme.select(show_logo = False)` in a `config.axl`. Unset, it is the
+theme's own, and `aspect settings show` names that theme.
+
 ## In AXL
 
 `ctx.std.theme`, or `load("@std//theme.axl", "theme")` where there is no
@@ -518,9 +569,10 @@ writes no SGR, so `True` gives `""` too.
 | `fg(role, ...)`, `bg(role, ...)` | only the foreground, or the background, as an escape |
 | `params(role, default = None)` | the SGR parameters (`"1;38;5;203"`), ungated |
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
-| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons` |
+| `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons`, `show_logo` (the theme's after the `theme.show_logo` setting and `ctx.theme.select`; false in a run a coding agent starts) |
 | `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
 | `logo(stream = "stderr")` | the theme's [logo](#logo), or None (and for a run a coding agent starts): `drawn`, the rows in their paint's colours where `stream` takes colour, else plain; `rows`, `name_row`, `link_rows` and `tagline` as the theme file has them |
+| `card(cols, version = None, screen = False, stream = "stderr")` | the [logo card](#logo) `cols` wide, a string per row, or None where it does not fit: as the banner lays it out (see [The card as the banner](#the-card-as-the-banner)), or with `screen` as a full screen draws it, links always OSC 8 and the name bold and the links underlined where no colour is drawn; `version` is the CLI's own when None |
 | `icon(name)` | the named icon (`task`, `lint`, ..., `day`, `tip`), unstyled: the theme's, `""` where it hides one, else the built-in, `""` for `day` and `tip`; whether it shows is the caller's (`ctx.console.icon` follows the layout and `show_icons`); an unknown name fails |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |

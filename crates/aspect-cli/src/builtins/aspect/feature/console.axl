@@ -245,6 +245,12 @@ every preset but `agent`, `full`'s phase headings and titles included
     print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     print(ctx.console.mark("passed") + " All BUILD files are up to date.")
 
+Under a theme with `show_logo` (see `docs/themes.md`), `full` and
+`emoji` print the theme's logo card in place of the banner's line, on a
+terminal and on CI, at the start of the run; `answer`'s banner stays the
+line. The slot's `card` holds the card's rows, so a template of your
+own that prints `line` keeps the line.
+
 `answer` is for a small task whose output is its answer (`aspect auth
 status`, `aspect history list`): `full`'s banner, no header, phase or
 progress lines, and `full`'s verdict and end-of-run tips only when the run
@@ -607,7 +613,9 @@ Console = feature(
             dict,
             default = {},
             description = "Jinja2 overrides on top of `template_preset`, keyed by slot: \"banner\" " +
-                          "(`line`, `version`, `debug_build`, `docs_url`), \"header\" (`label`), " +
+                          "(`line`, `version`, `debug_build`, `docs_url`, and `card`: the logo card's rows, for the " +
+                          "banner at the start of a run under a theme with `show_logo`, else empty; 'full' and " +
+                          "'emoji' print it in place of `line`), \"header\" (`label`), " +
                           "\"phase\" (`text`, `name` and `retry_of` (its id and the id it retries), `title`, " +
                           "`emoji` (the theme's `phase.<id>` icon, else its own), `continued`: an update to the phase " +
                           "already shown; the built-in presets print `text` as a line of its own " +
