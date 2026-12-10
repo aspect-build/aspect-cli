@@ -1393,8 +1393,12 @@ fn main() -> ExitCode {
     };
     let _ = ARGS.set(args);
     axl_runtime::engine::set_tui_can_open(tui_can_open());
-    // The TUI asks the terminal's background when it takes it.
-    if tui_may_open() {
+    // The TUI asks the terminal's background when it takes it: a bare
+    // `aspect` or `--tui`, decided before the theme is first looked up. A
+    // command `console.tui` `auto` sends to the TUI is known only once
+    // parsed, after that; its run asks as a plain one would, and the TUI
+    // reads the answer rather than asking again.
+    if tui_may_open() && (self::args().len() == 1 || tui_flag() == Some(true)) {
         axl_runtime::theme::leave_background_to_the_screen();
     }
     axl_runtime::engine::history::set_tui_refusal_reason(tui_refusal_reason());

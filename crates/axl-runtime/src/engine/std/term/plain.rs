@@ -5,10 +5,10 @@
 //! The ask runs only from normal line mode (`ICANON` and `ECHO` set), so a
 //! run that finds another's changed modes (another run asking at once)
 //! leaves them alone, and only with no keys typed ahead, which are the
-//! task's. For its wait, [`super::replies::BACKGROUND_WAIT`] at most, the terminal reads
-//! keys as they come, unechoed, Ctrl+C still a signal and Ctrl+\ only a key
-//! ([`Quiet`]); its modes go back before the ask returns, on every path,
-//! and the crash path puts them back meanwhile.
+//! task's. For its wait, [`super::replies::BACKGROUND_WAIT`] at most, the
+//! terminal reads keys as they come, unechoed, Ctrl+C still a signal and
+//! Ctrl+\ only a key ([`Unechoed`]); its modes go back before the ask
+//! returns, on every path, and the crash path puts them back meanwhile.
 //!
 //! A late answer is not chased: after the wait the modes go back as they
 //! were, so an answer slower than the wait reaches the shell's prompt (or
@@ -41,35 +41,38 @@ pub(super) fn ask(tty: &mut File, wait: Duration) -> Option<bool> {
     if !saved.local_flags.contains(LINE_MODE) || typed_ahead(tty) {
         return None;
     }
-    let _quiet = Quiet::enter(tty, &saved)?;
+    let _unechoed = Unechoed::enter(tty, &saved)?;
     if typed_ahead(tty) {
         return None;
     }
     let (dark, _) = query_background(tty, wait);
-    // Not chased: no screen's keys will read a late answer for this one.
+    // The OSC 11 answer can come in time and its DA1 late. That DA1 goes to
+    // the shell, so no screen's suspend later may wait for it.
     ANSWER_DUE.store(false, Ordering::SeqCst);
     dark
 }
 
 /// The terminal's modes set for the query's wait: keys read as they come,
-/// unechoed, Ctrl+C still a signal and Ctrl+\ only a key. `restore` is put
-/// back when dropped, unwinding too, and by the crash path until then.
-struct Quiet {
+/// unechoed, Ctrl+C still a signal and Ctrl+\ only a key. Ctrl+\ is off
+/// because SIGQUIT's default action kills the process at once, with no
+/// handler and no `Drop` to put the modes back. `restore` is put back when
+/// dropped, unwinding too, and by the crash path until then.
+struct Unechoed {
     fd: RawFd,
     restore: Termios,
 }
 
-impl Quiet {
+impl Unechoed {
     /// `tty` set so, `restore` the modes to put back; None when they could
     /// not be set.
-    fn enter(tty: &File, restore: &Termios) -> Option<Quiet> {
+    fn enter(tty: &File, restore: &Termios) -> Option<Unechoed> {
         let mut quiet = restore.clone();
         quiet.local_flags.remove(LINE_MODE);
         quiet.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
         quiet.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
         quiet.control_chars[SpecialCharacterIndices::VQUIT as usize] = libc::_POSIX_VDISABLE as _;
         remember_ask_for_crash(tty.as_raw_fd(), restore);
-        let entered = Quiet {
+        let entered = Unechoed {
             fd: tty.as_raw_fd(),
             restore: restore.clone(),
         };
@@ -78,7 +81,7 @@ impl Quiet {
     }
 }
 
-impl Drop for Quiet {
+impl Drop for Unechoed {
     fn drop(&mut self) {
         let restore: libc::termios = self.restore.clone().into();
         // SAFETY: a descriptor the caller keeps open while this lives.
@@ -267,16 +270,49 @@ mod tests {
         let _one = serial();
         let (_master, tty) = pty();
         let before = modes(&tty);
-        let quiet = Quiet::enter(&tty, &termios::tcgetattr(&tty).unwrap()).unwrap();
+        let unechoed = Unechoed::enter(&tty, &termios::tcgetattr(&tty).unwrap()).unwrap();
         assert_ne!(modes(&tty), before);
         super::super::restore_terminal_after_crash();
         assert_eq!(modes(&tty), before);
-        drop(quiet);
+        drop(unechoed);
+    }
+
+    /// Once the ask's modes are back, the crash path forgets them: a crash
+    /// later leaves the modes a program set since alone.
+    #[test]
+    fn the_crash_path_forgets_the_asks_modes_after_it() {
+        let _one = serial();
+        let (_master, tty) = pty();
+        drop(Unechoed::enter(&tty, &termios::tcgetattr(&tty).unwrap()).unwrap());
+        let mut later = termios::tcgetattr(&tty).unwrap();
+        later.local_flags.remove(LocalFlags::ECHO);
+        termios::tcsetattr(&tty, SetArg::TCSANOW, &later).unwrap();
+        let set = modes(&tty);
+        super::super::restore_terminal_after_crash();
+        assert_eq!(modes(&tty), set);
+    }
+
+    /// An OSC 11 answer in time with its DA1 late: the background is read,
+    /// and no answer is left due for a later screen's suspend to wait for.
+    #[test]
+    fn an_answer_whose_da1_is_late_is_due_no_longer() {
+        let _one = serial();
+        let (mut master, mut tty) = pty();
+        let answer = std::thread::spawn(move || {
+            let mut asked = [0u8; 64];
+            let _ = master.read(&mut asked);
+            master.write_all(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07").unwrap();
+            master
+        });
+        assert_eq!(ask(&mut tty, Duration::from_millis(150)), Some(true));
+        assert!(!ANSWER_DUE.load(Ordering::SeqCst));
+        drop(answer.join());
     }
 
     /// A take asks only where the terminal has not said its background yet.
     #[test]
     fn a_take_reads_the_background_already_learnt() {
+        let _one = serial();
         let (mut master, mut tty) = pty();
         let learnt = Some(aspect_theme::Appearance::Dark);
         assert_eq!(

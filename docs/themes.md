@@ -140,19 +140,22 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    A plain run, such as `aspect test //...`, asks too, once, at the first
    theme lookup before the task runs, on a terminal known to answer at once
    (`TERM_PROGRAM` of `Apple_Terminal`, `iTerm.app`, `WezTerm`, `ghostty`,
-   `kitty` or `vscode`, or a `TERM` of `xterm-kitty`). It waits at most
-   150 ms (a terminal that ignores OSC 11 still answers the DA1 request sent
-   after it, so the wait ends after one round trip), with the terminal's
-   modes back as they were before the run goes on. It does not ask when
-   stdin, stdout or stderr is not a terminal (so `aspect … | less` does not
-   ask), when stdin is not the controlling terminal or the run is not its
-   foreground job, on CI (`GITHUB_ACTIONS`, `BUILDKITE`, `CI`), over SSH
-   (`SSH_CONNECTION`, `SSH_TTY`), under Emacs (`INSIDE_EMACS`, or a `TERM`
-   of `eterm…`), under a coding agent, with `COLORFGBG` set, in a TUI's run
-   or one the TUI may take (which asks itself), while keys typed ahead are
-   waiting, or when the terminal is not in its normal line mode (another run
-   asking, or a program that changed it). To stop the question, set
-   `appearance` to `light` or `dark`, or set `COLORFGBG`.
+   `kitty`, `tmux` or `vscode`, or kitty's `KITTY_WINDOW_ID` or `TERM` of
+   `xterm-kitty`). It waits at most 150 ms (a terminal that ignores OSC 11
+   still answers the DA1 request sent after it, so the wait ends after one
+   round trip), with the terminal's modes back as they were before the run
+   goes on. It does not ask when stdin, stdout or stderr is not a terminal
+   (so `aspect … | less` does not ask), when stdin is not the controlling
+   terminal or the run is not its foreground job, on CI (`GITHUB_ACTIONS`,
+   `BUILDKITE`, `CI`, `CIRCLECI`, `GITLAB_CI`), over SSH (`SSH_CONNECTION`,
+   `SSH_TTY`), in a Codespace (`CODESPACES`), under Emacs (`INSIDE_EMACS`,
+   or a `TERM` of `eterm…`), under a coding agent, with `COLORFGBG` set, in
+   a TUI's run, for a bare `aspect` or `--tui` (where the TUI asks itself; a
+   command `console.tui` `auto` sends to the TUI asks as a plain run, and
+   the TUI reads that answer), while keys typed ahead are waiting, or when
+   the terminal is not in its normal line mode (another run asking, or a
+   program that changed it). To stop the question, set `appearance` to
+   `light` or `dark`, or set `COLORFGBG`.
 
    A terminal that answers later than 150 ms may leave its reply at the
    prompt once; the CLI does not wait for it. Keys typed during the wait are

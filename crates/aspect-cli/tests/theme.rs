@@ -272,6 +272,17 @@ fn pty_modes(fd: i32) -> libc::termios {
 /// Nothing here depends on how fast the CLI starts. Fails after a minute.
 #[cfg(unix)]
 fn feature_on_a_pty(stdin_elsewhere: bool, env: &[(&str, &str)]) -> PtyRun {
+    feature_on_a_pty_with(None, stdin_elsewhere, env)
+}
+
+/// [`feature_on_a_pty`] with `config` as the user's `~/.aspect/config.json`
+/// when given.
+#[cfg(unix)]
+fn feature_on_a_pty_with(
+    config: Option<&str>,
+    stdin_elsewhere: bool,
+    env: &[(&str, &str)],
+) -> PtyRun {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -279,8 +290,24 @@ fn feature_on_a_pty(stdin_elsewhere: bool, env: &[(&str, &str)]) -> PtyRun {
 
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    if let Some(config) = config {
+        std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
+        std::fs::write(dir.path().join("home/.aspect/config.json"), config).unwrap();
+    }
     let (master, slave) = pty::openpty_cloexec();
     let tty = slave.as_raw_fd();
+    // A size the TUI could open at, so only the run decides whether it does.
+    let winsize = libc::winsize {
+        ws_row: 30,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCSWINSZ from a live winsize, on our pty.
+    assert_eq!(
+        unsafe { libc::ioctl(tty, libc::TIOCSWINSZ as _, &winsize) },
+        0
+    );
     let before = pty_modes(tty).c_lflag;
     let elsewhere = stdin_elsewhere.then(pty::openpty_cloexec);
     let stdio = |fd: &std::os::fd::OwnedFd| Stdio::from(fd.try_clone().expect("dup"));
@@ -382,6 +409,22 @@ fn assert_line_mode_back(run: &PtyRun) {
     );
 }
 
+/// The banner in the dark variant's fixed colour (`subtle` at 256 colours),
+/// which a background left unknown draws in the terminal's own instead.
+const FIXED_BANNER: &str = "\x1b[38;5;247mAspect CLI";
+
+/// The banner in the terminal's own colour (`subtle` as ANSI bright black):
+/// the background was not learnt.
+#[cfg(unix)]
+fn assert_terminals_colours(run: &PtyRun) {
+    assert!(
+        run.screen.contains("\x1b[90mAspect CLI"),
+        "{:?}",
+        run.screen
+    );
+    assert!(!run.screen.contains("38;5;247"), "{:?}", run.screen);
+}
+
 /// The answer to the background query, dark, arriving whole.
 const DARK: &[u8] = b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?62;22c";
 
@@ -394,8 +437,8 @@ fn a_plain_run_asks_the_terminal_its_background() {
     let run = feature_on_a_pty(false, &[]);
     assert!(run.screen.contains("\x1b]11;?"), "asked: {:?}", run.screen);
     assert!(
-        run.screen.contains("\x1b[1;4;38;5;75mFeatures:"),
-        "fixed colours: {:?}",
+        run.screen.contains(FIXED_BANNER),
+        "the banner's fixed colour: {:?}",
         run.screen
     );
     assert_line_mode_back(&run);
@@ -408,6 +451,7 @@ fn a_plain_run_asks_the_terminal_its_background() {
 fn an_unknown_terminal_is_not_asked() {
     let run = feature_on_a_pty(false, &[("TERM_PROGRAM", "SomeTerminal")]);
     assert!(!run.screen.contains("\x1b]11;?"), "asked: {:?}", run.screen);
+    assert_terminals_colours(&run);
     assert_line_mode_back(&run);
 }
 
@@ -417,5 +461,23 @@ fn an_unknown_terminal_is_not_asked() {
 fn nothing_is_asked_when_stdin_is_another_terminal() {
     let run = feature_on_a_pty(true, &[]);
     assert!(!run.screen.contains("\x1b]11;?"), "asked: {:?}", run.screen);
+    assert_terminals_colours(&run);
+    assert_line_mode_back(&run);
+}
+
+/// With the user's `console.tui` set to `auto`, a command the TUI does not
+/// take still asks as a plain run.
+#[cfg(unix)]
+#[test]
+fn a_plain_run_asks_under_tui_auto() {
+    let auto = r#"{"settings": {"console": {"tui": "auto"}}}"#;
+    let run = feature_on_a_pty_with(Some(auto), false, &[]);
+    assert!(
+        !run.screen.contains("\x1b[?1049h"),
+        "the TUI took it: {:?}",
+        run.screen
+    );
+    assert!(run.screen.contains("\x1b]11;?"), "asked: {:?}", run.screen);
+    assert!(run.screen.contains(FIXED_BANNER), "{:?}", run.screen);
     assert_line_mode_back(&run);
 }

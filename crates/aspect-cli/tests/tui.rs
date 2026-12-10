@@ -1656,7 +1656,13 @@ impl Session {
     /// `aspect <args>` in `dir` on a 120x30 terminal, `env` on top of the
     /// base environment.
     fn start(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Session {
-        Self::start_as(dir, args, env, false)
+        Self::start_as(dir, args, env, false, false)
+    }
+
+    /// [`Session::start`] on a terminal that answers each background query
+    /// (OSC 11) at once, dark.
+    fn start_answering(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Session {
+        Self::start_as(dir, args, env, false, true)
     }
 
     /// [`Session::start`] as a shell's foreground job
@@ -1664,10 +1670,16 @@ impl Session {
     /// of the CLI (SIGTTOU) fails it. Its pid is the stub shell's, its
     /// exit the CLI's.
     fn start_job(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Session {
-        Self::start_as(dir, args, env, true)
+        Self::start_as(dir, args, env, true, false)
     }
 
-    fn start_as(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)], job: bool) -> Session {
+    fn start_as(
+        dir: &std::path::Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        job: bool,
+        answers: bool,
+    ) -> Session {
         static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let alone = ALONE.lock().unwrap_or_else(|p| p.into_inner());
         let (master, slave) = foreground_job::open_pty();
@@ -1715,11 +1727,13 @@ impl Session {
         let shown = std::sync::Arc::new(std::sync::Mutex::new(Shown::new(30, 120)));
         let raw = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut screen = master.try_clone().expect("dup master");
+        let mut answerer = master.try_clone().expect("dup master");
         let (p, r) = (shown.clone(), raw.clone());
         let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = closing.clone();
         let reader = std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
+            let mut answered = 0;
             // Polled, so a hang-up closes this copy of the terminal too.
             while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 let mut fds = libc::pollfd {
@@ -1734,7 +1748,17 @@ impl Session {
                 match screen.read(&mut buf) {
                     Ok(n @ 1..) => {
                         p.lock().unwrap().feed(&buf[..n]);
-                        r.lock().unwrap().extend_from_slice(&buf[..n]);
+                        let mut raw = r.lock().unwrap();
+                        raw.extend_from_slice(&buf[..n]);
+                        if answers {
+                            let asked = raw.windows(6).filter(|w| w == b"\x1b]11;?").count();
+                            while answered < asked {
+                                answered += 1;
+                                use std::io::Write;
+                                let _ = answerer
+                                    .write_all(b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?62;22c");
+                            }
+                        }
                     }
                     _ => break,
                 }
@@ -2025,6 +2049,39 @@ fn a_bare_aspect_opens_tui() {
         s.ctrl_c_twice(30);
         let (code, _) = s.exit(30);
         assert_eq!(code, Some(0), "{mode}");
+    }
+}
+
+/// On a terminal known to answer that sets no `COLORFGBG`, a session asks
+/// the terminal its background once: with `--tui` the TUI asks it; a
+/// command the user's `console.tui` set to `auto` sends to the TUI asks as
+/// a plain run does, before it is known to be the TUI's, and the TUI reads
+/// that answer rather than asking again.
+#[test]
+fn the_tui_asks_the_terminal_its_background_once() {
+    let dir = with_task(DRIVEN);
+    let config = dir.path().join("home/.aspect/config.json");
+    for (args, mode) in [
+        (&["--tui", "lines", "--code=3"][..], "off"),
+        (&["lines", "--code=3"][..], "auto"),
+    ] {
+        std::fs::write(
+            &config,
+            format!(r#"{{"settings": {{"console": {{"tui": "{mode}"}}}}}}"#),
+        )
+        .expect("config.json");
+        let env = [("TERM_PROGRAM", "iTerm.app"), ("COLORFGBG", "")];
+        let mut s = Session::start_answering(dir.path(), args, &env);
+        s.wait_for("Failed lines task (exit 3)", 30);
+        wait_for_prompt(&s, "", 30);
+        s.keys("\x04");
+        let (code, written) = s.exit(30);
+        assert_eq!(code, Some(3), "{args:?}: {written}");
+        assert_eq!(
+            written.matches("\x1b]11;?").count(),
+            1,
+            "{args:?} under {mode:?}: {written:?}"
+        );
     }
 }
 
