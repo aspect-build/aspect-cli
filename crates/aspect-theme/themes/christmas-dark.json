@@ -8,21 +8,16 @@
   "follow_terminal": [
     "muted",
     "subtle",
-    "success",
-    "warning",
-    "error",
     "tip.important",
     "selection",
     "hover",
     "input",
     "chosen",
     "cursor",
-    "search.match",
-    "accent",
-    "link",
-    "link.hover"
+    "search.match"
   ],
   "roles": {
+    "bazel.info": { "fg": "@success", "bold": true },
     "muted": {
       "rgb": "#a9b7c6",
       "256": 249,
