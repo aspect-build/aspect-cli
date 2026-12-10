@@ -20,6 +20,7 @@ def _run_build(bz, rs):
             sp.on_event(event)  # build_event, exec_log_event, output_intercept and output_frame hooks
             rs.process(event)
         w = sp.wait()  # bazel_attempt_end hooks
+        rs.invocation(sp)  # the link moves to the last run Bazel made of the build
         if w.success or not bz.should_retry(sp, w):
             break
 

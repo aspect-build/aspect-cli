@@ -57,12 +57,20 @@ pub fn build_finished(build_id: String, invocation_id: String) -> PublishLifecyc
 }
 
 //https://github.com/bazelbuild/bazel/blob/198c4c8aae1b5ef3d202f602932a99ce19707fc4/src/main/java/com/google/devtools/build/lib/buildeventservice/client/BuildEventServiceProtoUtil.java#L95
-pub fn invocation_started(build_id: String, invocation_id: String) -> PublishLifecycleEventRequest {
+/// `attempt_number` counts from 1, as Bazel's does.
+pub fn invocation_started(
+    build_id: String,
+    invocation_id: String,
+    attempt_number: i64,
+) -> PublishLifecycleEventRequest {
     lifecycle_request(
         build_id,
         invocation_id,
         2,
-        Event::InvocationAttemptStarted(InvocationAttemptStarted::default()),
+        Event::InvocationAttemptStarted(InvocationAttemptStarted {
+            attempt_number,
+            ..Default::default()
+        }),
     )
 }
 
