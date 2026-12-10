@@ -1845,10 +1845,11 @@ impl Layer {
 /// `config.json`, the user's `config.axl`, the repository's):
 ///
 /// * The theme: `aspect_theme` (`ASPECT_THEME`), else the first layer that
-///   names one, else the `aspect` family. A family's variant is the
-///   `appearance` of the first layer that sets one, an explicit `auto`
-///   included; with `auto`, or none set, it is what `probe` sees
-///   ([`Library::choose`]). `probe` is called at most once, and only then.
+///   names one, else the built-in family `default_family` gives, asked only
+///   then. A family's variant is the `appearance` of the first layer that
+///   sets one, an explicit `auto` included; with `auto`, or none set, it is
+///   what `probe` sees ([`Library::choose`]). `probe` is called at most once,
+///   and only then.
 /// * `bazel_colors`, `show_icons` and `show_logo`: the first layer's that
 ///   sets each, else the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
@@ -1860,13 +1861,14 @@ impl Layer {
 ///
 /// With the background unknown, the theme's `follow_terminal` roles then
 /// take the terminal's own colours, overrides included. A name that cannot
-/// be had is reported in the theme's warnings and the default family is used
+/// be had is reported in the theme's warnings and [`DEFAULT_FAMILY`] is used
 /// instead. Whether a stream takes colour at all is the caller's to decide
 /// first.
 pub fn select(
     aspect_theme: Option<&str>,
     layers: &[Layer],
     library: &Library,
+    default_family: &dyn Fn() -> &'static str,
     probe: &mut dyn FnMut() -> Seen,
 ) -> Theme {
     let mut once = None;
@@ -1890,7 +1892,7 @@ pub fn select(
     };
     let (mut theme, follow) = match named {
         None => library
-            .choose_variant(DEFAULT_FAMILY, appearance, probe)
+            .choose_variant(default_family(), appearance, probe)
             .expect("the default family is built in"),
         Some((_, def @ Value::Object(_))) => (library.inline(&def), false),
         Some((source, Value::String(name))) => {
