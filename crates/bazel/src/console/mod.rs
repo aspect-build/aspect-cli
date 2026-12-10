@@ -1182,21 +1182,19 @@ mod tests {
         assert!(out.contains("\x1b[38;5;203m1 fails locally"), "{out:?}");
     }
 
-    /// Bazel's ordinary `INFO:` messages (`Invocation ID`, `Analyzed`,
-    /// `Found`, `Elapsed time`) take `bazel.info`, under curses and in a pipe;
-    /// only its closing message and the text-less curses status row after it
-    /// take `bazel.status.*`. The theme follows the terminal, as with no
+    /// Every `INFO:` of Bazel's takes `bazel.info`, under curses and in a
+    /// pipe: its ordinary messages (`Invocation ID`, `Analyzed`, `Elapsed
+    /// time`), its closing `Build completed…` and the text-less curses status
+    /// row after it alike. The theme follows the terminal, as with no
     /// `COLORFGBG`.
     #[test]
-    fn only_the_closing_message_and_the_status_row_take_the_status_roles() {
+    fn every_info_line_takes_bazel_info() {
         let palette = aspect_theme::Palette::new(
             aspect_theme::Theme::aspect_dark().following_terminal(),
             Some(aspect_theme::Depth::Ansi256),
             false,
         );
-        let sgr = |role| format!("\x1b[{}m", palette.params(role));
-        let (info, success) = (sgr("bazel.info"), sgr("bazel.status.success"));
-        assert_ne!(info, success);
+        let info = format!("\x1b[{}m", palette.params("bazel.info"));
         for (mode, input) in [
             (Mode::Pty, &include_bytes!("testdata/pty_genrules.txt")[..]),
             (
@@ -1214,30 +1212,28 @@ mod tests {
             // The recorder's echo of its EOF, which no real run has.
             let input = input.strip_prefix(b"^D\x08\x08").unwrap_or(input);
             let out = forwarded(&config, input);
-            let mut ordinary = 0;
+            let (mut ordinary, mut closing) = (0, 0);
             for row in out.split(['\n', '\r']) {
                 let Some(at) = row.find("INFO:") else {
                     continue;
                 };
-                let text = &row[at..];
-                let status = text.starts_with("INFO:\x1b[0m ") || text.contains("Build completed");
-                let want = if status { &success } else { &info };
-                if !row[..at].ends_with(want.as_str()) && !row[..at].ends_with("\x1b[32m") {
-                    panic!("{mode:?}: {row:?} wants {want:?}");
+                // Bazel's labels read as an action's output keep its colours.
+                if row[..at].ends_with("\x1b[32m") {
+                    continue;
                 }
-                if !status && row[..at].ends_with(info.as_str()) {
+                assert!(row[..at].ends_with(info.as_str()), "{mode:?}: {row:?}");
+                if row.contains("Build completed") {
+                    closing += 1;
+                } else {
                     ordinary += 1;
                 }
             }
             assert!(ordinary >= 3, "{mode:?}: {ordinary} in {out:?}");
-            assert!(
-                out.contains(&format!("{info}INFO: \x1b[0mInvocation ID")),
-                "{mode:?}"
-            );
-            assert!(
-                out.contains(&format!("{info}INFO: \x1b[0mAnalyzed")),
-                "{mode:?}"
-            );
+            // In a pipe nothing ends an action's output, so the messages
+            // after the first one keep Bazel's colours.
+            if mode == Mode::Pty {
+                assert!(closing >= 1, "{mode:?}: no closing message in {out:?}");
+            }
         }
     }
 

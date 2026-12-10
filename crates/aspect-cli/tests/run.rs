@@ -209,6 +209,27 @@ fn run_runs_the_built_target_as_bazel_run_does() {
     );
 }
 
+/// The build goes through the console processor, as `aspect build`'s does:
+/// it carries the console's capture flags, so Bazel's console takes the
+/// console's stages and the theme's colours.
+#[test]
+fn run_builds_through_the_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let argv = std::fs::read_to_string(ws.state().join("argv.log")).unwrap_or_default();
+    let build = argv
+        .lines()
+        .find(|l| l.split_whitespace().any(|a| a == "build"))
+        .unwrap_or_else(|| panic!("no build in {argv}"));
+    for flag in ["--isatty=0", "--curses=yes", "--show_progress"] {
+        assert!(
+            build.split_whitespace().any(|a| a == flag),
+            "{flag} in {build}"
+        );
+    }
+}
+
 /// A target whose executable is a symlink to its source, as `sh_binary`
 /// makes it, runs as well.
 #[test]

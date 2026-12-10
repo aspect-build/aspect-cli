@@ -431,7 +431,7 @@ _ERROR = theme.sgr("label.error")
 
 def _impl(ctx):
     i = ctx.std.theme.info()
-    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel_colors"], i["hyperlinks"], "bazel.status.success" in i["roles"]]
+    got = [_ERROR, theme.sgr("label.error"), theme.sgr("accent"), i["name"], i["family"], i["follows_terminal"], i["bazel_colors"], i["hyperlinks"], "bazel.info" in i["roles"]]
     want = ["\x1b[1;31m", "\x1b[1;31m", "\x1b[38;5;75m", "aspect-dark", "aspect", True, "theme", False, True]"#,
             true,
             &[("TERM", "xterm-256color")],

@@ -1,10 +1,8 @@
 //! Bazel's own colours in the theme's `bazel.*` roles, when the theme's
 //! `bazel_colors` setting is `theme` ([`aspect_theme::BazelColors`]): the colour Bazel
 //! opens a message's label with (`ERROR:`, `WARNING:`, `INFO:`, `DEBUG:`, and
-//! a test's `FAIL:`, `TIMEOUT:`, `PASSED:`, `FLAKY:`), its end-of-build
-//! status (the curses row's `INFO:` and `FAILED:`, and the `INFO:` of its
-//! `Build completed…` message and the `ERROR:` of `Build did NOT
-//! complete…`), its progress count and phase (`[3 / 9]`, `Loading:`) with the
+//! a test's `FAIL:`, `TIMEOUT:`, `PASSED:`, `FLAKY:`), the curses status
+//! row's `INFO:` and `FAILED:`, its progress count and phase (`[3 / 9]`, `Loading:`) with the
 //! row's `N failed` and `last test:`, the result word of each test summary
 //! line (`PASSED`, `FLAKY`, `FAILED`, `TIMEOUT`, `NO STATUS`, `FAILED TO
 //! BUILD`), and the summary footer's `N fails locally`.
@@ -17,8 +15,9 @@
 //! tool's or a nested Bazel's output keeps its colour and a row curses
 //! redraws keeps its width.
 //!
-//! The curses status row after the build (`INFO:` with no text, redrawn while
-//! Bazel waits) takes the status role of Bazel's closing message before it.
+//! Every `INFO:` takes `bazel.info`, Bazel's closing `Build completed…` and
+//! the text-less curses status row after it included; the status row's
+//! `FAILED:` takes `bazel.error`, as Bazel colours it as its errors.
 //!
 //! Under `--test_output=streamed` a test's output has no header, so nothing
 //! from the announcement on can be told from it, until Bazel's closing
@@ -101,8 +100,6 @@ pub struct BazelColours {
     pub info: String,
     pub debug: String,
     pub progress: String,
-    pub status_success: String,
-    pub status_failed: String,
     pub fail: String,
     pub test_passed: String,
     pub test_flaky: String,
@@ -124,8 +121,6 @@ impl BazelColours {
             info: role("bazel.info"),
             debug: role("bazel.debug"),
             progress: role("bazel.progress"),
-            status_success: role("bazel.status.success"),
-            status_failed: role("bazel.status.failed"),
             fail: role("bazel.fail"),
             test_passed: role("bazel.test.passed"),
             test_flaky: role("bazel.test.flaky"),
@@ -134,17 +129,9 @@ impl BazelColours {
         })
     }
 
-    /// The role of the label `word` on a message reading `text`: a build's
-    /// last word on how it went takes the status roles.
-    fn label(&self, word: &[u8], text: &str) -> &str {
-        let rest = text.split_once(": ").map_or("", |(_, rest)| rest);
+    /// The role of the label `word`.
+    fn label(&self, word: &[u8]) -> &str {
         match word {
-            b"INFO" if rest.starts_with("Build completed successfully") => &self.status_success,
-            b"INFO" if rest.starts_with("Build completed,") && rest.contains("FAILED") => {
-                &self.status_failed
-            }
-            b"INFO" if rest.starts_with("Build completed") => &self.status_success,
-            b"ERROR" if rest.starts_with("Build did NOT complete") => &self.status_failed,
             b"ERROR" => &self.error,
             b"WARNING" => &self.warning,
             b"INFO" => &self.info,
@@ -156,12 +143,11 @@ impl BazelColours {
         }
     }
 
-    /// The status row's role: `INFO` is a success unless Bazel's closing
-    /// message reported a failure (`failed`).
-    fn status(&self, word: &[u8], failed: bool) -> &str {
+    /// The curses status row's role: its `INFO:` or its `FAILED:`.
+    fn status(&self, word: &[u8]) -> &str {
         match word {
-            b"INFO" if !failed => &self.status_success,
-            _ => &self.status_failed,
+            b"INFO" => &self.info,
+            _ => &self.error,
         }
     }
 
@@ -186,8 +172,6 @@ pub struct Recolour {
     /// time:` or `N processes:` line, which come right before its closing
     /// message.
     ending: bool,
-    /// Bazel's closing message reported a failure.
-    failed: bool,
 }
 
 impl Recolour {
@@ -197,7 +181,6 @@ impl Recolour {
             line: None,
             closed: false,
             ending: false,
-            failed: false,
         }
     }
 }
@@ -211,12 +194,6 @@ fn message(text: &str) -> &str {
 fn closes_build(text: &str) -> bool {
     let rest = message(text);
     rest.starts_with("Build completed") || rest.starts_with("Build did NOT complete")
-}
-
-/// Whether closing message `text` reports a failure.
-fn reports_failure(text: &str) -> bool {
-    let rest = message(text);
-    rest.starts_with("Build did NOT complete") || rest.contains("FAILED")
 }
 
 /// Whether `text`, a message, is one of the lines Bazel writes right before
@@ -252,11 +229,7 @@ impl LineProcessor for Recolour {
         if line.kind != Kind::Blank && !line.drawn {
             self.ending = label && ends_build(&line.text);
         }
-        let bazels = (line.kind == Kind::Header && line.coloured) || line.tail;
-        if bazels && label && closes_build(&line.text) {
-            self.failed = reports_failure(&line.text);
-        }
-        Some(recolour(&self.colours, &line, record, self.failed))
+        Some(recolour(&self.colours, &line, record))
     }
 }
 
@@ -289,17 +262,16 @@ fn swap_all(record: Vec<u8>, re: &Regex, sgr: &str, keep: &[u8]) -> Vec<u8> {
     .into_owned()
 }
 
-/// `record`, classified as `line`, with Bazel's colours replaced; `failed`
-/// when Bazel's closing message before it reported a failure.
-pub fn recolour(colours: &BazelColours, line: &Line, record: &[u8], failed: bool) -> Vec<u8> {
+/// `record`, classified as `line`, with Bazel's colours replaced.
+pub fn recolour(colours: &BazelColours, line: &Line, record: &[u8]) -> Vec<u8> {
     if line.drawn && !line.in_output && line::is_bazel_status(record) {
         if let Some(caps) = STATUS.captures(record) {
-            return swap(record, &caps, colours.status(&caps[3], failed));
+            return swap(record, &caps, colours.status(&caps[3]));
         }
     }
     if (line.kind == Kind::Header && line.coloured) || line.tail {
         if let Some(caps) = LABEL.captures(record) {
-            return swap(record, &caps, colours.label(&caps[3], &line.text));
+            return swap(record, &caps, colours.label(&caps[3]));
         }
     }
     if line.kind.is_progress() || line.drawn {
@@ -333,7 +305,7 @@ mod tests {
             .iter()
             .map(|r| {
                 let line = classifier.classify(r.as_bytes());
-                String::from_utf8(recolour(colours, &line, r.as_bytes(), false)).unwrap()
+                String::from_utf8(recolour(colours, &line, r.as_bytes())).unwrap()
             })
             .collect()
     }
@@ -362,7 +334,7 @@ mod tests {
             [
                 "\x1b[1;38;5;203mERROR: \x1b[0m/ws/BUILD:1:1: no such target",
                 "\x1b[1;38;5;221mWARNING: \x1b[0mdeprecated",
-                "\x1b[1;38;5;247mINFO: \x1b[0mAnalyzed 3 targets",
+                "\x1b[1;38;5;79mINFO: \x1b[0mAnalyzed 3 targets",
                 "\x1b[38;5;247mDEBUG: \x1b[0m/ws/defs.bzl:1:6: hello",
                 "(12:00:00) \x1b[1;38;5;221mWARNING: \x1b[0mstamped",
                 "\x1b[38;5;247m[3 / 9]\x1b[0m Compiling a.cc",
@@ -467,13 +439,13 @@ mod tests {
                 "\x1b[32mINFO: \x1b[0mFound 1 target...",
             ],
         );
-        assert_eq!(out[3], "\x1b[1;38;5;247mINFO: \x1b[0mFound 1 target...");
+        assert_eq!(out[3], "\x1b[1;38;5;79mINFO: \x1b[0mFound 1 target...");
     }
 
-    /// A build's last word is its status, in the message form that stays as
-    /// well as in the curses row that is erased.
+    /// Bazel's closing message takes its label's role like any other: `INFO:`
+    /// whether or not a test failed, `ERROR:` when the build did not complete.
     #[test]
-    fn the_build_completed_message_takes_the_status_roles() {
+    fn the_build_completed_message_takes_its_labels_role() {
         let out = run(
             &dark(),
             &[
@@ -489,13 +461,13 @@ mod tests {
         );
         assert_eq!(
             out[1],
-            "\x1b[1;38;5;203mINFO: \x1b[0mBuild completed, 1 test FAILED, 12 total actions"
+            "\x1b[1;38;5;79mINFO: \x1b[0mBuild completed, 1 test FAILED, 12 total actions"
         );
         assert_eq!(
             out[2],
             "\x1b[1;38;5;203mERROR: \x1b[0mBuild did NOT complete successfully"
         );
-        assert_eq!(out[3], "\x1b[1;38;5;247mINFO: \x1b[0mElapsed time: 3.7s");
+        assert_eq!(out[3], "\x1b[1;38;5;79mINFO: \x1b[0mElapsed time: 3.7s");
     }
 
     /// The progress row's `N failed` and `last test:`, and the summary
@@ -588,7 +560,7 @@ mod tests {
         );
         assert_eq!(
             out[4],
-            "\x1b[1;38;5;203mINFO: \x1b[0mBuild completed, 1 test FAILED, 4 total actions"
+            "\x1b[1;38;5;79mINFO: \x1b[0mBuild completed, 1 test FAILED, 4 total actions"
         );
         assert_eq!(
             out[5],
@@ -611,32 +583,26 @@ mod tests {
     }
 
     /// The curses status row Bazel redraws after its closing message carries
-    /// no text (`testdata/pty_bes_narrow.txt`): it takes that message's role.
+    /// no text (`testdata/pty_bes_narrow.txt`): its `INFO:` takes `bazel.info`
+    /// whatever that message reported.
     #[test]
-    fn the_status_row_after_a_failed_build_reports_a_failure() {
+    fn the_status_row_takes_bazel_info_after_any_build() {
         let narrow = include_bytes!("testdata/pty_bes_narrow.txt");
         let rows: Vec<&str> = records(narrow)
             .into_iter()
             .filter(|r| r.ends_with("\x1b[32mINFO:\x1b[0m "))
             .collect();
         assert!(rows.len() >= 5, "{rows:?}");
-        let after = |closing: &'static str| {
-            let mut all = vec![closing];
-            all.extend(&rows);
-            staged(&dark(), &all)
-        };
         for closing in [
             "\x1b[1A\x1b[K\x1b[31m\x1b[1mERROR: \x1b[0mBuild did NOT complete successfully",
             "\x1b[1A\x1b[K\x1b[32mINFO: \x1b[0mBuild completed, 2 tests FAILED, 17 total actions",
+            "\x1b[1A\x1b[K\x1b[32mINFO: \x1b[0mBuild completed successfully, 1 total action",
         ] {
-            for row in &after(closing)[1..] {
-                assert!(row.contains("\x1b[1;38;5;203mINFO:"), "{row:?}");
+            let mut all = vec![closing];
+            all.extend(&rows);
+            for row in &staged(&dark(), &all)[1..] {
+                assert!(row.contains("\x1b[1;38;5;79mINFO:"), "{row:?}");
             }
-        }
-        let passed =
-            after("\x1b[1A\x1b[K\x1b[32mINFO: \x1b[0mBuild completed successfully, 1 total action");
-        for row in &passed[1..] {
-            assert!(row.contains("\x1b[1;38;5;79mINFO:"), "{row:?}");
         }
     }
 

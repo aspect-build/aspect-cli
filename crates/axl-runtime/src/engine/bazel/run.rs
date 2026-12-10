@@ -14,6 +14,10 @@
 //! fileset they reference, have arrived. `run_all` hands those slots out as
 //! `Future[Runnable]` in completion order; `run` additionally spawns the one
 //! target's process as soon as it is ready and hands out `Future[Child]`.
+//!
+//! Bazel's console goes through the same console processor as
+//! `ctx.bazel.build`'s ([`super::console_for`]) wherever its stderr is left
+//! to the CLI: the trait's stages, the theme's colours for Bazel's own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -420,23 +424,24 @@ struct Started {
     given: HashMap<String, String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start<'v>(
+/// The build's command line, before the console's flags are added.
+struct Resolved {
+    flags: Vec<String>,
+    startup_flags: Vec<String>,
+    options: crate::engine::option_origins::OptionOrigins,
+    mode: SymlinksMode,
+}
+
+/// Resolve the build's command line: `rc`, the only build input, is the one
+/// given, else the active one from `use_rc`, else none, in which case Bazel
+/// reads its own rc files.
+fn resolve<'v>(
     this: values::Value<'v>,
     env: &Env,
-    targets: &[String],
-    build_events: (bool, Vec<super::build::BuildEventSink>, Vec<BuildEventIter>),
-    execution_log: (bool, Vec<ExecLogSink>, Vec<super::iter::ExecLogIter>),
     rc: Option<bazel::rc::Bazelrc>,
-    directory: Option<String>,
-    (build_stdout, build_stderr): (Stdio, Stdio),
-    announce: super::build::AnnounceSpawn,
     cancellation: &CancellationToken,
-    spawn: Option<SpawnSpec>,
-) -> anyhow::Result<Started> {
+) -> anyhow::Result<Resolved> {
     super::require_claimed_flags(this)?;
-    // `rc` is the only build input: the one given, else the active one from
-    // `use_rc`, else none, in which case Bazel reads its own rc files.
     let (mut flags, startup_flags, options) = match rc.or_else(|| super::read_active_rc(this)) {
         Some(rc) => {
             let (startup, cmd, options) = rc.resolve_with_options(BUILD_COMMAND)?;
@@ -457,7 +462,60 @@ fn start<'v>(
         ),
     };
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
+    Ok(Resolved {
+        flags,
+        startup_flags,
+        options,
+        mode,
+    })
+}
 
+/// The console processor for the build, as `ctx.bazel.build` gives one
+/// (`super::console_for`): from `BazelTrait`'s output stages, when Bazel's
+/// stderr is left to the CLI. Its flags are added to `flags`.
+fn console<'v>(
+    flags: &mut Vec<String>,
+    stderr_free: bool,
+    stdout_inherited: bool,
+    directory: Option<&str>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<Option<bazel::console::Config>> {
+    let (mut console, _) = super::console_for(
+        None,
+        stderr_free,
+        stdout_inherited,
+        flags,
+        BUILD_COMMAND,
+        eval,
+    )?;
+    // Bazel's own relative paths are the workspace's it runs in.
+    if let (Some(c), Some(root)) = (console.as_mut(), super::build::workspace_of(directory)) {
+        c.link_from(root);
+    }
+    Ok(console)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start(
+    env: &Env,
+    targets: &[String],
+    build_events: (bool, Vec<super::build::BuildEventSink>, Vec<BuildEventIter>),
+    execution_log: (bool, Vec<ExecLogSink>, Vec<super::iter::ExecLogIter>),
+    resolved: Resolved,
+    directory: Option<String>,
+    (build_stdout, build_stderr): (Stdio, Stdio),
+    console: Option<bazel::console::Config>,
+    stdout_inherited: bool,
+    announce: super::build::AnnounceSpawn,
+    cancellation: &CancellationToken,
+    spawn: Option<SpawnSpec>,
+) -> anyhow::Result<Started> {
+    let Resolved {
+        flags,
+        startup_flags,
+        options,
+        mode,
+    } = resolved;
     let dirs = dirs_from_env(env);
     let labels = dirs.labels(directory.as_deref());
     let mut given = HashMap::new();
@@ -502,8 +560,8 @@ fn start<'v>(
         options,
         build_stdout,
         build_stderr,
-        None,
-        false,
+        console,
+        stdout_inherited,
         directory,
         announce,
         env.signals.clone(),
@@ -928,8 +986,9 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `use_rc` when omitted.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
     ///   `announce_command` - As on `ctx.bazel.build`. The build's own
-    ///   stdout and stderr are inherited; the stdio knobs here are the
-    ///   process's.
+    ///   stdout and stderr are left to the CLI, so Bazel's console is shown
+    ///   through the `BazelTrait` output stages as `ctx.bazel.build` shows
+    ///   it; the stdio knobs here are the process's.
     /// * `cancellation` - The token the process and the build are bound to;
     ///   `ctx.cancellation.root` unless given.
     ///
@@ -989,19 +1048,21 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             tx: child_tx,
         };
         let label = target.as_str().to_owned();
+        let signals = env_.signals.clone();
+        let mut resolved = resolve(this, env_, rc.into_option().cloned(), &token)?;
+        let directory = directory.into_option();
+        let console = console(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
+        let build_stdio = super::resolve_stdio(NoneOr::None, None, None, console.is_some())?;
         let started = start(
-            this,
-            env_,
+            Env::from_eval(eval)?,
             std::slice::from_ref(&label),
             super::partition_build_events(build_events),
             execution_log,
-            rc.into_option().cloned(),
-            directory.into_option(),
-            {
-                axl_types::terminal::note_untracked_writer(1);
-                axl_types::terminal::note_untracked_writer(2);
-                (Stdio::inherit(), Stdio::inherit())
-            },
+            resolved,
+            directory,
+            build_stdio,
+            console,
+            true,
             super::build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
@@ -1021,7 +1082,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             runnable,
             child: RefCell::new(Some(child_rx)),
             status: RefCell::new(None),
-            signals: env_.signals.clone(),
+            signals,
         })
     }
 
@@ -1044,6 +1105,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `use_rc` when omitted.
     /// * `stdout`, `stderr`, `stdio` - The build's streams, as on
     ///   `ctx.bazel.build`; nothing is spawned here, so these are Bazel's.
+    ///   Left to the CLI, Bazel's console is shown through the `BazelTrait`
+    ///   output stages, as `ctx.bazel.build` shows it.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
     ///   `announce_command` - As on `ctx.bazel.build`.
     /// * `cancellation` - The token the build is bound to;
@@ -1089,15 +1152,28 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env.signals, cancellation)?;
+        let mut resolved = resolve(this, env, rc.into_option().cloned(), &token)?;
+        let directory = directory.into_option();
+        let stdout_inherited = stdout.is_none() && stdio.is_none();
+        let console = console(
+            &mut resolved.flags,
+            stderr.is_none() && stdio.is_none(),
+            stdout_inherited,
+            directory.as_deref(),
+            eval,
+        )?;
+        let build_stdio = super::resolve_stdio(stdio, stdout, stderr, console.is_some())?;
+        let env: &Env = Env::from_eval(eval)?;
         let started = start(
-            this,
             env,
             &targets.items,
             super::partition_build_events(build_events),
             execution_log,
-            rc.into_option().cloned(),
-            directory.into_option(),
-            super::resolve_stdio(stdio, stdout, stderr, false)?,
+            resolved,
+            directory,
+            build_stdio,
+            console,
+            stdout_inherited,
             super::build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
