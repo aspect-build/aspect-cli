@@ -81,7 +81,13 @@ def _value(value) -> str:
     return printable(json.encode(value))
 
 def _where(ctx: TaskContext, source: dict) -> str:
-    """Where `source` sets its value, in words."""
+    """Where `source` sets its value, in words, with any character a
+    terminal would act on escaped (`printable`): a theme's name may come
+    from a cloned repository's file."""
+    return printable(_place(ctx, source))
+
+def _place(ctx: TaskContext, source: dict) -> str:
+    """[`_where`]'s words, unescaped."""
     kind = source["source"]
     if kind == "flag":
         return "%s on the command line" % source["name"]
@@ -231,7 +237,10 @@ def _get_impl(ctx: TaskContext) -> int:
         return 1
     r = _report(ctx, key)
     value = r["value"]
-    ctx.std.io.stdout.write((value if type(value) == "string" else json.encode(value)) + "\n")
+
+    # Escaped as `show` escapes it: no setting's value holds a character a
+    # terminal acts on, but a cloned repository's file may.
+    ctx.std.io.stdout.write(printable(value if type(value) == "string" else json.encode(value)) + "\n")
     used = [s for s in r["sources"] if _decides(s)]
     if not used:
         print("not set anywhere")

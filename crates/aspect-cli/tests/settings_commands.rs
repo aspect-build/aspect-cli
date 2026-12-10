@@ -1948,3 +1948,51 @@ fn a_repository_theme_turns_christmas_day_off() {
         "{name}"
     );
 }
+
+/// A cloned repository's file may hold characters a terminal acts on (ESC,
+/// CSI as U+009B, a bidirectional override) in a theme's name and a role's;
+/// `get` and `show` write each escaped, on stdout and stderr alike, where
+/// the value is shown and where a source is named (the theme whose own
+/// `show_icons` is the default).
+#[test]
+fn get_and_show_escape_a_repositorys_hostile_values() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(
+            r#"{"settings": {
+                "theme": {"name": "t\u001b[2J\u009b\u202ex", "roles": {"r\u001b\u009b\u202e": 1}},
+                "themes": {"t\u001b[2J\u009b\u202ex": {"extends": "aspect-dark",
+                           "roles": {"accent\u001b\u009b\u202e": 2}}}}}"#,
+        ),
+    );
+    let raw = |text: &str| text.contains(['\u{1b}', '\u{9b}', '\u{202e}']);
+    for args in [
+        &["settings", "get", "theme"][..],
+        &["settings", "get", "themes"],
+        &["settings", "get", "theme.show_icons"],
+        &["settings", "show"],
+    ] {
+        let output = run_env(dir.path(), "cache", args, &[("TERM", "xterm-256color")]);
+        let err = ok(&output, &args.join(" "));
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(!raw(&out), "{args:?} stdout: {out:?}");
+        assert!(!raw(&err), "{args:?} stderr: {err:?}");
+        let both = format!("{out}{err}");
+        assert!(
+            both.contains("\\u009b") || both.contains("\\u{9b}"),
+            "{args:?} shows it escaped: {both:?}"
+        );
+    }
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "get", "theme.show_icons"],
+    );
+    let err = ok(&output, "settings get theme.show_icons");
+    assert!(
+        err.contains("from the t\\u001b[2J\\u009b\\u202ex theme's own"),
+        "the theme named escaped: {err:?}"
+    );
+}
