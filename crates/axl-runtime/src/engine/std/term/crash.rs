@@ -12,7 +12,9 @@
 //! released after another was taken leaves the newer one's state in place.
 //! A screen moving to or from the alternate screen publishes its state
 //! again ([`crash_alternate`]). Fds 1 and 2 a program's lend captured are
-//! published the same way ([`LENT`]), for a crash while no screen is held.
+//! published the same way ([`LENT`]), for a crash while no screen is held,
+//! as are the modes a plain run's background query changes for its wait
+//! ([`ASKING`]).
 
 use std::marker::PhantomData;
 use std::os::fd::RawFd;
@@ -243,6 +245,31 @@ struct LentFds([RawFd; 2]);
 
 static LENT: SignalSafeSlot<LentFds> = SignalSafeSlot::new();
 
+/// The terminal a plain run's background query has changed the modes of
+/// for its wait ([`super::plain`]), and the modes to put back on it.
+static ASKING: SignalSafeSlot<(RawFd, libc::termios)> = SignalSafeSlot::new();
+
+/// Set aside `tty`'s modes `saved` before a plain run's background query
+/// changes them, for a crash before [`forget_ask_for_crash`] to put back.
+pub(super) fn remember_ask_for_crash(tty: RawFd, saved: &Termios) {
+    ASKING.replace(Some(Box::new((tty, saved.clone().into()))));
+}
+
+/// The query's modes put back: nothing for a crash to restore.
+pub(super) fn forget_ask_for_crash() {
+    ASKING.replace(None);
+}
+
+/// The modes a plain run's background query changed, put back.
+/// Async-signal-safe: a lock-free read and `tcsetattr`.
+fn asked_modes_back() {
+    ASKING.with(|(tty, saved)| {
+        // SAFETY: a descriptor open while its state is published, and a
+        // termios that lives in the state.
+        unsafe { libc::tcsetattr(*tty, libc::TCSANOW, saved) };
+    });
+}
+
 /// The numbers of [`LENT`]'s copies, kept across lends, as
 /// [`CrashWriter::fds`] are: [`LENT`] changes only under this lock.
 static LENT_WRITER: Mutex<[RawFd; 2]> = Mutex::new([-1, -1]);
@@ -331,9 +358,10 @@ unsafe fn write_if_ready(fd: RawFd, bytes: &[u8]) {
 /// For a crash handler: give back the terminal a held screen has, so the
 /// crash report reaches it and the shell is usable after: its modes, and
 /// the alternate screen left only where the screen is on it; with none
-/// held, fds 1 and 2 a lend captured put back ([`lent_descriptors_back`])
-/// and the interrupts a release left off on again
-/// ([`interrupts_on_after_crash`]). Async-signal-safe: only atomics,
+/// held, the modes a plain run's background query changed put back
+/// ([`asked_modes_back`]), fds 1 and 2 a lend captured put back
+/// ([`lent_descriptors_back`]) and the interrupts a release left off on
+/// again ([`interrupts_on_after_crash`]). Async-signal-safe: only atomics,
 /// `tcsetattr`, `select`, the clock, the errno read, `write` and `dup2` on
 /// descriptors set aside when the screen was taken or the terminal lent
 /// (and, for the interrupts, `/dev/tty` opened and closed). What was
@@ -347,6 +375,7 @@ pub fn restore_terminal_after_crash() {
     // that live in the state.
     let restored = CRASH.with(|s| unsafe { restore(s) });
     if restored.is_none() {
+        asked_modes_back();
         lent_descriptors_back();
         interrupts_on_after_crash();
     }

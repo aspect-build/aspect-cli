@@ -1393,6 +1393,10 @@ fn main() -> ExitCode {
     };
     let _ = ARGS.set(args);
     axl_runtime::engine::set_tui_can_open(tui_can_open());
+    // The TUI asks the terminal's background when it takes it.
+    if tui_may_open() {
+        axl_runtime::theme::leave_background_to_the_screen();
+    }
     axl_runtime::engine::history::set_tui_refusal_reason(tui_refusal_reason());
     axl_runtime::startup::mark_process_start();
     axl_runtime::out::copy_axl_output();

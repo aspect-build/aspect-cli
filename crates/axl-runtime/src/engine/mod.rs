@@ -17,6 +17,7 @@ pub use self::std::bridge;
 pub use self::std::process::finish_forwarders;
 #[cfg(unix)]
 pub use self::std::process::note_inherited_dispositions;
+pub(crate) use self::std::term::terminal_background;
 pub(crate) use self::std::term::width::width as cell_width;
 pub use self::std::term::{
     reader_wait, release_all as release_terminal, restore_terminal_after_crash, route_cli_output,

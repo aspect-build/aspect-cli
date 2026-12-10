@@ -136,6 +136,28 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    (`learn_background` in `crates/axl-runtime/src/theme.rs`). A run the TUI
    starts takes the background the TUI's terminal reported (`ASPECT_BRIDGE`'s
    `bg`). Known, as above.
+
+   A plain run, such as `aspect test //...`, asks too, once, at the first
+   theme lookup before the task runs, on a terminal known to answer at once
+   (`TERM_PROGRAM` of `Apple_Terminal`, `iTerm.app`, `WezTerm`, `ghostty`,
+   `kitty` or `vscode`, or a `TERM` of `xterm-kitty`). It waits at most
+   150 ms (a terminal that ignores OSC 11 still answers the DA1 request sent
+   after it, so the wait ends after one round trip), with the terminal's
+   modes back as they were before the run goes on. It does not ask when
+   stdin, stdout or stderr is not a terminal (so `aspect … | less` does not
+   ask), when stdin is not the controlling terminal or the run is not its
+   foreground job, on CI (`GITHUB_ACTIONS`, `BUILDKITE`, `CI`), over SSH
+   (`SSH_CONNECTION`, `SSH_TTY`), under Emacs (`INSIDE_EMACS`, or a `TERM`
+   of `eterm…`), under a coding agent, with `COLORFGBG` set, in a TUI's run
+   or one the TUI may take (which asks itself), while keys typed ahead are
+   waiting, or when the terminal is not in its normal line mode (another run
+   asking, or a program that changed it). To stop the question, set
+   `appearance` to `light` or `dark`, or set `COLORFGBG`.
+
+   A terminal that answers later than 150 ms may leave its reply at the
+   prompt once; the CLI does not wait for it. Keys typed during the wait are
+   dropped. On Linux, a partial line typed ahead while the CLI asks is then
+   read as a whole line.
 3. The system's light or dark preference (macOS `AppleInterfaceStyle`, read in
    process), except on a CI host or over SSH, where the system is not the
    viewer's. It picks the variant, but a terminal often differs from the

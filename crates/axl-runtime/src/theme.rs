@@ -29,7 +29,8 @@
 //! system's light or dark preference ([`system_appearance`]) picks the
 //! variant but keeps the theme's `follow_terminal` roles on the terminal's
 //! own colours; with neither, the dark variant does the same. What the
-//! terminal says of its background ([`learn_background`]) is known too; a
+//! terminal says of its background ([`learn_background`]) is known too, and
+//! a plain run asks it when nothing surer says ([`asked_background`]); a
 //! TUI's bridged child takes what the TUI's terminal said.
 //!
 //! A stream that takes no colour ([`crate::color`], which a non-empty
@@ -56,7 +57,7 @@ use aspect_theme::{Appearance, Depth, Layer, Library, Palette, Seen, Theme};
 use crate::color::StreamColor;
 
 /// The environment variables a theme is resolved from.
-const VARS: [&str; 17] = [
+const VARS: [&str; 18] = [
     "SSH_CONNECTION",
     "SSH_TTY",
     "ASPECT_THEME",
@@ -74,6 +75,7 @@ const VARS: [&str; 17] = [
     "KITTY_WINDOW_ID",
     "WT_SESSION",
     "VTE_VERSION",
+    "INSIDE_EMACS",
 ];
 
 /// What a theme is resolved from besides the `config.axl` layers: whether
@@ -245,12 +247,16 @@ pub fn of_process() -> Arc<Palette> {
         .get_or_init(|| {
             // Resolved under the lock `learn_background` takes, so a
             // background is learnt before these inputs are made, or after
-            // they are kept, never between.
+            // they are kept, never between. It is held across a plain
+            // run's background query too ([`asked_background`]), which waits
+            // for the screen's lock only briefly, so a take, which takes this
+            // one under that one, cannot deadlock with it.
             let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
             let state = state.get_or_insert_with(State::default);
             let inputs = Inputs::of_process_with(state.learnt);
             let (palette, warnings) =
                 crate::startup::time("theme", || resolve_with(&inputs, &AxlLayers::default()));
+            let inputs = keep_asked(state, inputs, ASKED.get().copied().flatten());
             state.inputs = Some(inputs);
             state.pending = warnings;
             Arc::new(palette)
@@ -522,7 +528,10 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         text("ASPECT_THEME").as_deref(),
         &layers,
         &library,
-        &mut || seen(&|name| text(name), inputs.learnt, inputs.system),
+        &mut || match seen(&|name| text(name), inputs.learnt, inputs.system) {
+            Seen::Known(bg) => Seen::Known(bg),
+            unsure => asked_background(inputs).map_or(unsure, Seen::Known),
+        },
     );
     warnings.append(&mut theme.warnings);
     warnings.extend(crate::console::theme_icon_mark_warnings(&theme));
@@ -567,6 +576,126 @@ fn log_clashes(user_json: &Layer, dir: Option<&Path>, axl: &AxlLayers) {
             );
         }
     }
+}
+
+/// What the terminal answered when a plain run asked its background
+/// ([`asked_background`]): set once, None when it was not asked or did not
+/// say.
+static ASKED: OnceLock<Option<Appearance>> = OnceLock::new();
+
+/// Set when the full-screen TUI may take the terminal in this run
+/// ([`leave_background_to_the_screen`]).
+static SCREEN_ASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leave asking the terminal's background to the full-screen TUI, which
+/// asks when it takes the terminal: a plain run's theme does not ask too.
+/// Called before the theme is first resolved.
+pub fn leave_background_to_the_screen() {
+    SCREEN_ASKS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The background the process's terminal says it has, asked once per
+/// process (`crate::engine::terminal_background`) the first time a
+/// theme with `appearance` `auto` finds nothing surer ([`seen`]): so a plain
+/// run, which no screen asks for it, gets the fixed colours on a terminal
+/// that leaves `COLORFGBG` unset. Asked only where [`asks_terminal`] says.
+fn asked_background(inputs: &Inputs) -> Option<Appearance> {
+    asked_in(
+        &ASKED,
+        inputs,
+        &SCREEN_ASKS,
+        || {
+            use std::io::IsTerminal;
+            let ttys = [
+                std::io::stdin().is_terminal(),
+                std::io::stdout().is_terminal(),
+                std::io::stderr().is_terminal(),
+            ];
+            (ttys, crate::engine::bridge::accepted().is_some())
+        },
+        crate::engine::terminal_background,
+    )
+}
+
+/// [`asked_background`] kept in `cell`, with `screen` set when the TUI
+/// asks, `terminals` saying whether stdin, stdout and stderr are each a
+/// terminal and whether this is a TUI's bridged child, and `ask` asking.
+/// Nothing for inputs not the process's; once per `cell` otherwise.
+fn asked_in(
+    cell: &OnceLock<Option<Appearance>>,
+    inputs: &Inputs,
+    screen: &std::sync::atomic::AtomicBool,
+    terminals: impl FnOnce() -> ([bool; 3], bool),
+    ask: impl FnOnce() -> Option<Appearance>,
+) -> Option<Appearance> {
+    if !inputs.process {
+        return None;
+    }
+    *cell.get_or_init(|| {
+        let (ttys, bridged) = terminals();
+        let screen = screen.load(std::sync::atomic::Ordering::SeqCst);
+        asks_terminal(inputs, ttys, bridged, screen)
+            .then(ask)
+            .flatten()
+    })
+}
+
+/// `inputs` with what a plain run's query got (`asked`) as the background
+/// the terminal said, recorded in `state` for the inputs made later
+/// ([`Inputs::of_process`]), unless the terminal had said one already.
+fn keep_asked(state: &mut State, inputs: Inputs, asked: Option<Appearance>) -> Inputs {
+    match asked {
+        Some(bg) if state.learnt.is_none() => {
+            state.learnt = Some(bg);
+            inputs.with_background(bg)
+        }
+        _ => inputs,
+    }
+}
+
+/// The terminals known to answer the background query at once, by
+/// `TERM_PROGRAM`: only they are asked, so a slow answer is rare.
+const ANSWERING_TERMINALS: [&str; 6] = [
+    "Apple_Terminal",
+    "iTerm.app",
+    "WezTerm",
+    "ghostty",
+    "kitty",
+    "vscode",
+];
+
+/// Whether a plain run asks its terminal's background: a terminal known to
+/// answer at once ([`ANSWERING_TERMINALS`], or kitty's `TERM` of
+/// `xterm-kitty`); stdin, stdout and stderr are all a terminal (`ttys`), so no pager such as `less` reads the
+/// terminal meanwhile and has its modes undone; not a TUI's bridged child,
+/// whose TUI said it (`bridged`); not a run the full-screen TUI may take,
+/// which asks itself (`screen`); not run by a coding agent, whose output
+/// nobody sees on a terminal; not on CI, where nobody is at the terminal;
+/// not with `COLORFGBG` set, which says it; not over SSH, where a round
+/// trip often outlasts the wait; and not under Emacs (`INSIDE_EMACS`, or a
+/// `TERM` of `eterm…`), whose `term` answers neither query.
+fn asks_terminal(inputs: &Inputs, ttys: [bool; 3], bridged: bool, screen: bool) -> bool {
+    let answering = inputs
+        .text("TERM_PROGRAM")
+        .is_some_and(|p| ANSWERING_TERMINALS.contains(&p.as_str()))
+        || inputs.text("TERM").as_deref() == Some("xterm-kitty");
+    answering
+        && !ttys.contains(&false)
+        && !bridged
+        && !screen
+        && !inputs.coding_agent
+        && !inputs.text("TERM").is_some_and(|t| t.starts_with("eterm"))
+        && [
+            "GITHUB_ACTIONS",
+            "BUILDKITE",
+            "CI",
+            "COLORFGBG",
+            "SSH_CONNECTION",
+            "SSH_TTY",
+            "INSIDE_EMACS",
+        ]
+        .iter()
+        .all(|name| inputs.text(name).is_none())
 }
 
 /// What can be told of the terminal's background, surest first: a CI log
@@ -1109,6 +1238,130 @@ mod background_tests {
     }
 
     const TERM: (&str, &str) = ("TERM", "xterm-256color");
+
+    /// A terminal known to answer the background query.
+    const ITERM: (&str, &str) = ("TERM_PROGRAM", "iTerm.app");
+
+    /// The process's query is asked once, and not at all in a TUI's bridged
+    /// child, in a run the TUI may take, or for inputs not the process's.
+    #[test]
+    fn the_plain_run_query_is_asked_once_where_the_gate_allows() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let process = Inputs {
+            process: true,
+            ..inputs(&[TERM, ITERM], None)
+        };
+        let asks = AtomicUsize::new(0);
+        let ask = || {
+            asks.fetch_add(1, Ordering::SeqCst);
+            Some(Appearance::Dark)
+        };
+        let ttys = || ([true; 3], false);
+        let no_screen = AtomicBool::new(false);
+        let cell = OnceLock::new();
+        assert_eq!(
+            asked_in(&cell, &process, &no_screen, ttys, ask),
+            Some(Appearance::Dark)
+        );
+        assert_eq!(
+            asked_in(&cell, &process, &no_screen, ttys, ask),
+            Some(Appearance::Dark)
+        );
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "once");
+        let bridged = || ([true; 3], true);
+        assert_eq!(
+            asked_in(&OnceLock::new(), &process, &no_screen, bridged, ask),
+            None
+        );
+        let screen = AtomicBool::new(true);
+        assert_eq!(
+            asked_in(&OnceLock::new(), &process, &screen, ttys, ask),
+            None
+        );
+        let other = inputs(&[TERM], None);
+        assert_eq!(
+            asked_in(&OnceLock::new(), &other, &no_screen, ttys, ask),
+            None
+        );
+        assert_eq!(asks.load(Ordering::SeqCst), 1, "not asked again");
+    }
+
+    /// What the query got becomes the background learnt, for the inputs
+    /// made later, unless the terminal had said one already.
+    #[test]
+    fn the_answer_is_kept_as_the_learnt_background() {
+        let mut state = State::default();
+        let kept = keep_asked(&mut state, inputs(&[TERM], None), Some(Appearance::Dark));
+        assert_eq!(
+            (state.learnt, kept.learnt),
+            (Some(Appearance::Dark), Some(Appearance::Dark))
+        );
+        let kept = keep_asked(&mut state, inputs(&[TERM], None), Some(Appearance::Light));
+        assert_eq!((state.learnt, kept.learnt), (Some(Appearance::Dark), None));
+        let mut state = State::default();
+        let kept = keep_asked(&mut state, inputs(&[TERM], None), None);
+        assert_eq!((state.learnt, kept.learnt), (None, None));
+    }
+
+    /// A plain run asks its terminal only with stdin, stdout and stderr all
+    /// a terminal, outside CI, SSH, Emacs, a coding agent, a TUI's bridged
+    /// child and a run the TUI may take, and without `COLORFGBG`.
+    #[test]
+    fn a_plain_run_asks_its_terminal_only_where_nothing_surer_says() {
+        let plain = inputs(&[TERM, ITERM], None);
+        let ttys = [true; 3];
+        assert!(asks_terminal(&plain, ttys, false, false));
+        assert!(
+            !asks_terminal(&plain, [false, true, true], false, false),
+            "stdin"
+        );
+        assert!(
+            !asks_terminal(&plain, [true, false, true], false, false),
+            "stdout piped, to a pager"
+        );
+        assert!(
+            !asks_terminal(&plain, [true, true, false], false, false),
+            "stderr"
+        );
+        assert!(!asks_terminal(&plain, ttys, true, false), "bridged");
+        assert!(!asks_terminal(&plain, ttys, false, true), "the TUI asks");
+        for var in [
+            "GITHUB_ACTIONS",
+            "BUILDKITE",
+            "CI",
+            "COLORFGBG",
+            "SSH_CONNECTION",
+            "SSH_TTY",
+            "INSIDE_EMACS",
+            "CLAUDECODE",
+        ] {
+            let set = inputs(&[TERM, ITERM, (var, "1")], None);
+            assert!(!asks_terminal(&set, ttys, false, false), "{var}");
+        }
+        let eterm = inputs(&[("TERM", "eterm-color"), ITERM], None);
+        assert!(!asks_terminal(&eterm, ttys, false, false), "Emacs term");
+    }
+
+    /// Only a terminal known to answer at once is asked: each of the list,
+    /// and kitty by its `TERM`, but no other, nor one that does not say.
+    #[test]
+    fn only_terminals_known_to_answer_are_asked() {
+        let ttys = [true; 3];
+        for known in ANSWERING_TERMINALS {
+            let set = inputs(&[TERM, ("TERM_PROGRAM", known)], None);
+            assert!(asks_terminal(&set, ttys, false, false), "{known}");
+        }
+        let kitty = inputs(&[("TERM", "xterm-kitty")], None);
+        assert!(asks_terminal(&kitty, ttys, false, false), "kitty's TERM");
+        for unknown in [
+            &[TERM, ("TERM_PROGRAM", "Hyper")][..],
+            &[TERM, ("TERM_PROGRAM", "tmux")],
+            &[TERM],
+        ] {
+            let set = inputs(unknown, None);
+            assert!(!asks_terminal(&set, ttys, false, false), "{unknown:?}");
+        }
+    }
 
     /// The terminal's answer makes an unknown background known: the
     /// `follow_terminal` roles take their fixed values.
