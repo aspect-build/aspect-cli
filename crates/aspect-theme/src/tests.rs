@@ -120,9 +120,10 @@ fn every_builtin_loads_clean_and_resolves_every_role() {
     assert!(Library::default().load("_base").is_err());
 }
 
-/// The console layout's roles and the full-screen console's `prompt.border`
-/// and `hint.key` default by reference, so every built-in theme draws each
-/// as the role it names, and `task` and `phase` as a bold accent.
+/// The console layout's roles and the full-screen console's
+/// `prompt.border`, `hint.key` and `pane.border` default by reference, so
+/// every built-in theme draws each as the role it names, and `task` and
+/// `phase` as a bold accent.
 #[test]
 fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
     for name in builtin_names() {
@@ -139,6 +140,7 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 ("verdict.verb", "highlight"),
                 ("prompt.border", "muted"),
                 ("hint.key", "muted"),
+                ("pane.border", "border"),
             ] {
                 assert_eq!(
                     params(&theme, role, d),
