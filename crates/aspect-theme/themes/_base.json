@@ -38,6 +38,7 @@
     "verdict.verb": "@highlight",
     "border": "@subtle",
     "prompt.border": "@muted",
+    "pane.border": "@border",
     "hint.key": "@muted",
     "scrollbar": "@accent",
     "active": { "reverse": true },

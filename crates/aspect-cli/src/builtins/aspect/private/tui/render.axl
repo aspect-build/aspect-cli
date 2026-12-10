@@ -137,7 +137,6 @@ _run_folder = tui_runs_list.run_folder
 _past_note = tui_runs_list.past_note
 _past_running = tui_runs_list.past_running
 _table_rows = tui_runs_list.table_rows
-_screen_has_keys = tui_runs.screen_has_keys
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
@@ -333,7 +332,7 @@ def links_row(pages: list, cols: int) -> str:
         parts.append(_c("link") + _link(url, shown) + _RESET)
     return lead + " · ".join(parts)
 
-def _box_top(title: str, width: int, edge: str = "border") -> str:
+def _box_top(title: str, width: int, edge: str = "pane.border") -> str:
     title = _fit(title, width - 5).rstrip(" ")
     return _c(edge) + "┌─ " + _RESET + _c("strong") + title + _RESET + _c(edge) + " " + "─" * max(0, width - _text_width(title) - 5) + "┐" + _RESET
 
@@ -356,8 +355,8 @@ def _box_row(text: str, width: int, coloured = None, mark = False, edge = None, 
 
     # The current match marked by its row's left edge, as the scrollbar's
     # thumb marks the view.
-    left = (_c("marker") + "┃" if mark else _c("border") + "│") + _RESET + " "
-    return left + time_column + body + (" " + edge if edge != None else _c("border") + " │" + _RESET)
+    left = (_c("marker") + "┃" if mark else _c("pane.border") + "│") + _RESET + " "
+    return left + time_column + body + (" " + edge if edge != None else _c("pane.border") + " │" + _RESET)
 
 def scrollbar(total: int, height: int, up: int) -> list | None:
     """The right border of a pane `height` rows tall showing the lines
@@ -368,10 +367,10 @@ def scrollbar(total: int, height: int, up: int) -> list | None:
         return None
     size = max(1, height * height // total)
     top = height - size - (up * (height - size)) // max(1, total - height)
-    return [(_c("scrollbar") + "┃" + _RESET) if top <= i and i < top + size else (_c("border") + "│" + _RESET) for i in range(height)]
+    return [(_c("scrollbar") + "┃" + _RESET) if top <= i and i < top + size else (_c("pane.border") + "│" + _RESET) for i in range(height)]
 
 def _box_bottom(width: int) -> str:
-    return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
+    return _c("pane.border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
     """A folded build's row: how it ended (✓ or ✗ as a run's line marks it,
@@ -704,7 +703,7 @@ def _top(state: dict, cols: int, rows: int) -> list:
 
         # `summary` rows carry colour: pad them by their visible length.
         visible = _text_width(_plain(s))
-        s_cell = _c("border") + "│ " + _RESET + s + " " * max(0, right_w - 4 - visible) + _c("border") + " │" + _RESET
+        s_cell = _c("pane.border") + "│ " + _RESET + s + " " * max(0, right_w - 4 - visible) + _c("pane.border") + " │" + _RESET
         if visible > right_w - 4:
             s_cell = _box_row(_plain(s), right_w)
         if past:
@@ -1001,7 +1000,7 @@ def render(state: dict, cols: int, rows: int) -> Frame:
     title = "%s%s%s%s · %s" % (name, _FILTER_TITLES[state["filter"]], unfolded, found, where)
     if state.get("help"):
         title = tui_runs_list.key_names(state, "Keys · ↑↓ PgUp PgDn scroll · any other key closes")
-        out.append(_box_top(title, cols))
+        out.append(_box_top(title, cols, "accent"))
 
         # No tab drawn: none to click on under the list.
         state["tab_row"] = None
@@ -1101,7 +1100,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     `chosen` tint, what of the history it leaves out under it (`damaged_text`), and
     the keys (`keys_labels`, as many as fit, `? keys` and the version kept),
     or what the last one did; the `?` overlay over the box. The box's top is
-    in the accent while the screen has the keys."""
+    in the accent, as the screen has the keys."""
     b = state["browser"]
     records = _history_records(state)
     rows_shown = _history_rows(state)
@@ -1112,7 +1111,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     top = max(0, min(top, max(0, len(rows_shown) - height)))
     b["top"] = top
     out = [_app_header(state, cols)]
-    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent" if _screen_has_keys(state) else "border"))
+    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent"))
     w = cols - 4
     body = []
     if state.get("help"):
@@ -1132,11 +1131,11 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     edge = None if state.get("help") else scrollbar(len(rows_shown), height, max(0, len(rows_shown) - top - height))
     for i in range(height):
         drawn = body[i] if i < len(body) else " " * w
-        out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
+        out.append(_c("pane.border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("pane.border") + " │" + _RESET))
     damaged = _damaged_text(state, cols - 5)
     if damaged:
         note = " %s " % damaged
-        out.append(_c("border") + "└─" + _RESET + _c("muted") + note + _RESET + _c("border") + "─" * max(0, cols - 3 - _text_width(note)) + "┘" + _RESET)
+        out.append(_c("pane.border") + "└─" + _RESET + _c("muted") + note + _RESET + _c("pane.border") + "─" * max(0, cols - 3 - _text_width(note)) + "┘" + _RESET)
     else:
         out.append(_box_bottom(cols))
     out.append(_versioned(state, cols, _history_keys_row, _keys_floor(state, _history_keys_labels(state), cols, not state["browser"]["typing"])))
@@ -1193,10 +1192,10 @@ def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
         body = tui_workspaces.table_rows(state, listed[top:top + height], inner, w["selected"] - top)
     edge = None if state.get("help") else scrollbar(len(listed), height, max(0, len(listed) - top - height))
     if headed:
-        out.append(_c("border") + "│" + _RESET + " " + tui_workspaces.table_heading(state, listed[top:top + height], inner) + _RESET + _c("border") + " │" + _RESET)
+        out.append(_c("pane.border") + "│" + _RESET + " " + tui_workspaces.table_heading(state, listed[top:top + height], inner) + _RESET + _c("pane.border") + " │" + _RESET)
     for i in range(height):
         drawn = body[i] if i < len(body) else " " * inner
-        out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
+        out.append(_c("pane.border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("pane.border") + " │" + _RESET))
     out.append(_box_bottom(cols))
     typing = state["app"]["workspaces"]["typing"]
     out.append(_versioned(state, cols, lambda st, c: _paint_parts(tui_runs_list.help_hint(tui_runs_list.labels_named(st, tui_runs_list.HELP_HINT), c) if st.get("help") else _fit_ranked(tui_workspaces.keys_labels(st), c, not typing)), _keys_floor(state, tui_workspaces.keys_labels(state), cols, not typing)))
@@ -1247,9 +1246,9 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     crumb is drawn is kept (`tab_spans`, on row `row`) for a click to take
     it, or go back to it, and the pointer to light it. Too narrow, the
     status is cut, then goes, then the other tabs, then the shown one's
-    middle crumbs. Its border is in the accent while the TUI's
-    screen has the keys (`screen_has_keys`). Only the tabs with something
-    to show are drawn (`visible_tabs`)."""
+    middle crumbs. Its border is in the accent, as the screen has the
+    keys. Only the tabs with something to show are drawn
+    (`visible_tabs`)."""
     failed, blocked = _build_pair(state)
     shown = state.get("tab", "output")
     names = {}
@@ -1268,8 +1267,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     # Every tab where the shown one keeps the room it is drawn in: `room`
     # below leaves it the row but its own two cells and the others'.
     tabs = [t for t, _ in _TABS if t in visible] if whole < cols else [shown]
-    edge = "accent" if _screen_has_keys(state) else "border"
-    text = _c(edge) + "┌─" + _RESET
+    text = _c("accent") + "┌─" + _RESET
     at = 2
     spans = []
     for tab in tabs:
@@ -1308,7 +1306,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     rest = max(0, cols - at - 1)
     info = (" " + _fit(status, rest - 4).rstrip(" ") + " ") if status and rest > 7 else ""
     lead = rest - _text_width(info) - (1 if info else 0)
-    return text + _c(edge) + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c(edge) + "─" if info else _c(edge)) + "┐" + _RESET
+    return text + _c("accent") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("accent") + "─" if info else _c("accent")) + "┐" + _RESET
 
 def _targets_configured(build_metrics) -> int:
     """The targets Bazel configured for the build, as its `Analyzed N
@@ -1690,7 +1688,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         if visible > width:
             out.append(_box_row(_plain(line), cols))
         else:
-            out.append(_c("border") + "│ " + _RESET + line + " " * (width - visible) + _c("border") + " │" + _RESET)
+            out.append(_c("pane.border") + "│ " + _RESET + line + " " * (width - visible) + _c("pane.border") + " │" + _RESET)
     out.append(_box_bottom(cols))
     out.append(keys_line(state, cols))
     return out

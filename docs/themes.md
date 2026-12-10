@@ -242,8 +242,9 @@ value has one warning.
 | `highlight` | the `emoji` layout's phase label and verdict, plugin highlights |
 | `progress` | the CLI's own progress bars |
 | `prompt` | interactive questions |
-| `marker`, `scrollbar`, `border` | the full-screen console's peek marker and current match, scrollbar thumb, and boxes |
+| `marker`, `scrollbar`, `border` | the full-screen console's peek marker and current match, scrollbar thumb, and the peek's line numbers (and `pane.border`'s default) |
 | `prompt.border` | the full-screen console's prompt box, and the `?` keys list drawn in the same box: `@muted` |
+| `pane.border` | the boxes of the full-screen console's screens: the run view's panes (the Actions and Results panes at its top, and the pane its tabs show), History's and Workspaces' lists, the run view's `?` list, and a scrollbar's track; the top edge of the box that has the keys (the tabs' pane, History's and Workspaces' lists, a `?` list) is `accent`: `@border` |
 | `hint.key` | the keys in a full-screen keys row (`Enter` of `Enter run`, `^R` of `^R search`), their words staying `muted`: `@muted` |
 | `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every theme, so it reads as a bar on any background |
 | `active` | a toggle that is on, the current search match (reverse, without bold) |

@@ -19,6 +19,7 @@ load("./keys.axl", "tui_keys")
 load("./line_edit.axl", "edit_key", "expand_typed", "line_row", "line_text", "new_line", "read_command", "set_text", "shown_text", "split_words")
 load("./pane.axl", "tui_pane")
 load("./prompt.axl", "tui_prompt")
+load("./render.axl", "tui_render")
 load("./runs.axl", "tui_runs")
 load("./runs_list.axl", "tui_runs_list")
 load("./testing.axl", "tui_testing")
@@ -948,22 +949,26 @@ tui_prompt_tests = task(
 )
 
 # A theme of the suite's own that sets the full-screen console's roles of
-# its own (`prompt.border`, `hint.key`) and the `day` icon.
+# its own (`prompt.border`, `hint.key`, `pane.border`) and the `day` icon.
 _TRIM = {"trim": {
     "extends": "aspect-dark",
-    "roles": {"prompt.border": "#2e8b57", "hint.key": {"fg": "#ffd700", "bold": True}},
+    "roles": {"prompt.border": "#2e8b57", "hint.key": {"fg": "#ffd700", "bold": True}, "pane.border": "#5f87af"},
     "icons": {"day": "📅"},
 }}
 
 def _theme_roles_impl(ctx: TaskContext) -> int:
     """Each built-in theme draws the prompt's box, the keys rows and the
     day dividers byte for byte as a muted box, a muted row and a muted
-    rule with no icon; a theme that sets `prompt.border`, `hint.key` and
-    the `day` icon draws the box's border (the `?` list's too) in the
-    one, each label's keys in the other, its words muted (`label_parts`:
-    every label of every keys row, `e errors+warnings` among them; a cut's
-    `…` muted), and the icon before the date. Its own task, as it
-    pins the run's theme."""
+    rule with no icon; a theme that sets `prompt.border`, `hint.key`,
+    `pane.border` and the `day` icon draws the box's border (the `?`
+    list's too) in the first, each label's keys in the second, its words
+    muted (`label_parts`: every label of every keys row, `e
+    errors+warnings` among them; a cut's `…` muted), every pane border in
+    the third (the run view's Actions and Results panes and the pane its
+    tabs show, scrolling or not, its Details tab and its `?` list,
+    History's list with a note under it, Workspaces' list: their sides,
+    bottoms and scrollbar tracks), and the icon before the date. Its own
+    task, as it pins the run's theme."""
     reset = term_text.RESET
     for name in ["aspect-dark", "aspect-light", "high-contrast-dark", "high-contrast-light", "colorblind-dark", "colorblind-light", "ansi", "mono"]:
         for depth in (24, 256, 16):
@@ -1032,6 +1037,30 @@ def _theme_roles_impl(ctx: TaskContext) -> int:
             lead = (key + keys + reset + muted + " ") if keys else ""
             _eq("%s %s: split" % (keys, words), (lead + words) in painted, True)
     _eq("the day icon before the date", (theme.icon("day"), _visible(tui_earlier_runs.divider("Wed Dec 9", 24))), ("📅", "── 📅 Wed Dec 9 " + "─" * 8))
+
+    # Every pane border of the screens in pane.border, none in border: the
+    # run view's (its scrollbar's track too), History's and Workspaces'.
+    pane = term_text.c("pane.border")
+    _eq("pane.border differs from border", pane != term_text.c("border"), True)
+    listed = _prompt_state(ctx, [_record("aaaa0001"), _record("bbbb0002")])
+    damaged = dict(_prompt_state(ctx, [_record("aaaa0001")]), mode = "history", on_pane = False)
+    tui_render.render(damaged, 100, 30)
+    damaged["browser"]["census"]["newer"] = 2
+    spaces = _prompt_state(ctx, [_record("aaaa0001")])
+    tui_workspaces.open_workspaces(spaces)
+    for name, screen in [
+        ("the run view", view),
+        ("a run view that scrolls", tui_testing.screen(ctx, ["line %d" % i for i in range(200)])),
+        ("a run view's Details tab", dict(view, tab = "details")),
+        ("the run view's ? list", dict(view, help = True)),
+        ("History", dict(listed, mode = "history", on_pane = False)),
+        ("History, its records not all read", damaged),
+        ("Workspaces", dict(spaces, on_pane = False)),
+    ]:
+        drawn = "\n".join(tui_render.render(screen, 100, 30).rows)
+        _eq(name + ": its borders in pane.border, none in border", ((pane + "│") in drawn and (pane + "└") in drawn, term_text.c("border") in drawn), (True, False))
+    keys_list = tui_render.render(dict(view, help = True), 100, 30).rows
+    _eq("the run view's ? list: its top in the accent, as the screen has the keys", any([r.startswith(term_text.c("accent") + "┌─ ") for r in keys_list]), True)
     print("prompt_test.axl theme roles: OK")
     return 0
 
