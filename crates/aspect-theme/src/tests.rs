@@ -37,7 +37,7 @@ fn sel(
         appearance: appearance.map(Some),
         ..Layer::default()
     };
-    select(aspect_theme, &[layer], lib, probe)
+    select(aspect_theme, &[layer], lib, &|| DEFAULT_FAMILY, probe)
 }
 
 fn params(theme: &Theme, role: &str, d: u32) -> String {
@@ -1140,7 +1140,7 @@ fn layers_pick_the_theme_and_stack_their_role_overrides() {
             json!({"error": "#00ff00", "success": 46, "muted": "@nothing"}),
         ),
     ];
-    let theme = select(None, &layers, &lib, &mut || DARK);
+    let theme = select(None, &layers, &lib, &|| DEFAULT_FAMILY, &mut || DARK);
     assert_eq!(theme.name, "colorblind-dark", "the user's pick wins");
     assert_eq!(params(&theme, "accent", 256), "38;5;196");
     assert_eq!(
@@ -1172,7 +1172,9 @@ fn layers_pick_the_theme_and_stack_their_role_overrides() {
         "{:?}",
         theme.warnings
     );
-    let theme = select(Some("ansi"), &layers, &lib, &mut || DARK);
+    let theme = select(Some("ansi"), &layers, &lib, &|| DEFAULT_FAMILY, &mut || {
+        DARK
+    });
     assert_eq!(theme.name, "ansi", "ASPECT_THEME over every layer");
     assert_eq!(
         params(&theme, "error", 256),
@@ -1195,6 +1197,7 @@ fn overrides_by_appearance_and_on_an_unknown_background() {
             None,
             &[layer("config.json", Some(json!("aspect")), roles.clone())],
             &lib,
+            &|| DEFAULT_FAMILY,
             &mut probe,
         )
     };
@@ -1214,6 +1217,7 @@ fn overrides_by_appearance_and_on_an_unknown_background() {
         None,
         &[layer("config.json", None, json!({"dark": "red"}))],
         &lib,
+        &|| DEFAULT_FAMILY,
         &mut || DARK,
     );
     assert!(
@@ -1256,6 +1260,7 @@ fn custom_themes_and_families_from_every_source() {
             None,
             &[layer("config.json", Some(json!(name)), json!({}))],
             &lib,
+            &|| DEFAULT_FAMILY,
             &mut probe,
         )
     };
@@ -1325,7 +1330,8 @@ fn config_json_layers_in_every_shape() {
         show_icons,
         ..Layer::default()
     };
-    let shows = |layers: &[Layer]| select(None, layers, &lib, &mut || DARK).show_icons;
+    let shows =
+        |layers: &[Layer]| select(None, layers, &lib, &|| DEFAULT_FAMILY, &mut || DARK).show_icons;
     assert!(!shows(&[]), "aspect shows none");
     assert!(shows(&[layer(None), layer(Some(true))]));
     assert!(!shows(&[layer(Some(false)), layer(Some(true))]));
@@ -1942,14 +1948,20 @@ fn select_over_merged_roles_is_select_over_the_layers() {
             let reference = |v: &Value| v.to_string().contains("\"@");
             for roles in alone.into_iter().filter(|r| !reference(r)) {
                 for seen in [DARK, LIGHT] {
-                    let laid = select(None, &[layer("l", None, roles.clone())], &lib, &mut || seen);
+                    let laid = select(
+                        None,
+                        &[layer("l", None, roles.clone())],
+                        &lib,
+                        &|| DEFAULT_FAMILY,
+                        &mut || seen,
+                    );
                     assert!(laid.warnings.is_empty(), "{roles}: {:?}", laid.warnings);
                 }
             }
         }
         for seen in [DARK, LIGHT] {
-            let a = select(None, &separate, &lib, &mut || seen);
-            let b = select(None, &one, &lib, &mut || seen);
+            let a = select(None, &separate, &lib, &|| DEFAULT_FAMILY, &mut || seen);
+            let b = select(None, &one, &lib, &|| DEFAULT_FAMILY, &mut || seen);
             for role in roles {
                 assert_eq!(
                     params(&a, role, 24),
@@ -1983,7 +1995,7 @@ fn a_level_settles_the_same_in_either_key_order() {
         ),
     ] {
         let layers = [layer("l", None, upper.clone()), layer("l", None, lower)];
-        let t = select(None, &layers, &lib, &mut || DARK);
+        let t = select(None, &layers, &lib, &|| DEFAULT_FAMILY, &mut || DARK);
         assert_eq!(params(&t, broken, 256), "38;5;46", "{upper}");
         assert_eq!(params(&t, referrer, 256), "38;5;46", "{upper}");
         assert_eq!(t.warnings.len(), 1, "{upper}: {:?}", t.warnings);
@@ -2018,8 +2030,8 @@ fn a_chain_whose_middle_breaks_stands() {
             .collect();
         let merged = merged_roles(layers.iter().map(|v| v.as_object().unwrap()));
         let one = [layer("l", None, Value::Object(merged.clone()))];
-        let a = select(None, &separate, &lib, &mut || DARK);
-        let b = select(None, &one, &lib, &mut || DARK);
+        let a = select(None, &separate, &lib, &|| DEFAULT_FAMILY, &mut || DARK);
+        let b = select(None, &one, &lib, &|| DEFAULT_FAMILY, &mut || DARK);
         for role in ["go.a", "go.b", "go.c"] {
             assert_eq!(params(&a, role, 256), "38;5;46", "{role}: {layers:?}");
             assert_eq!(params(&b, role, 256), "38;5;46", "{role}: {merged:?}");
@@ -2044,12 +2056,13 @@ fn a_reference_to_a_role_given_back_to_nothing_breaks() {
         .collect();
     let merged = merged_roles(layers.iter().map(|v| v.as_object().unwrap()));
     assert_eq!(Value::Object(merged.clone()), json!({}));
-    let theme = select(None, &[], &lib, &mut || DARK);
-    let a = select(None, &separate, &lib, &mut || DARK);
+    let theme = select(None, &[], &lib, &|| DEFAULT_FAMILY, &mut || DARK);
+    let a = select(None, &separate, &lib, &|| DEFAULT_FAMILY, &mut || DARK);
     let b = select(
         None,
         &[layer("l", None, Value::Object(merged))],
         &lib,
+        &|| DEFAULT_FAMILY,
         &mut || DARK,
     );
     assert_eq!(
@@ -2069,7 +2082,13 @@ fn laid(layers: &[Value], seen: Seen) -> Theme {
         .rev()
         .map(|r| layer("l", None, r.clone()))
         .collect();
-    select(None, &separate, &Library::default(), &mut || seen)
+    select(
+        None,
+        &separate,
+        &Library::default(),
+        &|| DEFAULT_FAMILY,
+        &mut || seen,
+    )
 }
 
 /// `select` over `layers` merged into one (`merged_roles`), under `seen`.
@@ -2094,7 +2113,13 @@ fn a_theme_role_through_a_broken_new_role_keeps_its_own() {
 #[test]
 fn a_style_through_a_broken_role_gives_way_whole() {
     let layers = [json!({"error": {"fg": "@go.a", "bg": "@go.b"}, "go.a": "@nope", "go.b": 46})];
-    let theme = select(None, &[], &Library::default(), &mut || DARK);
+    let theme = select(
+        None,
+        &[],
+        &Library::default(),
+        &|| DEFAULT_FAMILY,
+        &mut || DARK,
+    );
     for t in [laid(&layers, DARK), laid_merged(&layers, DARK)] {
         assert_eq!(params(&t, "error", 256), params(&theme, "error", 256));
         assert_eq!(params(&t, "go.b", 256), "38;5;46");
@@ -2107,7 +2132,13 @@ fn a_style_through_a_broken_role_gives_way_whole() {
 fn a_role_referring_into_a_cycle_follows_it() {
     let mut roles = json!({"error": "@success", "success": "@error", "accent": "@error"});
     let t = laid(&[roles.clone()], DARK);
-    let theme = select(None, &[], &Library::default(), &mut || DARK);
+    let theme = select(
+        None,
+        &[],
+        &Library::default(),
+        &|| DEFAULT_FAMILY,
+        &mut || DARK,
+    );
     assert_eq!(params(&t, "accent", 256), params(&theme, "error", 256));
     assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
     assert!(t.warnings[0].contains("role \"error\""), "{:?}", t.warnings);

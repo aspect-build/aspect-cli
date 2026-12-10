@@ -234,6 +234,9 @@ pub fn base_env() -> std::collections::HashMap<String, String> {
     // background sets its own.
     env.insert("COLORFGBG".into(), "15;0".into());
     env.insert("TERM".into(), "xterm-256color".into());
+    // Not December 25th, so the default theme is `aspect` whatever the
+    // clock says. A test of Christmas Day sets its own.
+    env.insert("ASPECT_TEST_TODAY".into(), "06-15".into());
     // A task that keeps a history (any but `keep_history = False`) writes
     // its record to the test's own, not the user's. A test that reads the history names
     // its own after this.

@@ -180,6 +180,18 @@ fn config_json_and_aspect_theme_choose_the_theme() {
     assert!(!out.contains("38;"), "mono has no colour: {out:?}");
 }
 
+/// On December 25th the default theme is christmas, and naming one, `aspect`
+/// included, keeps it.
+#[test]
+fn christmas_day_unless_a_theme_is_named() {
+    let christmas = [("ASPECT_TEST_TODAY", "12-25")];
+    let out = text(&feature_list(None, &christmas).stdout);
+    assert!(out.contains("\x1b[1;4;38;5;221mFeatures:"), "{out:?}");
+    let config = r#"{"settings": {"theme": "aspect"}}"#;
+    let out = text(&feature_list(Some(config), &christmas).stdout);
+    assert!(out.contains("\x1b[1;4;38;5;75mFeatures:"), "{out:?}");
+}
+
 #[test]
 fn no_color_is_plain_text() {
     let output = feature_list(None, &[("NO_COLOR", "1"), ("BUILDKITE", "true")]);
