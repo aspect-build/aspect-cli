@@ -300,10 +300,12 @@ macro_rules! tip_line {
     };
 }
 
-/// The theme's `tip` icon and a space where the console shows icons
-/// (`icons_on`) and the theme sets one: the layouts without emoji's tip
-/// emoji.
-macro_rules! tip_icon {
+/// A slot's named icon, its `icon` key ([`ICONS`]), and a space where the
+/// console shows icons (`icons_on`) and the icon isn't empty, else nothing:
+/// the header's (the theme's `task` icon or 🎬, which the task's heading
+/// takes, [`task_heading`]) and a tip's (the theme's `tip` icon, which the
+/// layouts without `emoji`'s tip emoji take).
+macro_rules! named_icon {
     () => {
         "{% if icons_on and icon %}{{ icon }} {% endif %}"
     };
@@ -549,19 +551,9 @@ macro_rules! task_heading {
         concat!(
             styled!("task_style", heading_glyph!()),
             " ",
-            task_icon!(),
+            named_icon!(),
             task_heading_text!(),
         )
-    };
-}
-
-/// The task's icon and a space where the console shows icons (`icons_on`)
-/// and the theme doesn't hide it, else nothing: the header's `icon`, the
-/// theme's `task` icon or 🎬 ([`ICONS`]), the one icon the task's heading
-/// takes ([`task_heading`]).
-macro_rules! task_icon {
-    () => {
-        "{% if icons_on and icon %}{{ icon }} {% endif %}"
     };
 }
 
@@ -661,7 +653,7 @@ const FULL: Preset = Preset {
     verdict: full_verdict!(),
     outcome: group_outcome!(),
     section: group_section!(),
-    tip: tip_line!(tip_icon!()),
+    tip: tip_line!(named_icon!()),
 };
 
 /// `full` with icons on ([`Console::shows_icons`]), plus a header and
@@ -782,7 +774,7 @@ const ANSWER: Preset = Preset {
     section: "",
     tip: concat!(
         "{% if not (show == 'end' and verdict == 'passed') %}",
-        tip_line!(tip_icon!()),
+        tip_line!(named_icon!()),
         "{% endif %}",
     ),
 };
