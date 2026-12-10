@@ -247,3 +247,29 @@ fn format_all_goes_on_to_build() {
     let run = format(&["--scope=all"], true);
     assert!(built(&run), "never built:\n{}\n{}", run.argv, run.stderr);
 }
+
+/// `run` built, through the console processor as `aspect build`'s does:
+/// its build carries the console's capture flags.
+fn assert_builds_through_the_console(run: &Run) {
+    let build = run
+        .argv
+        .lines()
+        .find(|line| line.split_whitespace().any(|word| word == "build"))
+        .unwrap_or_else(|| panic!("never built:\n{}\n{}", run.argv, run.stderr));
+    for flag in ["--isatty=0", "--curses=yes", "--show_progress"] {
+        assert!(
+            build.split_whitespace().any(|word| word == flag),
+            "{flag} in {build}"
+        );
+    }
+}
+
+#[test]
+fn format_builds_through_the_console() {
+    assert_builds_through_the_console(&format(&["--scope=all"], true));
+}
+
+#[test]
+fn gazelle_builds_through_the_console() {
+    assert_builds_through_the_console(&aspect(&["gazelle", "--gazelle-target=//:gz"], true));
+}

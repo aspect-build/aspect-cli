@@ -473,7 +473,7 @@ fn resolve<'v>(
 /// The console processor for the build, as `ctx.bazel.build` gives one
 /// (`super::console_for`): from `BazelTrait`'s output stages, when Bazel's
 /// stderr is left to the CLI. Its flags are added to `flags`.
-fn console<'v>(
+fn console_config<'v>(
     flags: &mut Vec<String>,
     stderr_free: bool,
     stdout_inherited: bool,
@@ -656,7 +656,7 @@ impl<'v> StarlarkValue<'v> for Run<'v> {
 
 /// The build's status, as `build.wait()` gives it, kept in `status` for
 /// the next call.
-fn waited<'v>(
+fn wait_cached<'v>(
     build: values::Value<'v>,
     status: &RefCell<Option<BuildStatus>>,
     eval: &mut Evaluator<'v, '_, '_>,
@@ -678,7 +678,7 @@ fn build_of(build: values::Value<'_>) -> &Build {
 
 impl<'v> Run<'v> {
     fn build_status(&self, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<BuildStatus> {
-        waited(self.build, &self.status, eval)
+        wait_cached(self.build, &self.status, eval)
     }
 
     fn take_child(&self) -> anyhow::Result<oneshot::Receiver<Result<Child, Failure>>> {
@@ -729,16 +729,20 @@ fn run_methods(registry: &mut MethodsBuilder) {
         }))
     }
 
-    /// Block until the process exits and return its `std.process.ExitStatus`,
-    /// then join the build. Raises the build errors `runnable` would. Takes
-    /// `child`, so use one or the other.
+    /// Join the build as `status()` does, ending its console, then block
+    /// until the process exits and return its `std.process.ExitStatus`.
+    /// Raises the build errors `runnable` would, and a console hook's error
+    /// as `status()` does. Takes `child`, so use one or the other.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<crate::engine::std::process::ExitStatus> {
         let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
-        let env: &Env = Env::from_eval(eval)?;
         let rx = run.take_child()?;
+        // The console first: its frames go on while the build runs, and its
+        // end hooks run whether or not the target ever starts.
+        run.build_status(eval)?;
+        let env: &Env = Env::from_eval(eval)?;
         let child = match env.signals.block(rx) {
             Ok(Ok(Ok(child))) => child,
             Ok(Ok(Err(failure))) => return Err(failure_error(failure)),
@@ -748,12 +752,15 @@ fn run_methods(registry: &mut MethodsBuilder) {
         let status = child
             .wait_status(None)?
             .ok_or_else(|| anyhow::anyhow!("a wait without a timeout reports a status"))?;
-        run.build_status(eval)?;
         Ok(crate::engine::std::process::ExitStatus(status))
     }
 
-    /// Block until the build finishes and return its `BuildStatus`. The
-    /// process, if it was spawned, keeps running.
+    /// Block until the build finishes and return its `BuildStatus`, as
+    /// `bazel.build.Build`'s `wait()` does: the console's hooks answer every
+    /// line it holds until it ends, then its `output_frame` and `output_end`
+    /// hooks run, and a hook's error is raised here. The process, if it was
+    /// spawned, keeps running. A task that uses only `child` or `runnable`
+    /// calls this to end the console.
     fn status<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -928,7 +935,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<BuildStatus> {
         let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
-        waited(runs.build, &runs.status, eval)
+        wait_cached(runs.build, &runs.status, eval)
     }
 
     /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
@@ -1037,6 +1044,12 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// `bazel.run.NotBuilt`, one with no executable as
     /// `bazel.run.NotRunnable`.
     ///
+    /// The process starts while Bazel's console is still open, so Bazel's
+    /// last lines and the console's recap can come between the process's
+    /// own. `run.wait()` and `run.status()` end the console, running its
+    /// hooks as `bazel.build.Build`'s `wait()` does; a task that uses only
+    /// `run.child` or `run.runnable` calls `run.status()` for that.
+    ///
     /// # Arguments
     ///
     /// * `target` - The label to run. A relative label resolves from
@@ -1117,7 +1130,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         let signals = env_.signals.clone();
         let mut resolved = resolve(this, env_, rc.into_option().cloned(), &token)?;
         let directory = directory.into_option();
-        let console = console(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
+        let console = console_config(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
         let build_stdio = super::resolve_stdio(NoneOr::None, None, None, console.is_some())?;
         let started = start(
             Env::from_eval(eval)?,
@@ -1221,7 +1234,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         let mut resolved = resolve(this, env, rc.into_option().cloned(), &token)?;
         let directory = directory.into_option();
         let stdout_inherited = stdout.is_none() && stdio.is_none();
-        let console = console(
+        let console = console_config(
             &mut resolved.flags,
             stderr.is_none() && stdio.is_none(),
             stdout_inherited,

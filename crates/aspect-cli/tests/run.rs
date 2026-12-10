@@ -230,11 +230,12 @@ fn run_builds_through_the_console() {
     }
 }
 
-/// The console's `output_frame` hooks run for the build as for `aspect
-/// build`'s, for a feature drawing its own screen from the feed with nothing
-/// shown, as the TUI's bridge does.
+/// The console's hooks run for the build as for `aspect build`'s, for a
+/// feature drawing its own screen from the feed with nothing shown, as the
+/// TUI's bridge does: `output_frame` while the build's events are drained,
+/// not only once it ends, and `output_end` once its console ends.
 #[test]
-fn run_runs_the_console_frame_hooks() {
+fn run_runs_the_console_hooks() {
     let ws = Workspace::new(RECORDING_TARGET);
     let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
     ws.write(
@@ -242,12 +243,21 @@ fn run_runs_the_console_frame_hooks() {
         &format!(
             r#"{config}    t.output_display = "none"
     t.output_frame.append(lambda ctx, build: print("FRAME-HOOK-RAN", build.output_feed() != None))
+    t.output_end.append(lambda ctx, build: print("END-HOOK-RAN"))
+    t.build_event.append(lambda ctx, event: print("BUILD-EVENT"))
 "#
         ),
     );
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    assert!(stderr.contains("FRAME-HOOK-RAN True"), "{stderr}");
+    let first_frame = stderr.find("FRAME-HOOK-RAN True").expect(&stderr);
+    let last_event = stderr.rfind("BUILD-EVENT").expect(&stderr);
+    assert!(
+        first_frame < last_event,
+        "no frame while draining:\n{stderr}"
+    );
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    assert!(last_event < end, "{stderr}");
     assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
 

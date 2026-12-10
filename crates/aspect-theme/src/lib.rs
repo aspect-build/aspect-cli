@@ -103,6 +103,19 @@ pub fn builtin_names() -> impl Iterator<Item = &'static str> {
 /// (`go.command`) is a plugin's own role and is accepted as is.
 const ROLE_FAMILIES: [&str; 6] = ["label", "tip", "bazel", "syntax", "link", "search"];
 
+/// Names a theme may still set that are no role, with what colours what
+/// they named: a closer name by spelling would point elsewhere.
+const ROLES_ELSEWHERE: [(&str, &str); 2] = [
+    (
+        "bazel.status.success",
+        "Bazel's closing `INFO:` takes \"bazel.info\" as its other `INFO:` lines do",
+    ),
+    (
+        "bazel.status.failed",
+        "Bazel's closing `ERROR:` takes \"bazel.error\", and its curses status row's `FAILED:` too",
+    ),
+];
+
 /// Every role the CLI defines, the ones `_base` sets.
 pub fn role_names() -> Vec<String> {
     let base = parse_json(BASE, BUILTIN[0].1).expect("_base parses");
@@ -750,10 +763,11 @@ fn overlay(
     by_name.sort_by(|a, b| a.0.cmp(b.0));
     for (role, value) in by_name {
         if !known.contains(role) && is_reserved(role) {
-            warnings.push(format!(
-                "{label}: {role:?} is not a role{}",
-                did_you_mean(role, known.iter().map(String::as_str))
-            ));
+            let hint = match ROLES_ELSEWHERE.iter().find(|(name, _)| name == role) {
+                Some((_, instead)) => format!("; {instead}"),
+                None => did_you_mean(role, known.iter().map(String::as_str)),
+            };
+            warnings.push(format!("{label}: {role:?} is not a role{hint}"));
             continue;
         }
         match RoleSpec::parse(value) {

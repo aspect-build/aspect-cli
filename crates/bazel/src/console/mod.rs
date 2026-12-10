@@ -1217,8 +1217,10 @@ mod tests {
                 let Some(at) = row.find("INFO:") else {
                     continue;
                 };
-                // Bazel's labels read as an action's output keep its colours.
-                if row[..at].ends_with("\x1b[32m") {
+                // In a pipe, a message after an action's output with no
+                // progress row between them reads as that output, and keeps
+                // Bazel's colour.
+                if mode == Mode::Pipe && row[..at].ends_with("\x1b[32m") {
                     continue;
                 }
                 assert!(row[..at].ends_with(info.as_str()), "{mode:?}: {row:?}");
@@ -1229,8 +1231,8 @@ mod tests {
                 }
             }
             assert!(ordinary >= 3, "{mode:?}: {ordinary} in {out:?}");
-            // In a pipe nothing ends an action's output, so the messages
-            // after the first one keep Bazel's colours.
+            // The pipe recording has no progress row after its last action's
+            // output, so its closing lines read as that output.
             if mode == Mode::Pty {
                 assert!(closing >= 1, "{mode:?}: no closing message in {out:?}");
             }

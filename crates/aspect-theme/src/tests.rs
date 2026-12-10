@@ -426,6 +426,8 @@ fn invalid_values_warn_and_keep_the_parents() {
         "bazel.warning": "bazel",
         "acent": "red",
         "label.eror": "red",
+        "bazel.status.success": "green",
+        "bazel.status.failed": "red",
         "go.command": "@highlight",
     }}}));
     let t = lib.load("t").unwrap();
@@ -437,10 +439,13 @@ fn invalid_values_warn_and_keep_the_parents() {
         "role \"bazel.warning\": \"bazel\" is not a colour",
         "\"acent\" is not a role; did you mean \"accent\"?",
         "\"label.eror\" is not a role; did you mean \"label.error\"?",
+        "\"bazel.status.success\" is not a role; Bazel's closing `INFO:` takes \"bazel.info\"",
+        "\"bazel.status.failed\" is not a role; Bazel's closing `ERROR:` takes \"bazel.error\"",
     ] {
         assert!(joined.contains(says), "{says}\n{joined}");
     }
-    assert_eq!(t.warnings.len(), 6, "{joined}");
+    assert!(!joined.contains("bazel.test.failed"), "{joined}");
+    assert_eq!(t.warnings.len(), 8, "{joined}");
     assert_eq!(params(&t, "error", 256), "38;5;203");
     assert_eq!(params(&t, "warning", 256), "38;5;221");
     assert_eq!(params(&t, "success", 256), "38;5;79");

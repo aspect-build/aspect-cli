@@ -1,11 +1,12 @@
 //! Bazel's own colours in the theme's `bazel.*` roles, when the theme's
-//! `bazel_colors` setting is `theme` ([`aspect_theme::BazelColors`]): the colour Bazel
-//! opens a message's label with (`ERROR:`, `WARNING:`, `INFO:`, `DEBUG:`, and
-//! a test's `FAIL:`, `TIMEOUT:`, `PASSED:`, `FLAKY:`), the curses status
-//! row's `INFO:` and `FAILED:`, its progress count and phase (`[3 / 9]`, `Loading:`) with the
-//! row's `N failed` and `last test:`, the result word of each test summary
-//! line (`PASSED`, `FLAKY`, `FAILED`, `TIMEOUT`, `NO STATUS`, `FAILED TO
-//! BUILD`), and the summary footer's `N fails locally`.
+//! `bazel_colors` setting is `theme` ([`aspect_theme::BazelColors`]): the
+//! colour Bazel opens a message's label with (`ERROR:`, `WARNING:`, `INFO:`,
+//! `DEBUG:`, and a test's `FAIL:`, `TIMEOUT:`, `PASSED:`, `FLAKY:`), the
+//! curses status row's `INFO:` and `FAILED:`, its progress count and phase
+//! (`[3 / 9]`, `Loading:`) with the row's `N failed` and `last test:`, the
+//! result word of each test summary line (`PASSED`, `FLAKY`, `FAILED`,
+//! `TIMEOUT`, `NO STATUS`, `FAILED TO BUILD`), and the summary footer's `N
+//! fails locally`.
 //!
 //! Only a record the [`line`] classifier takes for Bazel's own is touched: a
 //! message's header, or the first record after an action's output that starts

@@ -29,7 +29,8 @@ knows which log it is reading.
 A spawn that Ctrl-C stops as Bazel starts raises `BazelSpawnCancelled`
 (`start_bazel`, which tasks that start Bazel without a handle, such as `run`
 and `gazelle`, call too), so a `--watch` session can tell it from a
-failure."""
+failure. Those tasks drain a `ctx.bazel.run_all` build themselves, at
+`drain_tick_ms`, and end it with `wait_runs`."""
 
 load("@aspect//bazel/announce.axl", "bazel_announce")
 load(
@@ -83,6 +84,24 @@ _TICK_MS = 250
 # runtime's frame interval (`FRAME_EVERY` in `engine/bazel/build.rs`), so a
 # frame is never more than one tick late.
 _FRAME_TICK_MS = 50
+
+def drain_tick_ms(trait) -> int:
+    """How often a task draining a `ctx.bazel.run_all` build itself wakes:
+    `_FRAME_TICK_MS` when `trait` (`BazelTrait`) has `output_frame` hooks,
+    which its `runs.run_output_hooks()` call each wake-up runs, else
+    `_TICK_MS`."""
+    return _FRAME_TICK_MS if trait.output_frame else _TICK_MS
+
+def wait_runs(ctx, runs, xl):
+    """End a drained `ctx.bazel.run_all` build: answer the console's held
+    lines until it ends, close the execution log `xl`
+    (`bazel_exec_log.open`), then `runs.wait()`, returning its `BuildStatus`.
+    The console goes first, as in an invocation's own wait: the log's close
+    blocks until the client exits, and a line held meanwhile would stall
+    Bazel behind it."""
+    runs.run_output_hooks(until_ended = True)
+    bazel_exec_log.close(ctx, xl)
+    return runs.wait()
 
 # Immutable, resolved-once config for one high-level bazel run: nothing here is
 # reassigned, and the live invocation + attempt index are threaded as values
