@@ -1341,7 +1341,8 @@ fn config_json_layers_in_every_shape() {
         show_logo,
         ..Layer::default()
     };
-    let logo = |layers: &[Layer]| select(None, layers, &lit, &mut || DARK).show_logo;
+    let logo =
+        |layers: &[Layer]| select(None, layers, &lit, &|| DEFAULT_FAMILY, &mut || DARK).show_logo;
     assert!(!logo(&[]), "aspect shows its one-line banner");
     assert!(logo(&[logo_layer(Some("lit"), None)]), "the theme's own");
     assert!(!logo(&[logo_layer(Some("lit"), Some(false))]));
