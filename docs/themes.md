@@ -528,12 +528,14 @@ layouts, once a process: a later task in the same run prints the line.
 Anything else keeps the line, or no banner where the layout prints none:
 the `answer`, `compact`, `agent` and `bare` layouts, `--output=json`, a run
 a coding agent starts, and a run the full-screen console shows. On a
-terminal it fits the width: the whole card from about 56 columns, the links
-as words (`Docs · GitHub`) beside the logo from about 36, and the line
-below that. On CI it is the whole card, printed as plain lines before the
+terminal it fits the width: the whole card where it fits (55 columns for
+the Aspect mark), the links as words (`Docs · GitHub`) where the name and
+version still fit beside the logo (35), and the line where they do not. On CI it is the whole card, printed as plain lines before the
 task's first log group. Its links are OSC 8 links in the `link` role where
 the terminal opens them, their URLs written either way; with no colour the
-rows print plain. A family's variants must agree on `show_logo`.
+rows print plain; a run that uses no theme (`NO_COLOR`, or neither stream
+taking colour) prints the line. A family's variants must agree on
+`show_logo`.
 
 `show_logo` is also a setting, which overrides the theme's:
 `aspect settings set theme.show_logo false`, or

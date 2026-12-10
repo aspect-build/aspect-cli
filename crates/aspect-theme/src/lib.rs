@@ -1792,8 +1792,13 @@ impl Layer {
                             setting("theme.bazel_colors", Some(v), &mut layer, warnings)
                         }
                         "show_icons" | "show_logo" => match v {
-                            Value::Bool(b) if key == "show_icons" => layer.show_icons = Some(*b),
-                            Value::Bool(b) => layer.show_logo = Some(*b),
+                            Value::Bool(b) => {
+                                let slot = match key.as_str() {
+                                    "show_icons" => &mut layer.show_icons,
+                                    _ => &mut layer.show_logo,
+                                };
+                                *slot = Some(*b);
+                            }
                             _ => warnings.push(format!(
                                 "{}: {v} is not true or false; ignoring it",
                                 layer.spelled(&format!("theme.{key}"))

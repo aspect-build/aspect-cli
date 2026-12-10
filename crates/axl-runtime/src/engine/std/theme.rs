@@ -705,6 +705,26 @@ def _impl(ctx):
         );
     }
 
+    /// `theme.card` is the card `banner::card` lays out: None where even
+    /// the name and version do not fit beside the art, the CLI's own
+    /// version unless given one, plain where the stream takes no colour and
+    /// drawn for a full screen with `True`.
+    #[test]
+    fn card_is_the_banners_card() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    plain = theme.card(80, version = "1.2.3", stream = False)
+    screen = theme.card(80, version = "1.2.3", stream = True)
+    got = [theme.card(30, version = "1.2.3"), len(plain), plain[0].rstrip(), "\x1b" in "".join(plain), "\x1b]8;;" in screen[2], ctx.std.env.aspect_cli_version() in theme.card(80, stream = False)[0]]
+    want = [None, 4, "   ▗███▖     Aspect CLI  v1.2.3", False, True, True]"##,
+            false,
+            DARK_CI,
+        );
+    }
+
     /// `testonly_pin` pins a theme the test defines (`themes`), and fails,
     /// saying why, on one with anything wrong with it.
     #[test]
