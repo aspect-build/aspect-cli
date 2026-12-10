@@ -15,7 +15,8 @@
 //! 3. The user's `~/.aspect/config.axl`, through `ctx.theme`
 //!    ([`crate::engine::config_theme`]).
 //! 4. The repository's `.aspect/config.axl`, the same way.
-//! 5. The `aspect` family.
+//! 5. The `aspect` family, or on December 25th in local time the
+//!    `christmas` family ([`default_family`]).
 //!
 //! Themes by name are one namespace: `config.json`'s `themes`, then
 //! `~/.aspect/themes/<name>.json`, then the user's `config.axl`, then the
@@ -58,7 +59,7 @@ use aspect_theme::{Appearance, Depth, Layer, Library, Palette, Seen, Theme};
 use crate::color::StreamColor;
 
 /// The environment variables a theme is resolved from.
-const VARS: [&str; 19] = [
+const VARS: [&str; 20] = [
     "SSH_CONNECTION",
     "SSH_TTY",
     "ASPECT_THEME",
@@ -78,11 +79,13 @@ const VARS: [&str; 19] = [
     "VTE_VERSION",
     "INSIDE_EMACS",
     "CODESPACES",
+    "ASPECT_TEST_TODAY",
 ];
 
 /// What a theme is resolved from besides the `config.axl` layers: whether
 /// each stream takes colour, the environment, the home holding `.aspect/`,
-/// and the system appearance probe.
+/// the system appearance probe, and for the process's own, its clock
+/// ([`default_family`]).
 #[derive(Debug, Clone)]
 pub struct Inputs {
     pub color: StreamColor,
@@ -530,6 +533,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         text("ASPECT_THEME").as_deref(),
         &layers,
         &library,
+        &|| default_family(&|name| text(name), inputs.process),
         &mut || match seen(&|name| text(name), inputs.learnt, inputs.system) {
             Seen::Known(bg) => Seen::Known(bg),
             unsure => asked_background(inputs).map_or(unsure, Seen::Known),
@@ -549,6 +553,41 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         None => depth(),
     };
     (Palette::new(theme, depth, hyperlinks), warnings)
+}
+
+/// The family used when nothing names a theme ([`aspect_theme::select`],
+/// and `aspect settings show`'s default): `christmas` on December 25th,
+/// else [`aspect_theme::DEFAULT_FAMILY`]. Naming any theme, `aspect`
+/// included, so turns it off. The date is `ASPECT_TEST_TODAY` (`MM-DD`)
+/// read through `var` when set, for tests, and none when that does not
+/// parse; else, with `read_clock`, the process's local date, on CI the
+/// runner's (often UTC) ([`process_today`]); else none.
+pub(crate) fn default_family(
+    var: &dyn Fn(&str) -> Option<String>,
+    read_clock: bool,
+) -> &'static str {
+    let today = match var("ASPECT_TEST_TODAY").filter(|v| !v.is_empty()) {
+        Some(today) => today
+            .split_once('-')
+            .and_then(|(month, day)| Some((month.parse::<u32>().ok()?, day.parse::<u32>().ok()?))),
+        None => read_clock.then(process_today),
+    };
+    if today == Some((12, 25)) {
+        "christmas"
+    } else {
+        aspect_theme::DEFAULT_FAMILY
+    }
+}
+
+/// The process's local date as (month, day), read from its clock on the
+/// first call.
+fn process_today() -> (u32, u32) {
+    use chrono::Datelike;
+    static TODAY: OnceLock<(u32, u32)> = OnceLock::new();
+    *TODAY.get_or_init(|| {
+        let now = chrono::Local::now();
+        (now.month(), now.day())
+    })
 }
 
 /// A debug line for each theme name more than one source defines: the first
@@ -1513,5 +1552,155 @@ mod state_tests {
         update_slots(&mut state, &dark);
         assert_eq!(state.slots.len(), 1);
         assert_eq!(living.get().params("error"), "38;5;203");
+    }
+}
+
+#[cfg(test)]
+mod christmas_tests {
+    use super::*;
+
+    /// The theme on `today` (`MM-DD`, through `ASPECT_TEST_TODAY`) under
+    /// `vars` on a known dark background, with `config` as the user's
+    /// `config.json` and `axl` the `config.axl` layers.
+    fn on(today: &str, config: &str, vars: &[(&str, &str)], axl: &AxlLayers) -> Theme {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".aspect")).unwrap();
+        std::fs::write(home.path().join(".aspect/config.json"), config).unwrap();
+        let mut all = vec![
+            ("ASPECT_TEST_TODAY", today),
+            ("COLORFGBG", "15;0"),
+            ("TERM", "xterm-256color"),
+        ];
+        all.extend_from_slice(vars);
+        let var = |name: &str| {
+            all.iter()
+                .rev()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        };
+        let on = StreamColor {
+            stdout: true,
+            stderr: true,
+        };
+        let inputs = Inputs::snapshot(on, var, Some(home.path()), || None);
+        let (p, w) = resolve_with(&inputs, axl);
+        assert!(w.is_empty(), "{config} {vars:?}: {w:?}");
+        p.theme().clone()
+    }
+
+    fn name(today: &str, config: &str, vars: &[(&str, &str)]) -> String {
+        on(today, config, vars, &AxlLayers::default()).name
+    }
+
+    fn selects(source: &str, select: impl FnOnce(&mut Layer)) -> Layer {
+        let mut layer = Layer {
+            source: source.into(),
+            ..Layer::default()
+        };
+        select(&mut layer);
+        layer
+    }
+
+    #[test]
+    fn december_25th_with_nothing_chosen_is_christmas() {
+        assert_eq!(name("12-25", "{}", &[]), "christmas-dark");
+        assert_eq!(
+            name("12-25", "{}", &[("COLORFGBG", "0;15")]),
+            "christmas-light"
+        );
+        assert_eq!(
+            name("12-25", "{}", &[("BUILDKITE", "true"), ("CI", "true")]),
+            "christmas-dark",
+            "on CI too"
+        );
+        for other in ["12-24", "12-26", "01-25", "12-5", "xmas"] {
+            assert_eq!(name(other, "{}", &[]), "aspect-dark", "{other}");
+        }
+    }
+
+    /// Naming any theme, in any source, turns it off.
+    #[test]
+    fn a_chosen_theme_turns_it_off() {
+        for (config, vars, chosen) in [
+            (
+                r#"{"settings": {"theme": "aspect"}}"#,
+                &[][..],
+                "aspect-dark",
+            ),
+            (
+                r#"{"settings": {"theme": {"name": "colorblind", "appearance": "light"}}}"#,
+                &[],
+                "colorblind-light",
+            ),
+            (
+                r#"{"settings": {"theme": {"extends": "ansi"}}}"#,
+                &[],
+                "(config.json)",
+            ),
+            ("{}", &[("ASPECT_THEME", "aspect")], "aspect-dark"),
+            (
+                "{}",
+                &[("ASPECT_THEME", "high-contrast")],
+                "high-contrast-dark",
+            ),
+        ] {
+            assert_eq!(name("12-25", config, vars), chosen, "{config} {vars:?}");
+        }
+        let named = |source: &str| {
+            selects(source, |l| {
+                l.theme = Some(serde_json::Value::String("aspect".into()))
+            })
+        };
+        for axl in [
+            AxlLayers {
+                user: named("~/.aspect/config.axl ctx.theme"),
+                ..AxlLayers::default()
+            },
+            AxlLayers {
+                repo: named(".aspect/config.axl ctx.theme"),
+                ..AxlLayers::default()
+            },
+        ] {
+            assert_eq!(on("12-25", "{}", &[], &axl).name, "aspect-dark", "{axl:?}");
+        }
+    }
+
+    /// `appearance`, `bazel_colors`, `show_icons` and role overrides choose
+    /// no theme: the default family is still christmas, under them.
+    #[test]
+    fn a_selection_without_a_name_keeps_it() {
+        let config = r#"{"settings": {"theme": {"appearance": "light", "bazel_colors": "bazel", "show_icons": false, "roles": {"accent": 46}}}}"#;
+        let theme = on("12-25", config, &[], &AxlLayers::default());
+        assert_eq!(theme.name, "christmas-light");
+        assert!(!theme.show_icons);
+        let axl = AxlLayers {
+            repo: selects(".aspect/config.axl ctx.theme", |l| {
+                l.appearance = Some(Some(Appearance::Light))
+            }),
+            ..AxlLayers::default()
+        };
+        assert_eq!(on("12-25", "{}", &[], &axl).name, "christmas-light");
+    }
+
+    /// A coding agent's run gets christmas's colours with the console's
+    /// built-in icons and marks, and no logo; `NO_COLOR` is still mono.
+    #[test]
+    fn a_coding_agent_gets_it_without_icons_and_no_color_is_mono() {
+        let theme = on("12-25", "{}", &[("CLAUDECODE", "1")], &AxlLayers::default());
+        assert_eq!(theme.name, "christmas-dark");
+        assert!(theme.icons.is_empty() && theme.marks.is_empty());
+        assert!(!theme.show_icons);
+        assert!(theme.logo.is_none());
+        let off = StreamColor {
+            stdout: false,
+            stderr: false,
+        };
+        let var = |name: &str| match name {
+            "ASPECT_TEST_TODAY" => Some("12-25".into()),
+            "NO_COLOR" => Some("1".into()),
+            _ => None,
+        };
+        let (p, _) = resolve(off, var, None, || None);
+        assert_eq!(p.theme().name, "mono");
     }
 }

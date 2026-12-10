@@ -1762,3 +1762,32 @@ fn unset_of_an_unreadable_file_says_why() {
     );
     mode(0o600);
 }
+
+/// On Christmas Day `show` reports the theme the run uses: with nothing
+/// naming a theme the `christmas` family and its own `show_icons`, and with
+/// one named, that one.
+#[test]
+fn show_on_christmas_day_reports_the_christmas_default() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let christmas = ("ASPECT_TEST_TODAY", "12-25");
+    let doc = show_doc(dir.path(), &[], &[christmas]);
+    let name = entry(&doc, "theme.name");
+    assert_eq!(name["value"], "christmas", "{name}");
+    assert_eq!(
+        name["sources"],
+        json!([{"source": "default", "value": "christmas"}])
+    );
+    let icons = entry(&doc, "theme.show_icons");
+    assert_eq!(icons["value"], true, "{icons}");
+    assert_eq!(icons["sources"][0]["name"], "christmas", "{icons}");
+    let doc = show_doc(dir.path(), &[], &[christmas, ("ASPECT_THEME", "aspect")]);
+    assert_eq!(entry(&doc, "theme.name")["value"], "aspect");
+    assert_eq!(entry(&doc, "theme.show_icons")["value"], false);
+    let doc = show_doc(dir.path(), &[], &[]);
+    assert_eq!(
+        entry(&doc, "theme.name")["value"],
+        "aspect",
+        "not Christmas Day"
+    );
+}

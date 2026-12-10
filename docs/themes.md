@@ -78,7 +78,7 @@ Three places set the theme, from the user's own to the team's:
 
 | Setting | `config.json` | `config.axl` | Values | Default |
 |---|---|---|---|---|
-| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, `christmas`, or one of your own), or a variant (`aspect-light`) | `aspect` |
+| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, `christmas`, or one of your own), or a variant (`aspect-light`) | `aspect`, or `christmas` on [Christmas Day](#christmas-day) |
 | Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
 | Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | The theme's icons | `theme.show_icons` | `select(show_icons = …)` | `true`: the console shows the theme's [icons](#icons-and-marks) under every layout but `agent`. `false`: under `emoji` alone. A run a coding agent starts shows none whatever this says | the theme's, else `false` |
@@ -106,7 +106,8 @@ Then, personal before team, the first that says wins:
 4. The user's `~/.aspect/config.json`.
 5. The user's `~/.aspect/config.axl`.
 6. The repository's `.aspect/config.axl`.
-7. The built-in default, the `aspect` family.
+7. The built-in default, the `aspect` family (`christmas` on
+   [Christmas Day](#christmas-day)).
 
 That holds for the theme, `appearance`, `bazel_colors`, `show_icons` and `show_logo` each. **Role overrides
 stack**: every source's apply to whichever theme is selected, the repository's
@@ -125,6 +126,30 @@ file, and the key or `ctx.theme` call), and that setting or role falls back to
 the layer below. It never fails a run. A `ctx.theme` call given the wrong kind
 of argument (`roles` that is not a dict) fails that config as any bad call
 does.
+
+### Christmas Day
+
+On December 25th, in the local time zone, the default family is
+`christmas` when nothing names a theme: no `theme` (or `theme.name`, or a
+theme written in place) in `~/.aspect/config.json`, no `ASPECT_THEME`, and no
+`ctx.theme.select(name = …)` in either `config.axl`. Setting only
+`appearance`, `bazel_colors`, `show_icons` or role overrides names no theme,
+so they apply to `christmas` that day. Everything else resolves as on any
+other day: `appearance` picks `christmas-dark` or `christmas-light`, a run a
+coding agent starts drops its icons, and `NO_COLOR` still turns colour
+off. It
+applies on CI too, where the date is the runner's, often UTC: a CI log is
+festive that day unless its run names a theme.
+
+To opt out, name any theme, `aspect` included:
+
+```sh
+aspect settings set theme aspect
+```
+
+or `ASPECT_THEME=aspect` for one run, or `ctx.theme.select(name = "aspect")`
+in a repository's `.aspect/config.axl` for everyone working in it.
+
 ### Light, dark, and an unknown background
 
 A family's variant is the forced `appearance`, or naming a variant, when there

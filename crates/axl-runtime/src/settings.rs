@@ -631,7 +631,9 @@ pub(crate) struct Context<'a> {
 /// written in place), `absent` (an environment
 /// variable that decides by being unset or empty) and `ignored` (why the
 /// reader skips it, so the next decides; for `theme.name`, a name that
-/// cannot be had hands it to the default). A file's value is its
+/// cannot be had hands it to the default, which is `christmas` on
+/// Christmas Day when nothing names a theme,
+/// [`crate::theme::default_family`]). A file's value is its
 /// `"settings"` one ([`crate::config_json::setting`],
 /// [`crate::config_json::theme_field`]). A list key's sources are the
 /// `config.json` files', each its valid ids. `theme.color_depth`'s are for
@@ -902,11 +904,21 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             _ => json!({"source": "default", "value": fallback}),
         };
         out.push(source);
+    } else if key.name == "theme.name" {
+        // A name above, had or not, turns Christmas Day off: one that cannot
+        // be had falls back to the `aspect` family (`aspect_theme::select`).
+        let named = out
+            .iter()
+            .any(|s| s.get("ignored").is_none() || s["value"].is_string());
+        let default = if named {
+            aspect_theme::DEFAULT_FAMILY
+        } else {
+            crate::theme::default_family(cx.var, !cfg!(test))
+        };
+        out.push(json!({"source": "default", "value": default}));
+        falls_back(&mut out);
     } else if let Some(default) = key.default {
         out.push(json!({"source": "default", "value": default}));
-    }
-    if key.name == "theme.name" {
-        falls_back(&mut out);
     }
     (out, warnings)
 }
@@ -1454,6 +1466,43 @@ mod tests {
         assert_eq!(found[1]["path"], "/r/.aspect/config.axl");
         let (found, _) = sources(key("theme.appearance", false).unwrap(), &cx);
         assert_eq!(found[0]["value"], "light");
+    }
+
+    /// On Christmas Day the default is `christmas` unless a name is given,
+    /// had or not (one that cannot be had falls back to `aspect`), as
+    /// `aspect_theme::select` decides; a value that is no name names none.
+    #[test]
+    fn the_default_theme_on_christmas_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.json");
+        let repo = dir.path().join("repo.json");
+        let axl = crate::theme::AxlLayers::default();
+        for (config, aspect_theme, default) in [
+            ("{}", None, "christmas"),
+            (r#"{"settings": {"theme": 5}}"#, None, "christmas"),
+            (
+                r#"{"settings": {"theme": {"appearance": "light"}}}"#,
+                None,
+                "christmas",
+            ),
+            ("{}", Some("bogus"), "aspect"),
+            (r#"{"settings": {"theme": "aspect"}}"#, None, "aspect"),
+        ] {
+            std::fs::write(&user, config).unwrap();
+            let var = |name: &str| match name {
+                "ASPECT_TEST_TODAY" => Some("12-25".to_owned()),
+                "ASPECT_THEME" => aspect_theme.map(str::to_owned),
+                _ => None,
+            };
+            let cx = context(&user, &repo, &var, &axl);
+            let (found, _) = sources(key("theme", false).unwrap(), &cx);
+            let last = found.last().unwrap();
+            assert_eq!(last["source"], "default", "{config}: {found:?}");
+            assert_eq!(
+                last["value"], default,
+                "{config} {aspect_theme:?}: {found:?}"
+            );
+        }
     }
 
     /// An unknown theme name falls back to the default family, as

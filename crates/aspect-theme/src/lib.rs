@@ -1845,10 +1845,11 @@ impl Layer {
 /// `config.json`, the user's `config.axl`, the repository's):
 ///
 /// * The theme: `aspect_theme` (`ASPECT_THEME`), else the first layer that
-///   names one, else the `aspect` family. A family's variant is the
-///   `appearance` of the first layer that sets one, an explicit `auto`
-///   included; with `auto`, or none set, it is what `probe` sees
-///   ([`Library::choose`]). `probe` is called at most once, and only then.
+///   names one, else the built-in family `default_family` gives, asked only
+///   then. A family's variant is the `appearance` of the first layer that
+///   sets one, an explicit `auto` included; with `auto`, or none set, it is
+///   what `probe` sees ([`Library::choose`]). `probe` is called at most once,
+///   and only then.
 /// * `bazel_colors`, `show_icons` and `show_logo`: the first layer's that
 ///   sets each, else the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
@@ -1860,23 +1861,38 @@ impl Layer {
 ///
 /// With the background unknown, the theme's `follow_terminal` roles then
 /// take the terminal's own colours, overrides included. A name that cannot
-/// be had is reported in the theme's warnings and the default family is used
-/// instead. Whether a stream takes colour at all is the caller's to decide
+/// be had is reported in the theme's warnings and [`DEFAULT_FAMILY`] is used
+/// instead; a default family whose theme file of the user's own does not
+/// load, the built-in one. Whether a stream takes colour at all is the caller's to decide
 /// first.
 pub fn select(
     aspect_theme: Option<&str>,
     layers: &[Layer],
     library: &Library,
+    default_family: &dyn Fn() -> &'static str,
     probe: &mut dyn FnMut() -> Seen,
 ) -> Theme {
     let mut once = None;
     let mut probe = move || *once.get_or_insert_with(&mut *probe);
     let probe: &mut dyn FnMut() -> Seen = &mut probe;
     let appearance = layers.iter().find_map(|l| l.appearance).flatten();
+    // A theme file of the user's own may shadow a built-in family's and not
+    // load: the built-in is used then.
+    let family = |name: &str, probe: &mut dyn FnMut() -> Seen| {
+        library
+            .choose_variant(name, appearance, probe)
+            .unwrap_or_else(|e| {
+                let (mut theme, follow) = Library::default()
+                    .choose_variant(name, appearance, probe)
+                    .expect("the built-in families load");
+                theme
+                    .warnings
+                    .insert(0, format!("{e}; using the built-in {name:?}"));
+                (theme, follow)
+            })
+    };
     let fallback = |probe: &mut dyn FnMut() -> Seen, warning: String| {
-        let (mut theme, follow) = library
-            .choose_variant(DEFAULT_FAMILY, appearance, probe)
-            .expect("the default family is built in");
+        let (mut theme, follow) = family(DEFAULT_FAMILY, probe);
         theme
             .warnings
             .insert(0, format!("{warning}; using {DEFAULT_FAMILY:?}"));
@@ -1889,9 +1905,7 @@ pub fn select(
             .find_map(|l| l.theme.clone().map(|t| (l.spelled("theme"), t))),
     };
     let (mut theme, follow) = match named {
-        None => library
-            .choose_variant(DEFAULT_FAMILY, appearance, probe)
-            .expect("the default family is built in"),
+        None => family(default_family(), probe),
         Some((_, def @ Value::Object(_))) => (library.inline(&def), false),
         Some((source, Value::String(name))) => {
             match library.choose_variant(&name, appearance, probe) {
