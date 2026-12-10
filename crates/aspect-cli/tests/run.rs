@@ -230,35 +230,36 @@ fn run_builds_through_the_console() {
     }
 }
 
-/// The console's hooks run for the build as for `aspect build`'s, for a
-/// feature drawing its own screen from the feed with nothing shown, as the
-/// TUI's bridge does: `output_frame` while the build's events are drained,
-/// not only once it ends, and `output_end` once its console ends.
-#[test]
-fn run_runs_the_console_hooks() {
-    let ws = Workspace::new(RECORDING_TARGET);
+/// `ws`'s config with [`common::CONSOLE_HOOKS`] added.
+fn with_console_hooks(ws: &Workspace) {
     let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
     ws.write(
         ".aspect/config.axl",
-        &format!(
-            r#"{config}    t.output_display = "none"
-    t.output_frame.append(lambda ctx, build: print("FRAME-HOOK-RAN", build.output_feed() != None))
-    t.output_end.append(lambda ctx, build: print("END-HOOK-RAN"))
-    t.build_event.append(lambda ctx, event: print("BUILD-EVENT"))
-"#
-        ),
+        &format!("{config}{}", common::CONSOLE_HOOKS),
     );
+}
+
+/// The console's hooks run for the build as for `aspect build`'s
+/// ([`common::assert_console_hooks_ran`]).
+#[test]
+fn run_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(0), "{stderr}");
-    let first_frame = stderr.find("FRAME-HOOK-RAN True").expect(&stderr);
-    let last_event = stderr.rfind("BUILD-EVENT").expect(&stderr);
-    assert!(
-        first_frame < last_event,
-        "no frame while draining:\n{stderr}"
-    );
-    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
-    assert!(last_event < end, "{stderr}");
+    common::assert_console_hooks_ran(&stderr);
     assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// The same for the builds of `run --watch`.
+#[test]
+fn run_watch_runs_the_console_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_console_hooks(&ws);
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    let (_, stderr, _) = session.interrupt();
+    common::assert_console_hooks_ran(&stderr);
 }
 
 /// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
@@ -312,7 +313,7 @@ echo "version=1" >> "$RUN_LOG"
 /// so a feature drawing its own screen gets frames while a long-running
 /// program runs, not only once it exits.
 #[test]
-fn a_ctx_bazel_run_draws_frames_while_its_program_runs() {
+fn a_ctx_bazel_run_ends_its_console_before_its_program_exits() {
     let ws = Workspace::new(WAITING_TARGET);
     with_hooks(
         &ws,
@@ -334,6 +335,33 @@ fn a_ctx_bazel_run_draws_frames_while_its_program_runs() {
     );
     assert!(stderr.contains("RUN-FAILED False"), "{stderr}");
     assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+/// A program that lets go of the CLI's streams, takes 3s, then records its
+/// run.
+const SLOW_TARGET: &str = r#"#!/bin/sh
+exec >/dev/null 2>&1
+sleep 3
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// A console hook's error raised by `run.wait()` waits for the program
+/// first, so none is left running past the task.
+#[test]
+fn a_ctx_bazel_run_hook_error_waits_for_its_program() {
+    let ws = Workspace::new(SLOW_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert_eq!(
+        ws.runs().len(),
+        1,
+        "the program outlived the task:\n{stderr}"
+    );
 }
 
 /// A target whose executable is a symlink to its source, as `sh_binary`

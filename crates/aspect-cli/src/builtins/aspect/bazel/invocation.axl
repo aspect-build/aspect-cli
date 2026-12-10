@@ -29,8 +29,9 @@ knows which log it is reading.
 A spawn that Ctrl-C stops as Bazel starts raises `BazelSpawnCancelled`
 (`start_bazel`, which tasks that start Bazel without a handle, such as `run`
 and `gazelle`, call too), so a `--watch` session can tell it from a
-failure. Those tasks drain a `ctx.bazel.run_all` build themselves, at
-`drain_tick_ms`, and end it with `wait_runs`."""
+failure. Those tasks, and `format`, drain a `ctx.bazel.run_all` build
+themselves, at `drain_tick_ms` (`private/lib/bazel_results.axl`), and end it
+with `finish_runs`."""
 
 load("@aspect//bazel/announce.axl", "bazel_announce")
 load(
@@ -77,22 +78,18 @@ def start_bazel(ctx, what: str, start):
 
 # BES drain cadence. Passed as `tick_ms` to the event iterator so
 # `for event in sp.events` yields `None` after this many ms of quiet, giving a
-# results heartbeat without a separate sleep loop.
+# results heartbeat without a separate sleep loop. A task draining a
+# `ctx.bazel.run_all` build itself wakes at `BES_DRAIN_TICK_MS` instead
+# (`drain_tick_ms` in `private/lib/bazel_results.axl`), the same 250 ms.
 _TICK_MS = 250
 
-# The cadence instead when the trait has `output_frame` hooks: half the
-# runtime's frame interval (`FRAME_EVERY` in `engine/bazel/build.rs`), so a
-# frame is never more than one tick late.
-_FRAME_TICK_MS = 50
+# The cadence instead when the trait has `output_frame` hooks and the console
+# is captured, so frames run: half the runtime's frame interval
+# (`FRAME_EVERY` in `engine/bazel/build.rs`), so a frame is never more than
+# one tick late. `drain_tick_ms` uses it too.
+FRAME_TICK_MS = 50
 
-def drain_tick_ms(trait) -> int:
-    """How often a task draining a `ctx.bazel.run_all` build itself wakes:
-    `_FRAME_TICK_MS` when `trait` (`BazelTrait`) has `output_frame` hooks,
-    which its `runs.run_output_hooks()` call each wake-up runs, else
-    `_TICK_MS`."""
-    return _FRAME_TICK_MS if trait.output_frame else _TICK_MS
-
-def wait_runs(ctx, runs, xl):
+def finish_runs(ctx, runs, xl):
     """End a drained `ctx.bazel.run_all` build: answer the console's held
     lines until it ends, close the execution log `xl`
     (`bazel_exec_log.open`), then `runs.wait()`, returning its `BuildStatus`.
@@ -325,7 +322,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
         iterator = None
     else:
         kinds = None if (trait_wants or events == True) else events
-        iterator = build_events_iterator(kinds = kinds, tick_ms = _FRAME_TICK_MS if framed else _TICK_MS)
+        iterator = build_events_iterator(kinds = kinds, tick_ms = FRAME_TICK_MS if framed else _TICK_MS)
 
     # `[]` would ENABLE BES with no consumer (the runtime treats an empty list as
     # "stream on"); collapse to False so a local build with no sinks/iterator runs

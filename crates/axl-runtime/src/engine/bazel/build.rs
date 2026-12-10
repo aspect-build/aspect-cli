@@ -2897,6 +2897,12 @@ impl Build {
         }
     }
 
+    /// Whether Bazel's console is captured: a console processor took its
+    /// stderr.
+    pub(crate) fn captures_console(&self) -> bool {
+        self.console_observations.is_some()
+    }
+
     /// Whether the captured console has ended: its forwarder is done.
     fn console_done(&self) -> bool {
         self.console.borrow().as_ref().is_none_or(|f| f.finished())

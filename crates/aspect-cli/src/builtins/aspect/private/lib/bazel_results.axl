@@ -49,6 +49,7 @@ never copied into a Starlark value here. When no snippet is rendered, the
 surface still shows the failing label + action mnemonics + the CI link.
 """
 
+load("@aspect//bazel/invocation.axl", "FRAME_TICK_MS")
 load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
@@ -100,6 +101,15 @@ MIN_HEARTBEAT_INTERVAL_MS = 5000
 # events.done). 250ms = 4 wake-ups/sec; short enough that event-quiet stretches
 # don't stall the loop.
 BES_DRAIN_TICK_MS = 250
+
+def drain_tick_ms(trait, runs) -> int:
+    """How often a task draining a `ctx.bazel.run_all` build itself wakes,
+    calling `runs.run_output_hooks()` each time: `FRAME_TICK_MS` when
+    `trait` (`BazelTrait`) has `output_frame` hooks and `runs` captured
+    Bazel's console, so frames are drawn on time, else `BES_DRAIN_TICK_MS`."""
+    if trait.output_frame and runs.output_captured:
+        return FRAME_TICK_MS
+    return BES_DRAIN_TICK_MS
 
 # Default bb_clientd FUSE mount root on Aspect Workflows runners, used for
 # runners that predate the ASPECT_WORKFLOWS_RUNNER_BB_CLIENTD_MOUNT platform env
