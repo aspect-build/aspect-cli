@@ -407,6 +407,26 @@ def _test_interrupted(ctx):
     got = failures.failure_summary(_ended(ctx, [bare], other), "t-1", False, bazel_exit = 8)
     _eq("no message: another line stays", [l for l in got if l.startswith("ERROR: ")], ["ERROR: build interrupted early"])
 
+def _test_christmas_marks(ctx):
+    """A smoke test of the built-in `christmas` theme's marks in the
+    failure summary: a failure's entry and an interrupted build's mark
+    (`dev test-theme-marks` covers every line under a theme of its own). It
+    pins the run's theme, so it runs last."""
+    log = "INFO: Invocation ID: x\nERROR: build interrupted\n"
+
+    def ended(name):
+        state = failure_records.new_state(lambda path, n: (log, 0) if path == "/log" else None, None, ctx.std.re.compile(term_text.ANSI))
+        state["inv"]["build_finished"] = struct(exit_code = struct(name = name, code = 8))
+        state.update(building = False, bazel_exit = 8, log_path = "/log")
+        return state
+
+    theme.testonly_pin("christmas")
+    _eq("the theme's marks", (theme.mark("failed"), theme.mark("cancelled")), ("🪨", "⛄"))
+    got = failures.failure_summary(ended("BUILD_FAILURE"), "t-1", False, log_path = "/log", bazel_exit = 8)
+    _eq("a failure's entry", "🪨 Bazel exited 8" in [term_text.plain(l) for l in got], True)
+    got = failures.failure_summary(ended("INTERRUPTED"), "t-1", False, log_path = "/log", bazel_exit = 8)
+    _eq("an interrupted build's mark", "⛄ Bazel was interrupted (exit 8)" in [term_text.plain(l) for l in got], True)
+
 def _test_history_command(ctx):
     """A run's pointers name `open` (the TUI's run view) where the TUI could
     open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
@@ -442,6 +462,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_last_words(ctx)
     _test_interrupted(ctx)
     _test_history_command(ctx)
+    _test_christmas_marks(ctx)
     print("failures_test.axl: OK")
     return 0
 
@@ -450,4 +471,6 @@ failures_tests = task(
     kind = "test-failures",
     group = ["dev"],
     implementation = _impl,
+    # Pinned to full so a coding agent's run still draws the theme's marks.
+    console_template_preset = pinned("full"),
 )

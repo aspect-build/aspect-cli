@@ -58,7 +58,8 @@ fn chosen(lib: &Library, name: &str, appearance: &str) -> Theme {
 
 /// `testdata/palette.txt` is every built-in family and single theme, in each
 /// appearance, at every depth, with and without hyperlinks, as the design's
-/// reference renderer (`palette-v2.sh`) draws it.
+/// reference renderer (`palette-v2.sh`) draws it; `christmas`'s rows, which
+/// that renderer has no design for, pin this crate's own rendering of it.
 #[test]
 fn every_builtin_matches_the_design() {
     let lib = Library::default();
@@ -84,14 +85,14 @@ fn every_builtin_matches_the_design() {
         );
         lines += 1;
     }
-    assert_eq!(palettes.len(), 5 * 3 * 3 * 2);
+    assert_eq!(palettes.len(), 6 * 3 * 3 * 2);
     assert!(lines > 5000);
 }
 
 #[test]
 fn every_builtin_loads_clean_and_resolves_every_role() {
     let names: Vec<&str> = builtin_names().collect();
-    assert_eq!(names.len(), 8);
+    assert_eq!(names.len(), 10);
     let roles = role_names();
     assert!(roles.len() >= 55, "{roles:?}");
     for name in names {
@@ -123,7 +124,9 @@ fn every_builtin_loads_clean_and_resolves_every_role() {
 /// The console layout's roles and the full-screen console's
 /// `prompt.border`, `hint.key` and `pane.border` default by reference, so
 /// every built-in theme draws each as the role it names, and `task` and
-/// `phase` as a bold accent.
+/// `phase` as a bold accent; christmas, which sets those three,
+/// `phase`, `phase.update` and its passed and failed verbs, is tested on
+/// its own (`the_christmas_family`).
 #[test]
 fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
     for name in builtin_names() {
@@ -146,6 +149,19 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 ("hint.key", "muted"),
                 ("pane.border", "border"),
             ] {
+                if theme.family.as_deref() == Some("christmas")
+                    && matches!(
+                        role,
+                        "prompt.border"
+                            | "hint.key"
+                            | "pane.border"
+                            | "phase.update"
+                            | "verdict.verb.passed"
+                            | "verdict.verb.failed"
+                    )
+                {
+                    continue;
+                }
                 assert_eq!(
                     params(&theme, role, d),
                     params(&theme, like, d),
@@ -159,6 +175,9 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 format!("1;{accent}")
             };
             for role in ["task", "phase"] {
+                if theme.family.as_deref() == Some("christmas") && role == "phase" {
+                    continue;
+                }
                 assert_eq!(
                     params(&theme, role, d),
                     bold_accent,
@@ -382,6 +401,218 @@ fn a_familys_variants_must_share_icons_and_marks() {
     assert!(
         lib.load("odd-dark").unwrap().warnings.is_empty(),
         "a variant on its own"
+    );
+}
+
+/// The `christmas` family: a dark and a light variant with the same icons
+/// and marks, shown under every layout (`show_icons`), and its own
+/// colours for Aspect's voice and the outcomes, which reach the console's
+/// layout roles.
+#[test]
+fn the_christmas_family() {
+    let lib = Library::default();
+    let dark = chosen(&lib, "christmas", "dark");
+    let light = chosen(&lib, "christmas", "light");
+    assert_eq!(
+        (dark.name.as_str(), light.name.as_str()),
+        ("christmas-dark", "christmas-light")
+    );
+    for t in [&dark, &light] {
+        assert!(t.show_icons && t.show_logo, "{}", t.name);
+        assert_eq!(
+            t.marks.values().map(String::as_str).collect::<Vec<_>>(),
+            ["⛄", "🪨", "🔔", "🎄"],
+            "{}: cancelled, failed, flagged, passed",
+            t.name
+        );
+        assert_eq!(t.icons.get("phase.build").map(String::as_str), Some("🧸"));
+        assert_eq!(t.icons.get("tip").map(String::as_str), Some("🎁"));
+        // The phase's `▸` and an update's `▹` in the prompt box's pine, the
+        // task's `▸` and the phase titles gold; the verdict's verb in holly
+        // where it passed and cranberry where it failed, bold as the verb
+        // is; Bazel's `INFO:` the grey every theme draws it in.
+        let bold = |p: &str| {
+            if p.is_empty() {
+                "1".to_string()
+            } else {
+                format!("1;{p}")
+            }
+        };
+        for d in [24, 256, 16] {
+            let pine = match d {
+                16 => "32".to_string(),
+                _ => params(t, "prompt.border", d),
+            };
+            assert_eq!(params(t, "phase.update", d), pine, "{} at {d}", t.name);
+            assert_eq!(params(t, "phase", d), bold(&pine), "{} at {d}", t.name);
+            let bold_accent = bold(&params(t, "accent", d));
+            assert_eq!(params(t, "task", d), bold_accent, "{} at {d}", t.name);
+            assert_eq!(
+                params(t, "phase.title", d),
+                bold_accent,
+                "{} at {d}",
+                t.name
+            );
+            for (verb, colour) in [("passed", "success"), ("failed", "error")] {
+                assert_eq!(
+                    params(t, &format!("verdict.verb.{verb}"), d),
+                    bold(&params(t, colour, d)),
+                    "{} at {d}",
+                    t.name
+                );
+            }
+            assert_eq!(
+                params(t, "bazel.info", d),
+                bold(&params(t, "muted", d)),
+                "{} at {d}",
+                t.name
+            );
+        }
+        assert_eq!(t.icons.get("day").map(String::as_str), Some("❄"));
+        // The full-screen console: a holly band with cream text (a reversed
+        // bar at 16 colours), gold keys and a gold cursor, a tree logo.
+        assert_eq!(
+            params(t, "status_bar", 24),
+            "1;38;2;255;243;214;48;2;23;74;44",
+            "{}",
+            t.name
+        );
+        assert_eq!(params(t, "status_bar", 16), "1;7", "{}", t.name);
+        // At 256 the band keeps its green: index 22, not the grey 235 the
+        // cube's nearest colour would be.
+        assert!(
+            params(t, "status_bar", 256).ends_with(";48;5;22"),
+            "{}",
+            t.name
+        );
+        assert_eq!(params(t, "hint.key", 24), params(t, "accent", 24));
+        // The panes' borders are the prompt box's pine, a green at 256 too,
+        // never one of the cube's or the ramp's greys.
+        for d in [24, 256, 16] {
+            assert_eq!(
+                params(t, "pane.border", d),
+                params(t, "prompt.border", d),
+                "{} at {d}",
+                t.name
+            );
+        }
+        let index: u8 = params(t, "pane.border", 256)
+            .strip_prefix("38;5;")
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        assert!(
+            index < 232 && ![16, 59, 102, 145, 188, 231].contains(&index),
+            "{}: {index}",
+            t.name
+        );
+        let logo = t.logo.as_ref().expect("a logo");
+        assert_eq!(
+            (
+                logo.rows.len(),
+                logo.name_row,
+                logo.link_rows,
+                logo.tagline.as_str()
+            ),
+            (4, 0, [2, 3], "Happy holidays from Aspect")
+        );
+        assert!(logo.rows[0].contains('✦'), "{}", t.name);
+    }
+    assert_eq!((&dark.icons, &dark.marks), (&light.icons, &light.marks));
+    assert_eq!(
+        dark.logo.as_ref().unwrap().rows,
+        light.logo.as_ref().unwrap().rows
+    );
+    assert_eq!(params(&dark, "prompt.border", 24), "38;2;46;155;87");
+    assert_eq!(params(&light, "prompt.border", 24), "38;2;20;113;58");
+    assert_eq!(params(&dark, "input", 24), "48;2;30;51;38");
+    assert_eq!(params(&light, "input", 24), "48;2;227;238;230");
+    assert_eq!(params(&dark, "accent", 24), "38;2;255;210;94");
+    assert_eq!(
+        params(&dark, "verdict.success", 24),
+        params(&dark, "success", 24)
+    );
+    assert_eq!(params(&light, "accent", 24), "38;2;110;86;0");
+    assert_eq!(params(&dark, "task", 24), "1;38;2;255;210;94");
+    // Text roles read at 4.5:1 or better: the light variant's on white, the
+    // dark one's on a dark terminal's background.
+    for (theme, background) in [(&light, [0xff, 0xff, 0xff]), (&dark, [0x1e, 0x1e, 0x1e])] {
+        for role in ["accent", "success", "warning", "error", "muted"] {
+            let (fg, _) = rgb_pair(&params(theme, role, 24));
+            let ratio = contrast(fg.unwrap(), background);
+            assert!(ratio >= 4.5, "{} {role}: {ratio:.2}:1", theme.name);
+        }
+    }
+    // A dark terminal's text reads on the dark variant's gold tints: 4.5:1
+    // at 24-bit; at 256, where the selection's nearest gold is index 58,
+    // about 4:1 for the dimmer #c7c7c7.
+    for (depth, floor) in [(24, 4.5), (256, 3.9)] {
+        for role in ["selection", "chosen"] {
+            let bg = tint(&dark, role, depth);
+            for text in [[0xd4, 0xd4, 0xd4], [0xc7, 0xc7, 0xc7]] {
+                let ratio = contrast(text, bg);
+                assert!(
+                    ratio >= floor,
+                    "text {text:?} on {role} at {depth}: {ratio:.2}:1"
+                );
+            }
+        }
+    }
+    // At 256 the dark tints stand off a dark terminal's background, #1e1e1e
+    // or index 235, by ΔE 9 or more: index 236 would not.
+    for role in ["selection", "chosen", "input"] {
+        for background in [[0x1e, 0x1e, 0x1e], crate::colour::rgb256(235)] {
+            let distance = delta_e(tint(&dark, role, 256), background);
+            assert!(
+                distance >= 9.0,
+                "{role} at 256 on {background:?}: ΔE {distance:.1}"
+            );
+        }
+    }
+    // The input line, the chosen row and the hovered row show together, so
+    // at 256 each grey stands ΔE 8 or more from the others.
+    for (a, b) in [("input", "hover"), ("input", "chosen"), ("chosen", "hover")] {
+        let distance = delta_e(tint(&dark, a, 256), tint(&dark, b, 256));
+        assert!(distance >= 8.0, "{a} and {b} at 256: ΔE {distance:.1}");
+    }
+    // The light accent, the headings' gold, reads as no warning: ΔE 10 or
+    // more from christmas-light's and aspect-light's at 24-bit, and another
+    // index at 256.
+    let aspect_light = Theme::builtin("aspect-light").unwrap();
+    let rgb = |t: &Theme, role: &str| rgb_pair(&params(t, role, 24)).0.unwrap();
+    for (warning, of) in [(&light, "christmas-light"), (&aspect_light, "aspect-light")] {
+        let distance = delta_e(rgb(&light, "accent"), rgb(warning, "warning"));
+        assert!(distance >= 10.0, "{of}'s warning: ΔE {distance:.1}");
+        assert_ne!(
+            params(&light, "accent", 256),
+            params(warning, "warning", 256),
+            "{of}'s warning at 256"
+        );
+    }
+    // With the background unknown (the dark variant, on what may be a light
+    // terminal), the gold takes the terminal's default text colour, so
+    // Aspect's voice never reads as a warning at any depth: its text colour,
+    // whatever bold or underline it adds, is never the warnings'.
+    let unknown = chosen(&lib, "christmas", "unknown");
+    assert!(unknown.follows_terminal);
+    for depth in [24, 256, 16] {
+        for role in ["accent", "heading", "task", "phase", "link", "link.hover"] {
+            for warning in ["warning", "label.warning"] {
+                let (ours, theirs) = (
+                    params(&unknown, role, depth),
+                    params(&unknown, warning, depth),
+                );
+                assert_ne!(
+                    fg_of(&ours),
+                    fg_of(&theirs),
+                    "{role} {ours:?} and {warning} {theirs:?} at {depth}"
+                );
+            }
+        }
+    }
+    assert_ne!(
+        params(&light, "accent", 16),
+        params(&light, "warning", 16),
+        "told apart at 16 colours"
     );
 }
 
@@ -1231,6 +1462,59 @@ fn the_chosen_row_and_the_cursor_are_tints_apart_from_the_rest() {
     }
 }
 
+/// The text colour a role's parameters leave set (`33`, `93`, `38;5;n`,
+/// `38;2;r;g;b`), "" for the terminal's default, read through
+/// [`sgr_attributes`]: the last colour wins, `39` and `0` (or an empty
+/// parameter) reset it, a background's and an underline colour's arguments
+/// are no text colour, and `38;5;0` to `38;5;15` read as the `3x` / `9x`
+/// codes they name, so equivalent forms compare equal.
+fn fg_of(params: &str) -> String {
+    let mut fg = String::new();
+    for s in sgr_attributes(params) {
+        match s[0] {
+            "38" => {
+                let basic = s.get(1) == Some(&"5");
+                fg = match s.get(2).map(|n| n.parse::<u8>()) {
+                    Some(Ok(n @ 0..=7)) if basic => (30 + n).to_string(),
+                    Some(Ok(n @ 8..=15)) if basic => (82 + n).to_string(),
+                    _ => s.join(";"),
+                }
+            }
+            "0" | "39" => fg.clear(),
+            code if matches!(code.parse::<u8>(), Ok(30..=37 | 90..=97)) => fg = code.to_string(),
+            _ => {}
+        }
+    }
+    fg
+}
+
+#[test]
+fn fg_of_reads_the_text_colour_left_set() {
+    for (params, want) in [
+        ("", ""),
+        ("1;4", ""),
+        ("1;33", "33"),
+        ("4;38;2;1;2;3", "38;2;1;2;3"),
+        ("38;5;221", "38;5;221"),
+        ("33;48;5;0", "33"),
+        ("33;58;2;0;0;0", "33"),
+        ("48;5;31", ""),
+        ("38;2;0;0;0", "38;2;0;0;0"),
+        ("38;5;7", "37"),
+        ("38;5;8", "90"),
+        ("31;33", "33"),
+        ("33;39", ""),
+        ("33;0;1", ""),
+        ("33;;1", ""),
+        ("33;39;93", "93"),
+        ("38;5;3", "33"),
+        ("1;38;5;11", "93"),
+        ("38;5;16", "38;5;16"),
+    ] {
+        assert_eq!(fg_of(params), want, "{params:?}");
+    }
+}
+
 /// The background a role's parameters leave set (`44`, `104`, `48;5;n`,
 /// `48;2;r;g;b`, each as written), "" for the terminal's default. The last
 /// background wins, and `49` and `0` (or an empty parameter) reset it. A `48`
@@ -1429,6 +1713,50 @@ fn rgb_pair_reads_the_24_bit_colours_left_set() {
     ] {
         assert_eq!(rgb_pair(params), want, "{params:?}");
     }
+}
+
+/// The background `role` draws in `theme` at `depth` (24 or 256), as sRGB.
+fn tint(theme: &Theme, role: &str, depth: u32) -> [u8; 3] {
+    let p = params(theme, role, depth);
+    if depth == 24 {
+        return rgb_pair(&p).1.unwrap();
+    }
+    let n: Vec<&str> = p.split(';').collect();
+    let at = n.windows(3).position(|w| w[0] == "48" && w[1] == "5");
+    let i = at.unwrap_or_else(|| panic!("{role}: no 256 background in {p:?}"));
+    crate::colour::rgb256(n[i + 2].parse().unwrap())
+}
+
+/// CIE76 ΔE, the distance between two sRGB colours in CIELAB.
+fn delta_e(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let lab = |c: [u8; 3]| {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b] = c.map(lin);
+        let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+        let f = |t: f64| {
+            if t > 0.008856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        [
+            116.0 * f(y) - 16.0,
+            500.0 * (f(x) - f(y)),
+            200.0 * (f(y) - f(z)),
+        ]
+    };
+    let (p, q) = (lab(a), lab(b));
+    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
 }
 
 /// WCAG's contrast ratio of two sRGB colours.

@@ -102,7 +102,7 @@ load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
 load("@aspect//private/tui/actions_test.axl", "counts_tint_tests", "tui_actions_tests")
 load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests", "tui_theme_roles_tests")
 load("@aspect//private/tui/render_test.axl", "tui_tests")
-load("@aspect//private/tui/runs_list_test.axl", "theme_logo_tests", "theme_marks_agent_tests", "theme_marks_tests", "tui_runs_tests")
+load("@aspect//private/tui/runs_list_test.axl", "theme_christmas_tests", "theme_logo_tests", "theme_marks_agent_tests", "theme_marks_tests", "tui_runs_tests")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
 load("@aspect//traits.axl", "BazelTrait", "DeliveryTrait", "Phases", "REPRO_FIX_ACCEPT", "ReproFixInfo", "ReproFixSuggestion", "TaskUpdate", "repro_fix_replace")
 load("@aspect//workspace_data_test.axl", "workspace_data_tests")
@@ -679,6 +679,10 @@ def config(ctx: ConfigContext):
     # A theme's logo on the TUI's welcome card, under a theme of the suite's own.
     # Run with: aspect dev test-theme-logo
     ctx.tasks.add(theme_logo_tests)
+
+    # The christmas theme in the TUI: its bar, logo, prompt box, keys and dividers.
+    # Run with: aspect dev test-theme-christmas
+    ctx.tasks.add(theme_christmas_tests)
 
     # Recorded Bazel failures through the failure summary and the Failures tab.
     # Run with: aspect dev test-failure-replay

@@ -3000,6 +3000,29 @@ fn the_task_header_takes_the_themes_task_icon() {
     assert_eq!(header(&tree, "", true, true), "--- ▸ Running");
 }
 
+/// The built-in `christmas` theme, picked in the user's `config.json`,
+/// draws its icons and marks under `full`: a task's icon lines, lint's
+/// error finding, gazelle's clean line, a phase's own emoji (it has no
+/// icon for the fixture's `work` phase), the header's tree and the verdict.
+#[test]
+fn the_christmas_theme_reaches_the_console() {
+    let theme = r#"{"settings": {"theme": "christmas"}}"#;
+    let marks = mark_lines(&run_themed(theme, &["marks"], false, false));
+    assert_eq!(marks[0], "icon:📜 lint", "{marks:?}");
+    assert!(marks.contains(&"finding 🪨 error".to_owned()), "{marks:?}");
+    assert!(
+        marks.contains(&"🎄 All BUILD files are up to date.".to_owned()),
+        "{marks:?}"
+    );
+    let err = run_themed(theme, &["titled", "--code", "3"], false, false);
+    assert!(err.lines().any(|l| l == "▸ 🔨 Work"), "{err}");
+    assert!(
+        err.lines().any(|l| l.starts_with("▸ 🎄 Running titled")),
+        "the header's tree: {err}"
+    );
+    assert!(err.contains("\n🪨 Failed titled task (exit 3)"), "{err}");
+}
+
 /// Without `show_icons` a theme's icons show under `emoji` alone, `""`
 /// hiding one there; its marks show under every preset.
 #[test]

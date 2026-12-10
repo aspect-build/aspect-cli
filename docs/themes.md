@@ -21,6 +21,7 @@ files that suit any background.
 | `colorblind` | `colorblind-dark`, `colorblind-light` | protanopia and deuteranopia: Okabe-Ito hues, no red-green pair |
 | `ansi` | `ansi` | the terminal's own 16 colours everywhere |
 | `mono` | `mono` | bold, underline and reverse only. The full-screen console uses it under `NO_COLOR` |
+| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, pine phase markers, the verdict's verb in holly or cranberry, the tree card as the banner, and in the full-screen console a tree [logo](#logo), a holly top bar, a pine prompt box and pane borders, gold keys and a ❄ on each day's divider, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
 
 The files are in `crates/aspect-theme/themes/`.
 
@@ -77,7 +78,7 @@ Three places set the theme, from the user's own to the team's:
 
 | Setting | `config.json` | `config.axl` | Values | Default |
 |---|---|---|---|---|
-| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, or one of your own), or a variant (`aspect-light`) | `aspect` |
+| The theme | `theme` as a name, or `theme.name` | `ctx.theme.select(name = …)` | a family (`aspect`, `high-contrast`, `colorblind`, `ansi`, `mono`, `christmas`, or one of your own), or a variant (`aspect-light`) | `aspect` |
 | Which variant of a family | `theme.appearance` | `select(appearance = …)` | `auto`, `light`, `dark` | `auto` |
 | Bazel's own colours | `theme.bazel_colors` | `select(bazel_colors = …)` | `theme`: Bazel's labels, status line and test results take the theme's `bazel.*` roles. `bazel`: Bazel's colours pass through untouched | the theme's, else `theme` |
 | The theme's icons | `theme.show_icons` | `select(show_icons = …)` | `true`: the console shows the theme's [icons](#icons-and-marks) under every layout but `agent`. `false`: under `emoji` alone. A run a coding agent starts shows none whatever this says | the theme's, else `false` |
@@ -280,7 +281,7 @@ value has one warning.
 | `prompt.border` | the full-screen console's prompt box, and the `?` keys list drawn in the same box: `@muted` |
 | `pane.border` | the boxes of the full-screen console's screens: the run view's panes (the Actions and Results panes at its top, and the pane its tabs show), History's and Workspaces' lists, the run view's `?` list, and a scrollbar's track; the top edge of the box that has the keys (the tabs' pane, History's and Workspaces' lists, a `?` list) is `accent`: `@border` |
 | `hint.key` | the keys in a full-screen keys row (`Enter` of `Enter run`, `^R` of `^R search`), their words staying `muted`: `@muted` |
-| `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every theme, so it reads as a bar on any background |
+| `status_bar` | the full-screen console's top bar: `{reverse, bold}` in every built-in theme but christmas (a holly band with cream text), so it reads as a bar on any background |
 | `active` | a toggle that is on, the current search match (reverse, without bold) |
 | `chosen` | the shown tab and the chosen row of a list (History, Workspaces, Failures): a blue-grey background, the text in its own colours; reverse where no background colour can be drawn |
 | `cursor` | the prompt's cursor: a grey background under the character, dimmer than reverse video; reverse where no background colour can be drawn |
@@ -515,7 +516,7 @@ source beside two others. A theme can draw its own art there instead:
 
 | Key | Meaning |
 |---|---|
-| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide. A row's width is the sum of its characters' widths in the Unicode width tables (East Asian Wide and Fullwidth characters and most emoji two cells, combining and zero-width characters none, everything else one), as the full-screen console counts them; a sequence a terminal draws at another width than its characters' (an emoji with U+FE0F, a joiner sequence) is refused. A character of ambiguous width (`★`) counts one cell but draws two on some terminals; prefer one that does not (`✦`) |
+| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide. A row's width is the sum of its characters' widths in the Unicode width tables (East Asian Wide and Fullwidth characters and most emoji two cells, combining and zero-width characters none, everything else one), as the full-screen console counts them; a sequence a terminal draws at another width than its characters' (an emoji with U+FE0F, a joiner sequence) is refused. Prefer characters with one unambiguous width (`✦`, not `★`); block elements such as `█▀` are ambiguous but are what the Aspect mark uses, and they misalign only on terminals set to draw ambiguous characters double-width |
 | `paint` | A string for each row, a letter for each of its cells naming the cell's colour in `colors`, a space for a cell left unstyled. A wide character takes its first cell's letter |
 | `colors` | Each paint letter's colour: any [role value](#writing-a-theme), so a colour, `"@role"`, a style object or a colour by depth |
 | `name_row` | The row `Aspect CLI` and the version sit beside |

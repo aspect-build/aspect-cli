@@ -64,7 +64,7 @@ pub use logo::Logo;
 use spec::{Attr, ColourSpec, RoleSpec, StyleSpec};
 
 /// The built-in themes, `_base` first, as `(name, JSON)`.
-pub const BUILTIN: [(&str, &str); 9] = [
+pub const BUILTIN: [(&str, &str); 11] = [
     ("_base", include_str!("../themes/_base.json")),
     ("aspect-dark", include_str!("../themes/aspect-dark.json")),
     ("aspect-light", include_str!("../themes/aspect-light.json")),
@@ -86,10 +86,25 @@ pub const BUILTIN: [(&str, &str); 9] = [
     ),
     ("ansi", include_str!("../themes/ansi.json")),
     ("mono", include_str!("../themes/mono.json")),
+    (
+        "christmas-dark",
+        include_str!("../themes/christmas-dark.json"),
+    ),
+    (
+        "christmas-light",
+        include_str!("../themes/christmas-light.json"),
+    ),
 ];
 
 /// The built-in families, the default first.
-pub const FAMILIES: [&str; 5] = ["aspect", "high-contrast", "colorblind", "ansi", "mono"];
+pub const FAMILIES: [&str; 6] = [
+    "aspect",
+    "high-contrast",
+    "colorblind",
+    "ansi",
+    "mono",
+    "christmas",
+];
 
 /// The default family.
 pub const DEFAULT_FAMILY: &str = FAMILIES[0];
