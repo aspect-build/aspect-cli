@@ -300,6 +300,26 @@ fn a_failed_ctx_bazel_run_ends_its_console() {
     assert!(ws.runs().is_empty());
 }
 
+/// A console hook's error on a `ctx.bazel.run` whose target does not build
+/// fails the task, ahead of the build's own failure, which the task catches.
+#[test]
+fn a_failed_ctx_bazel_run_raises_its_hook_error() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: fail(\"END-HOOK-FAILED\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("END-HOOK-FAILED"), "{stderr}");
+    assert!(
+        !stderr.contains("RUN-FAILED"),
+        "the build's failure came first:\n{stderr}"
+    );
+    assert!(ws.runs().is_empty());
+}
+
 /// A program that waits for `$RUN_LOG.release` (at most 20s), then says
 /// so on stderr and records its run.
 const WAITING_TARGET: &str = r#"#!/bin/sh

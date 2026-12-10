@@ -732,8 +732,9 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// Join the build as `status()` does, ending its console, then block
     /// until the process exits and return its `std.process.ExitStatus`.
     /// Raises the build errors `runnable` would, and a console hook's error
-    /// as `status()` does, once the process has exited. Takes `child`, so
-    /// use one or the other.
+    /// as `status()` does: before the build's error when the process never
+    /// started, and once the process has exited when it did. Takes `child`,
+    /// so use one or the other.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -742,13 +743,19 @@ fn run_methods(registry: &mut MethodsBuilder) {
         let rx = run.take_child()?;
         // The console first: its frames go on while the build runs, and its
         // end hooks run whether or not the target ever starts. A hook's error
-        // waits for the process, so none is left running past the task.
+        // waits for a started process, so none is left running past the task.
         let built = run.build_status(eval);
         let env: &Env = Env::from_eval(eval)?;
         let child = match env.signals.block(rx) {
             Ok(Ok(Ok(child))) => child,
-            Ok(Ok(Err(failure))) => return Err(failure_error(failure)),
-            Ok(Err(_)) => anyhow::bail!("the build ended before the process was spawned"),
+            Ok(Ok(Err(failure))) => {
+                built?;
+                return Err(failure_error(failure));
+            }
+            Ok(Err(_)) => {
+                built?;
+                anyhow::bail!("the build ended before the process was spawned")
+            }
             Err(exit) => return Err(exit.into()),
         };
         let status = child
@@ -979,14 +986,6 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
         let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         Ok(build_of(runs.build).sink_invocation_ids())
-    }
-
-    /// Whether Bazel's console is captured, so its `output_frame` hooks
-    /// run: a console processor took its stderr.
-    #[starlark(attribute)]
-    fn output_captured<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
-        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
-        Ok(build_of(runs.build).captures_console())
     }
 
     /// The build's cancellation token: cancelling it interrupts Bazel.
