@@ -837,10 +837,10 @@ def _impl(ctx: TaskContext):
 `theme.bazel_colors`, `theme.show_icons`, `theme.show_logo`, `theme.color_depth`,
 `theme.roles`, `themes`,
 `tips.silence`) live under `"settings"` in `~/.aspect/config.json`, which
-`aspect settings` writes; a repository's `.aspect/config.json` holds
-`console.editor`, `console.write_link_urls` and `tips.silence` the same
-way. `ctx.aspect.settings` is what that command uses, for a task of your
-own that changes one:
+`aspect settings` writes; a repository's `.aspect/config.json` holds any of
+them the same way, for the team, below each person's own (its
+`console.editor` takes no URL template). `ctx.aspect.settings` is what that
+command uses, for a task of your own that changes one:
 
 ```python
 err = ctx.aspect.settings.set("console.editor", "none")       # None, or why not
@@ -864,9 +864,9 @@ the ids a `config.axl` (`ctx.features[Tips].args.silence`) or
 `--tips:silence` adds are the `Tips` feature's, which `aspect settings
 show` lists beside them.
 
-`aspect.setting_keys()`, a global, lists every setting with whether
-`--repo` may write it and what it takes (`accepts`, and `repo_accepts` in a
-repository's file), so a task's help can be made from it at load.
+`aspect.setting_keys()`, a global, lists every setting with what it takes
+(`accepts`, and `repo_accepts` in a repository's file), so a task's help can
+be made from it at load.
 `ctx.aspect.settings.repo_read_path` is the repository's file the readers
 read, `repo_write_path` the one `repo = True` names, and
 `repo_write_error` why it cannot be written, `None` when it can: outside

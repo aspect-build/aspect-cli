@@ -26,7 +26,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::spec::RoleSpec;
-use crate::{Depth, Entry, RESET, Target, resolve_spec, sgr};
+use crate::{Depth, Entry, RESET, Target, quoted, resolve_spec, sgr};
 
 /// The most rows a logo has.
 pub const MAX_ROWS: usize = 8;
@@ -59,46 +59,6 @@ pub struct Logo {
 pub(crate) struct Parsed {
     pub logo: Result<Logo, Vec<String>>,
     pub warnings: Vec<String>,
-}
-
-/// The most characters of a value a warning quotes.
-const QUOTED_CHARS: usize = 40;
-
-/// `value` as a warning quotes it: compact JSON, each control or format
-/// character (C0, C1, bidirectional and zero-width ones) written as
-/// `\u{…}` so none reaches the terminal, cut to [`QUOTED_CHARS`] with `…`.
-pub(crate) fn quoted(value: &Value) -> String {
-    let format = |c: char| {
-        matches!(
-            c,
-            '\u{00ad}'
-                | '\u{0600}'..='\u{0605}'
-                | '\u{061c}'
-                | '\u{06dd}'
-                | '\u{070f}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0001}'
-                | '\u{e0020}'..='\u{e007f}'
-        )
-    };
-    let mut out = String::new();
-    for (n, c) in value.to_string().chars().enumerate() {
-        if n == QUOTED_CHARS {
-            out.push('…');
-            break;
-        }
-        if c.is_control() || format(c) {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// `key` of `def` as a list of 1 to [`MAX_ROWS`] strings, or None with

@@ -606,8 +606,8 @@ fn set_writes_under_settings_and_leaves_the_top_level_alone() {
 
 /// A key under `"settings"` that no reader reads is warned about once a
 /// run, after the command's own output starts, naming it as the file spells
-/// it: a flat name with the setting it is now, and in the repository's file
-/// a setting of each person's own. A top-level key is unsaid.
+/// it: a flat name with the setting it is now. Every setting is read from
+/// the repository's file too. A top-level key is unsaid.
 #[test]
 fn a_key_no_reader_reads_is_warned_about_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -631,17 +631,25 @@ fn a_key_no_reader_reads_is_warned_about_once() {
         "the repository's"
     );
     assert_eq!(entry(&doc, "theme.appearance")["value"], "auto");
+    assert_eq!(
+        entry(&doc, "theme.name")["value"],
+        "ansi",
+        "the repository's"
+    );
+    assert_eq!(
+        entry(&doc, "console.tui")["value"],
+        "auto",
+        "the repository's"
+    );
     for said in [
         r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
         r#"~/.aspect/config.json "settings"."appearance" is not a setting; did you mean "settings"."theme"."appearance"?"#,
-        r#"/.aspect/config.json "settings"."console"."tui" is never read from the repository's file; it is each person's own, in ~/.aspect/config.json"#,
-        r#"/.aspect/config.json "settings"."theme" is never read from the repository's file"#,
     ] {
         assert_eq!(err.matches(said).count(), 1, "{said}:\n{err}");
     }
     assert_eq!(
         err.matches("WARNING").count(),
-        4,
+        2,
         "these alone; a top-level key is unsaid:\n{err}"
     );
     // Piped, with colour off, before the task's own lines and its verdict.
@@ -741,10 +749,10 @@ fn a_bad_key_or_value_names_the_valid_ones_and_writes_nothing() {
 }
 
 /// `--repo` writes the repository's `.aspect/config.json` alone, under
-/// `"settings"`, and says to commit it; it takes only the keys that file is
-/// read for, and for `editor` no URL template.
+/// `"settings"`, and says to commit it; for `console.editor` it takes no URL
+/// template.
 #[test]
-fn repo_writes_the_repositorys_file_and_only_its_keys() {
+fn repo_writes_the_repositorys_file_and_no_editor_template() {
     let dir = tempfile::tempdir().unwrap();
     repo(
         dir.path(),
@@ -795,8 +803,7 @@ fn repo_writes_the_repositorys_file_and_only_its_keys() {
     assert_eq!(editor["sources"][0]["source"], "repo_config");
 
     let before = std::fs::read_to_string(&repo_file).unwrap();
-    // Which settings `--repo` takes is `axl-runtime`'s `settings::tests`;
-    // a refused value writes nothing.
+    // A refused value writes nothing.
     let args = [
         "settings",
         "set",
@@ -1789,5 +1796,203 @@ fn show_on_christmas_day_reports_the_christmas_default() {
         entry(&doc, "theme.name")["value"],
         "aspect",
         "not Christmas Day"
+    );
+}
+
+/// `--repo` writes every setting to the repository's file, the ones each
+/// person once kept alone included; `show` lists each from it with its
+/// path; and each person's own file wins over it.
+#[test]
+fn repo_writes_every_setting_and_the_users_file_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let repo_file = dir.path().join(".aspect/config.json");
+    // (key as typed, value, the user's value, the key `show` lists)
+    let writes = [
+        ("console.tui", "auto", "off", "console.tui"),
+        ("theme", "colorblind", "ansi", "theme.name"),
+        ("theme.appearance", "light", "dark", "theme.appearance"),
+        ("theme.bazel_colors", "bazel", "theme", "theme.bazel_colors"),
+        ("theme.show_icons", "true", "false", "theme.show_icons"),
+        ("theme.show_logo", "true", "false", "theme.show_logo"),
+        ("theme.color_depth", "16", "256", "theme.color_depth"),
+    ];
+    for (key, value, _, _) in writes {
+        let err = ok(
+            &run(
+                dir.path(),
+                "cache",
+                &["settings", "set", "--repo", key, value],
+            ),
+            &format!("settings set --repo {key} {value}"),
+        );
+        assert!(
+            err.contains("in the repository's .aspect/config.json."),
+            "{key}: {err}"
+        );
+    }
+    assert!(!user_file(dir.path()).exists(), "the user's file untouched");
+    assert_eq!(
+        read_json(&repo_file),
+        json!({"settings": {
+            "console": {"tui": "auto"},
+            "theme": {"name": "colorblind", "appearance": "light", "bazel_colors": "bazel",
+                      "show_icons": true, "show_logo": true, "color_depth": 16},
+        }})
+    );
+    let shown = repo_file.canonicalize().unwrap();
+    // A terminal that takes colour, so no environment variable turns the
+    // depth off above the files.
+    let term = [("TERM", "xterm-256color")];
+    let doc = show_doc(dir.path(), &[], &term);
+    for (_, value, _, shows) in writes {
+        let e = entry(&doc, shows);
+        let wanted: Value = serde_json::from_str(value).unwrap_or_else(|_| json!(value));
+        assert_eq!(e["value"], wanted, "{shows}: {e}");
+        let first = e["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["source"] == "repo_config")
+            .unwrap_or_else(|| panic!("{shows}: {e}"));
+        assert_eq!(first["path"], shown.to_str().unwrap(), "{shows}");
+    }
+
+    for (key, _, mine, _) in writes {
+        ok(
+            &run(dir.path(), "cache", &["settings", "set", key, mine]),
+            &format!("settings set {key} {mine}"),
+        );
+    }
+    let doc = show_doc(dir.path(), &[], &term);
+    for (_, _, mine, shows) in writes {
+        let e = entry(&doc, shows);
+        let mine: Value = serde_json::from_str(mine).unwrap_or_else(|_| json!(mine));
+        assert_eq!(e["value"], mine, "{shows}: the user's wins: {e}");
+        let kinds: Vec<&str> = e["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["source"].as_str().unwrap())
+            .take(2)
+            .collect();
+        assert_eq!(kinds, ["user_config", "repo_config"], "{shows}: {e}");
+    }
+
+    let output = run(dir.path(), "cache", &["settings", "get", "theme"]);
+    let err = ok(&output, "settings get theme");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ansi\n");
+    assert!(err.contains("from your ~/.aspect/config.json"), "{err}");
+    ok(
+        &run(dir.path(), "cache", &["settings", "unset", "theme"]),
+        "settings unset theme",
+    );
+    let output = run(dir.path(), "cache", &["settings", "get", "theme"]);
+    let err = ok(&output, "settings get theme");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "colorblind\n");
+    assert!(
+        err.contains("from the repository's ") && err.contains(".aspect/config.json"),
+        "{err}"
+    );
+
+    // An object setting is the files' objects merged, the user's on top.
+    std::fs::write(
+        &repo_file,
+        r#"{"settings": {"theme": {"roles": {"accent": 46, "error": 160}},
+            "themes": {"team-dark": {"extends": "aspect-dark"}}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        user_file(dir.path()),
+        r#"{"settings": {"theme": {"roles": {"error": 196}}, "themes": {"mine": {"extends": "ansi"}}}}"#,
+    )
+    .unwrap();
+    let doc = show_doc(dir.path(), &[], &[]);
+    assert_eq!(
+        entry(&doc, "theme.roles")["value"],
+        json!({"accent": 46, "error": 196})
+    );
+    assert_eq!(
+        entry(&doc, "themes")["value"],
+        json!({"team-dark": {"extends": "aspect-dark"}, "mine": {"extends": "ansi"}})
+    );
+    // A theme the repository's file defines can be named, with or without
+    // --repo.
+    for args in [
+        &["settings", "set", "theme", "team"][..],
+        &["settings", "set", "--repo", "theme", "team-dark"],
+    ] {
+        ok(&run(dir.path(), "cache", args), &args.join(" "));
+    }
+    let doc = show_doc(dir.path(), &[], &[]);
+    assert_eq!(entry(&doc, "theme.name")["value"], "team");
+}
+
+/// `show` agrees with the run on Christmas Day: a theme the repository's
+/// file names turns the christmas default off.
+#[test]
+fn a_repository_theme_turns_christmas_day_off() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(r#"{"settings": {"theme": "colorblind"}}"#),
+    );
+    let doc = show_doc(dir.path(), &[], &[("ASPECT_TEST_TODAY", "12-25")]);
+    let name = entry(&doc, "theme.name");
+    assert_eq!(name["value"], "colorblind", "{name}");
+    assert_eq!(name["sources"][0]["source"], "repo_config", "{name}");
+    assert_eq!(
+        name["sources"][1],
+        json!({"source": "default", "value": "aspect"}),
+        "{name}"
+    );
+}
+
+/// A cloned repository's file may hold characters a terminal acts on (ESC,
+/// CSI as U+009B, a bidirectional override) in a theme's name and a role's;
+/// `get` and `show` write each escaped, on stdout and stderr alike, where
+/// the value is shown and where a source is named (the theme whose own
+/// `show_icons` is the default).
+#[test]
+fn get_and_show_escape_a_repositorys_hostile_values() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(
+            r#"{"settings": {
+                "theme": {"name": "t\u001b[2J\u009b\u202ex", "roles": {"r\u001b\u009b\u202e": 1}},
+                "themes": {"t\u001b[2J\u009b\u202ex": {"extends": "aspect-dark",
+                           "roles": {"accent\u001b\u009b\u202e": 2}}}}}"#,
+        ),
+    );
+    let raw = |text: &str| text.contains(['\u{1b}', '\u{9b}', '\u{202e}']);
+    for args in [
+        &["settings", "get", "theme"][..],
+        &["settings", "get", "themes"],
+        &["settings", "get", "theme.show_icons"],
+        &["settings", "show"],
+    ] {
+        let output = run_env(dir.path(), "cache", args, &[("TERM", "xterm-256color")]);
+        let err = ok(&output, &args.join(" "));
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(!raw(&out), "{args:?} stdout: {out:?}");
+        assert!(!raw(&err), "{args:?} stderr: {err:?}");
+        let both = format!("{out}{err}");
+        assert!(
+            both.contains("\\u009b") || both.contains("\\u{9b}"),
+            "{args:?} shows it escaped: {both:?}"
+        );
+    }
+    let output = run(
+        dir.path(),
+        "cache",
+        &["settings", "get", "theme.show_icons"],
+    );
+    let err = ok(&output, "settings get theme.show_icons");
+    assert!(
+        err.contains("from the t\\u001b[2J\\u009b\\u202ex theme's own"),
+        "the theme named escaped: {err:?}"
     );
 }

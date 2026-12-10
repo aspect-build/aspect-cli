@@ -193,6 +193,32 @@ fn christmas_day_unless_a_theme_is_named() {
     let config = r#"{"settings": {"theme": "aspect"}}"#;
     let out = text(&feature_list(Some(config), &christmas).stdout);
     assert!(out.contains("\x1b[1;4;38;5;75mFeatures:"), "{out:?}");
+    let repo = [(".aspect/config.json", config)];
+    let output = aspect(&["feature"], "", &repo, None, &christmas);
+    let out = text(&output.stdout);
+    assert!(
+        out.contains("\x1b[1;4;38;5;75mFeatures:"),
+        "the repository's names one: {out:?}"
+    );
+}
+
+/// The repository's `config.json` sets the theme for everyone, and each
+/// person's own `config.json` wins over it.
+#[test]
+fn the_repositorys_config_json_sets_the_theme_below_the_users() {
+    let colorblind = r#"{"settings": {"theme": {"name": "colorblind", "appearance": "dark"}}}"#;
+    let repo = [(".aspect/config.json", colorblind)];
+    let out = text(&aspect(&["feature"], "", &repo, None, &[]).stdout);
+    assert!(
+        out.contains("\x1b[1;4;38;5;43mFeatures:"),
+        "the repository's colorblind: {out:?}"
+    );
+    let mono = r#"{"settings": {"theme": "mono"}}"#;
+    let out = text(&aspect(&["feature"], "", &repo, Some(mono), &[]).stdout);
+    assert!(
+        out.contains("\x1b[1;4mFeatures:"),
+        "the user's mono: {out:?}"
+    );
 }
 
 #[test]
@@ -284,14 +310,16 @@ fn pty_modes(fd: i32) -> libc::termios {
 /// Nothing here depends on how fast the CLI starts. Fails after a minute.
 #[cfg(unix)]
 fn feature_on_a_pty(stdin_elsewhere: bool, env: &[(&str, &str)]) -> PtyRun {
-    feature_on_a_pty_with(None, stdin_elsewhere, env)
+    feature_on_a_pty_with(None, None, stdin_elsewhere, env)
 }
 
 /// [`feature_on_a_pty`] with `config` as the user's `~/.aspect/config.json`
-/// when given.
+/// and `repo_config` as the repository's `.aspect/config.json`, each when
+/// given.
 #[cfg(unix)]
 fn feature_on_a_pty_with(
     config: Option<&str>,
+    repo_config: Option<&str>,
     stdin_elsewhere: bool,
     env: &[(&str, &str)],
 ) -> PtyRun {
@@ -305,6 +333,10 @@ fn feature_on_a_pty_with(
     if let Some(config) = config {
         std::fs::create_dir_all(dir.path().join("home/.aspect")).unwrap();
         std::fs::write(dir.path().join("home/.aspect/config.json"), config).unwrap();
+    }
+    if let Some(config) = repo_config {
+        std::fs::create_dir_all(dir.path().join(".aspect")).unwrap();
+        std::fs::write(dir.path().join(".aspect/config.json"), config).unwrap();
     }
     let (master, slave) = pty::openpty_cloexec();
     let tty = slave.as_raw_fd();
@@ -483,7 +515,7 @@ fn nothing_is_asked_when_stdin_is_another_terminal() {
 #[test]
 fn a_plain_run_asks_under_tui_auto() {
     let auto = r#"{"settings": {"console": {"tui": "auto"}}}"#;
-    let run = feature_on_a_pty_with(Some(auto), false, &[]);
+    let run = feature_on_a_pty_with(Some(auto), None, false, &[]);
     assert!(
         !run.screen.contains("\x1b[?1049h"),
         "the TUI took it: {:?}",
@@ -496,24 +528,28 @@ fn a_plain_run_asks_under_tui_auto() {
 
 /// What settles the variant before the first theme lookup stops the
 /// question, and the variant's fixed colours apply: an `ASPECT_THEME`
-/// naming a variant, or an appearance in `config.json`.
+/// naming a variant, or an appearance or a variant in the user's or the
+/// repository's `config.json`.
 #[cfg(unix)]
 #[test]
 fn a_variant_settled_beforehand_is_not_asked() {
     let dark = r#"{"settings": {"theme": {"appearance": "dark"}}}"#;
-    for (config, env) in [
-        (None, &[("ASPECT_THEME", "aspect-dark")][..]),
-        (Some(dark), &[][..]),
+    let variant = r#"{"settings": {"theme": "aspect-dark"}}"#;
+    for (config, repo_config, env) in [
+        (None, None, &[("ASPECT_THEME", "aspect-dark")][..]),
+        (Some(dark), None, &[][..]),
+        (None, Some(dark), &[][..]),
+        (None, Some(variant), &[][..]),
     ] {
-        let run = feature_on_a_pty_with(config, false, env);
+        let run = feature_on_a_pty_with(config, repo_config, false, env);
         assert!(
             !run.screen.contains("\x1b]11;?"),
-            "{config:?} {env:?}: {:?}",
+            "{config:?} {repo_config:?} {env:?}: {:?}",
             run.screen
         );
         assert!(
             run.screen.contains(FIXED_BANNER),
-            "{config:?} {env:?}: {:?}",
+            "{config:?} {repo_config:?} {env:?}: {:?}",
             run.screen
         );
         assert_line_mode_back(&run);

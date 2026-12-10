@@ -6,8 +6,9 @@
 //!
 //! Each writer returns `None` when done (nothing to change included), else
 //! why not as a string, and then writes nothing: an unknown key, a bad
-//! value, `repo = True` for a key of the user's alone or outside a
-//! repository, or a file it cannot keep. A repository's file is written
+//! value (in a repository's file, a `console.editor` URL template),
+//! `repo = True` outside a repository, or a file it cannot keep. Every key
+//! may be written to either file. A repository's file is written
 //! under the user's lock, so the checkout gets no lock file.
 
 use std::path::PathBuf;
@@ -42,13 +43,13 @@ impl<'v> values::StarlarkValue<'v> for Settings {
 
 /// Where a write goes and whose lock it takes: `path` when given (for
 /// tests), else the repository's file with `repo`, else the user's; and the
-/// key, checked for `repo`.
+/// key.
 fn target(
     name: &str,
     repo: bool,
     path: NoneOr<String>,
 ) -> Result<(&'static Key, PathBuf, PathBuf), String> {
-    let key = crate::settings::key(name, repo)?;
+    let key = crate::settings::key(name)?;
     if let Some(path) = path.into_option() {
         let path = PathBuf::from(path);
         return Ok((key, path.clone(), path));
@@ -66,7 +67,7 @@ fn sources_of(
     key: &str,
     eval: &Evaluator,
 ) -> anyhow::Result<(&'static crate::settings::Key, Vec<serde_json::Value>)> {
-    let key = crate::settings::key(key, false).map_err(|e| anyhow::anyhow!(e))?;
+    let key = crate::settings::key(key).map_err(|e| anyhow::anyhow!(e))?;
     let user = crate::config_json::user_path().ok();
     let repo = crate::settings::repo_read_path(user.as_deref());
     let axl = axl_layers(eval);
@@ -187,15 +188,13 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         })
     }
 
-    /// `None` when `key` is a setting (one the repository's file is read
-    /// for, with `repo`), else why not, naming the closest and every
-    /// setting.
+    /// `None` when `key` is a setting, else why not, naming the closest and
+    /// every setting.
     fn check<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
-        #[starlark(require = named, default = false)] repo: bool,
     ) -> anyhow::Result<NoneOr<String>> {
-        Ok(match crate::settings::key(key, repo) {
+        Ok(match crate::settings::key(key) {
             Ok(_) => NoneOr::None,
             Err(e) => NoneOr::Other(e),
         })
@@ -256,7 +255,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         let run_file = path.is_none();
         let result = target(key, repo, path).and_then(|(key, path, lock)| {
             let user = crate::config_json::user_path().ok();
-            let library = crate::settings::library(user.as_deref(), &axl);
+            let repo_config = crate::settings::repo_read_path(user.as_deref());
+            let library = crate::settings::library(user.as_deref(), repo_config.as_deref(), &axl);
             let value =
                 crate::settings::parse(key, value, repo, &library).map_err(nothing_written)?;
             crate::settings::write(&path, &lock, key, Change::Set(value))
@@ -331,25 +331,21 @@ fn register_types(globals: &mut GlobalsBuilder) {
     const Settings: StarlarkValueAsType<Settings> = StarlarkValueAsType::new();
 
     /// Every setting `aspect settings` manages, in the order `show` lists
-    /// them, as dicts: `name`, `kind` (`value`, `list` or `object`), `repo`
-    /// (whether `--repo` may write it), `accepts` (what it takes, in words)
-    /// and, for a key `--repo` may write, `repo_accepts` (what a
-    /// repository's file takes). A global (`aspect.setting_keys()`), so a
-    /// task's help can be made from it at load.
+    /// them, as dicts: `name`, `kind` (`value`, `list` or `object`),
+    /// `accepts` (what it takes, in words) and `repo_accepts` (what a
+    /// repository's file takes, which `--repo` writes: less, for
+    /// `console.editor`). A global (`aspect.setting_keys()`), so a task's
+    /// help can be made from it at load.
     fn setting_keys<'v>(heap: values::Heap<'v>) -> anyhow::Result<Value<'v>> {
         let keys: Vec<serde_json::Value> = crate::settings::KEYS
             .iter()
             .map(|k| {
-                let mut entry = serde_json::json!({
+                serde_json::json!({
                     "name": k.name,
                     "kind": k.kind.name(),
-                    "repo": k.repo_writable(),
                     "accepts": k.accepts(),
-                });
-                if let Some(text) = k.repo_accepts() {
-                    entry["repo_accepts"] = text.into();
-                }
-                entry
+                    "repo_accepts": k.repo_accepts(),
+                })
             })
             .collect();
         Ok(heap.alloc(serde_json::Value::Array(keys)))

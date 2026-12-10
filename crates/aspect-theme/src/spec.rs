@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use crate::colour::{ansi_index, nearest16, parse_hex, rgb256};
+use crate::quoted;
 
 /// One of the terminal's 16 colours, or `None` for its own (`"default"`).
 pub(crate) type Ansi = Option<u8>;
@@ -155,7 +156,7 @@ impl StyleSpec {
 
     fn parse(value: &Value) -> Result<StyleSpec, String> {
         let Value::Object(map) = value else {
-            return Err(format!("a style is an object, got {value}"));
+            return Err(format!("a style is an object, got {}", quoted(value)));
         };
         let mut style = StyleSpec::default();
         for (key, v) in map {
@@ -164,7 +165,8 @@ impl StyleSpec {
                 Value::Bool(false) => Ok(Attr::Off),
                 Value::String(s) if s == "hyperlinks" => Ok(Attr::Hyperlinks),
                 _ => Err(format!(
-                    "\"{key}\" must be true, false or \"hyperlinks\", got {v}"
+                    "\"{key}\" must be true, false or \"hyperlinks\", got {}",
+                    quoted(v)
                 )),
             };
             match key.as_str() {
@@ -178,7 +180,7 @@ impl StyleSpec {
                 "sgr" => {
                     let s = v
                         .as_str()
-                        .ok_or_else(|| format!("\"sgr\" must be a string, got {v}"))?;
+                        .ok_or_else(|| format!("\"sgr\" must be a string, got {}", quoted(v)))?;
                     if !s.bytes().all(|b| b.is_ascii_digit() || b == b';') {
                         return Err(format!(
                             "\"sgr\" takes SGR parameters such as \"1;38;5;75\", got {s:?}"
@@ -220,7 +222,7 @@ impl ColourSpec {
                     match key.as_str() {
                         "rgb" => {
                             rgb = Some(v.as_str().and_then(parse_hex).ok_or_else(|| {
-                                format!("\"rgb\" must be a #rrggbb colour, got {v}")
+                                format!("\"rgb\" must be a #rrggbb colour, got {}", quoted(v))
                             })?)
                         }
                         "256" => i256 = Some(index(v)?),
@@ -241,7 +243,7 @@ impl ColourSpec {
                     ansi,
                 })
             }
-            other => Err(format!("{other} is not a colour")),
+            other => Err(format!("{} is not a colour", quoted(other))),
         }
     }
 
@@ -273,7 +275,8 @@ fn ansi_name(key: &str, v: &Value) -> Result<Ansi, String> {
         Some("default") => Ok(None),
         Some(name) if ansi_index(name).is_some() => Ok(ansi_index(name)),
         _ => Err(format!(
-            "\"{key}\" must be an ANSI colour name or \"default\", got {v}"
+            "\"{key}\" must be an ANSI colour name or \"default\", got {}",
+            quoted(v)
         )),
     }
 }
@@ -283,7 +286,7 @@ fn index(value: &Value) -> Result<u8, String> {
         .as_u64()
         .filter(|n| *n <= 255)
         .map(|n| n as u8)
-        .ok_or_else(|| format!("{value} is not a 256-colour index (0-255)"))
+        .ok_or_else(|| format!("{} is not a 256-colour index (0-255)", quoted(value)))
 }
 
 fn reference(s: &str) -> Result<String, String> {

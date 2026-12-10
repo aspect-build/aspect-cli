@@ -27,7 +27,7 @@ The files are in `crates/aspect-theme/themes/`.
 
 ## Picking one, and changing it
 
-Three places set the theme, from the user's own to the team's:
+Four places set the theme, from the user's own to the team's:
 
 1. **`~/.aspect/config.json`**, the user's, under `"settings"`:
 
@@ -64,8 +64,13 @@ Three places set the theme, from the user's own to the team's:
    whole theme, `unset theme.<field>` one field. `aspect settings show` says
    where each comes from. Only `"settings"` is read.
 
-2. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
-3. **The repository's `.aspect/config.axl`**, for everyone working in it:
+2. **The repository's `.aspect/config.json`**, for everyone working in it:
+   the same keys, the same way. `aspect settings set --repo theme
+   colorblind` (and `--repo` with any other key above) writes it, to
+   commit; edit `theme.roles` and `themes` in the file. Each person's own
+   `~/.aspect/config.json` wins over it, key by key.
+3. **`~/.aspect/config.axl`**, also the user's, through `ctx.theme`.
+4. **The repository's `.aspect/config.axl`**, for everyone working in it:
 
    ```python
    def config(ctx: ConfigContext):
@@ -104,22 +109,30 @@ Then, personal before team, the first that says wins:
 
 3. `ASPECT_THEME`, a family or a variant, for this run.
 4. The user's `~/.aspect/config.json`.
-5. The user's `~/.aspect/config.axl`.
-6. The repository's `.aspect/config.axl`.
-7. The built-in default, the `aspect` family (`christmas` on
+5. The repository's `.aspect/config.json`.
+6. The user's `~/.aspect/config.axl`.
+7. The repository's `.aspect/config.axl`.
+8. The built-in default, the `aspect` family (`christmas` on
    [Christmas Day](#christmas-day)).
 
-That holds for the theme, `appearance`, `bazel_colors`, `show_icons` and `show_logo` each. **Role overrides
-stack**: every source's apply to whichever theme is selected, the repository's
-first and the user's on top, so a user who picks another theme still gets the
-team's overrides of roles they leave alone. Within a source, the overrides for
-the theme's own appearance (`dark` or `light`) come after those for every
-appearance.
+That holds for the theme, `appearance`, `bazel_colors`, `show_icons` and
+`show_logo` each. `color_depth` is the first number in the two
+`config.json` files, an `auto` in either deciding nothing, else what the
+terminal says. **Role overrides stack**: every source's apply to whichever
+theme is selected, the repository's first and the user's on top, so a user
+who picks another theme still gets the team's overrides of roles they leave
+alone. Within a source, the overrides for the theme's own appearance (`dark`
+or `light`) come after those for every appearance.
 
-**Theme names are one namespace**, searched in order: `config.json`'s
-`themes`, `~/.aspect/themes/<name>.json`, the user's `config.axl`, the
-repository's `config.axl`, the built-ins. A name defined in two places is the
-first's; `ASPECT_DEBUG=1` logs the clash.
+**Theme names are one namespace**, searched in order: the user's
+`config.json`'s `themes`, `~/.aspect/themes/<name>.json`, the repository's
+`config.json`'s `themes`, the user's `config.axl`, the repository's
+`config.axl`, the built-ins. A name defined in two places is the first's;
+`ASPECT_DEBUG=1` logs the clash.
+
+The repository's files come with a clone, so its themes and role overrides
+are checked as the user's are, and a warning quotes a value with its
+control and bidirectional characters escaped, so none reaches the terminal.
 
 An invalid setting, role name or value is a warning naming its source (the
 file, and the key or `ctx.theme` call), and that setting or role falls back to
@@ -131,7 +144,8 @@ does.
 
 On December 25th, in the local time zone, the default family is
 `christmas` when nothing names a theme: no `theme` (or `theme.name`, or a
-theme written in place) in `~/.aspect/config.json`, no `ASPECT_THEME`, and no
+theme written in place) in `~/.aspect/config.json` or the repository's
+`.aspect/config.json`, no `ASPECT_THEME`, and no
 `ctx.theme.select(name = …)` in either `config.axl`. Setting only
 `appearance`, `bazel_colors`, `show_icons` or role overrides names no theme,
 so they apply to `christmas` that day. Everything else resolves as on any
@@ -147,8 +161,9 @@ To opt out, name any theme, `aspect` included:
 aspect settings set theme aspect
 ```
 
-or `ASPECT_THEME=aspect` for one run, or `ctx.theme.select(name = "aspect")`
-in a repository's `.aspect/config.axl` for everyone working in it.
+or `ASPECT_THEME=aspect` for one run, or `aspect settings set --repo theme
+aspect` (or `ctx.theme.select(name = "aspect")` in a repository's
+`.aspect/config.axl`) for everyone working in it.
 
 ### Light, dark, and an unknown background
 
@@ -186,11 +201,12 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    in its normal line mode (another run asking, or a program that changed
    it). Anything that settles the variant before the first theme lookup
    stops the question, for example: an appearance in `~/.aspect/config.json`
-   (`aspect settings set theme.appearance dark`), a `theme` there naming a
-   variant (`aspect settings set theme aspect-dark`) or written in place, a
-   variant in `ASPECT_THEME` (such as `aspect-dark`), or `COLORFGBG`. An
-   `appearance` a `config.axl` sets comes too late: the question is asked
-   at the first theme lookup, before `config.axl` runs.
+   or the repository's `.aspect/config.json` (`aspect settings set
+   theme.appearance dark`, with `--repo` for the repository's), a `theme`
+   in either naming a variant (`aspect settings set theme aspect-dark`) or
+   written in place, a variant in `ASPECT_THEME` (such as `aspect-dark`), or
+   `COLORFGBG`. An `appearance` a `config.axl` sets comes too late: the
+   question is asked at the first theme lookup, before `config.axl` runs.
 
    A terminal that answers later than 150 ms may leave its reply at the
    prompt once; the CLI does not wait for it. Keys typed during the wait are
