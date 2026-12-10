@@ -231,7 +231,8 @@ under every other preset: `task` (🎬, the task's header, which takes it
 after its `▸` where icons show), `lint` (🧹, the linters that ran),
 `release` (📦, a release's details), `dependency` (📐, a dependency
 added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
-commands that reproduce the run), `day` (none unless a theme sets one);
+commands that reproduce the run), `day` and `tip` (none unless a theme
+sets one);
 an unknown name fails. `ctx.console.mark(verdict)` is the verdict's
 glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled` `■`) in its
 `verdict.*` role, the same under every preset; `theme.mark`
@@ -281,8 +282,9 @@ stdout are never templated, and nor is the end of Bazel's console (the
 failure summary and what was hidden): it prints under every preset, `compact`
 and `agent` included. A tip's first
 line is the `tip` slot, `TIP[id] suggestion: title`; `emoji` and `bare`
-add the severity's emoji (`TIP[id] 💡 suggestion: title`), and a template
-that renders blank hides the tip:
+add the severity's emoji (`TIP[id] 💡 suggestion: title`), or the
+theme's `tip` icon where it sets one, which the others show where icons
+show, and a template that renders blank hides the tip:
 
     ctx.features[Console].args.templates = {
         "tip": "{{ highlight_style }}{{ severity }}{{ highlight_reset }} [{{ id }}] {{ title }}",

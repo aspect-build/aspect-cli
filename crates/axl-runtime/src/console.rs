@@ -181,7 +181,10 @@ pub enum Slot {
     Section,
     /// A tip's first line; its body prints indented under it, and a blank
     /// render prints neither. Context: `id`, `severity` (`warning`,
-    /// `important`, `suggestion` or `note`), `emoji`, `title`, `tip_style`
+    /// `important`, `suggestion` or `note`), `emoji` (the severity's),
+    /// `icon` (the theme's `tip` icon, empty unless it sets one: `full`
+    /// shows it where `icons_on`, and under `emoji` it replaces the
+    /// severity's emoji), `title`, `tip_style`
     /// and `id_style` (the escapes that open `TIP` and the id),
     /// `highlight_style` (the severity's), `highlight_reset`, `show` (how
     /// the tip's id shows: `each`, `first` or `end`, an end-of-run tip; empty
@@ -288,12 +291,21 @@ macro_rules! verdict_text {
 /// A tip's first line, `TIP[id] <emoji> severity: title`; `$emoji` is the
 /// emoji and its space, or nothing.
 macro_rules! tip_line {
-    ($emoji:literal) => {
+    ($emoji:expr) => {
         concat!(
             "{{ tip_style }}TIP{{ highlight_reset }}{{ id_style }}[{{ id }}]{{ highlight_reset }} ",
             $emoji,
             "{{ highlight_style }}{{ severity }}{{ highlight_reset }}: {{ title }}",
         )
+    };
+}
+
+/// The theme's `tip` icon and a space where the console shows icons
+/// (`icons_on`) and the theme sets one: the layouts without emoji's tip
+/// emoji.
+macro_rules! tip_icon {
+    () => {
+        "{% if icons_on and icon %}{{ icon }} {% endif %}"
     };
 }
 
@@ -316,15 +328,30 @@ macro_rules! verdict_mark {
     };
 }
 
+/// The verdict's verb in its outcome's role, `verdict.verb.passed`,
+/// `.flagged`, `.failed` or `.cancelled`, each `@verdict.verb` unless the
+/// theme says otherwise, picked as [`verdict_mark`] picks the mark.
+macro_rules! verdict_verb {
+    () => {
+        concat!(
+            "{% if cancelled %}",
+            styled!("verdict_verb_cancelled_style", "{{ verb }}"),
+            "{% elif verdict == 'failed' %}",
+            styled!("verdict_verb_failed_style", "{{ verb }}"),
+            "{% elif verdict == 'flagged' %}",
+            styled!("verdict_verb_flagged_style", "{{ verb }}"),
+            "{% else %}",
+            styled!("verdict_verb_passed_style", "{{ verb }}"),
+            "{% endif %}",
+        )
+    };
+}
+
 /// The `full` layout's verdict glyph and verb, `✓ Passed`, in the verdict's
 /// roles: the verdict line's start and the whole `outcome` heading.
 macro_rules! full_verdict_head {
     () => {
-        concat!(
-            verdict_mark!(),
-            " ",
-            styled!("verdict_verb_style", "{{ verb }}"),
-        )
+        concat!(verdict_mark!(), " ", verdict_verb!())
     };
 }
 
@@ -356,10 +383,12 @@ pub fn unknown_verdict_error(verdict: &str) -> String {
 /// (`task` for its glyph and verb, `task.label` for what runs), a phase's
 /// heading (`phase`, `phase.title`), its updates (`phase.update` for the
 /// glyph, `phase.text`), and the verdict (`verdict.success`,
-/// `verdict.failure`, `verdict.cancelled` for its glyph, `verdict.verb`).
+/// `verdict.failure`, `verdict.cancelled` for its glyph, `verdict.verb` and
+/// the verb's role for each outcome, `verdict.verb.passed`, `.flagged`,
+/// `.failed` and `.cancelled`, which the built-in layouts draw it in).
 /// Every slot gets their escapes ([`Slot`]). With the glyph macros below,
 /// the one place the layout's look is chosen.
-pub const LAYOUT_ROLES: [&str; 10] = [
+pub const LAYOUT_ROLES: [&str; 14] = [
     "task",
     "task.label",
     "phase",
@@ -370,6 +399,10 @@ pub const LAYOUT_ROLES: [&str; 10] = [
     "verdict.failure",
     "verdict.cancelled",
     "verdict.verb",
+    "verdict.verb.passed",
+    "verdict.verb.flagged",
+    "verdict.verb.failed",
+    "verdict.verb.cancelled",
 ];
 
 /// The Aspect logo's Buildkite shortcode: `emoji`'s task icon where its
@@ -628,7 +661,7 @@ const FULL: Preset = Preset {
     verdict: full_verdict!(),
     outcome: group_outcome!(),
     section: group_section!(),
-    tip: tip_line!(""),
+    tip: tip_line!(tip_icon!()),
 };
 
 /// `full` with icons on ([`Console::shows_icons`]), plus a header and
@@ -666,7 +699,7 @@ const EMOJI: Preset = Preset {
     verdict: FULL.verdict,
     outcome: FULL.outcome,
     section: FULL.section,
-    tip: tip_line!("{{ emoji }} "),
+    tip: tip_line!("{% if icon %}{{ icon }}{% else %}{{ emoji }}{% endif %} "),
 };
 
 /// The verdict alone on a terminal, on one line, led by `full`'s glyph
@@ -749,7 +782,7 @@ const ANSWER: Preset = Preset {
     section: "",
     tip: concat!(
         "{% if not (show == 'end' and verdict == 'passed') %}",
-        tip_line!(""),
+        tip_line!(tip_icon!()),
         "{% endif %}",
     ),
 };
@@ -757,11 +790,11 @@ const ANSWER: Preset = Preset {
 /// The icons a task's own lines can lead with, by what they mark, for
 /// `ctx.console.icon`: printed under the `emoji` preset, and under every
 /// other but `agent` for a theme that sets `show_icons`; and `day`, the
-/// full-screen console's day dividers' (`theme.icon`), none unless a theme
-/// sets one. The names are public and stable: a theme's `icons` replace
-/// them by name ([`IconsAndMarks`]). The one place that knows the default
-/// characters.
-pub const ICONS: [(&str, &str); 7] = [
+/// full-screen console's day dividers' (`theme.icon`), and `tip`, a tip's
+/// first line's ([`Slot::Tip`]), none unless a theme sets one. The names
+/// are public and stable: a theme's `icons` replace them by name
+/// ([`IconsAndMarks`]). The one place that knows the default characters.
+pub const ICONS: [(&str, &str); 8] = [
     ("task", "🎬"),
     ("lint", "🧹"),
     ("release", "📦"),
@@ -769,6 +802,7 @@ pub const ICONS: [(&str, &str); 7] = [
     ("fix", "🛠️"),
     ("reproduce", "🔁"),
     ("day", ""),
+    ("tip", ""),
 ];
 
 /// The icon `theme` draws [`ICONS`]' `name` with ([`icon_over`]).
@@ -1721,13 +1755,13 @@ impl Console {
                 group_title => self.buildkite_groups() && slot.opens_buildkite_section(),
                 github_group_title => false,
             },
-            if slot == Slot::Header {
-                minijinja::context! {
+            match slot {
+                Slot::Header => minijinja::context! {
                     icon => self.named_icon("task"),
                     theme_sets_icon => self.icons_and_marks.icons.contains_key("task"),
-                }
-            } else {
-                JinjaValue::default()
+                },
+                Slot::Tip => minijinja::context! { icon => self.named_icon("tip") },
+                _ => JinjaValue::default(),
             },
             minijinja::context! {
                 buildkite => self.buildkite_groups(),
@@ -2670,6 +2704,7 @@ mod tests {
                 ("fix", "🛠️"),
                 ("reproduce", "🔁"),
                 ("day", ""),
+                ("tip", ""),
             ]
         );
     }
@@ -2684,7 +2719,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 err,
-                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day)",
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, tip)",
                 "{}",
                 preset.name
             );
@@ -2761,6 +2796,98 @@ mod tests {
             coloured.mark("failed").unwrap(),
             format!("{}🪨{}", fest.sgr("verdict.failure"), aspect_theme::RESET)
         );
+    }
+
+    /// A theme's `verdict.verb.passed`, `.flagged`, `.failed` and
+    /// `.cancelled` each draw their outcome's verb, on the verdict line and
+    /// the outcome heading, on a terminal and on Buildkite.
+    #[test]
+    fn a_themes_verb_role_draws_its_outcomes_verb() {
+        let verbs = palette(theme(serde_json::json!({
+            "extends": "aspect-dark",
+            "roles": {
+                "verdict.verb.passed": 21, "verdict.verb.flagged": 22,
+                "verdict.verb.failed": 23, "verdict.verb.cancelled": 24,
+            },
+        })));
+        let flagged =
+            || minijinja::context! { verdict => "flagged", verb => "Flagged", ..verdict(false) };
+        let cases = [
+            (verdict(false), "Passed", "verdict.verb.passed"),
+            (flagged(), "Flagged", "verdict.verb.flagged"),
+            (verdict(true), "Failed", "verdict.verb.failed"),
+            (cancelled_verdict(), "Cancelled", "verdict.verb.cancelled"),
+        ];
+        let sgrs: std::collections::BTreeSet<_> =
+            cases.iter().map(|(_, _, role)| verbs.sgr(role)).collect();
+        assert_eq!(sgrs.len(), 4, "four distinct roles: {sgrs:?}");
+        assert!(!sgrs.contains(&verbs.sgr("verdict.verb")));
+        for buildkite in [false, true] {
+            let host = Host {
+                color: true,
+                buildkite,
+                ..Host::default()
+            };
+            let c = Console::resolve(
+                "full",
+                &Overrides::default(),
+                task(),
+                &DeclaredPreset::default(),
+                host,
+            )
+            .unwrap()
+            .with_palette(&verbs);
+            for (context, verb, role) in &cases {
+                let want = format!("{}{verb}{}", verbs.sgr(role), aspect_theme::RESET);
+                for slot in [Slot::Verdict, Slot::Outcome] {
+                    let line = c.render(slot, context.clone());
+                    assert!(
+                        line.contains(&want),
+                        "{role} {slot:?} buildkite={buildkite}: {line:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A theme's `tip` icon leads a tip where icons show under the layouts
+    /// without emoji, and replaces the severity's emoji under `emoji` and
+    /// `bare`; `agent` shows none.
+    #[test]
+    fn a_themes_tip_icon_leads_a_tip() {
+        let tip = || {
+            minijinja::context! {
+                id => "x", severity => "suggestion", emoji => "💡", title => "T",
+                tip_style => "", id_style => "", highlight_style => "", highlight_reset => "",
+            }
+        };
+        let icon = "TIP[x] 🔔 suggestion: T";
+        let plain = "TIP[x] suggestion: T";
+        let shown = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "show_icons": true, "icons": {"tip": "🔔"}
+        })));
+        let hidden = palette(theme(serde_json::json!({
+            "extends": "aspect-dark", "icons": {"tip": "🔔"}
+        })));
+        for (preset, with_show_icons, without) in [
+            ("full", icon, plain),
+            ("compact", icon, plain),
+            ("answer", icon, plain),
+            ("emoji", icon, icon),
+            ("bare", icon, icon),
+            ("agent", plain, plain),
+        ] {
+            assert_eq!(
+                themed(preset, false, &shown).render(Slot::Tip, tip()),
+                with_show_icons,
+                "{preset} with show_icons"
+            );
+            assert_eq!(
+                themed(preset, false, &hidden).render(Slot::Tip, tip()),
+                without,
+                "{preset} without show_icons"
+            );
+        }
     }
 
     /// `agent` keeps the built-in marks and no icons whatever the theme, for
@@ -3084,8 +3211,8 @@ mod tests {
         assert_eq!(
             theme_icon_mark_warnings(&t),
             [
-                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, phase.<phase id>)",
-                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, day, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, tip, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, day, tip, phase.<phase id>)",
                 "theme \"t\": \"marks\" names \"faild\", which is not a verdict; did you mean \"failed\"? (known: passed, flagged, failed, cancelled)",
             ]
         );

@@ -505,7 +505,8 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// `release` (📦, a release's details), `dependency` (📐, a dependency
     /// added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
     /// commands that reproduce the run), `day` (none unless a theme sets one,
-    /// the full-screen console's day dividers'). The theme's `icons` replace
+    /// the full-screen console's day dividers'), `tip` (none unless a theme
+    /// sets one, a tip's first line's). The theme's `icons` replace
     /// them by name, and `""` there hides one.
     /// An unknown name fails, naming the near miss.
     fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {
