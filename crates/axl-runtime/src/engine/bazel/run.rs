@@ -34,7 +34,7 @@ use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
-use starlark::values::none::NoneOr;
+use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{
     self, AllocValue, Heap, NoSerialize, ProvidesStaticType, StarlarkValue, Trace, ValueLike,
     starlark_value,
@@ -619,10 +619,11 @@ fn runnable_future<'v>(shared: &SharedOutcome) -> FutureOf<'v, Runnable> {
 /// One target built for running: the handle `ctx.bazel.run` returns.
 #[derive(ProvidesStaticType, Display, Trace, NoSerialize, Allocative)]
 #[display("<bazel.run.Run {label}>")]
-pub struct Run {
+pub struct Run<'v> {
     label: String,
+    /// The `bazel.build.Build`, as the console hooks are given it.
     #[allocative(skip)]
-    build: Build,
+    build: values::Value<'v>,
     #[allocative(skip)]
     runnable: SharedOutcome,
     #[allocative(skip)]
@@ -633,34 +634,51 @@ pub struct Run {
     signals: Arc<Signals>,
 }
 
-impl std::fmt::Debug for Run {
+impl std::fmt::Debug for Run<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Run").field("label", &self.label).finish()
     }
 }
 
-impl<'v> AllocValue<'v> for Run {
+impl<'v> AllocValue<'v> for Run<'v> {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
     }
 }
 
 #[starlark_value(type = "bazel.run.Run")]
-impl<'v> StarlarkValue<'v> for Run {
+impl<'v> StarlarkValue<'v> for Run<'v> {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("run_methods", run_methods);
         Some(RES.methods())
     }
 }
 
-impl Run {
-    fn build_status(&self) -> anyhow::Result<BuildStatus> {
-        if let Some(status) = self.status.borrow().as_ref() {
-            return Ok(status.clone());
-        }
-        let status = self.build.wait_status()?;
-        self.status.replace(Some(status.clone()));
-        Ok(status)
+/// The build's status, as `build.wait()` gives it, kept in `status` for
+/// the next call.
+fn waited<'v>(
+    build: values::Value<'v>,
+    status: &RefCell<Option<BuildStatus>>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<BuildStatus> {
+    if let Some(status) = status.borrow().as_ref() {
+        return Ok(status.clone());
+    }
+    let got = super::build::wait(build, eval)?;
+    status.replace(Some(got.clone()));
+    Ok(got)
+}
+
+/// `build`, a `bazel.build.Build` value.
+fn build_of(build: values::Value<'_>) -> &Build {
+    build
+        .downcast_ref::<Build>()
+        .expect("a run handle holds a bazel.build.Build")
+}
+
+impl<'v> Run<'v> {
+    fn build_status(&self, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<BuildStatus> {
+        waited(self.build, &self.status, eval)
     }
 
     fn take_child(&self) -> anyhow::Result<oneshot::Receiver<Result<Child, Failure>>> {
@@ -678,7 +696,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// The target, as it was asked for.
     #[starlark(attribute)]
     fn label<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        Ok(this.downcast_ref::<Run>().unwrap().label.clone())
+        Ok(this.downcast_ref::<Run<'v>>().unwrap().label.clone())
     }
 
     /// The built target, once it is built and its runfiles tree exists.
@@ -688,7 +706,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn runnable<'v>(this: values::Value<'v>) -> anyhow::Result<FutureOf<'v, Runnable>> {
         Ok(runnable_future(
-            &this.downcast_ref::<Run>().unwrap().runnable,
+            &this.downcast_ref::<Run<'v>>().unwrap().runnable,
         ))
     }
 
@@ -698,7 +716,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// out once; a second access is an error.
     #[starlark(attribute)]
     fn child<'v>(this: values::Value<'v>) -> anyhow::Result<FutureOf<'v, Child>> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         let rx = run.take_child()?;
         Ok(FutureOf::from_future(async move {
             match rx.await {
@@ -718,7 +736,7 @@ fn run_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<crate::engine::std::process::ExitStatus> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         let env: &Env = Env::from_eval(eval)?;
         let rx = run.take_child()?;
         let child = match env.signals.block(rx) {
@@ -730,24 +748,49 @@ fn run_methods(registry: &mut MethodsBuilder) {
         let status = child
             .wait_status(None)?
             .ok_or_else(|| anyhow::anyhow!("a wait without a timeout reports a status"))?;
-        run.build_status()?;
+        run.build_status(eval)?;
         Ok(crate::engine::std::process::ExitStatus(status))
     }
 
     /// Block until the build finishes and return its `BuildStatus`. The
     /// process, if it was spawned, keeps running.
-    fn status<'v>(this: values::Value<'v>) -> anyhow::Result<BuildStatus> {
-        this.downcast_ref_err::<Run>()
+    fn status<'v>(
+        this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<BuildStatus> {
+        this.downcast_ref_err::<Run<'v>>()
             .into_anyhow_result()?
-            .build_status()
+            .build_status(eval)
+    }
+
+    /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
+    /// task's build loop, so held console lines are answered and frames
+    /// drawn while the build runs.
+    fn run_output_hooks<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = named, default = false)] until_ended: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        super::build::run_output_hooks(run.build, until_ended, eval)?;
+        Ok(NoneType)
+    }
+
+    /// `output_feed()` of the build, as on `bazel.build.Build`.
+    fn output_feed<'v>(
+        this: values::Value<'v>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        super::build::output_feed(run.build, heap)
     }
 
     /// The invocation id every gRPC BES sink filed this build under, or `""`
     /// without sinks. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_id<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
-        Ok(run.build.sink_invocation_id())
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        Ok(build_of(run.build).sink_invocation_id())
     }
 
     /// The invocation id of every attempt the gRPC BES sinks streamed so far,
@@ -755,17 +798,17 @@ fn run_methods(registry: &mut MethodsBuilder) {
     /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
-        Ok(run.build.sink_invocation_ids())
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
+        Ok(build_of(run.build).sink_invocation_ids())
     }
 
     /// The build's cancellation token: cancelling it interrupts Bazel. The
     /// process has its own, the one passed as `cancellation =`.
     #[starlark(attribute)]
     fn cancellation<'v>(this: values::Value<'v>) -> anyhow::Result<cancellation::Token> {
-        let run = this.downcast_ref_err::<Run>().into_anyhow_result()?;
+        let run = this.downcast_ref_err::<Run<'v>>().into_anyhow_result()?;
         Ok(cancellation::Token::new(
-            run.build.cancellation_token().clone(),
+            build_of(run.build).cancellation_token().clone(),
             run.signals.clone(),
         ))
     }
@@ -774,9 +817,10 @@ fn run_methods(registry: &mut MethodsBuilder) {
 /// Many targets built for running: the handle `ctx.bazel.run_all` returns.
 #[derive(ProvidesStaticType, Display, Trace, NoSerialize, Allocative)]
 #[display("<bazel.run.Runs>")]
-pub struct Runs {
+pub struct Runs<'v> {
+    /// The `bazel.build.Build`, as the console hooks are given it.
     #[allocative(skip)]
-    build: Build,
+    build: values::Value<'v>,
     #[allocative(skip)]
     shared: HashMap<String, SharedOutcome>,
     #[allocative(skip)]
@@ -797,7 +841,7 @@ pub struct Runs {
     popped: Cell<usize>,
 }
 
-impl std::fmt::Debug for Runs {
+impl std::fmt::Debug for Runs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runs")
             .field("targets", &self.shared.len())
@@ -805,21 +849,21 @@ impl std::fmt::Debug for Runs {
     }
 }
 
-impl<'v> AllocValue<'v> for Runs {
+impl<'v> AllocValue<'v> for Runs<'v> {
     fn alloc_value(self, heap: Heap<'v>) -> values::Value<'v> {
         heap.alloc_complex_no_freeze(self)
     }
 }
 
 #[starlark_value(type = "bazel.run.Runs")]
-impl<'v> StarlarkValue<'v> for Runs {
+impl<'v> StarlarkValue<'v> for Runs<'v> {
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("runs_methods", runs_methods);
         Some(RES.methods())
     }
 }
 
-impl Runs {
+impl Runs<'_> {
     fn drain(&self) {
         let rx = self.completed.lock().unwrap();
         let mut queue = self.queue.borrow_mut();
@@ -838,7 +882,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     fn try_pop<'v>(
         this: values::Value<'v>,
     ) -> anyhow::Result<NoneOr<(String, FutureOf<'v, Runnable>)>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         runs.drain();
         let Some(key) = runs.queue.borrow_mut().pop_front() else {
             return Ok(NoneOr::None);
@@ -855,7 +899,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     /// Every target has settled and been popped.
     #[starlark(attribute)]
     fn done<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         runs.drain();
         Ok(runs.done.load(Ordering::SeqCst)
             && runs.queue.borrow().is_empty()
@@ -868,7 +912,7 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         #[starlark(require = pos)] label: String,
     ) -> anyhow::Result<FutureOf<'v, Runnable>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         let key = runs.labels.normalize(&label);
         let shared = runs.shared.get(&key).ok_or_else(|| {
             anyhow::anyhow!("{label} is not one of the targets this run_all was started with")
@@ -876,23 +920,45 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         Ok(runnable_future(shared))
     }
 
-    /// Block until the build finishes and return its `BuildStatus`.
-    fn wait<'v>(this: values::Value<'v>) -> anyhow::Result<BuildStatus> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        if let Some(status) = runs.status.borrow().as_ref() {
-            return Ok(status.clone());
-        }
-        let status = runs.build.wait_status()?;
-        runs.status.replace(Some(status.clone()));
-        Ok(status)
+    /// Block until the build finishes and return its `BuildStatus`, as
+    /// `bazel.build.Build`'s `wait()` does: the console's hooks first answer
+    /// every line it holds until it ends, and its `output_end` hooks run.
+    fn wait<'v>(
+        this: values::Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<BuildStatus> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        waited(runs.build, &runs.status, eval)
+    }
+
+    /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
+    /// task's build loop, so held console lines are answered and frames
+    /// drawn while the build runs.
+    fn run_output_hooks<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = named, default = false)] until_ended: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        super::build::run_output_hooks(runs.build, until_ended, eval)?;
+        Ok(NoneType)
+    }
+
+    /// `output_feed()` of the build, as on `bazel.build.Build`.
+    fn output_feed<'v>(
+        this: values::Value<'v>,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        super::build::output_feed(runs.build, heap)
     }
 
     /// The invocation id every gRPC BES sink filed this build under, or `""`
     /// without sinks. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_id<'v>(this: values::Value<'v>) -> anyhow::Result<String> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        Ok(runs.build.sink_invocation_id())
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        Ok(build_of(runs.build).sink_invocation_id())
     }
 
     /// The invocation id of every attempt the gRPC BES sinks streamed so far,
@@ -900,16 +966,16 @@ fn runs_methods(registry: &mut MethodsBuilder) {
     /// gRPC sink's `wait()` has returned True. As on `bazel.build.Build`.
     #[starlark(attribute)]
     fn sink_invocation_ids<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
-        Ok(runs.build.sink_invocation_ids())
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        Ok(build_of(runs.build).sink_invocation_ids())
     }
 
     /// The build's cancellation token: cancelling it interrupts Bazel.
     #[starlark(attribute)]
     fn cancellation<'v>(this: values::Value<'v>) -> anyhow::Result<cancellation::Token> {
-        let runs = this.downcast_ref_err::<Runs>().into_anyhow_result()?;
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
         Ok(cancellation::Token::new(
-            runs.build.cancellation_token().clone(),
+            build_of(runs.build).cancellation_token().clone(),
             runs.signals.clone(),
         ))
     }
@@ -1027,7 +1093,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             &'v cancellation::Token,
         >,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Run> {
+    ) -> anyhow::Result<Run<'v>> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env_: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env_.signals, cancellation)?;
@@ -1078,7 +1144,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             .ok_or_else(|| anyhow::anyhow!("no slot for {label}"))?;
         Ok(Run {
             label,
-            build: started.build,
+            build: eval.heap().alloc(started.build),
             runnable,
             child: RefCell::new(Some(child_rx)),
             status: RefCell::new(None),
@@ -1148,7 +1214,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             &'v cancellation::Token,
         >,
         eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Runs> {
+    ) -> anyhow::Result<Runs<'v>> {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env.signals, cancellation)?;
@@ -1182,7 +1248,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             None,
         )?;
         Ok(Runs {
-            build: started.build,
+            build: eval.heap().alloc(started.build),
             shared: started.shared,
             given: started.given,
             completed: Mutex::new(started.completed),
@@ -1200,9 +1266,9 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
 pub(crate) fn register_run_types(globals: &mut starlark::environment::GlobalsBuilder) {
     const Runnable: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runnable> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
-    const Run: starlark::values::starlark_value_as_type::StarlarkValueAsType<Run> =
+    const Run: starlark::values::starlark_value_as_type::StarlarkValueAsType<Run<'static>> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
-    const Runs: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runs> =
+    const Runs: starlark::values::starlark_value_as_type::StarlarkValueAsType<Runs<'static>> =
         starlark::values::starlark_value_as_type::StarlarkValueAsType::new();
 }
 

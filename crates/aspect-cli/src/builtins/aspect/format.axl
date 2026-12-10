@@ -519,6 +519,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     bb_root = usable_bb_clientd_root(ctx.std)
     for _tick in sleep_iter(BES_DRAIN_TICK_MS):
         interesting = False
+        runs.run_output_hooks()  # output_intercept and output_frame hooks
         bazel_exec_log.pump(ctx, xl)  # exec_log_event hooks
         for _ in range(10000):
             event = events.try_pop()
@@ -540,6 +541,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         if events.done:
             break
 
+    # The console's held lines first: the execution log's close blocks until
+    # the client exits, and a line held meanwhile would stall Bazel behind it.
+    runs.run_output_hooks(until_ended = True)
     bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
     build_status = runs.wait()
     for sink in bes_sinks:

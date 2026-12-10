@@ -230,6 +230,27 @@ fn run_builds_through_the_console() {
     }
 }
 
+/// The console's `output_frame` hooks run for the build as for `aspect
+/// build`'s, for a feature drawing its own screen from the feed with nothing
+/// shown, as the TUI's bridge does.
+#[test]
+fn run_runs_the_console_frame_hooks() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!(
+            r#"{config}    t.output_display = "none"
+    t.output_frame.append(lambda ctx, build: print("FRAME-HOOK-RAN", build.output_feed() != None))
+"#
+        ),
+    );
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("FRAME-HOOK-RAN True"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
 /// A target whose executable is a symlink to its source, as `sh_binary`
 /// makes it, runs as well.
 #[test]
