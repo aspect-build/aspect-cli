@@ -583,15 +583,16 @@ fn log_clashes(user_json: &Layer, dir: Option<&Path>, axl: &AxlLayers) {
 /// say.
 static ASKED: OnceLock<Option<Appearance>> = OnceLock::new();
 
-/// Set for a bare `aspect` whose TUI asks the terminal's background itself
-/// ([`leave_background_to_the_screen`]).
-static SCREEN_ASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set for a bare `aspect` that opens the TUI, which asks the terminal's
+/// background itself; if it then cannot open, as after a config error, the
+/// help printed instead is not asked ([`leave_background_to_the_tui`]).
+static TUI_ASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Leave asking the terminal's background to the full-screen TUI, which
 /// asks when it takes the terminal: a plain run's theme does not ask too.
 /// Called before the theme is first resolved.
-pub fn leave_background_to_the_screen() {
-    SCREEN_ASKS.store(true, std::sync::atomic::Ordering::SeqCst);
+pub fn leave_background_to_the_tui() {
+    TUI_ASKS.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The background the process's terminal says it has, asked once per
@@ -603,7 +604,7 @@ fn asked_background(inputs: &Inputs) -> Option<Appearance> {
     ask_once_in(
         &ASKED,
         inputs,
-        &SCREEN_ASKS,
+        &TUI_ASKS,
         || {
             use std::io::IsTerminal;
             let ttys = [

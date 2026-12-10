@@ -481,3 +481,29 @@ fn a_plain_run_asks_under_tui_auto() {
     assert!(run.screen.contains(FIXED_BANNER), "{:?}", run.screen);
     assert_line_mode_back(&run);
 }
+
+/// What settles the variant before the first theme lookup stops the
+/// question, and the variant's fixed colours apply: an `ASPECT_THEME`
+/// naming a variant, or an appearance in `config.json`.
+#[cfg(unix)]
+#[test]
+fn a_variant_settled_beforehand_is_not_asked() {
+    let dark = r#"{"settings": {"theme": {"appearance": "dark"}}}"#;
+    for (config, env) in [
+        (None, &[("ASPECT_THEME", "aspect-dark")][..]),
+        (Some(dark), &[][..]),
+    ] {
+        let run = feature_on_a_pty_with(config, false, env);
+        assert!(
+            !run.screen.contains("\x1b]11;?"),
+            "{config:?} {env:?}: {:?}",
+            run.screen
+        );
+        assert!(
+            run.screen.contains(FIXED_BANNER),
+            "{config:?} {env:?}: {:?}",
+            run.screen
+        );
+        assert_line_mode_back(&run);
+    }
+}

@@ -150,15 +150,19 @@ is one. With `appearance` `auto`, the CLI looks in this order:
    `BUILDKITE`, `CI`, `CIRCLECI`, `GITLAB_CI`), over SSH (`SSH_CONNECTION`,
    `SSH_TTY`), in a Codespace (`CODESPACES`), under Emacs (`INSIDE_EMACS`,
    or a `TERM` of `eterm…`), under a coding agent, with `COLORFGBG` set, in
-   a TUI's run, for a bare `aspect` (where the TUI asks itself; a command
-   the TUI opens for, with `--tui` or `console.tui` `auto`, asks as a plain
-   run, and the TUI reads that answer), while keys typed ahead are waiting,
-   or when the terminal is not in its normal line mode (another run asking,
-   or a program that changed it). To stop the question, set the appearance
-   in `~/.aspect/config.json` (`aspect settings set theme.appearance dark`),
-   name a variant in `ASPECT_THEME` (such as `aspect-dark`), or set
-   `COLORFGBG`. An `appearance` a `config.axl` sets comes too late: the
-   question is asked at the first theme lookup, before `config.axl` runs.
+   a TUI's run, for a bare `aspect` that opens the TUI (which asks itself;
+   if it then cannot open, as after a config error, the help printed
+   instead is not asked; a command the TUI opens for, with `--tui` or
+   `console.tui` `auto`, asks as a plain run, and the TUI reads that
+   answer), while keys typed ahead are waiting, or when the terminal is not
+   in its normal line mode (another run asking, or a program that changed
+   it). Anything that settles the variant before the first theme lookup
+   stops the question, for example: an appearance in `~/.aspect/config.json`
+   (`aspect settings set theme.appearance dark`), a `theme` there naming a
+   variant (`aspect settings set theme aspect-dark`) or written in place, a
+   variant in `ASPECT_THEME` (such as `aspect-dark`), or `COLORFGBG`. An
+   `appearance` a `config.axl` sets comes too late: the question is asked
+   at the first theme lookup, before `config.axl` runs.
 
    A terminal that answers later than 150 ms may leave its reply at the
    prompt once; the CLI does not wait for it. Keys typed during the wait are
