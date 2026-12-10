@@ -15,6 +15,7 @@ _RESET = term_text.RESET
 _row_of = term_text.row_of
 _tenths = term_text.tenths
 _thousands = term_text.thousands
+_tinted_count = term_text.tinted_count
 _fit = term_text.fit
 _short_count = term_text.short_count
 _text_width = term_text.text_width
@@ -478,16 +479,16 @@ def count_rows(label: str, parts: list, room: int, tail: str = "") -> list:
         rows = [[]]
         for k, (role, count, words) in enumerate(parts):
             plain = n(count) + " " + words + (tail if k == len(parts) - 1 else "")
-            if rows[-1] and at + _text_width(" · ".join([p for p, _, _ in rows[-1]] + [plain])) > room:
+            if rows[-1] and at + _text_width(" · ".join([p for p, _, _, _ in rows[-1]] + [plain])) > room:
                 rows.append([])
-            rows[-1].append((plain, role if count else "", len(plain) - (len(tail) if k == len(parts) - 1 else 0)))
+            rows[-1].append((plain, role, count, len(plain) - (len(tail) if k == len(parts) - 1 else 0)))
         return rows
 
     def fits(rows, at):
-        return all([at + _text_width(" · ".join([p for p, _, _ in row])) <= room for row in rows])
+        return all([at + _text_width(" · ".join([p for p, _, _, _ in row])) <= room for row in rows])
 
     # The tail goes after the last part's role, uncoloured.
-    joined = lambda row: " · ".join([(_c(role) + plain[:end] + _RESET + plain[end:]) if role else plain for plain, role, end in row])
+    joined = lambda row: " · ".join([_tinted_count(plain[:end], count, role) + plain[end:] for plain, role, count, end in row])
     rows = flow(8, False)
     if len(rows) > 1 or not fits(rows, 8):
         rows = flow(8, True)
@@ -504,12 +505,10 @@ def _tests_words(c: dict) -> str:
     then how many of them a cache gave (`2 passed, 1 failed (3 cached)`);
     `0 passed` before one finished."""
     parts = []
-    if c["tests_passed"]:
-        parts.append(_counts("%s%d passed%s", (_c("success"), c["tests_passed"], _RESET)))
-    if c["tests_failed"]:
-        parts.append(_counts("%s%d failed%s", (_c("error"), c["tests_failed"], _RESET)))
-    if c.get("tests_flaky"):
-        parts.append(_counts("%s%d flaky%s", (_c("warning"), c["tests_flaky"], _RESET)))
+    for key, words, role in [("tests_passed", "passed", "success"), ("tests_failed", "failed", "error"), ("tests_flaky", "flaky", "warning")]:
+        n = c.get(key, 0)
+        if n:
+            parts.append(_tinted_count(_counts("%d " + words, n), n, role))
     if c.get("tests_skipped"):
         parts.append(_counts("%d skipped", c["tests_skipped"]))
     return (", ".join(parts) or "0 passed") + tests_cached_text(c)

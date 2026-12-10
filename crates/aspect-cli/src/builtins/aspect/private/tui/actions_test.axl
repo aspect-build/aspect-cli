@@ -12,6 +12,7 @@ load("./render.axl", "tui_render")
 load("./runs.axl", "tui_runs")
 load("./testing.axl", "tui_testing")
 load("../lib/failure_records.axl", "failure_records")
+load("../lib/failures.axl", "failures")
 load("../lib/term_text.axl", "term_text")
 load("../lib/test_theme.axl", "test_theme")
 
@@ -1085,12 +1086,30 @@ def _actions_tests(ctx):
             if bad:
                 fail("%s at %d columns: rows not as wide as the frame: %r\n%s" % (name, cols, bad, "\n".join(drawn)))
 
+def _counts_tint_tests(ctx):
+    """The failure summary's counts and the TUI's Tests and Targets rows
+    tint a count alike (`term_text.tinted_count`): a built or passed count
+    `success`, a failed one `error`, a flaky one `warning`, a zero plain;
+    plain with colour off. Pins the theme, so it runs last."""
+    theme.testonly_pin("aspect-dark", depth = 256)
+    ok, bad, flaky = [theme.sgr(role, stream = True) for role in ("success", "error", "warning")]
+    _eq("the pinned theme draws each role", "" in (ok, bad, flaky), False)
+    r = theme.reset
+    state = failure_records.new_state(lambda path, n: None, None, ctx.std.re.compile(term_text.ANSI))
+    state.update(building = False)
+    state["counts"].update(built = 3, tests_passed = 2, tests_failed = 1, tests_flaky = 1)
+    _eq("the summary's counts, tinted", failures.failure_summary(state, "", True), [ok + "3 built" + r + ", 0 failed · " + ok + "2 tests passed" + r + ", " + bad + "1 failed" + r + ", " + flaky + "1 flaky" + r])
+    _eq("the summary's counts, colour off", failures.failure_summary(state, "", False), ["3 built, 0 failed · 2 tests passed, 1 failed, 1 flaky"])
+    _eq("the TUI's Tests row, tinted alike", tui_actions.tests_words(state["counts"]), ok + "2 passed" + r + ", " + bad + "1 failed" + r + ", " + flaky + "1 flaky" + r)
+    _eq("the TUI's narrow Targets row, a zero plain", count_rows("Targets", [("error", 0, "failed"), ("success", 3, "built")], 40), ["Targets 0 failed · " + ok + "3 built" + r])
+
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.
     rerun = test_theme.rerun_in_default_theme(ctx, ["dev", "test-tui-actions"])
     if rerun != None:
         return rerun
     _actions_tests(ctx)
+    _counts_tint_tests(ctx)
     print("actions_test.axl: OK")
     return 0
 
