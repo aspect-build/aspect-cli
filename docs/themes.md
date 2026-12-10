@@ -484,7 +484,7 @@ source beside two others. A theme can draw its own art there instead:
 
 | Key | Meaning |
 |---|---|
-| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide. A row's width is the sum of its characters' widths in the Unicode width tables (East Asian Wide and Fullwidth characters and most emoji two cells, combining and zero-width characters none, everything else one), as the full-screen console counts them; a sequence a terminal draws at another width than its characters' (an emoji with U+FE0F, a joiner sequence) is refused. A character of ambiguous width (`★`) counts one cell but draws two on some terminals; prefer one that does not (`✦`) |
+| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide. A row's width is the sum of its characters' widths in the Unicode width tables (East Asian Wide and Fullwidth characters and most emoji two cells, combining and zero-width characters none, everything else one), as the full-screen console counts them; a sequence a terminal draws at another width than its characters' (an emoji with U+FE0F, a joiner sequence) is refused. Prefer characters with one unambiguous width (`✦`, not `★`); block elements such as `█▀` are ambiguous but are what the Aspect mark uses, and they misalign only on terminals set to draw ambiguous characters double-width |
 | `paint` | A string for each row, a letter for each of its cells naming the cell's colour in `colors`, a space for a cell left unstyled. A wide character takes its first cell's letter |
 | `colors` | Each paint letter's colour: any [role value](#writing-a-theme), so a colour, `"@role"`, a style object or a colour by depth |
 | `name_row` | The row `Aspect CLI` and the version sit beside |

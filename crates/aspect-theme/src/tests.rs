@@ -424,6 +424,13 @@ fn the_christmas_family() {
             t.name
         );
         assert_eq!(params(t, "status_bar", 16), "1;7", "{}", t.name);
+        // At 256 the band keeps its green: index 22, not the grey 235 the
+        // cube's nearest colour would be.
+        assert!(
+            params(t, "status_bar", 256).ends_with(";48;5;22"),
+            "{}",
+            t.name
+        );
         assert_eq!(params(t, "hint.key", 24), params(t, "accent", 24));
         let logo = t.logo.as_ref().expect("a logo");
         assert_eq!(

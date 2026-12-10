@@ -18,7 +18,7 @@
   ],
   "roles": {
     "bazel.info": { "fg": "@success", "bold": true },
-    "status_bar": { "fg": "#fff3d6", "bg": "#174a2c", "bold": true, "16": { "reverse": true, "bold": true } },
+    "status_bar": { "fg": "#fff3d6", "bg": { "rgb": "#174a2c", "256": 22 }, "bold": true, "16": { "reverse": true, "bold": true } },
     "input": { "bg": { "rgb": "#1e3326", "256": 237 }, "16": { "bold": true } },
     "cursor": { "fg": "#000000", "bg": "@accent", "16": { "reverse": true } },
     "prompt.border": "#2e9b57",

@@ -5639,7 +5639,7 @@ christmas dark 256 yes border 38;5;242
 christmas dark 256 yes scrollbar 38;5;221
 christmas dark 256 yes active 7
 christmas dark 256 yes header 1
-christmas dark 256 yes status_bar 1;38;5;230;48;5;235
+christmas dark 256 yes status_bar 1;38;5;230;48;5;22
 christmas dark 256 yes search.current 7
 christmas dark 256 yes search.match 38;5;230;48;5;58
 christmas dark 256 yes link 4;38;5;221
@@ -5702,7 +5702,7 @@ christmas dark 256 no border 38;5;242
 christmas dark 256 no scrollbar 38;5;221
 christmas dark 256 no active 7
 christmas dark 256 no header 1
-christmas dark 256 no status_bar 1;38;5;230;48;5;235
+christmas dark 256 no status_bar 1;38;5;230;48;5;22
 christmas dark 256 no search.current 7
 christmas dark 256 no search.match 38;5;230;48;5;58
 christmas dark 256 no link 4;38;5;221
@@ -6017,7 +6017,7 @@ christmas light 256 yes border 38;5;246
 christmas light 256 yes scrollbar 38;5;58
 christmas light 256 yes active 7
 christmas light 256 yes header 1
-christmas light 256 yes status_bar 1;38;5;230;48;5;235
+christmas light 256 yes status_bar 1;38;5;230;48;5;22
 christmas light 256 yes search.current 7
 christmas light 256 yes search.match 48;5;229
 christmas light 256 yes link 4;38;5;58
@@ -6080,7 +6080,7 @@ christmas light 256 no border 38;5;246
 christmas light 256 no scrollbar 38;5;58
 christmas light 256 no active 7
 christmas light 256 no header 1
-christmas light 256 no status_bar 1;38;5;230;48;5;235
+christmas light 256 no status_bar 1;38;5;230;48;5;22
 christmas light 256 no search.current 7
 christmas light 256 no search.match 48;5;229
 christmas light 256 no link 4;38;5;58
@@ -6395,7 +6395,7 @@ christmas unknown 256 yes border 90
 christmas unknown 256 yes scrollbar 38;5;221
 christmas unknown 256 yes active 7
 christmas unknown 256 yes header 1
-christmas unknown 256 yes status_bar 1;38;5;230;48;5;235
+christmas unknown 256 yes status_bar 1;38;5;230;48;5;22
 christmas unknown 256 yes search.current 7
 christmas unknown 256 yes search.match 1;4
 christmas unknown 256 yes link 4;38;5;221
@@ -6458,7 +6458,7 @@ christmas unknown 256 no border 90
 christmas unknown 256 no scrollbar 38;5;221
 christmas unknown 256 no active 7
 christmas unknown 256 no header 1
-christmas unknown 256 no status_bar 1;38;5;230;48;5;235
+christmas unknown 256 no status_bar 1;38;5;230;48;5;22
 christmas unknown 256 no search.current 7
 christmas unknown 256 no search.match 1;4
 christmas unknown 256 no link 4;38;5;221
