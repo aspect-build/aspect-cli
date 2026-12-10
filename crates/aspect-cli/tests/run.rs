@@ -261,6 +261,81 @@ fn run_runs_the_console_hooks() {
     assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
 
+/// A task of the workspace's own that runs `//:t` with `ctx.bazel.run` and
+/// waits for it, printing whether the run failed.
+const RUN_ONE_TASK: &str = r#"def _impl(ctx):
+    r = ctx.bazel.run("//:t", rc = ctx.bazel.new_rc(flags = ["--scenario=runnable"]))
+    err, _ = catch(r.wait, types = [bazel.run.BuildError, bazel.run.NotBuilt, bazel.run.NotRunnable])
+    print("RUN-FAILED", err != None)
+    return 0
+
+run_one = task(implementation = _impl, summary = "Run //:t once.")
+"#;
+
+/// `ws`'s config with `hooks`, lines of `config`'s body, added.
+fn with_hooks(ws: &Workspace, hooks: &str) {
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(".aspect/config.axl", &format!("{config}{hooks}"));
+    ws.write(".aspect/run_one.axl", RUN_ONE_TASK);
+}
+
+/// `ctx.bazel.run` of a target that does not build ends its console all the
+/// same: `run.wait()` raises the build's failure after the `output_end`
+/// hooks ran and the console's end was shown.
+#[test]
+fn a_failed_ctx_bazel_run_ends_its_console() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    std::fs::remove_file(ws.root().join("t.sh")).expect("removing t.sh");
+    with_hooks(
+        &ws,
+        "    t.output_end.append(lambda ctx, build: print(\"END-HOOK-RAN\"))\n",
+    );
+    let (status, stderr, ws) = ws.start(&["run-one"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let end = stderr.find("END-HOOK-RAN").expect(&stderr);
+    let footer = stderr.find("Bazel's raw log:").expect(&stderr);
+    let failed = stderr.find("RUN-FAILED True").expect(&stderr);
+    assert!(footer < failed && end < failed, "{stderr}");
+    assert!(ws.runs().is_empty());
+}
+
+/// A program that waits for `$RUN_LOG.release` (at most 20s), then says
+/// so on stderr and records its run.
+const WAITING_TARGET: &str = r#"#!/bin/sh
+i=0
+while [ ! -e "$RUN_LOG.release" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+echo PROGRAM-EXITING >&2
+echo "version=1" >> "$RUN_LOG"
+"#;
+
+/// `run.wait()` ends the build's console before it waits for the program,
+/// so a feature drawing its own screen gets frames while a long-running
+/// program runs, not only once it exits.
+#[test]
+fn a_ctx_bazel_run_draws_frames_while_its_program_runs() {
+    let ws = Workspace::new(WAITING_TARGET);
+    with_hooks(
+        &ws,
+        "    t.output_display = \"none\"\n    t.output_frame.append(lambda ctx, build: print(\"FRAME-HOOK-RAN\"))\n",
+    );
+    let release = ws.state().join("runs.log.release");
+    let mut session = ws.start(&["run-one"]);
+    session
+        .cli
+        .wait_until("a frame", |stderr| stderr.contains("FRAME-HOOK-RAN"));
+    std::fs::write(&release, "").expect("releasing the program");
+    let (status, stderr, ws) = session.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let frame = stderr.find("FRAME-HOOK-RAN").expect(&stderr);
+    let exiting = stderr.find("PROGRAM-EXITING").expect(&stderr);
+    assert!(
+        frame < exiting,
+        "no frame before the program exited:\n{stderr}"
+    );
+    assert!(stderr.contains("RUN-FAILED False"), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
 /// A target whose executable is a symlink to its source, as `sh_binary`
 /// makes it, runs as well.
 #[test]
