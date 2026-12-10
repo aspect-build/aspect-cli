@@ -2111,7 +2111,7 @@ def _impl(ctx: TaskContext) -> int:
     # The keys row fits, ending with `? keys` where it can.
     for focus, ended in [("output", False), ("output", True), ("failures", False)]:
         for cols in [10, 40, 80, 200]:
-            row = keys_row(_screen(ctx, [], focus = focus, ended = ended, fails = [act]), cols)
+            row = _visible(keys_row(_screen(ctx, [], focus = focus, ended = ended, fails = [act]), cols))
             if len(row) > cols:
                 fail("keys_row at %d columns is %d wide: %r" % (cols, len(row), row))
             if cols >= 40 and "? keys" not in row:

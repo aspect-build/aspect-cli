@@ -118,6 +118,7 @@ _selection_rows = tui_pointer.selection_rows
 _fit_ranked = tui_keys.fit_ranked
 _help_rows = tui_keys.help_rows
 _keys_row = tui_keys.keys_row
+_paint_parts = tui_runs_list.paint_parts
 _box_title = tui_runs_list.box_title
 _CUT_STREAM = tui_runs_list.CUT_STREAM
 _damaged_text = tui_runs_list.damaged_text
@@ -1198,7 +1199,7 @@ def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
         out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
     out.append(_box_bottom(cols))
     typing = state["app"]["workspaces"]["typing"]
-    out.append(_versioned(state, cols, lambda st, c: _fit(tui_runs_list.help_hint(tui_runs_list.key_names(st, _LIST_HELP_HINT), c), c) if st.get("help") else _fit_ranked(tui_workspaces.keys_labels(st), c, not typing), _keys_floor(state, tui_workspaces.keys_labels(state), cols, not typing)))
+    out.append(_versioned(state, cols, lambda st, c: _paint_parts(tui_runs_list.help_hint(tui_runs_list.labels_named(st, tui_runs_list.HELP_HINT), c) if st.get("help") else _fit_ranked(tui_workspaces.keys_labels(st), c, not typing)), _keys_floor(state, tui_workspaces.keys_labels(state), cols, not typing)))
     state["tab_row"] = None
     state["actions_at"] = None
     state["row_lines"] = {}
@@ -1207,19 +1208,16 @@ def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
         state["click_rows"] = {3 + i: (2, cols - 2) for i in range(min(height, len(listed) - top))}
     return _frame_of(state, out, rows, cols)
 
-# How History's and Workspaces' `?` lists scroll and close, the page keys
-# named as this machine's keyboard names them (`key_names`), as the
-# prompt's and the run view's are.
-_LIST_HELP_HINT = " ↑↓ PgUp PgDn scroll · any other key closes"
-
 def _history_keys_row(state: dict, cols: int) -> str:
-    """The runs list's keys row, `cols` wide: the overlay's own keys, else
+    """The runs list's keys row, `cols` wide, drawn (`label_parts`):
+    the overlay's own keys (`HELP_HINT`, named as this machine's keyboard
+    names them), else
     its labels as many as fit, the least wanted dropped first
     (`fit_ranked`), no `? keys` while `/`'s filter is typed, where `?` is
     typed into it; the last key's note beside them (`_versioned`)."""
     if state.get("help"):
-        return _fit(tui_runs_list.help_hint(tui_runs_list.key_names(state, _LIST_HELP_HINT), cols), cols)
-    return _fit_ranked(_history_keys_labels(state), cols, not state["browser"]["typing"])
+        return _paint_parts(tui_runs_list.help_hint(tui_runs_list.labels_named(state, tui_runs_list.HELP_HINT), cols))
+    return _paint_parts(_fit_ranked(_history_keys_labels(state), cols, not state["browser"]["typing"]))
 
 # A heading in the Metrics and Details tabs.
 
@@ -1703,7 +1701,8 @@ def keys_line(state: dict, cols: int) -> str:
     return _versioned(state, cols, _keys_row, tui_keys.keys_min_width(state, cols))
 
 def _versioned(state: dict, cols: int, row, floor: int) -> str:
-    """A keys row (`row(state, width)`, muted), and at its right end the
+    """A keys row (`row(state, width)`, drawn: its keys in `hint.key`, the
+    rest muted), and at its right end the
     last key's note (`live_note`), else the CLI's version, named with the
     app (`aspect v…`), when it leaves the keys room (60 cells, as many as
     fit at once in that much). A note never takes the keys' place: it is
@@ -1717,12 +1716,12 @@ def _versioned(state: dict, cols: int, row, floor: int) -> str:
         role = tui_log.note_role(state)
         tag = tui_runs_list.fit_note(note, max(0, cols - floor), state.get("note_short") or [], role == "warning")
         if tag:
-            return _c("muted") + row(state, cols - _text_width(tag)) + _RESET + _c(role) + tag + _RESET
+            return row(state, cols - _text_width(tag)) + _c(role) + tag + _RESET
     version = state.get("cli_version", "")
     tag = (" " + tui_runs_list.APP_NAME + " v" + version + " ") if version else ""
     if not tag or cols - len(tag) < 60:
-        return _c("muted") + row(state, cols) + _RESET
-    return _c("muted") + row(state, cols - len(tag)) + _RESET + _c("subtle") + tag + _RESET
+        return row(state, cols)
+    return row(state, cols - len(tag)) + _c("subtle") + tag + _RESET
 
 def _keys_floor(state: dict, labels: list, cols: int, with_help: bool) -> int:
     """The cells a ranked keys row (History's, Workspaces') keeps beside a
@@ -1732,7 +1731,7 @@ def _keys_floor(state: dict, labels: list, cols: int, with_help: bool) -> int:
     `?` lists the keys, the longest form of its hint the note fits beside
     (`help_floor`)."""
     if state.get("help"):
-        hint = tui_runs_list.key_names(state, _LIST_HELP_HINT)
+        hint = tui_runs_list.labels_named(state, tui_runs_list.HELP_HINT)
         return tui_runs_list.help_floor(hint, cols, _live_note(state), state.get("note_short") or [], tui_log.note_role(state) == "warning")
     if tui_log.note_role(state) == "warning":
         return tui_runs_list.floor_width(labels, with_help)

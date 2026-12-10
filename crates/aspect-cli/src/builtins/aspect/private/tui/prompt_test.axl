@@ -7,17 +7,22 @@ ones among them.
 
 Run with:
   aspect dev test-tui-prompt
+  aspect dev test-tui-theme-roles (the theme roles of the prompt's box and
+    the keys rows, and the day dividers' icon, under each theme it pins)
 """
 
 load("@std//theme.axl", "theme")
 load("@std//time.axl", "monotonic", "now_ms")
 load("./child.axl", "tui_child")
+load("./earlier_runs.axl", "tui_earlier_runs")
 load("./keys.axl", "tui_keys")
 load("./line_edit.axl", "edit_key", "expand_typed", "line_row", "line_text", "new_line", "read_command", "set_text", "shown_text", "split_words")
 load("./pane.axl", "tui_pane")
 load("./prompt.axl", "tui_prompt")
 load("./runs.axl", "tui_runs")
 load("./runs_list.axl", "tui_runs_list")
+load("./testing.axl", "tui_testing")
+load("./workspaces.axl", "tui_workspaces")
 load("../lib/history_query.axl", "history_query")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
@@ -940,4 +945,101 @@ tui_prompt_tests = task(
     kind = "test-tui-prompt",
     group = ["dev"],
     implementation = _impl,
+)
+
+# A theme of the suite's own that sets the full-screen console's roles of
+# its own (`prompt.border`, `hint.key`) and the `day` icon.
+_TRIM = {"trim": {
+    "extends": "aspect-dark",
+    "roles": {"prompt.border": "#2e8b57", "hint.key": {"fg": "#ffd700", "bold": True}},
+    "icons": {"day": "📅"},
+}}
+
+def _theme_roles_impl(ctx: TaskContext) -> int:
+    """Each built-in theme draws the prompt's box, the keys rows and the
+    day dividers byte for byte as a muted box, a muted row and a muted
+    rule with no icon; a theme that sets `prompt.border`, `hint.key` and
+    the `day` icon draws the box's border (the `?` list's too) in the
+    one, each label's keys in the other, its words muted (`label_parts`:
+    every label of every keys row, `e errors+warnings` among them; a cut's
+    `…` muted), and the icon before the date. Its own task, as it
+    pins the run's theme."""
+    reset = term_text.RESET
+    for name in ["aspect-dark", "aspect-light", "high-contrast-dark", "high-contrast-light", "colorblind-dark", "colorblind-light", "ansi", "mono"]:
+        for depth in (24, 256, 16):
+            theme.testonly_pin(name, depth = depth)
+            at = "%s at %d" % (name, depth)
+            muted = term_text.c("muted")
+            state = _prompt_state(ctx, [])
+            rows = prompt_rows(state, 60)
+            _eq(at + ": the box muted", (rows[0].startswith(muted + "╭"), rows[1].startswith(muted + "│" + reset), rows[2]), (True, True, muted + "╰" + "─" * 58 + "╯" + reset))
+            _eq(at + ": the keys row one muted run", rows[3], (muted + _visible(rows[3]) + reset) if muted else _visible(rows[3]))
+            _eq(at + ": a keys row painted", tui_runs_list.paint_parts(tui_runs_list.label_parts([("Enter", "run"), tui_runs_list.HELP_LABEL], 30)), muted + " Enter run · ? keys" + " " * 11 + reset)
+            _eq(at + ": no day icon", (theme.icon("day"), tui_earlier_runs.divider("Wed Dec 9", 24)), ("", muted + "── Wed Dec 9 " + "─" * 11 + reset))
+
+    theme.testonly_pin("trim", themes = _TRIM)
+    muted = term_text.c("muted")
+    border = term_text.c("prompt.border")
+    key = term_text.c("hint.key")
+    _eq("the trim theme's roles differ from muted", (border != muted, key != muted, border != key), (True, True, True))
+    state = _prompt_state(ctx, [])
+    rows = prompt_rows(state, 60)
+    _eq("the box in prompt.border", (rows[0].startswith(border + "╭"), rows[1].startswith(border + "│" + reset), rows[2]), (True, True, border + "╰" + "─" * 58 + "╯" + reset))
+    _eq("the place in it still muted", (muted + " ~/ws ") in rows[0], True)
+    _eq("the keys row's keys in hint.key, its words muted", (key + "^R" + reset) in rows[3] and (muted + " search · ") in rows[3], True)
+    _eq("the keys row reads as before", _visible(rows[3]).rstrip(), " ← history · ⌥↑ runs · ^R search · PgUp PgDn scroll · ? keys")
+    prompt_key(state, "?")
+    _eq("the ? list's box in prompt.border", tui_prompt.keys_screen(state, 60, 10)[0].startswith(border + "╭─ "), True)
+    prompt_key(state, "x")
+    parts = tui_runs_list.label_parts([("Enter", "run"), ("n N", "next/prev match"), ("", "any other key closes"), tui_runs_list.HELP_LABEL])
+    _eq("a row's parts: each label's keys, then its words", parts, [
+        (muted, " "),
+        (key, "Enter"),
+        (muted, " run · "),
+        (key, "n N"),
+        (muted, " next/prev match · any other key closes · "),
+        (key, "?"),
+        (muted, " keys"),
+    ])
+    _eq("cut: the … muted", tui_runs_list.label_parts([("Esc", "back"), ("^C", "stop"), tui_runs_list.HELP_LABEL], 13), [(muted, " "), (key, "Esc"), (muted, " back · …")])
+    _eq("cut in a key: what shows of it a key, the … muted", tui_runs_list.label_parts([("Esc", "back"), ("PgUp PgDn", "scroll")], 16), [(muted, " "), (key, "Esc"), (muted, " back · "), (key, "PgU"), (muted, "…")])
+    _eq("padded: the spaces muted", tui_runs_list.paint_parts(tui_runs_list.label_parts([("Esc", "back")], 12)), muted + " " + reset + key + "Esc" + reset + muted + " back   " + reset)
+
+    # The run view's `e` label, its words not taken for keys.
+    view = tui_testing.screen(ctx, ["x"])
+    _eq("e errors+warnings: e the key", (key + "e" + reset + muted + " errors+warnings") in tui_keys.keys_row(view, 200), True)
+
+    # Every label of every keys row: its keys in hint.key, its words muted.
+    typed = _prompt_state(ctx, [])
+    set_text(typed["prompt"]["line"], "build")
+    focused = _prompt_state(ctx, [])
+    focused["main_pane"]["focused"] = True
+    searching = _prompt_state(ctx, [])
+    prompt_key(searching, "ctrl-r")
+    history = _prompt_state(ctx, [_record("aaaa0001")])
+    history["browser"]["records"] = [{}]
+    workspaces = {"app": {"workspaces": {"typing": False, "filter": "this repo", "text": "", "listed": [{}]}}}
+    rows = [tui_prompt.foot_keys(s) for s in (state, typed, focused, searching)]
+    rows += [tui_runs_list.keys_labels(history), tui_workspaces.keys_labels(workspaces)]
+    rows = [[l for l, _ in r] for r in rows]
+    for tab in (None, "metrics", "tips"):
+        rows.append(tui_keys.testonly_keys_said(dict(view, tab = tab) if tab else view)[0])
+    rows.append(tui_runs_list.HELP_HINT)
+    for labels in rows:
+        _eq("labels: (keys, words)", [l for l in labels if type(l) != "tuple" or len(l) != 2 or not l[1]], [])
+        painted = tui_runs_list.paint_parts(tui_runs_list.label_parts(labels))
+        for keys, words in labels:
+            lead = (key + keys + reset + muted + " ") if keys else ""
+            _eq("%s %s: split" % (keys, words), (lead + words) in painted, True)
+    _eq("the day icon before the date", (theme.icon("day"), _visible(tui_earlier_runs.divider("Wed Dec 9", 24))), ("📅", "── 📅 Wed Dec 9 " + "─" * 8))
+    print("prompt_test.axl theme roles: OK")
+    return 0
+
+tui_theme_roles_tests = task(
+    summary = "Run the tests of the TUI's theme roles: the prompt's box, the keys rows and the day dividers.",
+    kind = "test-tui-theme-roles",
+    group = ["dev"],
+    implementation = _theme_roles_impl,
+    # Pinned to full so a coding agent's run still draws the theme's icons.
+    console_template_preset = pinned("full"),
 )

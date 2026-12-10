@@ -96,8 +96,11 @@ def day_text(state: dict, day: int | None) -> str:
     return _day_text(day, day_of(wall_ms(state))) if day != None else "earlier"
 
 def divider(label: str, cols: int) -> str:
-    """A muted rule across `cols` with `label` in it: `── Tue Dec 1 ──…`."""
-    head = "── " + label + " "
+    """A muted rule across `cols` with `label` in it: `── Tue Dec 1 ──…`,
+    the theme's `day` icon before it where it sets one (`── ❄ Tue Dec 1
+    ──…`)."""
+    icon = theme.icon("day")
+    head = "── " + (icon + " " if icon else "") + label + " "
     return _c("muted") + head + "─" * max(2, cols - _text_width(head)) + _RESET
 
 # The most failures a run's line has under it, in its block.

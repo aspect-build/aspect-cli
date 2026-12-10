@@ -756,17 +756,33 @@ const ANSWER: Preset = Preset {
 
 /// The icons a task's own lines can lead with, by what they mark, for
 /// `ctx.console.icon`: printed under the `emoji` preset, and under every
-/// other but `agent` for a theme that sets `show_icons`. The names are
-/// public and stable: a theme's `icons` replace them by name ([`IconsAndMarks`]).
-/// The one place that knows the default characters.
-pub const ICONS: [(&str, &str); 6] = [
+/// other but `agent` for a theme that sets `show_icons`; and `day`, the
+/// full-screen console's day dividers' (`theme.icon`), none unless a theme
+/// sets one. The names are public and stable: a theme's `icons` replace
+/// them by name ([`IconsAndMarks`]). The one place that knows the default
+/// characters.
+pub const ICONS: [(&str, &str); 7] = [
     ("task", "🎬"),
     ("lint", "🧹"),
     ("release", "📦"),
     ("dependency", "📐"),
     ("fix", "🛠️"),
     ("reproduce", "🔁"),
+    ("day", ""),
 ];
+
+/// The icon `theme` draws [`ICONS`]' `name` with ([`icon_over`]).
+pub fn theme_icon<'t>(theme: &'t aspect_theme::Theme, name: &str) -> Option<&'t str> {
+    icon_over(&theme.icons, name)
+}
+
+/// [`ICONS`]' `name` as `icons` (a theme's) draw it: its entry (`""`
+/// where it hides the icon), else the built-in one. `None` for a name
+/// [`ICONS`] doesn't hold.
+fn icon_over<'t>(icons: &'t BTreeMap<String, String>, name: &str) -> Option<&'t str> {
+    let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
+    Some(icons.get(name).map_or(*builtin, String::as_str))
+}
 
 /// The prefix of a theme icon that replaces a phase's declared emoji:
 /// `phase.build` for the phase whose id is `build`.
@@ -1449,13 +1465,7 @@ impl Console {
     /// (`""` where it hides the icon), else the built-in one; `None` for a
     /// name [`ICONS`] doesn't hold. Whether it shows is the caller's.
     fn named_icon(&self, name: &str) -> Option<&str> {
-        let (_, builtin) = ICONS.iter().find(|(n, _)| *n == name)?;
-        Some(
-            self.icons_and_marks
-                .icons
-                .get(name)
-                .map_or(*builtin, String::as_str),
-        )
+        icon_over(&self.icons_and_marks.icons, name)
     }
 
     /// The emoji a phase whose id is `id` shows: the theme's `phase.<id>`
@@ -2638,7 +2648,12 @@ mod tests {
                 console("emoji", &Overrides::default(), false),
                 console("emoji", &Overrides::default(), false).with_palette(&aspect),
             ] {
-                assert_eq!(c.icon(name).unwrap(), format!("{glyph} "));
+                let shown = if glyph.is_empty() {
+                    String::new()
+                } else {
+                    format!("{glyph} ")
+                };
+                assert_eq!(c.icon(name).unwrap(), shown);
             }
             for preset in PRESETS.iter().filter(|p| p.name != "emoji") {
                 let c = console(preset.name, &Overrides::default(), false).with_palette(&aspect);
@@ -2654,6 +2669,7 @@ mod tests {
                 ("dependency", "📐"),
                 ("fix", "🛠️"),
                 ("reproduce", "🔁"),
+                ("day", ""),
             ]
         );
     }
@@ -2668,7 +2684,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 err,
-                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce)",
+                "unknown icon \"lnt\"; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day)",
                 "{}",
                 preset.name
             );
@@ -3068,8 +3084,8 @@ mod tests {
         assert_eq!(
             theme_icon_mark_warnings(&t),
             [
-                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, phase.<phase id>)",
-                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"lnt\", which is not an icon; did you mean \"lint\"? (known: task, lint, release, dependency, fix, reproduce, day, phase.<phase id>)",
+                "theme \"t\": \"icons\" names \"phase.\", which is not an icon (known: task, lint, release, dependency, fix, reproduce, day, phase.<phase id>)",
                 "theme \"t\": \"marks\" names \"faild\", which is not a verdict; did you mean \"failed\"? (known: passed, flagged, failed, cancelled)",
             ]
         );

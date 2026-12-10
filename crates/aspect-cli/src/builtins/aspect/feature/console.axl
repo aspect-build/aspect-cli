@@ -229,12 +229,12 @@ A task's own lines follow the preset through `ctx.console`. Under `emoji`
 alone, `ctx.console.icon(name)` is a named icon and a space, and `""`
 under every other preset: `task` (🎬, the task's header, which takes it
 after its `▸` where icons show), `lint` (🧹, the linters that ran),
-`release`
-(📦, a release's details), `dependency` (📐, a dependency added), `fix` (🛠️,
-commands that fix what failed), `reproduce` (🔁, commands that reproduce
-the run); an unknown name fails. `ctx.console.mark(verdict)` is the
-verdict's glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled`
-`■`) in its `verdict.*` role, the same under every preset; `theme.mark`
+`release` (📦, a release's details), `dependency` (📐, a dependency
+added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
+commands that reproduce the run), `day` (none unless a theme sets one);
+an unknown name fails. `ctx.console.mark(verdict)` is the verdict's
+glyph (`passed` or `flagged` `✓`, `failed` `✗`, `cancelled` `■`) in its
+`verdict.*` role, the same under every preset; `theme.mark`
 (`@std//theme.axl`) is the glyph unstyled. A theme may draw its own
 icons, phase icons and marks, and with `show_icons` show the icons under
 every preset but `agent`, `full`'s phase headings and titles included
