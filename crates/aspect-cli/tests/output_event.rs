@@ -1068,12 +1068,17 @@ def config(ctx: ConfigContext):
             .position(|l| l.starts_with(line))
             .unwrap_or_else(|| panic!("{line:?} in:\n{stderr}"))
     };
-    let setup = at("::group::▸ Setup");
+    let setup = at("::group::Setup");
     let end = lines.iter().rposition(|l| *l == "::endgroup::").unwrap();
     assert!(setup < end, "{stderr}");
     assert!(at("▸ Build") > end, "{stderr}");
     assert!(at("── Failures (1) ──") > end, "{stderr}");
-    assert!(!stderr.contains("::group::▸ Build"), "{stderr}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("::group::") && l.ends_with("Build")),
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("::group::").count(),
         stderr.matches("::endgroup::").count(),

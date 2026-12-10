@@ -380,8 +380,8 @@ places, but for `emoji`'s header and tips:
 ```
 
 That is, a phase's heading, its log group title on Buildkite (`--- ▸ 🔨
-Build`) and GitHub Actions, a task's own section titles (`--- 🚀 Runner
-metadata`), the phase breakdown after the verdict, and a task's own lines
+Build`) and GitHub Actions (`::group::🔨 Build`), a task's own section
+titles (`--- 🚀 Runner metadata`), the phase breakdown after the verdict, and a task's own lines
 (`ctx.console.icon`). `compact` shows them in its log
 group titles and on a task's own lines, `answer` on a task's own lines and
 in a failed run's breakdown, `bare` on a task's own lines, and `agent`, whose reader is a coding agent, never does. A phase

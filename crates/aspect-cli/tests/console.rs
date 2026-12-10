@@ -506,16 +506,16 @@ fn full_on_github_actions_groups_the_phases_that_show_collapsed() {
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let output = run_with_env("", &["groups", "--console:github-groups"], false, github);
     let err = without_colour(&stderr(&output));
-    let setup = err.find("::group::▸ Setup").expect("a Setup group");
+    let setup = err.find("::group::Setup").expect("a Setup group");
     assert!(err[setup..].contains(": before setup"), "{err}");
     let lead = [
         "▸ Running",
-        "::group::▸ Setup",
+        "::group::Setup",
         "▹ Running setup",
         "::endgroup::",
         "▸ Bazel",
         "▹ bazel progress",
-        "::group::▸ Work",
+        "::group::Work",
         "▹ 50% of work",
         "▹ heartbeat progress",
     ];
@@ -570,10 +570,12 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
     assert!(err.lines().any(|l| l == "+++ ▸ Work"), "{err}");
     let args = [&["groups", "--console:github-groups"][..], &flags].concat();
     let (_, lines) = github_groups(&args, &[("GITHUB_ACTIONS", "true")]);
-    assert!(lines.iter().any(|l| l == "::group::▸ Bazel"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "::group::Bazel"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "▸ Work"), "{lines:?}");
     assert!(
-        !lines.iter().any(|l| l.starts_with("::group::▸ Work")),
+        !lines
+            .iter()
+            .any(|l| l.starts_with("::group::") && l.ends_with("Work")),
         "{lines:?}"
     );
     let both = run(
@@ -587,6 +589,59 @@ fn expand_and_collapse_groups_override_a_phases_own_choice() {
     );
     let err = without_colour(&stderr(&both));
     assert!(err.lines().any(|l| l == "--- ▸ Bazel"), "{err}");
+}
+
+/// GitHub draws its own triangle before every log group, so on GitHub
+/// Actions with `github_groups` no preset leads a group's title with `▸`: a
+/// collapsed phase's group is titled by the phase alone (`::group::Setup`),
+/// under `emoji` led by its emoji (`::group::🔧 Setup`, `::group::🔨 Work`). What GitHub shows in
+/// view keeps the glyph: a phase shown expanded (`▸ Bazel`), and every
+/// phase without `github_groups` (`▸ Setup`).
+#[test]
+fn github_actions_group_titles_leave_the_glyph_to_github() {
+    let github = &[("GITHUB_ACTIONS", "true")][..];
+    for preset in ["full", "emoji", "compact", "agent"] {
+        let flag = format!("--console:template-preset={preset}");
+        let (_, lines) = github_groups(&["groups", "--console:github-groups", &flag], github);
+        let setup = if preset == "emoji" {
+            "::group::🔧 Setup"
+        } else {
+            "::group::Setup"
+        };
+        for title in [setup, "::group::Work"] {
+            assert!(lines.iter().any(|l| l == title), "{preset}: {lines:?}");
+        }
+        assert!(
+            !lines.iter().any(|l| l.starts_with("::group::▸")),
+            "{preset}: {lines:?}"
+        );
+        if matches!(preset, "full" | "emoji") {
+            assert!(lines.iter().any(|l| l == "▸ Bazel"), "{preset}: {lines:?}");
+        }
+    }
+    let emoji = raw_group_lines(&without_colour(&stderr(&run_with_env(
+        "",
+        &[
+            "titled",
+            "--console:template-preset=emoji",
+            "--console:github-groups",
+        ],
+        false,
+        github,
+    ))));
+    assert!(emoji.iter().any(|l| l == "::group::🔨 Work"), "{emoji:?}");
+    assert!(
+        !emoji.iter().any(|l| l.starts_with("::group::▸")),
+        "{emoji:?}"
+    );
+    let (_, in_view) = github_groups(&["groups"], github);
+    for line in ["▸ Setup", "▸ Bazel", "▸ Work"] {
+        assert!(in_view.iter().any(|l| l == line), "{line}: {in_view:?}");
+    }
+    assert!(
+        !in_view.iter().any(|l| l.starts_with("::")),
+        "no groups without github_groups: {in_view:?}"
+    );
 }
 
 /// A failed task (a hard error or a non-zero exit) shows its last phase's
@@ -665,14 +720,11 @@ fn a_failed_task_expands_its_last_group_where_asked() {
             .map(|t| t.split(" · ").next().unwrap().to_owned())
     };
     let on = "--console:expand-last-phase-group-on-failure";
-    assert_eq!(
-        left_open(&["--code", "3", on]).as_deref(),
-        Some("▸ Wrap up")
-    );
-    assert_eq!(left_open(&["--boom", on]).as_deref(), Some("▸ Wrap up"));
+    assert_eq!(left_open(&["--code", "3", on]).as_deref(), Some("Wrap up"));
+    assert_eq!(left_open(&["--boom", on]).as_deref(), Some("Wrap up"));
     assert_eq!(
         left_open(&["--early", "--code", "3", on]).as_deref(),
-        Some("▸ Work"),
+        Some("Work"),
         "an exit message prints in the group it exited in"
     );
     assert_eq!(
@@ -688,7 +740,7 @@ fn a_failed_task_expands_its_last_group_where_asked() {
     assert_eq!(left_open(&[on]), None);
     assert_eq!(
         left_open(&["--hook-group", "--code", "3", on]).as_deref(),
-        Some("▸ Wrap up"),
+        Some("Wrap up"),
         "a post-task hook opens no group after the kept one"
     );
 }
@@ -739,11 +791,11 @@ fn a_setup_phase_of_its_own_title_reopens_the_early_group() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("::endgroup::\n::group::▸ Prepare\n▹ Running setup\n"),
+        err.contains("::endgroup::\n::group::Prepare\n▹ Running setup\n"),
         "{err}"
     );
-    let early = err.find("::group::▸ Setup\n").expect("the early group");
-    let own = err.find("::group::▸ Prepare\n").expect("its own group");
+    let early = err.find("::group::Setup\n").expect("the early group");
+    let own = err.find("::group::Prepare\n").expect("its own group");
     assert!(early < own, "{err}");
 }
 
@@ -758,7 +810,7 @@ fn group_commands_stay_out_of_the_tasks_history() {
     let env = [("GITHUB_ACTIONS", "true"), ("ASPECT_HISTORY_DIR", dir)];
     let output = run_with_env("", &["groups", "--console:github-groups"], false, &env);
     assert!(
-        stderr(&output).contains("::group::▸ Work"),
+        stderr(&output).contains("::group::Work"),
         "{}",
         stderr(&output)
     );
@@ -823,7 +875,7 @@ fn the_setup_phase_reopens_an_early_group_something_ended() {
     let (_, kept) = github_groups(&["groups", "--console:github-groups"], github);
     assert_eq!(
         kept[1..4],
-        ["::group::▸ Setup", "▹ Running setup", "::endgroup::"],
+        ["::group::Setup", "▹ Running setup", "::endgroup::"],
         "{kept:?}"
     );
     let args = ["groups", "--end-early", "--console:github-groups"];
@@ -831,9 +883,9 @@ fn the_setup_phase_reopens_an_early_group_something_ended() {
     assert_eq!(
         reopened[1..5],
         [
-            "::group::▸ Setup",
+            "::group::Setup",
             "::endgroup::",
-            "::group::▸ Setup",
+            "::group::Setup",
             "▹ Running setup"
         ],
         "{reopened:?}"
@@ -1527,7 +1579,7 @@ fn buildkite_groups_follow_phases_not_rendered_titles() {
     assert_eq!(twins, 2, "{err}");
     let github = &[("GITHUB_ACTIONS", "true")][..];
     let (_, lines) = github_groups(&["twins", "--console:github-groups"], github);
-    let twins = lines.iter().filter(|l| *l == "::group::▸ Same").count();
+    let twins = lines.iter().filter(|l| *l == "::group::Same").count();
     assert_eq!(twins, 2, "{lines:?}");
 }
 
@@ -2311,9 +2363,9 @@ fn each_preset_opens_the_groups_its_templates_title() {
     }
     let github = [("GITHUB_ACTIONS", "true")];
     let grouped: &[&str] = &[
-        "::group::▸ Work",
+        "::group::Work",
         "::endgroup::",
-        "::group::▸ Finish",
+        "::group::Finish",
         "::endgroup::",
     ];
     for (preset, want) in [
@@ -2430,7 +2482,7 @@ fn every_update_in_a_github_group_is_a_progress_line() {
     );
     let err = without_colour(&stderr(&output));
     assert!(
-        err.contains("::group::▸ Work\nPROGRESS[] phase progress\nPROGRESS[] more progress\n"),
+        err.contains("::group::Work\nPROGRESS[] phase progress\nPROGRESS[] more progress\n"),
         "{err}"
     );
 }
@@ -2519,9 +2571,9 @@ fn group_opening_presets_share_ci_titles() {
                 (false, _) => &[
                     "::group::Runner metadata",
                     "::endgroup::",
-                    "::group::▸ Work",
+                    "::group::Work",
                     "::endgroup::",
-                    "::group::▸ Finish",
+                    "::group::Finish",
                     "::endgroup::",
                 ],
             };
@@ -2564,9 +2616,9 @@ fn group_opening_presets_share_ci_titles() {
             [
                 "::group::🚀 Runner metadata",
                 "::endgroup::",
-                "::group::▸ 🔨 Work",
+                "::group::🔨 Work",
                 "::endgroup::",
-                "::group::▸ Finish",
+                "::group::Finish",
                 "::endgroup::",
             ],
             "emoji github {code}"
