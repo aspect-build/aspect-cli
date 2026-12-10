@@ -722,7 +722,7 @@ impl<'v> values::StarlarkValue<'v> for BuildEventIter {
         // Heartbeat mode yields a Starlark `None` when the stream goes quiet
         // for `tick_ms`, so the caller's loop keeps ticking; blocking mode
         // yields events until the stream closes. Neither ends on a cancel:
-        // the loop decides when to leave. A cancelled root only stops the
+        // the loop decides when to leave. A forced body only stops the
         // heartbeat's wait, so the evaluator's own check ends a loop that is
         // not watching within a few ticks rather than after that many.
         let received = match self.config.tick_ms {
@@ -1488,9 +1488,10 @@ fn history_dir(history: &History) -> Option<PathBuf> {
 }
 
 impl Build {
-    /// Wait for the client to exit, a safe point: once the root is cancelled
-    /// the task's exit comes back instead. `Ok(None)` when `timeout` passes
-    /// first. Reaping marks the binding ended.
+    /// Wait for the client to exit, a safe point: the task's exit comes back
+    /// instead only once the body is forced ([`Signals::force`]); a cancelled
+    /// root alone leaves the wait to return how the client ended. `Ok(None)`
+    /// when `timeout` passes first. Reaping marks the binding ended.
     fn wait_child(
         &self,
         timeout: Option<Duration>,
@@ -2671,9 +2672,13 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     /// `output_end` hooks are called with this build. A hook's error is raised
     /// once the build is joined.
     ///
-    /// The wait ends the task instead if `ctx.cancellation.root` is
-    /// cancelled meanwhile and no `intercept()` is in effect; the client has
-    /// its SIGINT by then.
+    /// The wait is a safe point. A cancelled `ctx.cancellation.root` does
+    /// not end it: a client bound to the root gets bazel's own Ctrl+C
+    /// sequence, and the wait returns how the build ended (exit 8 for an
+    /// interrupted one) for the task to go on with. Only once the body is
+    /// forced, a few seconds after the signal or at a second one, does the
+    /// wait end the task instead, with 130 (143 for SIGTERM); see
+    /// `ctx.cancellation` and `docs/axl.md` §17.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,

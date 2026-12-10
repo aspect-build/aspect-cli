@@ -308,8 +308,8 @@ pub(crate) fn future_methods(registry: &mut MethodsBuilder) {
 
         let catch = this.catch.borrow().clone();
 
-        // A safe point: once the root token is cancelled the task's exit
-        // comes back, and an exit is never caught.
+        // A safe point: once the body is forced the task's exit comes back,
+        // and an exit is never caught.
         let result = match env.signals.block(fut) {
             Ok(result) => result,
             Err(exit) => return Err(exit.into()),

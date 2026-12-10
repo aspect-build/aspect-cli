@@ -2488,8 +2488,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// Executes a command as a child process, waiting for it to finish and collecting its status.
     ///
     /// Its streams are chosen as for [`spawn`].
-    /// The child is bound to `cancellation` as in [`spawn`], and the wait
-    /// ends the task if the root is cancelled meanwhile.
+    /// The child is bound to `cancellation` as in [`spawn`], and the wait is
+    /// a safe point as in `Child.wait`: a cancelled root leaves it to return
+    /// how the child ended, and only a forced body ends the task there.
     fn status<'v>(
         this: values::Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] cancellation: NoneOr<&'v Token>,
@@ -2569,10 +2570,12 @@ impl Child {
         ))
     }
 
-    /// Wait for the child to exit, a safe point: once the root is cancelled
-    /// the task's exit comes back instead. `Ok(None)` when `timeout` passes
-    /// first. Once it has exited, what it wrote is passed on in full, and an
-    /// interactive one's screen taken again and its line written.
+    /// Wait for the child to exit, a safe point: the task's exit comes back
+    /// instead only once the body is forced ([`Signals::force`]); a cancelled
+    /// root alone leaves the wait to return how the child ended. `Ok(None)`
+    /// when `timeout` passes first. Once it has exited, what it wrote is
+    /// passed on in full, and an interactive one's screen taken again and its
+    /// line written.
     fn wait(&self, timeout: Option<Duration>) -> std::io::Result<Option<process::ExitStatus>> {
         let status = children::wait(&self.inner, &self.bound, timeout)?;
         if let Some(status) = &status {
@@ -2912,10 +2915,14 @@ pub(crate) fn child_methods(registry: &mut MethodsBuilder) {
     /// cancelled is waited for as its group: the wait ends once every
     /// member has gone or the stop sequence has ended.
     ///
-    /// The wait ends the task instead if `ctx.cancellation.root` is
-    /// cancelled meanwhile and no `intercept()` is in effect; the child is
-    /// already stopping by then. The task's idle hooks (`ctx.hooks.idle`)
-    /// run meanwhile, as in every wait on a child.
+    /// The wait is a safe point. A cancelled `ctx.cancellation.root` does
+    /// not end it: a child bound to the root stops, and the wait returns how
+    /// it ended (its `signal` is 2 after a SIGINT) for the task to go on
+    /// with. Only once the body is forced, a few seconds after the signal or
+    /// at a second one, does the wait end the task instead, with 130 (143
+    /// for SIGTERM); see `ctx.cancellation` and `docs/axl.md` §17. The
+    /// task's idle hooks (`ctx.hooks.idle`) run meanwhile, as in every wait
+    /// on a child.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
