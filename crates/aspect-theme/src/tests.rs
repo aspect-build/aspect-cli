@@ -123,8 +123,10 @@ fn every_builtin_loads_clean_and_resolves_every_role() {
 
 /// The console layout's roles and the full-screen console's
 /// `prompt.border`, `hint.key` and `pane.border` default by reference, so
-/// every built-in theme draws each as the role it names (but christmas,
-/// which sets all three), and `task` and `phase` as a bold accent.
+/// every built-in theme draws each as the role it names, and `task` and
+/// `phase` as a bold accent; christmas, which sets those three,
+/// `phase`, `phase.update` and its passed and failed verbs, is tested on
+/// its own (`the_christmas_family`).
 #[test]
 fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
     for name in builtin_names() {
@@ -148,7 +150,15 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 ("pane.border", "border"),
             ] {
                 if theme.family.as_deref() == Some("christmas")
-                    && matches!(role, "prompt.border" | "hint.key" | "pane.border")
+                    && matches!(
+                        role,
+                        "prompt.border"
+                            | "hint.key"
+                            | "pane.border"
+                            | "phase.update"
+                            | "verdict.verb.passed"
+                            | "verdict.verb.failed"
+                    )
                 {
                     continue;
                 }
@@ -165,6 +175,9 @@ fn the_console_layout_roles_follow_their_defaults_in_every_theme() {
                 format!("1;{accent}")
             };
             for role in ["task", "phase"] {
+                if theme.family.as_deref() == Some("christmas") && role == "phase" {
+                    continue;
+                }
                 assert_eq!(
                     params(&theme, role, d),
                     bold_accent,
@@ -405,7 +418,7 @@ fn the_christmas_family() {
         ("christmas-dark", "christmas-light")
     );
     for t in [&dark, &light] {
-        assert!(t.show_icons, "{}", t.name);
+        assert!(t.show_icons && t.show_logo, "{}", t.name);
         assert_eq!(
             t.marks.values().map(String::as_str).collect::<Vec<_>>(),
             ["⛄", "🪨", "🔔", "🎄"],
@@ -413,6 +426,48 @@ fn the_christmas_family() {
             t.name
         );
         assert_eq!(t.icons.get("phase.build").map(String::as_str), Some("🧸"));
+        assert_eq!(t.icons.get("tip").map(String::as_str), Some("🎁"));
+        // The phase's `▸` and an update's `▹` in the prompt box's pine, the
+        // task's `▸` and the phase titles gold; the verdict's verb in holly
+        // where it passed and cranberry where it failed, bold as the verb
+        // is; Bazel's `INFO:` the grey every theme draws it in.
+        let bold = |p: &str| {
+            if p.is_empty() {
+                "1".to_string()
+            } else {
+                format!("1;{p}")
+            }
+        };
+        for d in [24, 256, 16] {
+            let pine = match d {
+                16 => "32".to_string(),
+                _ => params(t, "prompt.border", d),
+            };
+            assert_eq!(params(t, "phase.update", d), pine, "{} at {d}", t.name);
+            assert_eq!(params(t, "phase", d), bold(&pine), "{} at {d}", t.name);
+            let bold_accent = bold(&params(t, "accent", d));
+            assert_eq!(params(t, "task", d), bold_accent, "{} at {d}", t.name);
+            assert_eq!(
+                params(t, "phase.title", d),
+                bold_accent,
+                "{} at {d}",
+                t.name
+            );
+            for (verb, colour) in [("passed", "success"), ("failed", "error")] {
+                assert_eq!(
+                    params(t, &format!("verdict.verb.{verb}"), d),
+                    bold(&params(t, colour, d)),
+                    "{} at {d}",
+                    t.name
+                );
+            }
+            assert_eq!(
+                params(t, "bazel.info", d),
+                bold(&params(t, "muted", d)),
+                "{} at {d}",
+                t.name
+            );
+        }
         assert_eq!(t.icons.get("day").map(String::as_str), Some("❄"));
         // The full-screen console: a holly band with cream text (a reversed
         // bar at 16 colours), gold keys and a gold cursor, a tree logo.

@@ -21,7 +21,7 @@ files that suit any background.
 | `colorblind` | `colorblind-dark`, `colorblind-light` | protanopia and deuteranopia: Okabe-Ito hues, no red-green pair |
 | `ansi` | `ansi` | the terminal's own 16 colours everywhere |
 | `mono` | `mono` | bold, underline and reverse only. The full-screen console uses it under `NO_COLOR` |
-| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, and in the full-screen console a tree [logo](#logo), a holly top bar, a pine prompt box and pane borders, gold keys and a ❄ on each day's divider, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
+| `christmas` | `christmas-dark`, `christmas-light` | the festive season: star gold, holly, tangerine and cranberry, with festive icons and verdict marks on every layout but `agent`'s, pine phase markers, the verdict's verb in holly or cranberry, the tree card as the banner, and in the full-screen console a tree [logo](#logo), a holly top bar, a pine prompt box and pane borders, gold keys and a ❄ on each day's divider, and not in a run a coding agent starts (see [Icons and marks](#icons-and-marks)) |
 
 The files are in `crates/aspect-theme/themes/`.
 
