@@ -11,6 +11,7 @@ rust_library(
     ],
     deps = [
         "@crates//serde_json",
+        "@crates//unicode-width",
     ],
 )
 

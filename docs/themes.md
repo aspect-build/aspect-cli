@@ -184,9 +184,10 @@ picks between them; `"theme": "mine-dark"` pins the dark one. A file named
 | `syntax_theme` | A syntect theme name for the full-screen console's code peek |
 | `roles` | Role values, below |
 | `icons`, `marks`, `show_icons` | The console's icons and verdict marks, and where the icons show; see [Icons and marks](#icons-and-marks) |
+| `logo` | Art for the full-screen console's welcome card; see [Logo](#logo) |
 
-`bazel_colors`, `follow_terminal`, `syntax_theme` and `show_icons` inherit
-unless the child sets them; `icons` and `marks` inherit name by name.
+`bazel_colors`, `follow_terminal`, `syntax_theme`, `show_icons` and `logo`
+inherit unless the child sets them; `icons` and `marks` inherit name by name.
 
 A **role value** is a colour (the foreground), `"@role"` (that role's whole
 style), `"none"`, or a style object with any of `fg`, `bg`, `bold`, `dim`,
@@ -447,6 +448,50 @@ heading and log group title `▸ <title>`. A `phase.<id>` icon is
 matched to the phase's id exactly, `phase.build` for `build`, and an id
 no phase has is not warned about, since a task declares its own phases.
 
+## Logo
+
+The full-screen console opens on a welcome card: the Aspect mark, with
+`Aspect CLI` and its version beside one row and links to the docs and the
+source beside two others. A theme can draw its own art there instead:
+
+```json
+{
+  "extends": "aspect-dark",
+  "logo": {
+    "rows":  ["   *   ", "  ***  ", " ***** ", "   #   "],
+    "paint": ["   s   ", "  ggg  ", " ggggg ", "   t   "],
+    "colors": { "s": { "fg": "@accent", "bold": true }, "g": "#2e8b57", "t": 130 },
+    "name_row": 0,
+    "link_rows": [2, 3],
+    "tagline": "Built with care"
+  }
+}
+```
+
+```
+   *       Aspect CLI  v2026.50.1
+  ***      Built with care
+ *****     Docs    aspect.build/go/cli
+   #       GitHub  github.com/aspect-build/aspect-cli
+```
+
+| Key | Meaning |
+|---|---|
+| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide, counted as a terminal's width tables count them. A character of ambiguous width (`★`) draws one cell on some terminals and two on others; prefer one that does not (`✦`) |
+| `paint` | A string for each row, a letter for each of its cells naming the cell's colour in `colors`, a space for a cell left unstyled. A wide character takes its first cell's letter |
+| `colors` | Each paint letter's colour: any [role value](#writing-a-theme), so a colour, `"@role"`, a style object or a colour by depth |
+| `name_row` | The row `Aspect CLI` and the version sit beside |
+| `link_rows` | The two rows the docs' and the source's links sit beside, each other than `name_row` |
+| `tagline` | Optional: a line beside the first row nothing else sits beside, in `muted`, where it fits whole |
+
+A child theme's `logo` replaces its parent's whole, and a theme that sets
+none inherits its parent's. A logo that is wrong in any way (rows of
+different widths, a paint row that does not match its row, a paint letter
+`colors` has no value for, a row out of range) is a warning for each fault,
+and the theme keeps its parent's logo, else the Aspect mark. Where no colour
+is drawn the logo's rows show plain. A family's variants can each have
+their own, such as colours tuned for a light background.
+
 ## In AXL
 
 `ctx.std.theme`, or `load("@std//theme.axl", "theme")` where there is no
@@ -467,6 +512,7 @@ writes no SGR, so `True` gives `""` too.
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
 | `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons` |
 | `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
+| `logo(stream = "stderr")` | the theme's [logo](#logo), or None: `rows` drawn in their paint's colours where `stream` takes colour, `plain`, `name_row`, `link_rows`, `tagline` |
 | `icon(name)` | the named icon (`task`, `lint`, ..., `day`), unstyled: the theme's, `""` where it hides one, else the built-in, `""` for `day`; whether it shows is the caller's (`ctx.console.icon` follows the layout and `show_icons`); an unknown name fails |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |

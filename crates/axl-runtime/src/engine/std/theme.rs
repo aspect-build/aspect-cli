@@ -219,6 +219,35 @@ fn theme_methods(registry: &mut MethodsBuilder) {
         Ok(eval.heap().alloc(info))
     }
 
+    /// The theme's logo for the full-screen console's welcome card, or None
+    /// for a theme with none: `rows`, each drawn in its paint's colours
+    /// where `stream` takes colour, else as `plain`; `plain`, the rows
+    /// unstyled; `name_row`, the row the name and version sit beside;
+    /// `link_rows`, the two the links do; `tagline`, `""` for none.
+    fn logo<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let palette = env.theme.get();
+        let Some(logo) = palette.theme().logo.as_ref() else {
+            return Ok(Value::new_none());
+        };
+        let rows = match gated(env, stream)? {
+            true => palette.logo().unwrap_or_default(),
+            false => logo.rows.clone(),
+        };
+        let out = serde_json::json!({
+            "rows": rows,
+            "plain": logo.rows,
+            "name_row": logo.name_row,
+            "link_rows": logo.link_rows,
+            "tagline": logo.tagline,
+        });
+        Ok(eval.heap().alloc(out))
+    }
+
     /// Pin the run's theme to `name` (a family takes its `appearance`
     /// variant) at `depth` (24, 256 or 16), its background known: for a test
     /// that asserts the escapes, icons or marks a theme draws, whatever the
@@ -601,6 +630,28 @@ def _impl(ctx):
         assert!(
             err.contains(r#"theme.icon: unknown icon "lnt"; did you mean "lint"?"#),
             "{err}"
+        );
+    }
+
+    /// `theme.logo` is None for a theme with none; for one with a logo, its
+    /// rows painted where the stream takes colour (`True`), plain where it
+    /// does not (`False`), and its rows, `name_row`, `link_rows` and
+    /// tagline.
+    #[test]
+    fn logo_is_the_themes_logo() {
+        check(
+            r##"
+load("@std//theme.axl", "theme")
+
+def _impl(ctx):
+    none = theme.logo(stream = True)
+    logo = {"rows": ["ab", "cd", "ef"], "paint": ["x ", "  ", "  "], "colors": {"x": "#ff0000"}, "name_row": 1, "link_rows": [0, 2], "tagline": "hi"}
+    theme.testonly_pin("mine", themes = {"mine": {"extends": "aspect-dark", "logo": logo}})
+    drawn = theme.logo(stream = True)
+    got = [none, drawn["rows"], theme.logo(stream = False)["rows"], drawn["plain"], drawn["name_row"], drawn["link_rows"], drawn["tagline"]]
+    want = [None, ["\x1b[38;5;196ma\x1b[0mb", "cd", "ef"], ["ab", "cd", "ef"], ["ab", "cd", "ef"], 1, [0, 2], "hi"]"##,
+            false,
+            DARK_CI,
         );
     }
 

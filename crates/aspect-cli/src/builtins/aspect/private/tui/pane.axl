@@ -156,8 +156,9 @@ def add_history(state: dict, switched: bool = False) -> None:
     pane["blocks"] = blocks
     follow(state)
 
-# The welcome card's mark, the Aspect logo in quadrant blocks: its rows,
-# and the rows the name and version (`name_row`) and the two links
+# The welcome card's mark where the theme has no logo of its own
+# (`theme.logo`, `_card_mark`), the Aspect logo in quadrant blocks: its
+# rows, and the rows the name and version (`name_row`) and the two links
 # (`link_rows`) sit beside. Data alone, so another mark is a change here,
 # such as the 6-row one (`name_row = 1`, `link_rows = [3, 4]`):
 #
@@ -188,23 +189,33 @@ _CARD_LINKS = [("Docs", CLI_DOCS_URL), ("GitHub", CLI_GITHUB_URL)]
 # The cells between the mark and what it sits beside.
 _CARD_GAP = 3
 
-# The fewest rows between the title bar and the prompt at rest for the
-# card to show its mark; fewer, two lines.
-_CARD_MARK_MIN_ROWS = 12
+# The rows between the title bar and the prompt at rest the card needs
+# besides its mark's for the mark to show; fewer, two lines.
+_CARD_ROWS_PAST_MARK = 8
 
 # The prompt's rows at rest: its box of one line and the keys row, with no
 # notice, which the card's form is chosen by so typing never changes it.
 _RESTING_FOOT = 4
 
-def _card_widths(version: str) -> tuple:
-    """What the card needs, from its mark (`_CARD_MARK`), its labels and
-    the CLI's `version` as it shows it (`v2026.48.3`, a build's longer):
+def _card_mark() -> dict:
+    """The card's mark, as `theme.logo` gives a logo (`rows` drawn, `plain`,
+    `name_row`, `link_rows`, `tagline`): the theme's logo where it has
+    one, else `_CARD_MARK` in the accent, with no tagline."""
+    logo = theme.logo(stream = True)
+    if logo:
+        return logo
+    return dict(_CARD_MARK, rows = [_c("accent") + r + _RESET for r in _CARD_MARK["rows"]], plain = _CARD_MARK["rows"], tagline = "")
+
+def _card_widths(version: str, mark: dict | None = None) -> tuple:
+    """What the card needs, from its mark (`mark`, else `_card_mark`'s),
+    its labels and the CLI's `version` as it shows it (`v2026.48.3`, a
+    build's longer):
     `(lead, label_cells, full, mark_min)`: the cells before what sits
     beside the mark (a space, the mark, `_CARD_GAP`), a link's label
     column, the columns the full card needs (each link's URL after its
     label, the name and version) and the fewest that show the mark (the
     name and version, or `Docs · GitHub`, beside it)."""
-    lead = 1 + max([text_width(r) for r in _CARD_MARK["rows"]]) + _CARD_GAP
+    lead = 1 + max([text_width(r) for r in (mark or _card_mark())["plain"]]) + _CARD_GAP
     label_cells = max([text_width(label) for label, _ in _CARD_LINKS]) + 2
     named = text_width(_CARD_NAME) + 2 + text_width(version)
     full = lead + max(named, label_cells + max([text_width(url.removeprefix("https://")) for _, url in _CARD_LINKS]))
@@ -217,13 +228,15 @@ def _card_lines(state: dict, cols: int) -> list:
     launched in (`card`), left-aligned, a blank row first so it does not
     sit right under the title bar (the blank row after it is the pane's,
     as between any two blocks; both count in its height, `_height`): the
-    mark (`_CARD_MARK`, in the accent) beside `Aspect CLI` (strong) and
-    its version (muted), and the docs and the source as OSC 8 links
-    (`link`, `_CARD_LINKS`), their labels muted, where the full card fits
-    (`_card_widths`); the links as words (`Docs · GitHub`) where the mark
-    still does; narrower, or with fewer than `_CARD_MARK_MIN_ROWS` rows
-    between the title bar and the prompt at rest (`card_rows`,
-    `_RESTING_FOOT`), the name and the words alone, on two lines.
+    mark (`_card_mark`: the theme's logo, else the Aspect mark in the
+    accent) beside `Aspect CLI` (strong) and its version (muted), and the
+    docs and the source as OSC 8 links (`link`, `_CARD_LINKS`), their
+    labels muted, where the full card fits (`_card_widths`); the links as
+    words (`Docs · GitHub`) where the mark still does; a logo's tagline
+    (muted) beside its first row nothing else is, where it fits whole;
+    narrower, or with fewer rows between the title bar and the prompt at
+    rest (`card_rows`, `_RESTING_FOOT`) than the mark's and
+    `_CARD_ROWS_PAST_MARK`, the name and the words alone, on two lines.
     Where no colour is drawn the mark is in the default colour, the name
     bold and the links underlined."""
     version = "v" + (state.get("cli_version") or "?")
@@ -233,20 +246,24 @@ def _card_lines(state: dict, cols: int) -> list:
         return (_c("link") or _UNDERLINE) + term_text.link(url, text) + _RESET
 
     words = (_c("muted") + " · " + _RESET).join([linked(url, label) for label, url in _CARD_LINKS])
-    lead, label_cells, full, mark_min = _card_widths(version)
-    if cols < mark_min or state["main_pane"].get("card_rows", 0) < _CARD_MARK_MIN_ROWS:
+    mark = _card_mark()
+    lead, label_cells, full, mark_min = _card_widths(version, mark)
+    if cols < mark_min or state["main_pane"].get("card_rows", 0) < len(mark["plain"]) + _CARD_ROWS_PAST_MARK:
         return [_fit_row("", cols), _fit_row(" " + name, cols), _fit_row(" " + words, cols)]
-    beside = {_CARD_MARK["name_row"]: name}
+    beside = {mark["name_row"]: name}
     if cols >= full:
-        for at, (label, url) in zip(_CARD_MARK["link_rows"], _CARD_LINKS):
+        for at, (label, url) in zip(mark["link_rows"], _CARD_LINKS):
             beside[at] = _c("muted") + label + _RESET + " " * (label_cells - text_width(label)) + linked(url, url.removeprefix("https://"))
     else:
-        beside[_CARD_MARK["link_rows"][0]] = words
+        beside[mark["link_rows"][0]] = words
+    free = [at for at in range(len(mark["plain"])) if at not in beside]
+    if mark["tagline"] and free and lead + text_width(mark["tagline"]) <= cols:
+        beside[free[0]] = _c("muted") + mark["tagline"] + _RESET
     out = [_fit_row("", cols)]
-    for at, row in enumerate(_CARD_MARK["rows"]):
-        line = " " + _c("accent") + row + _RESET
+    for at, row in enumerate(mark["rows"]):
+        line = " " + row
         if at in beside:
-            line += " " * (lead - 1 - text_width(row)) + beside[at]
+            line += " " * (lead - 1 - text_width(mark["plain"][at])) + beside[at]
         out.append(_fit_row(line, cols))
     return out
 

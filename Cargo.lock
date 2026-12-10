@@ -251,6 +251,7 @@ version = "0.0.0-dev"
 dependencies = [
  "serde_json",
  "tempfile",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]

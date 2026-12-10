@@ -2282,3 +2282,180 @@ fn following_the_terminal_into_a_cycle_keeps_known_background_colours() {
         t.warnings
     );
 }
+
+/// A logo of three rows, one wide character among them, painted in a
+/// reference made bold, a colour (two letters of it) and a 256-colour
+/// index, which stays one at 24-bit, and nothing.
+fn tree() -> Value {
+    json!({
+        "rows": [" ✦ ", "▟█▙", "中 "],
+        "paint": [" s ", "gGg", "tt "],
+        "colors": {"s": {"fg": "@accent", "bold": true}, "g": "#2e9b57", "G": "#2e9b57", "t": 130},
+        "name_row": 0, "link_rows": [1, 2],
+        "tagline": "Hi"
+    })
+}
+
+/// A theme's `logo` parses and resolves at each depth: a run of cells of
+/// one colour in its SGR and a reset (two letters of the same colour one
+/// run), a wide character in its first cell's letter, a space unstyled;
+/// plain with no colour at all; `@accent` following the theme's accent.
+#[test]
+fn a_logo_resolves_at_each_depth() {
+    let lib = library(json!({"t": {"extends": "aspect-dark", "logo": tree()}}));
+    let t = lib.load("t").unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let logo = t.logo.clone().unwrap();
+    assert_eq!(
+        (logo.name_row, logo.link_rows, logo.tagline.as_str()),
+        (0, [1, 2], "Hi")
+    );
+    let star = |d: u32| format!("1;{}", params(&t, "accent", d));
+    let rows = |d: Option<Depth>| Palette::new(t.clone(), d, false).logo().unwrap();
+    assert_eq!(
+        rows(Some(Depth::TrueColor)),
+        [
+            format!(" \x1b[{}m✦{RESET} ", star(24)),
+            format!("\x1b[38;2;46;155;87m▟█▙{RESET}"),
+            format!("\x1b[38;5;130m中{RESET} "),
+        ]
+    );
+    assert_eq!(
+        rows(Some(Depth::Ansi256))[..2],
+        [
+            format!(" \x1b[{}m✦{RESET} ", star(256)),
+            format!("\x1b[38;5;29m▟█▙{RESET}"),
+        ]
+    );
+    assert_eq!(
+        rows(Some(Depth::Ansi16))[0],
+        format!(" \x1b[{}m✦{RESET} ", star(16))
+    );
+    assert_eq!(rows(None), [" ✦ ", "▟█▙", "中 "]);
+    assert_eq!(Palette::aspect_dark(Depth::TrueColor).logo(), None);
+}
+
+/// A child's `logo` replaces its parent's whole; a child that sets none
+/// inherits it; a broken one keeps its parent's.
+#[test]
+fn a_logo_inherits_whole() {
+    let mut small = tree();
+    small["rows"] = json!(["a", "b", "c"]);
+    small["paint"] = json!(["s", " ", "s"]);
+    let lib = library(json!({
+        "parent": {"extends": "aspect-dark", "logo": tree()},
+        "child": {"extends": "parent"},
+        "own": {"extends": "parent", "logo": small},
+        "broken": {"extends": "parent", "logo": {"rows": []}},
+    }));
+    let parent = lib.load("parent").unwrap().logo;
+    assert_eq!(lib.load("child").unwrap().logo, parent);
+    assert_eq!(lib.load("own").unwrap().logo.unwrap().rows, ["a", "b", "c"]);
+    let broken = lib.load("broken").unwrap();
+    assert_eq!(broken.logo, parent);
+    assert!(
+        broken.warnings[0].ends_with("; it draws its parent's"),
+        "{:?}",
+        broken.warnings
+    );
+}
+
+/// Each fault of a logo is a warning of its own, naming the theme, and
+/// the theme draws the Aspect mark (no logo).
+#[test]
+fn a_broken_logo_warns_of_each_fault() {
+    let faults = |change: &dyn Fn(&mut Value)| {
+        let mut logo = tree();
+        change(&mut logo);
+        let t = library(json!({"t": {"extends": "aspect-dark", "logo": logo}}))
+            .load("t")
+            .unwrap();
+        assert_eq!(t.logo, None);
+        t.warnings
+            .iter()
+            .map(|w| {
+                w.strip_prefix("theme \"t\": \"logo\" ")
+                    .and_then(|w| w.strip_suffix("; it draws the Aspect mark"))
+                    .unwrap_or_else(|| panic!("{w}"))
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        faults(&|l| *l = json!("tree")),
+        ["must be an object, got \"tree\""]
+    );
+    assert_eq!(
+        faults(&|l| l["size"] = json!(3)),
+        ["has an unknown key \"size\""]
+    );
+    assert_eq!(
+        faults(&|l| l["rows"][1] = json!("▟██▙")),
+        [
+            "\"rows\" must all be as many cells wide, are 3, 4, 3",
+            "\"paint\"[1] must have a letter or space for each of its row's 4 cells, has 3",
+        ]
+    );
+    let long = "x".repeat(logo::MAX_CELLS + 1);
+    assert_eq!(
+        faults(&|l| {
+            l["rows"] = json!([long, long, long]);
+            l["paint"] = json!([long, long, long]);
+            l["colors"] = json!({"x": "red"});
+        }),
+        [
+            "\"rows\"[0] must be 1 to 24 cells wide, is 25",
+            "\"rows\"[1] must be 1 to 24 cells wide, is 25",
+            "\"rows\"[2] must be 1 to 24 cells wide, is 25",
+        ]
+    );
+    assert_eq!(
+        faults(&|l| {
+            l["rows"] = json!(vec!["x"; 9]);
+            l["paint"] = json!(vec!["g"; 9]);
+        }),
+        ["\"rows\" must have 1 to 8 rows, has 9"]
+    );
+    assert_eq!(
+        faults(&|l| l["paint"] = json!([" s ", "gGg"])),
+        ["\"paint\" must have a row for each of the 3 rows, has 2"]
+    );
+    assert_eq!(
+        faults(&|l| l["paint"][0] = json!(" 1 ")),
+        ["\"paint\"[0] must hold only ASCII letters and spaces, got \" 1 \""]
+    );
+    assert_eq!(
+        faults(&|l| l["paint"][0] = json!(" x ")),
+        ["\"paint\" uses 'x', which \"colors\" has no value for"]
+    );
+    assert_eq!(
+        faults(&|l| l["colors"]["s"] = json!("@nope")),
+        ["\"colors.s\" refers to \"nope\", which is not a role"]
+    );
+    assert_eq!(
+        faults(&|l| l["colors"]["st"] = json!("red")),
+        ["\"colors\" key \"st\" must be one ASCII letter"]
+    );
+    assert_eq!(
+        faults(&|l| l["name_row"] = json!(3)),
+        ["\"name_row\" must be a row of the logo, 0 to 2, got 3"]
+    );
+    assert_eq!(
+        faults(&|l| l["link_rows"] = json!([1])),
+        ["\"link_rows\" must be a list of two rows, got [1]"]
+    );
+    assert_eq!(
+        faults(&|l| l["link_rows"] = json!([0, 2])),
+        ["\"name_row\" and \"link_rows\" must be three different rows, are 0, 0 and 2"]
+    );
+    assert_eq!(
+        faults(&|l| l["tagline"] = json!("a\u{202e}b")),
+        ["\"tagline\" must not hold a bidirectional formatting character"]
+    );
+    assert_eq!(
+        faults(&|l| {
+            l.as_object_mut().unwrap().remove("name_row");
+        }),
+        ["has no \"name_row\""]
+    );
+}
