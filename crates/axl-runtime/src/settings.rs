@@ -165,6 +165,16 @@ pub(crate) const KEYS: &[Key] = &[
         default: Some("false"),
     },
     Key {
+        name: "theme.show_logo",
+        kind: Kind::Value,
+        repo: Repo::UserOnly,
+        accepts: "true or false: whether the console's banner is the theme's logo card rather \
+                  than its one line, overriding the theme's own (a run a coding agent starts \
+                  keeps the line)",
+        // As `theme.show_icons`'.
+        default: Some("false"),
+    },
+    Key {
         name: "theme.color_depth",
         kind: Kind::Value,
         repo: Repo::UserOnly,
@@ -202,7 +212,7 @@ fn choices(key: &str) -> Vec<&'static str> {
         "console.write_link_urls" => crate::out::WriteLinkUrls::VALUES.to_vec(),
         "theme.appearance" => vec!["auto", "light", "dark"],
         "theme.bazel_colors" => vec!["theme", "bazel"],
-        "theme.show_icons" => vec!["true", "false"],
+        "theme.show_icons" | "theme.show_logo" => vec!["true", "false"],
         "theme.color_depth" => vec!["auto", "24", "256", "16", "0"],
         _ => Vec::new(),
     }
@@ -328,7 +338,7 @@ pub(crate) fn parse(
     }
     let value = match (key.name, text.parse::<u64>()) {
         ("theme.color_depth", Ok(n)) => json!(n),
-        ("theme.show_icons", _) => text
+        ("theme.show_icons" | "theme.show_logo", _) => text
             .parse::<bool>()
             .map_or_else(|_| json!(text), |b| json!(b)),
         _ => json!(text),
@@ -374,7 +384,7 @@ fn check(
         "theme.appearance" => aspect_theme::Appearance::parse_setting(value).map(|_| ()),
         "theme.bazel_colors" => aspect_theme::BazelColors::parse(value).map(|_| ()),
         "theme.color_depth" => aspect_theme::parse_depth(value).map(|_| ()),
-        "theme.show_icons" => match value {
+        "theme.show_icons" | "theme.show_logo" => match value {
             Value::Bool(_) => Ok(()),
             _ => Err(format!("{value} is not true or false")),
         },
@@ -616,8 +626,8 @@ pub(crate) struct Context<'a> {
 /// Where `key` is set for this run, each source a JSON object, highest
 /// precedence first: `source` (`flag`, `env`, `user_config`, `repo_config`,
 /// `config_axl`, `default`), `value`, and where it applies `path` (a
-/// file), `name` (the variable, flag or arg; for `theme.show_icons`'
-/// default, the theme whose own value it is, or `in_place` for a theme
+/// file), `name` (the variable, flag or arg; for the default of
+/// `theme.show_icons` and `theme.show_logo`, the theme whose own value it is, or `in_place` for a theme
 /// written in place), `absent` (an environment
 /// variable that decides by being unset or empty) and `ignored` (why the
 /// reader skips it, so the next decides; for `theme.name`, a name that
@@ -725,6 +735,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                     .map(|a| json!(a.map(|a| a.name()).unwrap_or("auto"))),
                 "theme.bazel_colors" => layer.bazel_colors.map(|b| json!(b.name())),
                 "theme.show_icons" => layer.show_icons.map(|b| json!(b)),
+                "theme.show_logo" => layer.show_logo.map(|b| json!(b)),
                 "theme.roles" if !layer.roles.is_empty() => {
                     Some(Value::Object(layer.roles.clone()))
                 }
@@ -850,8 +861,8 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
                 out.push(source);
             }
         }
-        "theme.appearance" | "theme.bazel_colors" | "theme.show_icons" | "theme.roles"
-        | "themes" => {
+        "theme.appearance" | "theme.bazel_colors" | "theme.show_icons" | "theme.show_logo"
+        | "theme.roles" | "themes" => {
             file("user_config", cx.user, &mut out, &mut warnings);
             axl(&mut out);
         }
@@ -862,7 +873,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             }
         }
     }
-    if key.name == "theme.show_icons" {
+    if let Some(own) = theme_flag(key.name) {
         // Unset, the theme decides: the one the sources above pick, else
         // the key's default when that theme cannot be had.
         let name_key = KEYS
@@ -879,14 +890,14 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             Some(def @ Value::Object(_)) => json!({
                 "source": "default",
                 "in_place": true,
-                "value": library.inline(def).show_icons,
+                "value": own(&library.inline(def)),
             }),
             Some(Value::String(name)) => json!({
                 "source": "default",
                 "name": name,
                 "value": library
                     .choose(name, None, &mut || aspect_theme::Seen::Unknown)
-                    .map_or(fallback, |t| t.show_icons),
+                    .map_or(fallback, |t| own(&t)),
             }),
             _ => json!({"source": "default", "value": fallback}),
         };
@@ -898,6 +909,17 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
         falls_back(&mut out);
     }
     (out, warnings)
+}
+
+/// The theme's own value of the boolean setting `name` (`theme.show_icons`,
+/// `theme.show_logo`), which decides while no source sets it; None for any
+/// other setting.
+fn theme_flag(name: &str) -> Option<fn(&aspect_theme::Theme) -> bool> {
+    match name {
+        "theme.show_icons" => Some(|t| t.show_icons),
+        "theme.show_logo" => Some(|t| t.show_logo),
+        _ => None,
+    }
 }
 
 /// The first source its reader keeps (a name, or a theme written in place)
@@ -1188,19 +1210,21 @@ mod tests {
         assert!(err.contains("did you mean \"vscode\""), "{err}");
     }
 
-    /// `theme.show_icons` takes true or false, as JSON; `theme.icons` and
-    /// `theme.marks`, and any name under them, are a theme's own, and say
-    /// how to write one.
+    /// `theme.show_icons` and `theme.show_logo` take true or false, as
+    /// JSON; `theme.icons` and `theme.marks`, and any name under them, are a
+    /// theme's own, and say how to write one.
     #[test]
     fn show_icons_is_a_setting_and_icons_and_marks_are_a_themes() {
-        let show = key("theme.show_icons", false).unwrap();
-        assert_eq!(parse(show, "true", false, &lib()), Ok(json!(true)));
-        assert_eq!(parse(show, "false", false, &lib()), Ok(json!(false)));
-        assert_eq!(
-            parse(show, "yes", false, &lib()),
-            Err("theme.show_icons: \"yes\" is not true or false".into())
-        );
-        assert!(key("theme.show_icons", true).is_err(), "each person's own");
+        for name in ["theme.show_icons", "theme.show_logo"] {
+            let show = key(name, false).unwrap();
+            assert_eq!(parse(show, "true", false, &lib()), Ok(json!(true)));
+            assert_eq!(parse(show, "false", false, &lib()), Ok(json!(false)));
+            assert_eq!(
+                parse(show, "yes", false, &lib()),
+                Err(format!("{name}: \"yes\" is not true or false"))
+            );
+            assert!(key(name, true).is_err(), "{name}: each person's own");
+        }
         for (name, part) in [
             ("theme.icons", "icons"),
             ("theme.icons.lint", "icons"),
@@ -1226,66 +1250,80 @@ mod tests {
         );
     }
 
-    /// `theme.show_icons`' own default is the default family's, which
-    /// decides when the selected theme cannot be had.
+    /// `theme.show_icons`' and `theme.show_logo`'s own defaults are the
+    /// default family's, which decide when the selected theme cannot be had.
     #[test]
     fn show_icons_default_is_the_default_familys_own() {
-        let own = lib()
+        let family = lib()
             .choose(aspect_theme::DEFAULT_FAMILY, None, &mut || {
                 aspect_theme::Seen::Unknown
             })
-            .unwrap()
-            .show_icons;
-        assert_eq!(
-            key("theme.show_icons", false).unwrap().default,
-            Some(if own { "true" } else { "false" })
-        );
+            .unwrap();
+        for name in ["theme.show_icons", "theme.show_logo"] {
+            let own = theme_flag(name).unwrap()(&family);
+            assert_eq!(
+                key(name, false).unwrap().default,
+                Some(if own { "true" } else { "false" }),
+                "{name}"
+            );
+        }
     }
 
-    /// Unset, `theme.show_icons` is the theme's own: the default source
-    /// names the theme the sources pick, and holds its value.
+    /// Unset, `theme.show_icons` and `theme.show_logo` are the theme's own:
+    /// the default source names the theme the sources pick, and holds its
+    /// value.
     #[test]
     fn show_icons_defaults_to_the_themes_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("user.json");
-        let repo = dir.path().join("repo.json");
-        let var = |_: &str| None;
-        let axl = crate::theme::AxlLayers::default();
-        let cx = context(&user, &repo, &var, &axl);
-        let show = key("theme.show_icons", false).unwrap();
-        let last = || sources(show, &cx).0.last().cloned().unwrap();
-        std::fs::write(&user, "{}").unwrap();
-        assert_eq!(
-            last(),
-            json!({"source": "default", "name": "aspect", "value": false})
-        );
-        std::fs::write(
-            &user,
-            r#"{"settings": {"theme": "lit", "themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            last(),
-            json!({"source": "default", "name": "lit", "value": true})
-        );
-        std::fs::write(
-            &user,
-            r#"{"settings": {"theme": {"name": "lit", "show_icons": false},
-                "themes": {"lit": {"extends": "aspect-dark", "show_icons": true}}}}"#,
-        )
-        .unwrap();
-        let (found, _) = sources(show, &cx);
-        assert_eq!(found[0]["source"], "user_config");
-        assert_eq!(found[0]["value"], false, "{found:?}");
-        std::fs::write(
-            &user,
-            r#"{"settings": {"theme": {"extends": "aspect-dark", "show_icons": true}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            last(),
-            json!({"source": "default", "in_place": true, "value": true})
-        );
+        for field in ["show_icons", "show_logo"] {
+            let dir = tempfile::tempdir().unwrap();
+            let user = dir.path().join("user.json");
+            let repo = dir.path().join("repo.json");
+            let var = |_: &str| None;
+            let axl = crate::theme::AxlLayers::default();
+            let cx = context(&user, &repo, &var, &axl);
+            let show = key(&format!("theme.{field}"), false).unwrap();
+            let last = || sources(show, &cx).0.last().cloned().unwrap();
+            std::fs::write(&user, "{}").unwrap();
+            assert_eq!(
+                last(),
+                json!({"source": "default", "name": "aspect", "value": false})
+            );
+            std::fs::write(
+                &user,
+                format!(
+                    r#"{{"settings": {{"theme": "lit", "themes": {{"lit": {{"extends": "aspect-dark", "{field}": true}}}}}}}}"#
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                last(),
+                json!({"source": "default", "name": "lit", "value": true}),
+                "{field}"
+            );
+            std::fs::write(
+                &user,
+                format!(
+                    r#"{{"settings": {{"theme": {{"name": "lit", "{field}": false}},
+                    "themes": {{"lit": {{"extends": "aspect-dark", "{field}": true}}}}}}}}"#
+                ),
+            )
+            .unwrap();
+            let (found, _) = sources(show, &cx);
+            assert_eq!(found[0]["source"], "user_config");
+            assert_eq!(found[0]["value"], false, "{field}: {found:?}");
+            std::fs::write(
+                &user,
+                format!(
+                    r#"{{"settings": {{"theme": {{"extends": "aspect-dark", "{field}": true}}}}}}"#
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                last(),
+                json!({"source": "default", "in_place": true, "value": true}),
+                "{field}"
+            );
+        }
     }
 
     #[test]

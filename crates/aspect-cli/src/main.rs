@@ -623,6 +623,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 dispatch.task_id,
                 &dispatch.task_name,
                 dispatch.task_name_meaningful,
+                machine_output(&cmd, &dispatch).is_some(),
             ) {
                 return record_stop_or(&mut mpe, &cmd, &dispatch, e.into());
             }

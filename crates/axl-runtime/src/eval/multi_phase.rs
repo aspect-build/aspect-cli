@@ -980,7 +980,9 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
     /// `console`, for the task at `task_index` in `self.tasks()`, then the
     /// console's own config warnings ([`Console::warnings`]). What is written
     /// from here on is this task's output, no earlier task's
-    /// ([`crate::out::begin_early`]).
+    /// ([`crate::out::begin_early`]). The banner is the theme's logo card
+    /// where [`banner::runtime_card`] gives one, `machine_output` being
+    /// whether the run writes for a program (`--output=json`).
     ///
     /// Called from the CLI before `execute_features_with_args` so that any
     /// diagnostic output emitted during feature initialization (auth WARNINGs,
@@ -993,6 +995,7 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         task_index: usize,
         task_name: &str,
         task_name_meaningful: bool,
+        machine_output: bool,
     ) -> Result<(), EvalError> {
         let task = *self.tasks().get(task_index).ok_or_else(|| {
             EvalError::UnknownError(anyhow!("task index {} out of range", task_index))
@@ -1004,8 +1007,15 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         // Identity banner above the task header — see `crate::banner`.
         if banner::show_runtime_banner() {
             let palette = self.loader.env.theme.get();
+            let card = banner::runtime_card(
+                &palette,
+                color,
+                console.preset(),
+                self.loader.env.coding_agent,
+                machine_output,
+            );
             let palette = color.then_some(&*palette);
-            console.emit(Slot::Banner, banner::console_context(palette));
+            console.emit(Slot::Banner, banner::console_context(palette, card));
         }
         console.emit(
             Slot::Header,

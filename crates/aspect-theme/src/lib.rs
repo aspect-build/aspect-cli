@@ -28,9 +28,9 @@
 //!
 //! A theme is `{name, family, description, appearance, extends,
 //! syntax_theme, bazel_colors, follow_terminal, roles, icons, marks,
-//! show_icons, logo}`. A theme without `extends` extends the hidden `_base`. A
-//! role in a child replaces the parent's whole role; `bazel_colors`,
-//! `follow_terminal`, `syntax_theme`, `show_icons` and `logo` inherit unless
+//! show_icons, show_logo, logo}`. A theme without `extends` extends the hidden
+//! `_base`. A role in a child replaces the parent's whole role; `bazel_colors`,
+//! `follow_terminal`, `syntax_theme`, `show_icons`, `show_logo` and `logo` inherit unless
 //! the child sets them, and `icons` and `marks` inherit name by name. A role
 //! value is a colour (the foreground), a style
 //! object (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `reverse`, each
@@ -42,7 +42,7 @@
 //! `icons` and `marks` map names to the text the console draws for them
 //! ([`Theme::icons`], [`Theme::marks`]); which names mean something is the
 //! console's to say. `logo` is art for the full-screen console's welcome
-//! card ([`Logo`]).
+//! card ([`Logo`]), which `show_logo` also prints as the console's banner.
 //!
 //! Nothing here fails over a theme: a value that does not parse, refers to a
 //! role that does not exist or ends in a reference cycle is reported in
@@ -281,6 +281,9 @@ pub struct Theme {
     /// Whether the console shows [`Theme::icons`] under its layouts without
     /// emoji too, not only under `emoji`.
     pub show_icons: bool,
+    /// Whether the console prints the welcome card ([`Theme::logo`], else
+    /// the Aspect mark) as its banner, in place of the one-line banner.
+    pub show_logo: bool,
     /// The full-screen console's welcome card's art, None for the Aspect
     /// mark.
     pub logo: Option<Logo>,
@@ -440,9 +443,10 @@ impl Library {
     }
 
     /// Why the family `name`'s variant `other` would draw other icons or
-    /// marks than `chosen`, its variant `file`, or show its icons where
-    /// `chosen` would not, if it would. A family's variants must share them:
-    /// the console takes its icons, marks and `show_icons` once, and a run can
+    /// marks than `chosen`, its variant `file`, or show its icons or its
+    /// logo where `chosen` would not, if it would. A family's variants must
+    /// share them: the console takes its icons, marks, `show_icons` and
+    /// `show_logo` once, and a run can
     /// switch variant later, when the terminal reports its background. Only a
     /// family of the user's own is checked; the built-in ones are tested.
     fn variants_differ(
@@ -466,11 +470,13 @@ impl Library {
         let other_theme = self.load(other).ok()?;
         (other_theme.icons != chosen.icons
             || other_theme.marks != chosen.marks
-            || other_theme.show_icons != chosen.show_icons)
+            || other_theme.show_icons != chosen.show_icons
+            || other_theme.show_logo != chosen.show_logo)
             .then(|| {
                 format!(
-                    "theme family {name:?}: {file:?} and {other:?} set different icons, marks or \
-                     show_icons; give a family's variants the same ones, or the run may draw either"
+                    "theme family {name:?}: {file:?} and {other:?} set different icons, marks, \
+                     show_icons or show_logo; give a family's variants the same ones, or the run \
+                     may draw either"
                 )
             })
     }
@@ -504,6 +510,7 @@ impl Library {
                     | "icons"
                     | "marks"
                     | "show_icons"
+                    | "show_logo"
                     | "logo"
             ) {
                 warnings.push(format!("theme {name:?}: unknown key {key:?}"));
@@ -615,17 +622,18 @@ impl Library {
         };
         let icons = glyphs("icons", false, warnings);
         let marks = glyphs("marks", true, warnings);
-        let inherited_show_icons = parent.as_ref().is_some_and(|p| p.show_icons);
-        let show_icons = match def.get("show_icons") {
-            None => inherited_show_icons,
+        let mut flag = |key: &str, inherited: bool| match def.get(key) {
+            None => inherited,
             Some(Value::Bool(b)) => *b,
             Some(other) => {
                 warnings.push(format!(
-                    "theme {name:?}: \"show_icons\" must be true or false, got {other}; ignoring it"
+                    "theme {name:?}: \"{key}\" must be true or false, got {other}; ignoring it"
                 ));
-                inherited_show_icons
+                inherited
             }
         };
+        let show_icons = flag("show_icons", parent.as_ref().is_some_and(|p| p.show_icons));
+        let show_logo = flag("show_logo", parent.as_ref().is_some_and(|p| p.show_logo));
         let inherited_logo = parent.as_ref().and_then(|p| p.logo.clone());
         let logo = match def.get("logo") {
             None => inherited_logo,
@@ -661,6 +669,7 @@ impl Library {
             icons,
             marks,
             show_icons,
+            show_logo,
             logo,
             roles,
             warnings: Vec::new(),
@@ -1696,6 +1705,9 @@ pub struct Layer {
     /// Whether the console shows the theme's icons under its layouts
     /// ([`Theme::show_icons`]), over the theme's own.
     pub show_icons: Option<bool>,
+    /// Whether the console prints the theme's logo card as its banner
+    /// ([`Theme::show_logo`]), over the theme's own.
+    pub show_logo: Option<bool>,
     /// Role overrides for whichever theme is selected: role names to values,
     /// and `dark` and `light` to overrides for that appearance only.
     pub roles: serde_json::Map<String, Value>,
@@ -1721,7 +1733,7 @@ impl Layer {
 
     /// The theme settings of `config.json` as a layer. `theme` is a name, a
     /// selection (`{"name", "appearance", "bazel_colors", "show_icons",
-    /// "roles"}`, any of
+    /// "show_logo", "roles"}`, any of
     /// them; `color_depth` is the caller's), or a theme written in place (an object with `extends` or
     /// `family`). A value of the wrong shape is a warning in `warnings` and
     /// left out.
@@ -1779,11 +1791,12 @@ impl Layer {
                         "bazel_colors" => {
                             setting("theme.bazel_colors", Some(v), &mut layer, warnings)
                         }
-                        "show_icons" => match v {
-                            Value::Bool(b) => layer.show_icons = Some(*b),
+                        "show_icons" | "show_logo" => match v {
+                            Value::Bool(b) if key == "show_icons" => layer.show_icons = Some(*b),
+                            Value::Bool(b) => layer.show_logo = Some(*b),
                             _ => warnings.push(format!(
                                 "{}: {v} is not true or false; ignoring it",
-                                layer.spelled("theme.show_icons")
+                                layer.spelled(&format!("theme.{key}"))
                             )),
                         },
                         "roles" => match v {
@@ -1816,8 +1829,8 @@ impl Layer {
 ///   `appearance` of the first layer that sets one, an explicit `auto`
 ///   included; with `auto`, or none set, it is what `probe` sees
 ///   ([`Library::choose`]). `probe` is called at most once, and only then.
-/// * `bazel_colors` and `show_icons`: the first layer's that sets each, else
-///   the theme's.
+/// * `bazel_colors`, `show_icons` and `show_logo`: the first layer's that
+///   sets each, else the theme's.
 /// * Role overrides: every layer's, the last first, so a higher layer's
 ///   override wins and a lower one's applies to whatever theme is selected.
 ///   Each layer's overrides for every appearance come before those for the
@@ -1873,6 +1886,9 @@ pub fn select(
     }
     if let Some(show_icons) = layers.iter().find_map(|l| l.show_icons) {
         theme.show_icons = show_icons;
+    }
+    if let Some(show_logo) = layers.iter().find_map(|l| l.show_logo) {
+        theme.show_logo = show_logo;
     }
     // The override that set each role it set, for a warning when it then
     // follows the terminal.

@@ -187,7 +187,8 @@ fn theme_methods(registry: &mut MethodsBuilder) {
     /// role name), and the console's `icons` and `marks` the theme sets, by
     /// name, and its `show_icons`: none and false for a task whose console
     /// lays out as `agent`, which draws the built-in ones (as `theme.mark`
-    /// does).
+    /// does); and `show_logo`, whether the console's banner is the logo card
+    /// (`card`), false for a run a coding agent starts.
     fn info<'v>(
         #[allow(unused)] this: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -215,6 +216,7 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "icons": icons,
             "marks": marks,
             "show_icons": show_icons,
+            "show_logo": theme.show_logo,
         });
         Ok(eval.heap().alloc(info))
     }
@@ -247,6 +249,49 @@ fn theme_methods(registry: &mut MethodsBuilder) {
             "tagline": logo.tagline,
         });
         Ok(eval.heap().alloc(out))
+    }
+
+    /// The logo card, `cols` wide, as the console's banner and the
+    /// full-screen console's welcome card draw it: a row for each of the
+    /// art's rows (the theme's `logo`, else the Aspect mark), with
+    /// `Aspect CLI  v<version>` beside its name row, a theme's tagline beside
+    /// its first free row where it fits, and the docs and the source beside
+    /// its two link rows (`Docs    aspect.build/go/cli`) where the full card
+    /// fits, else `Docs · GitHub` beside the first; None where not even the
+    /// name and version fit beside the art. `version` is the CLI's own when
+    /// None. `stream` as for `sgr`: `True` for a full-screen surface, which
+    /// links with OSC 8 always and bolds the name and underlines the links
+    /// where no colour is drawn; a stream links with OSC 8 only where the
+    /// terminal opens them, and is plain where it takes no colour. Rows are
+    /// not padded to `cols`.
+    fn card<'v>(
+        #[allow(unused)] this: Value<'v>,
+        #[starlark(require = pos)] cols: i32,
+        #[starlark(require = named, default = NoneOr::None)] version: NoneOr<&str>,
+        #[starlark(require = named, default = "stderr")] stream: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let env = RuntimeEnv::from_eval(eval)?;
+        let surface = match stream.unpack_bool() {
+            Some(true) => crate::banner::Surface::Screen,
+            _ => crate::banner::Surface::Lines,
+        };
+        let colored = gated(env, stream)?;
+        let version = version
+            .into_option()
+            .unwrap_or(&env.cli_version)
+            .to_string();
+        let card = crate::banner::card(
+            &env.theme.get(),
+            colored,
+            surface,
+            cols.max(0) as usize,
+            &version,
+        );
+        Ok(match card {
+            Some(rows) => eval.heap().alloc(rows),
+            None => Value::new_none(),
+        })
     }
 
     /// Pin the run's theme to `name` (a family takes its `appearance`

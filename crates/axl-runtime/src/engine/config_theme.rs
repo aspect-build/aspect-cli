@@ -5,7 +5,7 @@
 //!
 //! ```python
 //! def config(ctx: ConfigContext):
-//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = True)
+//!     ctx.theme.select(name = "colorblind", appearance = "auto", bazel_colors = "theme", show_icons = True, show_logo = True)
 //!     ctx.theme.roles({"accent": "#FF8A3D"})
 //!     ctx.theme.roles({"error": 160}, appearance = "light")
 //!     ctx.theme.define("team-dark", {"extends": "aspect-dark", "roles": {"accent": 208}})
@@ -93,14 +93,17 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
     /// theme's colours) or `bazel` (Bazel's own); `show_icons`, whether the
     /// console shows the theme's icons under every layout but `agent`, over
     /// the theme's own (a run a coding agent starts shows none whatever this
-    /// says). Each is optional, and the user's `~/.aspect/config.json`
-    /// overrides each.
+    /// says); `show_logo`, whether the console's banner is the theme's logo
+    /// card rather than its one line, over the theme's own (never in a run a
+    /// coding agent starts). Each is optional, and the user's
+    /// `~/.aspect/config.json` overrides each.
     fn select<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] name: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] appearance: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] bazel_colors: NoneOr<&str>,
         #[starlark(require = named, default = NoneOr::None)] show_icons: NoneOr<bool>,
+        #[starlark(require = named, default = NoneOr::None)] show_logo: NoneOr<bool>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         with_layer(eval, "ctx.theme.select", |layer, source| {
@@ -124,6 +127,9 @@ fn config_theme_methods(registry: &mut MethodsBuilder) {
             }
             if let Some(show) = show_icons.into_option() {
                 layer.show_icons = Some(show);
+            }
+            if let Some(show) = show_logo.into_option() {
+                layer.show_logo = Some(show);
             }
         })?;
         Ok(NoneType)

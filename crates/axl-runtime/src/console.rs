@@ -121,7 +121,11 @@ use crate::suggest;
 pub enum Slot {
     /// Identity line above the header, shown only on a TTY or a recognized CI
     /// host. Context: `line` (the whole built-in line, pre-styled), `version`,
-    /// `debug_build` (bool), `docs_url`, `highlight_style`, `highlight_reset`.
+    /// `debug_build` (bool), `docs_url`, `highlight_style`, `highlight_reset`,
+    /// and `card`: the logo card's rows, pre-styled, for the first banner of
+    /// a process under a theme with `show_logo`, else empty
+    /// ([`crate::banner::runtime_card`]). `full` and `emoji` print the card
+    /// where there is one, else the line.
     Banner,
     /// Opening line. Context: `label`, `icon` (the task's: the theme's
     /// `task` icon, else 🎬, or empty where the theme hides it; a built-in
@@ -635,7 +639,10 @@ const FULL: Preset = Preset {
     name: "full",
     verbose: true,
     // Jinja drops one trailing newline, so two keep the blank line under it.
-    banner: "{{ line }}\n\n",
+    banner: concat!(
+        "{% if card %}{% for row in card %}{{ row }}{% if not loop.last %}\n{% endif %}",
+        "{% endfor %}{% else %}{{ line }}{% endif %}\n\n",
+    ),
     header: task_heading!(),
     phase: concat!(
         "{% if group_title %}",
@@ -3235,6 +3242,36 @@ mod tests {
         );
     }
 
+    /// `full` and `emoji` print the card's rows where the context has one,
+    /// then a blank line, as after the line; `answer`, whose banner is
+    /// `full`'s, is never handed one ([`crate::banner::runtime_card`]).
+    #[test]
+    fn the_banner_is_the_card_where_there_is_one() {
+        let dark = aspect_theme::Palette::aspect_dark(aspect_theme::Depth::Ansi256);
+        let card = vec!["  a  Aspect CLI".to_string(), "  b".to_string()];
+        for preset in ["full", "emoji"] {
+            let c = console(preset, &Overrides::default(), false);
+            assert_eq!(
+                c.render(
+                    Slot::Banner,
+                    crate::banner::console_context(Some(&dark), Some(card.clone()))
+                ),
+                "  a  Aspect CLI\n  b\n",
+                "{preset}"
+            );
+        }
+        let mut o = Overrides::default();
+        o.set("banner", "{{ line }}".into()).unwrap();
+        let line = console("full", &o, false).render(
+            Slot::Banner,
+            crate::banner::console_context(None, Some(card)),
+        );
+        assert!(
+            line.starts_with("Aspect CLI v"),
+            "a template of its own keeps its line: {line:?}"
+        );
+    }
+
     #[test]
     fn the_banner_can_be_rebuilt_from_its_pieces() {
         let mut o = Overrides::default();
@@ -3245,15 +3282,19 @@ mod tests {
         )
         .unwrap();
         let dark = aspect_theme::Palette::aspect_dark(aspect_theme::Depth::Ansi256);
-        let line = console("full", &o, false)
-            .render(Slot::Banner, crate::banner::console_context(Some(&dark)));
+        let line = console("full", &o, false).render(
+            Slot::Banner,
+            crate::banner::console_context(Some(&dark), None),
+        );
         assert!(line.starts_with("\x1b[38;5;247maspect "), "{line:?}");
         assert!(
             line.ends_with(" · https://aspect.build/go/cli\x1b[0m"),
             "{line:?}"
         );
-        let full = console("full", &Overrides::default(), false)
-            .render(Slot::Banner, crate::banner::console_context(Some(&dark)));
+        let full = console("full", &Overrides::default(), false).render(
+            Slot::Banner,
+            crate::banner::console_context(Some(&dark), None),
+        );
         assert_eq!(
             full,
             format!(

@@ -173,7 +173,7 @@ rust_test(
 rust_test(
     name = "console_test",
     size = "large",
-    srcs = ["tests/console.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    srcs = ["tests/console.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
     compile_data = [
         "src/builtins/aspect/private/lib/environment.axl",
         "src/builtins/aspect/private/lib/health_check.axl",
