@@ -469,28 +469,32 @@ source beside two others. A theme can draw its own art there instead:
 ```
 
 ```
-   *       Aspect CLI  v2026.50.1
-  ***      Built with care
- *****     Docs    aspect.build/go/cli
-   #       GitHub  github.com/aspect-build/aspect-cli
+    *      Aspect CLI  v2026.50.1
+   ***     Built with care
+  *****    Docs    aspect.build/go/cli
+    #      GitHub  github.com/aspect-build/aspect-cli
 ```
 
 | Key | Meaning |
 |---|---|
-| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide, counted as a terminal's width tables count them. A character of ambiguous width (`★`) draws one cell on some terminals and two on others; prefer one that does not (`✦`) |
+| `rows` | The art, 1 to 8 rows, each 1 to 24 cells wide and all as wide. A row's width is the sum of its characters' widths in the Unicode width tables (East Asian Wide and Fullwidth characters and most emoji two cells, combining and zero-width characters none, everything else one), as the full-screen console counts them; a sequence a terminal draws at another width than its characters' (an emoji with U+FE0F, a joiner sequence) is refused. A character of ambiguous width (`★`) counts one cell but draws two on some terminals; prefer one that does not (`✦`) |
 | `paint` | A string for each row, a letter for each of its cells naming the cell's colour in `colors`, a space for a cell left unstyled. A wide character takes its first cell's letter |
 | `colors` | Each paint letter's colour: any [role value](#writing-a-theme), so a colour, `"@role"`, a style object or a colour by depth |
 | `name_row` | The row `Aspect CLI` and the version sit beside |
 | `link_rows` | The two rows the docs' and the source's links sit beside, each other than `name_row` |
-| `tagline` | Optional: a line beside the first row nothing else sits beside, in `muted`, where it fits whole |
+| `tagline` | Optional: a line beside the first row that is neither `name_row` nor one of `link_rows`, in `muted`, where it fits whole; a logo with no such row shows none, with a warning |
 
-A child theme's `logo` replaces its parent's whole, and a theme that sets
-none inherits its parent's. A logo that is wrong in any way (rows of
-different widths, a paint row that does not match its row, a paint letter
-`colors` has no value for, a row out of range) is a warning for each fault,
-and the theme keeps its parent's logo, else the Aspect mark. Where no colour
-is drawn the logo's rows show plain. A family's variants can each have
-their own, such as colours tuned for a light background.
+A child theme's `logo` replaces its parent's whole, a theme that sets
+none inherits its parent's, and `"logo": null` drops it for the Aspect
+mark. A logo that is wrong in any way (rows of different widths, a paint
+row that does not match its row, a paint letter `colors` has no value for,
+a row out of range) is a warning for each fault, and the theme keeps its
+parent's logo, else the Aspect mark; a key the CLI does not know is a
+warning and is ignored. With `color_depth` 0 the logo's rows show plain;
+under `NO_COLOR` the full-screen console uses `mono`, which has no logo, so
+it shows the Aspect mark. A run a coding agent starts shows no logo. A
+family's variants can each have their own, such as colours tuned for a
+light background.
 
 ## In AXL
 
@@ -512,7 +516,7 @@ writes no SGR, so `True` gives `""` too.
 | `depth(stream = "stderr")` | 24, 256 or 16; 0 when the stream takes no colour |
 | `info()` | `name`, `family`, `appearance`, `background` (`dark` or `light` when the terminal's is known, else `None`), `follows_terminal`, `bazel_colors`, `hyperlinks`, `syntax_theme`, `roles`, `icons`, `marks` (the ones the theme sets), `show_icons` |
 | `mark(verdict)` | the verdict's mark, unstyled: the theme's, else `✓` (`passed`, `flagged`), `✗` (`failed`), `■` (`cancelled`); an unknown verdict fails, naming the near miss |
-| `logo(stream = "stderr")` | the theme's [logo](#logo), or None: `rows` drawn in their paint's colours where `stream` takes colour, `plain`, `name_row`, `link_rows`, `tagline` |
+| `logo(stream = "stderr")` | the theme's [logo](#logo), or None (and for a run a coding agent starts): `drawn`, the rows in their paint's colours where `stream` takes colour, else plain; `rows`, `name_row`, `link_rows` and `tagline` as the theme file has them |
 | `icon(name)` | the named icon (`task`, `lint`, ..., `day`), unstyled: the theme's, `""` where it hides one, else the built-in, `""` for `day`; whether it shows is the caller's (`ctx.console.icon` follows the layout and `show_icons`); an unknown name fails |
 | `reset` | `"\x1b[0m"` |
 | `testonly_pin(name, depth = 256, appearance = "dark", themes = None)` | pins the run's theme to a built-in, or to one `themes` defines (a dict of themes by name, as `config.json`'s `themes`), its background known, for a test that asserts the escapes, icons or marks; a theme with a warning fails; only from a `*_test.axl` file, and it fails anywhere else |

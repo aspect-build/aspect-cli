@@ -2283,13 +2283,14 @@ fn following_the_terminal_into_a_cycle_keeps_known_background_colours() {
     );
 }
 
-/// A logo of three rows, one wide character among them, painted in a
+/// A logo of four rows, one wide character among them, painted in a
 /// reference made bold, a colour (two letters of it) and a 256-colour
-/// index, which stays one at 24-bit, and nothing.
+/// index, which stays one at 24-bit, and nothing; its last row free for
+/// the tagline.
 fn tree() -> Value {
     json!({
-        "rows": [" ✦ ", "▟█▙", "中 "],
-        "paint": [" s ", "gGg", "tt "],
+        "rows": [" ✦ ", "▟█▙", "中 ", "   "],
+        "paint": [" s ", "gGg", "tt ", "   "],
         "colors": {"s": {"fg": "@accent", "bold": true}, "g": "#2e9b57", "G": "#2e9b57", "t": 130},
         "name_row": 0, "link_rows": [1, 2],
         "tagline": "Hi"
@@ -2311,13 +2312,14 @@ fn a_logo_resolves_at_each_depth() {
         (0, [1, 2], "Hi")
     );
     let star = |d: u32| format!("1;{}", params(&t, "accent", d));
-    let rows = |d: Option<Depth>| Palette::new(t.clone(), d, false).logo().unwrap();
+    let rows = |d: Option<Depth>| Palette::new(t.clone(), d, false).logo().unwrap().to_vec();
     assert_eq!(
         rows(Some(Depth::TrueColor)),
         [
             format!(" \x1b[{}m✦{RESET} ", star(24)),
             format!("\x1b[38;2;46;155;87m▟█▙{RESET}"),
             format!("\x1b[38;5;130m中{RESET} "),
+            "   ".to_string(),
         ]
     );
     assert_eq!(
@@ -2331,26 +2333,33 @@ fn a_logo_resolves_at_each_depth() {
         rows(Some(Depth::Ansi16))[0],
         format!(" \x1b[{}m✦{RESET} ", star(16))
     );
-    assert_eq!(rows(None), [" ✦ ", "▟█▙", "中 "]);
+    assert_eq!(rows(None), [" ✦ ", "▟█▙", "中 ", "   "]);
     assert_eq!(Palette::aspect_dark(Depth::TrueColor).logo(), None);
 }
 
 /// A child's `logo` replaces its parent's whole; a child that sets none
-/// inherits it; a broken one keeps its parent's.
+/// inherits it; `null` drops it for the Aspect mark; a broken one keeps
+/// its parent's.
 #[test]
 fn a_logo_inherits_whole() {
     let mut small = tree();
-    small["rows"] = json!(["a", "b", "c"]);
-    small["paint"] = json!(["s", " ", "s"]);
+    small["rows"] = json!(["a", "b", "c", "d"]);
+    small["paint"] = json!(["s", " ", "s", " "]);
     let lib = library(json!({
         "parent": {"extends": "aspect-dark", "logo": tree()},
         "child": {"extends": "parent"},
         "own": {"extends": "parent", "logo": small},
+        "dropped": {"extends": "parent", "logo": null},
         "broken": {"extends": "parent", "logo": {"rows": []}},
     }));
     let parent = lib.load("parent").unwrap().logo;
     assert_eq!(lib.load("child").unwrap().logo, parent);
-    assert_eq!(lib.load("own").unwrap().logo.unwrap().rows, ["a", "b", "c"]);
+    assert_eq!(
+        lib.load("own").unwrap().logo.unwrap().rows,
+        ["a", "b", "c", "d"]
+    );
+    let dropped = lib.load("dropped").unwrap();
+    assert_eq!((dropped.logo, dropped.warnings.len()), (None, 0));
     let broken = lib.load("broken").unwrap();
     assert_eq!(broken.logo, parent);
     assert!(
@@ -2360,8 +2369,40 @@ fn a_logo_inherits_whole() {
     );
 }
 
-/// Each fault of a logo is a warning of its own, naming the theme, and
-/// the theme draws the Aspect mark (no logo).
+/// A logo's unknown key, and a tagline with no row free for it, are
+/// warnings that keep the logo.
+#[test]
+fn a_logo_warns_and_keeps_itself() {
+    let load = |change: &dyn Fn(&mut Value)| {
+        let mut logo = tree();
+        change(&mut logo);
+        library(json!({"t": {"extends": "aspect-dark", "logo": logo}}))
+            .load("t")
+            .unwrap()
+    };
+    let t = load(&|l| l["size"] = json!(3));
+    assert!(t.logo.is_some());
+    assert_eq!(
+        t.warnings,
+        ["theme \"t\": \"logo\" has an unknown key \"size\"; ignoring it"]
+    );
+    let t = load(&|l| {
+        l["rows"] = json!(["a", "b", "c"]);
+        l["paint"] = json!(["s", "s", "s"]);
+    });
+    assert!(t.logo.is_some());
+    assert_eq!(
+        t.warnings,
+        [
+            "theme \"t\": \"logo\" has a \"tagline\" but no row besides \"name_row\" and \"link_rows\" for it to sit beside; it shows none"
+        ]
+    );
+}
+
+/// Each fault of a logo is a warning of its own, naming the theme and the
+/// item at fault, its value quoted with control and format characters
+/// escaped and a long one cut; a fault that follows from a bad `rows`
+/// is not said again; the theme draws the Aspect mark (no logo).
 #[test]
 fn a_broken_logo_warns_of_each_fault() {
     let faults = |change: &dyn Fn(&mut Value)| {
@@ -2381,81 +2422,162 @@ fn a_broken_logo_warns_of_each_fault() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        faults(&|l| *l = json!("tree")),
-        ["must be an object, got \"tree\""]
-    );
-    assert_eq!(
-        faults(&|l| l["size"] = json!(3)),
-        ["has an unknown key \"size\""]
-    );
-    assert_eq!(
-        faults(&|l| l["rows"][1] = json!("▟██▙")),
-        [
-            "\"rows\" must all be as many cells wide, are 3, 4, 3",
-            "\"paint\"[1] must have a letter or space for each of its row's 4 cells, has 3",
-        ]
-    );
-    let long = "x".repeat(logo::MAX_CELLS + 1);
-    assert_eq!(
-        faults(&|l| {
-            l["rows"] = json!([long, long, long]);
-            l["paint"] = json!([long, long, long]);
-            l["colors"] = json!({"x": "red"});
-        }),
-        [
-            "\"rows\"[0] must be 1 to 24 cells wide, is 25",
-            "\"rows\"[1] must be 1 to 24 cells wide, is 25",
-            "\"rows\"[2] must be 1 to 24 cells wide, is 25",
-        ]
-    );
-    assert_eq!(
-        faults(&|l| {
-            l["rows"] = json!(vec!["x"; 9]);
-            l["paint"] = json!(vec!["g"; 9]);
-        }),
-        ["\"rows\" must have 1 to 8 rows, has 9"]
-    );
-    assert_eq!(
-        faults(&|l| l["paint"] = json!([" s ", "gGg"])),
-        ["\"paint\" must have a row for each of the 3 rows, has 2"]
-    );
-    assert_eq!(
-        faults(&|l| l["paint"][0] = json!(" 1 ")),
-        ["\"paint\"[0] must hold only ASCII letters and spaces, got \" 1 \""]
-    );
-    assert_eq!(
-        faults(&|l| l["paint"][0] = json!(" x ")),
-        ["\"paint\" uses 'x', which \"colors\" has no value for"]
-    );
-    assert_eq!(
-        faults(&|l| l["colors"]["s"] = json!("@nope")),
-        ["\"colors.s\" refers to \"nope\", which is not a role"]
-    );
-    assert_eq!(
-        faults(&|l| l["colors"]["st"] = json!("red")),
-        ["\"colors\" key \"st\" must be one ASCII letter"]
-    );
-    assert_eq!(
-        faults(&|l| l["name_row"] = json!(3)),
-        ["\"name_row\" must be a row of the logo, 0 to 2, got 3"]
-    );
-    assert_eq!(
-        faults(&|l| l["link_rows"] = json!([1])),
-        ["\"link_rows\" must be a list of two rows, got [1]"]
-    );
-    assert_eq!(
-        faults(&|l| l["link_rows"] = json!([0, 2])),
-        ["\"name_row\" and \"link_rows\" must be three different rows, are 0, 0 and 2"]
-    );
-    assert_eq!(
-        faults(&|l| l["tagline"] = json!("a\u{202e}b")),
-        ["\"tagline\" must not hold a bidirectional formatting character"]
-    );
-    assert_eq!(
-        faults(&|l| {
-            l.as_object_mut().unwrap().remove("name_row");
-        }),
-        ["has no \"name_row\""]
-    );
+    let remove = |key: &'static str| {
+        move |l: &mut Value| {
+            l.as_object_mut().unwrap().remove(key);
+        }
+    };
+    let cases: Vec<(Box<dyn Fn(&mut Value)>, Vec<&str>)> = vec![
+        (
+            Box::new(|l| *l = json!("tree")),
+            vec!["must be an object or null, got \"tree\""],
+        ),
+        (
+            Box::new(|l| l["rows"][1] = json!("▟██▙")),
+            vec![
+                "\"rows\" must all be as many cells wide, are 3, 4, 3, 3",
+                "\"paint\"[1] must have a letter or space for each of its row's 4 cells, has 3",
+            ],
+        ),
+        (
+            Box::new(|l| {
+                let long = "x".repeat(25);
+                l["rows"] = json!([long, long, long, long]);
+                l["paint"] = json!([long, long, long, long]);
+                l["colors"] = json!({"x": "red"});
+            }),
+            (0..4).map(|_| "").collect::<Vec<_>>(),
+        ),
+        (
+            Box::new(|l| {
+                l["rows"] = json!(vec!["x"; 5000]);
+                l["paint"] = json!(vec!["g"; 5000]);
+            }),
+            vec![
+                "\"rows\" must have 1 to 8 rows, has 5000",
+                "\"paint\" must have 1 to 8 rows, has 5000",
+            ],
+        ),
+        (
+            Box::new(|l| l["rows"] = json!([])),
+            vec!["\"rows\" must have 1 to 8 rows, has 0"],
+        ),
+        (
+            Box::new(|l| l["rows"][1] = json!(1)),
+            vec!["\"rows\"[1] must be a string, got 1"],
+        ),
+        (
+            Box::new(|l| l["rows"] = json!("▟█▙")),
+            vec!["\"rows\" must be a list of strings, got \"▟█▙\""],
+        ),
+        (
+            Box::new(|l| l["rows"][0] = json!(" \u{1b} ")),
+            vec!["\"rows\"[0] must not hold a control character"],
+        ),
+        (
+            Box::new(|l| l["rows"][0] = json!(" \u{9b} ")),
+            vec!["\"rows\"[0] must not hold a control character"],
+        ),
+        (
+            Box::new(|l| {
+                l["rows"][0] = json!("☺\u{fe0f}x");
+                l["paint"][0] = json!("sss");
+            }),
+            vec![
+                "\"rows\"[0] holds a sequence terminals draw at another width than its characters' \
+                 (an emoji with U+FE0F or a joiner); use single characters",
+            ],
+        ),
+        (
+            Box::new(|l| {
+                l["rows"][0] = json!("👩\u{200d}🔬");
+                l["paint"][0] = json!("sss");
+            }),
+            vec![
+                "\"rows\"[0] holds a sequence terminals draw at another width than its characters' \
+                 (an emoji with U+FE0F or a joiner); use single characters",
+            ],
+        ),
+        (
+            Box::new(|l| l["paint"] = json!([" s ", "gGg"])),
+            vec!["\"paint\" must have a row for each of the 4 rows, has 2"],
+        ),
+        (
+            Box::new(|l| l["paint"][0] = json!(" 1 ")),
+            vec!["\"paint\"[0] must hold only ASCII letters and spaces, got \" 1 \""],
+        ),
+        (
+            Box::new(|l| l["paint"][0] = json!(" é ")),
+            vec!["\"paint\"[0] must hold only ASCII letters and spaces, got \" é \""],
+        ),
+        (
+            Box::new(|l| l["paint"][0] = json!(" x ")),
+            vec!["\"paint\" uses 'x', which \"colors\" has no value for"],
+        ),
+        (
+            Box::new(|l| l["colors"]["s"] = json!("@nope")),
+            vec!["\"colors.s\" refers to \"nope\", which is not a role"],
+        ),
+        (
+            Box::new(|l| l["colors"]["st"] = json!("red")),
+            vec!["\"colors\" key \"st\" must be one ASCII letter"],
+        ),
+        (
+            Box::new(|l| l["colors"]["1"] = json!("red")),
+            vec!["\"colors\" key \"1\" must be one ASCII letter"],
+        ),
+        (
+            Box::new(|l| l["colors"] = json!(["\u{9b}\u{202e}", "y".repeat(60)])),
+            vec![
+                "\"colors\" must be an object of paint letters to role values, got [\"\\u{9b}\\u{202e}\",\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…",
+            ],
+        ),
+        (Box::new(remove("rows")), vec!["has no \"rows\""]),
+        (Box::new(remove("paint")), vec!["has no \"paint\""]),
+        (Box::new(remove("colors")), vec!["has no \"colors\""]),
+        (Box::new(remove("name_row")), vec!["has no \"name_row\""]),
+        (Box::new(remove("link_rows")), vec!["has no \"link_rows\""]),
+        (
+            Box::new(|l| l["name_row"] = json!(4)),
+            vec!["\"name_row\" must be a row of the logo, 0 to 3, got 4"],
+        ),
+        (
+            Box::new(|l| l["name_row"] = json!(-1)),
+            vec!["\"name_row\" must be a row of the logo, 0 to 3, got -1"],
+        ),
+        (
+            Box::new(|l| l["name_row"] = json!(1.5)),
+            vec!["\"name_row\" must be a row of the logo, 0 to 3, got 1.5"],
+        ),
+        (
+            Box::new(|l| l["link_rows"] = json!([1])),
+            vec!["\"link_rows\" must be a list of two rows, got [1]"],
+        ),
+        (
+            Box::new(|l| l["link_rows"] = json!([0, 2])),
+            vec!["\"name_row\" and \"link_rows\" must be three different rows, are 0, 0 and 2"],
+        ),
+        (
+            Box::new(|l| l["tagline"] = json!("a\u{202e}b")),
+            vec!["\"tagline\" must not hold a bidirectional formatting character"],
+        ),
+        (
+            Box::new(|l| l["tagline"] = json!(7)),
+            vec!["\"tagline\" must be a string, got 7"],
+        ),
+    ];
+    for (n, (change, want)) in cases.iter().enumerate() {
+        let got = faults(change.as_ref());
+        if n == 2 {
+            // Each too-wide row its own fault, nothing else.
+            assert_eq!(
+                got,
+                (0..4)
+                    .map(|i| format!("\"rows\"[{i}] must be 1 to 24 cells wide, is 25"))
+                    .collect::<Vec<_>>()
+            );
+            continue;
+        }
+        assert_eq!(got, *want, "case {n}");
+    }
 }

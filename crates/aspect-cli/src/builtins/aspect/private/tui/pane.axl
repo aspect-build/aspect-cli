@@ -198,13 +198,13 @@ _CARD_ROWS_PAST_MARK = 8
 _RESTING_FOOT = 4
 
 def _card_mark() -> dict:
-    """The card's mark, as `theme.logo` gives a logo (`rows` drawn, `plain`,
+    """The card's mark, as `theme.logo` gives a logo (`drawn`, `rows`,
     `name_row`, `link_rows`, `tagline`): the theme's logo where it has
     one, else `_CARD_MARK` in the accent, with no tagline."""
     logo = theme.logo(stream = True)
     if logo:
         return logo
-    return dict(_CARD_MARK, rows = [_c("accent") + r + _RESET for r in _CARD_MARK["rows"]], plain = _CARD_MARK["rows"], tagline = "")
+    return dict(_CARD_MARK, drawn = [_c("accent") + r + _RESET for r in _CARD_MARK["rows"]], tagline = "")
 
 def _card_widths(version: str, mark: dict | None = None) -> tuple:
     """What the card needs, from its mark (`mark`, else `_card_mark`'s),
@@ -215,7 +215,7 @@ def _card_widths(version: str, mark: dict | None = None) -> tuple:
     column, the columns the full card needs (each link's URL after its
     label, the name and version) and the fewest that show the mark (the
     name and version, or `Docs · GitHub`, beside it)."""
-    lead = 1 + max([text_width(r) for r in (mark or _card_mark())["plain"]]) + _CARD_GAP
+    lead = 1 + max([text_width(r) for r in (mark or _card_mark())["rows"]]) + _CARD_GAP
     label_cells = max([text_width(label) for label, _ in _CARD_LINKS]) + 2
     named = text_width(_CARD_NAME) + 2 + text_width(version)
     full = lead + max(named, label_cells + max([text_width(url.removeprefix("https://")) for _, url in _CARD_LINKS]))
@@ -233,7 +233,8 @@ def _card_lines(state: dict, cols: int) -> list:
     docs and the source as OSC 8 links (`link`, `_CARD_LINKS`), their
     labels muted, where the full card fits (`_card_widths`); the links as
     words (`Docs · GitHub`) where the mark still does; a logo's tagline
-    (muted) beside its first row nothing else is, where it fits whole;
+    (muted) beside its first row that is neither `name_row` nor one of
+    `link_rows`, whatever the width, where it fits whole;
     narrower, or with fewer rows between the title bar and the prompt at
     rest (`card_rows`, `_RESTING_FOOT`) than the mark's and
     `_CARD_ROWS_PAST_MARK`, the name and the words alone, on two lines.
@@ -248,7 +249,7 @@ def _card_lines(state: dict, cols: int) -> list:
     words = (_c("muted") + " · " + _RESET).join([linked(url, label) for label, url in _CARD_LINKS])
     mark = _card_mark()
     lead, label_cells, full, mark_min = _card_widths(version, mark)
-    if cols < mark_min or state["main_pane"].get("card_rows", 0) < len(mark["plain"]) + _CARD_ROWS_PAST_MARK:
+    if cols < mark_min or state["main_pane"].get("card_rows", 0) < len(mark["rows"]) + _CARD_ROWS_PAST_MARK:
         return [_fit_row("", cols), _fit_row(" " + name, cols), _fit_row(" " + words, cols)]
     beside = {mark["name_row"]: name}
     if cols >= full:
@@ -256,14 +257,14 @@ def _card_lines(state: dict, cols: int) -> list:
             beside[at] = _c("muted") + label + _RESET + " " * (label_cells - text_width(label)) + linked(url, url.removeprefix("https://"))
     else:
         beside[mark["link_rows"][0]] = words
-    free = [at for at in range(len(mark["plain"])) if at not in beside]
+    free = [at for at in range(len(mark["rows"])) if at != mark["name_row"] and at not in mark["link_rows"]]
     if mark["tagline"] and free and lead + text_width(mark["tagline"]) <= cols:
         beside[free[0]] = _c("muted") + mark["tagline"] + _RESET
     out = [_fit_row("", cols)]
-    for at, row in enumerate(mark["rows"]):
+    for at, row in enumerate(mark["drawn"]):
         line = " " + row
         if at in beside:
-            line += " " * (lead - 1 - text_width(mark["plain"][at])) + beside[at]
+            line += " " * (lead - 1 - text_width(mark["rows"][at])) + beside[at]
         out.append(_fit_row(line, cols))
     return out
 

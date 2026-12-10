@@ -3389,9 +3389,9 @@ def _theme_logo_impl(ctx: TaskContext) -> int:
     logo = theme.logo(stream = True)
     star = _role("heading")
     pine = "\x1b[38;5;29m"
-    _eq("theme.logo: the rows painted, a run of a colour at a time", logo["rows"][:4], ["  " + star + "." + reset + "  ", "  " + star + "*" + reset + "  ", " " + pine + "***" + reset + " ", pine + "*****" + reset])
-    _eq("theme.logo: the rest", (logo["plain"], logo["name_row"], logo["link_rows"], logo["tagline"]), (_PEAK["peak"]["logo"]["rows"], 0, [3, 4], "Hello from the test theme"))
-    _eq("theme.logo: unstyled where the stream takes no colour", theme.logo(stream = False)["rows"], logo["plain"])
+    _eq("theme.logo: the rows painted, a run of a colour at a time", logo["drawn"][:4], ["  " + star + "." + reset + "  ", "  " + star + "*" + reset + "  ", " " + pine + "***" + reset + " ", pine + "*****" + reset])
+    _eq("theme.logo: the rest", (logo["rows"], logo["name_row"], logo["link_rows"], logo["tagline"]), (_PEAK["peak"]["logo"]["rows"], 0, [3, 4], "Hello from the test theme"))
+    _eq("theme.logo: unstyled where the stream takes no colour", theme.logo(stream = False)["drawn"], logo["rows"])
     st = launched()
     full = tui_pane.testonly_card_lines(st, 80)
     _eq("the full card beside the logo, the tagline in the free row", [drawn(r).rstrip() for r in full], [
@@ -3402,8 +3402,8 @@ def _theme_logo_impl(ctx: TaskContext) -> int:
         " *****   Docs    aspect.build/go/cli",
         "   #     GitHub  github.com/aspect-build/aspect-cli",
     ])
-    _eq("the logo's own colours, the tagline muted", (full[3].startswith(" " + logo["rows"][2]), (_role("muted") + "Hello from the test theme" + reset) in full[2]), (True, True))
-    _eq("40 columns: the links as words, the tagline whole", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 40)][2:5], ["   *     Hello from the test theme", "  ***", " *****   Docs · GitHub"])
+    _eq("the logo's own colours, the tagline muted", (full[3].startswith(" " + logo["drawn"][2]), (_role("muted") + "Hello from the test theme" + reset) in full[2]), (True, True))
+    _eq("40 columns: the links as words, the tagline whole in the same row, the second link's row left empty", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 40)][2:6], ["   *     Hello from the test theme", "  ***", " *****   Docs · GitHub", "   #"])
     _eq("33 columns: no room for the tagline whole, none", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 33)][2], "   *")
     st["main_pane"]["card_rows"] = 12
     _eq("12 rows: fewer than the logo's 5 and 8, two lines", [drawn(r).rstrip() for r in tui_pane.testonly_card_lines(st, 80)], ["", " Aspect CLI  v2026.48.3", " Docs · GitHub"])

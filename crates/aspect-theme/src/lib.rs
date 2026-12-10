@@ -616,9 +616,13 @@ impl Library {
         let inherited_logo = parent.as_ref().and_then(|p| p.logo.clone());
         let logo = match def.get("logo") {
             None => inherited_logo,
-            Some(value) => Logo::parse(value, &roles)
-                .map(Some)
-                .unwrap_or_else(|faults| {
+            Some(Value::Null) => None,
+            Some(value) => {
+                let parsed = Logo::parse(value, &roles);
+                for warning in parsed.warnings {
+                    warnings.push(format!("theme {name:?}: \"logo\" {warning}"));
+                }
+                parsed.logo.map(Some).unwrap_or_else(|faults| {
                     let kept = match inherited_logo {
                         Some(_) => "its parent's",
                         None => "the Aspect mark",
@@ -627,7 +631,8 @@ impl Library {
                         warnings.push(format!("theme {name:?}: \"logo\" {fault}; it draws {kept}"));
                     }
                     inherited_logo
-                }),
+                })
+            }
         };
         Theme {
             name: text("name").unwrap_or_else(|| name.to_string()),
@@ -705,10 +710,9 @@ impl Library {
 }
 
 /// An icon's text (a logo's row and tagline too), or with `mark` a mark's,
-/// `value`: a string with no
-/// control character, which would break the console's line or a log group's
-/// title, nor a bidirectional formatting character, which would reorder the
-/// text after it unseen. A mark is one word besides, never empty or holding
+/// `value`: a string with no control character, which would break the
+/// console's line or a log group's title, nor a bidirectional formatting
+/// character, which would reorder the text after it unseen. A mark is one word besides, never empty or holding
 /// a space: it leads a line as `<mark> <words>`, which readers split at the
 /// first space, and has a visible character: not only zero-width ones,
 /// joiners, selectors, combining marks or blank-looking fillers (`U+2800`).
@@ -1549,6 +1553,8 @@ pub struct Palette {
     theme: Theme,
     target: Target,
     entries: BTreeMap<String, Entry>,
+    /// The theme's logo's rows drawn at this depth ([`Palette::logo`]).
+    logo: Option<Vec<String>>,
 }
 
 impl Palette {
@@ -1562,10 +1568,12 @@ impl Palette {
                 (role.to_string(), Entry::of(style, depth))
             })
             .collect();
+        let logo = theme.logo.as_ref().map(|l| l.styled(&theme.roles, target));
         Palette {
             theme,
             target,
             entries,
+            logo,
         }
     }
 
@@ -1652,9 +1660,8 @@ impl Palette {
 
     /// The theme's logo's rows drawn at this depth ([`Logo::styled`]),
     /// plain where the palette writes no SGR; None for a theme with none.
-    pub fn logo(&self) -> Option<Vec<String>> {
-        let logo = self.theme.logo.as_ref()?;
-        Some(logo.styled(&self.theme.roles, self.target))
+    pub fn logo(&self) -> Option<&[String]> {
+        self.logo.as_deref()
     }
 }
 
