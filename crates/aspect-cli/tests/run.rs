@@ -534,6 +534,33 @@ fn run_watch_runs_the_target_again_after_an_edit_to_the_module_lockfile() {
     assert_eq!(ws.builds(), 2, "{stderr}");
 }
 
+/// A session that starts without a module lockfile does not run its target
+/// again when the first build writes one, as Bazel does: the lockfile
+/// counts by its content from one build to the next, not by its events.
+#[test]
+fn run_watch_keeps_an_exited_target_stopped_when_its_build_writes_the_lockfile() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "module_lock": true,"#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    // The lockfile's event rebuilds, while the target runs or once it has
+    // exited.
+    session.cli.wait_until("the rebuild's verdict", |stderr| {
+        stderr.contains("progress=//:t unchanged")
+    });
+    assert_eq!(session.ws.builds(), 2, "{}", session.cli.stderr);
+    assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
+    session
+        .ws
+        .write("MODULE.bazel.lock", "{\"lockFileVersion\": 25}\n");
+    session.wait_for_runs(2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
 /// After an edit to a data file in its runfiles, the target runs again and
 /// reads the new content through its runfiles.
 #[test]

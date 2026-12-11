@@ -8,11 +8,13 @@
 //! ```json
 //! {"executable": "name.sh", "inputs": ["lib.sh"], "action": "spawn",
 //!  "data": ["data.txt"], "args": ["--flag"], "env": {"KEY": "value"},
-//!  "tags": ["some_tag"]}
+//!  "tags": ["some_tag"], "module_lock": true}
 //! ```
 //!
 //! Paths are relative to the package, as a BUILD file's are. Only
-//! `executable` is required. A label in another form, a missing or
+//! `executable` is required. With `module_lock`, the build writes the
+//! workspace's `MODULE.bazel.lock` when there is none, as Bazel does on a
+//! workspace's first build. A label in another form, a missing or
 //! malformed rule file, or a missing source fails the build with exit code 1
 //! and no events for the target, as a broken BUILD file does.
 //!
@@ -206,6 +208,10 @@ fn build(
         let content = read(&file)?;
         key.extend(format!("{file} {}\n", content.len()).bytes());
         key.extend(content);
+    }
+    let lockfile = workspace.join("MODULE.bazel.lock");
+    if rule["module_lock"].as_bool().unwrap_or(false) && !lockfile.exists() {
+        write_if_changed(&lockfile, b"{\"lockFileVersion\": 24}\n", 0o644);
     }
     let data = strings(&rule["data"]);
     if let Some(missing) = data.iter().find(|d| !pkg_dir.join(d).is_file()) {

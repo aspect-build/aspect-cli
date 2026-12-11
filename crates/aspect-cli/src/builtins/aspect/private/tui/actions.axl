@@ -3,7 +3,7 @@ what a cache gave (`action_split`), the running and slowest actions,
 the Metrics tab's actions, and the spinner of a run going
 (`spinner_glyph`)."""
 
-load("../lib/bazel_results.axl", "bes_get")
+load("../lib/bazel_results.axl", "actions_run", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/term_text.axl", "term_text")
 
@@ -258,25 +258,14 @@ def _cache_served(state: dict) -> bool:
             return True
     return False
 
-# Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
-# sign that anything of the build's own ran.
-_ALWAYS_RUN = ["BazelWorkspaceStatusAction"]
-
 def _nothing_ran(state: dict) -> bool:
     """Whether the build finished, successfully, with nothing of its own
-    run: its `BuildMetrics` say no action executed but those Bazel runs on
-    every build (`_ALWAYS_RUN`, the workspace status)."""
+    run, by its `BuildMetrics` (see `actions_run`)."""
     inv = state.get("inv") or {}
     if state.get("building") or not _build_succeeded(inv):
         return False
-    summary = bes_get(inv.get("build_metrics"), "action_summary")
-    executed = bes_get(summary, "actions_executed", None)
-    if executed == None:
-        return False
-    for data in bes_get(summary, "action_data", None) or []:
-        if str(bes_get(data, "mnemonic", "") or "") in _ALWAYS_RUN:
-            executed -= bes_get(data, "actions_executed", 0) or 0
-    return executed <= 0
+    executed = actions_run(inv.get("build_metrics"))
+    return executed != None and executed <= 0
 
 def slowest_title(state: dict) -> str:
     """The finished pane's title: `Slowest` from the execution log, `Slowest

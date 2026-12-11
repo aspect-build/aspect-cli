@@ -258,40 +258,57 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
 # interrupted or killed server) can leave an execution log cut short.
 _BUILD_FAILED_EXIT_CODE = 1
 
-# Files whose edits change which versions of external repositories a build
-# uses. External repositories' files are never signed (see `_generated_files`),
-# so an edit to one of these makes the build's changes unknown instead.
-_DEPENDENCY_FILE_NAMES = ["MODULE.bazel", "MODULE.bazel.lock", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod"]
+# Files whose edits change which external repositories, or which Bazel, a
+# build uses. External repositories' files are never signed (see
+# `_generated_files`), so an edit to one of these makes the build's changes
+# unknown instead. Bazel never writes them. It does write
+# `MODULE.bazel.lock` during a build, so the lockfile counts by its content
+# (see `_LOCKFILE`), not by its events.
+_DEPENDENCY_FILE_NAMES = ["MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelversion"]
 _DEPENDENCY_FILE_SUFFIX = ".MODULE.bazel"
 
-# Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
-# sign that anything of the build's own ran.
-_ALWAYS_RUN = ["BazelWorkspaceStatusAction"]
+# The workspace's module lockfile: a change in its content from one
+# successful build to the next changes dependencies.
+_LOCKFILE = "MODULE.bazel.lock"
+
+# What a build reported about itself in its event stream, each None when it
+# did not: how many actions of its own it ran (`bazel_results.actions_run`),
+# its Bazel server's pid (`BuildStarted.server_pid`), and how many builds
+# that server had run with it (`BuildMetrics.cumulative_metrics.num_builds`).
+BuildReport = record(
+    actions_run = field(int | None, default = None),
+    server_pid = field(int | None, default = None),
+    num_builds = field(int | None, default = None),
+)
 
 def _changes_dependencies(path: str) -> bool:
     name = path_utils.normalize_separators(path).rpartition("/")[2]
     return name in _DEPENDENCY_FILE_NAMES or name.endswith(_DEPENDENCY_FILE_SUFFIX)
 
-def _actions_run(build_metrics) -> int | None:
-    """How many actions of its own a build ran, by its `BuildMetrics` event's
-    payload: every executed action, spawn or not (`FileWrite` and
-    `TemplateExpand` count), but those Bazel runs on every build
-    (`_ALWAYS_RUN`). None without the event."""
-    summary = getattr(build_metrics, "action_summary", None) if build_metrics != None else None
-    if summary == None:
-        return None
-    executed = getattr(summary, "actions_executed", 0) or 0
-    for data in getattr(summary, "action_data", None) or []:
-        if (getattr(data, "mnemonic", "") or "") in _ALWAYS_RUN:
-            executed -= getattr(data, "actions_executed", 0) or 0
-    return executed
+def _wrote_nothing(report: BuildReport, last: BuildReport | None) -> bool:
+    """Whether the build `report` describes wrote nothing since the build
+    `last` describes: it ran no action of its own, and its Bazel server ran
+    no build in between, such as one from another client, which may have
+    written what this one then found up to date."""
+    return (
+        report.actions_run == 0 and
+        last != None and
+        report.server_pid != None and
+        report.server_pid == last.server_pid and
+        report.num_builds != None and
+        last.num_builds != None and
+        report.num_builds == last.num_builds + 1
+    )
 
 def _generated_files(r, manifest) -> list[str]:
     """The files `r` runs that a build writes: its default outputs, and each
     runfile whose origin is in Bazel's output tree (`bazel-out`). Workspace
     files reach the delta through the watcher's events. External
     repositories' files are left out, however many: a dependency changes
-    through the files `_changes_dependencies` names."""
+    through the files `_changes_dependencies` names and the lockfile. That
+    misses an external repository whose files change with none of those,
+    such as pip's `whl_library` wheels after an edit to a requirements lock
+    that leaves `MODULE.bazel.lock` as it was."""
     paths = {path: True for path in r.default_outputs}
     if manifest != None:
         for origin in manifest.entries.values():
@@ -348,12 +365,13 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     differs from the last successful build's. The log alone misses files
     Bazel writes without a spawn, such as those of `ctx.actions.write` and
     `expand_template`; the signatures catch them, and anything a failed
-    build in between rewrote. They are read again only after a build that
-    ran actions of its own, or one that follows a failed build: a build that
-    ran none wrote nothing. A program that rewrites such a file itself runs
+    build in between rewrote. They are read again after every build but one
+    that wrote nothing (see `_wrote_nothing`), unless a build failed since
+    the last successful one. A program that rewrites such a file itself runs
     again after the next rebuild that reads them. An edit to a file that
-    changes the build's dependencies (see `_changes_dependencies`) makes
-    the changes unknown."""
+    changes the build's dependencies (see `_changes_dependencies`), or a
+    change to the lockfile's content (see `_LOCKFILE`), makes the changes
+    unknown."""
     execution_log_dir = ctx.std.fs.mkdtemp(prefix = "aspect-run-watch-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(execution_log_dir) if ctx.std.fs.exists(execution_log_dir) else None)
 
@@ -370,6 +388,11 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         # Set when a build failed since the last successful one: what it
         # wrote is on disk, whatever the next build runs.
         "build_failed": False,
+        # The last build's `BuildReport`, failed or not.
+        "last_report": None,
+        # The lockfile's content after the last successful build, "" when
+        # there is none.
+        "lockfile": "",
         # What the failed builds since the last successful one changed, keyed
         # by path, for the next successful build's delta.
         "pending_sources": {},
@@ -388,10 +411,20 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             state["entrypoint_before_build"] = entrypoint
         state["runnable"] = None
 
-    def capture_baseline(r):
+    def lockfile_changed() -> bool:
+        """Whether the lockfile's content changed since the last successful
+        build, and keep it as this one's."""
+        content = ctx.std.fs.try_read_to_string(root + "/" + _LOCKFILE)
+        changed = content != state["lockfile"]
+        state["lockfile"] = content
+        return changed
+
+    def capture_baseline(r, report: BuildReport = BuildReport()):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
         state["signatures"] = _file_signatures(ctx, _generated_files(r, state["manifest"]))
+        state["last_report"] = report
+        lockfile_changed()
         reset_pending()
 
     def current_runfiles():
@@ -404,7 +437,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         state["pending_removed"] = {}
         state["pending_outputs"] = {}
 
-    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, exit_code: int | None = None, rescan: bool = False):
+    def record_build_failure(source_paths: list[str] = [], removed_paths: list[str] = [], execution_outputs: list[str] | None = None, exit_code: int | None = None, rescan: bool = False, report: BuildReport = BuildReport()):
         """Keep what a failed build changed for the next successful build's
         delta: its file events and the outputs of the actions it ran.
 
@@ -413,8 +446,10 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         crash or a killed server can cut the log short), after a rescan, or
         when an event touched a file that changes dependencies (see
         `_changes_dependencies`). Generated files it rewrote without a spawn
-        reach the next delta through their signatures."""
+        reach the next delta through their signatures, and a change it made
+        to the lockfile through the next successful build's check of it."""
         state["build_failed"] = True
+        state["last_report"] = report
         if execution_outputs == None or exit_code != _BUILD_FAILED_EXIT_CODE or rescan:
             state["restart_pending"] = True
         for path in source_paths + removed_paths:
@@ -431,16 +466,18 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             if origins == None or _runfiles_for_paths([path], origins):
                 state["pending_removed"][path] = True
 
-    def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False, actions_run: int | None = None) -> struct:
+    def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False, report: BuildReport = BuildReport()) -> struct:
         """Return changes relevant to each watch-update strategy.
 
-        `actions_run` is how many actions of its own the build ran (see
-        `_actions_run`), None when unknown; 0 leaves the signatures unread.
+        `report` is what the build reported about itself. When it shows the
+        build wrote nothing (see `_wrote_nothing`), the signatures are left
+        unread and kept, unless a build failed since the last successful one.
 
         The delta covers the failed builds since the last successful one too
         (see `record_build_failure`). It is unknown (`changes_unknown`, and
         None runfiles) when one of those failed builds left its changes
-        unknown, or when an event touched a file that changes dependencies;
+        unknown, when an event touched a file that changes dependencies, or
+        when the lockfile's content changed;
         runfiles are also None after a rescan, without this build's
         execution log, or without a runfiles manifest (the first build
         failed, or `--nobuild_runfile_manifests`)."""
@@ -449,6 +486,8 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         previous_manifest = state["manifest"]
         next_manifest = read_manifest(r)
         changes_unknown = state["restart_pending"]
+        if lockfile_changed():
+            changes_unknown = True
         for path in source_paths + removed_paths:
             if _changes_dependencies(path):
                 changes_unknown = True
@@ -462,7 +501,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         ]
         if r == None:
             signatures, changed_on_disk = {}, []
-        elif actions_run == 0 and not state["build_failed"]:
+        elif _wrote_nothing(report, state["last_report"]) and not state["build_failed"]:
             signatures, changed_on_disk = state["signatures"], []
         else:
             signatures = _file_signatures(ctx, _generated_files(r, next_manifest))
@@ -486,6 +525,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         )
         state["manifest"] = next_manifest
         state["signatures"] = signatures
+        state["last_report"] = report
         reset_pending()
         return struct(
             changes_unknown = changes_unknown,
@@ -504,7 +544,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     )
 
 changedetector = namespace(
-    actions_run = _actions_run,
+    BuildReport = BuildReport,
     changed_runfiles = _changed_runfiles,
     entrypoint_state = _entrypoint_state,
     new = _new,
