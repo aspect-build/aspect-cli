@@ -77,7 +77,7 @@ This is a niche use case. In general, if `version.axl` exists, pin a version.
 ### version() reference
 
 ```
-version(<version_string>?, sources = [...]?, debug = False)
+version(<version_string>?, sources = [...]?, debug = <bool>?)
 ```
 
 **Arguments:**
@@ -86,7 +86,7 @@ version(<version_string>?, sources = [...]?, debug = False)
 |----------|----------|-------------|
 | *(positional)* | No | Version string (e.g. `"2026.38.30"`). If omitted, the GitHub releases API is queried to find the latest available release. |
 | `sources` | No | List of source specifiers, tried in order. If omitted, defaults to `[github(org = "aspect-build", repo = "aspect-cli")]` followed by an `http()` source for Aspect's CDN mirror of the same release assets. |
-| `debug` | No | `True` fetches the `aspect-cli-debug-<target>` release variant instead of the primary binary, from any source that does not name its own `artifact` (see [Debugging](#debugging)). Default `False`. |
+| `debug` | No | `True` fetches the `aspect-cli-debug-<target>` release variant instead of the primary binary: from the default sources, from a `github()` source that does not name its own `artifact`, and from an `http()` source whose `url` contains `{artifact}` (see [Debugging](#debugging)). Default `False`. |
 
 ### Source types
 
@@ -127,6 +127,7 @@ The `tag`, `artifact`, and `url` fields support these placeholders:
 | `{os}` | Operating system | `darwin`, `linux` |
 | `{arch}` | CPU architecture (Bazel naming) | `aarch64`, `x86_64` |
 | `{target}` | LLVM target triple | `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` |
+| `{artifact}` | Release asset name; `url` only. Carries the `-debug-` infix when `debug` is on | `aspect-cli-aarch64-apple-darwin`, `aspect-cli-debug-aarch64-apple-darwin` |
 
 ## Download flow
 
