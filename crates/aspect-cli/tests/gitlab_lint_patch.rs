@@ -128,6 +128,30 @@ fn lint_on_a_merge_request(extra_args: &[&str], extra_env: &[(&str, &str)]) -> R
     }
 }
 
+/// `line` without its SGR (colour and weight) escapes.
+fn without_sgr(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("\x1b[") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('m') {
+            Some(end) => rest = &rest[start + end + 1..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether the parsed-rc disclosure shows `flag` on a `client` line.
+fn disclosed(run: &Run, flag: &str) -> bool {
+    run.stderr.lines().any(|line| {
+        let line = without_sgr(line);
+        let mut words = line.split_whitespace();
+        words.next() == Some("client") && words.any(|word| word == flag)
+    })
+}
+
 /// The words of the run's `build` invocation.
 fn build_flags(run: &Run) -> Vec<String> {
     let line = run
@@ -150,6 +174,12 @@ fn a_merge_request_without_credentials_asks_for_no_patches() {
     let flags = build_flags(&run);
     assert!(!flags.iter().any(|f| f == PATCH_GROUP), "{flags:?}");
     assert!(!flags.iter().any(|f| f == FIX_FLAG), "{flags:?}");
+    assert!(
+        disclosed(&run, "--output_groups=rules_lint_machine"),
+        "{}",
+        run.stderr
+    );
+    assert!(!disclosed(&run, PATCH_GROUP), "{}", run.stderr);
 }
 
 /// The credentials and API base of a run that can post, against a fake
@@ -177,6 +207,8 @@ fn a_merge_request_it_can_post_to_asks_for_patches() {
         "{flags:?}\n{}",
         run.stderr
     );
+    assert!(disclosed(&run, PATCH_GROUP), "{}", run.stderr);
+    assert!(disclosed(&run, FIX_FLAG), "{}", run.stderr);
 }
 
 #[test]

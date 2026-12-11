@@ -924,8 +924,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         late_flags.append("--output_groups=rules_lint_machine")
     if late_flags:
         base_flags.extend(late_flags)
-        rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True)
+        rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True, trace_role = "task-late")
         ctx.bazel.use_rc(rc)
+        bazel_rc.announce_added(ctx, "build", late_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))

@@ -63,6 +63,7 @@ def _resolve_rc(
     `_settle_rc` in `bazel/flags.axl`). Emits the `bazel.flags` trace event,
     its flags redacted as any shown command line is (`bazel.redact_flags`),
     its `role` field `trace_role`: `"task"` for the rc the task runs under,
+    `"task-late"` for one it resolves again after adding flags,
     `"sibling"` for one a `sibling` phase builds. Internal: the module-level
     export is for the tasks that parse an rc without setting it (`cache
     diff`).
@@ -120,6 +121,13 @@ def _setup(ctx, command: str, base_flags: list = [], checked_command: str = "", 
 
     return rc
 
+def _announce_added(ctx, command: str, flags: list) -> None:
+    """Print the parsed-rc disclosure's `client` line for `flags`, added to an
+    rc `setup` already disclosed, when the disclosure is on."""
+    if announce_value(ctx, ctx.args.announce_bazel_rc):
+        added = ctx.bazel.new_rc(flags = flags, flag_origins = ["call_flags"] * len(flags))
+        print(ctx.bazel.announce_rc(added, command = command, ansi = ctx.std.io.stderr.color))
+
 def _sibling(ctx, startup_transform, base_flags: list = []):
     """The rc `setup` would parse from the same `base_flags`, with the resolved
     startup flags run through `startup_transform` (a `list -> list`), for a phase
@@ -176,6 +184,7 @@ bazel_rc = namespace(
     sibling = _sibling,
     hook_flags = _hook_flags,
     with_flags = _with_flags,
+    announce_added = _announce_added,
 )
 
 # Shared with tasks that parse their rc without setting it (`cache diff`).
