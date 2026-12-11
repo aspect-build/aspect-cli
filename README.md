@@ -121,9 +121,9 @@ aspect codegen //gen/services/...
 
 Run the same `aspect <task>` your developers run. [Run tasks on CI](https://aspect.build/docs/cli/tasks-ci) has complete pipelines for GitHub Actions, Buildkite, GitLab CI and CircleCI, each with a setup step that installs the launcher: the [`setup-aspect`](https://github.com/aspect-build/setup-aspect) action, the Buildkite plugin, the GitLab component or the CircleCI orb.
 
-Each task reports back to the pull request. One comment sums up the pipeline, with the command to reproduce a failure locally:
+Each task reports back to the pull request. One comment sums up the whole pipeline and updates as tasks finish, with links to each task's check run, CI job and build results:
 
-![A pull request comment listing five Aspect tasks, two failed, with the command to reproduce the lint failure](docs/images/readme-pr-comment.png)
+![A pull request comment from Aspect listing five tasks: four complete and clean, and the test task still running](docs/images/readme-pr-comment.png)
 
 Buildkite annotations need nothing extra. GitHub check runs, GitLab commit statuses and the pull request comment need the Aspect GitHub or GitLab App and an Aspect API token, or a GitHub or GitLab token of your own. The Aspect API token also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs the GitHub Actions pipeline on every commit; see its [runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
 
