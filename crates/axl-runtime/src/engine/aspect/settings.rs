@@ -166,8 +166,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The repository's `.aspect/config.json` that `repo = True` names,
-    /// `None` outside a repository (`crate::settings::repo_write_path`), whether
-    /// or not it may be written.
+    /// `None` outside a repository or where its root is a home directory
+    /// (`crate::settings::repo_write_path`), whether or not it may be written.
     #[starlark(attribute)]
     fn repo_write_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
         Ok(match crate::settings::repo_write_path() {
