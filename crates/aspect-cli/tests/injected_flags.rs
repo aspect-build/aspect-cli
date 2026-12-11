@@ -100,6 +100,38 @@ fn tuple_entries_from_config_reach_bazel() {
     }
 }
 
+/// The startup options of the one Bazel `build` command line basil logged in
+/// `root`: the tokens before the command.
+fn build_startup_options(root: &Path) -> Vec<String> {
+    build_argv(root)
+        .split_whitespace()
+        .take_while(|a| *a != "build")
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_startup_section_entry_reaches_the_startup_options() {
+    let dir = workspace_with_config(
+        r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append(("--host_jvm_args=-Dfrom_field=1", "", "startup"))
+    t.task_flags.append(lambda c: [("--host_jvm_args=-Dfrom_hook=1", ">=7.0.0", "startup")])"#,
+    );
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let startup = build_startup_options(dir.path());
+    for want in [
+        "--host_jvm_args=-Dfrom_field=1",
+        "--host_jvm_args=-Dfrom_hook=1",
+    ] {
+        assert!(
+            startup.iter().any(|a| a == want),
+            "`{want}` among the startup options: {startup:?}"
+        );
+    }
+}
+
 /// `aspect build` with `body` in `config.axl` was refused with `message`: exit
 /// 2, the message as an ERROR line, no traceback, and no Bazel `build`.
 fn assert_refused(body: &str, message: &str) {
@@ -132,7 +164,7 @@ fn a_malformed_version_condition_names_its_field() {
 fn an_unknown_section_names_its_field() {
     assert_refused(
         r#"    ctx.traits[BazelTrait].extra_flags.append(("--x=1", "", "biuld"))"#,
-        "Invalid rc section 'biuld' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always' or 'common'",
+        "Invalid rc section 'biuld' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup'",
     );
     assert_refused(
         r#"    ctx.traits[BazelTrait].task_flags.append(lambda c: [("--x=1", "", "tset")])"#,

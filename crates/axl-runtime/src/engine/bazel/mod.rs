@@ -1612,9 +1612,10 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// * `flags` - Command flags to inject as synthetic rc entries: a `str`, a
     ///   `(flag, version_condition)` tuple, or `(flag, version_condition, command)`
     ///   naming the section (`"build"` for an option only build-like commands
-    ///   accept; default `always`, which every command reads). A condition
-    ///   that is not a semver constraint, or a section that is not a Bazel
-    ///   command, `always` or `common`, fails, naming the flag's origin.
+    ///   accept; default `always`, which every command reads; `startup` for a
+    ///   startup option). A condition that is not a semver constraint, or a
+    ///   section that is not a Bazel command, `always`, `common` or `startup`,
+    ///   fails, naming the flag's origin.
     /// * `skip_config_if_missing` - `--config` names the expansion drops where
     ///   the command reads no section defining them, wherever requested.
     ///   `check_configs` ignores it.

@@ -20,8 +20,9 @@ pub(crate) fn command_ancestors(command: &str) -> &'static [&'static str] {
     }
 }
 
-/// Every Bazel command across the supported Bazel majors: with `always` and
-/// `common`, the sections a caller flag may name ([`Bazelrc::check_caller_flags`]).
+/// Every Bazel command across the supported Bazel majors (`modquery` is 6.0
+/// to 6.2's `mod`): with `always`, `common` and `startup`, the sections a
+/// caller flag may name ([`Bazelrc::check_caller_flags`]).
 const BAZEL_COMMANDS: &[&str] = &[
     "analyze-profile",
     "aquery",
@@ -38,6 +39,7 @@ const BAZEL_COMMANDS: &[&str] = &[
     "license",
     "mobile-install",
     "mod",
+    "modquery",
     "print_action",
     "query",
     "run",
@@ -474,7 +476,7 @@ pub enum BazelrcError {
 
     /// A caller flag naming a section no Bazel command reads.
     #[error(
-        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always' or 'common'",
+        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always', 'common' or 'startup'",
         origin_suffix(origin)
     )]
     UnknownSection {
@@ -706,8 +708,9 @@ impl Bazelrc {
 
     /// Refuse a caller flag that would otherwise apply nowhere: one whose
     /// version condition is not a semver constraint, or whose section (before
-    /// any `:config`) is not a Bazel command, `always` or `common`. Both name
-    /// the flag's origin.
+    /// any `:config`) is not a Bazel command, `always`, `common` or `startup`
+    /// (a startup option, which `startup_flags` reads). Both name the flag's
+    /// origin.
     pub fn check_caller_flags(flags: &[RcOption]) -> Result<(), BazelrcError> {
         for flag in flags {
             if let Some(condition) = &flag.version_condition
@@ -721,14 +724,13 @@ impl Bazelrc {
                 });
             }
             let section = flag.section();
-            if !section.is_empty()
-                && section != "always"
-                && section != "common"
+            if !flag.command.is_empty()
+                && !["always", "common", "startup"].contains(&section)
                 && !BAZEL_COMMANDS.contains(&section)
             {
                 return Err(BazelrcError::UnknownSection {
                     flag: flag.value.clone(),
-                    section: section.to_owned(),
+                    section: flag.command.clone(),
                     origin: Box::new(flag.origin.clone()),
                 });
             }
@@ -2003,6 +2005,8 @@ mod caller_flag_tests {
             flag(None, "always"),
             flag(None, "common"),
             flag(None, "mobile-install"),
+            flag(None, "modquery"),
+            flag(Some(">=7.0.0"), "startup"),
             flag(None, "build:ci"),
         ];
         Bazelrc::check_caller_flags(&flags).unwrap();
@@ -2021,11 +2025,13 @@ mod caller_flag_tests {
 
     #[test]
     fn an_unknown_section_names_the_flag_and_its_origin() {
-        for command in ["biuld", "biuld:ci"] {
+        for command in ["biuld", "biuld:ci", ":ci"] {
             let err = Bazelrc::check_caller_flags(&[flag(None, command)]).unwrap_err();
             assert_eq!(
                 err.to_string(),
-                "Invalid rc section 'biuld' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always' or 'common'"
+                format!(
+                    "Invalid rc section '{command}' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup'"
+                )
             );
         }
     }
@@ -2037,7 +2043,7 @@ mod caller_flag_tests {
         let err = Bazelrc::check_caller_flags(&[unknown]).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Invalid rc section 'tset' for --x=1: name a Bazel command, 'always' or 'common'"
+            "Invalid rc section 'tset' for --x=1: name a Bazel command, 'always', 'common' or 'startup'"
         );
     }
 }
