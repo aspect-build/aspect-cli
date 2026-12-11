@@ -26,7 +26,7 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::spec::RoleSpec;
-use crate::{Depth, Entry, RESET, Target, quoted, resolve_spec, sgr};
+use crate::{Depth, Entry, RESET, Resolver, Target, quoted, sgr};
 
 /// The most rows a logo has.
 pub const MAX_ROWS: usize = 8;
@@ -336,20 +336,21 @@ impl Logo {
         Parsed { logo, warnings }
     }
 
-    /// The rows drawn at `target`'s depth over `roles`: each run of cells
+    /// The rows drawn at `resolver`'s depth over its roles: each run of cells
     /// whose paint letter is the same in its colour's SGR and a reset, a
     /// cell left unstyled (a space in `paint`, or a colour with no styling
     /// here) as it is. A wide character takes the letter of its first
     /// cell, a zero-width one the letter of the character before it.
-    pub(crate) fn styled(&self, roles: &BTreeMap<String, RoleSpec>, target: Target) -> Vec<String> {
+    pub(crate) fn styled(&self, resolver: &mut Resolver) -> Vec<String> {
+        let depth = resolver.target().depth;
         let params: BTreeMap<char, String> = self
             .colors
             .iter()
             .map(|(letter, spec)| {
-                let style =
-                    resolve_spec(roles, &format!("logo.{letter}"), spec, target, &mut vec![])
-                        .unwrap_or_default();
-                (*letter, Entry::of(style, target.depth).params)
+                let style = resolver
+                    .spec(&format!("logo.{letter}"), spec)
+                    .unwrap_or_default();
+                (*letter, Entry::of(style, depth).params)
             })
             .collect();
         self.rows
@@ -397,7 +398,8 @@ fn parsed_colour(
             depth: Some(depth),
             hyperlinks: false,
         };
-        resolve_spec(roles, &format!("logo.{key}"), &spec, target, &mut vec![])
+        Resolver::new(roles, target)
+            .spec(&format!("logo.{key}"), &spec)
             .map_err(|e| e.to_string())?;
     }
     Ok(spec)
