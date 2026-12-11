@@ -277,7 +277,7 @@ async fn _download_into_cache(
     if downloaded == 0 {
         let _ = tokio::fs::remove_file(&tmp_file).await;
         return Err(miette::miette!(
-            "downloaded an empty file (0 bytes) — refusing to cache it"
+            "downloaded an empty file (0 bytes): refusing to cache it"
         ));
     }
     if let Some(total) = total_size {
