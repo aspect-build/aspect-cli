@@ -327,6 +327,19 @@ rust_test(
 )
 
 rust_test(
+    name = "prompts_test",
+    srcs = ["tests/prompts.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
+    crate_root = "tests/prompts.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
+rust_test(
     name = "settings_commands_test",
     srcs = ["tests/settings_commands.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/settings_commands.rs",

@@ -2,13 +2,14 @@ load("./private/lib/aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./private/lib/aspect_endpoint_auth.axl", "login_hint")
 load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels")
 load("./private/lib/environment.axl", "error", "info", "warn")
-load("./private/lib/prompt.axl", "prompt_choice")
+load("./private/lib/prompt.axl", "can_prompt", "prompt_choice")
 load("./private/lib/text.axl", "join_series")
 
 def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCredentials | None:
     """Log in to `deployment` through the browser: its localhost callback, or a
-    callback URL or code pasted on stdin. `None` when nothing was pasted. A login
-    the issuer refuses ends the task in `session.finish`, without a traceback."""
+    callback URL or code pasted on stdin, asked for when [`can_prompt`] or with
+    `--no-browser`. `None` when nothing was pasted. A login the issuer refuses
+    ends the task in `session.finish`, without a traceback."""
     session = ctx.aspect.auth.login(deployment = deployment, check_store = True)
     opened = not ctx.args.no_browser and session.open_browser()
     if opened:
@@ -20,23 +21,23 @@ def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCre
     print("")
     print("  " + session.url)
     print("")
-    if not ctx.args.no_browser and not ctx.std.io.stdin.is_tty:
+    if not ctx.args.no_browser and not can_prompt(ctx):
         print("Waiting for the callback on localhost...")
         return session.finish()
 
     print("If the browser is on another machine, its localhost callback will fail.")
     print("Copy the callback URL from the address bar and paste it below.")
     print("")
-    ctx.std.io.stdout.write("Paste the callback URL (or just the code): ")
-    ctx.std.io.stdout.flush()
+    ctx.std.io.stderr.write("Paste the callback URL (or just the code): ")
+    ctx.std.io.stderr.flush()
     raw = str(ctx.std.io.stdin.read(8192))
     pasted = raw.strip()
 
     # A terminal echoes the Enter that ends a paste, but not a Ctrl-D, and a
     # pipe echoes nothing; end the prompt's line in the last two cases.
     if not (ctx.std.io.stdin.is_tty and raw.endswith("\n")):
-        ctx.std.io.stdout.write("\n")
-        ctx.std.io.stdout.flush()
+        ctx.std.io.stderr.write("\n")
+        ctx.std.io.stderr.flush()
     if not pasted:
         return None
     return session.finish(pasted)
@@ -262,8 +263,8 @@ def _choose_organization(ctx: TaskContext, creds: aspect.auth.AuthCredentials, d
     A user who belongs to several organizations has a default at the issuer,
     the one every login and token refresh mints for, and that is what the
     browser login came back with. `--org` (a name or id) picks another;
-    otherwise a TTY is prompted, and off a TTY the login fails rather than
-    landing in whichever organization happened to be the default. One
+    otherwise it asks when [`can_prompt`], and else fails rather than landing
+    in whichever organization happened to be the default. One
     organization, or an issuer that reports none, needs no choice.
     """
     if ctx.args.org:
@@ -418,7 +419,7 @@ login = task(
             description = "Don't open a browser locally; print the URL and ask for the callback URL or authorization code. Use this when the browser is on another machine, such as over SSH.",
         ),
         "org": args.string(
-            description = "The organization to log in to, by name or id, for an account that belongs to more than one. Required when running non-interactively; on a TTY you are prompted to choose. Browser login only: an API token or a pasted JWT is already bound to one organization.",
+            description = "The organization to log in to, by name or id, for an account that belongs to more than one. Required unless stdin and stderr are terminals, where you are prompted to choose. Browser login only: an API token or a pasted JWT is already bound to one organization.",
         ),
         "profile": args.string(
             description = "The identity to file this login under, defaulting to \"default\". A profile holds one credential per deployment, so --profile bob covers Aspect Cloud and every deployment bob uses; switching profiles switches all of them. Unlike --deployment (which picks what to authenticate against), this picks who. Also settable via $ASPECT_AUTH_PROFILE, which the Bazel credential helper reads too.",
@@ -435,7 +436,8 @@ def _discover_deployment(ctx, host):
     Returns the recorded (`status == "ok"`) DeploymentInfo, or None after printing
     a message and when the caller should exit non-zero. `--issuer` selects among
     advertised authorization servers; when the deployment offers more than one and
-    none was given, prompts on a TTY, else instructs the user to pass --issuer.
+    none was given, prompts when stdin and stderr are terminals, else instructs
+    the user to pass --issuer.
     The prompt re-invokes discovery once with the chosen issuer, so every outcome
     (including a transport error on that second probe) is reported uniformly.
     """
@@ -575,7 +577,7 @@ configure = task(
             description = "Make this what `--remote` targets without an explicit --deployment, taking over from whatever holds it now. Without this, configuring a deployment never moves the default: it stays with Aspect Cloud until you run `aspect auth use <name>`.",
         ),
         "issuer": args.string(
-            description = "Authorization server issuer to log in against, for deployments that advertise more than one (e.g. https://auth.acme.example.com). Required when running non-interactively; on a TTY you are prompted to choose. Fails if the deployment does not advertise it.",
+            description = "Authorization server issuer to log in against, for deployments that advertise more than one (e.g. https://auth.acme.example.com). Required unless stdin and stderr are terminals, where you are prompted to choose. Fails if the deployment does not advertise it.",
         ),
         "login": args.boolean(
             default = True,

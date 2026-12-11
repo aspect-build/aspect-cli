@@ -4,6 +4,7 @@ aspect-build/aspect-cli; `--uninstall` removes it again. See the task
 description below for the flags and tools/bazel.md for what the wrapper does.
 """
 
+load("./private/lib/confirm.axl", "confirm")
 load("./private/lib/environment.axl", "detail", "error", "info")
 load(
     "./private/lib/wrapper.axl",
@@ -153,13 +154,8 @@ def _install_impl(ctx: TaskContext) -> int:
             error(ctx.std, "%s exists but is not the Aspect wrapper (missing the `%s` marker). Re-run with --yes to replace it." % (WRAPPER_SCRIPT_PATH, WRAPPER_MARKER))
             return 1
 
-        # Confirm upgrading our own wrapper unless --yes.
-        if not ctx.args.yes and ctx.std.io.stdout.is_tty:
-            ctx.std.io.stdout.write("Upgrade %s from local %s to %s? [y/N]: " % (WRAPPER_SCRIPT_PATH, local_version, target_version))
-            ctx.std.io.stdout.flush()
-            if str(ctx.std.io.stdin.read(1)).lower() != "y":
-                print("Cancelled.")
-                return 1
+        if not _consent(ctx, "upgrade %s from local %s to %s" % (WRAPPER_SCRIPT_PATH, local_version, target_version)):
+            return 1
 
     # `download` (not fs.write) sets mode 0o755 without shelling out to chmod,
     # but only on create — so remove any existing copy first, else an upgrade /
@@ -187,6 +183,19 @@ def _install_impl(ctx: TaskContext) -> int:
     _print_shell_instructions(ctx)
     return 0
 
+def _consent(ctx: TaskContext, action: str) -> bool:
+    """Whether to go ahead and `action` (a verb phrase), which replaces or
+    deletes `tools/bazel`: `--yes`, else the answer to a question when it can
+    ask ([`confirm`]), else a refusal naming `--yes`. Prints why when not."""
+    verdict = confirm.decide(has_work = True, dry_run = False, force = ctx.args.yes, can_ask = confirm.can_prompt(ctx))
+    if verdict == confirm.NEEDS_FORCE:
+        error(ctx.std, confirm.needs_force_message(action, flag = "--yes"))
+        return False
+    if verdict == confirm.ASK and not confirm.ask(ctx, action[0].upper() + action[1:] + "?"):
+        print("Cancelled.")
+        return False
+    return True
+
 def _uninstall_impl(ctx: TaskContext) -> int:
     root = find_workspace_root(ctx.std)
     if root == None:
@@ -213,13 +222,9 @@ def _uninstall_impl(ctx: TaskContext) -> int:
             print("Would remove %s." % WRAPPER_DOC_PATH)
         return 0
 
-    if not ctx.args.yes and ctx.std.io.stdout.is_tty:
-        also = " and " + WRAPPER_DOC_PATH if has_doc else ""
-        ctx.std.io.stdout.write("Remove %s%s? [y/N]: " % (WRAPPER_SCRIPT_PATH, also))
-        ctx.std.io.stdout.flush()
-        if str(ctx.std.io.stdin.read(1)).lower() != "y":
-            print("Cancelled.")
-            return 1
+    also = " and " + WRAPPER_DOC_PATH if has_doc else ""
+    if not _consent(ctx, "remove %s%s" % (WRAPPER_SCRIPT_PATH, also)):
+        return 1
 
     ctx.std.fs.remove_file(script_path)
     print("Removed %s." % WRAPPER_SCRIPT_PATH)
@@ -262,7 +267,7 @@ tools_bazel_wrapper = task(
         ),
         "yes": args.boolean(
             default = False,
-            description = "Skip the interactive confirmation prompt when upgrading an existing tools/bazel, or when removing it with --uninstall.",
+            description = "Skip the confirmation when upgrading an existing tools/bazel, or when removing it with --uninstall; required for those when stdin or stderr is not a terminal. Also replaces a tools/bazel that is not the Aspect wrapper, which is otherwise refused.",
         ),
         "uninstall": args.boolean(
             default = False,

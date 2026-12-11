@@ -4668,12 +4668,28 @@ def test_parse_dep_spec_version(tc: int) -> int:
     return tc
 
 def test_prompt_choice(tc: int) -> int:
-    """prompt_choice returns None off a TTY rather than blocking on stdin — the
-    branch that keeps `configure`/`init` safe in CI. The interactive selection
-    loop needs a real terminal and is exercised via live CI, not here."""
-    fake_ctx = struct(std = struct(io = struct(stdout = struct(is_tty = False))))
-    got = prompt_choice(fake_ctx, ["a", "b"], lambda x: x, ["Choose:"])
-    tc = test_case(tc, got == None, "prompt_choice: off-TTY returns None")
+    """prompt_choice returns None unless stdin and stderr are both terminals,
+    whatever stdout is, rather than prompting where no answer can be read or no
+    question seen; on two terminals it asks on stderr and returns the item whose
+    number was entered."""
+
+    def fake_ctx(stdin_tty, stderr_tty, stdout_tty, asked):
+        stdin = struct(is_tty = stdin_tty, read = lambda _n: "2\n")
+        stderr = struct(is_tty = stderr_tty, write = lambda s: asked.append(s), flush = lambda: None)
+        stdout = struct(is_tty = stdout_tty, write = lambda _s: fail("prompt_choice wrote to stdout"), flush = lambda: None)
+        return struct(std = struct(io = struct(stdin = stdin, stderr = stderr, stdout = stdout)))
+
+    for (stdin_tty, stderr_tty, stdout_tty, want) in [
+        (False, False, False, None),
+        (False, True, True, None),
+        (True, False, True, None),
+        (True, True, False, "b"),
+        (True, True, True, "b"),
+    ]:
+        asked = []
+        got = prompt_choice(fake_ctx(stdin_tty, stderr_tty, stdout_tty, asked), ["a", "b"], lambda x: x, ["Choose:"])
+        tc = test_case(tc, got == want, "prompt_choice: stdin tty %r, stderr tty %r, stdout tty %r -> %r (got %r)" % (stdin_tty, stderr_tty, stdout_tty, want, got))
+        tc = test_case(tc, (len(asked) > 0) == (want != None), "prompt_choice: asks on stderr only when it prompts (stdin tty %r, stderr tty %r)" % (stdin_tty, stderr_tty))
     return tc
 
 def test_gitlab_token_cache(ctx: TaskContext, tc: int, temp_dir: str) -> int:

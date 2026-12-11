@@ -9,12 +9,16 @@ Usage:
   aspect axl add gh:owner/repo          # adds latest release
   aspect axl add gh:owner/repo@latest   # same as above
   aspect axl add gh:owner/repo@v1.0.0   # adds specific version
+
+The latest release is shown and confirmed before it is added; `--yes` skips
+that, and is required for it when stdin or stderr is not a terminal.
 """
 
 load("@std//base64.axl", "base64")
 load("@std//hash.axl", "sha512")
 load("@std//theme.axl", "theme")
 load("./private/lib/ansi.axl", "ansi")
+load("./private/lib/confirm.axl", "confirm")
 load("./private/lib/environment.axl", "error")
 
 def progress_bar(current: int, total: int, width: int = 30, color: bool = True) -> str:
@@ -76,16 +80,6 @@ def clear_progress(ctx: TaskContext, num_lines: int):
         io.stdout.write(ansi.MOVE_UP + ansi.CLEAR_LINE)
     io.stdout.write("\r")
     io.stdout.flush()
-
-def confirm(ctx: TaskContext, message: str) -> bool:
-    """Ask for user confirmation. Returns True if confirmed."""
-    if not ctx.std.io.stdout.is_tty:
-        return True  # Auto-confirm in non-TTY mode
-
-    ctx.std.io.stdout.write(message + " [y/N]: ")
-    ctx.std.io.stdout.flush()
-    response = str(ctx.std.io.stdin.read(1)).lower()
-    return response == "y"
 
 def parse_dep_spec(spec: str) -> dict:
     """
@@ -410,6 +404,18 @@ def _impl(ctx: TaskContext) -> int:
                        "Use a different name with --name=<name> or remove the existing dependency first.")
         return 1
 
+    # The latest release is confirmed after its details are shown; a pinned
+    # version was chosen already. With no one to ask, refuse before fetching.
+    verdict = confirm.decide(
+        has_work = version == "latest",
+        dry_run = False,
+        force = ctx.args.yes,
+        can_ask = confirm.can_prompt(ctx),
+    )
+    if verdict == confirm.NEEDS_FORCE:
+        error(ctx.std, confirm.needs_force_message("add the latest release of " + owner + "/" + repo + " to MODULE.aspect", flag = "--yes", dry_run = False))
+        return 1
+
     # Define phases for progress display
     phases = [
         "Querying GitHub for " + ("latest release" if version == "latest" else version),
@@ -445,8 +451,7 @@ def _impl(ctx: TaskContext) -> int:
     author_login = author.get("login", "unknown")
     author_url = author.get("html_url", "")
 
-    # Confirmation (only for latest version, unless --yes flag is set)
-    if version == "latest" and not ctx.args.yes:
+    if verdict == confirm.ASK:
         color = ctx.std.io.stderr.color
         print("")
         print(ansi.style(ctx.console.icon("release") + "Release", ansi.HEADING, color))
@@ -456,7 +461,7 @@ def _impl(ctx: TaskContext) -> int:
         print(ansi.style("   Integrity ", ansi.MUTED, color) + ansi.style(integrity, ansi.MUTED, color))
         print(ansi.style("   Auto-use  ", ansi.MUTED, color) + (", ".join(auto_use_flags(auto_use)) or "nothing: it declares no tasks or features"))
         print("")
-        if not confirm(ctx, ansi.style("?", ansi.PROMPT, ctx.std.io.stdout.color) + " Add this dependency to MODULE.aspect"):
+        if not confirm.ask(ctx, "Add this dependency to MODULE.aspect?"):
             print(ansi.style("Cancelled.", ansi.MUTED, color))
             return 1
 
@@ -491,7 +496,7 @@ add = task(
         ),
         "yes": args.boolean(
             default = False,
-            description = "Add the latest release without asking to confirm it. A given tag, or output that isn't a terminal, never asks.",
+            description = "Add the latest release without asking to confirm it; a given tag never asks. Required for the latest release when stdin or stderr is not a terminal.",
         ),
     },
 )
