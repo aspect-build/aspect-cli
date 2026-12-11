@@ -190,6 +190,7 @@ async fn restores_a_format_1_archive() {
         .await
         .unwrap();
     assert_eq!(report.format, 1);
+    assert_eq!(report.counts.slices, 3);
     assert!(report.directories.bytes > 0);
 
     let skip: Vec<&str> = if is_root() { vec![] } else { vec![UNREADABLE] };

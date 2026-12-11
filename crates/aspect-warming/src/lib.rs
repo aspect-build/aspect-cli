@@ -54,5 +54,5 @@ pub mod archive;
 mod tests;
 
 pub use error::{Error, Result};
-pub use fsutil::CloneMode;
+pub use fsutil::{CloneMode, reflink_supported};
 pub use layout::WarmingLayout;
