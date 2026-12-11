@@ -64,14 +64,14 @@ Precedence is NOT the order of the resolved list. `parse_rc` hands the whole
 list to `bazelrc::options_for`, which emits the rc files first and then the
 caller's flags, each grouped into the sections the running command reads, in
 Bazel's section order. Bazel then takes the last value of a repeated option, so
-the effective order — lowest precedence first — is:
+the effective order, lowest precedence first, is:
 
     rank  bazel build        bazel test         bazel query        bazel info
     ----  -----------------  -----------------  -----------------  -----------------
       1   rc `always`        rc `always`        rc `always`        rc `always`
       2   rc `common`        rc `common`        rc `common`        rc `common`
-      3   rc `build`         rc `build`         —                  rc `build`
-      4   —                  rc `test`          rc `query`         rc `info`
+      3   rc `build`         rc `build`         -                  rc `build`
+      4   -                  rc `test`          rc `query`         rc `info`
       5   base_flags         base_flags         base_flags         base_flags
       6   task `base_flags=` task `base_flags=` task `base_flags=` task `base_flags=`
       7   --bazel-flag       --bazel-flag       --bazel-flag       --bazel-flag
@@ -79,19 +79,29 @@ the effective order — lowest precedence first — is:
       9   unscoped injected: a `--config=NAME` reference from the `build` group,
           expanded here (`common:NAME` + the running command's own `NAME`
           sections), and the `_UNSCOPED_INJECTED` repository flags
-     10   extra_flags        extra_flags        —                  extra_flags
-     11   extra_build_flags  extra_build_flags  —                  extra_build_flags
-     12   task_flags         task_flags         —                  task_flags
-     13   —                  extra_test_flags   extra_query_flags  extra_info_flags
+     10   extra_flags        extra_flags        -                  extra_flags
+     11   extra_build_flags  extra_build_flags  -                  extra_build_flags
+     12   task_flags         task_flags         -                  task_flags
+     13   -                  extra_test_flags   extra_query_flags  extra_info_flags
+     14   rc_flags hooks     rc_flags hooks     not fired          not fired
 
-Ranks 1-4 are the rc files, 5-13 the caller's flags; `—` means that command
+Ranks 1-4 are the rc files, 5-14 the caller's flags; `-` means that command
 does not read the section the entry lands in, so the entry never reaches it. A
 `--config=NAME` in one of the three per-command fields is scoped with the rest
 of its group, so it expands at rank 13 instead of rank 9.
 
+Rank 14 is what the `BazelTrait.rc_flags` hooks return once the rc is
+resolved. `build`, `test`, `lint`, `ci warming`, `cache diff` and delivery's
+first two phases pass it to the spawn as per-call flags, after the whole rc
+expansion, so a hook's flag wins over every field above it. `run`, `format`,
+`gazelle` and delivery's third phase merge it into the rc instead
+(`bazel_rc.with_flags`), as unscoped caller flags at the end of rank 9, so
+there ranks 10-13 win over it. No built-in task fires the hooks for a query or
+an info call.
+
 Two keys, in order: how specific the rc section is, then position in the
 resolved list. So the per-command field always wins over the `build`-section
-ones on its own command, and every caller flag — scoped or not — wins over the
+ones on its own command, and every caller flag, scoped or not, wins over the
 rc files. Inside the unscoped (`always`) block the user's `--bazel-flag`
 overrides `trait.base_flags`, by design. An injected flag wins over a typed one
 either way: a section-scoped entry lands in a more specific section, and a

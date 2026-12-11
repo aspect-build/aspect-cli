@@ -239,25 +239,19 @@ pub(crate) fn key(name: &str) -> Result<&'static Key, String> {
     })
 }
 
-/// The themes docs' section on a theme's icons and marks, with the worked
-/// examples. A GitHub link, as the `Console` feature's help gives one:
-/// `crate::links` holds `aspect.build/go` permalinks alone, and the docsite
-/// has no such section.
-const ICONS_AND_MARKS_DOCS: &str =
-    "https://github.com/aspect-build/aspect-cli/blob/main/docs/themes.md#icons-and-marks";
-
 /// Why `theme.icons` or `theme.marks` (`part`) is no setting, and the one
 /// way to have them that always works: a theme of the user's own in
 /// `"settings"."themes"`, selected. It names no family: whether a name is a
 /// family, a single theme or one of the user's own depends on files this
-/// message is said without ([`ICONS_AND_MARKS_DOCS`] has the worked
+/// message is said without ([`crate::links::THEME_ICONS`] has the worked
 /// examples).
 pub(crate) fn theme_only_message(part: &str) -> String {
     format!(
         "{} is part of a theme, not a setting: put \"{part}\" in a theme of your own under \
          \"settings\".\"themes\" in ~/.aspect/config.json (one that extends a theme such as \
-         \"aspect-dark\"), and select it; see {ICONS_AND_MARKS_DOCS}",
-        crate::config_json::spelled(&format!("theme.{part}"))
+         \"aspect-dark\"), and select it; see {}",
+        crate::config_json::spelled(&format!("theme.{part}")),
+        crate::links::THEME_ICONS
     )
 }
 
@@ -1242,7 +1236,7 @@ mod tests {
                      \"{part}\" in a theme of your own under \"settings\".\"themes\" in \
                      ~/.aspect/config.json (one that extends a theme such as \"aspect-dark\"), and \
                      select it; see \
-                     https://github.com/aspect-build/aspect-cli/blob/main/docs/themes.md#icons-and-marks"
+                     https://aspect.build/go/cli-theme-icons"
                 ),
                 "{name}"
             );

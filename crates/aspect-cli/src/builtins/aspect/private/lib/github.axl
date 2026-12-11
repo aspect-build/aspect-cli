@@ -1611,7 +1611,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
     On total failure returns `{files: None, unscoped: True, source: <reason>}`
     rather than raising; each caller decides what that means (format fails,
     lint fails unless every strategy in effect keeps every finding, gazelle
-    updates the whole repository).
+    runs as with `--scope=all`).
 
     Returns:
       {

@@ -75,7 +75,7 @@ token = task(
         ),
         "roles": args.string_list(
             long = "role",
-            description = "Restrict token to specific role(s). May be specified multiple times. Valid: checks.read, checks.write, statuses.read, statuses.write, prs.read, prs.write, issues.read",
+            description = "Restrict token to specific role(s). May be specified multiple times. Valid: " + ", ".join(github.VALID_ROLES),
         ),
         "profile": args.string(
             description = "Auth profile name",

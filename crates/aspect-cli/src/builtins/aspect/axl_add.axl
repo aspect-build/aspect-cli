@@ -483,8 +483,15 @@ add = task(
     implementation = _impl,
     display = "terminal",
     args = {
-        "dep_spec": args.positional(),
-        "name": args.string(),
-        "yes": args.boolean(default = False),
+        "dep_spec": args.positional(
+            description = "The dependency to add: `gh:owner/repo` for the latest release, or `gh:owner/repo@<tag>` for a given release.",
+        ),
+        "name": args.string(
+            description = "The dependency's name in MODULE.aspect. Defaults to the repository name, lowercased, with `-` turned into `_`.",
+        ),
+        "yes": args.boolean(
+            default = False,
+            description = "Add the latest release without asking to confirm it. A given tag, or output that isn't a terminal, never asks.",
+        ),
     },
 )

@@ -15,7 +15,7 @@
 │   e                    every line, errors and warnings, errors only                              │
 │ Screen                                                                                           │
 │   ^L                   redraw the screen                                                         │
-│   ← →  Tab ⇧Tab        the previous or next tab: console, failures, metrics, details, tips (or … │
+│   ← →  Tab ⇧Tab        the previous or next tab: Output, Failures, Metrics, Details, Tips (or c… │
 │   drag                 select, and copy on release; double-click a word, triple-click a line     │
 │   ⇧ ⌥ fn +drag         the terminal's own selection while the TUI has the mouse (fn in Terminal… │
 │   click                a file's link shows the file here (o: in your editor); a web link opens;… │
