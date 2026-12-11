@@ -13,9 +13,10 @@
 //!   the parse, and moves flags typed between its positionals out of their
 //!   run. `reword_namespaced_value()` rewords Clap's refusal of a
 //!   `--<namespace>:` token typed as a forwarded flag's separate value
-//!   (`--test_arg --workflows:x`) to say to attach it. `feature_flag_conflict()`, which `main` calls before
-//!   dispatching, fails a command line whose `--<name>` and `--<name>:enabled`
-//!   disagree with a clap usage error (exit 2). `dispatch()` turns parsed
+//!   (`--test_arg --workflows:x`) to say to attach it.
+//!   `feature_flag_conflict()`, which `main` calls before dispatching, fails a
+//!   command line whose `--<name>` and `--<name>:enabled` disagree with a
+//!   clap usage error (exit 2). `dispatch()` turns parsed
 //!   [`ArgMatches`] into a [`Dispatch`].
 //!   `print_feature_help()` renders `aspect feature [<name>]`, the discovery
 //!   surface for feature flags (which are hidden from each task's `--help`)
@@ -2019,9 +2020,9 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// `err` with a tip to attach the value, when the token Clap refused (the
     /// first of its name) is one in this CLI's namespaces typed as the
     /// separate value of a forwarded value flag: for `--test_arg
-    /// --workflows:x`, write `--test_arg=--workflows:x`. Clap's own tip would name the closest
-    /// declared flag (`--workflows`), which is not what was meant. Any other
-    /// error is returned unchanged.
+    /// --workflows:x`, write `--test_arg=--workflows:x`. Clap's own tip would
+    /// name the closest declared flag (`--workflows`), which is not what was
+    /// meant. Any other error is returned unchanged.
     ///
     /// `argv` is the command line as typed, before
     /// [`Cmd::route_unrecognized_flags`]; `root` is the surface it was routed
