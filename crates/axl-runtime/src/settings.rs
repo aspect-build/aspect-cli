@@ -565,19 +565,27 @@ fn with_theme_field(
 
 /// The repository's `.aspect/config.json` that `--repo` names, whether or
 /// not it may be written ([`checked_repo_write_path`]), else why there is
-/// none: the working directory is in no repository.
+/// none: the working directory is in no repository, or the root found is a
+/// home directory (`crate::config_json::repo_path`).
 pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    crate::project_root::find_aspect_root(&cwd)
-        .and_then(|_| crate::config_json::repo_path())
-        .ok_or_else(|| {
-            format!(
-                "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
-                 MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it \
-                 from inside the repository, or drop --repo",
-                cwd.display()
-            )
-        })
+    let Some(root) = crate::project_root::find_aspect_root(&cwd) else {
+        return Err(format!(
+            "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
+             MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it from \
+             inside the repository, or drop --repo",
+            cwd.display()
+        ));
+    };
+    crate::config_json::repo_path().ok_or_else(|| {
+        format!(
+            "--repo means a repository's .aspect/config.json, but the root found from {} is the \
+             home directory {}, whose .aspect/config.json is a user's own; run it from inside \
+             the repository, or drop --repo",
+            cwd.display(),
+            root.display()
+        )
+    })
 }
 
 /// Where `--repo` writes: [`repo_write_path`], else why not: no
@@ -594,18 +602,6 @@ pub(crate) fn checked_repo_write_path() -> Result<PathBuf, String> {
         }
     }
     Ok(path)
-}
-
-/// The repository's `.aspect/config.json` as its readers read it
-/// (`crate::config_json::repo_path`), left out when it is the user's own
-/// `user` (from the home directory, outside any repository).
-pub(crate) fn repo_read_path(user: Option<&Path>) -> Option<PathBuf> {
-    let same = |a: &Path, b: &Path| {
-        a == b
-            || std::fs::canonicalize(a)
-                .is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
-    };
-    crate::config_json::repo_path().filter(|repo| !user.is_some_and(|user| same(repo, user)))
 }
 
 /// What [`sources`] reads besides the files: the environment, the

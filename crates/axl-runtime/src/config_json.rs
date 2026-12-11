@@ -72,12 +72,19 @@ pub(crate) fn user_path() -> anyhow::Result<PathBuf> {
 }
 
 /// A repository's `.aspect/config.json`: under the task's resolved root, else
-/// the root found from the working directory; `None` outside a repository.
+/// the root found from the working directory; `None` outside a repository,
+/// and when that root is a home directory, whose `.aspect/config.json` is a
+/// user's own ([`crate::project_root::is_home`]): the home itself as the
+/// working directory with no marker found, a home holding a Bazel workspace
+/// file, or the account's home under a `$HOME` set elsewhere.
 pub(crate) fn repo_path() -> Option<PathBuf> {
     let root = match crate::engine::store::resolved_aspect_root() {
         Some(root) => root.to_path_buf(),
         None => crate::project_root::aspect_root_from_cwd()?,
     };
+    if crate::project_root::is_home(&root) {
+        return None;
+    }
     Some(
         root.join(crate::project_root::DOT_ASPECT_FOLDER)
             .join("config.json"),
@@ -753,7 +760,7 @@ pub(crate) fn parse_tui(value: &serde_json::Value) -> Result<TuiMode, String> {
 /// the repository's, else `Off` ([`tui_mode_in`]).
 pub fn tui_mode() -> TuiMode {
     let user = user_path().ok();
-    let repo = crate::settings::repo_read_path(user.as_deref());
+    let repo = repo_path();
     tui_mode_in(user.iter().chain(&repo).map(PathBuf::as_path))
 }
 

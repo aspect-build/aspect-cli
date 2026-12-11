@@ -10,6 +10,9 @@
 //! the one process that resolves nothing at startup: the `aspect get` credential
 //! helper, which Bazel spawns as a bare subprocess.
 //!
+//! Also whether a directory is a home ([`is_home`]), whose
+//! `.aspect/config.json` is a user's own, never a repository's.
+//!
 //! Synchronous on purpose: these are a handful of `stat`s up a path, and the
 //! credential helper runs before the CLI starts its async runtime.
 
@@ -75,6 +78,54 @@ impl HomeDir {
     fn is(&self, dir: &Path) -> bool {
         self.given.as_deref() == Some(dir) || self.resolved.as_deref() == Some(dir)
     }
+}
+
+/// Whether `dir` is a home directory: `$HOME`, or the account's own from the
+/// password database, which differs when `$HOME` is set elsewhere. Either is
+/// matched as given or with its symbolic links resolved ([`HomeDir`]). A
+/// home's `.aspect/config.json` is a user's own file, never a repository's,
+/// whatever root is found there.
+pub fn is_home(dir: &Path) -> bool {
+    is_home_in(dir, &[dirs::home_dir(), account_home()])
+}
+
+/// [`is_home`] with `homes` the home directories.
+fn is_home_in(dir: &Path, homes: &[Option<PathBuf>]) -> bool {
+    homes
+        .iter()
+        .any(|home| HomeDir::of(home.as_deref()).is(dir))
+}
+
+/// The current user's home directory from the password database, whatever
+/// `$HOME` says.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: an all-zero `passwd` is a valid value for `getpwuid_r` to fill.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is to a live local, and `buf.len()` is its size.
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut found,
+        )
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: `pw_dir` points into `buf`, NUL-terminated by `getpwuid_r`.
+    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
 }
 
 /// The Aspect project root of the current working directory, for a caller with
@@ -271,6 +322,41 @@ mod tests {
                 "home given through a link"
             );
         }
+    }
+
+    /// Each home given is a home, through a symbolic link too, and so is
+    /// none of the folders under or beside it.
+    #[test]
+    fn is_home_matches_each_home_given() {
+        let (_tmp, root) = setup(&[]);
+        let env_home = subdir(&root, "scratch");
+        let account = subdir(&root, "account");
+        let homes = [Some(env_home.clone()), Some(account.clone())];
+        assert!(is_home_in(&env_home, &homes));
+        assert!(
+            is_home_in(&account, &homes),
+            "the account's home under another $HOME"
+        );
+        assert!(!is_home_in(&subdir(&account, "plain"), &homes));
+        assert!(!is_home_in(&root, &homes));
+        assert!(!is_home_in(&env_home, &[None, None]));
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&account, &link).unwrap();
+            let physical = std::fs::canonicalize(&account).unwrap();
+            assert!(
+                is_home_in(&physical, &[None, Some(link)]),
+                "home given through a link"
+            );
+        }
+    }
+
+    /// The account's home is read from the password database.
+    #[cfg(unix)]
+    #[test]
+    fn the_account_home_is_found() {
+        assert!(account_home().is_some_and(|home| home.is_absolute()));
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.

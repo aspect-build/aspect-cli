@@ -100,8 +100,7 @@ pub struct Inputs {
     vars: BTreeMap<String, String>,
     pub home: Option<PathBuf>,
     /// The repository's `.aspect/config.json`, `None` outside a repository
-    /// or where it is the user's own
-    /// ([`crate::settings::repo_read_path`]).
+    /// ([`crate::config_json::repo_path`]).
     repo_config: Option<PathBuf>,
     system: fn() -> Option<Appearance>,
     /// Whether these are the process's own, so a resolution is the
@@ -190,11 +189,10 @@ impl Inputs {
             return Inputs::snapshot(off, |_| None, None, || None);
         }
         let home = dirs::home_dir();
-        let user = home.as_ref().map(|h| h.join(".aspect").join("config.json"));
         Inputs {
             process: true,
             learnt,
-            repo_config: crate::settings::repo_read_path(user.as_deref()),
+            repo_config: crate::config_json::repo_path(),
             ..Inputs::snapshot(
                 StreamColor::of_process(),
                 |name| std::env::var_os(name),
