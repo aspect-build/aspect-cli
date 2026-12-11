@@ -22,7 +22,7 @@ cd your-bazel-repo
 aspect test //...
 ```
 
-macOS and Linux. No Aspect account needed. `aspect` runs the `bazel` on your `PATH` (usually Bazelisk, which reads your `.bazelversion`), and plain `bazel` keeps working as before.
+macOS and Linux. No Aspect account needed. `aspect` runs the `bazel` on your `PATH` (usually Bazelisk, which reads your `.bazelversion`), and plain `bazel` is unchanged.
 
 The script installs the `aspect` launcher to `/usr/local/bin` (it asks for `sudo`). The launcher fetches the CLI version your repository pins, or the latest release, the first time you run it. Then:
 
@@ -45,20 +45,20 @@ The [quickstart](https://aspect.build/docs/quickstart) goes from install to a co
 - **Builds you can read.** Bazel's console with paths shortened, repeated warnings collapsed and a failure summary at the end. File paths open in your editor, and Bazel's raw log is always kept. [Bazel console](https://aspect.build/go/cli-console)
 - **A terminal UI, and every past run.** `--tui` shows a build as it runs. `aspect history` lists past runs, prints any run's failures and logs, and reopens it in the terminal UI. [Terminal UI](https://aspect.build/go/cli-tui)
 - **Results on your pull request.** On CI, each `aspect <task>` adds a Buildkite annotation, a GitHub check run or a GitLab commit status, and one pull request comment sums up the whole pipeline. It retries transient Bazel failures and uploads logs to your CI's artifact storage. [Status surfaces](https://aspect.build/docs/cli/guides/status-surfaces)
-- **The CI checks you'd otherwise script.** `aspect lint` fails only on errors in the lines a change touched. `aspect format` and `aspect gazelle` fix files locally and fail CI when they drift. `aspect delivery` deploys only the targets whose outputs changed since their last delivery. [Commands](https://aspect.build/docs/cli/tasks)
+- **The CI checks you'd otherwise script.** `aspect lint`, by default, fails only on errors in the code a change touched. `aspect format` and `aspect gazelle` fix files locally and fail CI when they drift. `aspect delivery` deploys only the targets whose outputs changed since their last delivery. [Commands](https://aspect.build/docs/cli/tasks)
 - **Watch mode.** `--watch` on `build`, `test`, `run` and `gazelle` reruns as you edit, and `aspect run --watch` speaks the ibazel protocol for live reload. [Watch mode](https://aspect.build/docs/cli/tasks/build_test#watch-mode)
 - **Your own commands in Starlark.** Drop a `.axl` file in `.aspect/` and `aspect <name>` is a command, with typed flags and `--help`. Tasks run Bazel, read its build events, run processes and hook into the built-in commands. [Write a task](https://aspect.build/docs/cli/guides/basic)
 - **Built for coding agents too.** `aspect describe` prints every command and flag as JSON, `aspect worktree` gives each agent its own checkout with a warm Bazel output base, and on Aspect Workflows `aspect mcp` serves build results over MCP. [Scripts and agents](https://aspect.build/docs/cli/guides/agents)
 
 ## Commands
 
-Most commands work in any Bazel workspace with no setup. `lint`, `format`, `gazelle` and `delivery` point at a tool in your repository (linters, a formatter, Gazelle, the targets you deliver), and each one's page shows how to wire it up.
+Most commands work in any Bazel workspace with no setup. `lint`, `format`, `gazelle` and `delivery` need something in your repository (linters, a formatter, Gazelle, the targets you deliver), and each one's page shows how to wire it up.
 
 | Command | What it does |
 |---|---|
 | [`aspect build`, `aspect test`](https://aspect.build/docs/cli/tasks/build_test) | Build and test, with retries, the failure summary, coverage and `--watch` |
 | [`aspect run`](https://aspect.build/docs/cli/tasks/run) | Build and run a binary, with `--watch` |
-| [`aspect lint`](https://aspect.build/docs/cli/tasks/lint) | Run [rules_lint](https://registry.bazel.build/modules/aspect_rules_lint) linters and fail only on errors in changed lines |
+| [`aspect lint`](https://aspect.build/docs/cli/tasks/lint) | Run [rules_lint](https://registry.bazel.build/modules/aspect_rules_lint) linters and by default fail only on errors in changed code |
 | [`aspect format`](https://aspect.build/docs/cli/tasks/format) | Run your formatter on the files you changed |
 | [`aspect gazelle`](https://aspect.build/docs/cli/tasks/gazelle) | Generate and update BUILD files |
 | [`aspect delivery`](https://aspect.build/docs/cli/tasks/delivery) | Deliver the targets whose outputs changed since their last delivery |
@@ -125,7 +125,7 @@ Each task reports back to the pull request. One comment sums up the pipeline, wi
 
 ![A pull request comment listing five Aspect tasks, two failed, with the command to reproduce the lint failure](docs/images/readme-pr-comment.png)
 
-Buildkite annotations need nothing extra. GitHub check runs and GitLab commit statuses need an Aspect API token, or a GitHub or GitLab token of your own. The one pipeline-wide comment needs the Aspect API token, which also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs these pipelines on every commit; see its [GitHub Actions runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
+Buildkite annotations need nothing extra. GitHub check runs, GitLab commit statuses and the pull request comment need the Aspect GitHub or GitLab App and an Aspect API token, or a GitHub or GitLab token of your own. The Aspect API token also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs these pipelines on every commit; see its [GitHub Actions runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
 
 The CLI works on its own with any Bazel repository and any CI. [Aspect Workflows](https://aspect.build/docs/aspect-workflows) adds managed Bazel CI runners, in your AWS or GCP account or hosted by Aspect, with a remote cache, remote build execution and a web UI for every build.
 
