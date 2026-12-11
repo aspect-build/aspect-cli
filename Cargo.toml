@@ -16,7 +16,7 @@ repository = "https://github.com/aspect-build/aspect-cli"
 license = "Apache 2"
 edition = "2024"
 readme = "README.md"
-rust-version = "1.88.0"
+rust-version = "1.100.0"
 
 # Crates `cargo patch-crate` patches from patches/<crate>+<version>.patch into
 # target/patch/; .cargo/config.toml points cargo there. Bazel applies the same

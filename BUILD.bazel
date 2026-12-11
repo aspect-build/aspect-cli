@@ -28,6 +28,15 @@ exports_files(
 )
 
 exports_files(
+    [
+        "Cargo.toml",
+        "MODULE.bazel",
+        "rust-toolchain.toml",
+    ],
+    visibility = ["//bazel/rust:__pkg__"],
+)
+
+exports_files(
     ["MODULE.aspect"],
     visibility = ["//crates/aspect-cli:__pkg__"],
 )
