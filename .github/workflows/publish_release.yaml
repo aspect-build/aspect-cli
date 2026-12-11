@@ -30,6 +30,18 @@ jobs:
     needs: build_release_artifacts
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Need the history and tags to find the previous release
+          fetch-depth: 0
+      # Left to itself, GitHub can pick a weekly `<year>.<week>` tag as the
+      # base, and the notes then miss the PRs since the last release. The base
+      # is the last release before this tag, never a `-pre` tag.
+      - name: Find the previous release tag
+        id: previous
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v202*' --exclude '*-pre' "${TAG}^" || true)
+          echo "Previous release: ${tag:-none found, GitHub chooses}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -50,6 +62,7 @@ jobs:
           make_latest: ${{ env.PRERELEASE == 'true' && 'false' || 'true' }}
           # Use GH feature to populate the changelog automatically
           generate_release_notes: true
+          previous_tag: ${{ steps.previous.outputs.tag }}
           body_path: release_notes.txt
           files: |
             assets/*
