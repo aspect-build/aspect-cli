@@ -23,6 +23,11 @@ use std::process::Output;
 /// `main` on a warm laptop, more on a loaded CI machine.
 const CRASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+#[cfg(target_os = "macos")]
+const RESOLVE_COMMAND: &str = "atos -o aspect-cli <offset>";
+#[cfg(not(target_os = "macos"))]
+const RESOLVE_COMMAND: &str = "addr2line -fe aspect-cli <offset>";
+
 fn run_with_trigger(kind: &str, extra_env: &[(&str, &str)]) -> Output {
     let mut cmd = common::aspect_command();
     cmd.env("ASPECT_INTERNAL_TEST_CRASH", kind);
@@ -39,13 +44,9 @@ fn assert_reported(out: &Output, signal_label: &str, signal: libc::c_int) {
         stderr.contains(&format!("fatal signal: {signal_label}")),
         "missing signal line in stderr: {stderr}"
     );
-    // The fault site must be reported. `crash pc` is populated from the
-    // ucontext on Linux (the reliable address where unwinding truncates on
-    // static-musl); elsewhere the raw frame walk supplies the addresses. Either
-    // way, at least one `0x…` instruction pointer must reach stderr — that is
-    // the part that previously faulted and printed nothing inside the handler.
+    // The fault site must be reported, with the command that resolves it.
     assert!(
-        stderr.contains("crash pc:") && stderr.contains("addr2line -fe aspect-cli"),
+        stderr.contains("crash pc:") && stderr.contains(RESOLVE_COMMAND),
         "missing crash-site report in stderr: {stderr}"
     );
     // Code addresses print as `<runtime> (+<static offset>)`; at least one
@@ -94,6 +95,35 @@ fn stack_overflow_on_spawned_thread_is_reported() {
     assert!(
         stderr.contains("fatal signal:") && stderr.contains(" (+0x"),
         "stack-overflow crash produced no backtrace: {stderr}"
+    );
+}
+
+/// The static offset of the crash pc, from its `<runtime> (+<static offset>)`
+/// line.
+fn crash_pc_offset(stderr: &str) -> Option<&str> {
+    let line = stderr.lines().find(|l| l.starts_with("crash pc: "))?;
+    Some(line.split_once(" (+")?.1.strip_suffix(')')?)
+}
+
+/// The crash pc must be read from the signal context, and its offset must be
+/// the binary's own address, not a runtime one: two runs crash at the same
+/// instruction, so with the load bias removed they print the same offset
+/// wherever ASLR put the binary each time.
+#[test]
+fn crash_pc_offset_is_the_same_in_every_run() {
+    let first = run_with_trigger("segv", &[]);
+    let second = run_with_trigger("segv", &[]);
+    let first = String::from_utf8_lossy(&first.stderr);
+    let second = String::from_utf8_lossy(&second.stderr);
+    let offset = crash_pc_offset(&first);
+    assert!(
+        offset.is_some_and(|o| o != "0x0"),
+        "crash pc was not read from the signal context: {first}"
+    );
+    assert_eq!(
+        offset,
+        crash_pc_offset(&second),
+        "crash pc offsets differ between runs:\n{first}\n---\n{second}"
     );
 }
 
