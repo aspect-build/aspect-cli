@@ -26,7 +26,7 @@ Usage:
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
-load("@aspect//bazel/rc.axl", "flags_and_origins")
+load("@aspect//bazel/rc.axl", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
@@ -914,15 +914,18 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     for hook in lint_trait.lint_start:
         hook(ctx, start_info)
 
-    # Output groups for hooks a `lint_start` hook registered.
+    # Output groups for hooks a `lint_start` hook registered, added to the
+    # task's base flags as if known at setup, so the user's flags still win.
     late_flags = []
     if not fix_produce and lint_trait.lint_patch:
         fix_produce = True
         late_flags.extend(patch_flags)
     if not machine_output and lint_trait.lint_report:
         late_flags.append("--output_groups=rules_lint_machine")
-    build_flags = build_flags + late_flags
-    build_flag_origins = build_flag_origins + ["call_flags"] * len(late_flags)
+    if late_flags:
+        base_flags.extend(late_flags)
+        rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True)
+        ctx.bazel.use_rc(rc)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))

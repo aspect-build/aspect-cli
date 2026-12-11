@@ -72,9 +72,10 @@ struct Run {
     argv: String,
 }
 
-/// `aspect lint --strategy=hard //...` on GitLab merge request 1, in a
-/// directory holding `MODULE.bazel` and `MODULE.aspect`, with `extra_env`.
-fn lint_on_a_merge_request(extra_env: &[(&str, &str)]) -> Run {
+/// `aspect lint --strategy=hard <extra_args> //...` on GitLab merge request
+/// 1, in a directory holding `MODULE.bazel` and `MODULE.aspect`, with
+/// `extra_env`.
+fn lint_on_a_merge_request(extra_args: &[&str], extra_env: &[(&str, &str)]) -> Run {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path();
     let repo = root.join("repo");
@@ -95,7 +96,9 @@ fn lint_on_a_merge_request(extra_env: &[(&str, &str)]) -> Run {
     let path = |rel: &str| root.join(rel).to_string_lossy().into_owned();
     let env: HashMap<String, String> = base_env();
     let out = common::aspect_command()
-        .args(["lint", "--strategy=hard", "//..."])
+        .args(["lint", "--strategy=hard"])
+        .args(extra_args)
+        .arg("//...")
         .current_dir(&repo)
         .env_clear()
         .envs(env)
@@ -137,7 +140,7 @@ fn build_flags(run: &Run) -> Vec<String> {
 
 #[test]
 fn a_merge_request_without_credentials_asks_for_no_patches() {
-    let run = lint_on_a_merge_request(&[]);
+    let run = lint_on_a_merge_request(&[], &[]);
     assert!(
         run.stderr
             .contains("GitLab lint comments: Authentication failed"),
@@ -149,13 +152,20 @@ fn a_merge_request_without_credentials_asks_for_no_patches() {
     assert!(!flags.iter().any(|f| f == FIX_FLAG), "{flags:?}");
 }
 
+/// The credentials and API base of a run that can post, against a fake
+/// GitLab API.
+fn can_post(api: &str) -> [(&'static str, String); 2] {
+    [
+        ("ASPECT_GITLAB_TOKEN", "fixture-token".to_owned()),
+        ("ASPECT_GITLAB_API_URL", api.to_owned()),
+    ]
+}
+
 #[test]
 fn a_merge_request_it_can_post_to_asks_for_patches() {
-    let api = fake_gitlab();
-    let run = lint_on_a_merge_request(&[
-        ("ASPECT_GITLAB_TOKEN", "fixture-token"),
-        ("ASPECT_GITLAB_API_URL", &api),
-    ]);
+    let env = can_post(&fake_gitlab());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = lint_on_a_merge_request(&[], &env);
     let flags = build_flags(&run);
     assert!(
         flags.iter().any(|f| f == PATCH_GROUP),
@@ -167,4 +177,20 @@ fn a_merge_request_it_can_post_to_asks_for_patches() {
         "{flags:?}\n{}",
         run.stderr
     );
+}
+
+#[test]
+fn the_users_fix_flag_outranks_the_one_it_asks_for() {
+    let env = can_post(&fake_gitlab());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let user_fix = format!("{FIX_FLAG}=false");
+    let run = lint_on_a_merge_request(&[&user_fix], &env);
+    let flags = build_flags(&run);
+    assert!(
+        flags.iter().any(|f| f == PATCH_GROUP),
+        "{flags:?}\n{}",
+        run.stderr
+    );
+    let last_fix = flags.iter().rev().find(|f| f.starts_with(FIX_FLAG));
+    assert_eq!(last_fix, Some(&user_fix), "{flags:?}\n{}", run.stderr);
 }
