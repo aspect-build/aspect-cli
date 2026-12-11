@@ -10,9 +10,10 @@
 //! Coverage is per `ctx.bazel.build` / `.test` / `.run_all` / `.run` site, not
 //! per file, because the tasks that drive Bazel more than once are exactly the
 //! ones where a missing handle hides: a hook watching `aspect delivery` hears
-//! about three invocations, and a per-file rule is satisfied by the first. A spawn that
-//! deliberately carries no handle is named in `DEVIATIONS`, which records that
-//! file's whole shape — spawn sites, handles, pumps — beside the reason.
+//! about three invocations, and a per-file rule is satisfied by the first. A
+//! spawn that deliberately carries no handle is named in `DEVIATIONS`, which
+//! records that file's whole shape — spawn sites, handles, pumps — beside the
+//! reason.
 //! `sites` and `opens` are asserted for every row, so a stale entry fails rather
 //! than lingering; `pumps` is only reached when the file opens a handle at all,
 //! which leaves it recorded but unchecked on the two rows with `opens: 0`.
@@ -209,7 +210,8 @@ fn closes(source: &str) -> Vec<usize> {
 /// not what `close` has to precede. Prose names these calls too, so only a
 /// statement's code counts, before any `#` comment and on a line outside a
 /// docstring: the docstring of the drain itself explains the ordering. The
-/// wait may sit anywhere in the statement, as in `runs.wait().code`.
+/// wait may sit anywhere in the statement, as in `runs.wait().code`, but not
+/// inside a string literal, such as a flag's description.
 fn handle_waits(source: &str) -> Vec<usize> {
     statement_lines(source)
         .into_iter()
@@ -217,7 +219,11 @@ fn handle_waits(source: &str) -> Vec<usize> {
             let t = code(line);
             ["build", "handle", "runs"].iter().any(|receiver| {
                 t.match_indices(&format!("{receiver}.wait("))
-                    .any(|(at, _)| !t[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                    .any(|(at, _)| {
+                        let before = &t[..at];
+                        !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                            && before.matches('"').count() % 2 == 0
+                    })
             })
         })
         .map(|(n, _)| n)
@@ -564,12 +570,13 @@ fn finish_runs_handle_reads_xl_by_keyword_or_third_position() {
 }
 
 /// Only a statement that waits on a `build`, `handle` or `runs` counts as a
-/// wait, before any comment and outside a docstring.
+/// wait, before any comment and outside a docstring or string literal.
 #[test]
 fn only_a_statement_waiting_on_the_build_counts_as_a_wait() {
     let source = "def f():\n    \"\"\"Then:\n\n    runs.wait()\n    \"\"\"\n    \
                   runs.wait()  # early\n    status = build.wait()\n    phase_runs.wait()\n    \
-                  # runs.wait()\n    sink.wait()\n    code = runs.wait().code\n";
+                  # runs.wait()\n    sink.wait()\n    code = runs.wait().code\n    \
+                  description = \"Ends before `build.wait()` returns.\",\n";
     assert_eq!(handle_waits(source), [6, 7, 11]);
 }
 
