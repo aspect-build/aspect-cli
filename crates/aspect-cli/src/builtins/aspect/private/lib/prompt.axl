@@ -1,9 +1,17 @@
-"""Interactive terminal prompts shared across tasks."""
+"""Interactive terminal prompts shared across tasks.
+
+Every prompt in the builtins follows one rule: the question goes to stderr and
+the answer is read from stdin, so a task asks only when both are terminals
+([`can_prompt`]). Stdout stays free for what a task prints for a machine or a
+file, and `aspect init > log` still asks the person at the terminal, while a
+run with no one to answer (stdin from a pipe, `/dev/null`, CI or a coding agent)
+is never asked.
+"""
 
 def can_prompt(ctx):
-    """Whether a prompt can be shown and answered: stdin and stdout are both
-    terminals. The prompt is written to stdout and its answer read from stdin."""
-    return ctx.std.io.stdin.is_tty and ctx.std.io.stdout.is_tty
+    """Whether a prompt can be shown and answered: stdin and stderr are both
+    terminals."""
+    return ctx.std.io.stdin.is_tty and ctx.std.io.stderr.is_tty
 
 def prompt_choice(ctx, items, label, header):
     """Prompt the user to pick one of `items` by number, re-prompting on bad input.
@@ -16,13 +24,14 @@ def prompt_choice(ctx, items, label, header):
     """
     if not can_prompt(ctx):
         return None
+    err = ctx.std.io.stderr
     for line in header:
-        ctx.std.io.stdout.write(line + "\n")
+        err.write(line + "\n")
     for i, item in enumerate(items):
-        ctx.std.io.stdout.write("  {}. {}\n".format(i + 1, label(item)))
+        err.write("  {}. {}\n".format(i + 1, label(item)))
     for _attempt in range(len(items) + 100):
-        ctx.std.io.stdout.write("Enter a number [1-{}]: ".format(len(items)))
-        ctx.std.io.stdout.flush()
+        err.write("Enter a number [1-{}]: ".format(len(items)))
+        err.flush()
         raw = str(ctx.std.io.stdin.read(16)).strip()
         if raw.isdigit():
             idx = int(raw) - 1

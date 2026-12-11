@@ -226,7 +226,7 @@ def _runnable(ctx: TaskContext, command: str) -> str:
     caller hands them a command that cannot work. The tty is known here, so the
     suggestion accounts for it rather than the caller discovering it.
     """
-    return command if ctx.std.io.stdin.is_tty else command + " --force"
+    return command if confirm.can_prompt(ctx) else command + " --force"
 
 def _refuse(
         ctx: TaskContext,
@@ -4670,7 +4670,7 @@ def _prune_impl(ctx: TaskContext) -> int | TaskConclusion:
         has_work = len(victims) > 0,
         dry_run = ctx.args.dry_run,
         force = ctx.args.force != _FORCE_OFF,
-        is_tty = ctx.std.io.stdin.is_tty,
+        can_ask = confirm.can_prompt(ctx),
     )
     if verdict == confirm.NEEDS_FORCE:
         return _refuse(ctx, "needs_force", confirm.needs_force_message(doomed))
@@ -5450,7 +5450,7 @@ prune = task(
             default = _FORCE_OFF,
             values = [_FORCE_OFF, _FORCE_DIRTY, _FORCE_ALL],
             bare = _FORCE_DIRTY,
-            description = "Delete without asking. `true` — which bare --force means — is required when stdin is not a terminal, so a script or an agent has to opt in rather than have a prompt answered for it. `all` also deletes a named slot whose checkout holds work — uncommitted changes, commits only its HEAD reaches, a checkout git cannot read — which is otherwise refused with it listed, and a named stranded slot whose lease's process was never captured.",
+            description = "Delete without asking. `true` — which bare --force means — is required when stdin or stderr is not a terminal, so a script or an agent has to opt in rather than have a prompt answered for it. `all` also deletes a named slot whose checkout holds work — uncommitted changes, commits only its HEAD reaches, a checkout git cannot read — which is otherwise refused with it listed, and a named stranded slot whose lease's process was never captured.",
         ),
     } | _IDENTITY_ARGS | _OUTPUT_ARG,
 )

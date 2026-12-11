@@ -61,8 +61,20 @@ pub fn openpty_cloexec() -> (OwnedFd, OwnedFd) {
 /// reads end of file. Fails after 120s, its session and every process under
 /// it killed.
 #[allow(dead_code)]
-pub fn run(mut cmd: Command, size: (u16, u16)) -> (ExitStatus, String) {
+pub fn run(cmd: Command, size: (u16, u16)) -> (ExitStatus, String) {
+    run_answering(cmd, size, None)
+}
+
+/// [`run`], typing `answer.1` at the pty once what the command wrote holds
+/// `answer.0` (a prompt), as a person answering it would.
+#[allow(dead_code)]
+pub fn run_answering(
+    mut cmd: Command,
+    size: (u16, u16),
+    mut answer: Option<(&str, &str)>,
+) -> (ExitStatus, String) {
     use std::io::Read;
+    use std::io::Write;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc::RecvTimeoutError;
 
@@ -99,6 +111,7 @@ pub fn run(mut cmd: Command, size: (u16, u16)) -> (ExitStatus, String) {
     drop(cmd);
     drop(slave);
     let (send, chunks) = std::sync::mpsc::channel();
+    let mut keyboard = std::fs::File::from(master.try_clone().expect("dup"));
     let mut screen = std::fs::File::from(master);
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -110,7 +123,17 @@ pub fn run(mut cmd: Command, size: (u16, u16)) -> (ExitStatus, String) {
     let mut raw = Vec::new();
     loop {
         match chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(chunk) => raw.extend(chunk),
+            Ok(chunk) => {
+                raw.extend(chunk);
+                if let Some((prompt, typed)) = answer
+                    && String::from_utf8_lossy(&raw).contains(prompt)
+                {
+                    keyboard
+                        .write_all(typed.as_bytes())
+                        .expect("type the answer");
+                    answer = None;
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 for pid in crate::common::descendants(child.id()) {

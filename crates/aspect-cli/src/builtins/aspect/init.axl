@@ -2,9 +2,9 @@
 
 The sole positional argument is the project name, which doubles as the output
 directory: a bare name scaffolds into a new subdirectory of that name, and "."
-targets the current directory. On a TTY the argument may be omitted to prompt
-for it interactively; off a TTY it is required (so the command never silently
-scaffolds into the current directory).
+targets the current directory. When it can ask (stdin and stderr are terminals)
+the argument may be omitted to prompt for it; otherwise it is required (so the
+command never silently scaffolds into the current directory).
 
 The renderer (lib/init_render.axl) ships with the CLI as generic, template-agnostic code.
 Everything template-specific — the presets and the file-inclusion rules — is
@@ -94,7 +94,7 @@ def _prompt_preset(ctx, names):
     [`prompt_choice`] re-prompts on bad input; None means no prompt or exhausted.
     """
     if not can_prompt(ctx):
-        print("No --preset given and stdin or stdout is not a terminal; pass --preset=<name>.")
+        print("No --preset given and stdin or stderr is not a terminal; pass --preset=<name>.")
         return None
     return prompt_choice(ctx, names, lambda name: name, ["Choose a preset:"])
 
@@ -112,15 +112,15 @@ def project_name(arg_name, out_dir):
     return name.replace("-", "_")
 
 def _prompt_project(ctx):
-    """Prompt for the project name on a TTY, returning the entered string.
+    """Prompt for the project name on stderr, returning the entered string.
 
     The entered name doubles as the output directory: a bare name scaffolds into
     a new subdirectory of that name; "." targets the current directory. Returns
     None on empty input rather than silently defaulting to the current directory
     — _resolve_target turns that into a clean message and a non-zero exit.
     """
-    ctx.std.io.stdout.write("Project name (or '.' for the current directory): ")
-    ctx.std.io.stdout.flush()
+    ctx.std.io.stderr.write("Project name (or '.' for the current directory): ")
+    ctx.std.io.stderr.flush()
     raw = str(ctx.std.io.stdin.read(256)).strip()
     return raw or None
 
@@ -268,7 +268,7 @@ init = task(
     implementation = _impl,
     display = "terminal",
     args = {
-        "directory": args.positional(minimum = 0, maximum = 1, description = "Project name, which is also the output directory. Use '.' to scaffold into the current directory. Required off a TTY; prompts interactively when omitted."),
+        "directory": args.positional(minimum = 0, maximum = 1, description = "Project name, which is also the output directory. Use '.' to scaffold into the current directory. Prompted for when omitted and stdin and stderr are terminals; required otherwise."),
         "preset": args.string(default = "", description = "Preset to scaffold (prompts if omitted)."),
         "name": args.string(default = "", description = "Project name (defaults to the directory name)."),
         "template": args.string(default = _DEFAULT_TEMPLATE, description = "Template source as '<scheme>:<value>': 'github:<owner>/<repo>' (default 'github:aspect-build/aspect-workflows-template'), or 'file:<dir>'/'file://<dir>' for a local checkout."),

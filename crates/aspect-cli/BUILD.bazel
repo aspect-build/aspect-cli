@@ -327,9 +327,9 @@ rust_test(
 )
 
 rust_test(
-    name = "init_prompt_test",
-    srcs = ["tests/init_prompt.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
-    crate_root = "tests/init_prompt.rs",
+    name = "prompts_test",
+    srcs = ["tests/prompts.rs"] + INTEGRATION_TEST_COMMON_SRCS + PTY_SRCS,
+    crate_root = "tests/prompts.rs",
     data = [":aspect-cli"],
     env = {
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",

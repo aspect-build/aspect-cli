@@ -785,14 +785,14 @@ def _action(plan, everything: bool, sized: bool = False) -> str:
         parts.append(part)
     return " and ".join(parts)
 
-def _decide(plan, everything: bool, dry_run: bool, force: bool, is_tty: bool) -> tuple:
+def _decide(plan, everything: bool, dry_run: bool, force: bool, can_ask: bool) -> tuple:
     """`(verdict, refusal)`: `confirm.decide` for `plan`, and the conclusion to
     return for `NEEDS_FORCE`, else None."""
     verdict = confirm.decide(
         has_work = len(plan.removals) + len(plan.stale) + len(plan.consoles) + len(plan.workspaces) > 0,
         dry_run = dry_run,
         force = force,
-        is_tty = is_tty,
+        can_ask = can_ask,
     )
     if verdict == confirm.NEEDS_FORCE:
         return (verdict, TaskConclusion(exit_code = 1, message = confirm.needs_force_message(_action(plan, everything))))
@@ -879,7 +879,7 @@ def _gc_impl(ctx: TaskContext) -> int | TaskConclusion:
     _print_plan(streaming, plan, policy, now_us, ctx.std.env.home_dir(), everything)
     reclaimable = _removal_kb(plan) + _stale_kb(plan) + _extra_kb(plan)
 
-    verdict, refusal = _decide(plan, everything, ctx.args.dry_run, ctx.args.force, ctx.std.io.stdin.is_tty)
+    verdict, refusal = _decide(plan, everything, ctx.args.dry_run, ctx.args.force, confirm.can_prompt(ctx))
     if refusal:
         return refusal
 
@@ -964,7 +964,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "force": args.boolean(
             default = False,
-            description = "Delete without asking. Required when stdin is not a terminal, since there is nobody to confirm with — a `gc` running from CI or cron has to say that it deletes.",
+            description = "Delete without asking. Required when stdin or stderr is not a terminal, since there is nobody to confirm with — a `gc` running from CI or cron has to say that it deletes.",
         ),
         "output": args.string(
             default = "text",

@@ -67,6 +67,17 @@ def _test_the_refusal_names_both_ways_out(ctx):
         if expected not in message:
             fail("refusal does not mention %r: %s" % (expected, message))
 
+def _test_the_refusal_names_the_tasks_own_flag(ctx):
+    """A task whose consent flag is `--yes` and that has no `--dry-run` must not
+    send the reader to flags it lacks."""
+    message = confirm.needs_force_message("add x to MODULE.aspect", flag = "--yes", dry_run = False)
+    for expected in ["add x to MODULE.aspect", "Pass --yes to proceed."]:
+        if expected not in message:
+            fail("refusal does not mention %r: %s" % (expected, message))
+    for absent in ["--force", "--dry-run"]:
+        if absent in message:
+            fail("refusal mentions %r: %s" % (absent, message))
+
 _UNIT_TESTS = [
     _test_nothing_to_do_is_never_a_prompt,
     _test_dry_run_wins_over_force,
@@ -74,6 +85,7 @@ _UNIT_TESTS = [
     _test_a_terminal_gets_asked_and_a_pipe_gets_refused,
     _test_only_a_deliberate_y_consents,
     _test_the_refusal_names_both_ways_out,
+    _test_the_refusal_names_the_tasks_own_flag,
 ]
 
 def _impl(ctx):
