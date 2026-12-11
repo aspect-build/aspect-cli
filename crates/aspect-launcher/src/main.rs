@@ -13,7 +13,6 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command as UnixCommand;
 use std::process::ExitCode;
-use std::str::FromStr;
 
 use aspect_telemetry::{
     BZLARCH, GOOS, LLVM_TRIPLE, cargo_pkg_short_version, do_not_track, send_telemetry,
@@ -29,7 +28,7 @@ use tokio::runtime;
 use tokio::task::{self, JoinHandle};
 
 use crate::cache::AspectCache;
-use crate::config::{ToolSource, ToolSpec, autoconf};
+use crate::config::{HttpHeaders, ToolSource, ToolSpec, autoconf};
 
 /// Replace `{var}` placeholders in a string with platform values.
 /// Supported variables: version, os, arch, target.
@@ -182,25 +181,50 @@ async fn _download_into_cache(
     req: Request,
     download_msg: &str,
 ) -> Result<()> {
-    // Stream to a tempfile
-    let tmp_file = cache_entry.with_extension("tmp");
-    let tmpf = File::create(&tmp_file)
-        .into_diagnostic()
-        .context("failed to create temporary file")?;
-
-    let metadata = fs::metadata(&tmp_file).into_diagnostic()?;
-    let mut permissions = metadata.permissions();
-    let new_mode = 0o755;
-    permissions.set_mode(new_mode);
-    fs::set_permissions(&tmp_file, permissions).into_diagnostic()?;
-
-    let mut tmp_writer = tokio::fs::File::from(tmpf);
     let response = client
         .execute(req)
         .await
         .into_diagnostic()?
         .error_for_status()
         .into_diagnostic()?;
+    save_response(cache_entry, response, download_msg).await
+}
+
+/// Stream `response`'s body into the cache at `cache_entry`, through a
+/// temporary file so an interrupted download never leaves a partial entry.
+/// The temporary file is removed when the download fails.
+async fn save_response(
+    cache_entry: &PathBuf,
+    response: reqwest::Response,
+    download_msg: &str,
+) -> Result<()> {
+    let tmp_file = cache_entry.with_extension("tmp");
+    let saved = stream_into_cache(&tmp_file, cache_entry, response, download_msg).await;
+    if saved.is_err() {
+        let _ = tokio::fs::remove_file(&tmp_file).await;
+    }
+    saved
+}
+
+/// The body of [`save_response`]: write `response` to `tmp_file`, check its
+/// length, then move it to `cache_entry`.
+async fn stream_into_cache(
+    tmp_file: &PathBuf,
+    cache_entry: &PathBuf,
+    response: reqwest::Response,
+    download_msg: &str,
+) -> Result<()> {
+    let tmpf = File::create(tmp_file)
+        .into_diagnostic()
+        .context("failed to create temporary file")?;
+
+    let metadata = fs::metadata(tmp_file).into_diagnostic()?;
+    let mut permissions = metadata.permissions();
+    let new_mode = 0o755;
+    permissions.set_mode(new_mode);
+    fs::set_permissions(tmp_file, permissions).into_diagnostic()?;
+
+    let mut tmp_writer = tokio::fs::File::from(tmpf);
 
     eprintln!("{}", download_msg);
 
@@ -275,14 +299,12 @@ async fn _download_into_cache(
     // instead of caching and punting to an empty binary. GitHub's release CDN
     // can briefly serve an empty 200 for an asset that isn't fully propagated.
     if downloaded == 0 {
-        let _ = tokio::fs::remove_file(&tmp_file).await;
         return Err(miette::miette!(
             "downloaded an empty file (0 bytes): refusing to cache it"
         ));
     }
     if let Some(total) = total_size {
         if downloaded != total {
-            let _ = tokio::fs::remove_file(&tmp_file).await;
             return Err(miette::miette!(
                 "download truncated: got {downloaded} bytes, expected {total}"
             ));
@@ -290,7 +312,7 @@ async fn _download_into_cache(
     }
 
     // And move it into the cache
-    tokio::fs::rename(&tmp_file, &cache_entry)
+    tokio::fs::rename(tmp_file, cache_entry)
         .await
         .into_diagnostic()
         .context("failed to move tool")?;
@@ -337,16 +359,19 @@ async fn download_with_retries(
 /// cache entry without a request.
 ///
 /// The outer `Result` is a local failure that aborts provisioning entirely (an
-/// unusable cache directory, a malformed request); the inner one is a download
-/// failure the caller can attribute to this URL and recover from by trying
-/// another source.
+/// unusable cache directory); the inner one is a failure the caller can
+/// attribute to this URL and recover from by trying another source, such as
+/// a failed download or a header whose environment variable is unset.
+///
+/// `client` follows no redirects: the headers stay within `url`'s origin
+/// because [`get_following_redirects`] follows them here.
 async fn http_fetch(
-    client: &Client,
+    client: &HttpSourceClient,
     cache: &AspectCache,
     tool_name: &str,
     url: &str,
-    headers: &HashMap<String, String>,
-) -> Result<Result<PathBuf, Report>> {
+    headers: &HttpHeaders,
+) -> Result<Result<PathBuf, HttpSourceFailure>> {
     let dest = cache.tool_path(tool_name, url);
     if dest.exists() {
         if debug_mode() {
@@ -354,19 +379,135 @@ async fn http_fetch(
         }
         return Ok(Ok(dest));
     }
+    let headers = match headers.resolve(|name| env::var_os(name)) {
+        Ok(headers) => headers,
+        Err(e) => {
+            if debug_mode() {
+                eprintln!("{tool_name} skipping {url:?}: {e}");
+            }
+            return Ok(Err(HttpSourceFailure::Headers(e)));
+        }
+    };
     fs::create_dir_all(dest.parent().unwrap()).into_diagnostic()?;
     if debug_mode() {
         eprintln!("{tool_name} downloading {url:?} to {dest:?}");
     }
-    let req = client
-        .request(Method::GET, url)
-        .headers(headermap_from_hashmap(headers.iter()))
-        .build()
-        .into_diagnostic()?;
     let msg = format!("downloading aspect cli from {url}");
-    Ok(_download_into_cache(client, &dest, req, &msg)
-        .await
-        .map(|()| dest))
+    let saved = match get_following_redirects(client, url, headers).await {
+        Ok(response) => save_response(&dest, response, &msg).await,
+        Err(e) => Err(e),
+    };
+    Ok(saved.map(|()| dest).map_err(HttpSourceFailure::Download))
+}
+
+/// Why [`http_fetch`] could not use a source.
+#[derive(Debug)]
+enum HttpSourceFailure {
+    /// A header could not be resolved, so nothing was requested.
+    Headers(Report),
+    /// The download failed.
+    Download(Report),
+}
+
+impl HttpSourceFailure {
+    fn into_report(self) -> Report {
+        match self {
+            Self::Headers(e) | Self::Download(e) => e,
+        }
+    }
+}
+
+/// The most redirects an `http()` source download follows.
+const MAX_REDIRECTS: usize = 10;
+
+/// The client for `http()` sources. It follows no redirects and sends no
+/// `Referer`: [`get_following_redirects`] follows them itself, so a source's
+/// headers reach only the origin that declared them. The field is private to
+/// this module, so no other client can stand in for it.
+mod http_source_client {
+    use miette::{IntoDiagnostic, Result};
+    use reqwest::{Client, ClientBuilder};
+
+    pub struct HttpSourceClient(Client);
+
+    impl HttpSourceClient {
+        pub fn new() -> Result<Self> {
+            Self::from_builder(Client::builder())
+        }
+
+        /// `builder`, with redirects and `Referer` turned off.
+        pub fn from_builder(builder: ClientBuilder) -> Result<Self> {
+            let client = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .referer(false)
+                .build()
+                .into_diagnostic()?;
+            Ok(Self(client))
+        }
+
+        pub fn client(&self) -> &Client {
+            &self.0
+        }
+    }
+}
+use http_source_client::HttpSourceClient;
+
+/// Whether a redirect from `from` to `to` may still carry the headers of a
+/// source declared at `declared`: only to `declared`'s origin (scheme, host
+/// and port). A source with headers (`has_headers`) refuses a redirect from
+/// https to http.
+fn redirect_keeps_headers(
+    declared: &reqwest::Url,
+    from: &reqwest::Url,
+    to: &reqwest::Url,
+    has_headers: bool,
+) -> Result<bool> {
+    if has_headers && from.scheme() == "https" && to.scheme() == "http" {
+        return Err(miette!(
+            "refusing a redirect from https to http for a source with headers"
+        ));
+    }
+    Ok(to.origin() == declared.origin())
+}
+
+/// GET `url` on `client`, following up to
+/// [`MAX_REDIRECTS`] redirects. `headers` go on each request until a redirect
+/// leaves `url`'s origin, and on none after it (see
+/// [`redirect_keeps_headers`]). An error status is an error.
+async fn get_following_redirects(
+    client: &HttpSourceClient,
+    url: &str,
+    headers: HeaderMap,
+) -> Result<reqwest::Response> {
+    let declared = reqwest::Url::parse(url).into_diagnostic()?;
+    let has_headers = !headers.is_empty();
+    let mut current = declared.clone();
+    let mut send_headers = true;
+    for _ in 0..=MAX_REDIRECTS {
+        let mut req = client.client().get(current.clone());
+        if send_headers {
+            req = req.headers(headers.clone());
+        }
+        let response = req.send().await.into_diagnostic()?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return response.error_for_status().into_diagnostic();
+        }
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .ok_or_else(|| miette!("redirect ({status}) without a Location"))?;
+        // The Location is left out of errors: it may be a signed URL.
+        let next = location
+            .to_str()
+            .map_err(|e| e.to_string())
+            .and_then(|l| current.join(l).map_err(|e| e.to_string()))
+            .map_err(|e| miette!("redirect ({status}) to an invalid Location: {e}"))?;
+        send_headers =
+            send_headers && redirect_keeps_headers(&declared, &current, &next, has_headers)?;
+        current = next;
+    }
+    Err(miette!("more than {MAX_REDIRECTS} redirects"))
 }
 
 /// A failed attempt to obtain a tool from one of its sources.
@@ -445,25 +586,6 @@ struct ReleaseArtifact {
     name: String,
 }
 
-fn headermap_from_hashmap<'a, I, S>(headers: I) -> HeaderMap
-where
-    I: Iterator<Item = (S, S)> + 'a,
-    S: AsRef<str> + 'a,
-{
-    headers
-        .map(|(name, val)| {
-            (
-                HeaderName::from_str(name.as_ref()),
-                HeaderValue::from_str(val.as_ref()),
-            )
-        })
-        // We ignore the errors here. If you want to get a list of failed conversions, you can use Iterator::partition
-        // to help you out here
-        .filter(|(k, v)| k.is_ok() && v.is_ok())
-        .map(|(k, v)| (k.unwrap(), v.unwrap()))
-        .collect()
-}
-
 fn gh_request(client: &Client, url: String) -> RequestBuilder {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -502,6 +624,7 @@ async fn configure_tool_task(
         let mut errs: Vec<SourceFailure> = Vec::new();
 
         let client = reqwest::Client::new();
+        let http_client = HttpSourceClient::new()?;
 
         let mut mirrored: Option<MirroredRelease> = None;
 
@@ -521,27 +644,33 @@ async fn configure_tool_task(
                     };
                     let mut attempt_url = replace_url_vars(url, version, &choice.name);
                     let mut result =
-                        http_fetch(&client, &cache, &tool.name(), &attempt_url, headers).await?;
+                        http_fetch(&http_client, &cache, &tool.name(), &attempt_url, headers)
+                            .await?;
 
                     // Skipped when the URL has no {artifact}, since the retry would
-                    // repeat the same request.
-                    if result.is_err()
+                    // repeat the same request, and when nothing was requested.
+                    if matches!(result, Err(HttpSourceFailure::Download(_)))
                         && let Some((primary, warning)) = choice.debug_fallback(version)
                     {
                         let primary_url = replace_url_vars(url, version, primary);
                         if primary_url != attempt_url {
                             eprintln!("{warning}");
                             attempt_url = primary_url;
-                            result =
-                                http_fetch(&client, &cache, &tool.name(), &attempt_url, headers)
-                                    .await?;
+                            result = http_fetch(
+                                &http_client,
+                                &cache,
+                                &tool.name(),
+                                &attempt_url,
+                                headers,
+                            )
+                            .await?;
                         }
                     }
 
                     let tool_dest_file = match result {
                         Ok(dest) => dest,
                         Err(e) => {
-                            errs.push(SourceFailure::new(attempt_url, e));
+                            errs.push(SourceFailure::new(attempt_url, e.into_report()));
                             continue;
                         }
                     };
@@ -1460,22 +1589,211 @@ mod tests {
         assert!(!release.prerelease);
     }
 
-    #[test]
-    fn test_headermap_from_hashmap() {
-        let headers = vec![
-            ("Content-Type", "application/json"),
-            ("Authorization", "Bearer token"),
-        ];
-        let map = headermap_from_hashmap(headers.into_iter());
-        assert_eq!(map.get("content-type").unwrap(), "application/json");
-        assert_eq!(map.get("authorization").unwrap(), "Bearer token");
+    /// A variable name no test environment sets.
+    const UNSET_VAR: &str = "ASPECT_LAUNCHER_TEST_UNSET_8F3A";
+
+    /// An `Authorization` header that uses [`UNSET_VAR`].
+    fn unset_var_headers() -> HttpHeaders {
+        HttpHeaders::from_pairs(&[("Authorization", &format!("Bearer {{env.{UNSET_VAR}}}"))])
+    }
+
+    #[tokio::test]
+    async fn test_http_fetch_unset_env_fails_the_source() {
+        let cache = make_cache(&tmp_cache_dir("unset-env"));
+        let headers = unset_var_headers();
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let err = http_fetch(
+            &client,
+            &cache,
+            "aspect-cli",
+            "http://127.0.0.1:9/x",
+            &headers,
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        let HttpSourceFailure::Headers(err) = err else {
+            panic!("expected a header failure, got {err:?}");
+        };
+        assert_eq!(
+            err.to_string(),
+            format!("header 'Authorization' uses {{env.{UNSET_VAR}}}, which is unset or empty")
+        );
+    }
+
+    /// A cached CLI needs no request, so no header variable either.
+    #[tokio::test]
+    async fn test_http_fetch_cache_hit_skips_env_expansion() {
+        let cache = make_cache(&tmp_cache_dir("cache-hit-env"));
+        let url = "http://127.0.0.1:9/x";
+        let dest = cache.tool_path("aspect-cli", url);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, b"cached").unwrap();
+        let headers = unset_var_headers();
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let got = http_fetch(&client, &cache, "aspect-cli", url, &headers)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, dest);
+    }
+
+    /// The requests a [`serve`] server received: `(path, lower-cased header
+    /// lines)`.
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
+
+    /// Serve HTTP/1.1 on `listener` from a background thread, one connection
+    /// at a time: a path in `redirects` answers 302 to its target, `/cut-off`
+    /// a body shorter than its `Content-Length` before closing, and any other
+    /// path 200 with body `bin`. Records every request in the returned list.
+    fn serve(listener: std::net::TcpListener, redirects: Vec<(&'static str, String)>) -> Seen {
+        use std::io::{BufRead, BufReader};
+        let seen: Seen = Default::default();
+        let record = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let path = request_line.split(' ').nth(1).unwrap_or("").to_string();
+                let mut headers = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    headers.push(line);
+                }
+                record.lock().unwrap().push((path.clone(), headers));
+                let response = match redirects.iter().find(|(from, _)| *from == path) {
+                    Some((_, to)) => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    None if path == "/cut-off" => {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nbin"
+                            .to_string()
+                    }
+                    None => "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbin"
+                        .to_string(),
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        seen
+    }
+
+    /// Whether the request for `path` carried the source's custom header.
+    fn had_api_key(seen: &Seen, path: &str) -> bool {
+        let seen = seen.lock().unwrap();
+        let (_, headers) = seen
+            .iter()
+            .find(|(p, _)| p == path)
+            .unwrap_or_else(|| panic!("no request for {path} in {seen:?}"));
+        headers.iter().any(|h| h.starts_with("x-api-key:"))
+    }
+
+    /// A source's headers follow a redirect within its own origin, and are
+    /// dropped for good once a redirect leaves it, even if a later one
+    /// comes back.
+    #[tokio::test]
+    async fn test_http_source_headers_reach_only_the_declaring_origin() {
+        let a = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a_url = format!("http://127.0.0.1:{}", a.local_addr().unwrap().port());
+        let b_url = format!("http://127.0.0.1:{}", b.local_addr().unwrap().port());
+        let seen_a = serve(
+            a,
+            vec![
+                ("/same", "/same-final".to_string()),
+                ("/cross", format!("{b_url}/cross-final")),
+                ("/back", format!("{b_url}/back-hop")),
+                ("/loop", "/loop".to_string()),
+                ("/bad-location", "http://[".to_string()),
+            ],
+        );
+        let seen_b = serve(b, vec![("/back-hop", format!("{a_url}/back-final"))]);
+
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", HeaderValue::from_static("k"));
+        for path in ["/same", "/cross", "/back"] {
+            let response =
+                get_following_redirects(&client, &format!("{a_url}{path}"), headers.clone())
+                    .await
+                    .unwrap();
+            assert_eq!(response.text().await.unwrap(), "bin");
+        }
+
+        assert!(had_api_key(&seen_a, "/same"));
+        assert!(had_api_key(&seen_a, "/same-final"));
+        assert!(!had_api_key(&seen_b, "/cross-final"));
+        assert!(!had_api_key(&seen_b, "/back-hop"));
+        assert!(!had_api_key(&seen_a, "/back-final"));
+
+        let err = get_following_redirects(&client, &format!("{a_url}/loop"), headers.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "more than 10 redirects");
+        let loops = seen_a
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == "/loop")
+            .count();
+        assert_eq!(loops, 11);
+
+        let err = get_following_redirects(&client, &format!("{a_url}/bad-location"), headers)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "redirect (302 Found) to an invalid Location: invalid IPv6 address"
+        );
+    }
+
+    /// A body cut off mid-stream fails the download and leaves no
+    /// temporary file behind.
+    #[tokio::test]
+    async fn test_http_fetch_cut_off_body_leaves_no_temporary_file() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/cut-off",
+            listener.local_addr().unwrap().port()
+        );
+        serve(listener, vec![]);
+        let cache = make_cache(&tmp_cache_dir("cut-off"));
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let result = http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Err(HttpSourceFailure::Download(_))),
+            "{result:?}"
+        );
+        let dest = cache.tool_path("aspect-cli", &url);
+        assert!(!dest.with_extension("tmp").exists());
+        assert!(!dest.exists());
     }
 
     #[test]
-    fn test_headermap_from_hashmap_empty() {
-        let headers: Vec<(&str, &str)> = vec![];
-        let map = headermap_from_hashmap(headers.into_iter());
-        assert!(map.is_empty());
+    fn test_redirect_keeps_headers() {
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        let declared = url("https://mirror.example.com/x");
+        let keeps = |to: &str, has_headers| {
+            redirect_keeps_headers(&declared, &declared, &url(to), has_headers)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(keeps("https://mirror.example.com/y", true), Ok(true));
+        assert_eq!(keeps("https://mirror.example.com:8443/y", true), Ok(false));
+        assert_eq!(keeps("https://s3.example.com/y", true), Ok(false));
+        assert_eq!(
+            keeps("http://mirror.example.com/y", true),
+            Err("refusing a redirect from https to http for a source with headers".to_string())
+        );
+        assert_eq!(keeps("http://mirror.example.com/y", false), Ok(false));
     }
 
     // Helpers that mirror the production code's URL/path construction so the

@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::env::current_dir;
+use std::ffi::OsString;
 use std::fmt::Debug;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use miette::{Result, miette};
+use miette::{Result, WrapErr, miette};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use starlark_syntax::syntax::ast::{ArgumentP, AstExpr, AstLiteral, CallArgsP, Expr, Stmt};
 use starlark_syntax::syntax::{AstModule, Dialect};
 
@@ -91,7 +93,7 @@ pub enum ToolSource {
 
     Http {
         url: String,
-        headers: HashMap<String, String>,
+        headers: HttpHeaders,
     },
 
     Local {
@@ -127,6 +129,90 @@ impl ToolSpec for AspectCliConfig {
     }
 }
 
+/// The `headers` of an `http()` source: header names and value templates, in
+/// the order written. A value may reference an environment variable as
+/// `{env.NAME}`, expanded by [`HttpHeaders::resolve`] when the source is
+/// tried; any other braces are kept as written. `Debug` shows the names only,
+/// since a value may hold a credential.
+#[derive(Clone, Default, PartialEq)]
+pub struct HttpHeaders(Vec<(String, String)>);
+
+impl Debug for HttpHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(self.0.iter().map(|(name, _)| (name, "<redacted>")))
+            .finish()
+    }
+}
+
+impl HttpHeaders {
+    #[cfg(test)]
+    pub(crate) fn from_pairs(pairs: &[(&str, &str)]) -> Self {
+        Self(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    /// The request headers, with each `{env.NAME}` in a value replaced by the
+    /// variable's value from `env`. A variable `env` has no value for, an
+    /// empty one, or one that is not UTF-8, is an error naming the variable
+    /// and the header. Errors never include a value, and every value is
+    /// marked sensitive.
+    pub fn resolve(&self, env: impl Fn(&str) -> Option<OsString>) -> Result<HeaderMap> {
+        let mut map = HeaderMap::new();
+        for (name, template) in &self.0 {
+            let value = expand_env(template, |var| match env(var) {
+                Some(v) if !v.is_empty() => v.into_string().map_err(|_| {
+                    miette!("header '{name}' uses {{env.{var}}}, which is not valid UTF-8")
+                }),
+                _ => Err(miette!(
+                    "header '{name}' uses {{env.{var}}}, which is unset or empty"
+                )),
+            })?;
+            let mut value = HeaderValue::from_str(&value).map_err(|_| {
+                miette!("header '{name}' has a value that is not a valid header value")
+            })?;
+            value.set_sensitive(true);
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| miette!("invalid header name '{name}'"))?;
+            map.insert(name, value);
+        }
+        Ok(map)
+    }
+}
+
+/// `template` with each `{env.NAME}` replaced by `lookup(NAME)`, where `NAME`
+/// is a letter or `_` followed by letters, digits or `_`. Anything else in
+/// braces is kept as written.
+fn expand_env(template: &str, lookup: impl Fn(&str) -> Result<String>) -> Result<String> {
+    const OPEN: &str = "{env.";
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + OPEN.len()..];
+        let name = after.split_once('}').map(|(name, _)| name).filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        match name {
+            Some(name) => {
+                out.push_str(&lookup(name)?);
+                rest = &after[name.len() + 1..];
+            }
+            None => {
+                out.push_str(OPEN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 /// The repository the default sources download from. The CDN mirrors these
 /// releases and no others.
 pub const ASPECT_CLI_ORG: &str = "aspect-build";
@@ -152,7 +238,7 @@ fn default_cli_sources() -> Vec<ToolSource> {
         },
         ToolSource::Http {
             url: CDN_MIRROR_URL.into(),
-            headers: HashMap::new(),
+            headers: HttpHeaders::default(),
         },
     ]
 }
@@ -189,22 +275,87 @@ fn extract_bool_literal(expr: &AstExpr) -> Result<bool> {
     }
 }
 
-/// Extract named string arguments from a function call's args.
-fn extract_named_string_args<'a>(
+/// The error for an argument `call()` does not take, worded the same for
+/// every call in version.axl. `takes` lists what it does take.
+fn unknown_argument(call: &str, name: &str, takes: &str) -> miette::Report {
+    miette!("unknown argument '{name}' in {call}() call: it takes {takes}")
+}
+
+/// The named arguments of a `call()` that takes only the named arguments in
+/// `allowed`. A positional argument, or a named one not in `allowed`, is an
+/// error rather than ignored.
+fn extract_named_args<'a>(
+    call: &str,
+    allowed: &[&str],
     args: &'a CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
-) -> Result<HashMap<&'a str, &'a str>> {
+) -> Result<HashMap<&'a str, &'a AstExpr>> {
     let mut map = HashMap::new();
     for arg in &args.args {
         match &arg.node {
-            ArgumentP::Named(name, expr) => {
-                let value = extract_string_literal(expr)?;
-                map.insert(name.node.as_str(), value);
+            ArgumentP::Named(name, expr) if allowed.contains(&name.node.as_str()) => {
+                map.insert(name.node.as_str(), expr);
             }
-            ArgumentP::Positional(_) => {}
-            _ => return Err(miette!("unexpected *args or **kwargs in source call")),
+            ArgumentP::Named(name, _) => {
+                return Err(unknown_argument(call, &name.node, &allowed.join(", ")));
+            }
+            ArgumentP::Positional(_) => {
+                return Err(miette!(
+                    "{call}() takes its arguments by name, such as {} = \"...\"",
+                    allowed[0]
+                ));
+            }
+            _ => return Err(miette!("unexpected *args or **kwargs in {call}() call")),
         }
     }
     Ok(map)
+}
+
+/// The string literal given as argument `name` of `call()`, if given.
+fn string_arg<'a>(
+    call: &str,
+    named: &HashMap<&str, &'a AstExpr>,
+    name: &str,
+) -> Result<Option<&'a str>> {
+    named
+        .get(name)
+        .map(|expr| {
+            extract_string_literal(expr)
+                .map_err(|_| miette!("'{name}' in {call}() must be a string"))
+        })
+        .transpose()
+}
+
+/// The `headers` argument of `http()`: a dict literal of string keys to
+/// string values, each key a valid header name and no two the same (header
+/// names are case-insensitive).
+fn headers_arg(named: &HashMap<&str, &AstExpr>) -> Result<HttpHeaders> {
+    let Some(expr) = named.get("headers") else {
+        return Ok(HttpHeaders::default());
+    };
+    let not_strings = || miette!("'headers' in http() must be a dict of strings to strings");
+    let Expr::Dict(entries) = &expr.node else {
+        return Err(not_strings());
+    };
+    let mut seen = Vec::new();
+    let mut headers = Vec::new();
+    for (key, value) in entries {
+        let key = extract_string_literal(key).map_err(|_| not_strings())?;
+        let value = extract_string_literal(value).map_err(|_| not_strings())?;
+        let header = HeaderName::from_bytes(key.as_bytes())
+            .map_err(|_| miette!("'headers' in http() has an invalid header name '{key}'"))?;
+        if seen.contains(&header) {
+            return Err(miette!("'headers' in http() names header '{key}' twice"));
+        }
+        let placeholders = expand_env(value, |_| Ok("x".to_string()))?;
+        if HeaderValue::from_str(&placeholders).is_err() {
+            return Err(miette!(
+                "'headers' in http() has an invalid value for header '{key}'"
+            ));
+        }
+        seen.push(header);
+        headers.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(HttpHeaders(headers))
 }
 
 /// Parse a `local(path)` call into ToolSource::Local.
@@ -226,20 +377,15 @@ fn parse_local_source(
 fn parse_github_source(
     args: &CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<ToolSource> {
-    let named = extract_named_string_args(args)?;
-    let org = named
-        .get("org")
-        .ok_or_else(|| miette!("github() requires 'org' argument"))?;
-    let repo = named
-        .get("repo")
-        .ok_or_else(|| miette!("github() requires 'repo' argument"))?;
-    let tag = named.get("tag").unwrap_or(&"");
-    let artifact = named.get("artifact").unwrap_or(&"");
+    let named = extract_named_args("github", &["org", "repo", "tag", "artifact"], args)?;
+    let arg = |name| string_arg("github", &named, name);
+    let org = arg("org")?.ok_or_else(|| miette!("github() requires 'org' argument"))?;
+    let repo = arg("repo")?.ok_or_else(|| miette!("github() requires 'repo' argument"))?;
     Ok(ToolSource::GitHub {
-        org: (*org).to_owned(),
-        repo: (*repo).to_owned(),
-        tag: (*tag).to_owned(),
-        artifact: (*artifact).to_owned(),
+        org: org.to_owned(),
+        repo: repo.to_owned(),
+        tag: arg("tag")?.unwrap_or_default().to_owned(),
+        artifact: arg("artifact")?.unwrap_or_default().to_owned(),
     })
 }
 
@@ -247,30 +393,12 @@ fn parse_github_source(
 fn parse_http_source(
     args: &CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<ToolSource> {
-    let named = extract_named_string_args(args)?;
-    let url = named
-        .get("url")
+    let named = extract_named_args("http", &["url", "headers"], args)?;
+    let url = string_arg("http", &named, "url")?
         .ok_or_else(|| miette!("http() requires 'url' argument"))?;
-
-    // Parse headers from the dict expression if present
-    let mut headers = HashMap::new();
-    for arg in &args.args {
-        if let ArgumentP::Named(name, expr) = &arg.node {
-            if name.node == "headers" {
-                if let Expr::Dict(entries) = &expr.node {
-                    for (key_expr, val_expr) in entries {
-                        let key = extract_string_literal(key_expr)?;
-                        let val = extract_string_literal(val_expr)?;
-                        headers.insert(key.to_owned(), val.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
     Ok(ToolSource::Http {
-        url: (*url).to_owned(),
-        headers,
+        url: url.to_owned(),
+        headers: headers_arg(&named)?,
     })
 }
 
@@ -379,7 +507,11 @@ fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
                         .map_err(|_| miette!("'debug' must be True or False"))?;
                 }
                 other => {
-                    return Err(miette!("unknown argument '{}' in version() call", other));
+                    return Err(unknown_argument(
+                        "version",
+                        other,
+                        "a version string, sources, debug",
+                    ));
                 }
             },
             _ => {
@@ -404,7 +536,7 @@ pub fn load_config(path: &PathBuf) -> Result<AspectLauncherConfig> {
         Err(e) => return Err(miette!("failed to read config file {:?}: {}", path, e)),
     };
 
-    parse_version_axl(&content)
+    parse_version_axl(&content).wrap_err_with(|| format!("invalid {}", path.display()))
 }
 
 #[cfg(test)]
@@ -527,29 +659,244 @@ version(
         match &config.aspect_cli.sources()[0] {
             ToolSource::Http { url, headers } => {
                 assert_eq!(url, "https://example.com/tool-{version}-{target}");
-                assert!(headers.is_empty());
+                assert_eq!(*headers, HttpHeaders::default());
             }
             other => panic!("expected Http source, got {:?}", other),
         }
     }
 
+    /// The headers of the first source, which must be `http()`.
+    fn http_headers(content: &str) -> HttpHeaders {
+        match &parse_version_axl(content).unwrap().aspect_cli.sources()[0] {
+            ToolSource::Http { headers, .. } => headers.clone(),
+            other => panic!("expected Http source, got {:?}", other),
+        }
+    }
+
     #[test]
-    fn test_parse_version_with_http_source_headers_is_broken() {
-        // NOTE: extract_named_string_args fails on non-string named args
-        // like `headers = {...}`. This is a known bug.
-        let content = r#"
+    fn test_parse_version_with_http_source_headers() {
+        let parsed = http_headers(
+            r#"
 version(
     "1.0.0",
     sources = [
         http(
             url = "https://example.com/tool",
-            headers = {"Authorization": "Bearer token"},
+            headers = {
+                "Authorization": "Bearer {env.ASPECT_TOKEN}",
+                "X-Team": "build",
+            },
         ),
     ],
 )
-"#;
-        let result = parse_version_axl(content);
-        assert!(result.is_err(), "http() with headers is currently broken");
+"#,
+        );
+        assert_eq!(
+            parsed,
+            HttpHeaders::from_pairs(&[
+                ("Authorization", "Bearer {env.ASPECT_TOKEN}"),
+                ("X-Team", "build"),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_parse_version_rejects_bad_http_headers() {
+        let source = |h: &str| {
+            parse_error(&format!(
+                r#"version("1.0.0", sources = [http(url = "https://x", headers = {h})])"#
+            ))
+        };
+        let not_strings = "'headers' in http() must be a dict of strings to strings";
+        assert_eq!(source(r#""Bearer t""#), not_strings);
+        assert_eq!(source(r#"{"A": 1}"#), not_strings);
+        assert_eq!(source(r#"{1: "a"}"#), not_strings);
+        assert_eq!(
+            source(r#"{"A B": "a"}"#),
+            "'headers' in http() has an invalid header name 'A B'"
+        );
+        assert_eq!(
+            source(r#"{"X-Team": "a", "x-team": "b"}"#),
+            "'headers' in http() names header 'x-team' twice"
+        );
+    }
+
+    /// A bad `headers` names the file through [`load_config`].
+    #[test]
+    fn test_load_config_names_the_file_for_bad_http_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("version.axl");
+        fs::write(
+            &path,
+            r#"version("1.0.0", sources = [http(url = "https://x", headers = "t")])"#,
+        )
+        .unwrap();
+        let err = load_config(&path).unwrap_err();
+        let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(
+            chain,
+            [
+                format!("invalid {}", path.display()),
+                "'headers' in http() must be a dict of strings to strings".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_github_source_rejects_headers() {
+        assert_eq!(
+            parse_error(
+                r#"version("1.0.0", sources = [github(org = "o", repo = "r", headers = {"A": "b"})])"#
+            ),
+            "unknown argument 'headers' in github() call: it takes org, repo, tag, artifact"
+        );
+    }
+
+    #[test]
+    fn test_http_headers_resolve_env_references() {
+        let env = |name: &str| (name == "ASPECT_TOKEN").then(|| OsString::from("s3cret"));
+        let map = HttpHeaders::from_pairs(&[
+            ("Authorization", "Bearer {env.ASPECT_TOKEN}"),
+            ("X-Literal", "{version} {env.} {env.1X} {envX}"),
+        ])
+        .resolve(env)
+        .unwrap();
+        assert_eq!(map["authorization"], "Bearer s3cret");
+        assert!(map["authorization"].is_sensitive());
+        assert_eq!(map["x-literal"], "{version} {env.} {env.1X} {envX}");
+    }
+
+    #[test]
+    fn test_http_headers_unset_or_empty_env_is_an_error() {
+        let h = HttpHeaders::from_pairs(&[("Authorization", "Bearer {env.ASPECT_TOKEN}")]);
+        let want = "header 'Authorization' uses {env.ASPECT_TOKEN}, which is unset or empty";
+        assert_eq!(h.resolve(|_| None).unwrap_err().to_string(), want);
+        assert_eq!(
+            h.resolve(|_| Some(OsString::new()))
+                .unwrap_err()
+                .to_string(),
+            want
+        );
+    }
+
+    #[test]
+    fn test_http_headers_non_utf8_env_is_an_error() {
+        use std::os::unix::ffi::OsStringExt;
+        let err = HttpHeaders::from_pairs(&[("Authorization", "{env.ASPECT_TOKEN}")])
+            .resolve(|_| Some(OsString::from_vec(vec![0xff])))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "header 'Authorization' uses {env.ASPECT_TOKEN}, which is not valid UTF-8"
+        );
+    }
+
+    /// A variable's value is inserted as is, never expanded again.
+    #[test]
+    fn test_http_headers_env_expansion_is_not_recursive() {
+        let env = |name: &str| match name {
+            "OUTER" => Some(OsString::from("{env.INNER}")),
+            _ => Some(OsString::from("inner")),
+        };
+        let map = HttpHeaders::from_pairs(&[("X-Token", "{env.OUTER}")])
+            .resolve(env)
+            .unwrap();
+        assert_eq!(map["x-token"], "{env.INNER}");
+    }
+
+    /// An invalid literal value fails the load, naming the file and the
+    /// header but not the value.
+    #[test]
+    fn test_load_config_rejects_invalid_header_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("version.axl");
+        fs::write(
+            &path,
+            r#"version("1.0.0", sources = [http(url = "https://x", headers = {"X-Token": "s3cret\n{env.A}"})])"#,
+        )
+        .unwrap();
+        let err = load_config(&path).unwrap_err();
+        let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(
+            chain,
+            [
+                format!("invalid {}", path.display()),
+                "'headers' in http() has an invalid value for header 'X-Token'".to_string(),
+            ]
+        );
+        // A template whose only braces are `{env.NAME}` is valid.
+        http_headers(
+            r#"version("1.0.0", sources = [http(url = "https://x", headers = {"X-Token": "Bearer {env.A}"})])"#,
+        );
+    }
+
+    #[test]
+    fn test_http_headers_invalid_value_error_hides_the_value() {
+        let err = HttpHeaders::from_pairs(&[("Authorization", "{env.ASPECT_TOKEN}")])
+            .resolve(|_| Some(OsString::from("s3cret\nmore")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("'Authorization'") && !err.contains("s3cret"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_http_source_debug_hides_header_values() {
+        let source = ToolSource::Http {
+            url: "https://x".to_string(),
+            headers: HttpHeaders::from_pairs(&[("Authorization", "Bearer s3cret")]),
+        };
+        let debug = format!("{source:?}");
+        assert!(
+            debug.contains("Authorization") && !debug.contains("s3cret"),
+            "{debug}"
+        );
+    }
+
+    /// Parse `content` and return its error message.
+    fn parse_error(content: &str) -> String {
+        parse_version_axl(content).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn test_parse_version_rejects_unknown_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http(url = "https://x", sha256 = "abc")])"#),
+            "unknown argument 'sha256' in http() call: it takes url, headers"
+        );
+        assert_eq!(
+            parse_error(
+                r#"version("1.0.0", sources = [github(org = "o", repo = "r", tags = "v1")])"#
+            ),
+            "unknown argument 'tags' in github() call: it takes org, repo, tag, artifact"
+        );
+        assert_eq!(
+            parse_error(r#"version("1.0.0", flavor = "x")"#),
+            "unknown argument 'flavor' in version() call: it takes a version string, sources, debug"
+        );
+    }
+
+    #[test]
+    fn test_parse_version_rejects_positional_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http("https://x")])"#),
+            r#"http() takes its arguments by name, such as url = "...""#
+        );
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [github("o", "r")])"#),
+            r#"github() takes its arguments by name, such as org = "...""#
+        );
+    }
+
+    #[test]
+    fn test_parse_version_rejects_non_string_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http(url = 1)])"#),
+            "'url' in http() must be a string"
+        );
     }
 
     #[test]
@@ -609,7 +956,7 @@ version(
         match &config.aspect_cli.sources()[1] {
             ToolSource::Http { url, headers } => {
                 assert_eq!(url, CDN_MIRROR_URL);
-                assert!(headers.is_empty());
+                assert_eq!(*headers, HttpHeaders::default());
             }
             other => panic!("expected default CDN mirror source, got {:?}", other),
         }
