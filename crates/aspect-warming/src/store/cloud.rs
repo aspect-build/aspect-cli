@@ -255,3 +255,27 @@ impl CredentialProvider for GceMetadataToken {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parses_bucket_urls_without_network() {
+        let s3 = CloudStore::from_url("s3://bucket/some/prefix/", Some("us-west-2"))
+            .await
+            .unwrap();
+        assert_eq!(
+            s3.path("cache-pointer").as_ref(),
+            "some/prefix/cache-pointer"
+        );
+        let gs = CloudStore::from_url("gs://bucket", None).await.unwrap();
+        assert_eq!(gs.path("cache-pointer").as_ref(), "cache-pointer");
+        for url in ["bucket", "s3://", "http://bucket", "file:///tmp"] {
+            assert!(
+                CloudStore::from_url(url, Some("us-west-2")).await.is_err(),
+                "{url}"
+            );
+        }
+    }
+}
