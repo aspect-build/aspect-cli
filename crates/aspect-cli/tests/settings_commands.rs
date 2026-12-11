@@ -1300,6 +1300,13 @@ fn show_gives_what_each_setting_takes_and_the_repositorys_path() {
             .contains("off or auto"),
         "{doc}"
     );
+    assert!(
+        entry(&doc, "theme.name")["accepts"]
+            .as_str()
+            .unwrap()
+            .contains("mono, christmas,"),
+        "{doc}"
+    );
 }
 
 /// `--repo` writes the repository's file though the user's `~/.aspect`
@@ -1555,13 +1562,13 @@ fn says_its_value_and_shape(err: &str, shape: &str, what: &str) {
 /// twice, never lost. In every mode (piped, colour forced, on CI, each with
 /// the Tips feature on and off), one case of each way: a shape a reader
 /// warned of at the task's start (`add`'s own sources), referred back to;
-/// the theme's, read for colour alone, said in full when piped and referred
-/// back to with colour on (Tips on alone, as the Tips feature never reads
-/// the theme); and a write that fails on its value, with the shape's
-/// warning still shown.
+/// the theme's, warned of as the theme resolves with colour on or off and
+/// referred back to (Tips on alone, as the Tips feature never reads the
+/// theme); and a write that fails on its value, with the shape's warning
+/// still shown.
 #[test]
 fn a_writer_says_its_files_shape_once_in_every_mode() {
-    for (env, coloured) in [(&[][..], false), (COLOUR_FORCED, true), (ON_CI, true)] {
+    for env in [&[][..], COLOUR_FORCED, ON_CI] {
         for config_axl in ["", TIPS_OFF] {
             let dir = tempfile::tempdir().unwrap();
             let what = format!("{env:?} {config_axl:?}");
@@ -1581,7 +1588,7 @@ fn a_writer_says_its_files_shape_once_in_every_mode() {
                     &err,
                     r#""settings"."theme" is 5, not a theme name, a family name or an object"#,
                     r#""settings"."theme" is not a theme name, a family name or an object"#,
-                    coloured,
+                    true,
                     &format!("{what} the theme"),
                 );
             }
@@ -1601,8 +1608,8 @@ fn a_writer_says_its_files_shape_once_in_every_mode() {
 /// The other cases, piped with the Tips feature on: each verb a shape
 /// stops, referred back to; the other writes that fail on their value; and
 /// another file's shape, another part of this one's and a bad entry, each
-/// said once. The last, the console's and the theme's shapes together, with
-/// colour forced too, as only then is the theme's referred back to.
+/// said once. The last, the console's and the theme's shapes together,
+/// piped and with colour forced, each said once and referred back to.
 #[test]
 fn a_writer_says_each_shape_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -1680,7 +1687,7 @@ fn a_writer_says_each_shape_once() {
         &["settings", "add", "tips.silence", "b"],
     );
     assert_eq!(lines_with(&err, "1 is not a tip id"), 1, "{err}");
-    for (env, coloured) in [(&[][..], false), (COLOUR_FORCED, true)] {
+    for env in [&[][..], COLOUR_FORCED] {
         let (_, err) = writer_run(
             dir.path(),
             env,
@@ -1700,7 +1707,7 @@ fn a_writer_says_each_shape_once() {
             1,
             "{what}: {err}"
         );
-        assert_eq!(err.contains("as warned above"), coloured, "{what}: {err}");
+        assert!(err.contains("as warned above"), "{what}: {err}");
     }
 }
 

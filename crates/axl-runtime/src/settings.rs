@@ -61,7 +61,8 @@ pub(crate) struct Key {
     pub kind: Kind,
     pub repo: Repo,
     /// What it takes, for help, `show` and errors; `{editors}` stands for
-    /// the editors' names, which the `accepts()` method fills in.
+    /// the editors' names and `{families}` for the built-in theme families',
+    /// which the `accepts()` method fills in.
     accepts: &'static str,
     /// What it is when nothing sets it, `None` for a list or object.
     pub default: Option<&'static str>,
@@ -70,14 +71,14 @@ pub(crate) struct Key {
 impl Key {
     /// What the key takes, in words.
     pub(crate) fn accepts(&self) -> String {
-        with_editor_names(self.accepts)
+        with_names(self.accepts)
     }
 
     /// What the key takes in a repository's file.
     pub(crate) fn repo_accepts(&self) -> String {
         match self.repo {
             Repo::SameAsUser => self.accepts(),
-            Repo::NarrowerThanUser(text) => with_editor_names(text),
+            Repo::NarrowerThanUser(text) => with_names(text),
         }
     }
 
@@ -88,13 +89,15 @@ impl Key {
     }
 }
 
-/// `text` with `{editors}` filled in: the editors' names.
-fn with_editor_names(text: &str) -> String {
+/// `text` with `{editors}` filled in with the editors' names, and
+/// `{families}` with the built-in theme families' ([`aspect_theme::FAMILIES`]).
+fn with_names(text: &str) -> String {
     let editors: Vec<&str> = bazel::console::links::LinkFormat::ALIASES
         .iter()
         .map(|(name, _, _)| *name)
         .collect();
     text.replace("{editors}", &editors.join(", "))
+        .replace("{families}", &aspect_theme::FAMILIES.join(", "))
 }
 
 /// Every setting, in the order `aspect settings show` lists them. A new
@@ -127,9 +130,8 @@ pub(crate) const KEYS: &[Key] = &[
         name: "theme.name",
         kind: Kind::Value,
         repo: Repo::SameAsUser,
-        accepts: "a theme or family name: aspect, high-contrast, colorblind, ansi, mono, a \
-                  built-in theme such as aspect-light, or one defined in themes, \
-                  ~/.aspect/themes/<name>.json or a config.axl",
+        accepts: "a theme or family name: {families}, a built-in theme such as aspect-light, \
+                  or one defined in themes, ~/.aspect/themes/<name>.json or a config.axl",
         default: Some("aspect"),
     },
     Key {
@@ -2061,6 +2063,19 @@ mod tests {
         for key in KEYS.iter().filter(|k| k.name != "console.editor") {
             assert_eq!(key.repo_accepts(), key.accepts(), "{}", key.name);
         }
+    }
+
+    #[test]
+    fn the_theme_families_named_are_the_built_in_ones() {
+        let accepts = key("theme.name").unwrap().accepts();
+        for family in aspect_theme::FAMILIES {
+            assert!(
+                accepts.contains(&format!(" {family},")),
+                "{family}: {accepts}"
+            );
+        }
+        assert!(accepts.contains("christmas"), "{accepts}");
+        assert!(!accepts.contains("{families}"));
     }
 
     /// No `TERM` is no colour on a terminal, as `crate::color` has it,
