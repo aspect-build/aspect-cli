@@ -10,7 +10,7 @@ load(
     "version_gte",
     "version_tuple",
 )
-load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery")
+load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
 load("@aspect//delivery_state.axl", "delivery_api", "delivery_state", "deliveryd")
 load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute_warning", "result_cell_text", "results_subset", "terminal_post_withheld_error")
 load(
@@ -41,6 +41,7 @@ load("@aspect//private/lib/change_detection.axl", "no_change_set_message")
 load("@aspect//private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "SURFACE_STATUS_CHECK", "TEMPLATE_SCOPE_KEYS", "resolve_templates", "snippet_budget_for")
 load("@aspect//private/lib/ci.axl", "detect_build_url")
 load("@aspect//private/lib/delivery_results.axl", delivery_add_result = "add_result", delivery_init_data = "init_data")
+load("@aspect//private/lib/delivery_scheduler.axl", "delivery_scheduler")
 load("@aspect//private/lib/environment.axl", "detect_ci", "parse_git_url_name", "sanitize_filename")
 load(
     "@aspect//private/lib/gazelle_results.axl",
@@ -2035,6 +2036,47 @@ def test_delivery_should_upload_grpc_log(tc: int) -> int:
     tc = test_case(tc, not delivery_should_upload_grpc_log("auto", 0), "upload-grpc-log: auto + resolved → skip")
     tc = test_case(tc, delivery_should_upload_grpc_log("auto", 1), "upload-grpc-log: auto + unresolved → upload")
 
+    return tc
+
+def test_delivery_summary_table(tc: int) -> int:
+    """The table a delivery ends with: a build URL under BUILD URL, a reason
+    under REASON, which shows only when some row has one."""
+    url = "https://ci/run/1"
+    ok = ("//a", "OK", "ok", url, "aaaaaaaaaaaaaaaa", "1.0s")
+    got = delivery_summary_table([ok], "d", False)
+    tc = test_case(tc, got == [
+        "  TARGET  STATUS  DURATION  KEY             BUILD URL",
+        "  //a     OK      1.0s      d:aaaaaaaaaaaa  " + url,
+    ], "summary table: no reason, no REASON column")
+
+    blocked = delivery_scheduler.unstarted_reason("", False)
+    got = delivery_summary_table([
+        ok,
+        ("//b", "FAIL", "fail", blocked, "bbbbbbbbbbbbbbbb", "-"),
+        ("//c", "WARN", "warn", "never built", "-", "-"),
+        ("//d", "SKIP", "skip", url, "dddddddddddddddd", "-"),
+        ("//e", "FAIL", "fail", "exit 3", "eeeeeeeeeeeeeeee", "2.0s"),
+    ], "d", False)
+    tc = test_case(tc, got == [
+        "  TARGET  STATUS  DURATION  KEY             BUILD URL" + " " * 9 + "REASON",
+        "  //a     OK      1.0s      d:aaaaaaaaaaaa  " + url + "  -",
+        "  //b     FAIL    -         d:bbbbbbbbbbbb  -" + " " * 17 + blocked,
+        "  //c     WARN    -         -               -" + " " * 17 + "never built",
+        "  //d     SKIP    -         d:dddddddddddd  " + url + "  -",
+        "  //e     FAIL    2.0s      d:eeeeeeeeeeee  -" + " " * 17 + "exit 3",
+    ], "summary table: a reason under REASON, not BUILD URL")
+
+    # A delivery that ran: its row and its result say the same.
+    data = delivery_init_data()
+    rows = []
+    delivery_record_delivery_exit(data, {}, rows, "//ok", False, "aaaa", "1.0s", 0, url, "c0", None)
+    delivery_record_delivery_exit(data, {}, rows, "//bad", True, "bbbb", "2.0s", 3, url, "c0", None)
+    got = [(r["label"], r["outcome"], r["message"]) for r in data["delivery"]["deliveries"]]
+    tc = test_case(tc, got == [("//ok", "ok", url), ("//bad", "fail", "exit 3")], "delivery exit: results (got %r)" % got)
+    tc = test_case(tc, rows == [
+        ("//ok", "OK", "ok", url, "aaaa", "1.0s"),
+        ("//bad", "FAIL (FORCED)", "fail", "exit 3", "bbbb", "2.0s"),
+    ], "delivery exit: a failure's row gives its exit code as its reason (got %r)" % rows)
     return tc
 
 def test_delivery_count_unexplained_unresolved(tc: int) -> int:
@@ -4474,6 +4516,7 @@ def impl(ctx: TaskContext) -> int:
     tc = test_parse_git_url_name(tc)
     tc = test_sanitize_filename(tc)
     tc = test_delivery_should_upload_grpc_log(tc)
+    tc = test_delivery_summary_table(tc)
     tc = test_delivery_metadata(ctx, tc, temp_dir)
     tc = test_delivery_skip_policy(tc)
     tc = test_delivery_default_backend(tc)

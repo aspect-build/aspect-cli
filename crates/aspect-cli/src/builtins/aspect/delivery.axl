@@ -452,6 +452,48 @@ DeliveryTrait = trait(
 def pad(s, width):
     return s + " " * (width - len(s))
 
+_STATUS_STYLES = {
+    "ok": ansi.SUCCESS_LABEL,
+    "skip": ansi.WARNING_LABEL,
+    "pending": ansi.WARNING_LABEL,
+    "warn": ansi.ERROR_LABEL,
+    "fail": ansi.ERROR_LABEL,
+}
+
+def _summary_table(rows: list, prefix: str, color: bool) -> list[str]:
+    """The lines of the table a run ends with, a header then one per row.
+
+    Each row is `(label, status_text, status_type, detail, output_sha,
+    duration)`. `detail` goes under BUILD URL for `ok` (this run's build) and
+    `skip` (the build that delivered it), and under REASON for `warn` and
+    `fail` (`exit N` for a delivery that ran and failed); `pending` shows `-`
+    under both. The REASON column shows only when some row has a reason. KEY is
+    `<prefix>:<output_sha[:12]>`, the identity a delivery is recorded under.
+    """
+    cells = []
+    for label, status_text, status_type, detail, output_sha, duration in rows:
+        has_reason = status_type in ("warn", "fail")
+        url = "-" if has_reason else detail
+        reason = detail if has_reason else "-"
+        key = prefix + ":" + output_sha[:12] if output_sha and output_sha != "-" else "-"
+        cells.append(struct(label = label, status_text = status_text, status_type = status_type, duration = duration, key = key, url = url, reason = reason))
+    with_reasons = any([c.reason != "-" for c in cells])
+    label_w = max([len("TARGET")] + [len(c.label) for c in cells])
+    status_w = max([len("STATUS")] + [len(c.status_text) for c in cells])
+    duration_w = max([len("DURATION")] + [len(c.duration) for c in cells])
+    key_w = max(len("KEY"), len(prefix) + 13)
+    url_w = max([len("BUILD URL")] + [len(c.url) for c in cells])
+
+    def line(label, status, status_len, duration, key, url, reason):
+        parts = [pad(label, label_w), status + " " * (status_w - status_len), pad(duration, duration_w), pad(key, key_w)]
+        parts += [pad(url, url_w), reason] if with_reasons else [url]
+        return "  " + "  ".join(parts)
+
+    out = [ansi.style(line("TARGET", "STATUS", len("STATUS"), "DURATION", "KEY", "BUILD URL", "REASON"), ansi.STRONG, color)]
+    for c in cells:
+        out.append(line(c.label, ansi.style(c.status_text, _STATUS_STYLES[c.status_type], color), len(c.status_text), c.duration, c.key, c.url, c.reason))
+    return out
+
 def fmt_elapsed(secs):
     """Format elapsed seconds as `S.Ts` (<1 min, truncated to tenths) or
     `MmSs` (≥1 min, whole-second; minute is the largest unit, 3661 → "61m1s")."""
@@ -1377,6 +1419,34 @@ def _record_build_failure(data, outcomes, delivery_trait, targets, build_code: i
         if err:
             hook_errors.append(_hook_error(label, err))
     return hook_errors
+
+def _record_delivery_exit(data, outcomes, rows, label, is_forced, output_sha, duration, exit_code, build_url, commit_sha, metadata) -> None:
+    """Record a delivery that ran and exited `exit_code`: on 0 an OK row and
+    result naming this run's build (`build_url`, `commit_sha`) as the one
+    that delivered it, else a FAIL row and result whose reason is `exit N`."""
+    forced_marker = " (FORCED)" if is_forced else ""
+    if exit_code == 0:
+        rows.append((label, "OK" + forced_marker, "ok", build_url, output_sha, duration))
+        delivery_scheduler.record(
+            data,
+            outcomes,
+            label,
+            "ok",
+            message = build_url,
+            output_sha = output_sha,
+            is_forced = is_forced,
+            metadata = metadata,
+            delivered = _delivered_dict(delivery_state.Delivery(
+                label = label,
+                build_url = delivery_state.known_or_none(build_url),
+                commit_sha = delivery_state.known_or_none(commit_sha),
+                at = rfc3339_utc(time.now_ms() // 1000),
+            )),
+        )
+    else:
+        exited = "exit {}".format(exit_code)
+        rows.append((label, "FAIL" + forced_marker, "fail", exited, output_sha, duration))
+        delivery_scheduler.record(data, outcomes, label, "fail", message = exited, output_sha = output_sha, is_forced = is_forced, metadata = metadata)
 
 def _fail_unstarted(data, outcomes, rows, unstarted, message, fire_hook) -> int:
     """Record a FAIL row and result for each `(label, is_forced, output_sha)` in
@@ -2315,31 +2385,12 @@ def _delivery_impl(ctx):
                 else:
                     exit_code = exit_code_of(child.wait())
                 duration = fmt_elapsed(time.monotonic() - t_start)
-                forced_marker = " (FORCED)" if is_forced else ""
                 file_metadata = _read_metadata_file(ctx, label, metadata_path)
+                _record_delivery_exit(data, outcomes, rows, label, is_forced, output_sha, duration, exit_code, build_url, commit_sha, file_metadata)
                 if exit_code == 0:
                     success_count += 1
-                    rows.append((label, "OK" + forced_marker, "ok", build_url, output_sha, duration))
-                    delivery_scheduler.record(
-                        data,
-                        outcomes,
-                        label,
-                        "ok",
-                        message = build_url,
-                        output_sha = output_sha,
-                        is_forced = is_forced,
-                        metadata = file_metadata,
-                        delivered = _delivered_dict(delivery_state.Delivery(
-                            label = label,
-                            build_url = delivery_state.known_or_none(build_url),
-                            commit_sha = delivery_state.known_or_none(commit_sha),
-                            at = rfc3339_utc(time.now_ms() // 1000),
-                        )),
-                    )
                 else:
                     failed_count += 1
-                    rows.append((label, "FAIL" + forced_marker, "fail", "-", output_sha, duration))
-                    delivery_scheduler.record(data, outcomes, label, "fail", message = "exit {}".format(exit_code), output_sha = output_sha, is_forced = is_forced, metadata = file_metadata)
 
                 # The hook runs before the state write so its additions are
                 # stored with the delivery; one that raises leaves the file's.
@@ -2403,55 +2454,9 @@ def _delivery_impl(ctx):
     _target_order = {label: i for i, label in enumerate(targets)}
     rows = sorted(rows, key = lambda r: _target_order.get(r[0], len(targets)))
 
-    # Calculate column widths for alignment
-    max_label_width = len("TARGET")
-    for label, _, _, _, _, _ in rows:
-        if len(label) > max_label_width:
-            max_label_width = len(label)
-
-    max_status_width = len("STATUS")
-    for _, status_text, _, _, _, _ in rows:
-        if len(status_text) > max_status_width:
-            max_status_width = len(status_text)
-
-    max_duration_width = len("DURATION")
-    for _, _, _, _, _, duration in rows:
-        if len(duration) > max_duration_width:
-            max_duration_width = len(duration)
-
-    status_styles = {
-        "ok": ansi.SUCCESS_LABEL,
-        "skip": ansi.WARNING_LABEL,
-        "pending": ansi.WARNING_LABEL,
-        "warn": ansi.ERROR_LABEL,
-        "fail": ansi.ERROR_LABEL,
-    }
-
-    # KEY = <prefix>:<hash[:12]> — the change-detection identity (namespace +
-    # content) naming this delivery.
-    key_width = max(len("KEY"), len(prefix) + 13)
-
     print("")
-    header = "  {}  {}  {}  {}  {}".format(
-        pad("TARGET", max_label_width),
-        pad("STATUS", max_status_width),
-        pad("DURATION", max_duration_width),
-        pad("KEY", key_width),
-        "BUILD URL",
-    )
-    print(ansi.style(header, ansi.STRONG, color))
-    for label, status_text, status_type, delivered_by, output_sha, duration in rows:
-        styled_status = ansi.style(status_text, status_styles[status_type], color)
-        padding = " " * (max_status_width - len(status_text))
-        key = prefix + ":" + output_sha[:12] if output_sha and output_sha != "-" else "-"
-        print("  {}  {}{}  {}  {}  {}".format(
-            pad(label, max_label_width),
-            styled_status,
-            padding,
-            pad(duration, max_duration_width),
-            pad(key, key_width),
-            delivered_by,
-        ))
+    for line in _summary_table(rows, prefix, color):
+        print(line)
 
     total_elapsed = fmt_elapsed(time.monotonic() - _t_total)
     print("")
@@ -2599,3 +2604,5 @@ testonly_delivered_dict = _delivered_dict
 testonly_metadata_to_store = _metadata_to_store
 testonly_fire_target_hook = _fire_target_hook
 testonly_record_build_failure = _record_build_failure
+testonly_summary_table = _summary_table
+testonly_record_delivery_exit = _record_delivery_exit
