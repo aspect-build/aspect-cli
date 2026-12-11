@@ -28,7 +28,7 @@ use tokio::runtime;
 use tokio::task::{self, JoinHandle};
 
 use crate::cache::AspectCache;
-use crate::config::{ToolSource, ToolSpec, autoconf};
+use crate::config::{HttpHeaders, ToolSource, ToolSpec, autoconf};
 
 /// Replace `{var}` placeholders in a string with platform values.
 /// Supported variables: version, os, arch, target.
@@ -338,12 +338,13 @@ async fn download_with_retries(
 /// The outer `Result` is a local failure that aborts provisioning entirely (an
 /// unusable cache directory, a malformed request); the inner one is a download
 /// failure the caller can attribute to this URL and recover from by trying
-/// another source.
+/// another source, such as a header whose environment variable is unset.
 async fn http_fetch(
     client: &Client,
     cache: &AspectCache,
     tool_name: &str,
     url: &str,
+    headers: &HttpHeaders,
 ) -> Result<Result<PathBuf, Report>> {
     let dest = cache.tool_path(tool_name, url);
     if dest.exists() {
@@ -356,11 +357,34 @@ async fn http_fetch(
     if debug_mode() {
         eprintln!("{tool_name} downloading {url:?} to {dest:?}");
     }
-    let req = client.request(Method::GET, url).build().into_diagnostic()?;
+    let req = match download_request(client, url, headers, |name| var(name).ok())? {
+        Ok(req) => req,
+        Err(e) => return Ok(Err(e)),
+    };
     let msg = format!("downloading aspect cli from {url}");
     Ok(_download_into_cache(client, &dest, req, &msg)
         .await
         .map(|()| dest))
+}
+
+/// The GET request for `url` with `headers` resolved from `env` (see
+/// [`HttpHeaders::resolve`]). Nested like [`http_fetch`]'s result: the inner
+/// error is a header that can't be resolved, a failure of this source only.
+fn download_request(
+    client: &Client,
+    url: &str,
+    headers: &HttpHeaders,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Result<Request, Report>> {
+    let headers = match headers.resolve(env) {
+        Ok(headers) => headers,
+        Err(e) => return Ok(Err(e)),
+    };
+    Ok(Ok(client
+        .request(Method::GET, url)
+        .headers(headers)
+        .build()
+        .into_diagnostic()?))
 }
 
 /// A failed attempt to obtain a tool from one of its sources.
@@ -482,7 +506,7 @@ async fn configure_tool_task(
 
         for source in tool.sources() {
             match source {
-                ToolSource::Http { url } => {
+                ToolSource::Http { url, headers } => {
                     let fallback_version = cargo_pkg_short_version();
                     let debug = debug_cli_mode(tool.debug());
                     // Follow the Aspect release an earlier github() source resolved;
@@ -496,7 +520,7 @@ async fn configure_tool_task(
                     };
                     let mut attempt_url = replace_url_vars(url, version, &choice.name);
                     let mut result =
-                        http_fetch(&client, &cache, &tool.name(), &attempt_url).await?;
+                        http_fetch(&client, &cache, &tool.name(), &attempt_url, headers).await?;
 
                     // Skipped when the URL has no {artifact}, since the retry would
                     // repeat the same request.
@@ -508,7 +532,8 @@ async fn configure_tool_task(
                             eprintln!("{warning}");
                             attempt_url = primary_url;
                             result =
-                                http_fetch(&client, &cache, &tool.name(), &attempt_url).await?;
+                                http_fetch(&client, &cache, &tool.name(), &attempt_url, headers)
+                                    .await?;
                         }
                     }
 
@@ -1432,6 +1457,32 @@ mod tests {
         let json = r#"{"tag_name": "v1.0.0"}"#;
         let release: Release = serde_json::from_str(json).unwrap();
         assert!(!release.prerelease);
+    }
+
+    #[test]
+    fn test_download_request_sends_headers() {
+        let headers = HttpHeaders::from_pairs(&[
+            ("X-Team", "build"),
+            ("Authorization", "Bearer {env.ASPECT_TOKEN}"),
+        ]);
+        let env = |name: &str| (name == "ASPECT_TOKEN").then(|| "s3cret".to_string());
+        let req = download_request(&Client::new(), "https://example.com/x", &headers, env)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.headers()["x-team"], "build");
+        assert_eq!(req.headers()["authorization"], "Bearer s3cret");
+    }
+
+    #[test]
+    fn test_download_request_unset_env_fails_the_source() {
+        let headers = HttpHeaders::from_pairs(&[("Authorization", "Bearer {env.ASPECT_TOKEN}")]);
+        let err = download_request(&Client::new(), "https://example.com/x", &headers, |_| None)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "header 'Authorization' uses {env.ASPECT_TOKEN}, which is unset or empty"
+        );
     }
 
     // Helpers that mirror the production code's URL/path construction so the

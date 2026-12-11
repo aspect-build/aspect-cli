@@ -106,10 +106,15 @@ github(
 ```starlark
 http(
     url = "https://example.com/aspect-cli-{version}-{target}",  # required
+    headers = {                                                 # optional
+        "Authorization": "Bearer {env.ASPECT_CLI_TOKEN}",
+    },
 )
 ```
 
-`url` is the only argument. The launcher sends no custom headers, so use a URL that needs none, such as a public mirror or a pre-signed URL.
+`headers` is optional and sent on the download request. A header value may reference an environment variable as `{env.NAME}`, which the launcher expands when it tries the source; `{env.NAME}` is expanded only in header values, never in `url`, and other braces in a value are kept as written. If the variable is unset or empty, that source fails with an error naming the variable and the header, and the launcher moves on to the next source, as it does when a download fails. A CLI already in the launcher cache is used without a request, so the variable is needed only for the download. The launcher never prints header values.
+
+Don't commit a token to `version.axl` as a literal header value: reference an environment variable with `{env.NAME}` and set it in CI or your shell.
 
 #### local()
 
