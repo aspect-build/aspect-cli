@@ -35,9 +35,8 @@
 //!
 //! - A fault inside the handler re-enters the re-entrancy guard and dies with
 //!   *no* output. So the signal marker — the one line naming the crash — is
-//!   written before every step that can fault (`load_bias`'s
-//!   `dl_iterate_phdr`, the frame walk). A report that dies partway then still
-//!   leaves the marker behind instead of nothing.
+//!   written before every step that can fault (the frame walk). A report that
+//!   dies partway then still leaves the marker behind instead of nothing.
 //! - A write to stderr can *block indefinitely* when stderr is a pipe whose
 //!   reader has stopped draining and whose buffer is full. So the crash log is
 //!   opened before any stderr write (`open(2)` cannot fault on the
@@ -56,11 +55,15 @@
 //! make the `open(2)` itself hang, which is the one way arming the sink can
 //! cost the report.
 //!
-//! Resolving the report: release binaries are position-independent, so each
-//! code address is printed as `<runtime> (+<static offset>)` where the offset
-//! already has the ASLR load bias removed. Release builds keep their symbols
-//! (see `bazel/rust/defs.bzl`), so the offset resolves to a function and
-//! file:line directly against the binary: `addr2line -fe aspect-cli <offset>`.
+//! Resolving the report: the binary is position-independent, so each code
+//! address is printed as `<runtime> (+<static offset>)` where the offset has
+//! the main executable's ASLR load bias (on macOS, its Mach-O slide) removed.
+//! The bias is read once at install time. The offset resolves against the
+//! same binary with its symbols: `addr2line -fe aspect-cli <offset>` on Linux,
+//! `atos -o aspect-cli <offset>` on macOS. Release builds strip their symbols
+//! (`-Cstrip=symbols` in `bazel/rust/defs.bzl`), so a release crash resolves
+//! only when reproduced with the `aspect-cli-debug-<triple>` variant
+//! (`ASPECT_DEBUG_CLI=1`) and resolved against that binary.
 //!
 //! `ASPECT_NO_CRASH_HANDLER` (any non-empty value) skips installation.
 
@@ -90,7 +93,7 @@ pub fn trigger_test_crash() {
 mod unix {
     use std::ffi::CString;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
     /// Environment variable that, when set to any non-empty value, skips
     /// handler installation.
@@ -113,6 +116,10 @@ mod unix {
     /// call. Only the one thread that wins the [`HANDLING`] guard ever writes
     /// it.
     static LOG_FD: AtomicI32 = AtomicI32::new(-1);
+
+    /// The main executable's load bias, set by [`install`] from
+    /// [`load_bias`]. The handler only reads it.
+    static LOAD_BIAS: AtomicUsize = AtomicUsize::new(0);
 
     /// The signals we install handlers for, paired with the label printed in
     /// the crash report.
@@ -150,6 +157,7 @@ mod unix {
             return;
         }
         let _ = CRASH_LOG_PATH.set(crash_log_path_from_env());
+        LOAD_BIAS.store(load_bias(), Ordering::Release);
         let f: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) = handler;
         for &(sig, _) in FATAL_SIGNALS {
             // SAFETY: standard sigaction registration; `sa` is fully
@@ -316,12 +324,12 @@ mod unix {
         write_fd(fd, format_hex(value, &mut buf));
     }
 
-    /// The main executable's load bias (the runtime base a position-independent
-    /// executable was mapped at). Subtract it from a runtime address to get the
-    /// static, ASLR-independent offset that resolves against the on-disk binary
-    /// (`addr2line -e aspect-cli <offset>`). Returns 0 on non-Linux or if the
-    /// bias can't be determined — in which case the printed offset equals the
-    /// raw address.
+    /// The main executable's load bias: on Linux the runtime base a
+    /// position-independent executable was mapped at, on macOS the Mach-O
+    /// slide. Subtract it from a runtime address to get the static,
+    /// ASLR-independent offset that resolves against the on-disk binary.
+    /// Returns 0 on other platforms or if the bias can't be determined, in
+    /// which case the printed offset equals the raw address.
     fn load_bias() -> usize {
         #[cfg(target_os = "linux")]
         {
@@ -347,7 +355,17 @@ mod unix {
             }
             bias
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            // In libSystem; declared here because libc's binding is deprecated.
+            unsafe extern "C" {
+                fn _dyld_get_image_vmaddr_slide(image_index: u32) -> libc::intptr_t;
+            }
+            // dyld's image 0 is the main executable.
+            // SAFETY: a read-only dyld query with no preconditions.
+            unsafe { _dyld_get_image_vmaddr_slide(0) as usize }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             0
         }
@@ -356,9 +374,12 @@ mod unix {
     /// Write a runtime code address to `fd` as `<abs> (+<offset>)`, where
     /// `offset` is `abs - bias` — the static offset that resolves against the
     /// on-disk binary regardless of ASLR. When `bias` is 0 the offset equals
-    /// `abs`.
+    /// `abs`. An `abs` of 0 means unknown and prints as `0x0` alone.
     fn write_addr(fd: libc::c_int, abs: usize, bias: usize) {
         write_hex(fd, abs);
+        if abs == 0 {
+            return;
+        }
         write_fd(fd, b" (+");
         write_hex(fd, abs.wrapping_sub(bias));
         write_fd(fd, b")");
@@ -412,9 +433,15 @@ mod unix {
         write_fd(
             fd,
             b"\ncode addresses print as `<runtime> (+<static offset>)`; resolve the \
-              static offset against this binary:\n  \
-              `addr2line -fe aspect-cli <offset>`.\ncrash pc is the fault site; the \
-              frames below may be truncated to the handler frame on static-musl builds:\n",
+              static offset against this binary with its symbols:\n  ",
+        );
+        write_fd(fd, RESOLVE_COMMAND);
+        write_fd(
+            fd,
+            b".\nrelease binaries are stripped: reproduce the crash with \
+              ASPECT_DEBUG_CLI=1 and resolve against that debug-variant binary.\n\
+              crash pc is the fault site; the frames below may be truncated to the \
+              handler frame on static-musl builds:\n",
         );
         write_raw_backtrace(fd, bias);
         write_fd(
@@ -423,6 +450,12 @@ mod unix {
               https://github.com/aspect-build/aspect-cli/issues including the output above.\n",
         );
     }
+
+    /// The command the report suggests for resolving a static offset.
+    #[cfg(target_os = "macos")]
+    const RESOLVE_COMMAND: &[u8] = b"`atos -o aspect-cli <offset>`";
+    #[cfg(not(target_os = "macos"))]
+    const RESOLVE_COMMAND: &[u8] = b"`addr2line -fe aspect-cli <offset>`";
 
     fn fault_addr(info: *mut libc::siginfo_t) -> usize {
         if info.is_null() {
@@ -458,6 +491,21 @@ mod unix {
         unsafe {
             let uc = ctx as *mut libc::ucontext_t;
             return (*uc).uc_mcontext.pc as usize;
+        }
+        // On macOS `uc_mcontext` points at the saved `__darwin_mcontext64`.
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        unsafe {
+            let mc = (*(ctx as *mut libc::ucontext_t)).uc_mcontext;
+            if !mc.is_null() {
+                return (*mc).__ss.__rip as usize;
+            }
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        unsafe {
+            let mc = (*(ctx as *mut libc::ucontext_t)).uc_mcontext;
+            if !mc.is_null() {
+                return (*mc).__ss.__pc as usize;
+            }
         }
         #[allow(unreachable_code)]
         {
@@ -504,11 +552,10 @@ mod unix {
         open_crash_log();
         let log_fd = LOG_FD.load(Ordering::Relaxed);
 
-        // Marker next, before anything that can fault: `load_bias`'s
-        // `dl_iterate_phdr` and the frame walk both can, and a fault re-enters
-        // the HANDLING guard and dies with no output at all. Durable sink
-        // first, so a stderr write that blocks still leaves the crash named in
-        // the file.
+        // Marker next, before anything that can fault: the frame walk can,
+        // and a fault re-enters the HANDLING guard and dies with no output at
+        // all. Durable sink first, so a stderr write that blocks still leaves
+        // the crash named in the file.
         if log_fd >= 0 {
             write_marker(log_fd, sig);
         }
@@ -517,7 +564,7 @@ mod unix {
         axl_runtime::engine::restore_terminal_after_crash();
         write_marker(libc::STDERR_FILENO, sig);
 
-        let bias = load_bias();
+        let bias = LOAD_BIAS.load(Ordering::Acquire);
 
         // Complete and sync the durable copy before the first byte reaches
         // stderr: if that write blocks forever, the file still holds the whole
