@@ -1269,7 +1269,7 @@ def _already_free_doc(pool: dict, slot_id: str) -> dict:
         "warnings": [],
     }
 
-def _held_by_another_session(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, kept_ms: int = 0, root: str = "") -> dict:
+def _held_by_another_session(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, me: dict, force: str, kept_ms: int = 0, root: str = "") -> dict:
     """A lease another session holds that has not verifiably stopped — or has,
     with `kept_ms` of its grace left — which `release` was asked to end.
 
@@ -1284,19 +1284,20 @@ def _held_by_another_session(ctx: TaskContext, pool: dict, registry: dict, slot_
     shown to have stopped. A sibling subagent's lease is the session's to end,
     so for a sibling no override is offered.
 
+    `me` is the caller (`_me`) and `force` its `--force` value.
+
     Returned as a `_refusal` document, for `_release_slot` to hand back.
     """
     lease = registry["slots"][slot_id].get("lease") or {}
     agent = lease.get("agent") or {}
     name = lease.get("name", "") or slot_id
-    me = _me(ctx)
     state = "a running " if agent.get("pid", 0) and kept_ms <= 0 else ""
     unknown = "" if agent.get("pid", 0) or not agent else ", whose process cannot be checked"
     if kept_ms > 0:
         unknown = (", which is not running; its slot is kept for it for another " + phrase_ms(kept_ms) +
                    ", counted from the slot's last activity (`--worktree-pool:abandoned-grace-hours`), in case it comes back")
     sibling = _sibling(me, agent)
-    forced = ("--force covers uncommitted work only, not another session's lease. " if ctx.args.force == _FORCE_DIRTY and not sibling else "")
+    forced = ("--force covers uncommitted work only, not another session's lease. " if force == _FORCE_DIRTY and not sibling else "")
     path = slot_path(pool, slot_id)
     work = _dirty(ctx, path, root)
     dirty = ("\nIt has uncommitted changes" + ("" if sibling else ", which --force=all would discard with the checkout") +
@@ -1305,7 +1306,7 @@ def _held_by_another_session(ctx: TaskContext, pool: dict, registry: dict, slot_
         "held_by_another_session",
         (forced + name + " is held by " + _holder(agent) + ", " + _kin(agent) + ". Leave it; " +
          "the session itself can release it or take it over; no flag overrides that from here." + dirty) if sibling else (forced + name + " is held by " + state + _holder(agent, article = not state) + unknown + ". Releasing it " +
-                                                                                                                          "would end that lease and remove its checkout, which is theirs to do — check " +
+                                                                                                                          "would end that lease and remove its checkout, which is theirs to do. Check " +
                                                                                                                           "with whoever is driving it. If it is finished with the slot and the user agrees, pass " +
                                                                                                                           "--force=all." + dirty),
         facts = {
@@ -3585,7 +3586,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
         else:
             reason = "held by " + _holder(holder) + (", kept for it for another " + phrase_ms(kept_ms) if kept_ms > 0 else "")
         return struct(
-            refusal = _held_by_another_session(ctx, pool, registry, target, kept_ms, root),
+            refusal = _held_by_another_session(ctx, pool, registry, target, me, ctx.args.force, kept_ms, root),
             reason = reason,
             target = target,
             name = name,
@@ -5496,6 +5497,7 @@ testonly_protected_from = _protected_from
 testonly_follow_caller = _follow_caller
 testonly_hosted_lease = _hosted_lease
 testonly_held_by = _held_by
+testonly_held_by_another_session = _held_by_another_session
 testonly_holder = _holder
 testonly_held_elsewhere = _held_elsewhere
 testonly_list_cells = _list_cells

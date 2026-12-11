@@ -287,7 +287,7 @@ def _resolve_effective_dirs(ph):
     """Combine --scope/positional dirs/--scope-all-on-change/--changed-file-pattern into
     the effective dir list. Returns (effective_dirs, no_op); no_op=True → exit 0
     cleanly (--scope=changed found no dirs, or --scope=all positionals all
-    filtered out — widening to whole-repo would surprise the caller).
+    filtered out: widening to whole-repo would surprise the caller).
 
     --scope=all (default): user dirs verbatim (post existence-filter + subtree-
         dedupe); empty = whole-repo.
