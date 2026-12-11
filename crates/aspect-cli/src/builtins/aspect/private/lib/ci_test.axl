@@ -5,6 +5,8 @@ variables alone, without an authenticated API call:
 
   - `detect_ci_host` — per-host detection + precedence order, and the
                        `None` result off a recognized host.
+  - `ci_var_set` / `detect_ci`: the generic `CI` variable: `true` or
+                       `1` is CI, empty, `false` or `0` is not.
   - `ci_identity` — per-host run id / attempt resolution (the CircleCI
                        workflow id, not `GITHUB_RUN_ID`), host-prefixed
                        workflow name, and `None` for an unsupported host.
@@ -31,12 +33,16 @@ Run with:
 """
 
 load("./ci.axl", "ci_identity", "detect_artifacts_browse_url", "detect_build_url", "detect_buildkite_build_url", "detect_ci_host", "detect_repository", "repository_from_git_url", "resolve_build_url")
+load("./environment.axl", "ci_var_set", "detect_ci")
 load("./github.axl", "github_actions_run_url")
 
 # Every CI-host marker + the per-job cache, snapshotted/restored around
 # each subtest so the harness's own CI environment can't leak in.
 _ENV_KEYS = [
     "ASPECT_JOB_URL_CACHE",
+    "CI",
+    "BUILDKITE_AGENT_ACCESS_TOKEN",
+    "CI_JOB_TOKEN",
     "GITHUB_ACTIONS",
     "GITHUB_SERVER_URL",
     "GITHUB_REPOSITORY",
@@ -108,6 +114,30 @@ def _test_detect_ci_host(ctx):
     ctx.std.env.set_var("BUILDKITE", "true")
     _eq("ci_host — precedence is GitHub Actions first", detect_ci_host(ctx.std.env)["marker"], "GITHUB_ACTIONS")
 
+    _restore_env(ctx, snapshot)
+
+def _test_generic_ci_var(ctx):
+    snapshot = _snapshot_env(ctx)
+    for value, on_ci in [
+        (None, False),
+        ("", False),
+        ("false", False),
+        ("False", False),
+        ("0", False),
+        ("true", True),
+        ("1", True),
+    ]:
+        _clear_env(ctx)
+        if value != None:
+            ctx.std.env.set_var("CI", value)
+        _eq("ci_var_set - CI=%r" % value, ci_var_set(ctx.std.env), on_ci)
+        _eq("detect_ci - CI=%r" % value, detect_ci(ctx.std.env), "unknown" if on_ci else None)
+
+    # A host marker decides whatever `CI` says.
+    _clear_env(ctx)
+    ctx.std.env.set_var("CI", "false")
+    ctx.std.env.set_var("GITHUB_ACTIONS", "true")
+    _eq("detect_ci - host marker beats CI=false", detect_ci(ctx.std.env), "github")
     _restore_env(ctx, snapshot)
 
 def _test_ci_identity(ctx):
@@ -368,6 +398,7 @@ def _test_repository(ctx):
 
 def _test_impl(ctx):
     _test_detect_ci_host(ctx)
+    _test_generic_ci_var(ctx)
     _test_ci_identity(ctx)
     _test_detect_buildkite_build_url(ctx)
     _test_github_actions_run_url(ctx)
@@ -377,7 +408,7 @@ def _test_impl(ctx):
     _test_resolve_build_url_cache(ctx)
     _test_circleci_artifacts_browse_url(ctx)
     _test_repository(ctx)
-    print("ci.axl: OK (10 sections)")
+    print("ci.axl: OK (11 sections)")
     return 0
 
 ci_tests = task(

@@ -470,6 +470,26 @@ rust_test(
     ],
 )
 
+# `aspect lint` on a GitLab merge request, against basil and a fake GitLab
+# API: rules_lint's patches are asked for only when the run can post them.
+rust_test(
+    name = "gitlab_lint_patch_test",
+    size = "medium",
+    srcs = ["tests/gitlab_lint_patch.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/gitlab_lint_patch.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
 # The runtime under the TUI end to end: what a bridged run and the program
 # it hands over to get of a stop, and what `--tui` leaves to Bazel (basil).
 rust_test(

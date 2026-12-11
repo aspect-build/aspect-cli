@@ -1172,7 +1172,8 @@ fn screen_check_of(
     ttys: [bool; 3],
     size: Option<(i32, i32)>,
 ) -> ScreenCheck {
-    if ttys.contains(&false) || var("CI").is_some_and(|v| !v.is_empty()) {
+    let ci = var("CI").filter(|v| !v.is_empty());
+    if ttys.contains(&false) || axl_runtime::ci::ci_value_marks_ci(ci) {
         return ScreenCheck::Silent;
     }
     let Some((cols, rows)) = size else {
@@ -3362,6 +3363,11 @@ mod tui_tests {
             screen_check_of(env(&[("TERM", "xterm"), ("CI", "")]), ttys, Some((80, 24))),
             ScreenCheck::Open,
             "an empty CI is none"
+        );
+        assert_eq!(
+            screen_check_of(env(&[("TERM", "xterm"), ("CI", "0")]), ttys, Some((80, 24))),
+            ScreenCheck::Open,
+            "CI=0 is none"
         );
         assert_eq!(
             screen_check_of(

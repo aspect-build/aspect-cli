@@ -816,7 +816,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
             } else if !force
                 && (cx.var)("TERM").map_or(!cfg!(windows), |t| t == "dumb")
                 && clicolor.is_none()
-                && (cx.var)("CI").is_none()
+                && !crate::ci::ci_value_marks_ci((cx.var)("CI"))
             {
                 Some("TERM")
             } else {
@@ -2126,6 +2126,18 @@ mod tests {
             (&found[0]["name"], &found[0]["value"]),
             (&json!("TERM"), &json!(256)),
             "colour on with no TERM or COLORTERM: {found:?}"
+        );
+        let var = |name: &str| match name {
+            "CI" => Some("0".to_owned()),
+            "TERM" => Some("dumb".to_owned()),
+            _ => None,
+        };
+        let cx = context(&user, &repo, &var, &axl);
+        let (found, _) = sources(key("theme.color_depth").unwrap(), &cx);
+        assert_eq!(
+            (&found[0]["name"], &found[0]["value"]),
+            (&json!("TERM"), &json!(0)),
+            "CI=0 is not CI: {found:?}"
         );
     }
 

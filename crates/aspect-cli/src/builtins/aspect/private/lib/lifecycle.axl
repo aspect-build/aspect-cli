@@ -13,7 +13,9 @@ read from `ctx.traits`. See `phases.new`.
 The `Phases` trait has two hooks: `task_update` (every structured update
 during a task) and `repro_fix_suggestion` (per surface emit, so a user's
 `config.axl` can accept/reject/modify each repro/fix suggestion). See
-`ph.suggest_fixes` / `ph.dispatch`.
+`ph.suggest_fixes` / `ph.dispatch`. A status surface registers its
+`task_update` handler through `on_first_update`, so it sets up only for a
+task that reports.
 
 `ph.update(status, progress, ...)` both prints the progress to stderr through
 the console's `phase` / `progress` slot (`▹ <progress>` in the `full` layout;
@@ -548,6 +550,26 @@ Phases = trait(
     # `.aspect/config.axl` with no task changes.
     status_surface_update = attr(list[typing.Callable[[TaskContext, StatusSurfaceUpdate], StatusSurfaceDecision]], default = []),
 )
+
+def on_first_update(setup):
+    """A `Phases.task_update` handler that calls `setup()` on the task's first
+    update, then passes that update and every later one to the handler
+    `setup` returns, or drops them all when it returns None.
+
+    Every task runs every enabled feature, but only a task that drives a
+    `phases.new` handle reports to status surfaces. A surface registers its
+    setup this way so its host checks, notices and probes run only for such
+    a task, never for one like `aspect settings get`."""
+    state = {}
+
+    def _handler(ctx, update):
+        if "handler" not in state:
+            state["handler"] = setup()
+        handler = state["handler"]
+        if handler != None:
+            handler(ctx, update)
+
+    return _handler
 
 # Lives next to `phases.update` so every surface emit routes through
 # `phases.dispatch`, which runs un-hooked repro/fix entries through the user

@@ -6,6 +6,7 @@ records, plus host/CI detection and the shared console-output helpers. The
 Bazel flags derived from this environment live in `aspect_flags.axl`.
 """
 
+load("@std//hash.axl", "sha256")
 load("./ansi.axl", "ansi")
 
 DEFAULT_STORAGE_PATH = "/mnt/ephemeral"
@@ -171,6 +172,17 @@ def detail(std, msg):
 def warn(std, msg):
     """Print a `WARNING:` line, in `label.warning`, for non-fatal subsystem failures."""
     print(ansi.style("WARNING", ansi.WARNING_LABEL, std.io.stderr.color) + ": " + msg)
+
+def warn_once(std, about: str, msg: str) -> None:
+    """`warn`, once per process for `about`. The process environment is the
+    one place a "said already" can live, and every child process inherits
+    it, so a nested `aspect` run says it no more than once either."""
+    h = sha256()
+    h.update(about)
+    said = "ASPECT_WARNED_" + h.hexdigest()[:16]
+    if not std.env.var(said):
+        std.env.set_var(said, "1")
+        warn(std, msg)
 
 def error(std, msg):
     """Print an `ERROR:` line, in `label.error`, for recoverable errors preceding non-zero exit."""
@@ -431,11 +443,18 @@ def env_names_deployment(env) -> bool:
     runner's own services by a second answer is never what anyone meant."""
     return any([bool(env.var(name)) for name in _DEPLOYMENT_VARS])
 
+def ci_var_set(env) -> bool:
+    """Whether the generic `CI` variable says this run is on CI: set to a
+    value other than empty, `false` or `0` (case ignored), so a shell that
+    exports `CI=false` or `CI=0` reads as local."""
+    return (env.var("CI") or "").lower() not in ("", "false", "0")
+
 def detect_ci(env):
     """Detect the CI platform from env vars (env = ctx.std.env). Returns:
       - "github"/"buildkite"/"gitlab"/"circleci" — gated on a host-exclusive marker.
       - "unknown" — generic `CI` set but no specific marker; lets "are we on
         CI?" callers (--severity=auto) work on hosts we haven't been taught.
+        `ci_var_set` says what counts as set.
       - None — no CI env at all (typical local dev shell).
     """
     if env.var("GITHUB_ACTIONS"):
@@ -446,7 +465,7 @@ def detect_ci(env):
         return "gitlab"
     if env.var("CIRCLE_PROJECT_REPONAME"):
         return "circleci"
-    if env.var("CI"):
+    if ci_var_set(env):
         return "unknown"
     return None
 

@@ -68,7 +68,7 @@ Tasks own the *flow* (which Bazel command runs when, what extra processing happe
 
 `Phases` (defined in [`private/lib/lifecycle.axl`](private/lib/lifecycle.axl)) has a **single** slot, **`task_update(ctx, TaskUpdate)`**, fired zero or more times during the task. The *first* and *last* updates carry extra meaning, so one hook covers the whole lifecycle:
 
-- **First update → init.** A handler's first `task_update` is its cue to initialize: authenticate, create the GitHub check run / first BK annotation, and read `update.subject` for the rendered title. `ph.setup` (see below) emits this first update (the `🔧 Setup` phase mark) at the very start of every task, so init always lands inside the Setup phase. Each handler guards init with a private `_state["_initialized"]` flag.
+- **First update → init.** A handler's first `task_update` is its cue to initialize: authenticate, create the GitHub check run / first BK annotation, and read `update.subject` for the rendered title. `ph.setup` (see below) emits this first update (the `🔧 Setup` phase mark) at the very start of every task, so init always lands inside the Setup phase. Each handler guards init with a private `_state["_initialized"]` flag. The built-in surfaces register through `on_first_update`, which runs their host checks (repository, PR, `buildkite-agent`) at that first update too, so a task that reports nothing, such as `aspect settings get`, sets none of them up.
 
 - **Middle updates → progress.** Tasks emit running updates as they make progress (lint emits one per SARIF report; build/test emit on every BES event that updates the failure / test-summary state). The per-surface throttle in `private/lib/check_dispatch` collapses chatty updates.
 

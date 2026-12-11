@@ -498,13 +498,10 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
     """End the task with exit 1 in CI (`detect_ci`), where a watch session
-    would never end; `CI` set to `false` or `0` alone is not CI. A task
-    calls this first, before a status surface opens or setup runs, so
-    nothing is reported for a session that never starts; `new` calls it
-    too, for a task that does not."""
+    would never end. A task calls this first, before a status surface
+    opens or setup runs, so nothing is reported for a session that never
+    starts; `new` calls it too, for a task that does not."""
     ci = detect_ci(ctx.std.env)
-    if ci == "unknown" and ctx.std.env.var("CI").lower() in ("false", "0"):
-        return
     if ci:
         why = ("CI=" + ctx.std.env.var("CI")) if ci == "unknown" else ci + " detected"
         ctx.std.process.exit(1, "--watch runs until Ctrl-C and would never end in CI (%s); drop --watch" % why)

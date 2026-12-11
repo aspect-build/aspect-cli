@@ -139,7 +139,8 @@ fn color_from(tty: bool, renders_ansi: bool, var: &impl Fn(&str) -> Option<OsStr
         return false;
     }
     let term_colors = var("TERM").map_or(cfg!(windows), |t| t != "dumb");
-    let tty_colors = tty && (term_colors || clicolor.is_some() || var("CI").is_some());
+    let ci = crate::ci::ci_value_marks_ci(var("CI"));
+    let tty_colors = tty && (term_colors || clicolor.is_some() || ci);
     tty_colors || renders_ansi
 }
 
@@ -183,6 +184,10 @@ mod tests {
             env(&[("TERM", "dumb"), ("CLICOLOR", "1")])
         ));
         assert!(stdout_color_from(true, env(&[("CI", "")])));
+        assert!(!stdout_color_from(
+            true,
+            env(&[("TERM", "dumb"), ("CI", "0")])
+        ));
         assert!(stdout_color_from(true, env(&[("TERM", "")])), "empty TERM");
         assert!(
             stdout_color_from(true, env(&[("TERM", "dumb"), ("CLICOLOR", "")])),

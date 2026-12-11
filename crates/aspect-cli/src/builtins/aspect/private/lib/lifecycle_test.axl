@@ -16,11 +16,16 @@ fake `ctx` whose `Phases` handler records every update and whose `hooks`
 capture the registration, so the real status surfaces never see these
 updates.
 
+`on_first_update` - the handler calls `setup` once, at the first update,
+whatever it returns; passes that update and every later one, a terminal
+first update included, to the handler `setup` returns; and drops them all
+when `setup` returns None.
+
 Run with:
   aspect dev test-lifecycle
 """
 
-load("./lifecycle.axl", "Phase", "Phases", "phases")
+load("./lifecycle.axl", "Phase", "Phases", "TaskUpdate", "on_first_update", "phases")
 
 def _eq(label, got, want):
     if got != want:
@@ -184,11 +189,37 @@ def _test_cancelled_final(_ctx):
         if name != "cancelled":
             _eq("dispatched final keeps " + name, getattr(updates[-1], name), getattr(sent, name))
 
+def _test_on_first_update(_ctx):
+    def run(updates, surface):
+        """Drive `updates` through an `on_first_update` handler whose setup
+        returns a recorder when `surface`, else None. Returns
+        `(setup calls, statuses the surface saw)`."""
+        calls = []
+        seen = []
+
+        def setup():
+            calls.append(True)
+            return (lambda _ctx, update: seen.append(update.status)) if surface else None
+
+        handler = on_first_update(setup)
+        for update in updates:
+            handler(None, update)
+        return (len(calls), seen)
+
+    running = TaskUpdate(status = "running")
+    passed = TaskUpdate(status = "passed", final = True)
+
+    _eq("no update - no setup", run([], True), (0, []))
+    _eq("setup once, every update passed on", run([running, running, passed], True), (1, ["running", "running", "passed"]))
+    _eq("None - setup once, every update dropped", run([running, running, passed], False), (1, []))
+    _eq("terminal first update reaches the surface", run([passed], True), (1, ["passed"]))
+
 def _test_impl(ctx):
     _test_marker(ctx)
     _test_close_surface(ctx)
     _test_cancelled_final(ctx)
-    print("lifecycle.axl: OK (3 sections)")
+    _test_on_first_update(ctx)
+    print("lifecycle.axl: OK (4 sections)")
     return 0
 
 lifecycle_tests = task(

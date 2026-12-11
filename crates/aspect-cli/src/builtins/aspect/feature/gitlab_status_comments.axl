@@ -80,12 +80,12 @@ load(
 load("@std//time.axl", "monotonic", "sleep")
 load("../private/lib/bazel_results.axl", "format_run_date", "now_ms")
 load("../private/lib/ci.axl", "detect_ci_host")
-load("../private/lib/environment.axl", "feature_logger")
+load("../private/lib/environment.axl", "ci_var_set", "feature_logger")
 load("../private/lib/github.axl", "github")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
 load("../private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
-load("../private/lib/lifecycle.axl", "Phases")
+load("../private/lib/lifecycle.axl", "Phases", "on_first_update")
 load(
     "../private/lib/rate_limit.axl",
     "BUCKET_APP",
@@ -149,16 +149,21 @@ def _gitlab_status_comments(ctx: FeatureContext):
     status_badges = status_badges_for("GitlabStatusComments", ctx.args.status_badges)
 
     mode = ctx.args.mode
-    is_ci = bool(ctx.std.env.var("CI"))
+    is_ci = ci_var_set(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
         return
 
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, body_template, status_badges)))
+
+def _start_for_task(ctx: FeatureContext, body_template, status_badges):
+    """This task's MR-note handler, or None when the run has no MR to post
+    to. Runs at the task's first phase update (`on_first_update`)."""
     mr, reason = detect_gitlab_mr(ctx.std)
     if mr == None:
         _LOG.debug(ctx.std, "No GitLab MR context - skipping. (%s)" % reason)
-        return
+        return None
 
     project_path = mr["project_path"]
     project_id = mr.get("project_id")
@@ -655,7 +660,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
 
         _publish(ctx, final = final)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 # ─── Public test hooks ────────────────────────────────────────────────────────
 

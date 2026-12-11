@@ -262,7 +262,7 @@ fn keyring_save_all<T: Serialize>(map: &HashMap<String, T>) -> anyhow::Result<()
 /// environment variable.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn unattended_from(var: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
-    if crate::ci::is_ci_from(|name| var(name).is_some()) {
+    if crate::ci::is_ci_from(&var) {
         Some("a CI job")
     } else if crate::ssh::in_ssh_session(&var) {
         Some("an SSH session")

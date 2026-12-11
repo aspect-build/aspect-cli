@@ -26,7 +26,7 @@ Usage:
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
-load("@aspect//bazel/rc.axl", "flags_and_origins")
+load("@aspect//bazel/rc.axl", "announce_added_flags", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
@@ -284,6 +284,9 @@ LintEndResult = record(
 # Fired by the `lint` task.
 LintTrait = trait(
     # Lifecycle hooks. Each is a list of callables; features append to compose.
+    # A `lint_start` hook may append `lint_report` and `lint_patch` hooks, for
+    # a surface that learns only then whether it can post: the task asks for
+    # their output groups after `lint_start` too.
 
     # Once before the build, after change detection. (ctx, LintStartInfo) -> None
     lint_start = attr(list[typing.Callable[[TaskContext, LintStartInfo], None]], default = []),
@@ -836,9 +839,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # requires --fix; a hook-only run produces patches without touching the tree.
     fix_apply = ctx.args.fix
     fix_produce = fix_apply or bool(lint_trait.lint_patch)
+    patch_flags = ["--output_groups=rules_lint_patch", "--" + ctx.args.rules_lint_fix_flag]
     if fix_produce:
-        base_flags.append("--output_groups=rules_lint_patch")
-        base_flags.append("--" + ctx.args.rules_lint_fix_flag)
+        base_flags.extend(patch_flags)
 
     # rules_lint_human / rules_lint_machine are separate action sets (requesting
     # both runs each linter twice): human = colored terminal output, machine =
@@ -846,7 +849,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     is_interactive = ctx.std.io.stdout.is_tty and not detect_ci(ctx.std.env)
     if is_interactive:
         base_flags.append("--output_groups=rules_lint_human")
-    if lint_trait.lint_report or not is_interactive:
+    machine_output = bool(lint_trait.lint_report) or not is_interactive
+    if machine_output:
         base_flags.append("--output_groups=rules_lint_machine")
 
     # Pre-task setup phase (status surface, rc parse, health checks); returns
@@ -909,6 +913,20 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     start_info = LintStartInfo(changed_files = changed_files, scoped = not unscoped)
     for hook in lint_trait.lint_start:
         hook(ctx, start_info)
+
+    # Output groups for hooks a `lint_start` hook registered, added to the
+    # task's base flags as if known at setup, so the user's flags still win.
+    late_flags = []
+    if not fix_produce and lint_trait.lint_patch:
+        fix_produce = True
+        late_flags.extend(patch_flags)
+    if not machine_output and lint_trait.lint_report:
+        late_flags.append("--output_groups=rules_lint_machine")
+    if late_flags:
+        base_flags.extend(late_flags)
+        rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True, trace_role = "task-late")
+        ctx.bazel.use_rc(rc)
+        announce_added_flags(ctx, "build", late_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))
