@@ -125,7 +125,7 @@ Each task reports back to the pull request. One comment sums up the pipeline, wi
 
 ![A pull request comment listing five Aspect tasks, two failed, with the command to reproduce the lint failure](docs/images/readme-pr-comment.png)
 
-Buildkite annotations need nothing extra. GitHub check runs, GitLab commit statuses and the pull request comment need the Aspect GitHub or GitLab App and an Aspect API token, or a GitHub or GitLab token of your own. The Aspect API token also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs these pipelines on every commit; see its [GitHub Actions runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
+Buildkite annotations need nothing extra. GitHub check runs, GitLab commit statuses and the pull request comment need the Aspect GitHub or GitLab App and an Aspect API token, or a GitHub or GitLab token of your own. The Aspect API token also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs the GitHub Actions pipeline on every commit; see its [runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
 
 The CLI works on its own with any Bazel repository and any CI. [Aspect Workflows](https://aspect.build/docs/aspect-workflows) adds managed Bazel CI runners, in your AWS or GCP account or hosted by Aspect, with a remote cache, remote build execution and a web UI for every build.
 
