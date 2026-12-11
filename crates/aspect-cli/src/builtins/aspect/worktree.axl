@@ -5451,7 +5451,7 @@ prune = task(
             default = _FORCE_OFF,
             values = [_FORCE_OFF, _FORCE_DIRTY, _FORCE_ALL],
             bare = _FORCE_DIRTY,
-            description = "Delete without asking. `true` — which bare --force means — is required when stdin or stderr is not a terminal, so a script or an agent has to opt in rather than have a prompt answered for it. `all` also deletes a named slot whose checkout holds work — uncommitted changes, commits only its HEAD reaches, a checkout git cannot read — which is otherwise refused with it listed, and a named stranded slot whose lease's process was never captured.",
+            description = "Delete without asking. `true` (which bare --force means) is required when stdin or stderr is not a terminal, so a script or an agent has to opt in rather than have a prompt answered for it. `all` also deletes a named slot whose checkout holds work (uncommitted changes, commits only its HEAD reaches, a checkout git cannot read), which is otherwise refused with it listed, and a named stranded slot whose lease's process was never captured.",
         ),
     } | _IDENTITY_ARGS | _OUTPUT_ARG,
 )

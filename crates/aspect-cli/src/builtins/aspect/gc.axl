@@ -964,7 +964,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "force": args.boolean(
             default = False,
-            description = "Delete without asking. Required when stdin or stderr is not a terminal, since there is nobody to confirm with — a `gc` running from CI or cron has to say that it deletes.",
+            description = "Delete without asking. Required when stdin or stderr is not a terminal, since there is nobody to confirm with: a `gc` running from CI or cron has to say that it deletes.",
         ),
         "output": args.string(
             default = "text",
