@@ -7,7 +7,8 @@
 //! Each writer returns `None` when done (nothing to change included), else
 //! why not as a string, and then writes nothing: an unknown key, a bad
 //! value (in a repository's file, a `console.editor` URL template),
-//! `repo = True` outside a repository, or a file it cannot keep. Every key
+//! `repo = True` outside a repository or where the root found is a home
+//! directory, or a file it cannot keep. Every key
 //! may be written to either file. A repository's file is written
 //! under the user's lock, so the checkout gets no lock file.
 

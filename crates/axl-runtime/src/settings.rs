@@ -566,26 +566,30 @@ fn with_theme_field(
 /// The repository's `.aspect/config.json` that `--repo` names, whether or
 /// not it may be written ([`checked_repo_write_path`]), else why there is
 /// none: the working directory is in no repository, or the root found is a
-/// home directory (`crate::config_json::repo_path`).
+/// home directory ([`crate::project_root::is_home`]), whose
+/// `.aspect/config.json` is a user's own.
 pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let Some(root) = crate::project_root::find_aspect_root(&cwd) else {
+    let root = crate::project_root::find_aspect_root(&cwd)
+        .and_then(|_| crate::config_json::repo_root())
+        .ok_or_else(|| {
+            format!(
+                "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
+                 MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it \
+                 from inside the repository, or drop --repo",
+                cwd.display()
+            )
+        })?;
+    if crate::project_root::is_home(&root) {
         return Err(format!(
-            "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
-             MODULE.aspect, .aspect/version.axl or Bazel workspace file above it); run it from \
-             inside the repository, or drop --repo",
-            cwd.display()
-        ));
-    };
-    crate::config_json::repo_path().ok_or_else(|| {
-        format!(
             "--repo means a repository's .aspect/config.json, but the root found from {} is the \
              home directory {}, whose .aspect/config.json is a user's own; run it from inside \
              the repository, or drop --repo",
             cwd.display(),
             root.display()
-        )
-    })
+        ));
+    }
+    Ok(crate::config_json::repo_file(&root))
 }
 
 /// Where `--repo` writes: [`repo_write_path`], else why not: no

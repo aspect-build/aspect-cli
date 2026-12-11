@@ -99,7 +99,7 @@ pub struct Inputs {
     pub color: StreamColor,
     vars: BTreeMap<String, String>,
     pub home: Option<PathBuf>,
-    /// The repository's `.aspect/config.json`, `None` outside a repository
+    /// The repository's `.aspect/config.json`, `None` where there is none
     /// ([`crate::config_json::repo_path`]).
     repo_config: Option<PathBuf>,
     system: fn() -> Option<Appearance>,

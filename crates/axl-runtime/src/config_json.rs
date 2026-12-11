@@ -71,24 +71,32 @@ pub(crate) fn user_path() -> anyhow::Result<PathBuf> {
     Ok(home.join(".aspect").join("config.json"))
 }
 
-/// A repository's `.aspect/config.json`: under the task's resolved root, else
-/// the root found from the working directory; `None` outside a repository,
-/// and when that root is a home directory, whose `.aspect/config.json` is a
-/// user's own ([`crate::project_root::is_home`]): the home itself as the
-/// working directory with no marker found, a home holding a Bazel workspace
-/// file, or the account's home under a `$HOME` set elsewhere.
-pub(crate) fn repo_path() -> Option<PathBuf> {
-    let root = match crate::engine::store::resolved_aspect_root() {
-        Some(root) => root.to_path_buf(),
-        None => crate::project_root::aspect_root_from_cwd()?,
-    };
-    if crate::project_root::is_home(&root) {
-        return None;
+/// The root a repository's `.aspect/config.json` is under: the task's
+/// resolved root (the working directory where no marker is found), else the
+/// root found from the working directory. `None` only with neither.
+pub(crate) fn repo_root() -> Option<PathBuf> {
+    match crate::engine::store::resolved_aspect_root() {
+        Some(root) => Some(root.to_path_buf()),
+        None => crate::project_root::aspect_root_from_cwd(),
     }
-    Some(
-        root.join(crate::project_root::DOT_ASPECT_FOLDER)
-            .join("config.json"),
-    )
+}
+
+/// The `.aspect/config.json` under `root`.
+pub(crate) fn repo_file(root: &Path) -> PathBuf {
+    root.join(crate::project_root::DOT_ASPECT_FOLDER)
+        .join("config.json")
+}
+
+/// The repository's `.aspect/config.json` its readers read, under
+/// [`repo_root`]; `None` without a root, and where the root is `$HOME`
+/// ([`crate::project_root::is_env_home`]), as the working directory or
+/// holding a Bazel workspace file, whose `.aspect/config.json` is the user's
+/// own. The account's home under a `$HOME` set elsewhere is left to
+/// `--repo`'s writes (`crate::settings::repo_write_path`): looking it up can
+/// take milliseconds, too slow for every run.
+pub(crate) fn repo_path() -> Option<PathBuf> {
+    let root = repo_root()?;
+    (!crate::project_root::is_env_home(&root)).then(|| repo_file(&root))
 }
 
 /// The text of the `config.json` at `path`, `None` when there is no such file.

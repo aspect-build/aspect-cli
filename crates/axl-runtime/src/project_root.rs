@@ -13,8 +13,9 @@
 //! Also whether a directory is a home ([`is_home`]), whose
 //! `.aspect/config.json` is a user's own, never a repository's.
 //!
-//! Synchronous on purpose: these are a handful of `stat`s up a path, and the
-//! credential helper runs before the CLI starts its async runtime.
+//! Synchronous on purpose: these are a handful of `stat`s up a path (and, for
+//! the account's home, one password-database lookup), and the credential
+//! helper runs before the CLI starts its async runtime.
 
 use std::path::{Path, PathBuf};
 
@@ -80,20 +81,28 @@ impl HomeDir {
     }
 }
 
-/// Whether `dir` is a home directory: `$HOME`, or the account's own from the
-/// password database, which differs when `$HOME` is set elsewhere. Either is
-/// matched as given or with its symbolic links resolved ([`HomeDir`]). A
-/// home's `.aspect/config.json` is a user's own file, never a repository's,
-/// whatever root is found there.
+/// Whether `dir` is a home directory: `$HOME` ([`is_env_home`]), or the
+/// account's own ([`is_account_home`]), which differs when `$HOME` is set
+/// elsewhere. A home's `.aspect/config.json` is a user's own file, never a
+/// repository's, whatever root is found there.
 pub fn is_home(dir: &Path) -> bool {
-    is_home_in(dir, &[dirs::home_dir(), account_home()])
+    is_env_home(dir) || is_account_home(dir)
 }
 
-/// [`is_home`] with `homes` the home directories.
-fn is_home_in(dir: &Path, homes: &[Option<PathBuf>]) -> bool {
-    homes
-        .iter()
-        .any(|home| HomeDir::of(home.as_deref()).is(dir))
+/// Whether `dir` is `$HOME`, as given or with its symbolic links resolved
+/// ([`HomeDir`]).
+pub fn is_env_home(dir: &Path) -> bool {
+    HomeDir::of(dirs::home_dir().as_deref()).is(dir)
+}
+
+/// Whether `dir` is the account's home directory from the password database,
+/// as given or with its symbolic links resolved. Looked up once a process:
+/// the first lookup can wait on a directory service for milliseconds.
+pub fn is_account_home(dir: &Path) -> bool {
+    static ACCOUNT: std::sync::OnceLock<HomeDir> = std::sync::OnceLock::new();
+    ACCOUNT
+        .get_or_init(|| HomeDir::of(account_home().as_deref()))
+        .is(dir)
 }
 
 /// The current user's home directory from the password database, whatever
@@ -324,39 +333,19 @@ mod tests {
         }
     }
 
-    /// Each home given is a home, through a symbolic link too, and so is
-    /// none of the folders under or beside it.
+    /// The account's home is a home whatever `$HOME` says, and neither a
+    /// folder under it nor another folder is. Skipped where the password
+    /// database has no entry for the test's user.
     #[test]
-    fn is_home_matches_each_home_given() {
+    fn the_account_home_is_a_home() {
+        let Some(account) = account_home() else {
+            return;
+        };
+        assert!(account.is_absolute(), "{account:?}");
+        assert!(is_account_home(&account));
+        assert!(!is_account_home(&account.join("plain")));
         let (_tmp, root) = setup(&[]);
-        let env_home = subdir(&root, "scratch");
-        let account = subdir(&root, "account");
-        let homes = [Some(env_home.clone()), Some(account.clone())];
-        assert!(is_home_in(&env_home, &homes));
-        assert!(
-            is_home_in(&account, &homes),
-            "the account's home under another $HOME"
-        );
-        assert!(!is_home_in(&subdir(&account, "plain"), &homes));
-        assert!(!is_home_in(&root, &homes));
-        assert!(!is_home_in(&env_home, &[None, None]));
-        #[cfg(unix)]
-        {
-            let link = root.join("link");
-            std::os::unix::fs::symlink(&account, &link).unwrap();
-            let physical = std::fs::canonicalize(&account).unwrap();
-            assert!(
-                is_home_in(&physical, &[None, Some(link)]),
-                "home given through a link"
-            );
-        }
-    }
-
-    /// The account's home is read from the password database.
-    #[cfg(unix)]
-    #[test]
-    fn the_account_home_is_found() {
-        assert!(account_home().is_some_and(|home| home.is_absolute()));
+        assert!(!is_account_home(&root));
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.
