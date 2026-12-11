@@ -65,7 +65,6 @@ load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_sn
 load("./report.axl", "REPORT_ARTIFACT_KIND", "shown_entries")
 load(
     "./repro_commands.axl",
-    "ASPECT_CLI_INSTALL_HINT_MARKDOWN",
     "build_aspect_command",
     "build_bazel_command",
     "flavor_allows",
@@ -75,6 +74,16 @@ load(
     "whole_run_commands",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
+load(
+    "./template_preset_full.axl",
+    "FULL_TEMPLATES",
+    _BAZEL_TARGETS_TEMPLATE = "BAZEL_TARGETS_TEMPLATE",
+    _FIX_COMMANDS_BLOCK = "FIX_COMMANDS_BLOCK",
+    _REPRO_COMMANDS_BLOCK = "REPRO_COMMANDS_BLOCK",
+    _SHARED_DETAILS_BODY_TEMPLATE = "SHARED_DETAILS_BODY_TEMPLATE",
+    _SNIPPET_MACRO = "SNIPPET_MACRO",
+    _TIPS_BLOCK = "TIPS_BLOCK",
+)
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
 load("./watch.axl", "watch")
@@ -1496,23 +1505,11 @@ def compute_reproducer_command(data, task_kind, max_chars = MAX_REPRO_CHARS):
 # GitHub check-run title cap. Subject within is capped tighter at SUBJECT_TITLE_MAX.
 _TITLE_MAX_LEN = 160
 
-# Default title layout, shared by every renderer kind: `{icon} {task_kind}
-# {subject} · {state}`, with each clause dropped when empty. Kept as a template
-# so `compose_title` renders the built-in through the same path as an override
-# — a config-supplied template can therefore only differ in layout, never in
-# which values are available.
-TITLE_TEMPLATE = (
-    "{% if icon %}{{ icon }}{% endif %}" +
-    "{% if task_kind %}{% if icon %} {% endif %}{{ task_kind }}{% endif %}" +
-    "{% if subject %} {{ subject }}{% endif %}" +
-    "{% if state %}{% if icon or task_kind or subject %} · {% endif %}{{ state }}{% endif %}"
-)
-
 def title_vars(status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
     """Template variables for a `title` override.
 
     `state` is the per-kind verdict clause the renderer computed (e.g. "Passed",
-    "3 errors, 8 warnings", "Running..."); the rest mirror what the built-in
+    "3 errors, 8 warnings", "Running..."); the rest mirror what `full`'s
     layout uses. `subject` is pre-truncated to `SUBJECT_TITLE_MAX` so a long
     target pattern can't blow the title cap on its own.
 
@@ -1532,32 +1529,45 @@ def title_vars(status, state, target_pattern = "", task_kind = "", state_detail 
         "cancelled": cancelled,
     }
 
-def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False):
-    """Render a check-run / annotation title, honoring a `title` override.
+def compose_title(ctx, template, status, state, target_pattern = "", task_kind = "", state_detail = "", cancelled = False, preset_template = ""):
+    """Render a check-run / annotation title from `template`.
 
-    Never returns "". A title is the one field every surface needs — GitHub's
-    check-run API requires `output.title`, and it's the line reviewers scan —
-    so an override that can't produce one degrades to the built-in layout
-    rather than aborting the task or emitting a blank. Two ways that happens:
+    Never returns "". A title is the one field every surface needs: GitHub's
+    check-run API requires `output.title`, and it's the line reviewers scan.
+    So a template that can't produce one degrades to `preset_template`, the
+    selected preset's title, and then to `full`'s, `TITLE_TEMPLATE`, rather
+    than aborting the task or emitting a blank. Two ways a template fails to
+    produce one:
 
-      - the template fails to render (see `render_title_or_fallback`);
+      - it fails to render;
       - it renders successfully but blank, which a *syntactically valid*
         template can do whenever every variable it references is empty (e.g.
         `"{{ subject }}"` on a task with no target pattern).
 
-    The fallback can't itself come up empty: `TITLE_TEMPLATE` always emits
-    `icon`, and `emoji_for_status` has a non-empty default for every status.
+    Unlike the summary and details, a failed title shows no "unavailable"
+    marker, which would replace the one line reviewers scan with an error
+    string; the warning names the offending template instead. The last
+    resort can't itself fail or come up empty: `TITLE_TEMPLATE` uses no
+    macros, only the `title_vars` keys, and always emits `icon`, which
+    `emoji_for_status` has a non-empty default for.
 
-    Truncated to `_TITLE_MAX_LEN` after rendering: an override that ignores the
+    Truncated to `_TITLE_MAX_LEN` after rendering: a template that ignores the
     caps still can't produce a title GitHub would reject.
     """
     data = title_vars(status, state, target_pattern = target_pattern, task_kind = task_kind, state_detail = state_detail, cancelled = cancelled)
-    text = render_title_or_fallback(ctx, template or TITLE_TEMPLATE, data).strip()
-    if not text:
-        if template:
-            _RENDER_LOG.warn(ctx.std, "title rendered blank, using the built-in layout: %r" % template)
-        text = ctx.template.jinja2(TITLE_TEMPLATE, data = data).strip()
-    return truncate_for_title(text, _TITLE_MAX_LEN)
+    tried = []
+    for candidate in [template, preset_template]:
+        if not candidate or candidate in tried:
+            continue
+        tried.append(candidate)
+        ok, text = ctx.template.try_jinja2(candidate, data = data)
+        if ok and text.strip():
+            return truncate_for_title(text.strip(), _TITLE_MAX_LEN)
+        if ok:
+            _RENDER_LOG.warn(ctx.std, "title rendered blank, falling back: %r" % candidate)
+        else:
+            _RENDER_LOG.warn(ctx.std, "title failed to render, falling back: %s" % text)
+    return truncate_for_title(ctx.template.jinja2(TITLE_TEMPLATE, data = data).strip(), _TITLE_MAX_LEN)
 
 def summary_title(data, status, target_pattern = "", task_kind = ""):
     """Build the check run title in the form '<status_emoji> <task_kind> <subject> · <state>'.
@@ -2938,487 +2948,53 @@ def build_invocation_rows(ctx, data, render_ctx, status, links = None, run_date 
             rows.append(row)
     return rows
 
-# Shared tips block spliced into every surface template (lint/format/gazelle/
-# delivery/bazel-results) for consistency: one blockquote per tip,
-# severity-emoji + label + title header, `> `-prefixed body (from
-# `decorate_tip`), optional silence-hint footer. Each tip is preceded by
-# `<div class="border-top my3"></div>` (visible on both GitHub and BK dark mode,
-# where a Markdown `---` reads faint).
-TIPS_BLOCK = """{% if tips %}{% for tip in tips %}
-
-<div class="border-top my3"></div>
-
-> {{ tip.severity_emoji }} **{{ tip.severity_label|upper }}: {{ tip.title }}**
->
-{{ tip.body_quoted }}{% if tip.silence_hint %}
->
-> {{ tip.silence_hint }}{% endif %}
-{% endfor %}{% endif %}"""
-
-SUMMARY_TEMPLATE = """{% if detail_rows %}{% for row in detail_rows %}
-{% for item in row %}{{ item.icon }} {{ item.value }}{% if not loop.last %} · {% endif %}{% endfor %}{% if not loop.last %}  {% endif %}
-{%- endfor %}{% endif %}
-{% if config_items %}
-⚙️ {% for item in config_items %}**{{ item.key }}:** `{{ item.value }}`{% if not loop.last %} · {% endif %}{% endfor %}{% if last_update %}  {% endif %}{% endif %}{% if last_update %}
-💬 **Last update:** `{{ last_update }}`{% endif %}""" + TIPS_BLOCK
-
-# Reusable Jinja snippets: iterate producer-authored repro_commands/fix_commands
-# into one fenced code block per entry + optional italic description. These
-# render inside a check run or annotation, where the emoji is the only visual
-# break in a wall of text; the PR comment drops it, having its own structure.
-REPRO_COMMANDS_BLOCK = """{%- if repro_commands %}
-### 🔁 Reproduce
-{% for c in repro_commands %}
-```
-{% if c.description %}# {{ c.description }}
-{% endif %}{{ c.command }}
-```
-{% endfor %}
-""" + ASPECT_CLI_INSTALL_HINT_MARKDOWN + """
-
-{% endif %}"""
-
-FIX_COMMANDS_BLOCK = """{%- if fix_commands %}
-### 🛠️ Fix
-{% for c in fix_commands %}
-```
-{% if c.description %}# {{ c.description }}
-{% endif %}{{ c.command }}
-```
-{% endfor %}
-""" + ASPECT_CLI_INSTALL_HINT_MARKDOWN + """
-
-{% endif %}"""
-
-# Per-row inline failure snippets: a collapsed code block under a failure table,
-# one per row carrying a `snippet` (attached in build_details_data, budget-gated).
-# Rendered as a Jinja2 macro so each bucket reuses the same markup.
-# Renders a row's failure header (always) + its code block (when `snippet` is
-# still set). The trim ladder can pop `snippet` under the size cap to shed the
-# heavy log while keeping the one-line header visible.
-SNIPPET_MACRO = """{% macro failure_snippets(rows) %}
-{%- for t in rows %}
-❌ {{ t.kind }} `{{ t.label }}` {{ t.snippet_verb }}:
-{%- if t.snippet %}
-{{ t.snippet_fence }}text
-{% if t.snippet_trunc_head %}…
-{% endif %}{{ t.snippet }}
-{% if t.snippet_trunc_tail %}…
-{% endif %}{{ t.snippet_fence }}
-{% endif %}
-{%- if t.repros %}
-Reproduce with:
-{% for r in t.repros %}
-```
-{% if r.description %}# {{ r.description }}
-{% endif %}{{ r.command }}
-```
-{%- endfor %}
-{% endif %}{%- endfor %}
-{%- endmacro %}"""
-
-# Bazel-targets detail block: build failures (root + dep-broken),
-# failed/timeout/flaky tests, optional repro/fix (gated by
-# render_repro_in_targets), built-targets / cached-tests tables. Split out of
-# SHARED so build/test render it as slot 1 while non-bazel tasks render it as
-# slot 4 (via the `include_bazel_targets` flag in SHARED).
-BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
-
-{% if no_targets_info %}
-{%- if targets_pending %}
-⏳ **Build in progress**: target data will appear here as Bazel reports them.
-{% endif %}
-{%- else %}
-{%- if build_failures or build_failures_snippets or derived_failures %}
-<details open>
-<summary>{{ build_failures_icon }} {{ build_failures_header }}</summary>
-{{ failure_snippets(build_failures_snippets) }}
-{% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }}, output not shown._
-
-{% endif %}
-{%- if build_failures %}<pre>
-{{- build_failures_table_head }}
-{{ build_failures_table_sep }}
-{%- for t in build_failures %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_mnemonic }}
-{%- endfor %}</pre>
-{% endif %}
-{% if build_failures_overflow_note %}
-{{ build_failures_overflow_note }}
-{% endif %}
-{% if derived_failures %}
-<details><summary>{{ derived_failures_count }} more target{{ derived_failures_plural }} blocked by a failed dependency</summary>
-
-<pre>
-{{- derived_failures_table_head }}
-{{ derived_failures_table_sep }}
-{%- for t in derived_failures %}
-{{ t.aligned_label }} | {{ t.aligned_kind }}
-{%- endfor %}</pre>
-{% if derived_failures_overflow_note %}
-{{ derived_failures_overflow_note }}
-{% endif %}
-</details>
-{% endif %}
-</details>
-
-{% endif %}
-{%- if failed_tests or failed_tests_snippets %}
-<details open>
-<summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>
-{{ failure_snippets(failed_tests_snippets) }}
-{% if failed_tests_snippet_overflow %}_+ {{ failed_tests_snippet_overflow }} more failure{{ failed_tests_snippet_overflow_plural }}, output not shown._
-
-{% endif %}
-{%- if failed_tests %}<pre>
-{{- failed_tests_table_head }}
-{{ failed_tests_table_sep }}
-{%- for t in failed_tests %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if failed_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
-{%- endfor %}</pre>
-{% endif %}
-</details>
-
-{% endif %}
-{%- if timeout_tests or timeout_tests_snippets %}
-<details open>
-<summary>{{ timeout_tests_icon }} {{ timeout_tests_header }}</summary>
-{{ failure_snippets(timeout_tests_snippets) }}
-{% if timeout_tests_snippet_overflow %}_+ {{ timeout_tests_snippet_overflow }} more failure{{ timeout_tests_snippet_overflow_plural }}, output not shown._
-
-{% endif %}
-{%- if timeout_tests %}<pre>
-{{- timeout_tests_table_head }}
-{{ timeout_tests_table_sep }}
-{%- for t in timeout_tests %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if timeout_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
-{%- endfor %}</pre>
-{% endif %}
-</details>
-
-{% endif %}
-{%- if flaky_tests %}
-<details open>
-<summary>{{ flaky_tests_icon }} {{ flaky_tests_header }}</summary>
-
-<pre>
-{{- flaky_tests_table_head }}
-{{ flaky_tests_table_sep }}
-{%- for t in flaky_tests %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if flaky_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
-{%- endfor %}</pre>
-</details>
-
-{% endif %}
-{%- if passed_tests %}
-<details>
-<summary>✅ {{ passed_tests_header }}</summary>
-
-<pre>
-{{- passed_tests_table_head }}
-{{ passed_tests_table_sep }}
-{%- for t in passed_tests %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if passed_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
-{%- endfor %}</pre>
-{% if passed_tests_overflow_note %}
-{{ passed_tests_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
-{%- if cached_tests %}
-<details>
-<summary>⚡ {{ cached_tests_header }}</summary>
-
-<pre>
-{{- cached_tests_table_head }}
-{{ cached_tests_table_sep }}
-{%- for t in cached_tests %}
-{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if cached_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
-{%- endfor %}
-</pre>
-{% if cached_tests_overflow_note %}
-{{ cached_tests_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
-{%- if built_targets_any %}
-<details>
-<summary>✅ {{ built_targets_header }}</summary>
-
-{% if built_targets %}<pre>
-{{- built_targets_table_head }}
-{{ built_targets_table_sep }}
-{%- for t in built_targets %}
-{{ t.aligned_label }} | {{ t.aligned_kind }}
-{%- endfor %}</pre>
-{% endif %}
-{% if built_targets_overflow_note %}
-{{ built_targets_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
-{%- if skipped_targets_any %}
-<details>
-<summary>{{ skipped_targets_icon }} {{ skipped_targets_header }}</summary>
-
-{% if skipped_targets %}<pre>
-{{- skipped_targets_table_head }}
-{{ skipped_targets_table_sep }}
-{%- for t in skipped_targets %}
-{{ t.aligned_label }} | {{ t.aligned_kind }}
-{%- endfor %}</pre>
-{% endif %}
-{% if skipped_targets_overflow_note %}
-{{ skipped_targets_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
-{% endif %}
-{% if render_repro_in_targets %}""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + """{% endif %}
-"""
-
-# Section block every task renders below its primary data, in order:
-# Artifacts; Task timing (when phases used); Bazel targets (when not hoisted);
-# Bazel details (umbrella: command line, invocation, metrics, workspace status,
-# build metadata, options); Runner metadata (Aspect Workflows only); footer.
-# Mirrors the Aspect UI tabs (Bazel targets ↔ Targets, Bazel details ↔ Details).
-# `include_bazel_targets` is True for non-bazel tasks; False for build/test
-# (which hoist Bazel targets to slot 1).
-#
-# Leads with SNIPPET_MACRO so `failure_snippets(...)` — used by the embedded
-# BAZEL_TARGETS_TEMPLATE — is in scope wherever SHARED is composed into a
-# details template. Non-bazel surfaces (lint, format, gazelle, delivery,
-# warming) embed SHARED with include_bazel_targets=True but don't hoist their
-# own copy of BAZEL_TARGETS_TEMPLATE, so this is their only macro definition.
-# Redefining it (build/test also prepend SNIPPET_MACRO for their hoisted slot)
-# is harmless in minijinja: last definition wins and macro blocks emit nothing.
-SHARED_DETAILS_BODY_TEMPLATE = SNIPPET_MACRO + """{% if artifacts_browse_url or artifact_links %}
-### 📎 Artifacts
-
-{% if artifacts_browse_url %}[Artifacts]({{ artifacts_browse_url }}){% endif %}{% if artifact_links %}{% if artifacts_browse_url %} · {% endif %}{% for a in artifact_links %}[{{ a.label }}]({{ a.url }}){% if not loop.last %} · {% endif %}{% endfor %}{% endif %}
-
-{% endif %}
-{% if task_timing_rows %}
-### ⏱️ Task timing
-
-<pre>
-{{- task_timing_table_head }}
-{{ task_timing_table_sep }}
-{%- for p in task_timing_rows %}
-{{ p.aligned_name }} | {{ p.aligned_description }} | {{ p.aligned_duration }}
-{%- endfor %}
-{%- if task_timing_total_line %}
-{{ task_timing_total_separator }}
-{{ task_timing_total_line }}
-{%- endif %}</pre>
-
-{% endif %}
-{% if include_bazel_targets %}
-""" + BAZEL_TARGETS_TEMPLATE + """
-{% endif %}
-{% if explicit_command_line or invocation_rows or invocation_stats or workspace_status_rows or build_metadata_rows or startup_options or cmd_line_options or retry_attempt_rows %}
-### 🧮 Bazel details
-
-{% if retry_attempt_rows -%}
-<details open>
-<summary>🔁 Retry attempts ({{ retry_attempt_rows|length }})</summary>
-
-{% for a in retry_attempt_rows -%}
-- Attempt {{ a.attempt }} ({{ a.outcome }}){% if a.aspect_url %} · [Aspect UI]({{ a.aspect_url }}){% endif %}
-{% endfor %}
-</details>
-
-{% endif -%}
-{% if explicit_command_line -%}
-<details>
-<summary>📟 Command line · <code>{{ explicit_command_line_short | e }}</code></summary>
-
-<pre>{{ explicit_command_line | e }}</pre>
-</details>
-
-{% endif -%}
-{% if invocation_rows -%}
-<details>
-<summary>ℹ️ Invocation details</summary>
-
-{% for r in invocation_rows -%}
-- **{{ r.key }}:** `{{ r.value }}`
-{% endfor %}
-</details>
-
-{% endif -%}
-{% if invocation_stats -%}
-{% if invocation_stats.analysis_time or invocation_stats.execution_time or invocation_stats.elapsed_time or invocation_stats.critical_path or invocation_stats.bazel_server_time or invocation_stats.executed_tests_time or invocation_stats.cached_tests_time_saved -%}
-<details>
-<summary>⏱ Timing</summary>
-
-{% if invocation_stats.elapsed_time -%}
-- Elapsed time: `{{ invocation_stats.elapsed_time }}`
-{% endif -%}
-{% if invocation_stats.analysis_time -%}
-- Analysis time: `{{ invocation_stats.analysis_time }}`
-{% endif -%}
-{% if invocation_stats.execution_time -%}
-- Execution time: `{{ invocation_stats.execution_time }}`
-{% endif -%}
-{% if invocation_stats.critical_path -%}
-- Critical path: `{{ invocation_stats.critical_path }}`
-{% endif -%}
-{% if invocation_stats.bazel_server_time -%}
-- Bazel server time: `{{ invocation_stats.bazel_server_time }}`
-{% endif -%}
-{% if invocation_stats.executed_tests_time -%}
-- Executed Tests Time: `{{ invocation_stats.executed_tests_time }}`
-{% endif -%}
-{% if invocation_stats.cached_tests_time_saved -%}
-- Cached tests time saved: `{{ invocation_stats.cached_tests_time_saved }}`
-{% endif %}
-</details>
-
-{% endif -%}
-{% if invocation_stats.targets_line or invocation_stats.actions_line or invocation_stats.packages_line -%}
-<details>
-<summary>📦 Build graph</summary>
-
-{% if invocation_stats.targets_line -%}
-- **Targets**: {{ invocation_stats.targets_line }}
-{% endif -%}
-{% if invocation_stats.actions_line -%}
-- **Actions**: {{ invocation_stats.actions_line }}
-{% endif -%}
-{% if invocation_stats.packages_line -%}
-- **Packages**: {{ invocation_stats.packages_line }}
-{% endif %}
-</details>
-
-{% endif -%}
-{% if invocation_stats.cache_actions_line or invocation_stats.cache_tests_line -%}
-<details>
-<summary>💾 Cache stats</summary>
-
-{% if invocation_stats.cache_actions_line -%}
-- **Actions**: {{ invocation_stats.cache_actions_line }}
-{% endif -%}
-{% if invocation_stats.cache_tests_line -%}
-- **Tests**: {{ invocation_stats.cache_tests_line }}
-{% endif -%}
-{% if invocation_stats.local_cache_hits or invocation_stats.local_cache_misses %}
-- **Local cache**:{% if invocation_stats.local_cache_hits %} {{ invocation_stats.local_cache_hits }} hits{% endif %}{% if invocation_stats.local_cache_misses %}{% if invocation_stats.local_cache_hits %} ·{% endif %} {{ invocation_stats.local_cache_misses }} misses{% endif %}
-{% endif -%}
-{% if invocation_stats.miss_reasons_table %}
-<details><summary>Local cache miss reasons</summary>
-
-<pre>
-{{ invocation_stats.miss_reasons_table }}
-</pre>
-</details>
-{% endif %}
-</details>
-
-{% endif -%}
-{% if invocation_stats.mnemonic_table -%}
-<details>
-<summary>⚡ Actions by mnemonic ({{ invocation_stats.mnemonic_count }})</summary>
-
-<pre>
-{{ invocation_stats.mnemonic_table }}
-</pre>
-</details>
-
-{% endif -%}
-{% if invocation_stats.runner_table -%}
-<details>
-<summary>🏃 Actions by runner ({{ invocation_stats.runner_count }})</summary>
-
-<pre>
-{{ invocation_stats.runner_table }}
-</pre>
-</details>
-
-{% endif -%}
-{% endif -%}
-{% if workspace_status_rows -%}
-<details>
-<summary>🏠 Workspace status ({{ workspace_status_rows|length }})</summary>
-
-{% for r in workspace_status_rows -%}
-- **{{ r.key }}:** `{{ r.value }}`
-{% endfor %}
-</details>
-
-{% endif -%}
-{% if build_metadata_rows -%}
-<details>
-<summary>🏷️ Build metadata ({{ build_metadata_rows|length }})</summary>
-
-{% for r in build_metadata_rows -%}
-- **{{ r.key }}:** `{{ r.value }}`
-{% endfor %}
-</details>
-
-{% endif -%}
-{% if startup_options -%}
-<details><summary>🎛️ Startup options ({{ startup_options|length }})</summary>
-
-<pre>
-{%- for opt in startup_options %}
-{{ opt | e }}
-{%- endfor %}
-</pre>
-</details>
-
-{% endif -%}
-{% if cmd_line_options -%}
-<details><summary>🎛️ Command options ({{ cmd_line_options|length }})</summary>
-
-<pre>
-{%- for opt in cmd_line_options %}
-{{ opt | e }}
-{%- endfor %}
-</pre>
-</details>
-
-{% endif -%}
-{% endif %}
-{% if aspect_runner_rows %}
-### ⚙️ Runner metadata
-
-<details>
-<summary>🚀 Workflows runner</summary>
-
-{% for r in aspect_runner_rows -%}
-- **{{ r.key }}:** `{{ r.value }}`
-{% endfor %}
-</details>
-
-{% endif %}
----
-
-{% if last_updated_at or api_usage %}<sub>{% if last_updated_at %}⏱ Last updated {{ last_updated_at }}{% endif %}{% if last_updated_at and api_usage %} · {% endif %}{% if api_usage %}{{ api_usage }}{% endif %}</sub><br>
-{%- endif %}<sub>🚀 Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %} &nbsp;|&nbsp; [Aspect Build](https://aspect.build/) · [X](https://twitter.com/aspect_build) · [LinkedIn](https://www.linkedin.com/company/aspect-dev/) · [YouTube](http://www.youtube.com/@aspectbuild)</sub>
-"""
-
-# Build/test detail template: aborted prelude, hoisted Bazel targets as the
-# primary slot, then SHARED (which skips its own Bazel targets via
-# include_bazel_targets=False).
-# SNIPPET_MACRO is prepended so `failure_snippets(...)` is in scope for the
-# hoisted BAZEL_TARGETS_TEMPLATE, which precedes SHARED. (SHARED prepends its
-# own copy too; the redefinition is harmless — see the note there.)
-DETAILS_TEMPLATE = SNIPPET_MACRO + """
-{% if aborted %}
-> ⚠️ **Build aborted**{% if abort_reason %} (`{{ abort_reason }}`){% endif %}{% if abort_description %}: {{ abort_description }}{% endif %}
-
-{% endif %}
-""" + BAZEL_TARGETS_TEMPLATE + SHARED_DETAILS_BODY_TEMPLATE
+# `full`'s templates and their fragments under the names configs load them by
+# from here, to `.replace()` a fragment; the strings live in
+# `template_preset_full.axl`.
+TITLE_TEMPLATE = FULL_TEMPLATES["title"]
+SUMMARY_TEMPLATE = FULL_TEMPLATES["summary"]
+DETAILS_TEMPLATE = FULL_TEMPLATES["bazel_results"]["details"]
+BAZEL_TARGETS_TEMPLATE = _BAZEL_TARGETS_TEMPLATE
+FIX_COMMANDS_BLOCK = _FIX_COMMANDS_BLOCK
+REPRO_COMMANDS_BLOCK = _REPRO_COMMANDS_BLOCK
+SHARED_DETAILS_BODY_TEMPLATE = _SHARED_DETAILS_BODY_TEMPLATE
+SNIPPET_MACRO = _SNIPPET_MACRO
+TIPS_BLOCK = _TIPS_BLOCK
+
+# The key under which `template_presets.resolve` puts the selected preset's
+# own slots beside the slots a renderer draws, for the fallbacks.
+PRESET_TEMPLATES_KEY = "preset"
+
+_RENDERER_SLOTS = ["title", "summary", "details"]
+
+def renderer_templates(templates, renderer_kind):
+    """The templates a renderer draws with: `title`, `summary` and `details`,
+    plus the selected preset's own three under `PRESET_TEMPLATES_KEY`, which
+    the fallbacks use.
+
+    `templates` is a `template_presets.resolve` result. Every feature resolves
+    against a complete preset, so each slot is set and the preset's are
+    there; a falsy slot gives the preset's. A direct caller (a test, a
+    snapshot) may pass None or a partial set, such as a
+    `check_dispatch.resolve_templates` result: a slot it leaves out, and the
+    preset when it names none, are `full`'s, the layout a renderer draws with
+    no preset selected.
+    """
+    full = {
+        "title": FULL_TEMPLATES["title"],
+        "summary": FULL_TEMPLATES["summary"],
+        "details": FULL_TEMPLATES[renderer_kind]["details"],
+    }
+    t = templates or {}
+    preset = {slot: (t.get(PRESET_TEMPLATES_KEY) or {}).get(slot) or full[slot] for slot in _RENDERER_SLOTS}
+    resolved = {slot: t.get(slot) or preset[slot] for slot in _RENDERER_SLOTS}
+    resolved[PRESET_TEMPLATES_KEY] = preset
+    return resolved
 
 _RENDER_LOG = feature_logger("Status render")
 
-# Fallback body when a details template fails to render (either a built-in
-# template or a user-supplied override). Rendered with `try_jinja2` (macro-free,
+# Fallback body when a details template fails to render (either a preset's
+# template or a config's override). Rendered with `try_jinja2` (macro-free,
 # no data refs beyond `error`/`surface`) so it cannot itself fail. Keeps the
 # check updating with the correct status/title (both computed outside the
 # template) while surfacing the render error to reviewers.
@@ -3434,19 +3010,26 @@ _DETAILS_FALLBACK_TEMPLATE = """> ⚠️ **Details unavailable**: the {{ surface
 # this one-line body is degraded. Deliberately terse — the summary is the first
 # thing reviewers read, so we don't dump a stack trace into it (the WARNING and
 # the details fallback carry the message).
-_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable: the {{ surface }} summary body failed to render (see task log)."""
+_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable: the {{ surface }} body failed to render (see task log)."""
 
-def _render_or_fallback(ctx, template, data, fallback_template, surface):
+def _render_or_fallback(ctx, template, data, fallback_template, surface, preset_template = ""):
     """Shared try/warn/fallback for a status body. On render error, logs a
-    WARNING to CLI output with the message and renders `fallback_template`
-    (macro-free, so it can't itself fail).
+    WARNING to CLI output with the message and renders `preset_template`, the
+    selected preset's own template for the slot, when that differs; if it
+    fails too, or there is none, renders `fallback_template` (macro-free, so
+    it can't itself fail), with the first error.
 
-    Returns (text, ok): `ok` is False when the fallback was used.
+    Returns (text, ok): `ok` is False when a fallback was used.
     """
     ok, text = ctx.template.try_jinja2(template, data = data)
     if ok:
         return (text, True)
     _RENDER_LOG.warn(ctx.std, "%s body failed to render: %s" % (surface, text))
+    if preset_template and preset_template != template:
+        preset_ok, preset_text = ctx.template.try_jinja2(preset_template, data = data)
+        if preset_ok:
+            return (preset_text, False)
+        _RENDER_LOG.warn(ctx.std, "%s preset body failed to render: %s" % (surface, preset_text))
     fallback = ctx.template.jinja2(fallback_template, data = {"surface": surface, "error": text})
     return (fallback, False)
 
@@ -3464,32 +3047,14 @@ def render_details_or_fallback(ctx, template, data, surface = "check"):
     """
     return _render_or_fallback(ctx, template, data, _DETAILS_FALLBACK_TEMPLATE, surface + " details")
 
-def render_summary_or_fallback(ctx, template, data, surface = "check"):
-    """Render a summary body, degrading to a one-line fallback instead of
-    crashing. Summary templates carry no macros today, so this is
-    defense-in-depth against future edits — see render_details_or_fallback.
+def render_summary_or_fallback(ctx, template, data, surface = "check", preset_template = ""):
+    """Render a summary body, degrading instead of crashing: to
+    `preset_template`, the selected preset's summary, and when that fails too,
+    to a one-line "unavailable" marker. See render_details_or_fallback.
 
-    Returns (text, ok); ok is False when the fallback was used.
+    Returns (text, ok); ok is False when a fallback was used.
     """
-    return _render_or_fallback(ctx, template, data, _SUMMARY_FALLBACK_TEMPLATE, surface + " summary")
-
-def render_title_or_fallback(ctx, template, data):
-    """Render a title, degrading to the built-in layout on error.
-
-    Unlike the summary/details fallbacks — which surface a visible "unavailable"
-    marker — a failed title falls back to `TITLE_TEMPLATE` so the surface still
-    gets a correct, informative title. The marker approach would replace the one
-    line reviewers scan with an error string. The warning still names the
-    offending template so the config author can find it.
-
-    `TITLE_TEMPLATE` itself is trusted (no macros, only the `title_vars` keys),
-    so the fallback render can't fail in turn.
-    """
-    ok, text = ctx.template.try_jinja2(template, data = data)
-    if ok:
-        return text
-    _RENDER_LOG.warn(ctx.std, "title failed to render, using the built-in layout: %s" % text)
-    return ctx.template.jinja2(TITLE_TEMPLATE, data = data)
+    return _render_or_fallback(ctx, template, data, _SUMMARY_FALLBACK_TEMPLATE, surface + " summary", preset_template = preset_template)
 
 def distinct_bes_url(links, data):
     """The BES results URL when it is a different page from the Aspect UI link,
@@ -4305,8 +3870,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "build_failures_snippets": _build_failures_snippets,
         "build_failures_count": build_failure_count,
         "build_failures_header": _bucket_header(_BUCKET_FAILED_TO_BUILD, build_failure_count),
-        # Raw counts, for a config whose own template interpolates them; the
-        # built-in templates read the `*overflow_note` strings instead.
+        # Raw counts, for a config whose own template interpolates them;
+        # `full`'s templates read the `*overflow_note` strings instead.
         "build_failures_overflow": str(failed_actions_overflow) if failed_actions_overflow > 0 else "",
         "build_failures_overflow_note": overflow_note(len(_failed_action_labels(data)), len(data["bazel"].get("failed_actions", [])), "root failure"),
         "build_failures_icon": _BUCKET_ICONS[_BUCKET_FAILED_TO_BUILD],
@@ -4591,7 +4156,9 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
         status:          "running" | "failing" | "passed" | "failed"
         render_ctx:      feature display context — see build_summary_data
         links:           dict with ci_label, ci_url, aspect_url
-        templates:       optional "summary"/"details" Jinja2 overrides
+        templates:       the `title`/`summary`/`details` templates, a
+                         `template_presets.resolve` result; see
+                         `renderer_templates`
         metadata_keys:   extra BES metadata keys to surface; ["*"] = all
         snippet_options: `SnippetOptions` line/byte budget for inline failure
                          snippets, or None to disable (per-surface, see callers).
@@ -4636,7 +4203,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     # encoding headroom.
     _DETAILS_LIMIT = 65000
 
-    t = templates or {}
+    t = renderer_templates(templates, "bazel_results")
     run_date = format_run_date(ctx, data.get("start_time_ms", 0))
     finish_date = format_run_date(ctx, data.get("finish_time_ms", 0))
     summary_data = build_summary_data(ctx, data, status, render_ctx, links, metadata_keys, run_date = run_date)
@@ -4674,8 +4241,8 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
         debug(ctx.std, "[render_check_output]   targets_configured=" + str(data["bazel"].get("targets_configured", 0)))
         debug(ctx.std, "[render_check_output]   packages_loaded=" + str(data["bazel"].get("packages_loaded", 0)))
 
-    details_tmpl = t.get("details") or DETAILS_TEMPLATE
-    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t.get("summary") or SUMMARY_TEMPLATE, summary_data, surface = "build/test")
+    details_tmpl = t["details"]
+    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "build/test", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
 
     # Re-render the details body after a trim step, degrading to the fallback on
     # any render error. Trimming mutates details_data, so a template that only
@@ -4828,13 +4395,14 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     return {
         "title": compose_title(
             ctx,
-            t.get("title"),
+            t["title"],
             status,
             summary_title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
             state_detail = invocation_state_counts(data, status),
             cancelled = cancelled_in(render_ctx),
+            preset_template = t[PRESET_TEMPLATES_KEY]["title"],
         ),
         "summary": summary_text,
         "text": details_text,

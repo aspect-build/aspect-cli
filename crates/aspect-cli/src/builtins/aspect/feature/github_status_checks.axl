@@ -64,6 +64,13 @@ slot ("title", "summary", "details") to template for every task;
         }
         ctx.features[GithubStatusChecks].args.metadata_keys = ["DEPLOY_ENV", "WORKSPACE"]
         # Or ["*"] to show everything.
+
+`STATUS_TEMPLATE_PRESETS`, loaded from here, holds every built-in preset's
+templates, preset name to templates, each preset complete. A copied
+`details` sits under its renderer's key and belongs in `task_templates` under
+the tasks that renderer draws; see the recipe in
+`feature/buildkite_annotations.axl`'s "Templates and metadata" section, which
+configures this feature the same way.
 """
 
 load("@aspect//lint.axl", lint_findings_destination = "findings_destination")
@@ -111,7 +118,7 @@ load(
     "usage_footer",
 )
 load("../private/lib/result_text.axl", "verdict_status")
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 load("../private/lib/tips.axl", "SURFACE_GITHUB_STATUS_CHECKS", "collect_tips_sorted")
 
 _LOG = feature_logger("GitHub status checks")
@@ -708,6 +715,10 @@ def conclusion_for(status, final, cancelled = False):
 def registration_request(*args, **kwargs):
     """Public test hook; see `_registration_request`."""
     return _registration_request(*args, **kwargs)
+
+# Every built-in status template preset, preset name to templates; see the
+# module docstring.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
 
 GithubStatusChecks = feature(
     summary = "Report live task status as GitHub check runs.",

@@ -74,7 +74,7 @@ the hidden items per contributing task.
 Body-template variables:
     marker         - HTML comment identifying this comment across PATCHes.
     started_at     - Earliest sibling-task start time, UTC. Not in the
-                     built-in body.
+                     built-in presets' body.
     status_badges  - {badge_key -> badge}.
     entries        - per-task entry dicts, alphabetical by (job, kind, name).
                      `entry.kind` is the task kind (the command); `entry.name`
@@ -102,7 +102,14 @@ Body-template variables:
     *_overflow_note - "N more not shown" line for each capped section.
     cli_version    - footer attribution.
     last_updated_at / api_usage - publish time and GitHub API quota line.
-                     Not in the built-in body; there for an overriding one.
+                     Not in the built-in presets' body; there for an
+                     overriding one.
+
+The body is the selected `template_preset`'s unless `templates` sets one.
+Every built-in preset has one: `STATUS_TEMPLATE_PRESETS`, loaded from here,
+holds each preset's templates, `["full"]["body"]` among them, and
+`DEFAULT_BODY_TEMPLATE` is `full`'s body, which `default` shares, for a config
+to `.replace()` a fragment of. `GitlabStatusComments` renders the same body.
 """
 
 load("@std//base64.axl", "base64")
@@ -125,7 +132,6 @@ load("../private/lib/delivery_results.axl", "OUTCOME_ORDER")
 load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases", "on_first_update")
-load("../private/lib/links.axl", "INSTALL_LINK_MARKDOWN")
 load("../private/lib/log_snippet.axl", "code_fence_for")
 load(
     "../private/lib/rate_limit.axl",
@@ -139,7 +145,7 @@ load(
 )
 load("../private/lib/repro_commands.axl", "dedup_and_attribute", "rehydrate_commands", "whole_run_commands")
 load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 load("../private/lib/text.axl", "did_you_mean_then", "truncate_for_title")
 load(
     "../private/lib/tips.axl",
@@ -340,94 +346,6 @@ _DEFAULT_STATUS_BADGES = {
 # Rows sort by (job, kind, name) so positions stay stable across PATCHes;
 # the badge column carries the verdict. Severity-first sort would shuffle
 # rows on every transition.
-
-# Default body template — Jinja2. The renderer is dumb; every cell is
-# precomputed in AXL (`_prepare_for_render`), so what a cell says is
-# changed in AXL.
-_DEFAULT_BODY_TEMPLATE = """{{ marker }}
-
-## Aspect Workflows Tasks
-{% if not entries -%}
-_No tasks have reported yet._
-{% else -%}
-## Task Results
-
-{% for e in entries -%}
-- {{ status_badges[e._badge_key] }} **{{ e.name or e.kind }}**{% if e.name and e.name != e.kind %} [{{ e.kind }}]{% endif %}{% if e._result_text %} · {{ e._result_text }}{% endif %}{% if e._elapsed_text %} · {{ e._elapsed_text }}{% endif %}{% if e._links_text %} · {{ e._links_text }}{% endif %}
-{% endfor -%}
-{% macro snippet_block(s) %}
-❌ {{ s.kind or (s.bucket if s.bucket != "timeout" else "test") }} `{{ s.label }}` {{ s.verb }}:
-{{ s.fence }}text
-{% if s.trunc_head %}…
-{% endif %}{{ s.snippet }}
-{% if s.trunc_tail %}…
-{% endif %}{{ s.fence }}
-{% if s.task_label %}<sub>in {{ s.task_noun }} {{ s.task_label }}</sub>
-{% endif %}
-{%- if s.repros %}
-Reproduce with:
-{% for r in s.repros %}
-```
-{% if r.description %}# {{ r.description }}
-{% endif %}{{ r.command }}
-```
-{%- endfor %}
-{% endif %}
-{% endmacro -%}
-{% if build_snippets %}
-## Build Failures
-{% for s in build_snippets %}{{ snippet_block(s) }}{% endfor %}
-{% endif -%}
-{% if test_snippets %}
-## Test Failures
-{% for s in test_snippets %}{{ snippet_block(s) }}{% endfor %}
-{% endif -%}
-{% if snippet_overflow_note %}
-{{ snippet_overflow_note }}
-{% endif %}
-{% if tip_rows %}
-## Tips
-{% for tip in tip_rows %}
-> {{ tip.severity_emoji }} **{{ tip.severity_label|upper }}: {{ tip.title }}**
->
-{{ tip.body_quoted }}
->
-> <sub>_Surfaced by: {{ tip.task_names|join(", ") }}_</sub>{% if tip.silence_hint %}
->
-> {{ tip.silence_hint }}{% endif %}
-
-{% endfor %}{% endif -%}
-{% if fix_rows %}
-## Fix
-{% for r in fix_rows %}{% if r.show_heading %}
-#### {% if r.severity_emoji %}{{ r.severity_emoji }} {% endif %}{% if r.kind %}{{ r.kind }} {% endif %}{% if r.task_names %}({{ r.task_names|join(" · ") }}){% endif %}{% endif %}
-```
-{% if r.description %}# {{ r.description }}
-{% endif %}{{ r.command }}
-```
-{% endfor %}
-{% if fix_overflow_note %}
-{{ fix_overflow_note }}
-{% endif %}
-{% endif -%}
-{% if repro_rows %}
-## Reproduce
-{% for r in repro_rows %}{% if r.show_heading %}
-#### {% if r.severity_emoji %}{{ r.severity_emoji }} {% endif %}{% if r.kind %}{{ r.kind }} {% endif %}{% if r.task_names %}({{ r.task_names|join(" · ") }}){% endif %}{% endif %}
-```
-{% if r.description %}# {{ r.description }}
-{% endif %}{{ r.command }}
-```
-{% endfor %}
-{% if repro_overflow_note %}
-{{ repro_overflow_note }}
-{% endif %}
-{% endif -%}
-{% endif %}
----
-
-<sub>Install `aspect`: """ + INSTALL_LINK_MARKDOWN + """ · Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %}</sub>
-"""
 
 # ─── Status → badge ───────────────────────────────────────────────────────────
 
@@ -1706,7 +1624,7 @@ def _merge_comment_only_state(existing_state, head_sha, run_id, workflow_name, o
     return _merge_state(existing_state, head_sha, run_id, workflow_name, my_entries, {})
 
 def _github_status_comments(ctx: FeatureContext):
-    body_template = template_presets.comment_body("GithubStatusComments", ctx.args, _DEFAULT_BODY_TEMPLATE)
+    body_template = template_presets.comment_body("GithubStatusComments", ctx.args)
     status_badges = _status_badges("GithubStatusComments", ctx.args.status_badges)
     lifecycle = ctx.traits[Phases]
 
@@ -2636,11 +2554,16 @@ def _status_badges(feature: str, overrides) -> dict:
         fail("\n".join(errors))
     return _DEFAULT_STATUS_BADGES | (overrides or {})
 
-DEFAULT_BODY_TEMPLATE = _DEFAULT_BODY_TEMPLATE
+# `full`'s body, under the name configs load it by to `.replace()` a fragment.
+DEFAULT_BODY_TEMPLATE = _STATUS_TEMPLATE_PRESETS["full"]["body"]
 DEFAULT_STATUS_BADGES = _DEFAULT_STATUS_BADGES
 status_badge_errors = _status_badge_errors
 status_badges = _status_badges
 MARKER_FMT = _MARKER_FMT
+
+# Every built-in status template preset, preset name to templates; see the
+# module docstring.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
 
 GithubStatusComments = feature(
     summary = "Post live task status as a GitHub PR comment.",
@@ -2683,7 +2606,8 @@ GithubStatusComments = feature(
                           "siblings), build_snippets / test_snippets, " +
                           "tip_rows, the *_overflow_note lines, and cli_version / " +
                           "last_updated_at / api_usage. " +
-                          "Empty dict → the selected `template_preset`.",
+                          "Empty dict → the selected `template_preset`'s body. Each preset's is " +
+                          "`STATUS_TEMPLATE_PRESETS[<preset>][\"body\"]`, loaded next to this feature.",
         ),
         "status_badges": args.custom(
             dict,

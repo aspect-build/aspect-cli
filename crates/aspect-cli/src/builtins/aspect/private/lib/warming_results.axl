@@ -21,8 +21,7 @@ GithubStatusChecks and BuildkiteAnnotations dispatch by `task_update.kind`):
 
 load(
     "./bazel_results.axl",
-    "REPRO_COMMANDS_BLOCK",
-    "SHARED_DETAILS_BODY_TEMPLATE",
+    "PRESET_TEMPLATES_KEY",
     "active_phase_data",
     "build_details_data",
     "build_summary_data",
@@ -30,13 +29,18 @@ load(
     "format_run_date",
     "render_details_or_fallback",
     "render_summary_or_fallback",
+    "renderer_templates",
     _SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_init_data = "init_data",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status")
+load("./template_preset_full.axl", "FULL_TEMPLATES")
 
-# Re-exported so a config can patch the shared summary template from any kind.
+# `full`'s summary and warming details under the names configs load them by
+# from here, to `.replace()` a fragment; the strings live in
+# `template_preset_full.axl`.
 SUMMARY_TEMPLATE = _SUMMARY_TEMPLATE
+DETAILS_TEMPLATE = FULL_TEMPLATES["warming_results"]["details"]
 
 _DETAILS_LIMIT = 65000  # GitHub check-run `output.text` hard limit
 
@@ -115,29 +119,6 @@ def conclusion(status, data):
         return "Caches populated"
     return ""
 
-DETAILS_TEMPLATE = """{% if is_running %}
-> 🔄 Warming task in progress...
-
-{% elif is_aborted %}
-> ⚠️ Warming task was aborted before completing. Check the task log for details.
-
-{% elif build_failed %}
-> ❌ The `bazel build --nobuild` cache-populate step failed. Check the task log for details.
-
-{% elif archive_error %}
-> ❌ The warming archive upload failed: {{ archive_error }}
-
-{% else %}
-### ✅ {% if archive_succeeded %}Warming complete{% else %}Caches populated{% endif %}
-
-{% if cleaned %}- 🧹 Cleaned prior Bazel state under the runner storage mount.
-{% endif %}- 🔨 Populated the repository, output, and Bazel caches (`bazel build --nobuild`).
-{% if archive_succeeded %}- 📦 Uploaded the warming archive to the warming bucket.
-{% elif archive_skipped_reason %}- ℹ️ Archive upload skipped: {{ archive_skipped_reason }}.
-{% endif %}
-{% endif %}
-""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
-
 def _build_details_data(data, status):
     w = data.get("warming", {}) or {}
     return {
@@ -157,7 +138,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     and BuildkiteAnnotations can dispatch by task_update.kind interchangeably.
     snippet_options/max_snippets are accepted for parity and ignored.
     """
-    t = templates or {}
+    t = renderer_templates(templates, "warming_results")
     run_date = format_run_date(ctx, data.get("start_time_ms", 0))
     summary_data = build_summary_data(
         ctx,
@@ -185,10 +166,9 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     details_data = dict(shared_data)
     details_data.update(_build_details_data(data, status))
 
-    summary_tmpl = t.get("summary") or SUMMARY_TEMPLATE
-    details_tmpl = t.get("details") or DETAILS_TEMPLATE
+    details_tmpl = t["details"]
 
-    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, summary_tmpl, summary_data, surface = "warming")
+    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "warming", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
     (details_text, _rendered_ok) = render_details_or_fallback(ctx, details_tmpl, details_data, surface = "warming")
 
     # Hard cap on the details body (GitHub limit). The warming body is bounded
@@ -201,12 +181,13 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     return {
         "title": compose_title(
             ctx,
-            t.get("title"),
+            t["title"],
             status,
             _title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
             cancelled = cancelled_in(render_ctx),
+            preset_template = t[PRESET_TEMPLATES_KEY]["title"],
         ),
         "summary": summary_text,
         "text": details_text,

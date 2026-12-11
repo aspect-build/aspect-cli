@@ -15,9 +15,7 @@ Public API:
 
 load(
     "./bazel_results.axl",
-    "FIX_COMMANDS_BLOCK",
-    "REPRO_COMMANDS_BLOCK",
-    "SHARED_DETAILS_BODY_TEMPLATE",
+    "PRESET_TEMPLATES_KEY",
     "active_phase_data",
     "build_details_data",
     "build_summary_data",
@@ -25,15 +23,20 @@ load(
     "format_run_date",
     "render_details_or_fallback",
     "render_summary_or_fallback",
+    "renderer_templates",
     _SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_init_data = "init_data",
 )
 load("./repro_commands.axl", "patch_download_cmd")
 load("./result_text.axl", "cancelled_in", "emoji_for_status")
+load("./template_preset_full.axl", "FULL_TEMPLATES")
 load("./text.axl", "pluralize")
 
-# Re-exported so a config can patch the shared summary template from any kind.
+# `full`'s summary and gazelle details under the names configs load them by
+# from here, to `.replace()` a fragment; the strings live in
+# `template_preset_full.axl`.
 SUMMARY_TEMPLATE = _SUMMARY_TEMPLATE
+DETAILS_TEMPLATE = FULL_TEMPLATES["gazelle_results"]["details"]
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -240,57 +243,6 @@ def conclusion(status, data):
         return verb
     return "%s %s out of date" % (str(n), noun)
 
-# ─── Templates ────────────────────────────────────────────────────────────────
-
-DETAILS_TEMPLATE = """{% if is_running %}
-> 🔄 Gazelle task in progress...
-
-{% elif gazelle_error %}
-> ❌ Gazelle exited with code {{ gazelle_error_code }} without producing a diff. This usually indicates a configuration error; check the task log.
-
-{% elif apply_error %}
-> ❌ `git apply -p0` failed after generating the diff. This usually means the working tree changed during the run.
-{% if apply_error_msg %}
-> Error: {{ apply_error_msg }}
-{% endif %}
-
-{% elif is_aborted %}
-> ⚠️ Gazelle task was aborted before producing a verdict. Check the task log for details.
-
-{% elif is_failed %}
-> ❌ Gazelle task failed before gazelle could run. Check the task log for details.
-
-{% elif is_clean %}
-### ✅ All BUILD files are up to date.
-
-{% else %}
-### ❌ {{ total }} BUILD {{ noun }} {{ verb }} out of date
-
-### 📝 Files
-```
-{{ file_list }}
-```
-{% if has_overflow %}
-_… {{ overflow }} more file(s) not shown._
-{% endif %}
-
-""" + FIX_COMMANDS_BLOCK + """
-{% if patch_url %}
-### 📥 Patch
-[Download the patch]({{ patch_url }}), then run `git apply -p0 <file>` in your workspace.
-{% if patch_download_cmd %}
-<details>
-<summary>One-line download + apply</summary>
-
-```shell
-{{ patch_download_cmd }}
-```
-</details>
-{% endif %}
-{% endif %}
-{% endif %}
-""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
-
 # ─── Details body ─────────────────────────────────────────────────────────────
 
 def _config_items(data):
@@ -388,7 +340,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     and BuildkiteAnnotations can dispatch by task_update.kind interchangeably.
     snippet_options/max_snippets are accepted for parity and ignored.
     """
-    t = templates or {}
+    t = renderer_templates(templates, "gazelle_results")
     run_date = format_run_date(ctx, data.get("start_time_ms", 0))
 
     summary_data = build_summary_data(
@@ -418,10 +370,9 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     details_data = dict(shared_data)
     details_data.update(_build_details_data(data, status))
 
-    summary_tmpl = t.get("summary") or SUMMARY_TEMPLATE
-    details_tmpl = t.get("details") or DETAILS_TEMPLATE
+    details_tmpl = t["details"]
 
-    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, summary_tmpl, summary_data, surface = "gazelle")
+    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "gazelle", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
 
     # Re-render via the fallback helper: the trim cascade mutates details_data,
     # so a template that only errors on a trimmed shape must still degrade
@@ -455,12 +406,13 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     return {
         "title": compose_title(
             ctx,
-            t.get("title"),
+            t["title"],
             status,
             gazelle_summary_title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
             cancelled = cancelled_in(render_ctx),
+            preset_template = t[PRESET_TEMPLATES_KEY]["title"],
         ),
         "summary": summary_text,
         "text": details_text,

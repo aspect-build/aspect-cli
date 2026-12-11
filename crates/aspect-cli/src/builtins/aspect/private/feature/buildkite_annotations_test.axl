@@ -20,14 +20,19 @@ contracts a config writes against:
     "details" are independent, `template_preset` / `templates` /
     `task_presets` / `task_templates` layer per task and are validated at
     load, a near-miss task key is warned about, every renderer module exports
-    the templates a config patches, and a broken template degrades to a
-    fallback.
+    the templates a config patches, `STATUS_TEMPLATE_PRESETS` is the registry
+    with every preset complete, and an empty or broken template degrades to
+    the selected preset's.
   - `Phases.status_surface_update` — verdicts resolve, chain, and
     compose across surfaces, and a `remove` no surface can honor downgrades to
     a publish.
 """
 
-load("@aspect//feature/buildkite_annotations.axl", "format_body")
+load("@aspect//feature/buildkite_annotations.axl", "STATUS_TEMPLATE_PRESETS", "format_body")
+load("@aspect//feature/github_status_checks.axl", GITHUB_CHECKS_PRESETS = "STATUS_TEMPLATE_PRESETS")
+load("@aspect//feature/github_status_comments.axl", "DEFAULT_BODY_TEMPLATE", GITHUB_COMMENTS_PRESETS = "STATUS_TEMPLATE_PRESETS")
+load("@aspect//feature/gitlab_commit_statuses.axl", GITLAB_STATUSES_PRESETS = "STATUS_TEMPLATE_PRESETS")
+load("@aspect//feature/gitlab_status_comments.axl", GITLAB_COMMENTS_PRESETS = "STATUS_TEMPLATE_PRESETS")
 
 # Shared fixture factories — also consumed by github_status_comments_test.axl.
 load(
@@ -57,12 +62,17 @@ load(
 )
 load(
     "../lib/bazel_results.axl",
+    "PRESET_TEMPLATES_KEY",
+    "TITLE_TEMPLATE",
+    "renderer_templates",
     BAZEL_DETAILS_TEMPLATE = "DETAILS_TEMPLATE",
     BAZEL_SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_render_check_output = "render_check_output",
 )
 load(
     "../lib/check_dispatch.axl",
+    "RENDERERS",
+    "RENDERER_TEMPLATE_SLOTS",
     "TEMPLATE_SCOPE_KEYS",
     "kind_for_task",
     "make_render_ctx",
@@ -106,6 +116,7 @@ load(
     lint_render_check_output = "render_check_output",
 )
 load("../lib/result_text.axl", "severity_for_status")
+load("../lib/template_preset_default.axl", "DEFAULT_TEMPLATES")
 load("../lib/template_presets.axl", "template_presets")
 load(
     "../lib/warming_results.axl",
@@ -300,7 +311,7 @@ _KIND_TEMPLATES = {
 
 def _test_templates_impl(ctx: TaskContext) -> int:
     """`args.templates` overrides reach the rendered annotation body, and each
-    renderer's built-in templates are importable so configs can patch them.
+    renderer's `full` templates are importable so configs can patch them.
 
     Guards the customization contract documented in the feature docstring:
     the summary template is shared across kinds (so one override applies
@@ -363,7 +374,8 @@ def _test_templates_impl(ctx: TaskContext) -> int:
     if LINT_DETAILS_TEMPLATE == BAZEL_DETAILS_TEMPLATE:
         fail("lint and bazel details templates should differ")
 
-    # A broken template degrades to the fallback body instead of aborting.
+    # A broken template degrades instead of aborting: to the preset's summary,
+    # `full`'s when none is selected.
     broken_out = bazel_render_check_output(
         ctx,
         data,
@@ -373,9 +385,11 @@ def _test_templates_impl(ctx: TaskContext) -> int:
         {"summary": "{% if unclosed %}"},
         None,
     )
-    _contains("broken summary degrades to fallback", broken_out.get("summary"), "unavailable")
+    _contains("broken summary degrades to full's", broken_out.get("summary"), "💬 **Last update:** `build task complete`")
 
     _assert_title_overrides(ctx, data, rc)
+    _assert_status_template_presets()
+    _assert_fallbacks_use_the_selected_preset(ctx)
     _assert_resolve_templates()
     _assert_status_surface_hooks(ctx)
 
@@ -682,15 +696,16 @@ def _assert_title_overrides(ctx, data, rc):
     )
     _eq("details untouched by title override", override_out.get("text"), default_out.get("text"))
 
-    # Unlike summary/details — which surface a visible "unavailable" marker — a
-    # broken title falls back to the built-in layout, since an error string
-    # would replace the one line reviewers actually scan.
-    _eq("broken title falls back to built-in", _title("{% if unclosed %}"), default_out.get("title"))
+    # Unlike summary/details, which can end on a visible "unavailable" marker,
+    # a broken title falls back to the preset's (`full`'s when none is
+    # selected), since an error string would replace the one line reviewers
+    # actually scan.
+    _eq("broken title falls back to full's", _title("{% if unclosed %}"), default_out.get("title"))
 
     # A *syntactically valid* template can still render blank when every
     # variable it references is empty. GitHub requires `output.title` on a check
     # run, so that must fall back too rather than emit "".
-    _eq("blank title falls back to built-in", _title("   "), default_out.get("title"))
+    _eq("blank title falls back to full's", _title("   "), default_out.get("title"))
     nosubject_rc = _render_ctx("", "build")
     nosubject_default = bazel_render_check_output(ctx, data, "passed", nosubject_rc, _bk_links(), None, None)
     nosubject_blank = bazel_render_check_output(
@@ -714,6 +729,135 @@ def _assert_title_overrides(ctx, data, rc):
     long_title = _title("{{ subject }}" + ("x" * 400))
     if len(long_title) > 160:
         fail("title not truncated: %d chars" % len(long_title))
+
+def _assert_status_template_presets():
+    """`STATUS_TEMPLATE_PRESETS` is the registry, re-exported unchanged by
+    every surface feature. Every preset holds every slot for every renderer,
+    `full`'s strings are the constants configs `.replace()`, byte for byte,
+    and `default` is `full` overlaid with `DEFAULT_TEMPLATES`."""
+    presets = STATUS_TEMPLATE_PRESETS
+    _eq("one name per registered preset", sorted(presets.keys()), template_presets.NAMES)
+    for feature, exported in [
+        ("GithubStatusChecks", GITHUB_CHECKS_PRESETS),
+        ("GitlabCommitStatuses", GITLAB_STATUSES_PRESETS),
+        ("GithubStatusComments", GITHUB_COMMENTS_PRESETS),
+        ("GitlabStatusComments", GITLAB_COMMENTS_PRESETS),
+    ]:
+        _eq("%s re-exports the registry" % feature, exported, presets)
+
+    for name, templates in presets.items():
+        _eq("%s: the registry's templates" % name, templates, template_presets.templates(name))
+        if not templates.get("body"):
+            fail("preset %r has no body" % name)
+        for renderer in RENDERERS:
+            for slot in RENDERER_TEMPLATE_SLOTS:
+                if not ((templates.get(renderer) or {}).get(slot) or templates.get(slot)):
+                    fail("preset %r has no %r for %r" % (name, slot, renderer))
+
+    full = presets["full"]
+    _eq("full title", full["title"], TITLE_TEMPLATE)
+    _eq("full body", full["body"], DEFAULT_BODY_TEMPLATE)
+    for kind, (summary_tmpl, details_tmpl) in _KIND_TEMPLATES.items():
+        _eq("full summary is %s's" % kind, full["summary"], summary_tmpl)
+        _eq("full %s details" % kind, full[kind]["details"], details_tmpl)
+    _eq("full has a block per renderer and nothing else", sorted([k for k in full if type(full[k]) == "dict"]), sorted(RENDERERS.keys()))
+
+    want = dict(full)
+    for key, value in DEFAULT_TEMPLATES.items():
+        want[key] = full[key] | value if type(value) == "dict" else value
+    _eq("default is full overlaid with its overrides", presets["default"], want)
+
+    # A preset missing a slot fails the registry's load-time check.
+    def _without(key, slot = ""):
+        templates = dict(full)
+        if slot:
+            templates[key] = {k: v for k, v in full[key].items() if k != slot}
+        else:
+            templates.pop(key)
+        return {"partial": struct(templates = templates)}
+
+    _eq("a complete preset passes", template_presets.completeness_errors({"full": struct(templates = full)}), [])
+    _eq("no body", template_presets.completeness_errors(_without("body")), ['preset "partial" has no "body"'])
+    _eq(
+        "no details for one renderer",
+        template_presets.completeness_errors(_without("lint_results", "details")),
+        ['preset "partial" has no "details" for "lint_results"'],
+    )
+    _eq(
+        "no summary",
+        len(template_presets.completeness_errors(_without("summary"))),
+        len(RENDERERS),
+    )
+    scoped = dict(full)
+    scoped.pop("title")
+    for renderer in RENDERERS:
+        scoped[renderer] = full[renderer] | {"title": "T"}
+    _eq("a title in each renderer's block will do", template_presets.completeness_errors({"scoped": struct(templates = scoped)}), [])
+
+# A line only `default`'s, or only `full`'s, summary of a passed build has. A
+# summary embeds a live elapsed-time reading, so two renders can't be compared
+# whole.
+_SUMMARY_MARKERS = {
+    "default": "✅ **Succeeded**",
+    "full": "💬 **Last update:** `build task complete`",
+}
+
+def _summary_is(label, summary, preset):
+    """Fails unless `summary` is `preset`'s for a passed build."""
+    for name, marker in _SUMMARY_MARKERS.items():
+        if (marker in summary) != (name == preset):
+            fail("%s: not %s's summary (%r %s): %r" % (label, preset, marker, "missing" if name == preset else "present", summary))
+
+def _assert_fallbacks_use_the_selected_preset(ctx):
+    """An empty override, a summary that fails to render, and a title that
+    fails or renders blank each fall back to the slot of the preset the
+    config selected, not to `full`'s."""
+    data = _make_build_passed()
+    rc = _render_ctx("", "build")
+    build = _fake_task("build")
+
+    def _render(templates):
+        return bazel_render_check_output(ctx, data, "passed", rc, _bk_links(), templates, None)
+
+    def _with(**kwargs):
+        return _render(_resolve(build, "bazel_results", **kwargs))
+
+    on_default = _with()
+    on_full = _with(template_preset = "full")
+    if on_default["title"] == on_full["title"]:
+        fail("default's and full's titles must differ for this test: %r" % on_default["title"])
+    _summary_is("on default", on_default["summary"], "default")
+    _summary_is("on full", on_full["summary"], "full")
+
+    # An empty slot gives the selected preset's. A config can't set one (it is
+    # refused at load), but a direct caller can.
+    default = template_presets.templates("default")
+    out = _render(_resolved({"summary": "", "title": ""}, "build", default, "bazel_results"))
+    _eq("an empty title is default's", out["title"], on_default["title"])
+    _summary_is("an empty summary", out["summary"], "default")
+    _eq(
+        "a falsy slot from a direct caller gives the preset's",
+        renderer_templates({"summary": "", PRESET_TEMPLATES_KEY: {"summary": "P"}}, "bazel_results")["summary"],
+        "P",
+    )
+
+    # A summary that fails to render, or a title that fails or renders blank.
+    broken = _with(templates = {"summary": "{% if unclosed %}", "title": "{% if unclosed %}"})
+    _summary_is("a broken summary", broken["summary"], "default")
+    _eq("a broken title is default's", broken["title"], on_default["title"])
+    _eq("a blank title is default's", _with(templates = {"title": "{{ subject }}"})["title"], on_default["title"])
+
+    # The selected preset is the task's own when it has one.
+    own = _with(task_presets = {"build": "full"}, task_templates = {"build": {"summary": "{% if unclosed %}", "title": "{{ subject }}"}})
+    _summary_is("a task's own preset's summary", own["summary"], "full")
+    _eq("a task's own preset's title", own["title"], on_full["title"])
+
+    # When the preset's own slot fails too: the "unavailable" line for a
+    # summary, `full`'s layout for a title.
+    bad_preset = {"title": "{{ subject }}", "summary": "{% if unclosed %}"}
+    both = _render(_resolved({"summary": "{% for %}", "title": "   "}, "build", bad_preset, "bazel_results"))
+    _contains("both summaries broken", both["summary"], "Status summary unavailable: the build/test summary body failed to render")
+    _eq("both titles blank", both["title"], on_full["title"])
 
 def _assert_resolve_templates():
     """`resolve_templates` narrows a layer in a preset's scoped shape to the
@@ -770,6 +914,10 @@ def _args(template_preset = "default", templates = None, task_presets = None, ta
 def _resolve(task, renderer_kind, **kwargs):
     return template_presets.resolve(template_presets.config("F", struct(args = _args(**kwargs), task_paths = [])), task, renderer_kind)
 
+def _resolved(layer, task_kind, base, renderer_kind = ""):
+    """What `template_presets.resolve` returns for `layer` over preset `base`."""
+    return template_presets.resolve_over_preset(layer, task_kind, base, renderer_kind)
+
 # The command paths of a repo with built-in, grouped, alias and custom tasks;
 # `console.rs` checks `Console` against the same table.
 _TASK_PATHS = ["build", "test", "lint", "format", "buildifier", "deploy", "worktree add", "worktree release"]
@@ -811,49 +959,54 @@ def _assert_task_args():
     `task_presets` and `task_templates` for one task, and `config_errors`
     refuses the shapes they don't take."""
     default = template_presets.templates("default")
+    full = template_presets.templates("full")
     lint, build = _fake_task("lint"), _fake_task("build")
     added = _fake_task("add", ["worktree"])
 
     _eq(
         "no config is the feature's preset",
         _resolve(build, "bazel_results"),
-        resolve_templates(None, "build", base = default, renderer_kind = "bazel_results"),
+        _resolved(None, "build", base = default, renderer_kind = "bazel_results"),
     )
     _eq("templates reach every task", _resolve(build, "bazel_results", templates = {"summary": "S"})["summary"], "S")
 
     # A task's own preset replaces the feature's and leaves `templates` out.
-    _eq("a task's preset alone", _resolve(lint, "lint_results", task_presets = {"lint": "full"}, templates = {"summary": "S"}), None)
+    _eq(
+        "a task's preset alone",
+        _resolve(lint, "lint_results", task_presets = {"lint": "full"}, templates = {"summary": "S"}),
+        _resolved(None, "lint", base = full, renderer_kind = "lint_results"),
+    )
     _eq(
         "other tasks keep the feature's preset and templates",
         _resolve(build, "bazel_results", task_presets = {"lint": "full"}, templates = {"summary": "S"}),
-        resolve_templates({"summary": "S"}, "build", base = default, renderer_kind = "bazel_results"),
+        _resolved({"summary": "S"}, "build", base = default, renderer_kind = "bazel_results"),
     )
 
     # `task_templates` beat `templates` and any preset; a path beats its kind.
     _eq(
         "task templates beat templates",
         _resolve(lint, "lint_results", template_preset = "full", templates = {"summary": "S", "title": "T"}, task_templates = {"lint": {"summary": "L"}}),
-        {"summary": "L", "title": "T"},
+        _resolved({"summary": "L", "title": "T"}, "lint", base = full, renderer_kind = "lint_results"),
     )
     _eq(
         "task templates beat the task's preset",
         _resolve(lint, "lint_results", task_presets = {"lint": "full"}, task_templates = {"lint": {"details": "L"}}),
-        {"details": "L"},
+        _resolved({"details": "L"}, "lint", base = full, renderer_kind = "lint_results"),
     )
     by_path = {"add": {"summary": "KIND", "title": "K"}, "worktree add": {"summary": "PATH"}}
-    _eq("a path entry beats its kind's", _resolve(added, "", template_preset = "full", task_templates = by_path), {"summary": "PATH", "title": "K"})
-    _eq("a kind entry alone", _resolve(_fake_task("add", ["other"]), "", template_preset = "full", task_templates = by_path), {"summary": "KIND", "title": "K"})
+    _eq("a path entry beats its kind's", _resolve(added, "", template_preset = "full", task_templates = by_path), _resolved({"summary": "PATH", "title": "K"}, "add", base = full))
+    _eq("a kind entry alone", _resolve(_fake_task("add", ["other"]), "", template_preset = "full", task_templates = by_path), _resolved({"summary": "KIND", "title": "K"}, "add", base = full))
     _eq(
         "a path's preset beats its kind's",
         _resolve(added, "", task_presets = {"add": "default", "worktree add": "full"}),
-        None,
+        _resolved(None, "add", base = full),
     )
 
     # A preset typed on the command line applies to every task, task_presets included.
     _eq(
         "a command-line preset beats task_presets",
         _resolve(lint, "lint_results", template_preset = "full", preset_from_cli = True, task_presets = {"lint": "default"}, templates = {"summary": "S"}),
-        {"summary": "S"},
+        _resolved({"summary": "S"}, "lint", base = full, renderer_kind = "lint_results"),
     )
 
     _eq("valid args pass", template_presets.config_errors("F", _args(
@@ -867,7 +1020,7 @@ def _assert_task_args():
         task_templates = {"lint": "D", "build": {"detail": "D"}, "format_results": {"details": "D"}, "test": {"summary": ""}},
     ))
     for want in [
-        """F templates["details"] is empty, which yields the built-in it meant to replace. Use a comment-only template such as `{# blank #}`.""",
+        """F templates["details"] is empty, which yields the preset's template it meant to replace. Use a comment-only template such as `{# blank #}`.""",
         """F templates["summary"] must be a Jinja2 string, got {"x": "y"}""",
         """F task_presets["title"] names a slot, not a task""",
         """F task_templates["test"]["summary"] is empty""",
@@ -923,7 +1076,7 @@ def _assert_task_args():
 
     # A title can't be blanked, so its empty-value error doesn't offer `{# blank #}`.
     errors = template_presets.config_errors("F", _args(templates = {"title": ""}))
-    _eq("blank title", errors, ['F templates["title"] is empty; a title can\'t be blank, so leave the key out to keep the built-in'])
+    _eq("blank title", errors, ['F templates["title"] is empty; a title can\'t be blank, so leave the key out to keep the preset\'s'])
 
     # A config can assign any value to an `args.custom(dict)` arg.
     errors = template_presets.config_errors("F", _args(templates = "", task_presets = ["check"], task_templates = "x"))
@@ -958,10 +1111,11 @@ def _assert_task_args():
     _contains("empty body", errors[0], 'C templates["body"] is empty')
     _contains("per-task block", errors[1], 'C templates: "lint" is not a slot; the only one is "body", and one comment covers every task')
     _contains("other slot", errors[2], 'C templates: "summary" is not a slot; the only one is "body"')
+    _eq("a body override wins", template_presets.comment_body("C", struct(templates = {"body": "B"}, template_preset = "default")), "B")
     _eq(
-        "the body falls back to the preset's, then the built-in",
-        template_presets.comment_body("C", struct(templates = None, template_preset = "full"), "BUILT-IN"),
-        "BUILT-IN",
+        "no override is the preset's body",
+        template_presets.comment_body("C", struct(templates = None, template_preset = "default")),
+        STATUS_TEMPLATE_PRESETS["default"]["body"],
     )
 
     _eq("a dict under a slot name is no block", [e for e in template_presets.config_errors("F", _args(templates = {"summary": {"x": "y"}})) if "task_templates" in e], [])

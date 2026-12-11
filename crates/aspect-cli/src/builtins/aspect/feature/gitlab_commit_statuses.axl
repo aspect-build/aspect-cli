@@ -89,6 +89,13 @@ slot ("title", "summary", "details") to template for every task;
         }
         ctx.features[GitlabCommitStatuses].args.metadata_keys = ["DEPLOY_ENV"]
 
+`STATUS_TEMPLATE_PRESETS`, loaded from here, holds every built-in preset's
+templates, preset name to templates, each preset complete. A copied
+`details` sits under its renderer's key and belongs in `task_templates` under
+the tasks that renderer draws; see the recipe in
+`feature/buildkite_annotations.axl`'s "Templates and metadata" section, which
+configures this feature the same way.
+
 Only the rendered `title` is posted (or `summary` when the title renders
 blank), as the status's `description`, truncated to GitLab's 255-char cap.
 `details` never reaches a commit status; the rolling MR note is
@@ -131,7 +138,7 @@ load(
     "should_emit_phase_change",
 )
 load("../private/lib/result_text.axl", "verdict_status")
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 
 _LOG = feature_logger("GitLab commit statuses")
 
@@ -499,6 +506,10 @@ def status_description(output):
     return _status_description(output)
 
 DESCRIPTION_MAX = _DESCRIPTION_MAX
+
+# Every built-in status template preset, preset name to templates; see the
+# module docstring.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
 
 GitlabCommitStatuses = feature(
     summary = "Report live task status as GitLab commit statuses.",
