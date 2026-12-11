@@ -10,7 +10,7 @@ load(
     "version_gte",
     "version_tuple",
 )
-load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
+load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
 load("@aspect//delivery_state.axl", "delivery_api", "delivery_state", "deliveryd")
 load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute_warning", "result_cell_text", "results_subset", "terminal_post_withheld_error")
 load(
@@ -2056,7 +2056,6 @@ def test_delivery_summary_table(tc: int) -> int:
         ("//c", "WARN", "warn", "never built", "-", "-"),
         ("//d", "SKIP", "skip", url, "dddddddddddddddd", "-"),
         ("//e", "FAIL", "fail", "exit 3", "eeeeeeeeeeeeeeee", "2.0s"),
-        ("//f", "FAIL", "fail", "-", "ffffffffffffffff", "-"),
     ], "d", False)
     tc = test_case(tc, got == [
         "  TARGET  STATUS  DURATION  KEY             BUILD URL" + " " * 9 + "REASON",
@@ -2065,8 +2064,19 @@ def test_delivery_summary_table(tc: int) -> int:
         "  //c     WARN    -         -               -" + " " * 17 + "never built",
         "  //d     SKIP    -         d:dddddddddddd  " + url + "  -",
         "  //e     FAIL    2.0s      d:eeeeeeeeeeee  -" + " " * 17 + "exit 3",
-        "  //f     FAIL    -         d:ffffffffffff  -" + " " * 17 + "-",
     ], "summary table: a reason under REASON, not BUILD URL")
+
+    # A delivery that ran: its row and its result say the same.
+    data = delivery_init_data()
+    rows = []
+    delivery_record_delivery_exit(data, {}, rows, "//ok", False, "aaaa", "1.0s", 0, url, "c0", None)
+    delivery_record_delivery_exit(data, {}, rows, "//bad", True, "bbbb", "2.0s", 3, url, "c0", None)
+    got = [(r["label"], r["outcome"], r["message"]) for r in data["delivery"]["deliveries"]]
+    tc = test_case(tc, got == [("//ok", "ok", url), ("//bad", "fail", "exit 3")], "delivery exit: results (got %r)" % got)
+    tc = test_case(tc, rows == [
+        ("//ok", "OK", "ok", url, "aaaa", "1.0s"),
+        ("//bad", "FAIL (FORCED)", "fail", "exit 3", "bbbb", "2.0s"),
+    ], "delivery exit: a failure's row gives its exit code as its reason (got %r)" % rows)
     return tc
 
 def test_delivery_count_unexplained_unresolved(tc: int) -> int:
