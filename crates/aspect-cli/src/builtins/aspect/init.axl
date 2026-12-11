@@ -87,10 +87,11 @@ def parse_template(spec):
     fail(InitError("unknown --template scheme {!r} in {!r}{}".format(scheme, spec, did_you_mean_then(scheme, ["github", "file"], "; ", "supported: github:, file:"))))
 
 def _prompt_preset(ctx, names):
-    """Prompt the user to choose a preset by name, printing an off-TTY hint.
+    """Prompt the user to choose a preset by name, or print how to pass one
+    when [`can_prompt`] is false.
 
     A typo shouldn't discard the template that was just fetched, so
-    [`prompt_choice`] re-prompts on bad input; None means off a TTY or exhausted.
+    [`prompt_choice`] re-prompts on bad input; None means no prompt or exhausted.
     """
     if not can_prompt(ctx):
         print("No --preset given and stdin or stdout is not a terminal; pass --preset=<name>.")
@@ -127,12 +128,12 @@ def _resolve_target(ctx):
     """Resolve the output directory from the positional argument.
 
     The positional doubles as the project name and the output directory. When
-    omitted, prompt on a TTY (entering "." targets the current directory); off a
-    TTY the argument is required, so the command never silently scaffolds into
-    the current directory.
+    omitted, prompt when [`can_prompt`] (entering "." targets the current
+    directory); otherwise the argument is required, so the command never
+    silently scaffolds into the current directory.
 
     Returns the target directory, or None when the user supplied no name (empty
-    prompt input, or no argument off a TTY). A clean message is printed here and
+    prompt input, or no argument and no prompt). A clean message is printed here and
     the caller exits non-zero — a bad invocation shouldn't surface as an AXL
     traceback.
     """
