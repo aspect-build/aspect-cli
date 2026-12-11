@@ -335,18 +335,18 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   its log's path and the targets it blocked. Past `--console:recap-max`
   entries (10) the heading says `first 10 of 14` and the rest are counted.
   Bazel's `ERROR:` lines that tie to no entry exactly are listed under
-  `── Other errors from Bazel ──`, on a passing build too. Every build
+  `── Other errors from Bazel ──`, on a passing build too. A build whose
+  events reached a `BazelTrait.build_event` hook (every built-in task's)
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
-  kept: `build.output_log_kept`). The counts come from Bazel's build
-  events, so a build whose events reach no `BazelTrait.build_event` hook
-  (a task's own `ctx.bazel.build` that hands them to none) has none: its
+  kept: `build.output_log_kept`). One whose events reached none (a
+  task's own `ctx.bazel.build` that hands them to none) has no counts: its
   line names only the raw log, and there is no line where the log is not
   named. Under the TUI the run's view shows the failures in its own tab
-  instead. A task
-  that ran a build and keeps a history ends, once, however many builds it
-  ran (a retry, a `--watch` session), with `INFO: Full logs and results: aspect history open <id>`
-  (`info` off a terminal), after everything else it printed;
+  instead. A task that ran a build and keeps a history ends, once,
+  however many builds it ran (a retry, a `--watch` session), with
+  `INFO: Full logs and results: aspect history open <id>` (`info` off a
+  terminal), after everything else it printed;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
 - a tip is given for failures we recognize: the tip rules of
@@ -551,14 +551,14 @@ def _console_impl(ctx: FeatureContext):
     def _summarize(task_ctx, build):
         if trait.output_display == "none":
             return
-        events_read = summary[0] != None
+        hooked_events = summary[0] != None
         state = summary[0] or _fresh(task_ctx)
         state["build"] = build
         state["collected_errors"] = build.output_collected_errors()
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), events_read = events_read):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), hooked_events = hooked_events):
             err.write(line + "\n")
         summary[0] = None
 

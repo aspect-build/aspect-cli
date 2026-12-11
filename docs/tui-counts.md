@@ -402,9 +402,10 @@ the TUI prints the exit recap: the session's commands, each with its line
 It has a `── Failures (N) ──` section when anything failed, a
 `── Other errors from Bazel ──` section when Bazel wrote errors no entry claims
 (on a passing build too), for a build Bazel was interrupted in a
-`■ Bazel was interrupted (exit 8)` line after both, then on every build the
-counts line (with no counts for a build whose events reach no
-`BazelTrait.build_event` hook). A task that keeps a history (any but one declared
+`■ Bazel was interrupted (exit 8)` line after both, then the counts line,
+with counts where the build's events reached a `BazelTrait.build_event` hook
+(every built-in task's build), else naming only Bazel's raw log. A task that
+keeps a history (any but one declared
 `task(keep_history = False)`, seen by `ctx.std.history.entry()`,
 `failures.history_id`) and ran a build ends, once, with
 `INFO: Full logs and results: aspect history info <id>`.
@@ -520,8 +521,8 @@ once under `── Other errors from Bazel ──` (`_other_errors`): its line a
 lines Bazel wrote with it (a `Traceback`'s frames), the workspace's path left
 out (the one `BuildStarted` names, else, for a build whose events reach no
 `BazelTrait.build_event` hook, the CLI's `bazel_root_dir()`), capped as the
-entries are. A broken BUILD file has no event, so its errors
-land here. What the collector's caps left out is counted on a line of its own.
+entries are. A broken BUILD file has no event, so its errors land here. What
+the collector's caps left out is counted on a line of its own.
 
 ### The counts line
 

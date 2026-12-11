@@ -441,9 +441,9 @@ def _test_no_events(ctx):
         state.update(building = False, collected_errors = bazel.output._collected_errors(console, relay_cap = _RELAY_CAP))
         return state
 
-    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", bazel_exit = 1, events_read = False)
+    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", bazel_exit = 1, hooked_events = False)
     _eq("no events: the error relative, the raw log alone", got[-2:], ["ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'", "Bazel's raw log: /log"])
-    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", log_named = False, events_read = False)
+    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", log_named = False, hooked_events = False)
     _eq("no events, no log named: no last line", got[-1], "ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'")
     started = _event("build_started", struct(), struct(workspace_directory = "/ws"))
     got = failures.failure_summary(ended([started], "/elsewhere"), "t-1", False, log_path = "/log", bazel_exit = 1)
