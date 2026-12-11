@@ -1772,7 +1772,7 @@ impl Selection<'_> {
             .expect("a selection always names at least the task command")
     }
 
-    /// The argv indices to route from one slot, stopping at `--`.
+    /// Walk one slot, stopping at `--`, and say which argv indices to route.
     ///
     /// The slot decides both halves at once — which tokens are in range, and
     /// which declared flags they are judged against — so the two cannot be
@@ -1791,7 +1791,7 @@ impl Selection<'_> {
         tokens: &[Option<&str>],
         slot: PassthroughPosition,
         value_flags: &[String],
-    ) -> Vec<usize> {
+    ) -> Routing {
         let (range, declared) = match slot {
             PassthroughPosition::PreCommand => (1..self.leaf_token(), &self.declared_anywhere),
             PassthroughPosition::PostCommand => {
@@ -1799,10 +1799,11 @@ impl Selection<'_> {
             }
         };
 
-        let mut routing = Vec::new();
+        let mut routing = Routing::default();
         let mut index = range.start;
         while index < range.end {
             let Some(token) = tokens[index] else {
+                routing.bare.push(index);
                 index += 1;
                 continue;
             };
@@ -1810,6 +1811,7 @@ impl Selection<'_> {
                 break;
             }
             let Some(flag) = parse_flag(token) else {
+                routing.bare.push(index);
                 index += 1;
                 continue;
             };
@@ -1821,20 +1823,41 @@ impl Selection<'_> {
                 index += 1;
                 continue;
             }
-            routing.push(index);
+            routing.routed.push(index);
             index += 1;
-            if !flag.has_attached_value()
-                && value_flags.iter().any(|listed| listed == token)
-                && let Some(value) = tokens.get(index).copied().flatten()
-                && !value.starts_with('-')
-                && !self.command_path.contains(&index)
-            {
-                routing.push(index);
-                index += 1;
+            if flag.has_attached_value() || !value_flags.iter().any(|listed| listed == token) {
+                continue;
+            }
+            match tokens.get(index).copied().flatten() {
+                Some(value) if !value.starts_with('-') && !self.command_path.contains(&index) => {
+                    routing.routed.push(index);
+                    index += 1;
+                }
+                Some(value)
+                    if parse_flag(value).is_some_and(|next| self.in_declared_namespace(&next)) =>
+                {
+                    routing.namespaced_values.push(index);
+                }
+                _ => {}
             }
         }
         routing
     }
+}
+
+/// What [`Selection::routable`] finds in one slot.
+#[derive(Default)]
+struct Routing {
+    /// The indices to route: unrecognized flags and the values they take.
+    routed: Vec<usize>,
+    /// The tokens that are neither flags nor a flag's value, in order. After
+    /// the task name these are what Clap reads as positionals.
+    bare: Vec<usize>,
+    /// Tokens in one of this CLI's namespaces typed as the separate value of a
+    /// listed value flag (`--test_arg --workflows:x`). The flag does not take
+    /// them, so Clap parses each as a flag of its own, refusing one nothing
+    /// declares.
+    namespaced_values: Vec<usize>,
 }
 
 impl<'a, 'v> Cmd<'a, 'v> {
@@ -1852,6 +1875,10 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// and move to just after it, where Clap will attribute them to the
     /// subcommand; flags typed after it go to the `post_command` bucket and are
     /// rewritten in place, since a wrapped tool's flags are order-sensitive.
+    /// The one exception is a flag typed between two positionals
+    /// (`aspect build //a --keep_going //b`): Clap reads a positional's values
+    /// as one run, so it moves to just before the first of them, still in
+    /// order with the rest of the bucket.
     /// "Before" spans the whole command path, so with a grouped task
     /// (`aspect --a cache --b diff`) both `--a` and `--b` are pre-command. A
     /// `--` ends routing on both sides: past it every token is a value.
@@ -1879,12 +1906,16 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let pre = bucket(*task, PassthroughPosition::PreCommand, &overrides);
         let post = bucket(*task, PassthroughPosition::PostCommand, &overrides);
         let routing = |slot, bucket: Option<&Bucket>| {
-            bucket.map_or_else(Vec::new, |bucket| {
+            bucket.map_or_else(Routing::default, |bucket| {
                 selection.routable(&tokens, slot, &bucket.value_flags)
             })
         };
-        let pre_routing = routing(PassthroughPosition::PreCommand, pre.as_ref());
-        let post_routing = routing(PassthroughPosition::PostCommand, post.as_ref());
+        let pre_routing = routing(PassthroughPosition::PreCommand, pre.as_ref()).routed;
+        let Routing {
+            routed: post_routing,
+            bare: positionals,
+            ..
+        } = routing(PassthroughPosition::PostCommand, post.as_ref());
         if pre_routing.is_empty() && post_routing.is_empty() {
             return argv;
         }
@@ -1898,21 +1929,111 @@ impl<'a, 'v> Cmd<'a, 'v> {
             .iter()
             .map(|&index| route_onto(&pre_channel, &argv[index]))
             .collect();
+        let run = positionals.first().zip(positionals.last());
+        let splits =
+            |index: usize| run.is_some_and(|(&first, &last)| first < index && index < last);
+        let lifted: Vec<OsString> = post_routing
+            .iter()
+            .filter(|&&index| splits(index))
+            .map(|&index| route_onto(&post_channel, &argv[index]))
+            .collect();
         let mut routed = Vec::with_capacity(argv.len() + moved.len());
         for (index, token) in argv.into_iter().enumerate() {
+            if run.is_some_and(|(&first, _)| first == index) {
+                routed.extend(lifted.iter().cloned());
+            }
             if pre_routing.contains(&index) {
                 continue;
             }
-            if post_routing.contains(&index) {
-                routed.push(route_onto(&post_channel, &token));
-            } else {
+            if !post_routing.contains(&index) {
                 routed.push(token);
+            } else if !splits(index) {
+                routed.push(route_onto(&post_channel, &token));
             }
             if index == selection.leaf_token() {
                 routed.extend(moved.iter().cloned());
             }
         }
         routed
+    }
+
+    /// `err` with a tip to attach the value, when Clap refused a token in one
+    /// of this CLI's namespaces that was typed as the separate value of a
+    /// forwarded value flag: for `--test_arg --workflows:x`, write
+    /// `--test_arg=--workflows:x`. Clap's own tip would name the closest
+    /// declared flag (`--workflows`), which is not what was meant. Any other
+    /// error is returned unchanged.
+    ///
+    /// `argv` is the command line as typed, before
+    /// [`Cmd::route_unrecognized_flags`]; `root` is the surface it was routed
+    /// against.
+    pub fn reword_namespaced_value(
+        &self,
+        root: &Command,
+        argv: &[OsString],
+        err: clap::Error,
+    ) -> clap::Error {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+        use std::fmt::Write as _;
+
+        if err.kind() != ErrorKind::UnknownArgument {
+            return err;
+        }
+        let Some(ContextValue::String(refused)) = err.get(ContextKind::InvalidArg) else {
+            return err;
+        };
+        let tokens: Vec<Option<&str>> = argv.iter().map(|token| token.to_str()).collect();
+        let Some(selection) = select_command(root, &tokens) else {
+            return err;
+        };
+        let Some(task) = self.tasks.get(selection.task_index) else {
+            return err;
+        };
+        let overrides = stringify_overrides(task.overrides());
+        let found = [
+            PassthroughPosition::PreCommand,
+            PassthroughPosition::PostCommand,
+        ]
+        .into_iter()
+        .filter_map(|slot| {
+            let bucket = bucket(*task, slot, &overrides)?;
+            selection
+                .routable(&tokens, slot, &bucket.value_flags)
+                .namespaced_values
+                .into_iter()
+                .find(|&index| {
+                    tokens[index].and_then(|token| token.split('=').next())
+                        == refused.split('=').next()
+                })
+        })
+        .next();
+        let Some(index) = found else {
+            return err;
+        };
+        let (flag, value) = (
+            tokens[index - 1].unwrap_or_default(),
+            tokens[index].unwrap_or_default(),
+        );
+
+        let styles = root.get_styles();
+        let (valid, invalid, literal) = (
+            styles.get_valid(),
+            styles.get_invalid(),
+            styles.get_literal(),
+        );
+        let mut msg = format!(
+            "unexpected argument '{invalid}{value}{invalid:#}' found\n\n  \
+             {valid}tip:{valid:#} to pass it as the value of '{literal}{flag}{literal:#}', \
+             write '{valid}{flag}={value}{valid:#}'"
+        );
+        if let Some(ContextValue::StyledStr(usage)) = err.get(ContextKind::Usage) {
+            let _ = write!(msg, "\n\n{}", usage.ansi());
+        }
+        let _ = writeln!(
+            msg,
+            "\n\nFor more information, try '{literal}--help{literal:#}'."
+        );
+        clap::Error::raw(ErrorKind::UnknownArgument, msg).with_cmd(root)
     }
 }
 
@@ -8335,6 +8456,217 @@ mod tests {
             );
             assert_eq!(list("targets"), ["//foo/..."]);
         });
+    }
+
+    /// A routed flag typed between two positionals moves to just before them,
+    /// since Clap reads a positional's values as one run. Routed flags before
+    /// the first positional or after the last keep their place, and the bucket
+    /// keeps the order they were typed in.
+    #[test]
+    fn lifts_a_flag_typed_between_positionals_out_of_the_run() {
+        let task = routing_task("build", &[]);
+        assert_eq!(
+            route(
+                &task,
+                &["aspect", "build", "//app:a", "--keep_going", "//app:b"]
+            ),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--keep_going",
+                "//app:a",
+                "//app:b"
+            ]
+        );
+
+        let task = value_flag_task(&["-c", "--jobs"]);
+        assert_eq!(
+            route(
+                &task,
+                &[
+                    "aspect", "build", "--stamp", "//a", "--jobs", "8", "//b", "-c", "opt", "//c",
+                    "--x", "--", "--y"
+                ]
+            ),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--stamp",
+                "--bazel-passthrough-flags=--jobs",
+                "--bazel-passthrough-flags=8",
+                "--bazel-passthrough-flags=-c",
+                "--bazel-passthrough-flags=opt",
+                "//a",
+                "//b",
+                "//c",
+                "--bazel-passthrough-flags=--x",
+                "--",
+                "--y"
+            ]
+        );
+    }
+
+    /// Parse `argv` for `task` the way `main` does, routing first.
+    fn parse_routed<'t>(
+        task: &'t StubTask,
+        argv: &[&str],
+    ) -> (Cmd<'t, 't>, Result<ArgMatches, clap::Error>) {
+        let cmd = Cmd {
+            tasks: vec![task],
+            features: vec![],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
+        };
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let routed = cmd.route_unrecognized_flags(&root, argv.iter().map(OsString::from).collect());
+        let parsed = root.try_get_matches_from(routed);
+        (cmd, parsed)
+    }
+
+    /// The string list `name` resolves to for the task `matches` selects.
+    fn resolved_list(
+        cmd: &Cmd<'_, '_>,
+        task: &StubTask,
+        matches: ArgMatches,
+        name: &str,
+    ) -> Vec<String> {
+        let dispatch = cmd.dispatch(matches).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(task, heap);
+            ListRef::from_value(merged.get(name).expect("present"))
+                .expect("list")
+                .iter()
+                .map(|v| v.unpack_str().expect("str").to_owned())
+                .collect()
+        })
+    }
+
+    /// Bazel accepts its flags between target patterns, and so does a
+    /// Bazel-wrapping task: the targets and the forwarded flags both arrive
+    /// whole, including a value flag's separate value.
+    #[test]
+    fn a_bazel_task_parses_flags_between_its_targets() {
+        let task = value_flag_task(&["-c", "--jobs"]);
+        let (cmd, parsed) = parse_routed(
+            &task,
+            &[
+                "aspect",
+                "build",
+                "//app:a",
+                "--keep_going",
+                "//app:b",
+                "--jobs",
+                "8",
+                "//app:c",
+            ],
+        );
+        let matches = parsed.expect("interleaved flags parse");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches.clone(), "targets"),
+            ["//app:a", "//app:b", "//app:c"]
+        );
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "bazel_passthrough_flags"),
+            ["--keep_going", "--jobs", "8"]
+        );
+    }
+
+    /// A task of the user's own with a positional and a passthrough bucket
+    /// parses a forwarded flag between its positionals the same way, and its
+    /// `maximum` still counts every positional value.
+    #[test]
+    fn a_user_task_parses_flags_between_its_positionals() {
+        let task_with_maximum = |maximum| {
+            let mut args: SmallMap<String, Arg> = SmallMap::new();
+            args.insert(
+                "items".to_owned(),
+                Arg::Positional {
+                    minimum: 1,
+                    maximum,
+                    default: None,
+                    description: None,
+                },
+            );
+            args.insert(
+                "rest".to_owned(),
+                arg_passthrough(PassthroughPosition::PostCommand),
+            );
+            stub_task("t1", &[], args)
+        };
+
+        let task = task_with_maximum(8);
+        let (cmd, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--zz", "b", "--yy"]);
+        let matches = parsed.expect("interleaved flags parse");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches.clone(), "items"),
+            ["a", "b"]
+        );
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "rest"),
+            ["--zz", "--yy"]
+        );
+
+        let task = task_with_maximum(2);
+        let (_, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--zz", "b", "c"]);
+        assert!(parsed.is_err(), "three values exceed a maximum of two");
+    }
+
+    /// A token in one of this CLI's namespaces typed as a forwarded value
+    /// flag's separate value is refused, with a tip to attach it rather than
+    /// Clap's nearest declared flag. Other refusals keep Clap's own tip.
+    #[test]
+    fn a_refused_namespaced_value_gets_a_tip_to_attach_it() {
+        let task = value_flag_task(&["--test_arg"]);
+        let mut feature_args: SmallMap<String, Arg> = SmallMap::new();
+        feature_args.insert("remote_exec".to_owned(), arg_string(""));
+        let workflows = feature_with_args("Workflows", "", feature_args);
+        let cmd = Cmd {
+            tasks: vec![&task],
+            features: vec![&workflows],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
+        };
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let refused = |argv: &[&str]| {
+            let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
+            let err = root
+                .clone()
+                .try_get_matches_from(cmd.route_unrecognized_flags(&root, argv.clone()))
+                .expect_err("the namespaced token is refused");
+            cmd.reword_namespaced_value(&root, &argv, err).to_string()
+        };
+
+        for (argv, write) in [
+            (
+                &["aspect", "build", "--test_arg", "--workflows:x", "//..."][..],
+                "--test_arg=--workflows:x",
+            ),
+            (
+                &["aspect", "build", "//...", "--test_arg", "--workflows:x=1"],
+                "--test_arg=--workflows:x=1",
+            ),
+        ] {
+            let msg = refused(argv);
+            assert!(msg.contains(&format!("write '{write}'")), "{argv:?}: {msg}");
+            assert!(!msg.contains("a similar argument"), "{argv:?}: {msg}");
+        }
+
+        let msg = refused(&[
+            "aspect",
+            "build",
+            "--keep_going",
+            "--workflows:remote-exc=1",
+        ]);
+        assert!(
+            msg.contains("a similar argument exists: '--workflows:remote-exec'"),
+            "{msg}"
+        );
     }
 
     /// Without `bare`, a string flag still requires its value — the pre-existing

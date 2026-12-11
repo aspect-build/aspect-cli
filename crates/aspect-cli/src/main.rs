@@ -382,6 +382,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 );
                 return Ok(ExitCode::from(2));
             }
+            let typed_argv = argv.clone();
             let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
             let typed: Vec<String> = argv
                 .iter()
@@ -433,6 +434,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         return Err(err);
                     }
                     let err = cmd::reword_unrecognized_command(err, &help_surface()?);
+                    let err = cmd.reword_namespaced_value(&root_cmd, &typed_argv, err);
                     print_clap_error(&err);
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
