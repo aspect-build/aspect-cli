@@ -6,6 +6,7 @@
 //! [`renders_ansi`], and the console's Buildkite log sections and GitHub
 //! Actions log groups ask [`buildkite_from`] and [`github_actions_from`].
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Environment variables whose presence marks a recognized CI host.
@@ -18,16 +19,26 @@ const CI_MARKERS: &[&str] = &["CI", "BUILDKITE", "GITHUB_ACTIONS", "CIRCLECI", "
 /// GitLab CI / generic `CI=…`).
 ///
 /// Presence, not truthiness, is what counts: hosts sometimes export `CI=`
-/// (empty), and that still marks a CI host.
+/// (empty), and that still marks a CI host. The one exception is `CI` set to
+/// `false` or `0` (case ignored), which says the run is not on CI.
 pub fn on_recognized_ci() -> bool {
-    is_ci_from(|var| std::env::var_os(var).is_some())
+    is_ci_from(|var| std::env::var_os(var))
 }
 
-/// Pure core of [`on_recognized_ci`], parameterized over the env lookup so it
-/// can be tested without mutating the process-global environment, and asked
-/// over another lookup (the credential store's).
-pub(crate) fn is_ci_from(present: impl Fn(&str) -> bool) -> bool {
-    CI_MARKERS.iter().any(|var| present(var))
+/// Pure core of [`on_recognized_ci`], where `var` reads one environment
+/// variable, so it can be tested without mutating the process-global
+/// environment, and asked over another lookup (the credential store's).
+pub(crate) fn is_ci_from(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    CI_MARKERS.iter().any(|name| match var(name) {
+        None => false,
+        Some(value) => *name != "CI" || !says_not_ci(&value),
+    })
+}
+
+/// Whether a `CI` value says the run is not on CI: `false` or `0`, case
+/// ignored.
+fn says_not_ci(value: &OsString) -> bool {
+    value.eq_ignore_ascii_case("false") || value == "0"
 }
 
 /// CI hosts whose log viewer renders ANSI color although the job writes to a
@@ -306,16 +317,21 @@ fn ci_task_name_base(kind: &str, job: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A lookup where only `name` is set, to `value`.
+    fn only(name: &'static str, value: &'static str) -> impl Fn(&str) -> Option<OsString> {
+        move |var| (var == name).then(|| value.into())
+    }
+
     #[test]
     fn false_when_no_markers_present() {
-        assert!(!is_ci_from(|_| false));
+        assert!(!is_ci_from(|_| None));
     }
 
     #[test]
     fn true_for_each_recognized_marker() {
         for marker in CI_MARKERS {
             assert!(
-                is_ci_from(|var| var == *marker),
+                is_ci_from(only(marker, "true")),
                 "expected CI detection when only {marker} is present"
             );
         }
@@ -323,7 +339,23 @@ mod tests {
 
     #[test]
     fn unrecognized_var_does_not_count() {
-        assert!(!is_ci_from(|var| var == "NOT_A_CI_MARKER"));
+        assert!(!is_ci_from(only("NOT_A_CI_MARKER", "true")));
+    }
+
+    #[test]
+    fn ci_false_or_zero_is_not_ci() {
+        for value in ["false", "FALSE", "False", "0"] {
+            assert!(!is_ci_from(only("CI", value)), "CI={value}");
+        }
+        for value in ["", "true", "1"] {
+            assert!(is_ci_from(only("CI", value)), "CI={value:?}");
+        }
+        let host_and_ci_false = |var: &str| match var {
+            "CI" => Some("false".into()),
+            "BUILDKITE" => Some("true".into()),
+            _ => None,
+        };
+        assert!(is_ci_from(host_and_ci_false), "a host marker decides");
     }
 
     #[test]

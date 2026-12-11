@@ -22,6 +22,7 @@ load("@aspect//output_bases_test.axl", "output_bases_tests")
 load("@aspect//private/feature/buildkite_annotations_test.axl", "bk_annotation_snapshot_tests", "bk_annotation_template_tests")
 load("@aspect//private/feature/circleci_test_results_test.axl", "circleci_test_results_tests")
 load("@aspect//private/feature/github_status_comments_test.axl", "pr_comment_snapshot_tests")
+load("@aspect//private/feature/status_surfaces_test.axl", "status_surface_startup_tests")
 load("@aspect//private/feature/telemetry_test.axl", "telemetry_tests")
 load("@aspect//private/helpers_test.axl", "helpers_facade_tests")
 load("@aspect//private/lib/agent_test.axl", "agent_tests")
@@ -801,6 +802,10 @@ def config(ctx: ConfigContext):
     # GitHub PR comment: aggregate-status body across kinds/statuses/links/phases.
     # Run with: aspect dev test-pr-comment-snapshots
     ctx.tasks.add(pr_comment_snapshot_tests)
+
+    # Status surfaces set up only for a task that reports a phase.
+    # Run with: aspect dev test-status-surface-startup
+    ctx.tasks.add(status_surface_startup_tests)
 
     # Lint PR auto-detect: routing findings between annotations and review comments.
     # Run with: aspect dev test-lint-annotation-plan

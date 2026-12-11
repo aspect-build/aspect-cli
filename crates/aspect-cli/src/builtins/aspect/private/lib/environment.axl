@@ -431,11 +431,18 @@ def env_names_deployment(env) -> bool:
     runner's own services by a second answer is never what anyone meant."""
     return any([bool(env.var(name)) for name in _DEPLOYMENT_VARS])
 
+def ci_var_set(env) -> bool:
+    """Whether the generic `CI` variable says this run is on CI: set to a
+    value other than empty, `false` or `0` (case ignored), so a shell that
+    exports `CI=false` or `CI=0` reads as local."""
+    return (env.var("CI") or "").lower() not in ("", "false", "0")
+
 def detect_ci(env):
     """Detect the CI platform from env vars (env = ctx.std.env). Returns:
       - "github"/"buildkite"/"gitlab"/"circleci" — gated on a host-exclusive marker.
       - "unknown" — generic `CI` set but no specific marker; lets "are we on
         CI?" callers (--severity=auto) work on hosts we haven't been taught.
+        `ci_var_set` says what counts as set.
       - None — no CI env at all (typical local dev shell).
     """
     if env.var("GITHUB_ACTIONS"):
@@ -446,7 +453,7 @@ def detect_ci(env):
         return "gitlab"
     if env.var("CIRCLE_PROJECT_REPONAME"):
         return "circleci"
-    if env.var("CI"):
+    if ci_var_set(env):
         return "unknown"
     return None
 

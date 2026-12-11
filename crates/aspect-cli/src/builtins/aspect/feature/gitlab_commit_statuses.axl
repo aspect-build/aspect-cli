@@ -111,7 +111,7 @@ load(
     "should_emit_update",
 )
 load("../private/lib/ci.axl", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
 load("../private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
@@ -119,6 +119,7 @@ load(
     "../private/lib/lifecycle.axl",
     "Phases",
     "TaskUpdate",
+    "on_first_update",
     "resolve_surface_update",
 )
 load(
@@ -208,7 +209,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
     metadata_keys = list(ctx.args.metadata_keys or [])
 
     mode = ctx.args.mode
-    is_ci = bool(ctx.std.env.var("CI"))
+    is_ci = ci_var_set(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
@@ -216,10 +217,15 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
 
     # "always" falls through.
 
+    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+
+def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+    """This task's commit-status handler, or None when the run has no MR to
+    post to. Runs at the task's first phase update (`on_first_update`)."""
     mr, reason = detect_gitlab_mr(ctx.std)
     if mr == None:
         _LOG.debug(ctx.std, "No GitLab MR context - skipping. (%s)" % reason)
-        return
+        return None
 
     project_path = mr["project_path"]
     sha = mr["sha"]
@@ -473,7 +479,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
             return
         _post_status(ctx, post_state, description, links)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 # ─── Public test hooks ────────────────────────────────────────────────────────
 #

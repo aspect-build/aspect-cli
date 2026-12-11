@@ -86,12 +86,13 @@ load(
 )
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_identity", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "detect_commit_sha", "detect_github_repo", "github")
 load(
     "../private/lib/lifecycle.axl",
     "Phases",
     "TaskUpdate",
+    "on_first_update",
     "resolve_surface_update",
 )
 load(
@@ -230,20 +231,25 @@ def _github_status_checks(ctx: FeatureContext):
     # `<tmpdir>/checkrun/<pid>.url`, keyed by the task-scoped pid.
 
     mode = ctx.args.mode
-    is_ci = bool(ctx.std.env.var("CI"))
+    is_ci = ci_var_set(ctx.std.env)
 
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
         return
 
+    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+
+def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+    """This task's check-run handler, or None when the run can't post one.
+    Runs at the task's first phase update (`on_first_update`)."""
     if github.bail_if_not_public_github(ctx.std, _LOG, "Skipping check-run creation."):
-        return
+        return None
 
     sha = detect_commit_sha(ctx.std)
     (owner, repo) = detect_github_repo(ctx.std)
     if not sha or not owner or not repo:
-        return
+        return None
 
     ci_host = detect_ci_host(ctx.std.env)
     _ci_links_base = _collect_ci_links(ctx, ci_host, workflows_results_url(ctx.std))
@@ -690,7 +696,7 @@ def _github_status_checks(ctx: FeatureContext):
         if final and extra_batches:
             _send_extra_annotation_batches(ctx, token, check_run_id, output, extra_batches)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 # Public test hooks, mirroring `GitlabCommitStatuses` — let the unit suite
 # exercise pure logic without standing up the whole feature machinery.

@@ -235,9 +235,12 @@ def config(ctx):
         ctx.std.env.set_var("CIRCLE_PULL_REQUEST", "https://ghes.example.mil/fixture/repo/pull/1")
 """)
     ctx.std.fs.write(root + "/.aspect/probe.axl", """
-load("@aspect//traits.axl", "LintTrait")
+load("@aspect//traits.axl", "Phases", "TaskUpdate")
 
 def _impl(ctx):
+    # The status comment sets up at the task's first phase update.
+    for handler in ctx.traits[Phases].task_update:
+        handler(ctx, TaskUpdate(kind = "lint_results", status = "running"))
     return 0
 
 probe = task(kind = "probe", summary = "Check GitHub feature startup.", implementation = _impl)

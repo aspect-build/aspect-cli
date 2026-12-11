@@ -122,9 +122,9 @@ load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
 load("../private/lib/delivery_results.axl", "OUTCOME_ORDER")
-load("../private/lib/environment.axl", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
-load("../private/lib/lifecycle.axl", "Phases")
+load("../private/lib/lifecycle.axl", "Phases", "on_first_update")
 load("../private/lib/links.axl", "INSTALL_LINK_MARKDOWN")
 load("../private/lib/log_snippet.axl", "code_fence_for")
 load(
@@ -1714,28 +1714,35 @@ def _github_status_comments(ctx: FeatureContext):
     # `checkrun.url(ctx)` returns "" until then.
 
     mode = ctx.args.mode
-    is_ci = bool(ctx.std.env.var("CI"))
+    is_ci = ci_var_set(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
         return
 
+    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, body_template, status_badges)))
+
+def _setup(ctx: FeatureContext, body_template, status_badges):
+    """This task's PR-comment handler, or None when the run has no PR
+    comment to post. Runs at the task's first phase update
+    (`on_first_update`)."""
+
     # Any supported CI host works: coordination never depends on CI artifacts.
     host = detect_ci_host(ctx.std.env)
     if host == None:
-        return
+        return None
     identity = ci_identity(ctx.std.env, host["marker"])
     if identity == None:
-        return
+        return None
 
     # Before the host gate, so a branch build logs no setup notice for a PR
     # comment it would never post.
     pr, _ = github.detect_pr(ctx.std)
     if pr == None:
-        return
+        return None
 
     if github.bail_if_not_public_github(ctx.std, _LOG, "Skipping PR comment."):
-        return
+        return None
 
     owner = pr["owner"]
     repo = pr["repo"]
@@ -1748,7 +1755,7 @@ def _github_status_comments(ctx: FeatureContext):
     workflow_name = identity["workflow_name"]
     if not run_id:
         _LOG.info(ctx.std, "Missing CI run id (%s); skipping." % host["marker"])
-        return
+        return None
 
     # GHA assembles a run-level URL from env here as a fallback; other hosts
     # leave this empty. The richer per-job URL is resolved in `_init` via
@@ -2463,7 +2470,7 @@ def _github_status_comments(ctx: FeatureContext):
 
         _publish(ctx, final = update.final)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 # ─── Public test hooks ────────────────────────────────────────────────────────
 #

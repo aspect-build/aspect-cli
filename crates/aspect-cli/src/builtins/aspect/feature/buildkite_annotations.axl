@@ -120,6 +120,7 @@ load(
     "Phases",
     "StatusSurfaceAction",
     "TaskUpdate",
+    "on_first_update",
     "resolve_surface_update",
 )
 load("../private/lib/rate_limit.axl", "usage_footer")
@@ -338,16 +339,23 @@ def _buildkite_annotations(ctx: FeatureContext):
 
     # mode == "always" falls through
 
-    # Probe buildkite-agent — on a Workflows runner it always exists,
-    # so this is a clean rc check; elsewhere `.spawn()` raises before
-    # we ever get the rc.
+    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+
+def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+    """This task's annotation handler, or None when `buildkite-agent` is
+    missing or fails its probe, with a warning: a step can run without the
+    agent binary (a docker step that doesn't mount it). Runs at the task's
+    first phase update (`on_first_update`)."""
+    if ctx.std.process.which("buildkite-agent") == None:
+        _LOG.warn(ctx.std, "`buildkite-agent` is not on PATH; skipping.")
+        return None
     probe = ctx.std.process.command("buildkite-agent") \
         .args(["--version"]) \
         .stdout("piped").stderr("piped").spawn().wait()
     if not probe.success:
         _LOG.warn(ctx.std, "`buildkite-agent --version` returned code=%s; skipping." %
                            str(exit_code_of(probe)))
-        return
+        return None
     _LOG.debug(ctx.std, "buildkite-agent probe ok")
 
     # Sub-1-second cadences would spawn `buildkite-agent annotate` faster
@@ -486,7 +494,7 @@ def _buildkite_annotations(ctx: FeatureContext):
                                 (context_id, style, len(body)))
         _write_annotation(ctx, style, body, context_id)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 BuildkiteAnnotations = feature(
     summary = "Post live task status as Buildkite annotations.",

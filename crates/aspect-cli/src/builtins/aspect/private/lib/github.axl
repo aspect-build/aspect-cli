@@ -32,7 +32,7 @@ load("@std//base64.axl", "base64")
 load("@std//time.axl", "time")
 load("./ansi.axl", "ansi")
 load("./aspect_cloud_api.axl", "EXPIRED_LOGIN_REASON", "KEYCHAIN_REFUSED_REASON", "aspect_cloud_credentials", "aspect_cloud_error", "aspect_cloud_login_expired", "aspect_cloud_url")
-load("./environment.axl", "detail", "info", "warn")
+load("./environment.axl", "ci_var_set", "detail", "info", "warn")
 load("./git_diff.axl", "git_diff_names", "patch_header_path", "run_git_diff")
 load("./gitlab_detect.axl", "detect_gitlab_mr_base_sha", "is_gitlab_synthesized_merge_pipeline")
 load("./http_headers.axl", "retryable_status")
@@ -343,7 +343,7 @@ def _classify_missing_credentials(ctx, profile = None):
     elif ctx.std.env.var("BUILDKITE_AGENT_ACCESS_TOKEN"):
         msg = "no Aspect credentials — set ASPECT_API_TOKEN in the job env or provision it as a Buildkite secret (https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets)"
         kind = _AUTH_KIND_NO_CREDENTIALS
-    elif ctx.std.env.var("CI"):
+    elif ci_var_set(ctx.std.env):
         msg = "no Aspect credentials — set ASPECT_API_TOKEN (an API token from the Aspect Web UI) in the job env"
         kind = _AUTH_KIND_NO_CREDENTIALS
     else:

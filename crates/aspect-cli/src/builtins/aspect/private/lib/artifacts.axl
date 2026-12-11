@@ -33,7 +33,7 @@ load("./bazel_results.axl", "bes_get", "file_uri_to_path", "test_result_cached",
 load("./buildkite.axl", "buildkite")
 load("./ci.axl", "detect_artifacts_browse_url", "detect_ci_host")
 load("./circleci.axl", "circleci")
-load("./environment.axl", "debug", "detail", "detect_ci", "info", "warn")
+load("./environment.axl", "ci_var_set", "debug", "detail", "detect_ci", "info", "warn")
 load("./exit_status.axl", "exit_code_of")
 load("./github.axl", "github")
 load("./report.axl", "REPORT_ARTIFACT_KIND", "REPORT_ARTIFACT_NAME", "build_report")
@@ -430,7 +430,7 @@ def _info_skip_no_ci_host(ctx, name):
     locally uploads aren't expected, so the message would be noise.
     """
     env = ctx.std.env
-    on_ci = bool(env.var("CI")) or detect_ci_host(env) != None
+    on_ci = ci_var_set(env) or detect_ci_host(env) != None
     if on_ci:
         info(ctx.std, "Skipping artifact upload (%s): not on a recognized CI host." % name)
 
