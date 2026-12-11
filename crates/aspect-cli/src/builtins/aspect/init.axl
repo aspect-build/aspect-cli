@@ -29,7 +29,7 @@ ships as placeholders (unless `--skip-repin`).
 load("./private/lib/errors.axl", "error_reasons")
 load("./private/lib/exit_status.axl", "exit_code_of")
 load("./private/lib/init_render.axl", "CONFIG_FILENAME", "InitError", "load_config", "preset_flags", "preset_names", "render")
-load("./private/lib/prompt.axl", "prompt_choice")
+load("./private/lib/prompt.axl", "can_prompt", "prompt_choice")
 load("./private/lib/text.axl", "did_you_mean_then")
 
 # Default template source: the latest published release of this GitHub repo.
@@ -92,8 +92,8 @@ def _prompt_preset(ctx, names):
     A typo shouldn't discard the template that was just fetched, so
     [`prompt_choice`] re-prompts on bad input; None means off a TTY or exhausted.
     """
-    if not ctx.std.io.stdout.is_tty:
-        print("No --preset given and stdin is not a TTY; pass --preset=<name>.")
+    if not can_prompt(ctx):
+        print("No --preset given and stdin or stdout is not a terminal; pass --preset=<name>.")
         return None
     return prompt_choice(ctx, names, lambda name: name, ["Choose a preset:"])
 
@@ -138,7 +138,7 @@ def _resolve_target(ctx):
     """
     if ctx.args.directory:
         return ctx.args.directory[0]
-    if ctx.std.io.stdout.is_tty:
+    if can_prompt(ctx):
         target = _prompt_project(ctx)
         if not target:
             print("No project name entered.")

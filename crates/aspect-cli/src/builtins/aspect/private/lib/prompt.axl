@@ -1,14 +1,20 @@
 """Interactive terminal prompts shared across tasks."""
 
+def can_prompt(ctx):
+    """Whether a prompt can be shown and answered: stdin and stdout are both
+    terminals. The prompt is written to stdout and its answer read from stdin."""
+    return ctx.std.io.stdin.is_tty and ctx.std.io.stdout.is_tty
+
 def prompt_choice(ctx, items, label, header):
     """Prompt the user to pick one of `items` by number, re-prompting on bad input.
 
     `label` maps an item to its display string; `header` is a list of lines printed
-    before the numbered list. Returns the chosen item, or None off a TTY (the
-    caller prints how to supply the choice non-interactively and exits) — an empty,
-    non-numeric, or out-of-range entry re-prompts rather than aborting.
+    before the numbered list. Returns the chosen item, or None when [`can_prompt`]
+    is false (the caller prints how to supply the choice non-interactively and
+    exits). An empty, non-numeric, or out-of-range entry re-prompts rather than
+    aborting.
     """
-    if not ctx.std.io.stdout.is_tty:
+    if not can_prompt(ctx):
         return None
     for line in header:
         ctx.std.io.stdout.write(line + "\n")

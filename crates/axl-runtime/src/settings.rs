@@ -145,8 +145,8 @@ pub(crate) const KEYS: &[Key] = &[
         name: "theme.bazel_colors",
         kind: Kind::Value,
         repo: Repo::SameAsUser,
-        accepts: "theme (Bazel's colours take the theme's bazel.* roles) or bazel (Bazel's own \
-                  colours, untouched)",
+        accepts: "theme (Bazel's colors take the theme's bazel.* roles) or bazel (Bazel's own \
+                  colors, untouched)",
         default: Some("theme"),
     },
     Key {
