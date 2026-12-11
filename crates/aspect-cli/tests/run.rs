@@ -440,7 +440,7 @@ fn run_runs_a_target_whose_executable_is_a_symlink() {
     let script = ws.root().join("t.sh");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("making t.sh executable");
-    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#);
+    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "action": "symlink","#);
     assert_ne!(rule, RULE, "the rule asks for a symlink");
     ws.write("t.basil.json", &rule);
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
@@ -490,6 +490,75 @@ fn run_watch_runs_the_rebuilt_target_after_an_edit_to_its_source() {
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 2, "{stderr}");
     assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
+/// The target runs again after a rebuild rewrites its executable with an
+/// action that is not a spawn, as `ctx.actions.write` and `expand_template`
+/// are, which the execution log does not list.
+#[test]
+fn run_watch_runs_the_target_again_after_a_rebuild_writes_its_executable() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "action": "write","#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session
+        .ws
+        .write("t.sh", &RECORDING_TARGET.replace("version=1", "version=2"));
+    let runs = session.wait_for_runs(2);
+    assert_eq!(runs[1]["version"], "2", "runs the rewritten executable");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
+}
+
+/// A target that has exited runs again after an edit to Bazel's module
+/// lockfile, which can change the external repositories it runs, files
+/// the session never reads.
+#[test]
+fn run_watch_runs_the_target_again_after_an_edit_to_the_module_lockfile() {
+    let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session.ws.write("MODULE.bazel.lock", "{}");
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
+}
+
+/// A session that starts without a module lockfile does not run its target
+/// again when the first build writes one, as Bazel does: the lockfile
+/// counts by its content from one build to the next, not by its events.
+#[test]
+fn run_watch_keeps_an_exited_target_stopped_when_its_build_writes_the_lockfile() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "module_lock": true,"#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    // The lockfile's event rebuilds, while the target runs or once it has
+    // exited.
+    session.cli.wait_until("the rebuild's verdict", |stderr| {
+        stderr.contains("progress=//:t unchanged")
+    });
+    assert_eq!(session.ws.builds(), 2, "{}", session.cli.stderr);
+    assert_eq!(session.ws.runs().len(), 1, "{}", session.cli.stderr);
+    session
+        .ws
+        .write("MODULE.bazel.lock", "{\"lockFileVersion\": 25}\n");
+    session.wait_for_runs(2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
 }
 
 /// After an edit to a data file in its runfiles, the target runs again and

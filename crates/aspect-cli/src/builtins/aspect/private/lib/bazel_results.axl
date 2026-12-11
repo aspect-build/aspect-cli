@@ -218,6 +218,24 @@ def bes_get(obj, field, default = None):
         return default
     return getattr(obj, field, default)
 
+# Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
+# sign that anything of the build's own ran.
+_ALWAYS_RUN = ["BazelWorkspaceStatusAction"]
+
+def actions_run(build_metrics) -> int | None:
+    """How many actions of its own a build ran, by its `BuildMetrics`
+    payload: every action it executed, spawn or not (`FileWrite` and
+    `TemplateExpand` count), less those Bazel runs on every build
+    (`_ALWAYS_RUN`, the workspace status). None without an action summary."""
+    summary = bes_get(build_metrics, "action_summary")
+    executed = bes_get(summary, "actions_executed", None)
+    if executed == None:
+        return None
+    for data in bes_get(summary, "action_data", None) or []:
+        if str(bes_get(data, "mnemonic", "") or "") in _ALWAYS_RUN:
+            executed -= bes_get(data, "actions_executed", 0) or 0
+    return executed
+
 def test_result_cached(payload) -> bool:
     """Whether a `test_result` came from a local or a remote cache: either way
     the build did not run it."""
