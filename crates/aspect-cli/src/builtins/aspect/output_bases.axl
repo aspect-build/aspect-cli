@@ -55,7 +55,7 @@ def _next_steps(bases: list, view, measured: bool, root_flag: str = "") -> list[
                 labels.append(s.label)
         size = " (" + output_bases.fmt_kb(output_bases.total_kb([view.sizes.get(b.path, 0) for b in removable])) + ")" if measured else ""
         gc = output_bases.command("gc", root_flag)
-        steps.append("Run `%s --dry-run` to preview removing the %s%s (%s); `%s` to remove them." % (
+        steps.append("Run `%s --dry-run` to preview removing the %s%s: %s; `%s` to remove them." % (
             gc,
             pluralize(len(removable), "removable " + output_bases.BASE),
             size,

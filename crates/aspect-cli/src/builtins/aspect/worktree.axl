@@ -1717,7 +1717,7 @@ def _held_by(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, name: s
         return (name + " is already held by this session, checked out at " + where +
                 ". If you took it, `aspect worktree path " + shell_quote(name) + _id_flag(ctx) + "` prints that path " +
                 "again. Subagents share their parent's session, so if you did not, another " +
-                "agent of this session did. Use a different branch.")
+                "agent of this session did; use a different branch.")
 
     state = session_state(ctx.std, agent)
     who = _holder(agent)
