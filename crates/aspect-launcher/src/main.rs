@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::env;
 use std::env::var;
 use std::fs;
-use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -24,6 +23,7 @@ use miette::{Context, IntoDiagnostic, Report, Result, miette};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{self, Client, Method, Request, RequestBuilder};
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 use tokio::runtime;
 use tokio::task::{self, JoinHandle};
 
@@ -191,40 +191,51 @@ async fn _download_into_cache(
 }
 
 /// Stream `response`'s body into the cache at `cache_entry`, through a
-/// temporary file so an interrupted download never leaves a partial entry.
-/// The temporary file is removed when the download fails.
+/// temporary file of this download's own next to it, so an interrupted
+/// download never leaves a partial entry and concurrent downloads of the same
+/// entry never write or remove each other's file. The finished file is renamed
+/// over `cache_entry`, which replaces an entry another download put there in
+/// the meantime; the temporary file is removed when the download fails.
 async fn save_response(
     cache_entry: &PathBuf,
     response: reqwest::Response,
     download_msg: &str,
 ) -> Result<()> {
-    let tmp_file = cache_entry.with_extension("tmp");
-    let saved = stream_into_cache(&tmp_file, cache_entry, response, download_msg).await;
-    if saved.is_err() {
-        let _ = tokio::fs::remove_file(&tmp_file).await;
-    }
-    saved
+    let name = cache_entry
+        .file_name()
+        .ok_or_else(|| miette!("cache entry {cache_entry:?} has no file name"))?
+        .to_string_lossy();
+    let dir = cache_entry
+        .parent()
+        .ok_or_else(|| miette!("cache entry {cache_entry:?} has no parent directory"))?;
+    let tmp_file = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .into_diagnostic()
+        .context("failed to create temporary file")?;
+    stream_into_file(&tmp_file, response, download_msg).await?;
+    tmp_file
+        .persist(cache_entry)
+        .into_diagnostic()
+        .context("failed to move tool")?;
+    Ok(())
 }
 
-/// The body of [`save_response`]: write `response` to `tmp_file`, check its
-/// length, then move it to `cache_entry`.
-async fn stream_into_cache(
-    tmp_file: &PathBuf,
-    cache_entry: &PathBuf,
+/// The body of [`save_response`]: make `tmp_file` executable, write
+/// `response` to it, and check its length.
+async fn stream_into_file(
+    tmp_file: &tempfile::NamedTempFile,
     response: reqwest::Response,
     download_msg: &str,
 ) -> Result<()> {
-    let tmpf = File::create(tmp_file)
-        .into_diagnostic()
-        .context("failed to create temporary file")?;
+    tmp_file
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o755))
+        .into_diagnostic()?;
 
-    let metadata = fs::metadata(tmp_file).into_diagnostic()?;
-    let mut permissions = metadata.permissions();
-    let new_mode = 0o755;
-    permissions.set_mode(new_mode);
-    fs::set_permissions(tmp_file, permissions).into_diagnostic()?;
-
-    let mut tmp_writer = tokio::fs::File::from(tmpf);
+    let mut tmp_writer =
+        tokio::fs::File::from_std(tmp_file.as_file().try_clone().into_diagnostic()?);
 
     eprintln!("{}", download_msg);
 
@@ -311,11 +322,11 @@ async fn stream_into_cache(
         }
     }
 
-    // And move it into the cache
-    tokio::fs::rename(tmp_file, cache_entry)
+    tmp_writer
+        .flush()
         .await
         .into_diagnostic()
-        .context("failed to move tool")?;
+        .wrap_err("failed to slab stream to file")?;
 
     // FIXME: Check download integrity/signatures?
     Ok(())
@@ -1774,8 +1785,146 @@ mod tests {
             "{result:?}"
         );
         let dest = cache.tool_path("aspect-cli", &url);
-        assert!(!dest.with_extension("tmp").exists());
         assert!(!dest.exists());
+        assert_eq!(leftovers(&dest), Vec::<String>::new());
+    }
+
+    /// The files next to the cache entry `dest`, other than `dest` itself.
+    fn leftovers(dest: &std::path::Path) -> Vec<String> {
+        fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.as_str() != dest.file_name().unwrap())
+            .collect()
+    }
+
+    /// The body a [`serve_gated`] server sends.
+    const GATED_BODY: &[u8] = b"first half, second half";
+
+    /// Serve HTTP/1.1 on `listener`, each connection on a thread of its own:
+    /// answer 200 with [`GATED_BODY`]'s length, send the first half of the
+    /// body, then hand the test the connection's gate on the returned
+    /// channel, in the order the requests came in. Sending `true` on a gate
+    /// sends the rest of the body; `false` closes the connection, cutting
+    /// the body off.
+    fn serve_gated(
+        listener: std::net::TcpListener,
+    ) -> std::sync::mpsc::Receiver<std::sync::mpsc::Sender<bool>> {
+        use std::io::{BufRead, BufReader};
+        let (gates_tx, gates_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let gates_tx = gates_tx.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    let (head, tail) = GATED_BODY.split_at(GATED_BODY.len() / 2);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        GATED_BODY.len()
+                    );
+                    stream.write_all(header.as_bytes()).unwrap();
+                    stream.write_all(head).unwrap();
+                    stream.flush().unwrap();
+                    let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+                    if gates_tx.send(gate_tx).is_ok() && gate_rx.recv() == Ok(true) {
+                        let _ = stream.write_all(tail);
+                    }
+                });
+            }
+        });
+        gates_rx
+    }
+
+    /// Two downloads of the same cache entry from a [`serve_gated`] server,
+    /// both halfway through their body at once: the first to arrive is let
+    /// finish (`first_completes`) or cut off, and only once it has ended is
+    /// the second let finish. Returns the entry and both results.
+    async fn two_downloads_of_one_entry(
+        label: &str,
+        first_completes: bool,
+    ) -> (PathBuf, Vec<Result<PathBuf, HttpSourceFailure>>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/cli",
+            listener.local_addr().unwrap().port()
+        );
+        let gates = serve_gated(listener);
+        let cache = make_cache(&tmp_cache_dir(label));
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let ended = AtomicUsize::new(0);
+        let download = || async {
+            let result = http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
+                .await
+                .unwrap();
+            ended.fetch_add(1, Ordering::SeqCst);
+            result
+        };
+        let next_gate = || async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Ok(gate) = gates.try_recv() {
+                    return gate;
+                }
+                assert!(std::time::Instant::now() < deadline, "no request came in");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let drive = async {
+            let first = next_gate().await;
+            let second = next_gate().await;
+            // Time for both downloads to open their temporary file and
+            // write the first half of the body to it.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            first.send(first_completes).unwrap();
+            while ended.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            second.send(true).unwrap();
+        };
+        let (a, b, ()) = tokio::join!(download(), download(), drive);
+        (cache.tool_path("aspect-cli", &url), vec![a, b])
+    }
+
+    /// Asserts that `dest` holds all of [`GATED_BODY`], is executable, and
+    /// has no temporary file left next to it.
+    fn assert_valid_entry(dest: &std::path::Path) {
+        assert_eq!(fs::read(dest).unwrap(), GATED_BODY);
+        assert_eq!(
+            fs::metadata(dest).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(leftovers(dest), Vec::<String>::new());
+    }
+
+    /// Two runs downloading the same CLI at once both succeed, the second
+    /// replacing the entry the first put in place.
+    #[tokio::test]
+    async fn test_concurrent_downloads_of_one_entry_both_succeed() {
+        let (dest, results) = two_downloads_of_one_entry("concurrent-ok", true).await;
+        for result in results {
+            assert_eq!(result.unwrap(), dest);
+        }
+        assert_valid_entry(&dest);
+    }
+
+    /// A download that fails removes only its own temporary file: the other
+    /// download of the same entry still completes.
+    #[tokio::test]
+    async fn test_failed_download_spares_a_concurrent_one() {
+        let (dest, results) = two_downloads_of_one_entry("concurrent-cut-off", false).await;
+        let (ok, failed): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        assert!(
+            matches!(failed.as_slice(), [Err(HttpSourceFailure::Download(_))]),
+            "{failed:?}"
+        );
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        assert_valid_entry(&dest);
     }
 
     #[test]
