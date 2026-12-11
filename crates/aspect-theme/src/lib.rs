@@ -48,11 +48,14 @@
 //!
 //! Nothing here fails over a theme: a value that does not parse, refers to a
 //! role that does not exist or ends in a reference cycle is reported in
-//! [`Theme::warnings`] and replaced by the parent's value. Reading files and
+//! [`Theme::warnings`] and replaced by the parent's value. As a repository's
+//! theme comes with a clone, its size is bounded too: a role past
+//! [`MAX_ROLES`] and a theme past [`MAX_EXTENDS`] deep are warnings, and
+//! resolving a palette follows each reference once, without recursing. Reading files and
 //! the environment is the caller's, except for the theme files a [`Library`]
 //! is pointed at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -156,6 +159,18 @@ pub const DEFAULT_FAMILY: &str = FAMILIES[0];
 
 /// The hidden root every theme extends.
 const BASE: &str = "_base";
+
+/// The most roles a theme has, the CLI's included. A role past it that the
+/// theme does not have yet is ignored, with a warning. Far above any real
+/// theme's, it bounds the work of settling a level ([`settle`]), each of
+/// whose rounds walks the theme's roles.
+const MAX_ROLES: usize = 1000;
+
+/// The most themes in an `extends` chain, `_base` aside. A theme deeper
+/// than that extends `_base` instead, with a warning. Far above any real
+/// chain, it bounds the levels a theme settles and how deep building it
+/// recurses.
+const MAX_EXTENDS: usize = 16;
 
 /// The selectable built-in theme files.
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
@@ -758,6 +773,13 @@ impl Library {
             ));
             return self.builtin(BASE, chain, warnings);
         }
+        if wanted != BASE && chain.len() >= MAX_EXTENDS {
+            warnings.push(format!(
+                "theme {child:?}: \"extends\" goes more than {MAX_EXTENDS} themes deep; \
+                 it extends {BASE:?} instead of {wanted:?}"
+            ));
+            return self.builtin(BASE, chain, warnings);
+        }
         match self.find(wanted) {
             Some(Ok(def)) => self.build(wanted, &def, chain, warnings),
             found => {
@@ -849,8 +871,10 @@ fn glyph(value: &Value, mark: bool) -> Result<String, String> {
 
 /// `roles` laid over `inherited`: parsed, then settled ([`settle`]). A value
 /// that does not parse is a warning, and the role keeps its inherited value, if
-/// any; a key that is no role is a warning and is ignored. Each warning starts
-/// with `label` (the theme, or the source of an override).
+/// any; a key that is no role is a warning and is ignored, and so are the roles
+/// `inherited` does not have past [`MAX_ROLES`] in all, by name, with one
+/// warning. Each warning starts with `label` (the theme, or the source of an
+/// override).
 fn overlay(
     label: &str,
     inherited: BTreeMap<String, RoleSpec>,
@@ -865,6 +889,8 @@ fn overlay(
     };
     let mut by_name: Vec<(&String, &Value)> = roles.iter().collect();
     by_name.sort_by(|a, b| a.0.cmp(b.0));
+    let mut room = MAX_ROLES.saturating_sub(inherited.len());
+    let mut past_max = Vec::new();
     for (role, value) in by_name {
         if !known.contains(role) && is_reserved(role) {
             let hint = match REPLACED_ROLES.iter().find(|(name, _)| name == role) {
@@ -874,8 +900,14 @@ fn overlay(
             warnings.push(format!("{label}: {role:?} is not a role{hint}"));
             continue;
         }
+        let new = !inherited.contains_key(role);
+        if new && room == 0 {
+            past_max.push(role);
+            continue;
+        }
         match RoleSpec::parse(value) {
             Ok(spec) => {
+                room -= usize::from(new);
                 own.insert(role.clone(), spec);
             }
             Err(e) => warnings.push(format!(
@@ -883,6 +915,13 @@ fn overlay(
                 fallback(role)
             )),
         }
+    }
+    if let Some(first) = past_max.first() {
+        warnings.push(format!(
+            "{label}: a theme has at most {MAX_ROLES} roles; ignoring the {} past that, \
+             from {first:?} by name",
+            past_max.len()
+        ));
     }
     settle(
         &|_| label.to_owned(),
@@ -1373,7 +1412,7 @@ fn check(roles: &BTreeMap<String, RoleSpec>, role: &str) -> Result<(), Unresolve
             depth: Some(depth),
             hyperlinks: true,
         };
-        resolve(roles, role, target, &mut vec![])?;
+        Resolver::new(roles, target).role(role)?;
     }
     Ok(())
 }
@@ -1387,16 +1426,158 @@ fn is_reserved(role: &str) -> bool {
     }
 }
 
-fn resolve(
-    roles: &BTreeMap<String, RoleSpec>,
-    role: &str,
+/// Roles resolved over `roles` at one [`Target`], each followed once.
+///
+/// Resolving a role follows the roles its value names there
+/// ([`RoleSpec::referenced_roles`]), depth first, `fg` before `bg`, and
+/// stops at the first that is not a role ([`Unresolved::NotARole`]) or is
+/// already on the way to it ([`Unresolved::Cycle`]). The walk keeps its own
+/// stack, so a long chain of references takes no call depth. A role that
+/// resolves is kept, and a walk that reaches it again takes its style
+/// rather than following it: that it resolves does not hang on the way to
+/// it, as a role on that way that it reached would make a cycle through
+/// both. An error does hang on the way (a cycle's roles are that way), so
+/// it is not kept. So until a walk fails, each role and reference is
+/// followed at most once, however many roles are asked about.
+pub(crate) struct Resolver<'a> {
+    roles: &'a BTreeMap<String, RoleSpec>,
     target: Target,
-    stack: &mut Vec<String>,
-) -> Result<Style, Unresolved> {
-    let spec = roles
-        .get(role)
-        .ok_or_else(|| Unresolved::NotARole(role.to_owned()))?;
-    resolve_spec(roles, role, spec, target, stack)
+    resolved: BTreeMap<&'a str, Style>,
+}
+
+/// A role a [`Resolver`]'s walk is on: its name (`key` when it is one of
+/// the resolver's roles), its value, the roles that value names, and the
+/// next of them to follow.
+struct Step<'a, 's> {
+    name: &'s str,
+    key: Option<&'a str>,
+    spec: &'s RoleSpec,
+    named: Vec<&'s str>,
+    next: usize,
+}
+
+impl<'a> Resolver<'a> {
+    pub(crate) fn new(roles: &'a BTreeMap<String, RoleSpec>, target: Target) -> Self {
+        Resolver {
+            roles,
+            target,
+            resolved: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn target(&self) -> Target {
+        self.target
+    }
+
+    /// `role`'s style.
+    fn role(&mut self, role: &str) -> Result<Style, Unresolved> {
+        let (name, spec) = self
+            .roles
+            .get_key_value(role)
+            .ok_or_else(|| Unresolved::NotARole(role.to_owned()))?;
+        self.role_as(name, spec)
+    }
+
+    /// The style of `name`, one of the roles, whose value is `spec`.
+    fn role_as(&mut self, name: &'a str, spec: &'a RoleSpec) -> Result<Style, Unresolved> {
+        match self.resolved.get(name) {
+            Some(style) => Ok(style.clone()),
+            None => self.walk(name, Some(name), spec),
+        }
+    }
+
+    /// `spec`'s style as the value of a role named `name`, which need not
+    /// be one of the roles: a logo's colour, or a role's default.
+    pub(crate) fn spec(&mut self, name: &str, spec: &RoleSpec) -> Result<Style, Unresolved> {
+        self.walk(name, None, spec)
+    }
+
+    /// `spec`'s style as `name`'s value, every role it reaches resolved
+    /// first and kept, and `key` too when given. Each role named is checked
+    /// in turn for being no role, then for being on the way, and only then
+    /// taken as resolved, so a value given under a role's own name that
+    /// names that role is a cycle.
+    fn walk<'s>(
+        &mut self,
+        name: &'s str,
+        key: Option<&'a str>,
+        spec: &'s RoleSpec,
+    ) -> Result<Style, Unresolved>
+    where
+        'a: 's,
+    {
+        let at16 = self.target.depth == Some(Depth::Ansi16);
+        let step = |name, key, spec: &'s RoleSpec| Step {
+            name,
+            key,
+            spec,
+            named: spec.referenced_roles(at16),
+            next: 0,
+        };
+        let first = step(name, key, spec);
+        if !first.named.contains(&name)
+            && let Some(style) = self.style(spec)
+        {
+            return Ok(self.keep(key, style));
+        }
+        let mut on_the_way: BTreeSet<&'s str> = BTreeSet::from([name]);
+        let mut way = vec![first];
+        loop {
+            let top = way.last_mut().expect("a walk is on a role");
+            if let Some(&named) = top.named.get(top.next) {
+                top.next += 1;
+                let Some((named, spec)) = self.roles.get_key_value(named) else {
+                    return Err(Unresolved::NotARole(named.to_owned()));
+                };
+                if on_the_way.contains(named.as_str()) {
+                    let cycle = way.iter().map(|s| s.name).chain([named.as_str()]);
+                    return Err(Unresolved::Cycle(cycle.map(str::to_owned).collect()));
+                }
+                if !self.resolved.contains_key(named.as_str()) {
+                    on_the_way.insert(named);
+                    way.push(step(named, Some(named), spec));
+                }
+                continue;
+            }
+            let done = way.pop().expect("a walk is on a role");
+            on_the_way.remove(done.name);
+            let style = self
+                .style(done.spec)
+                .expect("a role named is resolved first");
+            let style = self.keep(done.key, style);
+            if way.is_empty() {
+                return Ok(style);
+            }
+        }
+    }
+
+    /// `style`, kept as `key`'s when given.
+    fn keep(&mut self, key: Option<&'a str>, style: Style) -> Style {
+        if let Some(key) = key {
+            self.resolved.insert(key, style.clone());
+        }
+        style
+    }
+
+    /// `spec`'s style from the roles it names, None while one of them is
+    /// not resolved.
+    fn style(&self, spec: &RoleSpec) -> Option<Style> {
+        match spec {
+            RoleSpec::Ref(role) => self.resolved.get(role.as_str()).cloned(),
+            RoleSpec::None => Some(Style::default()),
+            RoleSpec::Style(style) => {
+                let unresolved = std::cell::Cell::new(false);
+                let style = resolve_style(style, self.target, &|role| {
+                    let Some(s) = self.resolved.get(role) else {
+                        unresolved.set(true);
+                        return None;
+                    };
+                    s.fg.or(s.bg)
+                });
+                (!unresolved.get()).then_some(style)
+            }
+        }
+    }
 }
 
 /// Why a role does not resolve.
@@ -1420,49 +1601,29 @@ impl std::fmt::Display for Unresolved {
     }
 }
 
-fn resolve_spec(
-    roles: &BTreeMap<String, RoleSpec>,
-    role: &str,
-    spec: &RoleSpec,
-    target: Target,
-    stack: &mut Vec<String>,
-) -> Result<Style, Unresolved> {
-    if stack.iter().any(|r| r == role) {
-        let cycle = stack.iter().cloned().chain([role.to_owned()]).collect();
-        return Err(Unresolved::Cycle(cycle));
-    }
-    stack.push(role.to_string());
-    let out = match spec {
-        RoleSpec::Ref(target_role) => resolve(roles, target_role, target, stack),
-        RoleSpec::None => Ok(Style::default()),
-        RoleSpec::Style(style) => resolve_style(roles, style, target, stack),
-    };
-    stack.pop();
-    out
-}
-
+/// `spec` at `target`, `colour_of` giving the colour a `"@role"` colour
+/// takes.
 fn resolve_style(
-    roles: &BTreeMap<String, RoleSpec>,
     spec: &StyleSpec,
     target: Target,
-    stack: &mut Vec<String>,
-) -> Result<Style, Unresolved> {
+    colour_of: &dyn Fn(&str) -> Option<Colour>,
+) -> Style {
     let spec = match (&spec.sixteen, target.depth) {
         (Some(sixteen), Some(Depth::Ansi16)) => sixteen,
         _ => spec,
     };
-    let mut colour = |c: &Option<ColourSpec>| match c {
-        Some(c) => resolve_colour(roles, c, target, stack),
-        None => Ok(None),
+    let colour = |c: &Option<ColourSpec>| {
+        c.as_ref()
+            .and_then(|c| resolve_colour(c, target.depth, colour_of))
     };
-    let fg = colour(&spec.fg)?;
-    let bg = colour(&spec.bg)?;
+    let fg = colour(&spec.fg);
+    let bg = colour(&spec.bg);
     let on = |a: Attr| match a {
         Attr::Off => false,
         Attr::On => true,
         Attr::Hyperlinks => target.hyperlinks,
     };
-    Ok(Style {
+    Style {
         fg,
         bg,
         bold: on(spec.bold),
@@ -1471,16 +1632,15 @@ fn resolve_style(
         underline: on(spec.underline),
         reverse: on(spec.reverse),
         raw: spec.sgr.clone(),
-    })
+    }
 }
 
+/// `spec` at `depth`, `colour_of` giving the colour a `"@role"` takes.
 fn resolve_colour(
-    roles: &BTreeMap<String, RoleSpec>,
     spec: &ColourSpec,
-    target: Target,
-    stack: &mut Vec<String>,
-) -> Result<Option<Colour>, Unresolved> {
-    let depth = target.depth;
+    depth: Option<Depth>,
+    colour_of: &dyn Fn(&str) -> Option<Colour>,
+) -> Option<Colour> {
     let at = |rgb: [u8; 3]| match depth {
         Some(Depth::TrueColor) | None => Colour::Rgb(rgb[0], rgb[1], rgb[2]),
         Some(Depth::Ansi256) => Colour::Index(nearest256(rgb)),
@@ -1491,11 +1651,8 @@ fn resolve_colour(
         _ => Colour::Index(i),
     };
     let sixteen = Some(Depth::Ansi16);
-    Ok(match spec {
-        ColourSpec::Ref(role) => {
-            let s = resolve(roles, role, target, stack)?;
-            s.fg.or(s.bg)
-        }
+    match spec {
+        ColourSpec::Ref(role) => colour_of(role),
         ColourSpec::Default => None,
         ColourSpec::Ansi(n) => Some(Colour::Ansi(*n)),
         ColourSpec::Index(i) => Some(index(*i)),
@@ -1513,7 +1670,7 @@ fn resolve_colour(
             i16: Some(n), ansi, ..
         } => n.or(ansi.flatten()).map(Colour::Ansi),
         ColourSpec::Tiers { ansi, .. } => ansi.flatten().map(Colour::Ansi),
-    })
+    }
 }
 
 impl Theme {
@@ -1650,14 +1807,16 @@ impl Palette {
     /// `theme` at `depth`, a `"hyperlinks"` attribute on when `hyperlinks`.
     pub fn new(theme: Theme, depth: Option<Depth>, hyperlinks: bool) -> Palette {
         let target = Target { depth, hyperlinks };
+        let mut resolver = Resolver::new(&theme.roles, target);
         let entries = theme
-            .roles()
-            .map(|role| {
-                let style = resolve(&theme.roles, role, target, &mut vec![]).unwrap_or_default();
-                (role.to_string(), Entry::of(style, depth))
+            .roles
+            .iter()
+            .map(|(role, spec)| {
+                let style = resolver.role_as(role, spec).unwrap_or_default();
+                (role.clone(), Entry::of(style, depth))
             })
             .collect();
-        let logo = theme.logo.as_ref().map(|l| l.styled(&theme.roles, target));
+        let logo = theme.logo.as_ref().map(|l| l.styled(&mut resolver));
         Palette {
             theme,
             target,
@@ -1710,7 +1869,8 @@ impl Palette {
         match default {
             Some(v) => {
                 let spec = RoleSpec::parse(v)?;
-                let style = resolve_spec(&self.theme.roles, role, &spec, self.target, &mut vec![])
+                let style = Resolver::new(&self.theme.roles, self.target)
+                    .spec(role, &spec)
                     .map_err(|e| e.to_string())?;
                 Ok(Entry::of(style, self.target.depth))
             }
@@ -2116,39 +2276,68 @@ pub fn parse_depth(value: &Value) -> Result<Option<Option<Depth>>, String> {
 /// takes, counting one that reaches such a role. A role a layer sets to a
 /// value that does not reach keeps the value below it, or is none at all,
 /// so a reference to it reaches it only when there is one below, and a
-/// style with one such colour gives way whole (`overlay`'s settling). Two
+/// style with one such colour gives way whole (`overlay`'s settling). Three
 /// corners may settle differently laid at once than in turn, and this
-/// follows neither: a reference to a role a bucket sets, and roles that
-/// name each other in a cycle.
+/// follows neither: a reference to a role a bucket sets, roles that name
+/// each other in a cycle, and new roles past [`MAX_ROLES`]. Linear in the
+/// roles and the references among them.
 pub fn merged_roles<'a>(
     layers: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
 ) -> serde_json::Map<String, Value> {
-    let known = role_names();
+    let known_names = role_names();
+    let known: HashSet<&str> = known_names.iter().map(String::as_str).collect();
     let is_bucket = |key: &str| key == "dark" || key == "light";
-    let named = |role: &str| known.iter().any(|k| k == role) || !is_reserved(role);
+    let named = |role: &str| known.contains(role) || !is_reserved(role);
     // The roles set flat so far to a value `select` takes: one whose every
     // named role (a reference's, or a `fg` or `bg` colour's, its `16`
     // style's included) is a theme's or one of these.
-    let mut set: Vec<String> = Vec::new();
+    let mut set: HashSet<String> = HashSet::new();
     let mut out = serde_json::Map::new();
     for roles in layers {
         let flat = || roles.iter().filter(|(k, _)| !is_bucket(k));
-        let reaches = |set: &[String], value: &Value| match RoleSpec::parse(value) {
+        let reaches = |set: &HashSet<String>, value: &Value| match RoleSpec::parse(value) {
             Ok(spec) => spec
                 .referenced_roles_at_any_depth()
                 .iter()
-                .all(|t| known.iter().any(|k| k == t) || set.iter().any(|s| s == t)),
+                .all(|t| known.contains(*t) || set.contains(*t)),
             Err(_) => false,
         };
-        loop {
-            let found: Vec<String> = flat()
-                .filter(|(role, value)| named(role) && !set.contains(role) && reaches(&set, value))
-                .map(|(role, _)| role.clone())
-                .collect();
-            if found.is_empty() {
-                break;
+        // This layer's flat roles join `set` once every role they name is
+        // a theme's or in it: each waits on a count of the others, and the
+        // last of those to join makes it ready.
+        let mut waiting: HashMap<&str, usize> = HashMap::new();
+        let mut awaited_by: HashMap<String, Vec<&str>> = HashMap::new();
+        let mut ready: Vec<&str> = Vec::new();
+        for (role, value) in flat() {
+            if !named(role) || set.contains(role) {
+                continue;
             }
-            set.extend(found);
+            let Ok(spec) = RoleSpec::parse(value) else {
+                continue;
+            };
+            let awaits: HashSet<&str> = spec
+                .referenced_roles_at_any_depth()
+                .into_iter()
+                .filter(|t| !known.contains(*t) && !set.contains(*t))
+                .collect();
+            if awaits.is_empty() {
+                ready.push(role);
+                continue;
+            }
+            waiting.insert(role, awaits.len());
+            for t in awaits {
+                awaited_by.entry(t.to_owned()).or_default().push(role);
+            }
+        }
+        while let Some(role) = ready.pop() {
+            set.insert(role.to_owned());
+            for by in awaited_by.remove(role).into_iter().flatten() {
+                let count = waiting.get_mut(by).expect("a role awaiting another waits");
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(by);
+                }
+            }
         }
         let taken = |role: &str, value: &Value| named(role) && reaches(&set, value);
         for (role, value) in flat() {

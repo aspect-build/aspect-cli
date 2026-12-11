@@ -300,6 +300,12 @@ though the roles lost are not always the fewest that would do. A role that only
 refers into the cycle follows what it settles to. Each role that loses its own
 value has one warning.
 
+A theme has at most 1000 roles, the CLI's own included; the new roles past that,
+by name, are ignored with one warning. An `extends` chain goes at most 16
+themes deep; a theme deeper than that extends the hidden `_base` instead, with a
+warning. Both are far above any real theme, and bound the work a theme that
+comes with a clone can make every run do.
+
 ## Roles
 
 **Core**, which a theme author fills in: `text` (never painted), `muted`
