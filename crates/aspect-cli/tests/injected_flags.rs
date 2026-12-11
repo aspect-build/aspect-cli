@@ -1,0 +1,173 @@
+//! Flags a repository's `config.axl` injects through `BazelTrait`'s
+//! `extra_*_flags` fields reach Bazel, in every shape the fields take: a plain
+//! string, a `(flag, version)` pair and a `(flag, version, command)` triple,
+//! whether appended to the list, added with `+=` or assigned. An entry whose
+//! version condition or section is malformed ends the task before Bazel runs,
+//! naming the field.
+//!
+//! Each case runs `aspect build` in a fresh workspace against the `basil` fake;
+//! `BASIL_ARGV_LOG` records every command line Bazel was given.
+
+mod common;
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use common::{aspect_cli, base_env, basil_bin};
+
+/// A workspace with no rc file and `.aspect/config.axl` running `body` in its
+/// `config` (Starlark statements, each line indented four spaces).
+fn workspace_with_config(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    std::fs::write(root.join("MODULE.bazel"), "").expect("MODULE.bazel");
+    std::fs::write(root.join("MODULE.aspect"), "").expect("MODULE.aspect");
+    std::fs::create_dir(root.join(".aspect")).expect(".aspect");
+    std::fs::write(
+        root.join(".aspect/config.axl"),
+        format!(
+            "load(\"@aspect//traits.axl\", \"BazelTrait\")\n\ndef config(ctx: ConfigContext):\n{body}\n"
+        ),
+    )
+    .expect("config.axl");
+    dir
+}
+
+/// Runs `aspect build //...` in `root` against basil, with no system or home
+/// rc.
+fn aspect_build(root: &Path) -> Output {
+    Command::new(aspect_cli())
+        .arg("build")
+        .arg("--bazel-startup-flag=--nosystem_rc")
+        .arg("--bazel-startup-flag=--nohome_rc")
+        .arg("//...")
+        .current_dir(root)
+        .env_clear()
+        .envs(base_env())
+        .env("BAZEL_REAL", basil_bin())
+        .env("BASIL_ARGV_LOG", root.join("argv.log"))
+        .env("ASPECT_HISTORY_DIR", root.join("history"))
+        .env("ASPECT_CREDENTIALS_FILE", root.join("credentials.json"))
+        .env("HOME", root.join("home"))
+        .env("DO_NOT_TRACK", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("running aspect")
+}
+
+/// The one Bazel `build` command line basil logged in `root`.
+fn build_argv(root: &Path) -> String {
+    let log = std::fs::read_to_string(root.join("argv.log")).unwrap_or_default();
+    let builds: Vec<&str> = log
+        .lines()
+        .filter(|l| l.split_whitespace().any(|a| a == "build"))
+        .collect();
+    assert_eq!(builds.len(), 1, "one build: {log}");
+    builds[0].to_owned()
+}
+
+#[test]
+fn tuple_entries_from_config_reach_bazel() {
+    let dir = workspace_with_config(
+        r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append(("--remote_cache=grpc://cache:9092", "", "always"))
+    t.extra_flags += [("--jobs=7", ">=7.0.0"), "--keep_going", ("--old=1", "<8.0.0")]
+    t.extra_build_flags = [("--verbose_failures", "", "build")]
+    t.extra_test_flags.append(("--test_env=FOO=1", "", "test"))
+    t.extra_query_flags += [("--output=label", "")]
+    t.extra_info_flags.append(("--show_make_env", ""))"#,
+    );
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    for want in [
+        "--remote_cache=grpc://cache:9092",
+        "--jobs=7",
+        "--keep_going",
+        "--verbose_failures",
+    ] {
+        assert!(argv.contains(want), "`{want}` in: {argv}");
+    }
+    // basil reports Bazel 9.0.0, so the `<8.0.0` entry is gated off.
+    for unwanted in [
+        "--old=1",
+        "--test_env=FOO=1",
+        "--output=label",
+        "--show_make_env",
+    ] {
+        assert!(!argv.contains(unwanted), "no `{unwanted}` in: {argv}");
+    }
+}
+
+/// The startup options of the one Bazel `build` command line basil logged in
+/// `root`: the tokens before the command.
+fn build_startup_options(root: &Path) -> Vec<String> {
+    build_argv(root)
+        .split_whitespace()
+        .take_while(|a| *a != "build")
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_startup_section_entry_reaches_the_startup_options() {
+    let dir = workspace_with_config(
+        r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append(("--host_jvm_args=-Dfrom_field=1", "", "startup"))
+    t.task_flags.append(lambda c: [("--host_jvm_args=-Dfrom_hook=1", ">=7.0.0", "startup")])"#,
+    );
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let startup = build_startup_options(dir.path());
+    for want in [
+        "--host_jvm_args=-Dfrom_field=1",
+        "--host_jvm_args=-Dfrom_hook=1",
+    ] {
+        assert!(
+            startup.iter().any(|a| a == want),
+            "`{want}` among the startup options: {startup:?}"
+        );
+    }
+}
+
+/// `aspect build` with `body` in `config.axl` was refused with `message`: exit
+/// 2, the message as an ERROR line, no traceback, and no Bazel `build`.
+fn assert_refused(body: &str, message: &str) {
+    let dir = workspace_with_config(body);
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!("ERROR: {message}")),
+        "expected `ERROR: {message}` in:\n{stderr}"
+    );
+    assert!(!stderr.contains("Traceback"), "no traceback:\n{stderr}");
+    let log = std::fs::read_to_string(dir.path().join("argv.log")).unwrap_or_default();
+    assert!(
+        !log.lines()
+            .any(|l| l.split_whitespace().any(|a| a == "build")),
+        "Bazel never ran build: {log}"
+    );
+}
+
+#[test]
+fn a_malformed_version_condition_names_its_field() {
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].extra_test_flags.append(("--x=1", "bogus"))"#,
+        "Invalid version condition 'bogus' for --x=1 set in BazelTrait.extra_test_flags: ",
+    );
+}
+
+#[test]
+fn an_unknown_section_names_its_field() {
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].extra_flags.append(("--x=1", "", "biuld"))"#,
+        "Invalid rc section 'biuld' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup'",
+    );
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].task_flags.append(lambda c: [("--x=1", "", "tset")])"#,
+        "Invalid rc section 'tset' for --x=1 set by a BazelTrait.task_flags hook: ",
+    );
+}

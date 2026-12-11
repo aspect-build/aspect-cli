@@ -593,6 +593,25 @@ rust_test(
     ],
 )
 
+# `BazelTrait.extra_*_flags` entries a `config.axl` sets, in every shape the
+# fields take, against basil: plain strings and version or section tuples.
+rust_test(
+    name = "injected_flags_test",
+    srcs = ["tests/injected_flags.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/injected_flags.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
 rust_test(
     name = "watch_test",
     srcs = ["tests/watch.rs"] + INTEGRATION_TEST_COMMON_SRCS + SESSION_SRCS,

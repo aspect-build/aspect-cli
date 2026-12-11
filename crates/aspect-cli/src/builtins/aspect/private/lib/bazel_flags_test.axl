@@ -5,7 +5,7 @@ Run with:
   aspect dev test-bazel-flags
 """
 
-load("@aspect//bazel/flags.axl", "testonly_apply_plan", "testonly_flags_delta", "testonly_label_by_value", "testonly_plan_sections", "testonly_requested_config_names", "testonly_unscoped_injected")
+load("@aspect//bazel/flags.axl", "testonly_flags_delta", "testonly_label_by_value", "testonly_requested_config_names", "testonly_unscoped_injected")
 load("@aspect//bazel/rc.axl", "RC_FLAGS_HOOK", "flags_and_origins")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_flags", "bazel_rc")
 load("./aspect_flags.axl", "flag_text", "omit_flags")
@@ -16,17 +16,19 @@ def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _scope(flags, command, carve_out = False):
-    """`flags` scoped to `command`, composed exactly the way `bazel_flags.resolve`
-    composes it: plan the sections, then apply them to what the (here absent)
-    `trait.flags` transform returned.
+# Each per-command field, as `(field, _trait kwarg, rc section)`.
+_FIELDS = [
+    ("extra_flags", "extra", "build"),
+    ("extra_build_flags", "extra_build", "build"),
+    ("extra_test_flags", "extra_test", "test"),
+    ("extra_query_flags", "extra_query", "query"),
+    ("extra_info_flags", "extra_info", "info"),
+]
 
-    Used where a case needs a tuple entry or a section the typed fields cannot
-    express — the `extra_*_flags` fields are `attr(list[str])`, so from AXL a
-    tuple reaches the scoper only through a `task_flags` hook. Going through
-    `_apply_plan` rather than around it keeps the value-matching step in the code
-    path under test."""
-    return testonly_apply_plan(flags, testonly_plan_sections(flags, command, carve_out))
+def _resolve_field(kwarg, flags):
+    """`bazel_flags.resolve` over a trait whose only command flags are `flags`,
+    held by the `_trait` field `kwarg` names."""
+    return bazel_flags.resolve(_fake_ctx(trait = _trait(**{kwarg: flags})))
 
 def _trait(
         extra_startup = [],
@@ -216,10 +218,8 @@ def _test_injected_flags_carry_their_own_scope(ctx):
     a flag back in to every command, `query` included. A version-gated pair
     carries no section, so it gains `build` like a plain string.
 
-    Asserted through a `task_flags` hook because that is the typed way to return
-    one: `extra_flags` is an `attr(list[str])`, so a tuple only reaches it by
-    mutating the live trait's list, as `runner_diagnostics_flags` does with
-    `exec_log_flags`. Both slots pass through the same scoping."""
+    Asserted through a `task_flags` hook here; `extra_*_flags` entries pass
+    through the same scoping (`_test_a_fields_section_is_a_default_not_a_rewrite`)."""
     always = ("--color=yes", "", "always")
     gated = ("--execution_log_compact_file=/x", ">=7.4.0")
     scoped = ("--test_env=FOO=1", "", "test")
@@ -1001,30 +1001,25 @@ def _test_a_fields_section_is_a_default_not_a_rewrite(ctx):
     `exec_log_flags` pattern) get the same answer whichever list it appended to,
     and what lets one flag opt back in to every command via `"always"`.
 
-    Tested through `_scope` (plan + apply, as `resolve` composes them) because
-    the fields are `attr(list[str])`: the trait constructor rejects a tuple, so
-    from AXL a tuple reaches a field only through the live trait map, and reaches
-    the scoper only through a `task_flags` hook — one section's worth of coverage
-    for a rule that has to hold for four.
-    `_test_injected_flags_carry_their_own_scope` covers the hook route
-    end-to-end."""
+    Every field is constructed with the tuples, as a `config.axl` sets them;
+    `_test_injected_flags_carry_their_own_scope` covers the hook route."""
     always = ("--color=yes", "", "always")
     gated = ("--execution_log_compact_file=/x", ">=7.4.0")
     elsewhere = ("--test_env=FOO=1", "", "test")
-    for section in _COMMANDS:
+    for (field, kwarg, section) in _FIELDS:
         _eq(
-            "plain string takes the field's section (%s)" % section,
-            _scope(["--plain"], section),
+            "plain string takes the field's section (%s)" % field,
+            _resolve_field(kwarg, ["--plain"]),
             [("--plain", "", section)],
         )
         _eq(
-            "version-gated pair gains the field's section (%s)" % section,
-            _scope([gated], section),
+            "version-gated pair gains the field's section (%s)" % field,
+            _resolve_field(kwarg, [gated]),
             [(gated[0], gated[1], section)],
         )
         _eq(
-            "an explicit section survives the field's (%s)" % section,
-            _scope([always, elsewhere], section),
+            "an explicit section survives the field's (%s)" % field,
+            _resolve_field(kwarg, [always, elsewhere]),
             [always, elsewhere],
         )
 
@@ -1044,16 +1039,17 @@ def _test_unscoped_injected_only_carved_out_for_the_build_group(ctx):
     a carved-out two-token entry has to take its value with it."""
     listed = ["--config=ci", "--config", "ci", "--repo_env=A=1", "--repository_cache", "/tmp/rc", "--noenable_bzlmod", "--jobs=8"]
 
-    _eq(
-        "build group: carved out, values travelling with their flags",
-        _scope(listed, "build", True),
-        ["--config=ci", "--config", "ci", "--repo_env=A=1", "--repository_cache", "/tmp/rc", "--noenable_bzlmod", ("--jobs=8", "", "build")],
-    )
-
-    for section in ["test", "query", "info"]:
+    for kwarg in ["extra", "extra_build"]:
         _eq(
-            "%s field: no carve-out, the whole list is scoped" % section,
-            _scope(listed, section),
+            "build group (%s): carved out, values travelling with their flags" % kwarg,
+            _resolve_field(kwarg, listed),
+            ["--config=ci", "--config", "ci", "--repo_env=A=1", "--repository_cache", "/tmp/rc", "--noenable_bzlmod", ("--jobs=8", "", "build")],
+        )
+
+    for (field, kwarg, section) in _FIELDS[2:]:
+        _eq(
+            "%s: no carve-out, the whole list is scoped" % field,
+            _resolve_field(kwarg, listed),
             [(flag, "", section) for flag in listed],
         )
 

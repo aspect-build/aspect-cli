@@ -159,7 +159,7 @@ def _flags_and_origins(own_before: list = [], hook_flags: list = [], own_flags: 
     origins = ["call_flags"] * len(own_before) + [RC_FLAGS_HOOK] * len(hook_flags) + ["call_flags"] * len(own_flags)
     return (flags, origins)
 
-def _with_flags(ctx, rc, flags: list[str] = [], hook_flags: list[str] = []):
+def _with_flags(ctx, rc, flags: list[str] = [], hook_flags: list[str | (str, str)] = []):
     """`rc` with `hook_flags`, those `bazel_rc.hook_flags` returned, then
     `flags`, the task's own, layered on top as command-line extras, each
     labelled with where it came from (a `BazelTrait.rc_flags` hook, or added

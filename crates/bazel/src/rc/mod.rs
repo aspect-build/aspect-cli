@@ -20,6 +20,36 @@ pub(crate) fn command_ancestors(command: &str) -> &'static [&'static str] {
     }
 }
 
+/// Every Bazel command across the supported Bazel majors (`modquery` is 6.0
+/// to 6.2's `mod`): with `always`, `common` and `startup`, the sections a
+/// caller flag may name ([`Bazelrc::check_caller_flags`]).
+const BAZEL_COMMANDS: &[&str] = &[
+    "analyze-profile",
+    "aquery",
+    "build",
+    "canonicalize-flags",
+    "clean",
+    "config",
+    "coverage",
+    "cquery",
+    "dump",
+    "fetch",
+    "help",
+    "info",
+    "license",
+    "mobile-install",
+    "mod",
+    "modquery",
+    "print_action",
+    "query",
+    "run",
+    "shutdown",
+    "sync",
+    "test",
+    "vendor",
+    "version",
+];
+
 /// The rc sections `command` reads, in the order Bazel applies them: `always`, `common`,
 /// the ancestors general → specific, then `command` itself. Later sections win.
 ///
@@ -431,6 +461,31 @@ pub enum BazelrcError {
     #[error("Invalid import declaration in config file '{}': '{directive}'", file.display())]
     InvalidImportArgs { file: PathBuf, directive: String },
 
+    /// A caller flag whose version condition is not a semver constraint;
+    /// `reason` says why it does not parse.
+    #[error(
+        "Invalid version condition '{condition}' for {flag}{}: {reason}",
+        origin_suffix(origin)
+    )]
+    InvalidVersionCondition {
+        flag: String,
+        condition: String,
+        reason: String,
+        origin: Box<Origin>,
+    },
+
+    /// A caller flag naming a section no Bazel command reads.
+    #[error(
+        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always', 'common' or 'startup'{}",
+        origin_suffix(origin),
+        if section.starts_with("startup:") { " ('startup' takes no config)" } else { "" }
+    )]
+    UnknownSection {
+        flag: String,
+        section: String,
+        origin: Box<Origin>,
+    },
+
     /// An rc file that exists but cannot be read.
     #[error("Unexpected error reading config file '{}': {}", file.display(), os_error_text(source))]
     Io {
@@ -438,6 +493,15 @@ pub enum BazelrcError {
         #[source]
         source: std::io::Error,
     },
+}
+
+/// ` <origin>` for an error to name where a flag came from, or nothing when
+/// that is not known.
+fn origin_suffix(origin: &Origin) -> String {
+    match origin {
+        Origin::Unspecified => String::new(),
+        origin => format!(" {origin}"),
+    }
 }
 
 /// `err` as Bazel's client words an OS error, `(error: 13): Permission denied`,
@@ -641,6 +705,38 @@ impl Bazelrc {
             .values()
             .flatten()
             .any(|o| o.version_condition.is_some())
+    }
+
+    /// Refuse a caller flag that would otherwise apply nowhere: one whose
+    /// version condition is not a semver constraint, or whose section (before
+    /// any `:config`) is not a Bazel command, `always` or `common`, and is not
+    /// a plain `startup` (a startup option; config expansion never reads a
+    /// `startup:<config>`). Both name the flag's origin.
+    pub fn check_caller_flags(flags: &[RcOption]) -> Result<(), BazelrcError> {
+        for flag in flags {
+            if let Some(condition) = &flag.version_condition
+                && let Err(e) = semver::VersionReq::parse(condition)
+            {
+                return Err(BazelrcError::InvalidVersionCondition {
+                    flag: flag.value.clone(),
+                    condition: condition.clone(),
+                    reason: e.to_string(),
+                    origin: Box::new(flag.origin.clone()),
+                });
+            }
+            let section = flag.section();
+            let known = ["always", "common"].contains(&section)
+                || BAZEL_COMMANDS.contains(&section)
+                || flag.command == "startup";
+            if !flag.command.is_empty() && !known {
+                return Err(BazelrcError::UnknownSection {
+                    flag: flag.value.clone(),
+                    section: flag.command.clone(),
+                    origin: Box::new(flag.origin.clone()),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A `Bazelrc` that reads no files — only the given command `flags`,
@@ -1882,6 +1978,79 @@ mod constraint_tests {
     fn invalid_constraint_is_an_error() {
         let err = constraint_matches("not-a-constraint", None).unwrap_err();
         assert!(err.to_string().contains("invalid version constraint"));
+    }
+}
+
+#[cfg(test)]
+mod caller_flag_tests {
+    use super::{Bazelrc, Origin, RcOption};
+
+    fn flag(condition: Option<&str>, command: &str) -> RcOption {
+        RcOption {
+            value: "--x=1".to_owned(),
+            version_condition: condition.map(str::to_owned),
+            command: command.to_owned(),
+            origin: Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned(),
+            },
+            ..RcOption::default()
+        }
+    }
+
+    #[test]
+    fn well_formed_flags_pass() {
+        let flags = [
+            flag(None, ""),
+            flag(Some(">=7.4.0"), ""),
+            flag(Some(">=8, <9"), "build"),
+            flag(None, "always"),
+            flag(None, "common"),
+            flag(None, "mobile-install"),
+            flag(None, "modquery"),
+            flag(Some(">=7.0.0"), "startup"),
+            flag(None, "build:ci"),
+        ];
+        Bazelrc::check_caller_flags(&flags).unwrap();
+    }
+
+    #[test]
+    fn a_malformed_version_condition_names_the_flag_and_its_origin() {
+        let err = Bazelrc::check_caller_flags(&[flag(Some("bogus"), "")]).unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "Invalid version condition 'bogus' for --x=1 set in BazelTrait.extra_flags: "
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_section_names_the_flag_and_its_origin() {
+        for command in ["biuld", "biuld:ci", ":ci"] {
+            let err = Bazelrc::check_caller_flags(&[flag(None, command)]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Invalid rc section '{command}' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup'"
+                )
+            );
+        }
+        let err = Bazelrc::check_caller_flags(&[flag(None, "startup:ci")]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid rc section 'startup:ci' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup' ('startup' takes no config)"
+        );
+    }
+
+    #[test]
+    fn an_error_without_an_origin_names_none() {
+        let mut unknown = flag(None, "tset");
+        unknown.origin = Origin::Unspecified;
+        let err = Bazelrc::check_caller_flags(&[unknown]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid rc section 'tset' for --x=1: name a Bazel command, 'always', 'common' or 'startup'"
+        );
     }
 }
 
