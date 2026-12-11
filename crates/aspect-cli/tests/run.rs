@@ -440,7 +440,7 @@ fn run_runs_a_target_whose_executable_is_a_symlink() {
     let script = ws.root().join("t.sh");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("making t.sh executable");
-    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "symlink": true,"#);
+    let rule = RULE.replace(r#""t.sh","#, r#""t.sh", "action": "symlink","#);
     assert_ne!(rule, RULE, "the rule asks for a symlink");
     ws.write("t.basil.json", &rule);
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
@@ -490,6 +490,31 @@ fn run_watch_runs_the_rebuilt_target_after_an_edit_to_its_source() {
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 2, "{stderr}");
     assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
+/// The target runs again after a rebuild rewrites its executable with an
+/// action that is not a spawn, as `ctx.actions.write` and `expand_template`
+/// are, which the execution log does not list.
+#[test]
+fn run_watch_runs_the_target_again_after_a_rebuild_writes_its_executable() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write(
+        "t.basil.json",
+        &RULE.replace(r#""t.sh","#, r#""t.sh", "action": "write","#),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session
+        .ws
+        .write("t.sh", &RECORDING_TARGET.replace("version=1", "version=2"));
+    let runs = session.wait_for_runs(2);
+    assert_eq!(runs[1]["version"], "2", "runs the rewritten executable");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
 }
 
 /// After an edit to a data file in its runfiles, the target runs again and

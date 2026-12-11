@@ -20,10 +20,10 @@ def _test_missing_execution_log_is_safe(ctx):
     ctx.std.fs.write(path, "not an execution log")
     _eq("corrupt log reads as the entries before the damage", changedetector.take_execution_outputs(ctx, path), [])
 
-def _entrypoint(args = [], environment = {}, inherited_environment = [], manifest = None, default_outputs = []):
+def _entrypoint(args = [], environment = {}, inherited_environment = [], manifest = None, default_outputs = [], path = "/out/bin/app"):
     """A `bazel.run.Runnable` stand-in with the fields the detector reads."""
     return struct(
-        path = "/out/bin/app",
+        path = path,
         args = args,
         env = environment.items(),
         inherited_env = inherited_environment,
@@ -719,14 +719,6 @@ def _test_unknown_failed_builds_restart(ctx):
         ("Bazel crash (exit 37)", ["app.js"], failed | {"exit_code": 37}),
         ("killed Bazel server (137)", ["app.js"], failed | {"exit_code": 137}),
         ("unknown exit code", ["app.js"], failed | {"exit_code": None}),
-        # A BUILD edit can rewrite outputs Bazel writes without a spawn
-        # (launchers, generated configs), which the log does not list.
-        ("BUILD edit during a failed build", ["app.js", "web/BUILD.bazel"], failed),
-        ("Starlark edit during a failed build", ["tools/defs.bzl"], failed),
-        ("Starlark config edit during a failed build", ["tools/config.scl"], failed),
-        ("included module file edit during a failed build", ["deps/node.MODULE.bazel"], failed),
-        ("WORKSPACE.bzlmod edit during a failed build", ["WORKSPACE.bzlmod"], failed),
-        (".bazelignore edit during a failed build", [".bazelignore"], failed),
     ]:
         detector, serve = _failed_build_detector(ctx, ["_main/app.js /repo/app.js"])
         detector.begin_build()
@@ -740,6 +732,101 @@ def _test_unknown_failed_builds_restart(ctx):
     _eq("rescan", detector.changes(serve, [], [], [], rescan = True).runfiles, None)
     detector.begin_build()
     _eq("successful build without a log", detector.changes(serve, [], [], None).runfiles, None)
+
+def _written_files_detector(ctx):
+    """A detector, after its first build, whose target runs files on disk:
+    `out/app`, its executable and a default output; `out/launcher`, a
+    default output outside its runfiles; and, in its runfiles,
+    `out/gen.txt`, `out/link` (a symlink to `out/linked.txt`), the directory
+    `out/assets`, and the workspace's `ws/app.js`."""
+    directory = ctx.std.fs.mkdtemp(prefix = "aspect-changedetector-written-test-")
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(directory) if ctx.std.fs.exists(directory) else None)
+    out = directory + "/out"
+    ctx.std.fs.create_dir_all(out + "/assets")
+    ctx.std.fs.create_dir_all(directory + "/ws")
+    ctx.std.fs.write(out + "/app", "#!/bin/sh\n")
+    ctx.std.fs.write(out + "/launcher", "one")
+    ctx.std.fs.write(out + "/gen.txt", "one")
+    ctx.std.fs.write(out + "/linked.txt", "one")
+    ctx.std.process.command("ln").args(["-s", out + "/linked.txt", out + "/link"]).spawn().wait()
+    ctx.std.fs.write(directory + "/ws/app.js", "one")
+    manifest_path = directory + "/app.runfiles_manifest"
+    ctx.std.fs.write(manifest_path, "".join(["%s %s\n" % entry for entry in [
+        ("_main/app", out + "/app"),
+        ("_main/app.js", directory + "/ws/app.js"),
+        ("_main/assets", out + "/assets"),
+        ("_main/gen.txt", out + "/gen.txt"),
+        ("_main/link", out + "/link"),
+    ]]))
+    serve = _entrypoint(manifest = manifest_path, default_outputs = [out + "/app", out + "/launcher"], path = out + "/app")
+    detector = changedetector.new(ctx, "//:app", directory + "/ws")
+    detector.capture_baseline(serve)
+
+    def rebuild(execution_outputs = []):
+        detector.begin_build()
+        result = detector.changes(serve, [], [], execution_outputs)
+        return (result.runfiles, result.outputs_changed)
+
+    return detector, serve, out, rebuild
+
+def _test_files_written_without_a_spawn_join_the_delta(ctx):
+    # `ctx.actions.write` and `expand_template` run no spawn, so no
+    # execution log lists what they write.
+    _detector, _serve, out, rebuild = _written_files_detector(ctx)
+    _eq("nothing rewritten", rebuild(), ({}, False))
+
+    ctx.std.fs.write(out + "/gen.txt", "two!")
+    _eq("rewritten runfile", rebuild(), ({"_main/gen.txt": {}}, False))
+
+    # Same size: a new file in its place, as Bazel writes an output.
+    ctx.std.fs.write(out + "/gen.partial", "six!")
+    ctx.std.fs.rename(out + "/gen.partial", out + "/gen.txt")
+    _eq("replaced with the same size", rebuild(), ({"_main/gen.txt": {}}, False))
+
+    ctx.std.fs.write(out + "/app", "#!/bin/sh\necho two\n")
+    _eq("rewritten default output in the runfiles", rebuild(), ({"_main/app": {}}, True))
+
+    ctx.std.fs.write(out + "/launcher", "two!")
+    _eq("rewritten default output outside the runfiles", rebuild(), ({}, True))
+
+    ctx.std.fs.write(out + "/linked.txt", "two!")
+    _eq("rewritten through a symlink", rebuild(), ({"_main/link": {}}, False))
+
+def _test_files_that_disappear_or_appear_join_the_delta(ctx):
+    _detector, _serve, out, rebuild = _written_files_detector(ctx)
+    ctx.std.fs.remove_file(out + "/gen.txt")
+    _eq("gone", rebuild(), ({"_main/gen.txt": {}}, False))
+    ctx.std.fs.write(out + "/gen.txt", "one")
+    _eq("back", rebuild(), ({"_main/gen.txt": {}}, False))
+
+def _test_what_the_program_writes_beside_its_files_does_not_count(ctx):
+    _detector, _serve, out, rebuild = _written_files_detector(ctx)
+    ctx.std.fs.create_dir_all(out + "/assets/__pycache__")
+    _eq("a file added to a directory runfile", rebuild(), ({}, False))
+
+def _test_workspace_files_come_from_events(ctx):
+    # The watcher reports workspace edits; one it did not report is not
+    # looked for on disk.
+    _detector, _serve, out, rebuild = _written_files_detector(ctx)
+    ctx.std.fs.write(out + "/../ws/app.js", "two!")
+    _eq("unreported workspace edit", rebuild(), ({}, False))
+
+def _test_signatures_refresh_after_a_build_without_a_log(ctx):
+    _detector, _serve, out, rebuild = _written_files_detector(ctx)
+    ctx.std.fs.write(out + "/gen.txt", "two!")
+    _eq("unknown without a log", rebuild(execution_outputs = None)[0], None)
+    _eq("the next quiet build", rebuild(), ({}, False))
+
+def _test_files_written_during_a_failed_build_join_the_next_delta(ctx):
+    # A BUILD edit lets a failed build rewrite a file without a spawn; the
+    # fixed build does not rewrite it again.
+    detector, serve, out, _rebuild = _written_files_detector(ctx)
+    detector.begin_build()
+    ctx.std.fs.write(out + "/gen.txt", "two!")
+    detector.record_build_failure(["BUILD.bazel"], [], [], exit_code = 1)
+    detector.begin_build()
+    result = detector.changes(serve, [], [], [])
+    _eq("precise", (result.changes_unknown, result.runfiles), (False, {"_main/gen.txt": {}}))
 
 _UNIT_TESTS = [
     _test_missing_execution_log_is_safe,
@@ -783,6 +870,12 @@ _UNIT_TESTS = [
     _test_failed_then_fixed_sends_exact_entries,
     _test_failed_build_removals_join_the_next_delta,
     _test_unknown_failed_builds_restart,
+    _test_files_written_without_a_spawn_join_the_delta,
+    _test_files_that_disappear_or_appear_join_the_delta,
+    _test_what_the_program_writes_beside_its_files_does_not_count,
+    _test_workspace_files_come_from_events,
+    _test_signatures_refresh_after_a_build_without_a_log,
+    _test_files_written_during_a_failed_build_join_the_next_delta,
 ]
 
 def _test_impl(ctx):

@@ -254,28 +254,42 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
             origins[key] = True
     return _paths_changed(output_paths, origins)
 
-# Files whose edits change loading or analysis. Such an edit can change outputs
-# Bazel writes without a spawn (`ctx.actions.write`, `expand_template`, such as
-# launchers and generated configs), which execution logs do not list. Bazel rc
-# files are absent: a watch build ignores them and keeps the flags it started
-# with. Repository-rule inputs, such as lockfiles, are absent too: what they
-# change reaches the build through repositories, not through this target's
-# analysis-time writes.
-_ANALYSIS_FILE_NAMES = ["BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelignore"]
-_ANALYSIS_FILE_SUFFIXES = [".bzl", ".scl", ".MODULE.bazel"]
-
 # Bazel's exit code for a build that failed normally. Others (a crash, an
 # interrupted or killed server) can leave an execution log cut short.
 _BUILD_FAILED_EXIT_CODE = 1
 
-def _affects_analysis(path: str) -> bool:
-    name = path_utils.normalize_separators(path).rpartition("/")[2]
-    if name in _ANALYSIS_FILE_NAMES:
-        return True
-    for suffix in _ANALYSIS_FILE_SUFFIXES:
-        if name.endswith(suffix):
-            return True
-    return False
+def _files_outside_workspace(r, manifest, root: str) -> list[str]:
+    """The files `r` runs from outside the workspace: its default outputs,
+    and each runfile whose origin is outside the workspace, such as
+    generated files and external repositories' files. Workspace files reach
+    the delta through the watcher's events."""
+    paths = {path: True for path in r.default_outputs}
+    if manifest != None:
+        root = path_utils.normalize_separators(root).rstrip("/")
+        for origin in manifest.entries.values():
+            origin = path_utils.normalize_separators(origin)
+            if path_utils.is_absolute(origin) and origin != root and not origin.startswith(root + "/"):
+                paths[origin] = True
+    return paths.keys()
+
+def _file_signatures(ctx: TaskContext, paths: list[str]) -> dict:
+    """Each path's signature on disk, through any symlink: a file's identity
+    (device and inode), size, mode and modification time, a directory's
+    identity alone, or None when it cannot be read. An action that rewrites
+    a file changes its signature, whether or not it is a spawn. A
+    directory's signature leaves out its times, which change when the
+    program adds a file to it (such as a `__pycache__`); Bazel replaces a
+    directory output it rebuilds."""
+    signatures = {}
+    for path in paths:
+        err, m = catch(ctx.std.fs.metadata, path, types = [std.io.Error])
+        if err != None:
+            signatures[path] = None
+        elif m.is_dir:
+            signatures[path] = (m.dev, m.ino)
+        else:
+            signatures[path] = (m.dev, m.ino, m.size, m.mode, m.modified)
+    return signatures
 
 def _entrypoint_state(r) -> tuple | None:
     """Stable run state that can change without a spawn (the runinfo aspect
@@ -298,7 +312,16 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     after the first successful build, `record_build_failure` after a failed
     one, and `changes` after every successful rebuild. The runnable carries
     the runfiles manifest and default outputs the detector diffs, so no
-    aspect of its own rides the build."""
+    aspect of its own rides the build.
+
+    A rebuild changed a file the target runs from outside the workspace (see
+    `_files_outside_workspace`) when the build's execution log lists it as an
+    action's output, or when its signature on disk (see `_file_signatures`)
+    differs from the last successful build's. The log alone misses files
+    Bazel writes without a spawn, such as those of `ctx.actions.write` and
+    `expand_template`, and repositories it fetches again; the signatures
+    catch them, and anything a failed build in between rewrote. A program
+    that rewrites such a file itself runs again after the next rebuild."""
     execution_log_dir = ctx.std.fs.mkdtemp(prefix = "aspect-run-watch-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(execution_log_dir) if ctx.std.fs.exists(execution_log_dir) else None)
 
@@ -306,6 +329,9 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
+        # The signatures of the files outside the workspace that the last
+        # successful build left.
+        "signatures": {},
         # Set when a build since the last successful one left its changes
         # unknown (see `record_build_failure`).
         "restart_pending": False,
@@ -330,6 +356,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
+        state["signatures"] = _file_signatures(ctx, _files_outside_workspace(r, state["manifest"], root))
         reset_pending()
 
     def current_runfiles():
@@ -347,17 +374,11 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
 
         Those changes are unknown without its execution log, when Bazel did
         not exit as a normal build failure (`exit_code` other than 1: a
-        crash or a killed server can cut the log short), after a rescan, or
-        when an event touched a file that affects analysis (see
-        `_ANALYSIS_FILE_NAMES`): the failed build may have rewritten outputs
-        its execution log does not list. A successful build's delta has the
-        same blind spot for such outputs; only failed builds are covered
-        here."""
+        crash or a killed server can cut the log short), or after a rescan.
+        Files it rewrote without a spawn reach the next delta through their
+        signatures."""
         if execution_outputs == None or exit_code != _BUILD_FAILED_EXIT_CODE or rescan:
             state["restart_pending"] = True
-        for path in source_paths + removed_paths:
-            if _affects_analysis(path):
-                state["restart_pending"] = True
         for path in source_paths:
             state["pending_sources"][path] = True
         for path in execution_outputs or []:
@@ -391,7 +412,9 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             for path in {path: True for path in list(state["pending_removed"].keys()) + removed_paths}.keys()
             if not ctx.std.fs.exists(path if path_utils.is_absolute(path) else root + "/" + path)
         ]
-        all_outputs = None if execution_outputs == None else list(state["pending_outputs"].keys()) + execution_outputs
+        signatures = _file_signatures(ctx, _files_outside_workspace(r, next_manifest, root)) if r != None else {}
+        changed_on_disk = [path for path, signature in signatures.items() if path not in state["signatures"] or state["signatures"][path] != signature]
+        all_outputs = None if execution_outputs == None else list(state["pending_outputs"].keys()) + execution_outputs + changed_on_disk
         changed_runfiles = None
         if not changes_unknown:
             changed_runfiles = _runfile_changes(
@@ -409,6 +432,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             root,
         )
         state["manifest"] = next_manifest
+        state["signatures"] = signatures
         reset_pending()
         return struct(
             changes_unknown = changes_unknown,
