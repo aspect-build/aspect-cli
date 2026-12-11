@@ -51,9 +51,9 @@
 //! [`Theme::warnings`] and replaced by the parent's value. As a repository's
 //! theme comes with a clone, its size is bounded too: a role past
 //! [`MAX_ROLES`] and a theme past [`MAX_EXTENDS`] deep are warnings, and
-//! resolving a palette follows each reference once, without recursing. Reading files and
-//! the environment is the caller's, except for the theme files a [`Library`]
-//! is pointed at.
+//! resolving a palette follows each reference once, without recursing.
+//! Reading files and the environment is the caller's, except for the theme
+//! files a [`Library`] is pointed at.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -923,10 +923,12 @@ fn overlay(
             past_max.len()
         ));
     }
+    let past_max = past_max.into_iter().cloned().collect();
     settle(
         &|_| label.to_owned(),
         inherited,
         own,
+        &past_max,
         "the inherited value",
         warnings,
     )
@@ -938,7 +940,8 @@ fn overlay(
 /// reference to it breaks too. Each warning starts with `label_of` the role
 /// (the theme, or the source of an override, and for the roles following
 /// the terminal, that followed by `, following the terminal`) and calls a
-/// role's inherited value `inherited_as`.
+/// role's inherited value `inherited_as`, and a role in `past_max` (ignored
+/// past [`MAX_ROLES`]) one that is past the most roles.
 ///
 /// The level settles the same whatever the order of its keys, its roles taken
 /// by name. Round by round, the culprits give way first, all at once: a role
@@ -970,6 +973,7 @@ fn settle(
     label_of: &dyn Fn(&str) -> String,
     inherited: BTreeMap<String, RoleSpec>,
     own: BTreeMap<String, RoleSpec>,
+    past_max: &BTreeSet<String>,
     inherited_as: &str,
     warnings: &mut Vec<String>,
 ) -> BTreeMap<String, RoleSpec> {
@@ -1175,6 +1179,9 @@ fn settle(
         let err = match err {
             Err(Unresolved::NotARole(target)) if own.contains_key(&target) => {
                 format!("refers to {target:?}, which gave way with nothing below")
+            }
+            Err(Unresolved::NotARole(target)) if past_max.contains(&target) => {
+                format!("refers to {target:?}, which is past the most roles a theme has")
             }
             Err(err) => err.to_string(),
             Ok(()) => {
@@ -1487,8 +1494,14 @@ impl<'a> Resolver<'a> {
     }
 
     /// `spec`'s style as the value of a role named `name`, which need not
-    /// be one of the roles: a logo's colour, or a role's default.
+    /// be one of the roles: a logo's colour, or a role's default. When
+    /// `name` is one of them, `spec` is walked by a resolver of its own,
+    /// with nothing kept: a role this one kept may reach `name`, a cycle
+    /// with `spec` in its place that taking it as resolved would hide.
     pub(crate) fn spec(&mut self, name: &str, spec: &RoleSpec) -> Result<Style, Unresolved> {
+        if self.roles.contains_key(name) {
+            return Resolver::new(self.roles, self.target).walk(name, None, spec);
+        }
         self.walk(name, None, spec)
     }
 
@@ -1496,7 +1509,9 @@ impl<'a> Resolver<'a> {
     /// first and kept, and `key` too when given. Each role named is checked
     /// in turn for being no role, then for being on the way, and only then
     /// taken as resolved, so a value given under a role's own name that
-    /// names that role is a cycle.
+    /// names that role is a cycle. A role taken as resolved must not reach
+    /// `name` unless `spec` is `name`'s own value: [`Resolver::spec`] makes
+    /// sure of it.
     fn walk<'s>(
         &mut self,
         name: &'s str,
@@ -1718,6 +1733,7 @@ impl Theme {
             &label_of,
             std::mem::take(&mut self.roles),
             swapped,
+            &BTreeSet::new(),
             "its colours for a known background",
             &mut self.warnings,
         );

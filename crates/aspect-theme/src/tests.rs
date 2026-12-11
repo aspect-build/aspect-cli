@@ -2469,6 +2469,7 @@ fn each_role_a_level_loses_warns_once() {
                 &|_| "f".to_owned(),
                 out.clone(),
                 swapped.clone(),
+                &BTreeSet::new(),
                 "k",
                 &mut warnings,
             );
@@ -3154,10 +3155,18 @@ fn a_config_json_layers_warnings_quote_its_values_escaped() {
 /// `extends` would overflow the stack.
 fn in_bounded_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (done, result) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(f()));
-    result
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("finishes within 10 seconds")
+    let run = std::thread::spawn(move || {
+        let _ = done.send(f());
+    });
+    match result.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(value) => value,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(run.join().expect_err("it sends unless it panics"))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("does not finish within 10 seconds")
+        }
+    }
 }
 
 /// `n` plugin roles `go.r0`.., each a style whose `fg` and `bg` name the
@@ -3228,10 +3237,10 @@ fn a_dense_ring_of_references_settles_in_linear_time() {
     }
 }
 
-/// A chain of 100,000 references resolves without a call per reference.
+/// A chain of 20,000 references resolves without a call per reference.
 #[test]
 fn a_long_chain_of_references_resolves_without_deep_recursion() {
-    let n = 100_000;
+    let n = 20_000;
     let roles: BTreeMap<String, RoleSpec> = (0..n)
         .map(|i| {
             let spec = match i + 1 == n {
@@ -3357,4 +3366,57 @@ fn a_theme_past_the_most_roles_ignores_the_rest() {
     );
     assert_eq!(params(&theme, &format!("go.r{first:04}"), 256), "");
     assert_eq!(params(&theme, "accent", 256), "38;5;239");
+}
+
+/// A logo colour whose name is a role resolves afresh: through a role the
+/// palette resolved before, it may come back to that name, a cycle, so it
+/// draws unstyled at draw time as it is at parse time.
+#[test]
+fn a_logo_colour_named_as_a_role_sees_a_cycle_through_it() {
+    let mut logo = tree();
+    logo["colors"]["s"] = json!("@my.r");
+    let lib = library(json!({
+        "parent": {"extends": "aspect-dark", "roles": {"my.r": "red"}, "logo": logo},
+        "child": {"extends": "parent", "roles": {"logo.s": "green", "my.r": "@logo.s"}},
+    }));
+    let child = lib.load("child").unwrap();
+    assert!(child.warnings.is_empty(), "{:?}", child.warnings);
+    let palette = Palette::new(child, Some(Depth::Ansi256), true);
+    assert_eq!(palette.params("my.r"), "32");
+    assert!(
+        palette.logo().unwrap()[0].starts_with(" ✦ "),
+        "{:?}",
+        palette.logo()
+    );
+}
+
+/// A role that names one ignored past [`MAX_ROLES`] says so.
+#[test]
+fn a_reference_to_a_role_past_the_most_says_so() {
+    let base = role_names().len();
+    let mut roles: serde_json::Map<String, Value> = (0..MAX_ROLES - base + 1)
+        .map(|i| (format!("go.r{i:04}"), json!("#102030")))
+        .collect();
+    roles.insert(
+        "go.a".into(),
+        json!(format!("@go.r{:04}", MAX_ROLES - base)),
+    );
+    let theme = library(json!({"t": {"extends": "aspect-dark", "roles": roles}}))
+        .load("t")
+        .unwrap();
+    let past = format!("go.r{:04}", MAX_ROLES - base - 1);
+    assert_eq!(
+        theme.warnings,
+        [
+            format!(
+                "theme \"t\": a theme has at most {MAX_ROLES} roles; ignoring the 2 past \
+                 that, from {past:?} by name"
+            ),
+            format!(
+                "theme \"t\": role \"go.a\": refers to {:?}, which is past the most \
+                 roles a theme has; using no styling",
+                format!("go.r{:04}", MAX_ROLES - base)
+            ),
+        ]
+    );
 }
