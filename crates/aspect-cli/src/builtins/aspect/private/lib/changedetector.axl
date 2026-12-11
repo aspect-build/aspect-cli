@@ -258,17 +258,45 @@ def _outputs_changed(output_paths: list[str] | None, watched_paths: list[str], r
 # interrupted or killed server) can leave an execution log cut short.
 _BUILD_FAILED_EXIT_CODE = 1
 
-def _files_outside_workspace(r, manifest, root: str) -> list[str]:
-    """The files `r` runs from outside the workspace: its default outputs,
-    and each runfile whose origin is outside the workspace, such as
-    generated files and external repositories' files. Workspace files reach
-    the delta through the watcher's events."""
+# Files whose edits change which versions of external repositories a build
+# uses. External repositories' files are never signed (see `_generated_files`),
+# so an edit to one of these makes the build's changes unknown instead.
+_DEPENDENCY_FILE_NAMES = ["MODULE.bazel", "MODULE.bazel.lock", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod"]
+_DEPENDENCY_FILE_SUFFIX = ".MODULE.bazel"
+
+# Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
+# sign that anything of the build's own ran.
+_ALWAYS_RUN = ["BazelWorkspaceStatusAction"]
+
+def _changes_dependencies(path: str) -> bool:
+    name = path_utils.normalize_separators(path).rpartition("/")[2]
+    return name in _DEPENDENCY_FILE_NAMES or name.endswith(_DEPENDENCY_FILE_SUFFIX)
+
+def _actions_run(build_metrics) -> int | None:
+    """How many actions of its own a build ran, by its `BuildMetrics` event's
+    payload: every executed action, spawn or not (`FileWrite` and
+    `TemplateExpand` count), but those Bazel runs on every build
+    (`_ALWAYS_RUN`). None without the event."""
+    summary = getattr(build_metrics, "action_summary", None) if build_metrics != None else None
+    if summary == None:
+        return None
+    executed = getattr(summary, "actions_executed", 0) or 0
+    for data in getattr(summary, "action_data", None) or []:
+        if (getattr(data, "mnemonic", "") or "") in _ALWAYS_RUN:
+            executed -= getattr(data, "actions_executed", 0) or 0
+    return executed
+
+def _generated_files(r, manifest) -> list[str]:
+    """The files `r` runs that a build writes: its default outputs, and each
+    runfile whose origin is in Bazel's output tree (`bazel-out`). Workspace
+    files reach the delta through the watcher's events. External
+    repositories' files are left out, however many: a dependency changes
+    through the files `_changes_dependencies` names."""
     paths = {path: True for path in r.default_outputs}
     if manifest != None:
-        root = path_utils.normalize_separators(root).rstrip("/")
         for origin in manifest.entries.values():
             origin = path_utils.normalize_separators(origin)
-            if path_utils.is_absolute(origin) and origin != root and not origin.startswith(root + "/"):
+            if path_utils.is_absolute(origin) and "/bazel-out/" in origin:
                 paths[origin] = True
     return paths.keys()
 
@@ -314,14 +342,18 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     the runfiles manifest and default outputs the detector diffs, so no
     aspect of its own rides the build.
 
-    A rebuild changed a file the target runs from outside the workspace (see
-    `_files_outside_workspace`) when the build's execution log lists it as an
+    A rebuild changed a generated file the target runs (see
+    `_generated_files`) when the build's execution log lists it as an
     action's output, or when its signature on disk (see `_file_signatures`)
     differs from the last successful build's. The log alone misses files
     Bazel writes without a spawn, such as those of `ctx.actions.write` and
-    `expand_template`, and repositories it fetches again; the signatures
-    catch them, and anything a failed build in between rewrote. A program
-    that rewrites such a file itself runs again after the next rebuild."""
+    `expand_template`; the signatures catch them, and anything a failed
+    build in between rewrote. They are read again only after a build that
+    ran actions of its own, or one that follows a failed build: a build that
+    ran none wrote nothing. A program that rewrites such a file itself runs
+    again after the next rebuild that reads them. An edit to a file that
+    changes the build's dependencies (see `_changes_dependencies`) makes
+    the changes unknown."""
     execution_log_dir = ctx.std.fs.mkdtemp(prefix = "aspect-run-watch-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(execution_log_dir) if ctx.std.fs.exists(execution_log_dir) else None)
 
@@ -329,12 +361,15 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         "entrypoint_before_build": None,
         "runnable": None,
         "manifest": None,
-        # The signatures of the files outside the workspace that the last
-        # successful build left.
+        # The signatures of the generated files the last successful build
+        # left.
         "signatures": {},
         # Set when a build since the last successful one left its changes
         # unknown (see `record_build_failure`).
         "restart_pending": False,
+        # Set when a build failed since the last successful one: what it
+        # wrote is on disk, whatever the next build runs.
+        "build_failed": False,
         # What the failed builds since the last successful one changed, keyed
         # by path, for the next successful build's delta.
         "pending_sources": {},
@@ -356,7 +391,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     def capture_baseline(r):
         state["runnable"] = r
         state["manifest"] = read_manifest(r)
-        state["signatures"] = _file_signatures(ctx, _files_outside_workspace(r, state["manifest"], root))
+        state["signatures"] = _file_signatures(ctx, _generated_files(r, state["manifest"]))
         reset_pending()
 
     def current_runfiles():
@@ -364,6 +399,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
 
     def reset_pending():
         state["restart_pending"] = False
+        state["build_failed"] = False
         state["pending_sources"] = {}
         state["pending_removed"] = {}
         state["pending_outputs"] = {}
@@ -374,11 +410,16 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
 
         Those changes are unknown without its execution log, when Bazel did
         not exit as a normal build failure (`exit_code` other than 1: a
-        crash or a killed server can cut the log short), or after a rescan.
-        Files it rewrote without a spawn reach the next delta through their
-        signatures."""
+        crash or a killed server can cut the log short), after a rescan, or
+        when an event touched a file that changes dependencies (see
+        `_changes_dependencies`). Generated files it rewrote without a spawn
+        reach the next delta through their signatures."""
+        state["build_failed"] = True
         if execution_outputs == None or exit_code != _BUILD_FAILED_EXIT_CODE or rescan:
             state["restart_pending"] = True
+        for path in source_paths + removed_paths:
+            if _changes_dependencies(path):
+                state["restart_pending"] = True
         for path in source_paths:
             state["pending_sources"][path] = True
         for path in execution_outputs or []:
@@ -390,13 +431,17 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             if origins == None or _runfiles_for_paths([path], origins):
                 state["pending_removed"][path] = True
 
-    def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False) -> struct:
+    def changes(r, source_paths: list[str], removed_paths: list[str], execution_outputs: list[str] | None, rescan: bool = False, actions_run: int | None = None) -> struct:
         """Return changes relevant to each watch-update strategy.
+
+        `actions_run` is how many actions of its own the build ran (see
+        `_actions_run`), None when unknown; 0 leaves the signatures unread.
 
         The delta covers the failed builds since the last successful one too
         (see `record_build_failure`). It is unknown (`changes_unknown`, and
         None runfiles) when one of those failed builds left its changes
-        unknown; runfiles are also None after a rescan, without this build's
+        unknown, or when an event touched a file that changes dependencies;
+        runfiles are also None after a rescan, without this build's
         execution log, or without a runfiles manifest (the first build
         failed, or `--nobuild_runfile_manifests`)."""
         state["runnable"] = r
@@ -404,6 +449,9 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
         previous_manifest = state["manifest"]
         next_manifest = read_manifest(r)
         changes_unknown = state["restart_pending"]
+        for path in source_paths + removed_paths:
+            if _changes_dependencies(path):
+                changes_unknown = True
         all_sources = list(state["pending_sources"].keys()) + source_paths
 
         # A path removed and then restored is not a removal.
@@ -412,8 +460,13 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
             for path in {path: True for path in list(state["pending_removed"].keys()) + removed_paths}.keys()
             if not ctx.std.fs.exists(path if path_utils.is_absolute(path) else root + "/" + path)
         ]
-        signatures = _file_signatures(ctx, _files_outside_workspace(r, next_manifest, root)) if r != None else {}
-        changed_on_disk = [path for path, signature in signatures.items() if path not in state["signatures"] or state["signatures"][path] != signature]
+        if r == None:
+            signatures, changed_on_disk = {}, []
+        elif actions_run == 0 and not state["build_failed"]:
+            signatures, changed_on_disk = state["signatures"], []
+        else:
+            signatures = _file_signatures(ctx, _generated_files(r, next_manifest))
+            changed_on_disk = [path for path, signature in signatures.items() if path not in state["signatures"] or state["signatures"][path] != signature]
         all_outputs = None if execution_outputs == None else list(state["pending_outputs"].keys()) + execution_outputs + changed_on_disk
         changed_runfiles = None
         if not changes_unknown:
@@ -451,6 +504,7 @@ def _new(ctx: TaskContext, target: str, root: str) -> struct:
     )
 
 changedetector = namespace(
+    actions_run = _actions_run,
     changed_runfiles = _changed_runfiles,
     entrypoint_state = _entrypoint_state,
     new = _new,

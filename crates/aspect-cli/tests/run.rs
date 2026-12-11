@@ -517,6 +517,23 @@ fn run_watch_runs_the_target_again_after_a_rebuild_writes_its_executable() {
     assert_eq!(ws.builds(), 2, "{stderr}");
 }
 
+/// A target that has exited runs again after an edit to Bazel's module
+/// lockfile, which can change the external repositories it runs, files
+/// the session never reads.
+#[test]
+fn run_watch_runs_the_target_again_after_an_edit_to_the_module_lockfile() {
+    let mut session = Workspace::new(RECORDING_TARGET).start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the target's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+    session.ws.write("MODULE.bazel.lock", "{}");
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 2, "{stderr}");
+}
+
 /// After an edit to a data file in its runfiles, the target runs again and
 /// reads the new content through its runfiles.
 #[test]
