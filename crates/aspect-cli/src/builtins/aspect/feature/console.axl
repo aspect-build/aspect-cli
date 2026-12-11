@@ -340,8 +340,10 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
   kept: `build.output_log_kept`). The counts come from Bazel's build
   events, so a build whose events reach no `BazelTrait.build_event` hook
-  (a task's own `ctx.bazel.build`) ends on the raw log alone. Under the
-  TUI the run's view shows the failures in its own tab instead. A task
+  (a task's own `ctx.bazel.build` that hands them to none) has none: its
+  line names only the raw log, and there is no line where the log is not
+  named. Under the TUI the run's view shows the failures in its own tab
+  instead. A task
   that ran a build and keeps a history ends, once, however many builds it
   ran (a retry, a `--watch` session), with `INFO: Full logs and results: aspect history open <id>`
   (`info` off a terminal), after everything else it printed;

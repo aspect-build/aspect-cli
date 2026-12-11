@@ -518,7 +518,8 @@ def new_state(read = None, bb_root: str | None = None, ansi = None, root: str = 
     (`bb_clientd_root`), for finding a remote cache's log, `ansi` the
     compiled `ANSI` pattern, to read a kept log's text as an error quotes
     it, and `root` the workspace directory the CLI found
-    (`std.env.bazel_root_dir()`), for a build whose events name none."""
+    (`std.env.bazel_root_dir()`), for a build whose events reach no
+    `BazelTrait.build_event` hook."""
     return dict(
         read = read,
         bb_root = bb_root,

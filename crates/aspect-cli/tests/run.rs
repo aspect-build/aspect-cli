@@ -313,6 +313,23 @@ fn a_ctx_bazel_run_status_ends_its_console() {
     assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
 
+/// A task's own `ctx.bazel.run` hands its build's events to no
+/// `BazelTrait.build_event` hook, so its failure summary ends on Bazel's raw
+/// log with no counts, which only those events give.
+#[test]
+fn a_tasks_own_build_ends_on_its_raw_log_without_counts() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(&ws, "");
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let last = stderr
+        .lines()
+        .find(|l| l.contains("Bazel's raw log:"))
+        .expect(&stderr);
+    assert!(last.starts_with("Bazel's raw log: "), "{stderr}");
+    assert!(!stderr.contains(" built, "), "{stderr}");
+}
+
 /// `run.status()` raises a console hook's error.
 #[test]
 fn a_ctx_bazel_run_status_raises_its_hook_error() {
