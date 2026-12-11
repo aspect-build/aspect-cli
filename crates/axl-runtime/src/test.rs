@@ -607,10 +607,12 @@ const BASIL_BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 ///     can spawn.
 ///   - **Cargo**: `cargo test -p axl-runtime` doesn't build sibling
 ///     workspace binaries, so we shell out once to `cargo build -p basil`
-///     and locate the resulting binary in the profile folder above our own
-///     test exe. Same recursive-cargo pattern that `assert_cmd`/`escargot`
-///     use: by the time test binaries are running, the parent cargo's build
-///     lock is released, so the inner `cargo build` succeeds.
+///     and take `<profile>/basil` from the cargo profile folder that holds
+///     our own test exe, in `<profile>/deps/` or, in cargo's newer layout,
+///     `<profile>/build/<package>/<hash>/out/`. Same recursive-cargo pattern
+///     that `assert_cmd`/`escargot` use: by the time test binaries are
+///     running, the parent cargo's build lock is released, so the inner
+///     `cargo build` succeeds.
 ///
 /// The outcome is cached, a failure too: every test that needs basil panics
 /// with the same message, and a build that failed or wedged is never run
@@ -687,19 +689,16 @@ fn find_basil() -> Result<String, String> {
         return Err(format!("cargo build -p basil failed (status: {status})"));
     }
 
-    // Cargo writes basil to target/<profile>/basil, and this test binary
-    // under that folder, in deps/ or, in cargo's newer layout,
-    // build/<package>/<hash>/out/. A folder named basil there is basil's
-    // build folder, not the binary.
     let test_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let path = test_exe
         .ancestors()
-        .skip(1)
-        .map(|dir| dir.join("basil"))
-        .find(|basil| basil.is_file())
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
+        .and_then(|dir| dir.parent())
+        .map(|profile| profile.join("basil"))
+        .filter(|basil| basil.is_file())
         .ok_or_else(|| {
             format!(
-                "basil not found above {} after `cargo build -p basil`",
+                "basil not found in the cargo profile folder above {} after `cargo build -p basil`",
                 test_exe.display()
             )
         })?;

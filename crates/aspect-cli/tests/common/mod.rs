@@ -341,25 +341,31 @@ pub fn basil_bin() -> &'static str {
         }
         let test_exe = std::env::current_exe().expect("current_exe");
         cargo_built_basil()
-            .unwrap_or_else(|| panic!("basil not found above {}", test_exe.display()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "basil not found in the cargo profile folder above {}",
+                    test_exe.display()
+                )
+            })
             .to_string_lossy()
             .into_owned()
     })
 }
 
-/// The `basil` file in the nearest folder above this test executable: cargo
-/// writes basil to `target/<profile>/basil`, and the test executable under
-/// that folder, in `deps/` or, in cargo's newer layout,
-/// `build/<package>/<hash>/out/`. A folder named `basil` there is basil's
-/// build folder, not the binary.
+/// `basil` in the cargo profile folder that holds this test executable, if
+/// built: cargo writes basil to `target/<profile>/basil`, and the test
+/// executable to `<profile>/deps/` or, in cargo's newer layout,
+/// `<profile>/build/<package>/<hash>/out/`. So the profile folder is the
+/// parent of the nearest `deps` or `build` folder above the test executable.
 #[allow(dead_code)]
 fn cargo_built_basil() -> Option<std::path::PathBuf> {
     let test_exe = std::env::current_exe().ok()?;
-    test_exe
+    let basil = test_exe
         .ancestors()
-        .skip(1)
-        .map(|dir| dir.join("basil"))
-        .find(|basil| basil.is_file())
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))?
+        .parent()?
+        .join("basil");
+    basil.is_file().then_some(basil)
 }
 
 /// The pids of every process under `pid`, its children's children too,
