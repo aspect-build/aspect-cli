@@ -199,7 +199,7 @@ def _passthrough_args(post_note: str = "") -> dict:
             position = "pre_command",
             value_flags_from = _STARTUP_VALUE_FLAGS_ARG,
             known_flags_from = _STARTUP_NO_VALUE_FLAGS_ARG,
-            description = "Typed before the task name, an unrecognized flag becomes a Bazel startup option — the same slot Bazel takes them in: `aspect --output_base=/tmp/o build //...`. Bazel's own spellings all work in both slots (`--output_base /tmp/o`, `-c opt`, `--jobs 8`, `--jobs=8`).",
+            description = "Typed before the task name, an unrecognized flag becomes a Bazel startup option, the same slot Bazel takes them in: `aspect --output_base=/tmp/o build //...`. Bazel's own spellings all work in both slots (`--output_base /tmp/o`, `-c opt`, `--jobs 8`, `--jobs=8`).",
         ),
     }
 
@@ -211,11 +211,11 @@ def _flag_args(build_phrase: str) -> dict:
     return {
         "bazel_flags": args.string_list(
             long = "bazel-flag",
-            description = "Additional Bazel flags forwarded to %s. Rarely needed — type the Bazel flag directly (`--config=ci`) and it is forwarded as-is. This wrapper is the way out when a Bazel flag collides with one of this task's own flags, and it stays supported for that. Repeat to pass multiple." % build_phrase,
+            description = "Additional Bazel flags forwarded to %s. Rarely needed: type the Bazel flag directly (`--config=ci`) and it is forwarded as-is. This wrapper is the way out when a Bazel flag collides with one of this task's own flags, and it stays supported for that. Repeat to pass multiple." % build_phrase,
         ),
         "bazel_startup_flags": args.string_list(
             long = "bazel-startup-flag",
-            description = "Additional Bazel startup flags. Rarely needed — type the startup flag before the task name (`aspect --host_jvm_args=-Xmx2g build`) and it is forwarded as-is. This wrapper is the way out when a startup flag collides with one of this task's own flags. Repeat to pass multiple. Note: changing startup flags restarts the Bazel server.",
+            description = "Additional Bazel startup flags. Rarely needed: type the startup flag before the task name (`aspect --host_jvm_args=-Xmx2g build`) and it is forwarded as-is. This wrapper is the way out when a startup flag collides with one of this task's own flags. Repeat to pass multiple. Note: changing startup flags restarts the Bazel server.",
         ),
     } | _passthrough_args()
 

@@ -218,7 +218,7 @@ _… {{ overflow }} more file(s) not shown._
 _({{ filtered_count }} file(s) hidden by pattern filters; not counted toward failure.)_
 {% endif %}
 {% if warn_signal %}
-> ⚠️ `--severity=warn` is set — this task returned 0 with a warning signal despite formatting being required.
+> ⚠️ `--severity=warn` is set: this task returned 0 with a warning signal despite formatting being required.
 {% endif %}
 
 """ + FIX_COMMANDS_BLOCK + """{% if not applied and patch_url %}
@@ -266,9 +266,9 @@ def _config_items(data):
         value = scope
         count = data.get("changed_files_count", 0) or 0
         if scope == "changed" and count > 0:
-            value = "%s — filtered to %s" % (scope, pluralize(count, "changed file"))
+            value = "%s, filtered to %s" % (scope, pluralize(count, "changed file"))
         elif scope == "git" and count > 0:
-            value = "%s — %s" % (scope, pluralize(count, "file"))
+            value = "%s (%s)" % (scope, pluralize(count, "file"))
         items.append({"key": "Scope", "value": value})
     if data["format"].get("severity_resolved") == "warn":
         items.append({"key": "Severity", "value": "warn"})

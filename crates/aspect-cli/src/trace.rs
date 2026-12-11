@@ -1008,7 +1008,7 @@ impl Drop for OtelGuard {
             } else {
                 // Always surface errors — visibility gap, not a build failure.
                 errln!(
-                    "telemetry: exporting or flushing failed (flush took {}ms) — \
+                    "telemetry: exporting or flushing failed (flush took {}ms); \
                      some records may have been dropped (this does not affect \
                      the task exit code)",
                     elapsed_ms

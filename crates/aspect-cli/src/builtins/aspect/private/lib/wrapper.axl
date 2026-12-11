@@ -121,7 +121,7 @@ def shell_snippet(shell: Shell) -> str:
     """
     if shell.value == "fish":
         return "\n".join([
-            "# ~/.config/fish/config.fish — Aspect tools/bazel wrapper.",
+            "# ~/.config/fish/config.fish: Aspect tools/bazel wrapper.",
             "# The wrapper activates via Bazelisk's tools/bazel hook; make sure the",
             "# `bazel` on your PATH is Bazelisk (https://github.com/bazelbuild/bazelisk).",
             "# The toggles below are optional escape hatches, off by default:",
@@ -131,7 +131,7 @@ def shell_snippet(shell: Shell) -> str:
         ])
     rc = "~/.bashrc" if shell.value == "bash" else "~/.zshrc"
     return "\n".join([
-        "# %s — Aspect tools/bazel wrapper." % rc,
+        "# %s: Aspect tools/bazel wrapper." % rc,
         "# The wrapper activates via Bazelisk's tools/bazel hook; make sure the",
         "# `bazel` on your PATH is Bazelisk (https://github.com/bazelbuild/bazelisk).",
         "# The toggles below are optional escape hatches, off by default:",

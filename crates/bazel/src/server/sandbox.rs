@@ -140,7 +140,7 @@ pub fn recover(output_base: &Path) -> RecoveryOutcome {
                 tracing::warn!(
                     path = %path.display(),
                     error = %e,
-                    "Failed to remove bazel#23880-poisoning sandbox entry — the runner \
+                    "Failed to remove bazel#23880-poisoning sandbox entry; the runner \
                      will be marked unhealthy",
                 );
             }

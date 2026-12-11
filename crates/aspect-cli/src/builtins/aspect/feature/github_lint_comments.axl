@@ -520,7 +520,7 @@ def _github_lint_impl(ctx: FeatureContext):
             return True
 
         gh["auth_failure"] = auth_reason.get("reason", "unknown")
-        _LOG.warn(ctx.std, "Authentication failed for %s/%s — %s" % (pr["owner"], pr["repo"], gh["auth_failure"]))
+        _LOG.warn(ctx.std, "Authentication failed for %s/%s: %s" % (pr["owner"], pr["repo"], gh["auth_failure"]))
         return False
 
     max_pr_comments = ctx.args.max_pr_comments
@@ -835,7 +835,7 @@ def _github_lint_impl(ctx: FeatureContext):
                 elif deduped_skipped > 0:
                     outcome = "%d comment(s) already posted on this PR (deduped via marker), nothing new to post" % deduped_skipped
                 elif len(non_errors) == 0:
-                    outcome = "nothing to post — only errors were found, all already streamed during build"
+                    outcome = "nothing to post: only errors were found, all already streamed during build"
                 else:
                     outcome = "no comments survived dedup/cap filters"
 
@@ -900,7 +900,7 @@ def _github_lint_impl(ctx: FeatureContext):
                         breakdown,
                     ))
         else:
-            outcome = "skipped — no GitHub token (see `inactive reason` above)"
+            outcome = "skipped: no GitHub token (see `inactive reason` above)"
 
         if trace.enabled or ctx.std.io.debug:
             debug(ctx.std, "github lint comment summary:")

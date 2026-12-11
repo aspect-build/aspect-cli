@@ -2558,7 +2558,7 @@ fn describe_index(
         "builtins": describe_builtins(),
         "features": features.iter().filter(|f| !internal_feature(**f, modules)).map(|f| f.name()).collect::<Vec<_>>(),
         "next": {
-            "task_detail": "aspect describe '<command without the leading `aspect `>' — e.g. aspect describe 'cache diff'",
+            "task_detail": "aspect describe '<command without the leading `aspect `>', e.g. aspect describe 'cache diff'",
             "feature_detail": "aspect describe 'feature <name>' - e.g. aspect describe 'feature console'",
             "feature_flags": "aspect feature <name>",
         },

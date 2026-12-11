@@ -176,7 +176,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         detector.record_build_failure(report = build_result.report)
         ph.update(
             "running",
-            phases.ProgressStyles(body = "Build failed — watching %s for changes..." % ws.root),
+            phases.ProgressStyles(body = "Build failed; watching %s for changes..." % ws.root),
             kind = "bazel_results",
         )
 
@@ -184,7 +184,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         ph.update(
             "running",
             phases.ProgressStyles(
-                body = "%s exited with code %d — watching for changes..." % (target, exit_code_of(child_status)),
+                body = "%s exited with code %d; watching for changes..." % (target, exit_code_of(child_status)),
                 stream = "%s exited with code %d" % (target, exit_code_of(child_status)),
             ),
             kind = "bazel_results",
@@ -257,7 +257,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
             supervisor.build_finished(watch_result.result(False, sources = source_changes))
             ph.update(
                 "running",
-                phases.ProgressStyles(body = "Build failed — watching for changes..."),
+                phases.ProgressStyles(body = "Build failed; watching for changes..."),
                 kind = "bazel_results",
             )
             return
@@ -281,7 +281,7 @@ def _watch_loop(ctx: TaskContext, ph, target: str, forward_args: list[str], spaw
         if result != None:
             ph.update(
                 "running",
-                phases.ProgressStyles(body = "%s %s — watching for changes..." % (target, result)),
+                phases.ProgressStyles(body = "%s %s; watching for changes..." % (target, result)),
                 kind = "bazel_results",
             )
 
@@ -459,7 +459,7 @@ run = task(
             description = RUN_IN_DESCRIPTION + (
                 " Set this for binaries that resolve workspace-relative " +
                 "file arguments against the process cwd rather than reading " +
-                "`$BUILD_WORKSPACE_DIRECTORY` — e.g. " +
+                "`$BUILD_WORKSPACE_DIRECTORY`, e.g. " +
                 "`@buildifier_prebuilt//buildifier`, a symlink to the raw " +
                 "Go binary with no shell wrapper. Wrapper-based binaries " +
                 "that already `cd $BUILD_WORKSPACE_DIRECTORY` on entry see " +

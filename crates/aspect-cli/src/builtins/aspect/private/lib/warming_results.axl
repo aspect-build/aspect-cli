@@ -133,7 +133,7 @@ DETAILS_TEMPLATE = """{% if is_running %}
 {% if cleaned %}- 🧹 Cleaned prior Bazel state under the runner storage mount.
 {% endif %}- 🔨 Populated the repository, output, and Bazel caches (`bazel build --nobuild`).
 {% if archive_succeeded %}- 📦 Uploaded the warming archive to the warming bucket.
-{% elif archive_skipped_reason %}- ℹ️ Archive upload skipped — {{ archive_skipped_reason }}.
+{% elif archive_skipped_reason %}- ℹ️ Archive upload skipped: {{ archive_skipped_reason }}.
 {% endif %}
 {% endif %}
 """ + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE

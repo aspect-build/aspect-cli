@@ -3026,14 +3026,14 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 
 {% if no_targets_info %}
 {%- if targets_pending %}
-⏳ **Build in progress** — target data will appear here as Bazel reports them.
+⏳ **Build in progress**: target data will appear here as Bazel reports them.
 {% endif %}
 {%- else %}
 {%- if build_failures or build_failures_snippets or derived_failures %}
 <details open>
 <summary>{{ build_failures_icon }} {{ build_failures_header }}</summary>
 {{ failure_snippets(build_failures_snippets) }}
-{% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }} — output not shown._
+{% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }}, output not shown._
 
 {% endif %}
 {%- if build_failures %}<pre>
@@ -3067,7 +3067,7 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 <details open>
 <summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>
 {{ failure_snippets(failed_tests_snippets) }}
-{% if failed_tests_snippet_overflow %}_+ {{ failed_tests_snippet_overflow }} more failure{{ failed_tests_snippet_overflow_plural }} — output not shown._
+{% if failed_tests_snippet_overflow %}_+ {{ failed_tests_snippet_overflow }} more failure{{ failed_tests_snippet_overflow_plural }}, output not shown._
 
 {% endif %}
 {%- if failed_tests %}<pre>
@@ -3084,7 +3084,7 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 <details open>
 <summary>{{ timeout_tests_icon }} {{ timeout_tests_header }}</summary>
 {{ failure_snippets(timeout_tests_snippets) }}
-{% if timeout_tests_snippet_overflow %}_+ {{ timeout_tests_snippet_overflow }} more failure{{ timeout_tests_snippet_overflow_plural }} — output not shown._
+{% if timeout_tests_snippet_overflow %}_+ {{ timeout_tests_snippet_overflow }} more failure{{ timeout_tests_snippet_overflow_plural }}, output not shown._
 
 {% endif %}
 {%- if timeout_tests %}<pre>
@@ -3228,7 +3228,7 @@ SHARED_DETAILS_BODY_TEMPLATE = SNIPPET_MACRO + """{% if artifacts_browse_url or 
 <summary>🔁 Retry attempts ({{ retry_attempt_rows|length }})</summary>
 
 {% for a in retry_attempt_rows -%}
-- Attempt {{ a.attempt }} ({{ a.outcome }}){% if a.aspect_url %} — [Aspect UI]({{ a.aspect_url }}){% endif %}
+- Attempt {{ a.attempt }} ({{ a.outcome }}){% if a.aspect_url %} · [Aspect UI]({{ a.aspect_url }}){% endif %}
 {% endfor %}
 </details>
 
@@ -3422,7 +3422,7 @@ _RENDER_LOG = feature_logger("Status render")
 # no data refs beyond `error`/`surface`) so it cannot itself fail. Keeps the
 # check updating with the correct status/title (both computed outside the
 # template) while surfacing the render error to reviewers.
-_DETAILS_FALLBACK_TEMPLATE = """> ⚠️ **Details unavailable** — the {{ surface }} status body failed to render. The task status above is still accurate.
+_DETAILS_FALLBACK_TEMPLATE = """> ⚠️ **Details unavailable**: the {{ surface }} status body failed to render. The task status above is still accurate.
 >
 > ```
 > {{ error }}
@@ -3434,7 +3434,7 @@ _DETAILS_FALLBACK_TEMPLATE = """> ⚠️ **Details unavailable** — the {{ surf
 # this one-line body is degraded. Deliberately terse — the summary is the first
 # thing reviewers read, so we don't dump a stack trace into it (the WARNING and
 # the details fallback carry the message).
-_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable — the {{ surface }} summary body failed to render (see task log)."""
+_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable: the {{ surface }} summary body failed to render (see task log)."""
 
 def _render_or_fallback(ctx, template, data, fallback_template, surface):
     """Shared try/warn/fallback for a status body. On render error, logs a
@@ -5106,7 +5106,7 @@ def _results_new(ctx, command, report_uploader = None):
             phase_id = phases.retry_phase_name(run_phase, index + 1)
             m["label"] = "Retrying bazel " + command + "... (attempt " + str(index + 1) + ")"
             phase_cli = "Retrying bazel " + command + " (attempt " + str(index + 1) + ")"
-            phase_desc = "Retry attempt — " + ("Run bazel tests" if command == "test" else "Build bazel targets")
+            phase_desc = "Retry attempt: " + ("Run bazel tests" if command == "test" else "Build bazel targets")
 
         ph.update(
             _pick_status(command, data, had_failure = False, terminal = False),

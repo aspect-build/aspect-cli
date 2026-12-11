@@ -163,7 +163,7 @@ def _display_warming(environment, ctx):
         # subsequent jobs the runner has already done real work, so a
         # missing cache isn't a warning.
         print("\t" + _status_marker("fail", ctx) +
-              " warming was unsuccessful — this first build will be cold")
+              " warming was unsuccessful, so this first build will be cold")
         url = _bootstrap_log_url(environment.runner)
         if url:
             print("\tSee bootstrap logs for more details:")

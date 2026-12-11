@@ -155,12 +155,12 @@ fn resolve_stdio(
     if capturing && (stderr.is_some() || !stdio.is_none()) {
         anyhow::bail!(
             "output captures the child's stderr itself, so it cannot be combined with \
-             stderr or stdio — pass stdout for the other stream"
+             stderr or stdio; pass stdout for the other stream"
         );
     }
     if let NoneOr::Other(s) = stdio {
         if stdout.is_some() || stderr.is_some() {
-            anyhow::bail!("stdio cannot be combined with stdout/stderr — pass one or the other");
+            anyhow::bail!("stdio cannot be combined with stdout/stderr; pass one or the other");
         }
         return Ok((
             build::writable_to_stdio(&s.stdout)?,

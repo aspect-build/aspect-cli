@@ -720,7 +720,7 @@ format = task(
         "severity": args.string(
             default = "auto",
             values = ["auto", "info", "warn", "fail"],
-            description = "Severity raised when the formatter modified files. 'info' exits 0 (status=passed). 'warn' exits 0 with status=warning — a non-fatal yellow signal in CI surfaces. 'fail' exits 1 with status=failed — the CI gate. 'auto' (default) resolves to 'fail' on a recognized CI host and 'info' off CI. The formatter binary's own non-zero exits surface as task failures regardless.",
+            description = "Severity raised when the formatter modified files. 'info' exits 0 (status=passed). 'warn' exits 0 with status=warning, a non-fatal yellow signal in CI surfaces. 'fail' exits 1 with status=failed, the CI gate. 'auto' (default) resolves to 'fail' on a recognized CI host and 'info' off CI. The formatter binary's own non-zero exits surface as task failures regardless.",
         ),
         "include_patterns": args.string_list(
             long = "include-pattern",
@@ -761,7 +761,7 @@ format = task(
         ),
         "formatter_args": args.string_list(
             long = "formatter-arg",
-            description = "Extra positional arguments forwarded to the formatter binary on every invocation, before the file list. Set this in a format alias's `defaults` to encode formatter-specific flags (e.g. `--check=false`, language toggles). Threaded through both the aspect-task spawn (`<formatter_target> <formatter_args> <files>`) and the vanilla-bazel alternate fix command (`bazel run <formatter_target> -- <formatter_args> <files>`). For tree-walk flags (e.g. buildifier's `-r .`) that should fire only when no positional files are passed to the formatter, use `formatter_args_for_tree_walk` instead — args set here always fire and would turn a per-file invocation into a whole-tree rewrite.",
+            description = "Extra positional arguments forwarded to the formatter binary on every invocation, before the file list. Set this in a format alias's `defaults` to encode formatter-specific flags (e.g. `--check=false`, language toggles). Threaded through both the aspect-task spawn (`<formatter_target> <formatter_args> <files>`) and the vanilla-bazel alternate fix command (`bazel run <formatter_target> -- <formatter_args> <files>`). For tree-walk flags (e.g. buildifier's `-r .`) that should fire only when no positional files are passed to the formatter, use `formatter_args_for_tree_walk` instead: args set here always fire and would turn a per-file invocation into a whole-tree rewrite.",
         ),
         "formatter_args_for_tree_walk": args.string_list(
             long = "formatter-arg-for-tree-walk",

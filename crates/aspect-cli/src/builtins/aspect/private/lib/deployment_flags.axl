@@ -267,7 +267,7 @@ def deployment_flag_args() -> dict:
                 "its remote cache and BES backend; add `exec` for remote execution (never " +
                 "implied), subtract with no-cache / no-bes / no-exec, or pass `none` to " +
                 "wire nothing. e.g. --remote=exec, --remote=exec,no-bes. The default, `auto`, " +
-                "is bare --remote on CI — where a build has no one to ask — and nothing off it, " +
+                "is bare --remote on CI, where a build has no one to ask, and nothing off it, " +
                 "and it declines silently where a named capability would be an error."
             ),
         ),

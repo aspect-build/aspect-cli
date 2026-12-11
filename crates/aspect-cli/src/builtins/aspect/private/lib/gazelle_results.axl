@@ -246,7 +246,7 @@ DETAILS_TEMPLATE = """{% if is_running %}
 > 🔄 Gazelle task in progress...
 
 {% elif gazelle_error %}
-> ❌ Gazelle exited with code {{ gazelle_error_code }} without producing a diff. This usually indicates a configuration error — check the task log.
+> ❌ Gazelle exited with code {{ gazelle_error_code }} without producing a diff. This usually indicates a configuration error; check the task log.
 
 {% elif apply_error %}
 > ❌ `git apply -p0` failed after generating the diff. This usually means the working tree changed during the run.
@@ -320,7 +320,7 @@ def _config_items(data):
         if scope == "changed":
             dirs_count = len(g.get("dirs", []) or [])
             if dirs_count > 0:
-                value = "%s — %s" % (scope, pluralize(dirs_count, "changed dir"))
+                value = "%s (%s)" % (scope, pluralize(dirs_count, "changed dir"))
         items.append({"key": "Scope", "value": value})
     if g.get("severity_resolved") == "warn":
         items.append({"key": "Severity", "value": "warn"})

@@ -338,16 +338,16 @@ def _classify_missing_credentials(ctx, profile = None):
         return _AUTH_KIND_EXPIRED, EXPIRED_LOGIN_REASON
     setup_url = CI_API_TOKEN_URL
     if ctx.std.env.var("GITHUB_ACTIONS"):
-        msg = "no Aspect credentials — use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
+        msg = "no Aspect credentials: use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
         kind = _AUTH_KIND_NO_CREDENTIALS
     elif ctx.std.env.var("BUILDKITE_AGENT_ACCESS_TOKEN"):
-        msg = "no Aspect credentials — set ASPECT_API_TOKEN in the job env or provision it as a Buildkite secret (https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets)"
+        msg = "no Aspect credentials: set ASPECT_API_TOKEN in the job env or provision it as a Buildkite secret (https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets)"
         kind = _AUTH_KIND_NO_CREDENTIALS
     elif ctx.std.env.var("CI"):
         msg = "no Aspect credentials — set ASPECT_API_TOKEN (an API token from the Aspect Web UI) in the job env"
         kind = _AUTH_KIND_NO_CREDENTIALS
     else:
-        msg = "not logged in — run `aspect auth login`"
+        msg = "not logged in: run `aspect auth login`"
         kind = _AUTH_KIND_NOT_LOGGED_IN
         setup_url = CLI_LOGIN_URL
     return kind, msg + ". Setup guide: " + setup_url
@@ -1694,7 +1694,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 auth_reason.get("reason", "unknown"),
             ))
         else:
-            warn(ctx.std, "%s — falling back to the GitHub PR Files API (consumes GitHub App API quota). To avoid this on future runs, ensure `origin/%s` is fetchable from the working tree (e.g. `fetch-depth: 2` in `actions/checkout`, or `git fetch origin <base>` on Buildkite / CircleCI)." % (
+            warn(ctx.std, "%s; falling back to the GitHub PR Files API (consumes GitHub App API quota). To avoid this on future runs, ensure `origin/%s` is fetchable from the working tree (e.g. `fetch-depth: 2` in `actions/checkout`, or `git fetch origin <base>` on Buildkite / CircleCI)." % (
                 _local_diff_exhausted_prefix(diff_base_source),
                 _remote_branch_of(base_ref) or base_ref,
             ))
@@ -1723,7 +1723,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                     # stale (post-rebase). `added`/`removed` +0/-0 are NOT
                     # flagged (legitimate empty-file changes).
                     if status == "modified" and additions == 0 and deletions == 0:
-                        suspects.append("%s — API says modified with +0/-0 (no line diff to operate on)" % filename)
+                        suspects.append("%s: API says modified with +0/-0 (no line diff to operate on)" % filename)
 
                     if line_level:
                         added_lines, hunk_lines = _parse_github_pr_patch(f.get("patch", "") or "")

@@ -116,9 +116,9 @@ _ORPHAN_NOTE = ("orphaned: the base's workspace directory no longer exists, e.g.
 
 # Every state a base can be in, in census and listing order.
 STATES = {
-    LIVE: _State(key = "live", label = "live", removable = False, heading = "live — workspace still exists"),
-    IDLE: _State(key = "idle", label = "idle", removable = True, heading = "idle — unused past the maximum idle time"),
-    ORPHAN: _State(key = "orphaned", label = "orphaned", removable = True, heading = "orphaned — workspace gone", note = _ORPHAN_NOTE),
+    LIVE: _State(key = "live", label = "live", removable = False, heading = "live: workspace still exists"),
+    IDLE: _State(key = "idle", label = "idle", removable = True, heading = "idle: unused past the maximum idle time"),
+    ORPHAN: _State(key = "orphaned", label = "orphaned", removable = True, heading = "orphaned: workspace gone", note = _ORPHAN_NOTE),
     GRACE: _State(
         key = "orphaned_within_grace",
         label = "orphaned within the grace period",
@@ -137,7 +137,7 @@ STATES = {
         key = "undetermined",
         label = "undetermined",
         removable = False,
-        heading = "undetermined — no workspace recorded in it",
+        heading = "undetermined: no workspace recorded in it",
         note = ("undetermined: nothing in the base names its workspace, so it cannot be orphaned.\n" +
                 "{max_idle}, or now with `{gc} <hash>`."),
     ),
@@ -325,7 +325,7 @@ def _resolve_root(ctx: TaskContext, explicit: str) -> tuple:
         return (root, None)
     return (root, TaskConclusion(
         exit_code = 1,
-        message = "no Bazel output user root at " + root + " — pass --output-user-root to point at one",
+        message = "no Bazel output user root at " + root + "; pass --output-user-root to point at one",
     ))
 
 def _output_user_root_arg():

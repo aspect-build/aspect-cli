@@ -48,7 +48,7 @@ def _fetch_text(ctx: TaskContext, url: str) -> str | None:
     """GET a text file. Returns the body, or None after reporting failure."""
     response = ctx.http().get(url = url, headers = _http_headers()).block()
     if response.status == 404:
-        error(ctx.std, "Not found at %s — does this version ship the wrapper? Try a newer --version." % url)
+        error(ctx.std, "Not found at %s. Does this version ship the wrapper? Try a newer --version." % url)
         return None
     if response.status != 200:
         error(ctx.std, "Download failed (HTTP %d): %s" % (response.status, url))
@@ -69,7 +69,7 @@ def _print_shell_instructions(ctx: TaskContext) -> None:
             shells = [detected]
 
     print("")
-    print("Shell setup (optional — the wrapper works without it):")
+    print("Shell setup (optional; the wrapper works without it):")
     for shell in shells:
         print("")
         print(shell_snippet(shell))

@@ -135,7 +135,7 @@ def _new(environment, retry_predicate = default_retry):
             ctx,
             "bazel#23880-style sandbox poisoning detected and could not be " +
             "cleaned (entries that survived removal: " + remaining + "). Not " +
-            "retrying — every further Bazel invocation on this output base " +
+            "retrying: every further Bazel invocation on this output base " +
             "would crash the same way.",
         )
 

@@ -34,7 +34,7 @@ Three surface constraints decide its shape:
 # this context, which is why it is inline here rather than linked.
 _FAILURES_MACRO = """{% macro failures(rows) %}
 {%- for t in rows %}
-**`{{ t.label }}`** — {{ t.snippet_verb }}{% if t.kind %} ({{ t.kind }}){% endif %}
+**`{{ t.label }}`**: {{ t.snippet_verb }}{% if t.kind %} ({{ t.kind }}){% endif %}
 {%- if t.snippet %}
 {{ t.snippet_fence }}text
 {% if t.snippet_trunc_head %}…
@@ -79,7 +79,7 @@ _DOWNLOAD = """{% if artifacts_browse_url or artifact_links %}### Download
 # Attribution only; the operator's own links are on the summary.
 _FOOTER = """<sub>Install `aspect`: [aspect.build/go/install](https://aspect.build/go/install) · Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %}</sub>"""
 
-_ABORT_NOTICE = """{% if aborted %}> ⚠️ **Task aborted**{% if abort_reason %} — {{ abort_reason }}{% endif %}
+_ABORT_NOTICE = """{% if aborted %}> ⚠️ **Task aborted**{% if abort_reason %}: {{ abort_reason }}{% endif %}
 
 {% endif %}"""
 
@@ -129,15 +129,15 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 {{ failures(build_failures_snippets) }}{{ failures(failed_tests_snippets) }}{{ failures(timeout_tests_snippets) }}
 {% endif %}{% if build_failures and not build_failures_snippets %}### Failed to build
 
-{% for t in build_failures %}- `{{ t.label }}`{% if t.mnemonic %} — {{ t.mnemonic }}{% endif %}
+{% for t in build_failures %}- `{{ t.label }}`{% if t.mnemonic %} ({{ t.mnemonic }}){% endif %}
 {% endfor %}
 {% endif %}{% if failed_tests and not failed_tests_snippets %}### Failed tests
 
-{% for t in failed_tests %}- `{{ t.label }}`{% if t.duration %} — {{ t.duration }}{% endif %}
+{% for t in failed_tests %}- `{{ t.label }}`{% if t.duration %} ({{ t.duration }}){% endif %}
 {% endfor %}
 {% endif %}{% if timeout_tests and not timeout_tests_snippets %}### Timed out
 
-{% for t in timeout_tests %}- `{{ t.label }}`{% if t.duration %} — after {{ t.duration }}{% endif %}
+{% for t in timeout_tests %}- `{{ t.label }}`{% if t.duration %} (after {{ t.duration }}){% endif %}
 {% endfor %}
 {% endif %}{% if build_failures_overflow_note %}{{ build_failures_overflow_note }}
 
@@ -163,13 +163,13 @@ _LINT_DETAILS = _ABORT_NOTICE + _FAILURE_NOTICE + """{% if build_failed %}> ⚠�
 
 {% endif %}""" + _COMMANDS + """{% for group in groups %}{% if group.severity == "error" %}### {{ group.icon }} {{ group.count }} {{ group.label }}
 
-{% for row in group.rows %}- {{ row.anchor }}{% if row.rule_display %} · `{{ row.rule_display }}`{% endif %}{% if row.message %} — {{ row.message }}{% endif %}{% if row.comment_url %} · [comment]({{ row.comment_url }}){% endif %}
+{% for row in group.rows %}- {{ row.anchor }}{% if row.rule_display %} · `{{ row.rule_display }}`{% endif %}{% if row.message %}: {{ row.message }}{% endif %}{% if row.comment_url %} · [comment]({{ row.comment_url }}){% endif %}
 {% endfor %}{% if group.overflow %}
 _… {{ group.overflow }} more {{ group.overflow_label }} not shown._
 {% endif %}
 {% endif %}{% endfor %}{% if nonblocking_summary %}<details><summary>{{ nonblocking_summary }}</summary>
 
-{% for group in groups %}{% if group.severity != "error" %}{% for row in group.rows %}- {{ row.anchor }}{% if row.rule_display %} · `{{ row.rule_display }}`{% endif %}{% if row.message %} — {{ row.message }}{% endif %}
+{% for group in groups %}{% if group.severity != "error" %}{% for row in group.rows %}- {{ row.anchor }}{% if row.rule_display %} · `{{ row.rule_display }}`{% endif %}{% if row.message %}: {{ row.message }}{% endif %}
 {% endfor %}{% endif %}{% endfor %}
 </details>
 
@@ -179,7 +179,7 @@ _… {{ group.overflow }} more {{ group.overflow_label }} not shown._
 {% endfor %}
 {% endif %}{% if linter_summaries or clean_linters %}### Linters ({{ linters_count }})
 
-{% for l in linter_summaries %}- **{{ l.tool }}** — {{ l.summary }}
+{% for l in linter_summaries %}- **{{ l.tool }}**: {{ l.summary }}
 {% endfor %}{% if clean_linters %}
 No findings from {% for t in clean_linters %}**{{ t }}**{% if not loop.last %}, {% endif %}{% endfor %}.
 {% endif %}
@@ -192,7 +192,7 @@ _FILES_DETAILS = _ABORT_NOTICE + _FAILURE_NOTICE + """{% if formatter_error %}> 
 
 {% endif %}{% if gazelle_error %}> ⚠️ Gazelle failed{% if gazelle_error_code %} (exit {{ gazelle_error_code }}){% endif %}.
 
-{% endif %}{% if apply_error %}> ⚠️ Applying the fix failed{% if apply_error_msg %} — {{ apply_error_msg }}{% endif %}.
+{% endif %}{% if apply_error %}> ⚠️ Applying the fix failed{% if apply_error_msg %}: {{ apply_error_msg }}{% endif %}.
 
 {% endif %}{% if no_git %}> ⚠️ No Git repository, so no file set could be determined.
 
@@ -229,7 +229,7 @@ _… {{ overflow }} more not shown._
 # per-target results are the body rather than a summary of it.
 _DELIVERY_DETAILS = _ABORT_NOTICE + """{% for group in groups %}{% if group.outcome == "fail" or group.outcome == "warn" %}### {{ group.icon }} {{ group.count }} {{ group.heading }}
 
-{% for r in group.entries %}- `{{ r.label }}`{% if r.message %} — {{ r.message }}{% endif %}
+{% for r in group.entries %}- `{{ r.label }}`{% if r.message %}: {{ r.message }}{% endif %}
 {% endfor %}{% if group.overflow %}
 _… {{ group.overflow }} more not shown._
 {% endif %}
@@ -249,9 +249,9 @@ _WARMING_DETAILS = _ABORT_NOTICE + """{% if is_running %}Warming in progress…
 
 {% endif %}{% if build_failed %}> ⚠️ Populating the caches failed.
 
-{% endif %}{% if archive_skipped_reason %}Caches populated; archive skipped — {{ archive_skipped_reason }}.
+{% endif %}{% if archive_skipped_reason %}Caches populated; archive skipped: {{ archive_skipped_reason }}.
 
-{% endif %}{% if archive_error %}> ⚠️ Uploading the warming archive failed — {{ archive_error }}.
+{% endif %}{% if archive_error %}> ⚠️ Uploading the warming archive failed: {{ archive_error }}.
 
 {% endif %}""" + _DOWNLOAD + _FOOTER
 

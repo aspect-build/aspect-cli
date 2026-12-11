@@ -410,7 +410,7 @@ DeliveryTrait = trait(
             "Hook called once at end-of-task with the full manifest dict " +
             "(after the on-disk file has been written and the artifact " +
             "uploaded, if enabled). Also fires on early-exit paths " +
-            "(validation failures, build failures) — inspect " +
+            "(validation failures, build failures); inspect " +
             "manifest['counts'] to distinguish a real delivery run from " +
             "a startup error."
         ),
@@ -423,7 +423,7 @@ DeliveryTrait = trait(
             "the path given by `--manifest-file`. Only fires when " +
             "`--manifest-file` is set. Default (hook unset, or hook returns " +
             "None) is pretty-printed JSON via `json.encode(manifest, indent = 2)`. " +
-            "Override to ship YAML / CSV / Mustache / a custom shape — the " +
+            "Override to ship YAML / CSV / Mustache / a custom shape: the " +
             "hook may call `ctx.template.jinja2(template, data = manifest)` " +
             "or any other renderer. Must return a string or None. " +
             "Independent of `upload_manifest`: the on-disk file and the CI " +
@@ -472,7 +472,7 @@ def _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_u
         if storage:
             print("  {}: {}".format(ansi.style("Storage", ansi.STRONG, color), storage))
     else:
-        print("  {}: (untracked — --track-state=false)".format(ansi.style("State", ansi.STRONG, color)))
+        print("  {}: (untracked, --track-state=false)".format(ansi.style("State", ansi.STRONG, color)))
     print("  {}: {}".format(ansi.style("Host", ansi.STRONG, color), ci_host))
     print("  {}: {}".format(ansi.style("Commit", ansi.STRONG, color), commit_sha))
     print("  {}: {} (set by {})".format(ansi.style("Prefix", ansi.STRONG, color), prefix, prefix_source))
@@ -789,8 +789,8 @@ def _report_blocking_culprits(ctx, culprits: dict, count: int, failing: bool):
         else:
             lines.append("  - " + label)
     body = (
-        "Could not compute a change-detection digest for {} because they — or an action they " +
-        "depend on — cannot be cached. Change detection needs a cache entry to tell whether a " +
+        "Could not compute a change-detection digest for {} because they, or an action they " +
+        "depend on, cannot be cached. Change detection needs a cache entry to tell whether a " +
         "target changed, so these targets cannot be delivered. Uncacheable action(s):\n" +
         "\n".join(lines) + "\n" +
         "Resolve this by making the action cacheable, or by tagging it \"no-remote\" (or \"local\") " +
@@ -950,7 +950,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
                 data = data,
                 phase = phases.Phase(
                     name = phases.retry_phase_name("build", attempt + 1),
-                    description = "Retry attempt — Build delivery targets",
+                    description = "Retry attempt: Build delivery targets",
                     emoji = "🔨",
                     expanded = True,
                     retry_of = "build",
@@ -2500,7 +2500,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "query": args.string(
             default = "",
-            description = "Bazel query expression to select candidate delivery targets (takes precedence over positional targets). Candidates are only delivered when change detection finds them new for the --task:name[:--salt] prefix — this does not force re-delivery. Targets tagged `manual` ARE included if they match the query expression (e.g. `attr(tags, scheduled_deliverable, //...)` resolves manual-tagged targets); the `manual` tag only excludes from wildcard target patterns like `//...:all`, not from attribute-filtered queries.",
+            description = "Bazel query expression to select candidate delivery targets (takes precedence over positional targets). Candidates are only delivered when change detection finds them new for the --task:name[:--salt] prefix; this does not force re-delivery. Targets tagged `manual` ARE included if they match the query expression (e.g. `attr(tags, scheduled_deliverable, //...)` resolves manual-tagged targets); the `manual` tag only excludes from wildcard target patterns like `//...:all`, not from attribute-filtered queries.",
         ),
         "limit": args.int(
             default = 0,
@@ -2537,18 +2537,18 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         "force_targets": args.string_list(
             long = "force-target",
             default = [],
-            description = "Re-deliver these targets even if their skip policy finds their digest already delivered. Use as a break-glass override when a previous delivery needs to be repeated. Each label must already be in the resolved delivery set (from --query or positional args) — force-target only flips the change-detection skip, it does not add labels; an unmatched label hard-fails at startup so typos are caught early. The ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS env var (whitespace-separated labels) is merged in addition to this flag — convenient for CI parameter fields that don't easily template into a flag.",
+            description = "Re-deliver these targets even if their skip policy finds their digest already delivered. Use as a break-glass override when a previous delivery needs to be repeated. Each label must already be in the resolved delivery set (from --query or positional args): force-target only flips the change-detection skip, it does not add labels; an unmatched label hard-fails at startup so typos are caught early. The ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS env var (whitespace-separated labels) is merged in addition to this flag, which is convenient for CI parameter fields that don't easily template into a flag.",
         ),
         "mode": args.string(
             default = "selective",
             values = ["selective", "always"],
-            description = "Delivery model. 'selective' (default): only run candidates that haven't already been delivered for this --task:name[:--salt] prefix (uses change detection). 'always': skip change detection entirely and run every resolved target — closest analogue to legacy always-deliver behavior. Combine with --dry-run for a preview and/or --track-state=false for a run without delivery state.",
+            description = "Delivery model. 'selective' (default): only run candidates that haven't already been delivered for this --task:name[:--salt] prefix (uses change detection). 'always': skip change detection entirely and run every resolved target, the closest analogue to legacy always-deliver behavior. Combine with --dry-run for a preview and/or --track-state=false for a run without delivery state.",
         ),
         "dry_run": args.string(
             default = DRY_RUN_OFF,
             values = [DRY_RUN_OFF, DRY_RUN_ON, DRY_RUN_BUILD],
             bare = DRY_RUN_ON,
-            description = "Resolve delivery state and print what would be delivered without running any targets. `false` (the default) delivers. `true` — which bare --dry-run means — previews: it combines with both modes (--mode=selective --dry-run previews change-detection data; --mode=always --dry-run lists every resolved target as a delivery candidate) and skips the final delivery build (phase 3) along with the dispatch, since that build exists only to put the pending targets' runfiles on disk for a dispatch that never happens — so a preview neither stamps nor materializes release artifacts. `build` previews and runs that build anyway, for the preview that needs what only it produces: the per-target on-disk paths in the manifest (entrypoint_path, runfiles_dir, runfiles_workspace_dir, default_outputs — all empty under `true`) and the 'never built' / 'not runnable' checks that run as each target completes.",
+            description = "Resolve delivery state and print what would be delivered without running any targets. `false` (the default) delivers. `true` (which bare --dry-run means) previews: it combines with both modes (--mode=selective --dry-run previews change-detection data; --mode=always --dry-run lists every resolved target as a delivery candidate) and skips the final delivery build (phase 3) along with the dispatch, since that build exists only to put the pending targets' runfiles on disk for a dispatch that never happens, so a preview neither stamps nor materializes release artifacts. `build` previews and runs that build anyway, for the preview that needs what only it produces: the per-target on-disk paths in the manifest (entrypoint_path, runfiles_dir, runfiles_workspace_dir, default_outputs, all empty under `true`) and the 'never built' / 'not runnable' checks that run as each target completes.",
         ),
         "track_state": args.boolean(
             default = True,
@@ -2564,13 +2564,13 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "warn_unresolved_digest": args.boolean(
             default = False,
-            description = "Downgrade a delivery target whose change-detection digest could not be resolved from a hard failure (exit 1) to a warning. By default such a target fails the task: an unresolvable digest means an uncacheable action (typically a non-hermetic genrule — e.g. one that shells out to `git` — or a stamped action, on the target itself or a shared upstream dependency) could not be read from the remote cache while computing digests, so change detection could not run and the target would be silently NOT delivered. The failure names the offending target(s) and how to fix them (make them deterministic/cacheable, or tag them `no-remote` / `local`). Set this flag if your repo knowingly ships such actions and prefers a warning over a red build.",
+            description = "Downgrade a delivery target whose change-detection digest could not be resolved from a hard failure (exit 1) to a warning. By default such a target fails the task: an unresolvable digest means an uncacheable action (typically a non-hermetic genrule such as one that shells out to `git`, or a stamped action, on the target itself or a shared upstream dependency) could not be read from the remote cache while computing digests, so change detection could not run and the target would be silently NOT delivered. The failure names the offending target(s) and how to fix them (make them deterministic/cacheable, or tag them `no-remote` / `local`). Set this flag if your repo knowingly ships such actions and prefers a warning over a red build.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",
             values = ["auto", "true", "false"],
             long = "upload-grpc-log",
-            description = "Whether to upload the phase-2 Bazel gRPC log (--remote_grpc_log) as a CI artifact for debugging change-detection digests. 'auto' (default) uploads only when one or more digests could not be hashed. 'true' always uploads it; 'false' never does. (When phase 2 produces no gRPC log at all, there is nothing to upload regardless of this flag — the captured stderr is uploaded instead.) The checksum phase logs only GetActionResult/FindMissingBlobs lookups (digests + statuses) — no command lines or action env — but the gRPC call metadata can carry the remote-cache auth token, so the artifact is gated. Requires the Artifact Upload feature and a recognized CI host; no-op otherwise. Per-phase stderr logs are always uploaded on failure regardless of this flag.",
+            description = "Whether to upload the phase-2 Bazel gRPC log (--remote_grpc_log) as a CI artifact for debugging change-detection digests. 'auto' (default) uploads only when one or more digests could not be hashed. 'true' always uploads it; 'false' never does. (When phase 2 produces no gRPC log at all, there is nothing to upload regardless of this flag; the captured stderr is uploaded instead.) The checksum phase logs only GetActionResult/FindMissingBlobs lookups (digests + statuses), with no command lines or action env, but the gRPC call metadata can carry the remote-cache auth token, so the artifact is gated. Requires the Artifact Upload feature and a recognized CI host; no-op otherwise. Per-phase stderr logs are always uploaded on failure regardless of this flag.",
         ),
         "manifest_file": args.string(
             default = "",
@@ -2583,7 +2583,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
             description = "Bazel target labels to deliver.",
         ),
     } | bazel_flags.passthrough_args(
-        post_note = " A forwarded flag applies to every build phase, change detection included — so one that adds non-determinism to release artifacts (--stamp, --workspace_status_command) belongs in --release-bazel-flag instead.",
+        post_note = " A forwarded flag applies to every build phase, change detection included, so one that adds non-determinism to release artifacts (--stamp, --workspace_status_command) belongs in --release-bazel-flag instead.",
     ) | bazel_announce.args("the delivery build phases") | bes_args(),
     implementation = _delivery_impl,
 )
