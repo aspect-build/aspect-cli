@@ -238,9 +238,9 @@ def _github_status_checks(ctx: FeatureContext):
     if mode == "local-only" and is_ci:
         return
 
-    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, lifecycle, template_config, metadata_keys)))
 
-def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+def _start_for_task(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
     """This task's check-run handler, or None when the run can't post one.
     Runs at the task's first phase update (`on_first_update`)."""
     if github.bail_if_not_public_github(ctx.std, _LOG, "Skipping check-run creation."):

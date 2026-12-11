@@ -1,16 +1,22 @@
 """Tests for when the status surfaces (GitHub status checks and PR comments,
-GitLab commit statuses and MR notes, Buildkite annotations) set up.
+GitLab commit statuses and MR notes, Buildkite annotations), the lint
+comment features and Buildkite artifact uploads speak.
 
-Every task runs every enabled feature, but a surface checks its host only at
-the task's first phase update. Each case runs the CLI in a scratch workspace
-on a Buildkite host whose `PATH` has no `buildkite-agent`, with
-`ASPECT_VCS_URL` naming a GitHub Enterprise host and no token for it:
+Every task runs every enabled feature, but these check their host only once
+a task reports: the status surfaces at its first phase update, the lint
+comment features at lint start, uploads at the first upload. Each case runs
+`aspect settings get`, which reports nothing and must print nothing from
+them, and a probe task that reports a phase, starts lint and uploads twice,
+which must print each one's notice. Every case has no credentials, and a
+`PATH` of links to a few tools, without `buildkite-agent`:
 
-  * `aspect settings get`, which reports no phase, passes and prints nothing
-    from any surface;
-  * a task that reports a phase passes, with the Buildkite annotations
-    warning that `buildkite-agent` is missing and the GitHub status checks
-    notice about the Enterprise host.
+  * Buildkite, with an agent token and an Enterprise `ASPECT_VCS_URL`: the
+    status-check notice, the annotations warning, and the upload warning
+    once for both uploads.
+  * A CircleCI PR build on GitHub Enterprise: the status-check, PR comment
+    and lint review comment notices.
+  * A GitLab MR pipeline: the commit status, MR note and lint comment
+    authentication warnings.
 
 Run with:
   aspect dev test-status-surface-startup
@@ -24,43 +30,100 @@ def config(ctx):
 """
 
 _PROBE = """
-load("@aspect//traits.axl", "Phases", "TaskUpdate")
+load("@aspect//private/lib/artifacts.axl", "artifacts")
+load("@aspect//traits.axl", "LintStartInfo", "LintTrait", "Phases", "TaskUpdate")
 
 def _impl(ctx):
     for handler in ctx.traits[Phases].task_update:
-        handler(ctx, TaskUpdate(kind = "bazel_results", status = "running"))
+        handler(ctx, TaskUpdate(kind = "lint_results", status = "running"))
+    for hook in ctx.traits[LintTrait].lint_start:
+        hook(ctx, LintStartInfo(changed_files = [], scoped = False))
+    for name in ["one.json", "two.json"]:
+        artifacts.upload(ctx, "probe", name, "{}")
     return 0
 
-probe = task(kind = "probe", summary = "Report one phase update.", implementation = _impl)
+probe = task(kind = "probe", summary = "Report a phase, start lint and upload.", implementation = _impl)
 """
 
 # Removed from the child's environment, so the host running the suite can't
 # lend it a CI identity or credentials.
-_STRIPPED_PREFIXES = ["ASPECT_GITHUB_", "ASPECT_GITLAB_", "BUILDKITE", "CI", "CIRCLE", "GITHUB_", "GITLAB_"]
+_STRIPPED_PREFIXES = ["ASPECT_API_", "ASPECT_GITHUB_", "ASPECT_GITLAB_", "ASPECT_VCS_URL", "BUILDKITE", "CI", "CIRCLE", "GITHUB_", "GITLAB_"]
 
-_GHSC_NOTICE = "Skipping check-run creation."
-_BK_WARNING = "`buildkite-agent` is not on PATH; skipping."
+# The tools the child may run, linked into its own `PATH`.
+_TOOLS = ["cat", "cp", "date", "git", "ln", "mktemp", "rm", "sh", "uname"]
+
+_GHES = "https://ghes.example.mil"
+
+_CASES = [
+    struct(
+        label = "Buildkite",
+        env = {
+            "ASPECT_VCS_URL": _GHES + "/fixture/repo",
+            "BUILDKITE": "true",
+            "BUILDKITE_AGENT_ACCESS_TOKEN": "fixture",
+        },
+        notices = {
+            "status-check notice": "Skipping check-run creation.",
+            "annotations warning": "Buildkite annotations: `buildkite-agent` is not on PATH; skipping.",
+            "upload warning": "Skipping artifact uploads: `buildkite-agent` is not on PATH.",
+        },
+    ),
+    struct(
+        label = "CircleCI PR on GitHub Enterprise",
+        env = {
+            "ASPECT_VCS_URL": _GHES + "/fixture/repo",
+            "CIRCLECI": "true",
+            "CIRCLE_JOB": "build",
+            "CIRCLE_PROJECT_REPONAME": "repo",
+            "CIRCLE_PULL_REQUEST": _GHES + "/fixture/repo/pull/1",
+            "CIRCLE_SHA1": "head",
+            "CIRCLE_WORKFLOW_ID": "wf-1",
+            "GITHUB_REPOSITORY": "fixture/repo",
+            "GITHUB_SERVER_URL": _GHES,
+        },
+        notices = {
+            "status-check notice": "Skipping check-run creation.",
+            "PR comment notice": "Skipping PR comment.",
+            "lint review comment notice": "Skipping PR review comments.",
+        },
+    ),
+    struct(
+        label = "GitLab MR",
+        env = {
+            "GITLAB_CI": "true",
+            "CI_MERGE_REQUEST_IID": "1",
+            "CI_PROJECT_PATH": "fixture/repo",
+            "CI_COMMIT_SHA": "head",
+        },
+        notices = {
+            "commit status warning": "GitLab commit statuses: Authentication failed",
+            "MR note warning": "GitLab status comments: Authentication failed",
+            "lint comment warning": "GitLab lint comments: Authentication failed",
+        },
+    ),
+]
 
 def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _path_without_agent(ctx):
-    dirs = (ctx.std.env.var("PATH") or "").split(":")
-    return ":".join([d for d in dirs if d and not ctx.std.fs.exists(d + "/buildkite-agent")])
+def _tool_path(ctx, root):
+    """A `PATH` directory under `root` linking `_TOOLS`, so the child can't
+    find `buildkite-agent` wherever the host keeps it."""
+    bin = root + "/bin"
+    ctx.std.fs.create_dir_all(bin)
+    for tool in _TOOLS:
+        found = ctx.std.process.which(tool)
+        if found:
+            ctx.std.process.command("ln").args(["-s", found, bin + "/" + tool]).spawn().wait()
+    return bin
 
-def _run(ctx, root, args):
+def _run(ctx, root, bin, env, args):
     cmd = ctx.std.process.command(ctx.std.env.current_exe()).args(args).current_dir(root)
     for name, _ in ctx.std.env.vars():
         if any([name.startswith(p) for p in _STRIPPED_PREFIXES]):
             cmd = cmd.env(name, None)
-    for name, value in {
-        "ASPECT_VCS_URL": "https://ghes.example.mil/fixture/repo",
-        "BUILDKITE": "true",
-        "CI": "true",
-        "HOME": root,
-        "PATH": _path_without_agent(ctx),
-    }.items():
+    for name, value in ({"CI": "true", "HOME": root, "PATH": bin} | env).items():
         cmd = cmd.env(name, value)
     output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
     text = output.stdout + output.stderr
@@ -75,16 +138,16 @@ def _test_impl(ctx):
     ctx.std.fs.write(root + "/MODULE.aspect", "")
     ctx.std.fs.write(root + "/.aspect/config.axl", _CONFIG)
     ctx.std.fs.write(root + "/.aspect/probe.axl", _PROBE)
+    bin = _tool_path(ctx, root)
 
-    out = _run(ctx, root, ["settings", "get", "theme"])
-    _eq("settings get - no status-check notice", _GHSC_NOTICE in out, False)
-    _eq("settings get - no Buildkite warning", _BK_WARNING in out, False)
+    for case in _CASES:
+        quiet = _run(ctx, root, bin, case.env, ["settings", "get", "theme"])
+        reported = _run(ctx, root, bin, case.env, ["probe"])
+        for what, notice in case.notices.items():
+            _eq("%s, settings get - no %s" % (case.label, what), notice in quiet, False)
+            _eq("%s, reporting task - %s once" % (case.label, what), reported.count(notice), 1)
 
-    out = _run(ctx, root, ["probe"])
-    _eq("reporting task - status-check notice", _GHSC_NOTICE in out, True)
-    _eq("reporting task - Buildkite warning", _BK_WARNING in out, True)
-
-    print("status surface startup: OK")
+    print("status surface startup: OK (%d hosts)" % len(_CASES))
     return 0
 
 status_surface_startup_tests = task(

@@ -498,7 +498,8 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
             text("TERM").as_deref(),
         ))
     };
-    let ci = crate::ci::renders_ansi(|name| text(name).is_some()) || inputs.vars.contains_key("CI");
+    let ci = crate::ci::renders_ansi(|name| text(name).is_some())
+        || crate::ci::ci_value_marks_ci(inputs.vars.get("CI"));
     let hyperlinks = aspect_theme::hyperlinks(|name| text(name), ci);
     if !inputs.color.stdout && !inputs.color.stderr {
         let palette = match text("NO_COLOR") {
@@ -758,8 +759,9 @@ const ANSWERING_TERMINALS: [&str; 7] = [
 /// The CI hosts whose log viewer is known to be dark.
 const DARK_CI: [&str; 2] = ["GITHUB_ACTIONS", "BUILDKITE"];
 
-/// Where the viewer is not at this machine: another CI host, or SSH.
-const REMOTE: [&str; 5] = ["CI", "CIRCLECI", "GITLAB_CI", "SSH_CONNECTION", "SSH_TTY"];
+/// Where the viewer is not at this machine: another CI host, or SSH. The
+/// generic `CI` says so too, by [`crate::ci::ci_value_marks_ci`].
+const REMOTE: [&str; 4] = ["CIRCLECI", "GITLAB_CI", "SSH_CONNECTION", "SSH_TTY"];
 
 /// Whether a plain run asks its terminal's background: a terminal known to
 /// answer at once ([`ANSWERING_TERMINALS`], or kitty by its
@@ -786,6 +788,7 @@ fn asks_terminal(inputs: &Inputs, ttys: [bool; 3], bridged: bool, screen: bool) 
         && !screen
         && !inputs.coding_agent
         && !inputs.text("TERM").is_some_and(|t| t.starts_with("eterm"))
+        && !crate::ci::ci_value_marks_ci(inputs.text("CI"))
         && DARK_CI
             .iter()
             .chain(&REMOTE)
@@ -827,7 +830,7 @@ pub fn seen(
     if let Some(bg) = learnt {
         return Seen::Known(bg);
     }
-    if REMOTE.iter().any(|name| var(name).is_some()) {
+    if REMOTE.iter().any(|name| var(name).is_some()) || crate::ci::ci_value_marks_ci(var("CI")) {
         return Seen::Unknown;
     }
     match system() {
@@ -1713,6 +1716,13 @@ mod background_tests {
             let text = |name: &str| (name == var).then(|| "1".to_string());
             assert_eq!(seen(&text, None, never), Seen::Unknown, "{var}");
         }
+        let ci_zero = |name: &str| (name == "CI").then(|| "0".to_string());
+        let light = || Some(Appearance::Light);
+        assert_eq!(
+            seen(&ci_zero, None, light),
+            Seen::System(Appearance::Light),
+            "CI=0"
+        );
     }
 
     /// `--color=yes` into a pipe: the run's theme writes nothing, so the

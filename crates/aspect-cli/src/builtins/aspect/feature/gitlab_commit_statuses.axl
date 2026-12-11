@@ -217,9 +217,9 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
 
     # "always" falls through.
 
-    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, lifecycle, template_config, metadata_keys)))
 
-def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+def _start_for_task(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
     """This task's commit-status handler, or None when the run has no MR to
     post to. Runs at the task's first phase update (`on_first_update`)."""
     mr, reason = detect_gitlab_mr(ctx.std)

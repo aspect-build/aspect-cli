@@ -339,9 +339,9 @@ def _buildkite_annotations(ctx: FeatureContext):
 
     # mode == "always" falls through
 
-    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, lifecycle, template_config, metadata_keys)))
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, lifecycle, template_config, metadata_keys)))
 
-def _setup(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
+def _start_for_task(ctx: FeatureContext, lifecycle, template_config, metadata_keys):
     """This task's annotation handler, or None when `buildkite-agent` is
     missing or fails its probe, with a warning: a step can run without the
     agent binary (a docker step that doesn't mount it). Runs at the task's

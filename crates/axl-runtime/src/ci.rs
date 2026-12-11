@@ -6,7 +6,7 @@
 //! [`renders_ansi`], and the console's Buildkite log sections and GitHub
 //! Actions log groups ask [`buildkite_from`] and [`github_actions_from`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 /// Environment variables whose presence marks a recognized CI host.
@@ -31,14 +31,20 @@ pub fn on_recognized_ci() -> bool {
 pub(crate) fn is_ci_from(var: impl Fn(&str) -> Option<OsString>) -> bool {
     CI_MARKERS.iter().any(|name| match var(name) {
         None => false,
-        Some(value) => *name != "CI" || !says_not_ci(&value),
+        Some(_) if *name == "CI" => ci_value_marks_ci(var(name)),
+        Some(_) => true,
     })
 }
 
-/// Whether a `CI` value says the run is not on CI: `false` or `0`, case
-/// ignored.
-fn says_not_ci(value: &OsString) -> bool {
-    value.eq_ignore_ascii_case("false") || value == "0"
+/// Whether a value of the generic `CI` variable marks a CI run: set, and not
+/// `false` or `0` (case ignored). The one rule for `CI` in every crate on this
+/// one. An empty value counts here; a caller that ignores empty variables
+/// filters them out first.
+pub fn ci_value_marks_ci(value: Option<impl AsRef<OsStr>>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.as_ref();
+        !(v.eq_ignore_ascii_case("false") || v == "0")
+    })
 }
 
 /// CI hosts whose log viewer renders ANSI color although the job writes to a

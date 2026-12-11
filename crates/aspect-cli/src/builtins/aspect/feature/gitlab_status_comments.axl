@@ -154,9 +154,9 @@ def _gitlab_status_comments(ctx: FeatureContext):
     if mode == "local-only" and is_ci:
         return
 
-    lifecycle.task_update.append(on_first_update(lambda: _setup(ctx, body_template, status_badges)))
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, body_template, status_badges)))
 
-def _setup(ctx: FeatureContext, body_template, status_badges):
+def _start_for_task(ctx: FeatureContext, body_template, status_badges):
     """This task's MR-note handler, or None when the run has no MR to post
     to. Runs at the task's first phase update (`on_first_update`)."""
     mr, reason = detect_gitlab_mr(ctx.std)

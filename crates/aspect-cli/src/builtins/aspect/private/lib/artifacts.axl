@@ -128,6 +128,8 @@ def _upload_file(ctx, kind, name, path):
         return ""
     full_name = artifact_name(detect_ci(ctx.std.env), ctx.task.kind, ctx.task.name, name)
     result = uploader.upload_file(ctx, path, full_name)
+    if result.get("skipped"):
+        return ""
     if not result["success"]:
         for err in result.get("errors") or ["unknown error"]:
             warn(ctx.std, "Artifact upload (%s) failed: %s" % (name, err))
@@ -425,6 +427,21 @@ def _upload_group_per_file(ctx, provider, group, entries, name):
 
 # Provider factory — pick the right strategy + auth check per CI host
 
+# Set once the missing-`buildkite-agent` warning has printed, so a run with
+# several uploads warns once.
+_BUILDKITE_AGENT_WARNED_ENV = "ASPECT_BUILDKITE_AGENT_MISSING_WARNED"
+
+def _buildkite_agent_missing(ctx) -> bool:
+    """Whether `buildkite-agent` is missing from PATH, as on a docker step
+    that doesn't mount it, warning the first time in this process: Buildkite
+    uploads go through it."""
+    if ctx.std.process.which("buildkite-agent") != None:
+        return False
+    if not ctx.std.env.var(_BUILDKITE_AGENT_WARNED_ENV):
+        ctx.std.env.set_var(_BUILDKITE_AGENT_WARNED_ENV, "1")
+        warn(ctx.std, "Skipping artifact uploads: `buildkite-agent` is not on PATH.")
+    return True
+
 def _info_skip_no_ci_host(ctx, name):
     """Print the artifact-upload skip message, but only when on CI —
     locally uploads aren't expected, so the message would be noise.
@@ -436,7 +453,9 @@ def _info_skip_no_ci_host(ctx, name):
 
 def _create_uploader(env):
     """Per-CI uploader struct, or None off a recognized CI host. Each
-    method takes the task ctx first (file/HTTP/process APIs). Internal —
+    method takes the task ctx first (file/HTTP/process APIs). On Buildkite
+    without `buildkite-agent` (`_buildkite_agent_missing`), `upload_file`
+    returns `skipped` and `upload_log_group` uploads nothing. Internal —
     producers should call `artifacts.upload`/`upload_file`."""
     ci = detect_ci(env)
     if ci == "github":
@@ -458,6 +477,8 @@ def _create_uploader(env):
     def upload_file(ctx, path, name):
         if not ctx.std.fs.exists(path):
             return {"success": False, "artifact_ref": None, "download_url": "", "errors": ["file not found: " + path]}
+        if ci == "buildkite" and _buildkite_agent_missing(ctx):
+            return {"success": False, "skipped": True, "artifact_ref": None, "download_url": "", "errors": []}
         return provider.upload_artifact(ctx, path, name)
 
     def delete_artifact(ctx, name):
@@ -465,6 +486,8 @@ def _create_uploader(env):
 
     def upload_log_group(ctx, group, entries, name, final = False):
         if ci == "buildkite":
+            if _buildkite_agent_missing(ctx):
+                return False
             return _upload_group_buildkite(ctx, group, entries, name)
         if ci == "circleci":
             return _upload_group_per_file(ctx, provider, group, entries, name)

@@ -457,72 +457,81 @@ def _gitlab_lint_impl(ctx: FeatureContext):
     run_id = _gl_run_id(ctx.std.env)
     max_pr_comments = ctx.args.max_pr_comments
 
-    auth_reason = {}
-    token, auth_kind = gitlab_token_cache.resolve_token(
-        ctx,
-        project_path = mr["project_path"],
-        project_id = mr.get("project_id"),
-        # See gitlab_status_comments.axl: request `api` directly until the
-        # roles.ts mr_notes.write scope mapping is fixed (ENG-1652 follow-up).
-        # (Ignored on the explicit-token path, which doesn't mint.)
-        roles = ["api"],
-        _reason = auth_reason,
-    )
-    if not token:
-        _LOG.warn(ctx.std, "Authentication failed for %s — %s" % (mr["project_path"], auth_reason.get("reason", "unknown")))
-        return
-
-    api_base = gitlab.resolve_api_base(ctx.std.env)
-
-    # One call gets both the `diff_refs` SHA triple (for positions) and the
-    # per-file diffs (for the new_line→old_line classification below).
-    mr_res = gitlab.merge_requests.list_changes(ctx, token = token, project = mr["project_path"], mr_iid = mr["mr_iid"], api_base = api_base, auth_kind = auth_kind)
-    if not mr_res["success"]:
-        _LOG.warn(ctx.std, "Could not fetch MR %d changes: %s" % (mr["mr_iid"], mr_res.get("error", "unknown")))
-        return
-    diff_refs = (mr_res["merge_request"] or {}).get("diff_refs")
-    if not diff_refs:
-        _LOG.warn(ctx.std, "MR %d has no diff_refs — cannot anchor discussions" % mr["mr_iid"])
-        return
-
-    # Per-file line classification (added vs context, with the new→old line
-    # mapping) keyed by repo-relative new_path. A finding on an added line
-    # carries only `new_line`; one on a context (unchanged-but-visible) line
-    # must carry both `new_line` and `old_line` or GitLab rejects the
-    # position as off-diff.
-    line_maps = {}
-    for change in mr_res["changes"]:
-        np = change.get("new_path")
-        diff = change.get("diff")
-        if np and diff:
-            line_maps[np] = build_diff_line_map(diff)
-
     gl = {
-        "token": token,
+        "token": "",
         "project_path": mr["project_path"],
         "mr_iid": mr["mr_iid"],
-        "api_base": api_base,
-        "auth_kind": auth_kind,
-        "diff_refs": diff_refs,
+        "api_base": gitlab.resolve_api_base(ctx.std.env),
+        "auth_kind": "",
+        "diff_refs": None,
         "window": diff_window([]),
         "prefix": "",
-        "line_maps": line_maps,
+        "line_maps": {},
+        # Whether the MR could be read, once `_lint_start` has tried.
+        "ready": False,
     }
 
-    # Bazel-workspace-root path relative to the git repo root. SARIF/patch
-    # paths are workspace-relative but GitLab MR diff paths are repo-relative;
-    # when the workspace is a subdirectory of the repo, this prefix must be
-    # prepended to the position path or GitLab rejects it as off-diff. Empty
-    # when workspace == repo root. Mirrors github_lint_comments.axl.
-    git_out = ctx.std.process.command("git").arg("rev-parse").arg("--show-prefix").current_dir(ctx.std.env.aspect_root_dir()).stdout("piped").stderr("null").spawn().wait_with_output()
-    if git_out.status.success:
-        gl["prefix"] = git_out.stdout.strip()
+    def _open_mr(ctx) -> bool:
+        """Authenticate and read the MR's diff refs and per-file line maps,
+        warning when either fails. Done in `_lint_start`, not when the feature
+        loads: it loads for every task in the job, and only a lint task posts
+        anything."""
+        auth_reason = {}
+        token, auth_kind = gitlab_token_cache.resolve_token(
+            ctx,
+            project_path = mr["project_path"],
+            project_id = mr.get("project_id"),
+            # See gitlab_status_comments.axl: request `api` directly until the
+            # roles.ts mr_notes.write scope mapping is fixed (ENG-1652 follow-up).
+            # (Ignored on the explicit-token path, which doesn't mint.)
+            roles = ["api"],
+            _reason = auth_reason,
+        )
+        if not token:
+            _LOG.warn(ctx.std, "Authentication failed for %s — %s" % (mr["project_path"], auth_reason.get("reason", "unknown")))
+            return False
+
+        # One call gets both the `diff_refs` SHA triple (for positions) and the
+        # per-file diffs (for the new_line→old_line classification below).
+        mr_res = gitlab.merge_requests.list_changes(ctx, token = token, project = mr["project_path"], mr_iid = mr["mr_iid"], api_base = gl["api_base"], auth_kind = auth_kind)
+        if not mr_res["success"]:
+            _LOG.warn(ctx.std, "Could not fetch MR %d changes: %s" % (mr["mr_iid"], mr_res.get("error", "unknown")))
+            return False
+        diff_refs = (mr_res["merge_request"] or {}).get("diff_refs")
+        if not diff_refs:
+            _LOG.warn(ctx.std, "MR %d has no diff_refs — cannot anchor discussions" % mr["mr_iid"])
+            return False
+
+        # Per-file line classification (added vs context, with the new→old line
+        # mapping) keyed by repo-relative new_path. A finding on an added line
+        # carries only `new_line`; one on a context (unchanged-but-visible) line
+        # must carry both `new_line` and `old_line` or GitLab rejects the
+        # position as off-diff.
+        for change in mr_res["changes"]:
+            np = change.get("new_path")
+            diff = change.get("diff")
+            if np and diff:
+                gl["line_maps"][np] = build_diff_line_map(diff)
+        gl["token"] = token
+        gl["auth_kind"] = auth_kind
+        gl["diff_refs"] = diff_refs
+        return True
 
     # `destination` is the lint task's --findings-destination, read in _lint_start.
     state = {"destination": "auto", "all_comments": [], "posted": 0, "errors": [], "pending_patches": []}
 
     def _lint_start(ctx, start: LintStartInfo):
         state["destination"] = lint_findings_destination(ctx)
+        gl["ready"] = _open_mr(ctx)
+
+        # Bazel-workspace-root path relative to the git repo root. SARIF/patch
+        # paths are workspace-relative but GitLab MR diff paths are repo-relative;
+        # when the workspace is a subdirectory of the repo, this prefix must be
+        # prepended to the position path or GitLab rejects it as off-diff. Empty
+        # when workspace == repo root. Mirrors github_lint_comments.axl.
+        git_out = ctx.std.process.command("git").arg("rev-parse").arg("--show-prefix").current_dir(ctx.std.env.aspect_root_dir()).stdout("piped").stderr("null").spawn().wait_with_output()
+        if git_out.status.success:
+            gl["prefix"] = git_out.stdout.strip()
         gl["window"] = diff_window(
             start.changed_files,
             prefix = gl["prefix"],
@@ -530,6 +539,8 @@ def _gitlab_lint_impl(ctx: FeatureContext):
         )
 
     def _lint_report(ctx, filepath):
+        if not gl["ready"]:
+            return
         comments = _build_comments(ctx, filepath, run_id, ctx.task.name, destination = state["destination"])
         state["all_comments"].extend(comments)
         if "existing_markers" not in gl:
@@ -551,6 +562,8 @@ def _gitlab_lint_impl(ctx: FeatureContext):
         state["pending_patches"].append({"path": filepath, "name": name})
 
     def _lint_end(ctx, relevant_diagnostics):
+        if not gl["ready"]:
+            return
         if "existing_markers" not in gl:
             gl["existing_markers"] = _get_existing_markers(ctx, gl, ctx.task.name)
         suggestion_comments = [] if state["destination"] == "annotations" else _build_suggestion_comments(ctx, run_id, ctx.task.name, relevant_diagnostics, state["pending_patches"])
