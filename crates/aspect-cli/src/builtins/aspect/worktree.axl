@@ -1029,8 +1029,8 @@ def _stranded_in_use(ctx: TaskContext, pool: dict, registry: dict, slot_id: str,
         ctx,
         "held_by_another_session",
         "slot " + slot_id + " is leased by " + _holder(holder) + (", which is running," if running else ", whose process cannot be checked,") +
-        " for a clone no longer at " + _clone_of(slot.get("owner_git_dir", "")) + ", most likely moved, with the " +
-        "session working in it. Run the command from where that clone is now, which takes the slot back." +
+        " for a clone no longer at " + _clone_of(slot.get("owner_git_dir", "")) + " (most likely moved, with the " +
+        "session working in it). Run the command from where that clone is now, which takes the slot back." +
         ("" if running else " If it is gone, --force=all deletes the slot."),
         facts = {
             "slot": slot_id,
@@ -2907,7 +2907,7 @@ def _report_slot(
     # directory two ways. The machine-readable outputs above carry it in full.
     info(ctx.std, _shown("worktree ready: ") + _styled(ctx.std, tilde(path, ctx.std.env.home_dir()), ansi.STRONG))
     if detached:
-        _print("  detached at %s (%s), on no branch: commits made here need one before release: git switch -c <branch>" % (detached, _short(head)))
+        _print("  detached at %s (%s), on no branch: commits made here need one before release (`git switch -c <branch>`)" % (detached, _short(head)))
     elif created:
         _print("  branch: %s, created from %s (%s)" % (name, base, _short(head)))
 

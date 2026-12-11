@@ -56,8 +56,8 @@ const MAX_LIMIT: u64 = 100;
 fn api_unavailable_message(deployment: &str, api_origin: &str) -> String {
     format!(
         "The deployment '{deployment}' ({api_origin}) does not expose the REST API the MCP server \
-         needs. It requires Aspect Workflows 6.0.30 or later with `webapp.web.api_enabled = true` \
-         (see {DOCS_URL}). Ask your Workflows operator to enable it."
+         needs. It requires Aspect Workflows 6.0.30 or later with `webapp.web.api_enabled = true`, \
+         which {DOCS_URL} documents. Ask your Workflows operator to enable it."
     )
 }
 
@@ -75,9 +75,9 @@ fn not_found_hint(tool: &str, deployment: &str) -> String {
         // An empty history is a 200. A 404 here means the deployment lacks the route,
         // not that the label is unknown. CLI and Workflows releases ship independently.
         format!(
-            " (deployment '{deployment}' does not expose /api/v1/action-history. \
-             Ask your Workflows operator to upgrade to a release that includes action-history \
-             support, then retry. See {})",
+            " (deployment '{deployment}' does not expose /api/v1/action-history, \
+             which {} documents. Ask your Workflows operator to upgrade to a release that \
+             includes action-history support, then retry)",
             crate::links::BUILD_RESULTS_API_ACTION_HISTORY
         )
     } else {

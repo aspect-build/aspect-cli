@@ -640,9 +640,8 @@ def _print_plan(streaming: bool, plan, policy, now_us: int, home: str, everythin
     for b, size in zip(plan.removals, sizes):
         why = _why(b, now_us, home, forced)
         if b.path in plan.servers:
-            why += "; stops its Bazel server, pid " + str(plan.servers[b.path])
-            if b.path == plan.own:
-                why += ", this workspace's"
+            whose = "this workspace's" if b.path == plan.own else "its"
+            why += "; stops " + whose + " Bazel server, pid " + str(plan.servers[b.path])
         say(streaming, "    " + pad_left(size, width) + "  " + b.name + "  (" + why + ")")
     if plan.unrecognized:
         say(streaming, "  %s kept:" % pluralize(len(plan.unrecognized), "directory", "directories"))
