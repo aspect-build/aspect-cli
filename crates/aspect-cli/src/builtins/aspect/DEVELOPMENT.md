@@ -787,7 +787,7 @@ Every decoded consumer belongs before `build.wait()`, which releases each one an
 
 **A hook cannot slow Bazel down.** In production Bazel writes `--execution_log_compact_file` as a regular file and the CLI tails it, so a slow consumer parks the CLI's reader thread, not Bazel. The cost of an expensive hook is paid at the end of the build, in `close` and the `join()` inside `wait()`, never as a stalled action graph. A fully cached build logs nothing at all — Bazel does not record actions it did not run, and local action-cache hits are not logged either.
 
-**Draining is a safe point.** `close` blocks, but through the run's cancellation state, so a cancelled run ends the iteration instead of parking in it. That matters because `close` sits immediately before `build.wait()`, the task's one other cancellation-aware wait: the log's end-of-stream signal is the Bazel *daemon* closing the file, which an interrupted invocation need not make happen promptly.
+**Draining is a safe point.** `close` blocks, but through the run's cancellation state, so once the body is forced the iteration ends instead of parking in it. That matters because `close` sits immediately before `build.wait()`, the task's one other cancellation-aware wait: the log's end-of-stream signal is the Bazel *daemon* closing the file, which an interrupted invocation need not make happen promptly.
 
 ### URL publication API
 

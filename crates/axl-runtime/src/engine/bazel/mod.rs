@@ -2106,7 +2106,7 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// regular file that the CLI tails, a slow consumer never slows Bazel down — it
     /// only lengthens the wait at the end of the build.
     ///
-    /// Iterating blocks, but stays a safe point: a cancelled run ends the iteration
+    /// Iterating blocks, but stays a safe point: a forced body ends the iteration
     /// rather than parking in it, so the task's body still reaches its next blocking
     /// call and the signal deadline is still effective.
     ///
@@ -2212,7 +2212,7 @@ fn register_workspace_events(globals: &mut GlobalsBuilder) {
     /// forgets cannot hang. Bazel writes the log to a regular file the CLI
     /// tails, so a slow consumer never slows Bazel down.
     ///
-    /// Iterating blocks, but stays a safe point: a cancelled run ends the
+    /// Iterating blocks, but stays a safe point: a forced body ends the
     /// iteration rather than parking in it.
     ///
     /// ```python

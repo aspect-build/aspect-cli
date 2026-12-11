@@ -19,8 +19,9 @@
 //!   AXL's job.
 //!
 //! The waits here are the safe points for the default ending: each runs under
-//! [`Signals::block`], so a wait on a child ends the task once the root is
-//! cancelled. The children themselves are already stopping by then.
+//! [`Signals::block`]. A cancelled root leaves a wait on a child to return
+//! how the child ended, its stop sequence under way; only once the body is
+//! forced ([`Signals::force`]) does the wait end the task instead.
 //!
 //! A child that shares our process group already has a signal the terminal
 //! delivered (`Origin::Terminal`); the sequences skip the signal it already
@@ -912,9 +913,9 @@ impl Spawned {
 
 pub use bazel::fanout::{Recv, RecvSlice, Slice};
 
-/// Receive from `recv`, checking the root token every poll, for at most
-/// `tick` when given. For iterators, which cannot raise: on `Cancelled` they
-/// end, and the loop's next call raises the task's exit.
+/// Receive from `recv`, checking every poll whether the body is forced, for
+/// at most `tick` when given. For iterators, which cannot raise: on
+/// `Cancelled` they end, and the loop's next call raises the task's exit.
 pub fn recv_cancellable<T>(
     signals: &Signals,
     recv: &impl RecvSlice<T>,
@@ -930,7 +931,8 @@ fn cancelled(exit: TaskExit) -> io::Error {
 }
 
 /// Wait for a child to exit, polling `poll` so the wait is a safe point:
-/// once the root is cancelled it returns the task's exit instead. With a
+/// once the body is forced ([`Signals::force`]) it returns the task's exit
+/// instead, while a cancelled root alone does not end it. With a
 /// `timeout`, `Ok(None)` when it passes first. An end seen marks the binding
 /// ended. `poll` is the child's `try_wait`, however the caller stores it.
 ///

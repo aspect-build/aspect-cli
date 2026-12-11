@@ -57,8 +57,8 @@ impl<'v> values::StarlarkValue<'v> for SleepIter {
     }
     unsafe fn iter_next(&self, _index: usize, heap: Heap<'v>) -> Option<values::Value<'v>> {
         // The tick is where every polling loop sits. The iterator never ends
-        // on a cancel (the loop decides when to leave), but once the root is
-        // cancelled it stops sleeping, so the evaluator's own check ends a
+        // on a cancel (the loop decides when to leave), but once the body is
+        // forced it stops sleeping, so the evaluator's own check ends a
         // loop that is not watching within a few iterations rather than
         // after that many ticks.
         let _ = sleep(&self.signals, Duration::from_millis(self.rate));
@@ -67,8 +67,9 @@ impl<'v> values::StarlarkValue<'v> for SleepIter {
     unsafe fn iter_stop(&self) {}
 }
 
-/// Sleep for `duration` as a safe point: the task's exit instead, once
-/// `ctx.cancellation.root` is cancelled and no `intercept()` is in effect.
+/// Sleep for `duration` as a safe point: a cancelled root does not cut it
+/// short, but once the body is forced ([`Signals::force`]) the task's exit
+/// comes back instead.
 pub(crate) fn sleep(signals: &Signals, duration: Duration) -> Result<(), crate::eval::TaskExit> {
     signals.block(tokio::time::sleep(duration))
 }
@@ -443,10 +444,12 @@ fn builtins_time_methods(registry: &mut MethodsBuilder) {
     /// Blocks the current thread for `ms` milliseconds.
     ///
     /// Returns `None`. The sleep is synchronous; the calling task's thread
-    /// is parked for the full duration. It is a safe point: once
-    /// `ctx.cancellation.root` is cancelled the task exits instead, unless
-    /// `intercept()` is in effect. The task's idle hooks (`ctx.hooks.idle`)
-    /// run meanwhile.
+    /// is parked for the full duration, a cancelled `ctx.cancellation.root`
+    /// included: a loop that should end on a stop reads `root.cancelled`.
+    /// It is a safe point: once the body is forced, a few seconds after the
+    /// signal or at a second one, the sleep ends the task instead, with 130
+    /// (143 for SIGTERM); see `ctx.cancellation` and `docs/axl.md` §17. The
+    /// task's idle hooks (`ctx.hooks.idle`) run meanwhile.
     ///
     /// # Examples
     ///
@@ -484,9 +487,11 @@ fn builtins_time_methods(registry: &mut MethodsBuilder) {
     ///
     /// Each call to `next` sleeps for `ms` milliseconds, then returns the
     /// next tick (starting at `0`). Use `break` to stop iteration. The
-    /// iterator never ends on its own: a loop that owns the ending
-    /// (`ctx.cancellation.intercept()`) checks its token and breaks. Without
-    /// `intercept()`, a cancelled root ends the task at the loop as Ctrl+C asks.
+    /// iterator never ends on its own, a cancelled `ctx.cancellation.root`
+    /// included: a loop that should end on a stop reads `root.cancelled` on
+    /// its tick and breaks. Each tick is a safe point: once the body is
+    /// forced, a few seconds after the signal or at a second one, the task
+    /// ends at the loop; see `ctx.cancellation` and `docs/axl.md` §17.
     ///
     /// # Examples
     ///

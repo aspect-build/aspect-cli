@@ -41,9 +41,11 @@ impl<'v> UnpackValue<'v> for Stdio {
 
 impl Stdio {
     /// The process's streams, stdout and stderr reporting `color` as their
-    /// `color`. A blocking read of stdin is a safe point: it ends with the
-    /// task's exit once the root token is cancelled, so a cancelled run is not
-    /// stuck behind a prompt.
+    /// `color`. A blocking read of stdin is a safe point: a cancelled root
+    /// does not end it, but once the body is forced ([`Signals::force`]) it
+    /// ends with the task's exit, so a stopped run is not stuck behind a
+    /// prompt. With no child running at the signal, as at a prompt, the force
+    /// comes a second after it.
     pub fn new(signals: Arc<Signals>, color: StreamColor) -> Self {
         let stdin = stream::Readable::from(std::io::stdin());
         stdin.set_stdin_interrupt(Arc::new(move || {

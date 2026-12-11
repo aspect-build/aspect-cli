@@ -62,7 +62,7 @@ impl Listener {
     }
 
     /// Accept one connection, waiting at most `timeout`. A safe point: polled
-    /// rather than blocked in `accept`, so a cancelled run ends the wait with
+    /// rather than blocked in `accept`, so a forced body ends the wait with
     /// the task's exit.
     fn accept(
         &self,
