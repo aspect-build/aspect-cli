@@ -103,7 +103,7 @@ http(
 )
 ```
 
-`url` is the only argument. The request carries no custom headers, so the URL must be reachable without authentication.
+`url` is the only argument. The launcher sends no custom headers, so use a URL that needs none, such as a public mirror or a pre-signed URL.
 
 ## Template Variables
 

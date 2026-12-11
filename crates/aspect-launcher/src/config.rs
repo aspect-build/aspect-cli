@@ -187,19 +187,38 @@ fn extract_bool_literal(expr: &AstExpr) -> Result<bool> {
     }
 }
 
-/// Extract named string arguments from a function call's args.
+/// The error for an argument `call()` does not take, worded the same for
+/// every call in version.axl. `takes` lists what it does take.
+fn unknown_argument(call: &str, name: &str, takes: &str) -> miette::Report {
+    miette!("unknown argument '{name}' in {call}() call: it takes {takes}")
+}
+
+/// Extract the named string arguments of a `call()` that takes only the named
+/// arguments in `allowed`. A positional argument, or a named one not in
+/// `allowed`, is an error rather than ignored.
 fn extract_named_string_args<'a>(
+    call: &str,
+    allowed: &[&str],
     args: &'a CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<HashMap<&'a str, &'a str>> {
     let mut map = HashMap::new();
     for arg in &args.args {
         match &arg.node {
-            ArgumentP::Named(name, expr) => {
-                let value = extract_string_literal(expr)?;
+            ArgumentP::Named(name, expr) if allowed.contains(&name.node.as_str()) => {
+                let value = extract_string_literal(expr)
+                    .map_err(|_| miette!("'{}' in {call}() must be a string", name.node))?;
                 map.insert(name.node.as_str(), value);
             }
-            ArgumentP::Positional(_) => {}
-            _ => return Err(miette!("unexpected *args or **kwargs in source call")),
+            ArgumentP::Named(name, _) => {
+                return Err(unknown_argument(call, &name.node, &allowed.join(", ")));
+            }
+            ArgumentP::Positional(_) => {
+                return Err(miette!(
+                    "{call}() takes its arguments by name, such as {} = \"...\"",
+                    allowed[0]
+                ));
+            }
+            _ => return Err(miette!("unexpected *args or **kwargs in {call}() call")),
         }
     }
     Ok(map)
@@ -224,7 +243,7 @@ fn parse_local_source(
 fn parse_github_source(
     args: &CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<ToolSource> {
-    let named = extract_named_string_args(args)?;
+    let named = extract_named_string_args("github", &["org", "repo", "tag", "artifact"], args)?;
     let org = named
         .get("org")
         .ok_or_else(|| miette!("github() requires 'org' argument"))?;
@@ -241,30 +260,16 @@ fn parse_github_source(
     })
 }
 
-/// Parse an `http(url)` call into ToolSource::Http. `url` is the only
-/// argument; any other, such as `headers`, is an error rather than ignored.
+/// Parse an `http(url)` call into ToolSource::Http.
 fn parse_http_source(
     args: &CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<ToolSource> {
-    let mut url = None;
-    for arg in &args.args {
-        match &arg.node {
-            ArgumentP::Named(name, expr) if name.node == "url" => {
-                url = Some(extract_string_literal(expr)?);
-            }
-            ArgumentP::Named(name, _) => {
-                return Err(miette!(
-                    "http() got an unexpected argument '{}': it takes only 'url'",
-                    name.node
-                ));
-            }
-            ArgumentP::Positional(_) => {}
-            _ => return Err(miette!("unexpected *args or **kwargs in source call")),
-        }
-    }
-    let url = url.ok_or_else(|| miette!("http() requires 'url' argument"))?;
+    let named = extract_named_string_args("http", &["url"], args)?;
+    let url = named
+        .get("url")
+        .ok_or_else(|| miette!("http() requires 'url' argument"))?;
     Ok(ToolSource::Http {
-        url: url.to_owned(),
+        url: (*url).to_owned(),
     })
 }
 
@@ -373,7 +378,11 @@ fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
                         .map_err(|_| miette!("'debug' must be True or False"))?;
                 }
                 other => {
-                    return Err(miette!("unknown argument '{}' in version() call", other));
+                    return Err(unknown_argument(
+                        "version",
+                        other,
+                        "a version string, sources, debug",
+                    ));
                 }
             },
             _ => {
@@ -548,8 +557,51 @@ version(
             chain,
             [
                 format!("invalid {}", path.display()),
-                "http() got an unexpected argument 'headers': it takes only 'url'".to_string(),
+                "unknown argument 'headers' in http() call: it takes url".to_string(),
             ]
+        );
+    }
+
+    /// Parse `content` and return its error message.
+    fn parse_error(content: &str) -> String {
+        parse_version_axl(content).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn test_parse_version_rejects_unknown_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http(url = "https://x", sha256 = "abc")])"#),
+            "unknown argument 'sha256' in http() call: it takes url"
+        );
+        assert_eq!(
+            parse_error(
+                r#"version("1.0.0", sources = [github(org = "o", repo = "r", tags = "v1")])"#
+            ),
+            "unknown argument 'tags' in github() call: it takes org, repo, tag, artifact"
+        );
+        assert_eq!(
+            parse_error(r#"version("1.0.0", flavor = "x")"#),
+            "unknown argument 'flavor' in version() call: it takes a version string, sources, debug"
+        );
+    }
+
+    #[test]
+    fn test_parse_version_rejects_positional_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http("https://x")])"#),
+            r#"http() takes its arguments by name, such as url = "...""#
+        );
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [github("o", "r")])"#),
+            r#"github() takes its arguments by name, such as org = "...""#
+        );
+    }
+
+    #[test]
+    fn test_parse_version_rejects_non_string_source_arguments() {
+        assert_eq!(
+            parse_error(r#"version("1.0.0", sources = [http(url = 1)])"#),
+            "'url' in http() must be a string"
         );
     }
 

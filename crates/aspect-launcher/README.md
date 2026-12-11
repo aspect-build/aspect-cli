@@ -77,7 +77,7 @@ This is a niche use case. In general, if `version.axl` exists, pin a version.
 ### version() reference
 
 ```
-version(<version_string>?, sources = [...]?)
+version(<version_string>?, sources = [...]?, debug = False)
 ```
 
 **Arguments:**
@@ -85,7 +85,8 @@ version(<version_string>?, sources = [...]?)
 | Argument | Required | Description |
 |----------|----------|-------------|
 | *(positional)* | No | Version string (e.g. `"2026.38.30"`). If omitted, the GitHub releases API is queried to find the latest available release. |
-| `sources` | No | List of source specifiers, tried in order. If omitted, defaults to `[github(org = "aspect-build", repo = "aspect-cli")]`. |
+| `sources` | No | List of source specifiers, tried in order. If omitted, defaults to `[github(org = "aspect-build", repo = "aspect-cli")]` followed by an `http()` source for Aspect's CDN mirror of the same release assets. |
+| `debug` | No | `True` fetches the `aspect-cli-debug-<target>` release variant instead of the primary binary, from any source that does not name its own `artifact` (see [Debugging](#debugging)). Default `False`. |
 
 ### Source types
 
@@ -108,7 +109,7 @@ http(
 )
 ```
 
-`url` is the only argument. The request carries no custom headers, so the URL must be reachable without authentication.
+`url` is the only argument. The launcher sends no custom headers, so use a URL that needs none, such as a public mirror or a pre-signed URL.
 
 #### local()
 
