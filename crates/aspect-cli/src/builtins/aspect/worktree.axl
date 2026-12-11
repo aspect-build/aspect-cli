@@ -1304,7 +1304,7 @@ def _held_by_another_session(ctx: TaskContext, pool: dict, registry: dict, slot_
     return _refusal(
         "held_by_another_session",
         (forced + name + " is held by " + _holder(agent) + ", " + _kin(agent) + ". Leave it; " +
-         "the session itself can release it or take it over; no flag overrides that from here." + dirty) if sibling else (forced + name + " is held by " + state + _holder(agent) + unknown + ". Releasing it " +
+         "the session itself can release it or take it over; no flag overrides that from here." + dirty) if sibling else (forced + name + " is held by " + state + _holder(agent, article = not state) + unknown + ". Releasing it " +
                                                                                                                           "would end that lease and remove its checkout, which is theirs to do — check " +
                                                                                                                           "with whoever is driving it. If it is finished with the slot and the user agrees, pass " +
                                                                                                                           "--force=all." + dirty),
@@ -1575,21 +1575,31 @@ def _short(sha: str) -> str:
     shows more or less."""
     return sha[:8]
 
-def _holder(agent: dict) -> str:
-    """A lease's holder, named for a sentence: "claude-code session <id>", or
+def _holder(agent: dict, article: bool = True) -> str:
+    """A lease's holder, named for a sentence: "a claude-code session <id>", or
     with no id, said so rather than leaving the kind standing alone.
+
+    `article = False` leaves the leading "a" or "an" off, for a sentence that
+    puts its own word in front, such as "its" or "a running".
 
     The id is whole, since two sessions whose ids share a prefix have to be told
     apart by whoever reads it. Every message here that names a holder goes
     through this, so they all name one the same way.
     """
     if not agent:
-        return "a person at a terminal, with no agent recorded"
-    kind = agent.get("kind", "") or "an unidentified harness"
-    sid = agent.get("id", "")
-    if agent.get("parent_id", ""):
-        return kind + " agent " + sid + " in session " + agent["parent_id"]
-    return (kind + " session " + sid) if sid else kind + " session, with no id recorded"
+        phrase = "person at a terminal, with no agent recorded"
+    else:
+        kind = agent.get("kind", "") or "unidentified harness"
+        sid = agent.get("id", "")
+        if agent.get("parent_id", ""):
+            phrase = kind + " agent " + sid + " in session " + agent["parent_id"]
+        elif sid:
+            phrase = kind + " session " + sid
+        else:
+            phrase = kind + " session with no id recorded"
+    if not article:
+        return phrase
+    return ("an " if phrase[:1].lower() in "aeiou" else "a ") + phrase
 
 def _me(ctx: TaskContext) -> dict:
     """The calling session, from `--agent-kind` / `--agent-id` where the
@@ -1724,7 +1734,7 @@ def _held_by(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, name: s
     stopped = state != RUNNING and agent.get("pid", 0)
     spot = "in slot " + slot_id
     if state == RUNNING:
-        held = name + " is checked out " + spot + ", held by a running " + who + "."
+        held = name + " is checked out " + spot + ", held by a running " + _holder(agent, article = False) + "."
     elif stopped:
         held = name + " is checked out " + spot + ", held by " + who + ", which is not running."
     else:
@@ -2139,7 +2149,7 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
             continue
         lease = registry["slots"][slot_id].get("lease") or {}
         said = ("reclaimed the slot held by " + (lease.get("name", "") or "an earlier worktree") +
-                ": its " + _holder(lease.get("agent") or {}) + " is not running and the checkout was clean")
+                ": its " + _holder(lease.get("agent") or {}, article = False) + " is not running and the checkout was clean")
         _info(ctx.std, said)
         reclaimed = {
             "code": "lease_reclaimed",
@@ -3607,7 +3617,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
     if work and work[0].startswith(UNREADABLE_CHECKOUT):
         needed = _FORCE_ALL
     if foreign:
-        whose = " They are " + _holder(holder) + "'s, not this session's."
+        whose = " They belong to " + _holder(holder) + ", not to this session."
     elif anonymous:
         whose = (" The lease records no session id or process, so nothing shows they are this " +
                  "session's rather than another " + holder.get("kind", "") + " session's; " +
@@ -4102,7 +4112,7 @@ def _path_impl(ctx: TaskContext) -> int | TaskConclusion:
             ctx,
             "held_by_another_session",
             name + " is held by " + _holder(holder) + (", " + _kin(holder) if _sibling(me, holder) else ", not this session") +
-            " — its checkout is " + whose + " to work in." + was_ours + " Take a branch of your own" + (
+            ". Its checkout is " + whose + " to work in." + was_ours + " Take a branch of your own" + (
                 "; if that subagent has stopped, `aspect worktree add " + shell_quote(name) + " --take-over" +
                 _id_flag(ctx) + "` gives you its slot" if _own_subagent(me, holder) else ""
             ) + ".",
@@ -4286,7 +4296,7 @@ def _inspect_impl(ctx: TaskContext) -> int | TaskConclusion:
             pluralize(len(dirty), "uncommitted change") if dirty else "clean",
         )))
     if leased and not yours:
-        print(_field(ctx.std, "    ", "held by:     ", _holder(holder) + " — not this session, so its checkout is " +
+        print(_field(ctx.std, "    ", "held by:     ", _holder(holder) + ", not this session, so its checkout is " +
                                                        "theirs to work in"))
 
     # "How do I get back to this" is the other half of "what is this".
@@ -5486,6 +5496,7 @@ testonly_protected_from = _protected_from
 testonly_follow_caller = _follow_caller
 testonly_hosted_lease = _hosted_lease
 testonly_held_by = _held_by
+testonly_holder = _holder
 testonly_held_elsewhere = _held_elsewhere
 testonly_list_cells = _list_cells
 testonly_push_command = _push_command

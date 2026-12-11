@@ -44,8 +44,8 @@ template's variable contract.
 
 ## Out of scope vs GH counterpart
 
-* No inline failure-snippet / repro / fix sections — GitLab renders the
-  entries table only.
+* No inline failure snippets: `build_snippets` and `test_snippets` stay
+  empty, so the note has the entries table and the repro and fix sections.
 * No per-task check-run deep link — the GitlabCommitStatuses feature
   doesn't publish a per-task page URL (commit_status `target_url` points
   at the CI job, not a per-status page). The `check_run_url` field on

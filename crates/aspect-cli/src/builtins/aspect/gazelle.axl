@@ -53,10 +53,10 @@ Usage:
     aspect gazelle --severity=fail --check-only=true \\
         --gazelle-target=//tools/gazelle:gazelle_from_source --config=pure_go
 
-CAUTION — --scope=changed and its dir-shaping flags (--dirs,
+CAUTION: --scope=changed and what shapes its dir set (positional dirs,
 --scope-all-on-change, --changed-file-pattern) narrow gazelle's work; each is a
 place a misconfig can silently MISS updates a full --scope=all run would produce:
-  - --dirs: intersection-filters; changed dirs outside listed roots dropped.
+  - positional dirs: intersection-filter; changed dirs outside listed roots dropped.
   - --changed-file-pattern: filters contributing files; every source extension
     your plugins care about MUST be listed or those dirs are dropped.
   - --scope-all-on-change: escalation list for repo-wide-effect config files
@@ -284,7 +284,7 @@ def _resolve_check_only(ctx):
     return val == "true"
 
 def _resolve_effective_dirs(ph):
-    """Combine --scope/--dirs/--scope-all-on-change/--changed-file-pattern into
+    """Combine --scope/positional dirs/--scope-all-on-change/--changed-file-pattern into
     the effective dir list. Returns (effective_dirs, no_op); no_op=True → exit 0
     cleanly (--scope=changed found no dirs, or --scope=all positionals all
     filtered out — widening to whole-repo would surprise the caller).
@@ -737,14 +737,14 @@ gazelle = task(
         "scope": args.string(
             default = "all",
             values = ["all", "changed"],
-            description = "Which directories gazelle should update BUILD files in. 'all' (default) considers every directory in the workspace. 'changed' restricts updates to directories that contain files changed against the base branch — the GitHub PR Files API in PR contexts when authenticated, otherwise local `git diff <merge-base>`. Useful for incremental gazelle in CI when you don't want to revisit BUILD files in unrelated subtrees. CAUTION: 'changed' (and the flags that shape its dir set — `--dirs`, `--scope-all-on-change`, `--changed-file-pattern`) narrows the work gazelle does; a misconfiguration can silently MISS BUILD-file updates a full `--scope=all` run would have produced. Use with caution; periodically run with `--scope=all` to catch drift. NOTE: 'changed' only saves the BUILD-regeneration step for non-listed dirs. By default gazelle still traverses the whole workspace, parses every BUILD, and re-determines target exports (often re-parsing source) before regeneration runs — on large repos those steps dominate wall time. Combine with `--gazelle-flag=-index=lazy` (plus `# gazelle:go_search` / `# gazelle:proto_search` directives in your BUILD files) to also narrow the traverse + parse + indexing work for the full incremental win. Optionally also pass `--gazelle-flag=-r=false` to skip recursion on top of that, but some gazelle language extensions are incompatible with non-recursive mode — test against your plugin set first. See https://github.com/bazel-contrib/bazel-gazelle#lazy-indexing-in-fix-and-update.",
+            description = "Which directories gazelle should update BUILD files in. 'all' (default) considers every directory in the workspace. 'changed' restricts updates to directories that contain files changed against the base branch, from a local `git diff <merge-base>`, or from the GitHub PR Files API in a pull request when no local diff works. Useful for incremental gazelle in CI when you don't want to revisit BUILD files in unrelated subtrees. CAUTION: 'changed' (and what shapes its dir set: the positional directories, `--scope-all-on-change`, `--changed-file-pattern`) narrows the work gazelle does; a misconfiguration can silently MISS BUILD-file updates a full `--scope=all` run would have produced. Use with caution; periodically run with `--scope=all` to catch drift. NOTE: 'changed' only saves the BUILD-regeneration step for non-listed dirs. By default gazelle still traverses the whole workspace, parses every BUILD, and re-determines target exports (often re-parsing source) before regeneration runs; on large repos those steps dominate wall time. Combine with `--gazelle-flag=-index=lazy` (plus `# gazelle:go_search` / `# gazelle:proto_search` directives in your BUILD files) to also narrow the traverse + parse + indexing work for the full incremental win. Optionally also pass `--gazelle-flag=-r=false` to skip recursion on top of that, but some gazelle language extensions are incompatible with non-recursive mode, so test against your plugin set first. See https://github.com/bazel-contrib/bazel-gazelle#lazy-indexing-in-fix-and-update.",
         ),
         "base_ref": args.string(
             default = "",
             description = "Base ref for the changed-file set under --scope=changed, " + BASE_REF_DESCRIPTION_TAIL,
         ),
         "merge_base": args.string(
-            description = "Explicit merge-base SHA for the local-git fallback's diff base. When set, skips the `git merge-base HEAD <base-ref>` resolution.",
+            description = "Explicit merge-base SHA to diff against under --scope=changed. When set, it is the only base tried: `git diff` runs against this SHA, with no `git merge-base HEAD <base-ref>` resolution and no GitHub PR Files API, and if that diff fails gazelle updates the whole repository.",
         ),
         "scope_all_on_change": args.string_list(
             long = "scope-all-on-change",

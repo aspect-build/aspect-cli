@@ -610,7 +610,7 @@ _BAZELRC_ARGS = {
         long = "home",
         default = AUTO,
         bare = "true",
-        description = "Write the machine's rc under the home directory — `~/.aspect/bazelrc`, imported by `~/.bazelrc` — instead of the checkout's `.aspect/bazelrc`, which is meant to be committed. `auto`, the default, is on for CI (an Aspect Workflows runner, the ASPECT_WORKFLOWS_* environment, or any CI host) and off elsewhere: a CI checkout is a throwaway a job may commit from, the home directory is where a machine's own configuration belongs, and only a machine's rc enables anything. Pass --home=false to write the checkout's rc anyway. Cannot be combined with --output, which names the path itself.",
+        description = "Write the machine's rc under the home directory (`~/.aspect/bazelrc`, imported by `~/.bazelrc`) instead of the checkout's `.aspect/bazelrc`, which is meant to be committed. `auto`, the default, is on for CI (an Aspect Workflows runner, the ASPECT_WORKFLOWS_* environment, or any CI host) and off elsewhere: a CI checkout is a throwaway a job may commit from, the home directory is where a machine's own configuration belongs, and only a machine's rc enables anything. Pass --home=false to write the checkout's rc anyway. `--home=true` cannot be combined with --output, which names the path itself; with `auto` or `false`, --output names where the rc is written.",
     ),
     "output": args.string(
         default = "",

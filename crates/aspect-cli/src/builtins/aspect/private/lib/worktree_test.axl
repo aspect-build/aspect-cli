@@ -24,6 +24,7 @@ load(
     "testonly_held_elsewhere",
     "testonly_history_columns",
     "testonly_history_rows",
+    "testonly_holder",
     "testonly_hook_view",
     "testonly_hosted_lease",
     "testonly_indented",
@@ -718,6 +719,19 @@ def _test_the_refusal_names_who_holds_the_slot(ctx):
     # The resume line is offered only for a session that can be resumed, so an
     # alternative phrased as "Or ..." would be an alternative to nothing.
     _eq("no dangling alternative", " Or " in msg, False)
+
+def _test_a_holder_is_named_with_its_article(ctx):
+    """Messages put the holder straight after "held by" or "from", so it comes
+    with its own "a" or "an", unless the sentence asks for it bare after a word
+    of its own such as "its"."""
+    _eq("no id", testonly_holder({"kind": "claude-code", "id": ""}), "a claude-code session with no id recorded")
+    _eq("with an id", testonly_holder({"kind": "claude-code", "id": "abc"}), "a claude-code session abc")
+    _eq("a subagent", testonly_holder({"kind": "codex", "id": "abc", "parent_id": "p1"}), "a codex agent abc in session p1")
+    _eq("a vowel takes an", testonly_holder({"kind": "opencode", "id": "abc"}), "an opencode session abc")
+    _eq("no kind", testonly_holder({"id": "abc"}), "an unidentified harness session abc")
+    _eq("no agent", testonly_holder({}), "a person at a terminal, with no agent recorded")
+    _eq("bare", testonly_holder({"kind": "claude-code", "id": "abc"}, article = False), "claude-code session abc")
+    _eq("bare with no kind", testonly_holder({"id": ""}, article = False), "unidentified harness session with no id recorded")
 
 def _test_a_slot_you_already_hold_says_so(ctx):
     """Told that a `claude-code` session holds it, in the words used for a
@@ -3773,6 +3787,7 @@ _UNIT_TESTS = [
     _test_a_typo_is_answered_with_the_name_it_missed,
     _test_a_unique_prefix_of_a_slot_id_resolves,
     _test_a_holder_whose_process_was_never_captured_keeps_its_slot,
+    _test_a_holder_is_named_with_its_article,
     _test_the_sessions_section_reads_project_then_resume,
     _test_the_worktree_list_is_read_in_gits_order_with_detached_heads_blank,
     _test_a_slot_being_set_up_is_never_called_free,

@@ -384,9 +384,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         data["changed_files_count"] = len(explicit_files)
         format_args = explicit_files
     elif ctx.args.scope == "changed":
-        # Prefers the GitHub PR Files API (authenticated PR context, any CI
-        # host), else local `git diff <merge-base> --diff-filter=d --name-only`.
-        # --base-ref / --merge-base apply only to that fallback.
+        # Local `git diff` against --merge-base or a resolved base first; the
+        # GitHub PR Files API only when no local diff works (see
+        # `detect_changed_files`).
         status = _pick_status(data, had_failure = False, terminal = False)
         ph.update(
             status,
@@ -715,7 +715,7 @@ format = task(
         "scope": args.string(
             default = "changed",
             values = ["changed", "git", "all"],
-            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base - the GitHub PR Files API in PR contexts, otherwise `git diff <merge-base>`; when neither can say which files changed, the task fails rather than format more than was asked. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it fails. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
+            description = "Which files to format. 'changed' (default) formats only files that differ from the merge base, from a local `git diff` against it, or from the GitHub PR Files API in a pull request when no local diff works; when neither can say which files changed, the task fails rather than format more than was asked. 'git' formats every file under the current directory that git tracks and is on disk, or that is untracked and not ignored, skipping submodules, symlinks and files marked generated in `.gitattributes` (`aspect-format-ignored`, `rules-lint-ignored`, `linguist-generated`, `gitlab-generated`); outside a git work tree it fails. 'all' lets the formatter discover files itself across the working tree (subject to its own extension coverage). 'git' and 'all' suit a nightly job and introducing a new formatter to a repo.",
         ),
         "severity": args.string(
             default = "auto",
@@ -739,7 +739,7 @@ format = task(
             description = "Base ref for the changed-file set, " + BASE_REF_DESCRIPTION_TAIL,
         ),
         "merge_base": args.string(
-            description = "Explicit merge-base SHA for the local-git fallback's diff base. When set, skips the `git merge-base HEAD <base-ref>` resolution and uses this SHA directly. Ignored on the GitHub PR Files API path.",
+            description = "Explicit merge-base SHA to diff against. When set, it is the only base tried: `git diff` runs against this SHA, with no `git merge-base HEAD <base-ref>` resolution and no GitHub PR Files API, and if that diff fails the changed files are unknown.",
         ),
         "formatter_target": args.string(
             default = "//tools/format",

@@ -83,11 +83,21 @@ the effective order — lowest precedence first — is:
      11   extra_build_flags  extra_build_flags  —                  extra_build_flags
      12   task_flags         task_flags         —                  task_flags
      13   —                  extra_test_flags   extra_query_flags  extra_info_flags
+     14   rc_flags hooks     rc_flags hooks     —                  —
 
-Ranks 1-4 are the rc files, 5-13 the caller's flags; `—` means that command
+Ranks 1-4 are the rc files, 5-14 the caller's flags; `—` means that command
 does not read the section the entry lands in, so the entry never reaches it. A
 `--config=NAME` in one of the three per-command fields is scoped with the rest
 of its group, so it expands at rank 13 instead of rank 9.
+
+Rank 14 is what the `BazelTrait.rc_flags` hooks return once the rc is
+resolved. `build`, `test`, `lint`, `ci warming`, `cache diff` and delivery's
+first two phases pass it to the spawn as per-call flags, after the whole rc
+expansion, so a hook's flag wins over every field above it. `run`, `format`,
+`gazelle` and delivery's third phase merge it into the rc instead
+(`bazel_rc.with_flags`), as unscoped caller flags at the end of rank 9, so
+there ranks 10-13 win over it. No built-in task fires the hooks for a query or
+an info call.
 
 Two keys, in order: how specific the rc section is, then position in the
 resolved list. So the per-command field always wins over the `build`-section
