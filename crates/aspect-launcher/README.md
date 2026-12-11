@@ -105,13 +105,10 @@ github(
 ```starlark
 http(
     url = "https://example.com/aspect-cli-{version}-{target}",  # required
-    headers = {                                                 # optional
-        "Authorization": "Bearer <token>",
-    },
 )
 ```
 
-`headers` is forwarded on the download request — useful for authenticated mirrors or private CDNs.
+`url` is the only argument. The request carries no custom headers, so the URL must be reachable without authentication.
 
 #### local()
 

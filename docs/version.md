@@ -93,7 +93,7 @@ github(
 )
 ```
 
-### `http(url, headers?)`
+### `http(url)`
 
 Download from an arbitrary URL.
 
@@ -103,16 +103,7 @@ http(
 )
 ```
 
-Pass custom headers for authenticated endpoints:
-
-```python
-http(
-    url = "https://internal.example.com/aspect-cli/{version}/aspect-cli-{target}",
-    headers = {
-        "Authorization": "Bearer <token>",
-    },
-)
-```
+`url` is the only argument. The request carries no custom headers, so the URL must be reachable without authentication.
 
 ## Template Variables
 

@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use miette::{Result, miette};
+use miette::{Result, WrapErr, miette};
 use starlark_syntax::syntax::ast::{ArgumentP, AstExpr, AstLiteral, CallArgsP, Expr, Stmt};
 use starlark_syntax::syntax::{AstModule, Dialect};
 
@@ -91,7 +91,6 @@ pub enum ToolSource {
 
     Http {
         url: String,
-        headers: HashMap<String, String>,
     },
 
     Local {
@@ -152,7 +151,6 @@ fn default_cli_sources() -> Vec<ToolSource> {
         },
         ToolSource::Http {
             url: CDN_MIRROR_URL.into(),
-            headers: HashMap::new(),
         },
     ]
 }
@@ -243,34 +241,30 @@ fn parse_github_source(
     })
 }
 
-/// Parse an `http(url, headers?)` call into ToolSource::Http.
+/// Parse an `http(url)` call into ToolSource::Http. `url` is the only
+/// argument; any other, such as `headers`, is an error rather than ignored.
 fn parse_http_source(
     args: &CallArgsP<starlark_syntax::syntax::ast::AstNoPayload>,
 ) -> Result<ToolSource> {
-    let named = extract_named_string_args(args)?;
-    let url = named
-        .get("url")
-        .ok_or_else(|| miette!("http() requires 'url' argument"))?;
-
-    // Parse headers from the dict expression if present
-    let mut headers = HashMap::new();
+    let mut url = None;
     for arg in &args.args {
-        if let ArgumentP::Named(name, expr) = &arg.node {
-            if name.node == "headers" {
-                if let Expr::Dict(entries) = &expr.node {
-                    for (key_expr, val_expr) in entries {
-                        let key = extract_string_literal(key_expr)?;
-                        let val = extract_string_literal(val_expr)?;
-                        headers.insert(key.to_owned(), val.to_owned());
-                    }
-                }
+        match &arg.node {
+            ArgumentP::Named(name, expr) if name.node == "url" => {
+                url = Some(extract_string_literal(expr)?);
             }
+            ArgumentP::Named(name, _) => {
+                return Err(miette!(
+                    "http() got an unexpected argument '{}': it takes only 'url'",
+                    name.node
+                ));
+            }
+            ArgumentP::Positional(_) => {}
+            _ => return Err(miette!("unexpected *args or **kwargs in source call")),
         }
     }
-
+    let url = url.ok_or_else(|| miette!("http() requires 'url' argument"))?;
     Ok(ToolSource::Http {
-        url: (*url).to_owned(),
-        headers,
+        url: url.to_owned(),
     })
 }
 
@@ -404,7 +398,7 @@ pub fn load_config(path: &PathBuf) -> Result<AspectLauncherConfig> {
         Err(e) => return Err(miette!("failed to read config file {:?}: {}", path, e)),
     };
 
-    parse_version_axl(&content)
+    parse_version_axl(&content).wrap_err_with(|| format!("invalid {}", path.display()))
 }
 
 #[cfg(test)]
@@ -525,18 +519,15 @@ version(
 "#;
         let config = parse_version_axl(content).unwrap();
         match &config.aspect_cli.sources()[0] {
-            ToolSource::Http { url, headers } => {
+            ToolSource::Http { url } => {
                 assert_eq!(url, "https://example.com/tool-{version}-{target}");
-                assert!(headers.is_empty());
             }
             other => panic!("expected Http source, got {:?}", other),
         }
     }
 
     #[test]
-    fn test_parse_version_with_http_source_headers_is_broken() {
-        // NOTE: extract_named_string_args fails on non-string named args
-        // like `headers = {...}`. This is a known bug.
+    fn test_parse_version_with_http_source_rejects_headers() {
         let content = r#"
 version(
     "1.0.0",
@@ -548,8 +539,18 @@ version(
     ],
 )
 "#;
-        let result = parse_version_axl(content);
-        assert!(result.is_err(), "http() with headers is currently broken");
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("version.axl");
+        fs::write(&path, content).unwrap();
+        let err = load_config(&path).unwrap_err();
+        let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(
+            chain,
+            [
+                format!("invalid {}", path.display()),
+                "http() got an unexpected argument 'headers': it takes only 'url'".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -607,9 +608,8 @@ version(
             other => panic!("expected default GitHub source, got {:?}", other),
         }
         match &config.aspect_cli.sources()[1] {
-            ToolSource::Http { url, headers } => {
+            ToolSource::Http { url } => {
                 assert_eq!(url, CDN_MIRROR_URL);
-                assert!(headers.is_empty());
             }
             other => panic!("expected default CDN mirror source, got {:?}", other),
         }

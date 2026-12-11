@@ -13,7 +13,6 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command as UnixCommand;
 use std::process::ExitCode;
-use std::str::FromStr;
 
 use aspect_telemetry::{
     BZLARCH, GOOS, LLVM_TRIPLE, cargo_pkg_short_version, do_not_track, send_telemetry,
@@ -345,7 +344,6 @@ async fn http_fetch(
     cache: &AspectCache,
     tool_name: &str,
     url: &str,
-    headers: &HashMap<String, String>,
 ) -> Result<Result<PathBuf, Report>> {
     let dest = cache.tool_path(tool_name, url);
     if dest.exists() {
@@ -358,11 +356,7 @@ async fn http_fetch(
     if debug_mode() {
         eprintln!("{tool_name} downloading {url:?} to {dest:?}");
     }
-    let req = client
-        .request(Method::GET, url)
-        .headers(headermap_from_hashmap(headers.iter()))
-        .build()
-        .into_diagnostic()?;
+    let req = client.request(Method::GET, url).build().into_diagnostic()?;
     let msg = format!("downloading aspect cli from {url}");
     Ok(_download_into_cache(client, &dest, req, &msg)
         .await
@@ -445,25 +439,6 @@ struct ReleaseArtifact {
     name: String,
 }
 
-fn headermap_from_hashmap<'a, I, S>(headers: I) -> HeaderMap
-where
-    I: Iterator<Item = (S, S)> + 'a,
-    S: AsRef<str> + 'a,
-{
-    headers
-        .map(|(name, val)| {
-            (
-                HeaderName::from_str(name.as_ref()),
-                HeaderValue::from_str(val.as_ref()),
-            )
-        })
-        // We ignore the errors here. If you want to get a list of failed conversions, you can use Iterator::partition
-        // to help you out here
-        .filter(|(k, v)| k.is_ok() && v.is_ok())
-        .map(|(k, v)| (k.unwrap(), v.unwrap()))
-        .collect()
-}
-
 fn gh_request(client: &Client, url: String) -> RequestBuilder {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -507,7 +482,7 @@ async fn configure_tool_task(
 
         for source in tool.sources() {
             match source {
-                ToolSource::Http { url, headers } => {
+                ToolSource::Http { url } => {
                     let fallback_version = cargo_pkg_short_version();
                     let debug = debug_cli_mode(tool.debug());
                     // Follow the Aspect release an earlier github() source resolved;
@@ -521,7 +496,7 @@ async fn configure_tool_task(
                     };
                     let mut attempt_url = replace_url_vars(url, version, &choice.name);
                     let mut result =
-                        http_fetch(&client, &cache, &tool.name(), &attempt_url, headers).await?;
+                        http_fetch(&client, &cache, &tool.name(), &attempt_url).await?;
 
                     // Skipped when the URL has no {artifact}, since the retry would
                     // repeat the same request.
@@ -533,8 +508,7 @@ async fn configure_tool_task(
                             eprintln!("{warning}");
                             attempt_url = primary_url;
                             result =
-                                http_fetch(&client, &cache, &tool.name(), &attempt_url, headers)
-                                    .await?;
+                                http_fetch(&client, &cache, &tool.name(), &attempt_url).await?;
                         }
                     }
 
@@ -1458,24 +1432,6 @@ mod tests {
         let json = r#"{"tag_name": "v1.0.0"}"#;
         let release: Release = serde_json::from_str(json).unwrap();
         assert!(!release.prerelease);
-    }
-
-    #[test]
-    fn test_headermap_from_hashmap() {
-        let headers = vec![
-            ("Content-Type", "application/json"),
-            ("Authorization", "Bearer token"),
-        ];
-        let map = headermap_from_hashmap(headers.into_iter());
-        assert_eq!(map.get("content-type").unwrap(), "application/json");
-        assert_eq!(map.get("authorization").unwrap(), "Bearer token");
-    }
-
-    #[test]
-    fn test_headermap_from_hashmap_empty() {
-        let headers: Vec<(&str, &str)> = vec![];
-        let map = headermap_from_hashmap(headers.into_iter());
-        assert!(map.is_empty());
     }
 
     // Helpers that mirror the production code's URL/path construction so the
