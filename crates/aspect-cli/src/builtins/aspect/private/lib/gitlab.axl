@@ -464,16 +464,16 @@ def _classify_missing_credentials(ctx, profile = None):
         return _AUTH_KIND_EXPIRED, EXPIRED_LOGIN_REASON
     setup_url = CI_API_TOKEN_URL
     if ctx.std.env.var("GITHUB_ACTIONS"):
-        msg = "no Aspect credentials — use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
+        msg = "no Aspect credentials: use the aspect-build/setup-aspect action with aspect-api-token (https://github.com/aspect-build/setup-aspect)"
         kind = _AUTH_KIND_NO_CREDENTIALS
     elif ctx.std.env.var("BUILDKITE_AGENT_ACCESS_TOKEN"):
-        msg = "no Aspect credentials — set ASPECT_API_TOKEN in the job env or provision it as a Buildkite secret (https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets)"
+        msg = "no Aspect credentials: set ASPECT_API_TOKEN in the job env or provision it as a Buildkite secret (https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets)"
         kind = _AUTH_KIND_NO_CREDENTIALS
     elif ctx.std.env.var("CI"):
         msg = "no Aspect credentials — set ASPECT_API_TOKEN (an API token from the Aspect Web UI) in the job env"
         kind = _AUTH_KIND_NO_CREDENTIALS
     else:
-        msg = "not logged in — run `aspect auth login`"
+        msg = "not logged in: run `aspect auth login`"
         kind = _AUTH_KIND_NOT_LOGGED_IN
         setup_url = CLI_LOGIN_URL
     return kind, msg + ". Setup guide: " + setup_url

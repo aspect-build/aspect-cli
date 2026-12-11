@@ -385,7 +385,7 @@ fn cleanup_stranded_sandbox_state(output_base: &Path) -> bool {
             tracing::warn!(
                 path = %path.display(),
                 error = %e,
-                "Failed to remove stranded sandbox state — next invocation may still hit bazelbuild/bazel#23880",
+                "Failed to remove stranded sandbox state; next invocation may still hit bazelbuild/bazel#23880",
             );
             false
         }

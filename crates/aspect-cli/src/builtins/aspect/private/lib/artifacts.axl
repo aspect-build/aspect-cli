@@ -373,7 +373,7 @@ def _upload_group_buildkite(ctx, group, entries, name):
         group["last_count"] = count
         return True
 
-    warn(ctx.std, "Artifact upload failed — buildkite-agent exited with code " + str(exit_code_of(status)) + ".")
+    warn(ctx.std, "Artifact upload failed: buildkite-agent exited with code " + str(exit_code_of(status)) + ".")
     return False
 
 def _upload_group_per_file(ctx, provider, group, entries, name):
@@ -1160,13 +1160,13 @@ ArtifactUpload = feature(
             description = "Upload the Build Event Protocol binary file as an artifact. " +
                           "Off by default. The on-disk file is redacted at the stream " +
                           "source (headers, URL creds, non-allowlisted env vars), so " +
-                          "risk is lower than the other channels — but gaps in redaction " +
+                          "risk is lower than the other channels, but gaps in redaction " +
                           "coverage would land here.",
         ),
         "upload_exec_log": args.boolean(
             default = False,
             description = "Upload Bazel's compact execution log as an artifact. " +
-                          "Off by default — the log contains action env vars and " +
+                          "Off by default: the log contains action env vars and " +
                           "command lines that may carry secrets; on-disk redaction " +
                           "is not yet implemented. Set to true on private-repo CI " +
                           "where artifact access is controlled.",

@@ -1880,11 +1880,11 @@ impl CredentialsEntry {
         let auth_domain = self
             .auth_domain
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no auth_domain stored — cannot refresh"))?;
+            .ok_or_else(|| anyhow::anyhow!("no auth_domain stored; cannot refresh"))?;
         let client_id = self
             .auth_client_id
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no auth_client_id stored — cannot refresh"))?;
+            .ok_or_else(|| anyhow::anyhow!("no auth_client_id stored; cannot refresh"))?;
         Ok((auth_domain, client_id))
     }
 
@@ -3611,7 +3611,7 @@ async fn select_tenant(
 ) -> anyhow::Result<CredentialsEntry> {
     let (auth_domain, client_id) = entry.refresh_target()?;
     if entry.refresh_token.is_empty() {
-        return Err(anyhow::anyhow!("no refresh token stored — cannot re-mint"));
+        return Err(anyhow::anyhow!("no refresh token stored; cannot re-mint"));
     }
     let recorded = entry
         .recorded_token_endpoint(owner)
@@ -4964,7 +4964,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         let redirect_uri = login_redirect_uri(&selected).ok_or_else(|| {
             TaskExit::error(format!(
                 "deployment {:?} advertises no login redirect URI and serves no endpoint to \
-                 derive one from — re-run `aspect auth configure <host>` to refresh it",
+                 derive one from; re-run `aspect auth configure <host>` to refresh it",
                 selected.name
             ))
         })?;

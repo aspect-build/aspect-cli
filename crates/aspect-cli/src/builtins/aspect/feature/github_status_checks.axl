@@ -325,7 +325,7 @@ def _github_status_checks(ctx: FeatureContext):
             _extra = auth_extra,
         )
         if not token:
-            _LOG.warn(ctx.std, "Authentication failed for %s/%s — %s" % (
+            _LOG.warn(ctx.std, "Authentication failed for %s/%s: %s" % (
                 owner,
                 repo,
                 auth_reason.get("reason", "unknown"),

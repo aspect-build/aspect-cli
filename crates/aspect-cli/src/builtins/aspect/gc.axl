@@ -642,7 +642,7 @@ def _print_plan(streaming: bool, plan, policy, now_us: int, home: str, everythin
         if b.path in plan.servers:
             why += "; stops its Bazel server, pid " + str(plan.servers[b.path])
             if b.path == plan.own:
-                why += " — this workspace's"
+                why += ", this workspace's"
         say(streaming, "    " + pad_left(size, width) + "  " + b.name + "  (" + why + ")")
     if plan.unrecognized:
         say(streaming, "  %s kept:" % pluralize(len(plan.unrecognized), "directory", "directories"))
@@ -922,7 +922,7 @@ gc = task(
     category = "workspace",
     description = """Delete Bazel output bases whose workspace is gone or that have gone unused, and prune the download cache.
 
-Deleting a git worktree leaves its Bazel output base behind forever — nothing in Bazel collects it — and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
+Deleting a git worktree leaves its Bazel output base behind forever (nothing in Bazel collects it), and so does a workspace nobody builds in any more. Nothing collects the download cache (`cache/repos/v1/content_addressable`) either.
 
 It also removes your own temp console folders (`aspect-console-*` in the temp dir) older than 7 days: Bazel's raw console logs from tasks that keep no history, and the terminal UI's run folders (`aspect-tui-*`) a crash left. And it removes the task history's folders of workspaces since removed, such as a deleted worktree's, once their newest run is 90 days old. One it cannot remove is warned of without failing the run.
 
@@ -943,7 +943,7 @@ Without either, it never touches a running Bazel server whose workspace still ex
         ),
         "orphan_grace_hours": _period_arg(
             "{grace}",
-            "Keep an orphaned output base — one whose workspace no longer exists, such as a deleted worktree — until nothing has used it for this many hours, so a worktree being recreated at the same path keeps its base. 0 removes orphans immediately.",
+            "Keep an orphaned output base (one whose workspace no longer exists, such as a deleted worktree) until nothing has used it for this many hours, so a worktree being recreated at the same path keeps its base. 0 removes orphans immediately.",
         ),
         "download_cache_max_idle_days": _period_arg(
             "{cache_idle}",

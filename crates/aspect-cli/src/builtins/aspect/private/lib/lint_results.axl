@@ -275,7 +275,7 @@ _… {{ group.overflow }} more {{ group.overflow_label }} not shown._
 {% if linter_summaries or clean_linters %}
 ### 🧹 Linters ({{ linters_count }})
 
-{% for l in linter_summaries %}- **{{ l.tool }}** — {{ l.summary }}
+{% for l in linter_summaries %}- **{{ l.tool }}**: {{ l.summary }}
 {% endfor %}{% if clean_linters %}
 No findings from {% for t in clean_linters %}**{{ t }}**{% if not loop.last %}, {% endif %}{% endfor %}.
 {% endif %}
@@ -575,7 +575,7 @@ def _config_items(data):
     if any([s in ("hold-the-line", "hold-the-file") for s in [strategy] + list(overrides.values())]):
         changed_count = len(data["lint"].get("changed_files", []) or [])
         if changed_count > 0:
-            value = "%s — filtered to %d changed files" % (value, changed_count)
+            value = "%s, filtered to %d changed files" % (value, changed_count)
     return [{"key": "Strategy", "value": value}]
 
 def _build_details_data(data, render_ctx, status, links = None):

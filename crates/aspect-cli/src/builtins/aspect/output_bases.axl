@@ -55,7 +55,7 @@ def _next_steps(bases: list, view, measured: bool, root_flag: str = "") -> list[
                 labels.append(s.label)
         size = " (" + output_bases.fmt_kb(output_bases.total_kb([view.sizes.get(b.path, 0) for b in removable])) + ")" if measured else ""
         gc = output_bases.command("gc", root_flag)
-        steps.append("Run `%s --dry-run` to preview removing the %s%s — %s; `%s` to remove them." % (
+        steps.append("Run `%s --dry-run` to preview removing the %s%s (%s); `%s` to remove them." % (
             gc,
             pluralize(len(removable), "removable " + output_bases.BASE),
             size,
@@ -118,7 +118,7 @@ output_bases_task = task(
     category = "workspace",
     description = """List every Bazel output base under the output user root, read-only.
 
-Bases are grouped by lifecycle state — live, idle, orphaned, in a worktree pool, undetermined — and show when each was last used, how much memory its Bazel server holds if one is running, the git repository and branch its workspace is checked out on, and the workspace. It ends with what to run next.
+Bases are grouped by lifecycle state (live, idle, orphaned, in a worktree pool, undetermined) and show when each was last used, how much memory its Bazel server holds if one is running, the git repository and branch its workspace is checked out on, and the workspace. It ends with what to run next.
 
 `--measure-sizes` adds each base's size and the shared caches'. It takes a `du` of every base, so it is off by default. `--sort` orders the bases within each state; `--sort=size` measures sizes on its own.
 
@@ -133,7 +133,7 @@ Bases are grouped by lifecycle state — live, idle, orphaned, in a worktree poo
         ),
         "measure_sizes": args.boolean(
             default = False,
-            description = "Also measure the size of every Bazel output base and of the Bazel caches shared between them (download cache, repo contents cache, install bases). Adds a size to each state's count and each listed base, and `kb` and `caches` to `--output=json`. Off by default because it walks every file under the output user root — most of a minute on a machine with tens of gigabytes of bases.",
+            description = "Also measure the size of every Bazel output base and of the Bazel caches shared between them (download cache, repo contents cache, install bases). Adds a size to each state's count and each listed base, and `kb` and `caches` to `--output=json`. Off by default because it walks every file under the output user root, which takes most of a minute on a machine with tens of gigabytes of bases.",
         ),
         "output": args.string(
             default = "text",

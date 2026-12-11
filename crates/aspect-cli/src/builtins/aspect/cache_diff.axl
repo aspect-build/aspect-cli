@@ -502,10 +502,10 @@ diff = task(
         "and the summary go to stderr. Pass --exec=\"<cmd>\" to run `<cmd> " +
         "<labels…>` instead of printing them.\n\n" +
         "Modes (`--mode`):\n" +
-        "  overreport (default) — reverse-deps from each cache-missed target to " +
+        "  overreport (default): reverse-deps from each cache-missed target to " +
         "its dependent tests. Runs nothing; flags a test even when its dependency " +
         "would rebuild to an identical output.\n" +
-        "  precise — builds and uploads the missing non-test actions first, then " +
+        "  precise: builds and uploads the missing non-test actions first, then " +
         "flags a test only when its own test action misses (a genuine input " +
         "change). Costs the build of the missing actions."
     ),
@@ -556,7 +556,7 @@ diff = task(
             default = ["//..."],
             description = (
                 "Bazel target patterns scoping the affected set (e.g. " +
-                "`//services/...`). Defaults to `//...` — every test in the " +
+                "`//services/...`). Defaults to `//...`, every test in the " +
                 "workspace. Uses Bazel test filters. Separate negative patterns " +
                 "from flags with `--` (e.g. `-- //... -//personal/...`)."
             ),

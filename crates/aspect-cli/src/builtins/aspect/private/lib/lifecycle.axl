@@ -415,7 +415,7 @@ def _threaded(ctx, update: StatusSurfaceUpdate, decision: StatusSurfaceDecision)
         if decision.style in (_SURFACE_STYLES.get(update.surface) or []):
             style = decision.style
         else:
-            _refuse(ctx, update, "returned style %r, which %s can't express — keeping %r" %
+            _refuse(ctx, update, "returned style %r, which %s can't express; keeping %r" %
                                  (decision.style, update.surface, update.style))
     return StatusSurfaceUpdate(
         surface = update.surface,
@@ -465,7 +465,7 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
         # the task: the build itself is fine, only the reporting hook is wrong.
         # One broken handler doesn't silence the rest, so skip just this verdict.
         if decision == None:
-            _refuse(ctx, update, "returned None — return SURFACE_PUBLISH to leave the write unchanged (unlike task_update, these handlers must return a verdict)")
+            _refuse(ctx, update, "returned None; return SURFACE_PUBLISH to leave the write unchanged (unlike task_update, these handlers must return a verdict)")
             continue
 
         if decision.action == StatusSurfaceAction("remove"):
@@ -475,7 +475,7 @@ def apply_status_surface_hooks(ctx, lifecycle, update: StatusSurfaceUpdate) -> S
             # scoped to this surface) still get their say.
             if _SURFACE_CAN_REMOVE.get(update.surface):
                 return decision
-            _refuse(ctx, update, "asked to remove the %s artifact, which that surface can't retract — publishing instead" % update.surface)
+            _refuse(ctx, update, "asked to remove the %s artifact, which that surface can't retract; publishing instead" % update.surface)
             continue
 
         update = _threaded(ctx, update, decision)

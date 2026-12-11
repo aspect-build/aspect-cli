@@ -101,7 +101,7 @@ _PRESETS = {
     # no template string duplicated here.
     "full": TemplatePreset(
         name = "full",
-        description = "the complete report — every target bucket, the Bazel details umbrella, and workspace status",
+        description = "the complete report: every target bucket, the Bazel details umbrella, and workspace status",
         templates = {},
     ),
 }

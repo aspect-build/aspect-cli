@@ -739,7 +739,7 @@ def _check_thresholds_in_state(ctx, state, bucket, remaining, limit, reset_epoch
     next_tier = current_tier
     if current_tier < _THRESHOLD_TIER_LOW:
         time_to_reset = max(0, reset_epoch - epoch_now_s(ctx.std))
-        warn(ctx.std, "GitHub API quota for %s is running low — %s/%s (%d%% used, resets in %s)" % (
+        warn(ctx.std, "GitHub API quota for %s is running low: %s/%s (%d%% used, resets in %s)" % (
             _bucket_label(bucket),
             _format_int(max(0, limit - remaining)),
             _format_int(limit),
@@ -748,7 +748,7 @@ def _check_thresholds_in_state(ctx, state, bucket, remaining, limit, reset_epoch
         ))
         next_tier = _THRESHOLD_TIER_LOW
     if fraction <= _THRESHOLD_IMPORTANT_FRACTION and current_tier < _THRESHOLD_TIER_IMPORTANT:
-        warn(ctx.std, "GitHub API quota for %s is nearly exhausted — %s/%s (%d%% used); heartbeat status updates may be dropped, the terminal verdict will still post" % (
+        warn(ctx.std, "GitHub API quota for %s is nearly exhausted: %s/%s (%d%% used); heartbeat status updates may be dropped, the terminal verdict will still post" % (
             _bucket_label(bucket),
             _format_int(max(0, limit - remaining)),
             _format_int(limit),

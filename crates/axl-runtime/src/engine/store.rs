@@ -157,7 +157,7 @@ impl Env {
     /// (i.e. called from native-only context).
     pub fn current_script_path(eval: &Evaluator) -> anyhow::Result<PathBuf> {
         let span = eval.call_stack_top_location().ok_or_else(|| {
-            anyhow::anyhow!("no Starlark frame on the call stack — cannot resolve script path")
+            anyhow::anyhow!("no Starlark frame on the call stack; cannot resolve script path")
         })?;
         Ok(PathBuf::from(span.filename()))
     }

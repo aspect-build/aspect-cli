@@ -321,7 +321,7 @@ pub(super) fn resolve<'m>(
     // Only the relative arms need a caller.
     let scope = || {
         scope.ok_or_else(|| {
-            anyhow!("no module on the stack — relative or subpath load with no caller scope")
+            anyhow!("no module on the stack: relative or subpath load with no caller scope")
         })
     };
     Ok(match load_path {
@@ -356,7 +356,7 @@ pub(super) fn resolve<'m>(
         LoadPath::RelativePath(relpath) => {
             let scope = scope()?;
             let parent_script = parent.ok_or_else(|| {
-                anyhow!("no script on the load stack — relative load with no caller context")
+                anyhow!("no script on the load stack: relative load with no caller context")
             })?;
             let parent_in_module = parent_script.strip_prefix(&scope.root).map_err(|_| {
                 anyhow!(

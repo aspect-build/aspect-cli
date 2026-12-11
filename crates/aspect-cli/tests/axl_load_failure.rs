@@ -499,7 +499,7 @@ fn a_config_failure_after_a_script_failure_is_marked_as_derived() {
     );
     assert!(
         stderr.contains("config.axl then failed too, most likely because of")
-            && stderr.contains("policy.axl — fix that first"),
+            && stderr.contains("policy.axl; fix that first"),
         "the derived config failure must say it is derived, and name what of:\n{stderr}"
     );
     assert!(
@@ -534,7 +534,7 @@ fn a_derived_config_names_its_cause_when_the_command_cannot_run() {
     let stderr = stderr(&output);
     assert!(
         stderr.contains("config.axl then failed too, most likely because of")
-            && stderr.contains("policy.axl — fix that first"),
+            && stderr.contains("policy.axl; fix that first"),
         "the summary must name the script it blames:\n{stderr}"
     );
     assert_eq!(
@@ -580,7 +580,7 @@ fn the_summary_blames_the_script_the_run_raises() {
         .unwrap_or_else(|| panic!("expected a derived-config summary in:\n{stderr}"));
     let blamed = summary
         .split_once("most likely because of ")
-        .and_then(|(_, tail)| tail.strip_suffix(" — fix that first"))
+        .and_then(|(_, tail)| tail.strip_suffix("; fix that first"))
         .unwrap_or_else(|| panic!("the summary must name one file: {summary:?}"));
     let (above, below) = stderr
         .split_once(summary)
@@ -619,7 +619,7 @@ fn a_derived_config_points_at_the_failures_above_when_several_scripts_failed() {
 
     assert!(
         stderr.contains(
-            "config.axl then failed too, most likely because of the failures above — fix those \
+            "config.axl then failed too, most likely because of the failures above; fix those \
              first"
         ),
         "the summary must point at the failures above, plural:\n{stderr}"
@@ -687,7 +687,7 @@ fn the_summary_names_every_config_that_failed() {
          {summary:?}"
     );
     assert!(
-        summary.ends_with("apolicy.axl — fix that first"),
+        summary.ends_with("apolicy.axl; fix that first"),
         "one script failed, so it is the cause both configs are blamed on: {summary:?}"
     );
     // One warning for the script, and none for either config.

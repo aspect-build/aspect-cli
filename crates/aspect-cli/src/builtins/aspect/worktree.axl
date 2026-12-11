@@ -385,9 +385,9 @@ def _new_branch_problem(ctx: TaskContext, pool: dict, registry: dict, name: str)
     if "/" in name and shadowed.lower() in remotes:
         if shadowed.lower() in ["refs", "remotes"]:
             return ("it starts with `" + shadowed + "/`, which git reads as a path to a ref rather than a " +
-                    "branch name — so `" + name + "` would mean something else to every later command")
+                    "branch name, so `" + name + "` would mean something else to every later command")
         return ("it starts with the name of the remote " + shadowed + ", so `" + name + "` would read as " +
-                "that remote's branch — to every later command, and to the push that names it. For a branch " +
+                "that remote's branch to every later command, and to the push that names it. For a branch " +
                 "of that name on the remote: `aspect worktree add " + shell_quote(name.partition("/")[2]) +
                 " --create=" + shell_quote(shadowed) + "/<base>" + _id_flag(ctx) + "`")
     if name.lower() in [sid.lower() for sid in registry["slots"]]:
@@ -535,12 +535,12 @@ def _not_a_branch(ctx: TaskContext, pool: dict, name: str) -> TaskConclusion:
     hint = ""
     create = ctx.args.create
     if create not in (_CREATE_OFF, _CREATE_FROM_HEAD) and not create.startswith("-") and not _git_try(ctx, ["rev-parse", "--verify", "--quiet", create], gcd):
-        hint = ("\n\n--create takes where the branch starts, not its name — unlike git's -b: " +
+        hint = ("\n\n--create takes where the branch starts, not its name, unlike git's -b: " +
                 "`aspect worktree add " + shell_quote(create) + " --create=" + shell_quote(name) + flag + "`.")
     return _refuse(
         ctx,
         "not_a_branch",
-        name + " is not a branch of this clone — it is " + said + ":\n\n" + "\n".join(options) + hint,
+        name + " is not a branch of this clone; it is " + said + ":\n\n" + "\n".join(options) + hint,
         facts = {"ref": name, "kind": kind},
     )
 
@@ -559,7 +559,7 @@ def _no_such_ref(ctx: TaskContext, pool: dict, ref: str, asked: str) -> TaskConc
         ctx,
         "no_such_ref",
         asked + " is not a ref in this clone." + guess + " Pass a branch, tag or " +
-        "commit that exists here — `git fetch` first if it is a remote branch this clone has not seen.",
+        "commit that exists here; `git fetch` first if it is a remote branch this clone has not seen.",
         facts = {"ref": ref, "closest": closest},
     )
 
@@ -582,7 +582,7 @@ def _branch_pending(ctx: TaskContext, pool: dict, slot_id: str, name: str) -> Ta
     return _refuse(
         ctx,
         "branch_pending",
-        ("an `aspect worktree add` of this session — this one run twice, or a sibling subagent — is checking " if mine else "another `aspect worktree add` is checking ") + name + " out at " +
+        ("an `aspect worktree add` of this session (this one run twice, or a sibling subagent) is checking " if mine else "another `aspect worktree add` is checking ") + name + " out at " +
         slot_path(pool, slot_id) + " right now; " + (
             "the branch will be that call's, so choose another name for this new work" if creating else "try again in a moment"
         ),
@@ -703,7 +703,7 @@ def _not_a_repository_for_list(ctx: TaskContext) -> TaskConclusion:
     return _refuse(
         ctx,
         "not_a_repository",
-        "not inside a git repository, so there is no pool to list — " +
+        "not inside a git repository, so there is no pool to list; " +
         "`aspect worktree list --all` shows every pool on this machine from anywhere",
     )
 
@@ -711,7 +711,7 @@ def _not_a_repository(ctx: TaskContext) -> TaskConclusion:
     return _refuse(
         ctx,
         "not_a_repository",
-        "not inside a git repository — run this from a clone of the repo you want a worktree of",
+        "not inside a git repository; run this from a clone of the repo you want a worktree of",
     )
 
 def _lock_pool(ctx: TaskContext, pool: dict, wait: bool = True) -> dict:
@@ -1016,7 +1016,7 @@ def _not_this_clones(ctx: TaskContext, pool: dict, registry: dict, slot_id: str)
         "or it is this clone's own checkout, damaged. If that clone moved, run the command from where it is now, which takes " +
         "the slot back. If it is this clone's, `git worktree repair " + shell_quote(slot_path(pool, slot_id)) +
         "` from here may make it readable. Failing both, copy out anything you need, and `aspect worktree prune " +
-        slot_id + " --force=all` deletes it — refused while the session holding it is still running.",
+        slot_id + " --force=all` deletes it (refused while the session holding it is still running).",
         facts = {"slot": slot_id, "owner": pool["git_common_dir"], "branch": lease.get("name", "")},
     )
 
@@ -1029,7 +1029,7 @@ def _stranded_in_use(ctx: TaskContext, pool: dict, registry: dict, slot_id: str,
         ctx,
         "held_by_another_session",
         "slot " + slot_id + " is leased by " + _holder(holder) + (", which is running," if running else ", whose process cannot be checked,") +
-        " for a clone no longer at " + _clone_of(slot.get("owner_git_dir", "")) + " — most likely moved, with the " +
+        " for a clone no longer at " + _clone_of(slot.get("owner_git_dir", "")) + ", most likely moved, with the " +
         "session working in it. Run the command from where that clone is now, which takes the slot back." +
         ("" if running else " If it is gone, --force=all deletes the slot."),
         facts = {
@@ -1066,7 +1066,7 @@ def _no_such_worktree(ctx: TaskContext, pool: dict, registry: dict, asked: str) 
         return _refuse(
             ctx,
             "no_such_worktree",
-            asked + " is the start of more than one slot id — " + ", ".join(several) + " — so give more of it.",
+            asked + " is the start of more than one slot id (" + ", ".join(several) + "), so give more of it.",
             facts = {"asked": asked, "closest": "", "names": several},
         )
 
@@ -1095,8 +1095,8 @@ def _no_such_worktree(ctx: TaskContext, pool: dict, registry: dict, asked: str) 
     gone = [e for e in (_ended_of_my_session(ctx, registry, me) if me else []) if e["branch"] == asked]
     if gone:
         guess = (" This session held " + asked + " in slot " + gone[-1]["slot"] + " until " +
-                 phrase_ms(time.now_ms() - gone[-1]["ended_ms"]) + " ago; that lease ended — released, taken " +
-                 "over, or taken back while its process was not running — and its commits are on the branch: " +
+                 phrase_ms(time.now_ms() - gone[-1]["ended_ms"]) + " ago; that lease ended (released, taken " +
+                 "over, or taken back while its process was not running) and its commits are on the branch: " +
                  "`aspect worktree add " + shell_quote(asked) + _id_flag(ctx) + "` takes it again.") + guess
     return _refuse(
         ctx,
@@ -1353,7 +1353,7 @@ def _owned_elsewhere(ctx: TaskContext, slot_id: str, owner: str) -> TaskConclusi
         ctx,
         "owned_elsewhere",
         "slot " + slot_id + " belongs to another clone of this repository, at " + _clone_of(owner) + ", " +
-        "which still exists — it is that clone's to manage. Run this there, or let " +
+        "which still exists; it is that clone's to manage. Run this there, or let " +
         "`aspect worktree prune` collect the slot once that clone is gone.",
         facts = {"slot": slot_id, "owner": owner},
     )
@@ -1717,7 +1717,7 @@ def _held_by(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, name: s
         return (name + " is already held by this session, checked out at " + where +
                 ". If you took it, `aspect worktree path " + shell_quote(name) + _id_flag(ctx) + "` prints that path " +
                 "again. Subagents share their parent's session, so if you did not, another " +
-                "agent of this session did — use a different branch.")
+                "agent of this session did. Use a different branch.")
 
     state = session_state(ctx.std, agent)
     who = _holder(agent)
@@ -2086,7 +2086,7 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
         # `git worktree add` refuses a path that exists.
         if ctx.std.fs.exists(slot_path(pool, slot_id)) and not remove_checkout(ctx.std, slot_path(pool, slot_id), pool["git_common_dir"]):
             _warn(ctx.std, "skipping free slot " + slot_id + ": its directory at " + slot_path(pool, slot_id) +
-                           " could not be removed — a file in it is immutable or owned by someone else. " +
+                           " could not be removed: a file in it is immutable or owned by someone else. " +
                            "Removing it by hand returns the slot to use.")
             continue
         views[slot_id] = _hook_view(slot_id, slot, warmth_of(ctx.std, slot_path(pool, slot_id), root).base)
@@ -2178,12 +2178,12 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
         # one ends up deleting slots other sessions are relying on.
         busy = len([sid for sid in mine if registry["slots"][sid]["state"] != FREE])
         stuck = len(mine) - busy
-        said = (("all %d of this clone's slots are in use" % busy) if not stuck else ("%d of this clone's %d slots are in use and %d free one%s could not be reused — it holds " % (
+        said = (("all %d of this clone's slots are in use" % busy) if not stuck else ("%d of this clone's %d slots are in use and %d free one%s could not be reused (it holds " % (
             busy,
             len(mine),
             stuck,
             "" if stuck == 1 else "s",
-        ) + "work, or a directory that would not go, as warned above")) + (
+        ) + "work, or a directory that would not go, as warned above)")) + (
             ", so it now has %d checkouts and output bases against an advisory limit of %d. " % (len(mine) + 1, budget) +
             "`aspect worktree list` shows who holds each; releasing those you are done with lets later adds " +
             "reuse them instead of growing, and `aspect worktree prune` then deletes free slots left idle. " +
@@ -2360,7 +2360,7 @@ def _check_out_and_lease(
             ctx,
             "reservation_lost",
             "the slot reserved for " + name + " was taken by another `aspect worktree add` while " +
-            "the checkout ran — it judged this one stopped. Run the same command again.",
+            "the checkout ran; it judged this one stopped. Run the same command again.",
             retryable = True,
             facts = {"slot": chosen.id, "branch": name},
         )
@@ -2907,7 +2907,7 @@ def _report_slot(
     # directory two ways. The machine-readable outputs above carry it in full.
     info(ctx.std, _shown("worktree ready: ") + _styled(ctx.std, tilde(path, ctx.std.env.home_dir()), ansi.STRONG))
     if detached:
-        _print("  detached at %s (%s), on no branch: commits made here need one before release — git switch -c <branch>" % (detached, _short(head)))
+        _print("  detached at %s (%s), on no branch: commits made here need one before release: git switch -c <branch>" % (detached, _short(head)))
     elif created:
         _print("  branch: %s, created from %s (%s)" % (name, base, _short(head)))
 
@@ -2962,7 +2962,7 @@ def _upstream_report(ctx: TaskContext, pool: dict, name: str, upstream: str, bas
         _print("  upstream: none" + (", deliberately" if created else "") + ". To set one, in the slot:")
         print(_command_line(ctx.std, "    ", push, "make " + name + " on the remote and track it"))
     else:
-        _print("  upstream: none — this clone has no remote to push to. To track a branch, in the slot:")
+        _print("  upstream: none; this clone has no remote to push to. To track a branch, in the slot:")
     track = base if base and _trackable(ctx, pool, base) else "<branch>"
     print(_command_line(
         ctx.std,
@@ -2994,8 +2994,8 @@ def _newer_registry(ctx: TaskContext, pool: dict) -> TaskConclusion:
     return _refuse(
         ctx,
         "registry_newer",
-        "the worktree registry at " + pool["dir"] + " was written by a newer aspect CLI — its version is not one this CLI knows. Run this " +
-        "command with that version, or upgrade; reading commands — `list`, `path`, `inspect`, `prune --dry-run` — " +
+        "the worktree registry at " + pool["dir"] + " was written by a newer aspect CLI; its version is not one this CLI knows. Run this " +
+        "command with that version, or upgrade; reading commands (`list`, `path`, `inspect`, `prune --dry-run`) " +
         "still work here.",
         facts = {"pool": pool["dir"]},
     )
@@ -3198,7 +3198,7 @@ def _add_impl(ctx: TaskContext) -> int | TaskConclusion:
                                            " --detach`, or `aspect worktree add <new-branch> " +
                                            "--create=" + name + "`")
     if not run_git(ctx.std, ["check-ref-format", "--branch", name], pool["git_common_dir"]).ok:
-        return _bad_branch_name(ctx, name, "git rejects it — see `git help check-ref-format`")
+        return _bad_branch_name(ctx, name, "git rejects it (see `git help check-ref-format`)")
     if [part for part in name.split("/") if utf8_len(part) > _MAX_REF_COMPONENT]:
         return _bad_branch_name(ctx, name, ("a part of it is longer than %d bytes: git stores each branch as a " +
                                             "file, named for that part plus `.lock` while it writes") % _MAX_REF_COMPONENT)
@@ -3452,7 +3452,7 @@ def _release_impl(ctx: TaskContext) -> int | TaskConclusion:
             ctx,
             "not_a_repository",
             "not inside a git repository, and no slot on this machine answers to " + (name or "nothing named") +
-            " — outside a clone, `release` takes a slot id or a slot's directory, as `aspect worktree list --all` shows them",
+            "; outside a clone, `release` takes a slot id or a slot's directory, as `aspect worktree list --all` shows them",
         )
     lock = _lock_pool(ctx, pool)
     if not lock:
@@ -3478,8 +3478,8 @@ def _release_impl(ctx: TaskContext) -> int | TaskConclusion:
             return _refuse(
                 ctx,
                 "no_such_worktree",
-                "not inside a pooled worktree, so there is no slot to release here. Name one — a branch, " +
-                "a slot id, or a slot's directory — or run this from inside the slot: `aspect worktree " +
+                "not inside a pooled worktree, so there is no slot to release here. Name one (a branch, " +
+                "a slot id, or a slot's directory) or run this from inside the slot: `aspect worktree " +
                 "inspect` lists what this session holds.",
                 facts = {"asked": "", "closest": "", "names": []},
             )
@@ -3504,7 +3504,7 @@ def _release_impl(ctx: TaskContext) -> int | TaskConclusion:
             ctx,
             "no_such_worktree",
             "nothing is named `all`: `--force all` reads as a bare --force and a branch called all. " +
-            "The grade is written with an equals sign — `aspect worktree release <branch> --force=all`.",
+            "The grade is written with an equals sign: `aspect worktree release <branch> --force=all`.",
             facts = {"asked": name, "closest": "", "names": []},
         )
     if not target:
@@ -3631,7 +3631,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
                     "staged changes and any operation in progress with it" +
                     ("; otherwise " + ", and ".join(otherwise) if otherwise else ""))
         elif [line for line in work if line.startswith("IP ")]:
-            keep = "Finish what is in progress — resolve any conflicts, then `--continue` it, or `--abort` it — and commit"
+            keep = "Finish what is in progress (resolve any conflicts, then `--continue` it, or `--abort` it) and commit"
         else:
             keep = "Commit them"
         whole = repair or work[0].startswith(VANISHED_CHECKOUT)
@@ -3681,7 +3681,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
                     counted,
                     path,
                     named,
-                ) + "would leave %s dangling — reachable from no ref, for `git gc` to collect. " % (
+                ) + "would leave %s dangling, reachable from no ref, for `git gc` to collect. " % (
                     "it" if orphans == 1 else "them"
                 ) + "To keep %s, `git branch <branch> " % ("it" if orphans == 1 else "them") + (tip or "<commit>") +
                 "` from the clone" + in_clone + (" for each tip" if len(tips) > 1 else "") + ". Discarding %s with the " % (
@@ -3964,7 +3964,7 @@ def _release_all(ctx: TaskContext) -> int | TaskConclusion:
         return _refuse(
             ctx,
             "not_a_repository",
-            "not inside a git repository, so there is no pool to release from — `--all` releases the slots " +
+            "not inside a git repository, so there is no pool to release from; `--all` releases the slots " +
             "the clone it runs in leases; run it from that clone",
         )
     lock = _lock_pool(ctx, pool)
@@ -4006,8 +4006,8 @@ def _release_all(ctx: TaskContext) -> int | TaskConclusion:
             handle = names[sid][0] or sid
             lines.append(struct(
                 refused = refused[-1],
-                text = ("refused " + _slot_label(names[sid][0], names[sid][1], sid) + ": " + done.refusal["error"] + " — " +
-                        done.reason + "; `aspect worktree release " + shell_quote(handle) + _id_flag(ctx) + "` shows the detail"),
+                text = ("refused " + _slot_label(names[sid][0], names[sid][1], sid) + ": " + done.refusal["error"] + " (" +
+                        done.reason + "); `aspect worktree release " + shell_quote(handle) + _id_flag(ctx) + "` shows the detail"),
             ))
             continue
         doc = _release_report(ctx, pool, done, "")
@@ -4095,8 +4095,8 @@ def _path_impl(ctx: TaskContext) -> int | TaskConclusion:
             for e in (registry["slots"][found].get("history") or [])
             if e.get("released_ms", 0) and e.get("name", "") == lease_name and _of_my_session(me, e.get("agent") or {})
         ]
-        was_ours = (" This session held it here before; that lease ended — released, taken over, or taken back " +
-                    "while its process was not running — and its commits are on the branch.") if ended else ""
+        was_ours = (" This session held it here before; that lease ended (released, taken over, or taken back " +
+                    "while its process was not running) and its commits are on the branch.") if ended else ""
         whose = "that agent's" if holder else "that person's"
         return _refuse(
             ctx,
@@ -4157,7 +4157,7 @@ def _inspect_impl(ctx: TaskContext) -> int | TaskConclusion:
         return _refuse(
             ctx,
             "not_a_repository",
-            "not inside a git repository, so not inside a pooled worktree either — " +
+            "not inside a git repository, so not inside a pooled worktree either; " +
             "`aspect worktree list --all` shows every pool on this machine from anywhere",
         )
 
@@ -4201,7 +4201,7 @@ def _inspect_impl(ctx: TaskContext) -> int | TaskConclusion:
         if linked:
             _info(ctx.std, "this is a git worktree, but not one managed by aspect worktree")
         else:
-            _info(ctx.std, "not in a pooled worktree — this is the clone itself")
+            _info(ctx.std, "not in a pooled worktree: this is the clone itself")
         if held:
             _print("")
             _print("  this session holds:")
@@ -4212,8 +4212,8 @@ def _inspect_impl(ctx: TaskContext) -> int | TaskConclusion:
                                        ("  (checkout gone: `aspect worktree release` says why)" if h["gone"] else ""), ansi.MUTED))
         if ended:
             _print("")
-            _print("  ended in the last day — released, taken over, or taken back while this session's " +
-                   "process had stopped; the commits are on the branch:")
+            _print("  ended in the last day (released, taken over, or taken back while this session's " +
+                   "process had stopped); the commits are on the branch:")
             width = max([display_width(_shown(e["branch"])) for e in ended])
             for e in ended:
                 print("    " + pad_right(_shown(e["branch"]), width) + "  " +
@@ -4464,7 +4464,7 @@ def _prune_outside_a_clone(ctx: TaskContext) -> TaskConclusion:
         return _refuse(
             ctx,
             "no_such_worktree",
-            said + " — outside a clone, " +
+            said + "; outside a clone, " +
             "`aspect worktree prune` takes a slot id, a unique prefix of one of at least %d characters, or a slot's " % _MIN_SLOT_PREFIX +
             "directory, as `aspect worktree list --all` shows them",
             facts = {"asked": ctx.args.target[0], "closest": "", "names": []},
@@ -4472,7 +4472,7 @@ def _prune_outside_a_clone(ctx: TaskContext) -> TaskConclusion:
     return _refuse(
         ctx,
         "not_a_repository",
-        "not inside a git repository — run this from a clone of the repo whose pool you mean. " +
+        "not inside a git repository; run this from a clone of the repo whose pool you mean. " +
         "Outside a clone, `aspect worktree prune <slot>` deletes one slot by the id or directory " +
         "`aspect worktree list --all` shows, which is how a slot whose clone is gone is removed",
     )
@@ -4505,7 +4505,7 @@ def _prune_impl(ctx: TaskContext) -> int | TaskConclusion:
             return _refuse(
                 ctx,
                 "no_such_worktree",
-                ctx.args.target[0] + " is the start of more than one slot id — " + ", ".join(ids) + " — so give more of it.",
+                ctx.args.target[0] + " is the start of more than one slot id (" + ", ".join(ids) + "), so give more of it.",
                 facts = {"asked": ctx.args.target[0], "closest": "", "names": ids},
             )
         if not hits:
@@ -5280,7 +5280,7 @@ def _list_impl(ctx: TaskContext) -> int | TaskConclusion:
         # default root warns nobody about anything.
         if root != output_user_root(ctx.std):
             _print("  warmth above was read under " + tilde(root, home) + ", which this " +
-                   "workspace sets — a pool built under Bazel's default root reads cold here")
+                   "workspace sets; a pool built under Bazel's default root reads cold here")
 
     # One section for the whole listing, because a session can hold slots in
     # more than one pool and "where are my agents" is one question.
@@ -5328,25 +5328,25 @@ _ADD_OUTPUT_ARG = {
     "output": args.string(
         default = "text",
         values = ["text", "json", "path"],
-        description = "stdout format. `text` (default) writes a human-readable report to stderr and leaves stdout empty. `json` writes one document to stdout. `path` writes only the worktree directory to stdout, so a shell can step into it: `slot=$(aspect worktree add <branch> --output=path) && cd \"$slot\"`; the text report still goes to stderr, less the ways to enter the slot. Check the status — `cd \"$(...)\"` returns 0 even when the command fails, because `cd \"\"` is a no-op.",
+        description = "stdout format. `text` (default) writes a human-readable report to stderr and leaves stdout empty. `json` writes one document to stdout. `path` writes only the worktree directory to stdout, so a shell can step into it: `slot=$(aspect worktree add <branch> --output=path) && cd \"$slot\"`; the text report still goes to stderr, less the ways to enter the slot. Check the status: `cd \"$(...)\"` returns 0 even when the command fails, because `cd \"\"` is a no-op.",
     ),
 }
 
 add = task(
     group = ["worktree"],
     summary = "Take a git worktree from a pool of reused paths, so Bazel starts warm.",
-    description = _EXPERIMENTAL + "\n\n" + "Create a git worktree at a pooled slot, checked out on the named branch. The slot's path never changes, so the Bazel server bound to it survives being handed from one task to the next — the second and every later worktree in that slot starts with a warm server and an `external/` tree already materialized.\n\nWhich slot you get is chosen for how much of its Bazel state will apply to the branch you asked for: an identical tree first, then the slot that last held this branch — so coming back to a branch lands on the analysis cache built for it — then any other warm slot, then one whose MODULE.bazel.lock differs, then a cold one. Where the slot has Bazel state, the line `add` prints names the branch that held it last, which is as much as the pool knows: what populated an analysis cache is not recorded, and a brief lease that built nothing is still the last holder.\n\nPrefer this over `git worktree add`, which gives Bazel a path it has never seen and therefore a cold server every time.\n\nThe slot path is printed, and `aspect worktree path <branch>` prints it again later; `git worktree list` reports it too, so the worktree stays legible to git and to anyone managing it by hand.",
+    description = _EXPERIMENTAL + "\n\n" + "Create a git worktree at a pooled slot, checked out on the named branch. The slot's path never changes, so the Bazel server bound to it survives being handed from one task to the next: the second and every later worktree in that slot starts with a warm server and an `external/` tree already materialized.\n\nWhich slot you get is chosen for how much of its Bazel state will apply to the branch you asked for: an identical tree first, then the slot that last held this branch (so coming back to a branch lands on the analysis cache built for it), then any other warm slot, then one whose MODULE.bazel.lock differs, then a cold one. Where the slot has Bazel state, the line `add` prints names the branch that held it last, which is as much as the pool knows: what populated an analysis cache is not recorded, and a brief lease that built nothing is still the last holder.\n\nPrefer this over `git worktree add`, which gives Bazel a path it has never seen and therefore a cold server every time.\n\nThe slot path is printed, and `aspect worktree path <branch>` prints it again later; `git worktree list` reports it too, so the worktree stays legible to git and to anyone managing it by hand.",
     implementation = _add_impl,
     args = {
         "branch": args.positional(
             minimum = 1,
             maximum = 1,
-            description = "Branch to check out: one this clone has, or one only a remote has, which is checked out tracking it — as `git worktree add` does. A name neither has is refused; `--create` makes it. With `--detach`, any commit-ish.",
+            description = "Branch to check out: one this clone has, or one only a remote has, which is checked out tracking it, as `git worktree add` does. A name neither has is refused; `--create` makes it. With `--detach`, any commit-ish.",
         ),
         "create": args.string(
             default = _CREATE_OFF,
             bare = _CREATE_FROM_HEAD,
-            description = "Create the branch, refusing if one by that name already exists here or on a remote. Bare, it starts from the current HEAD; `--create=<ref>` starts it from that ref — `--create=origin/main` for fresh work. The new branch has no upstream, so its first push names one: `git push -u origin <branch>`. The exception is `--create=<remote>/<branch>` for a branch several remotes have, which picks that remote's and tracks it.",
+            description = "Create the branch, refusing if one by that name already exists here or on a remote. Bare, it starts from the current HEAD; `--create=<ref>` starts it from that ref (`--create=origin/main` for fresh work). The new branch has no upstream, so its first push names one: `git push -u origin <branch>`. The exception is `--create=<remote>/<branch>` for a branch several remotes have, which picks that remote's and tracks it.",
         ),
         "agent_kind": args.string(
             default = "",
@@ -5358,11 +5358,11 @@ add = task(
         ),
         "detach": args.boolean(
             default = False,
-            description = "Check out <branch> — or any commit, tag or remote branch — at a detached HEAD, on no branch, as `git worktree add --detach` does. For building or reading something without working on it: any number of slots can sit at one commit, including one a branch elsewhere is at. The slot has no branch to be named by, so `path` and `release` take its slot id, which `add` prints. Commits made there need a branch before `release`, which refuses to drop them.",
+            description = "Check out <branch> (or any commit, tag or remote branch) at a detached HEAD, on no branch, as `git worktree add --detach` does. For building or reading something without working on it: any number of slots can sit at one commit, including one a branch elsewhere is at. The slot has no branch to be named by, so `path` and `release` take its slot id, which `add` prints. Commits made there need a branch before `release`, which refuses to drop them.",
         ),
         "take_over": args.boolean(
             default = False,
-            description = "Claim a slot this pool already leases for the branch, re-assigning it to this session. The checkout is left exactly as it is, so anything the previous session had uncommitted is still there. Without this flag a held branch is refused, because the other session may only be suspended and resumable — except a lease whose session has verifiably stopped, more than `--worktree-pool:abandoned-grace-hours` since the slot's last activity, with nothing in its checkout to lose, which `add` takes back on its own, removing that checkout and checking the branch out fresh in the same slot.",
+            description = "Claim a slot this pool already leases for the branch, re-assigning it to this session. The checkout is left exactly as it is, so anything the previous session had uncommitted is still there. Without this flag a held branch is refused, because the other session may only be suspended and resumable, except a lease whose session has verifiably stopped, more than `--worktree-pool:abandoned-grace-hours` since the slot's last activity, with nothing in its checkout to lose, which `add` takes back on its own, removing that checkout and checking the branch out fresh in the same slot.",
         ),
     } | _ADD_OUTPUT_ARG,
 )
@@ -5375,7 +5375,7 @@ worktree_release = task(
     kind = "release",
     group = ["worktree"],
     summary = "End the lease on <branch>, the slot you are in, or with --all every slot: remove the worktree, keep the slot warm.",
-    description = _EXPERIMENTAL + "\n\n" + "End the lease on a branch: the worktree goes, the slot stays.\n\nRefused while the worktree holds work: modified tracked files and untracked files you wrote; a populated submodule, an edit hidden by `--assume-unchanged` or `--skip-worktree`, a ref only this worktree has, or a merge, rebase, cherry-pick, revert or bisect in progress; and commits only its HEAD reaches — made at a detached HEAD, or left behind by one — which removing the worktree would leave dangling. A checkout git cannot read is refused too, until `--force=all`. Files git ignores go with it, as `git worktree remove` takes them: what a repository ignores is disposable. Bazel's own leavings do not count — the convenience symlinks pointing into the slot's output base, and a generated lock file — because a slot that had been built in could otherwise never be released, which is every slot the pool is for. The slot's path is what Bazel keys its server and output base on, so leaving that path in place is what makes the next lease of this slot fast.\n\nSkipping this never breaks anything: git is the authority on whether a worktree exists, so a slot whose worktree git has forgotten is free regardless of what the pool recorded. A slot whose checkout is still on disk stays leased, though, until its holder has verifiably stopped, `--worktree-pool:abandoned-grace-hours` have passed and the checkout is clean — so call this when you can.\n\n`--all` ends every lease this clone holds in its pool, one slot at a time, each judged as naming it would judge it: the refusals above and the `--force` grades apply to each slot, a sibling subagent's lease is never released, and a slot still being set up, or whose checkout this clone's git does not list, is skipped. The pool's lock is taken for one slot at a time, so other `aspect worktree` calls go on meanwhile; a slot whose lease changed in between is skipped. One line per slot says what happened, then a count; it exits 1 when any slot was refused.",
+    description = _EXPERIMENTAL + "\n\n" + "End the lease on a branch: the worktree goes, the slot stays.\n\nRefused while the worktree holds work: modified tracked files and untracked files you wrote; a populated submodule, an edit hidden by `--assume-unchanged` or `--skip-worktree`, a ref only this worktree has, or a merge, rebase, cherry-pick, revert or bisect in progress; and commits only its HEAD reaches (made at a detached HEAD, or left behind by one), which removing the worktree would leave dangling. A checkout git cannot read is refused too, until `--force=all`. Files git ignores go with it, as `git worktree remove` takes them: what a repository ignores is disposable. Bazel's own leavings do not count (the convenience symlinks pointing into the slot's output base, and a generated lock file), because a slot that had been built in could otherwise never be released, which is every slot the pool is for. The slot's path is what Bazel keys its server and output base on, so leaving that path in place is what makes the next lease of this slot fast.\n\nSkipping this never breaks anything: git is the authority on whether a worktree exists, so a slot whose worktree git has forgotten is free regardless of what the pool recorded. A slot whose checkout is still on disk stays leased, though, until its holder has verifiably stopped, `--worktree-pool:abandoned-grace-hours` have passed and the checkout is clean, so call this when you can.\n\n`--all` ends every lease this clone holds in its pool, one slot at a time, each judged as naming it would judge it: the refusals above and the `--force` grades apply to each slot, a sibling subagent's lease is never released, and a slot still being set up, or whose checkout this clone's git does not list, is skipped. The pool's lock is taken for one slot at a time, so other `aspect worktree` calls go on meanwhile; a slot whose lease changed in between is skipped. One line per slot says what happened, then a count; it exits 1 when any slot was refused.",
     implementation = _release_impl,
     args = {
         "branch": args.positional(
@@ -5391,7 +5391,7 @@ worktree_release = task(
             default = _FORCE_OFF,
             values = [_FORCE_OFF, _FORCE_DIRTY, _FORCE_ALL],
             bare = _FORCE_DIRTY,
-            description = "Override a refusal, in two grades as `git worktree remove` has `-f` and `-f -f`. `true` — which bare --force means — releases your own worktree with uncommitted changes, or with commits only its HEAD reaches, discarding them. `all` also ends a lease another session holds that has not verifiably stopped, or has stopped within `--worktree-pool:abandoned-grace-hours`, removing a checkout somebody may be working in, and discards another session's work even once its process has gone — as well as work under a lease that records no session id or process, which cannot be shown to be yours. Without it, a dirty worktree is refused with the changed files listed, and another session's lease is refused with its holder named.",
+            description = "Override a refusal, in two grades as `git worktree remove` has `-f` and `-f -f`. `true` (which bare --force means) releases your own worktree with uncommitted changes, or with commits only its HEAD reaches, discarding them. `all` also ends a lease another session holds that has not verifiably stopped, or has stopped within `--worktree-pool:abandoned-grace-hours`, removing a checkout somebody may be working in, and discards another session's work even once its process has gone, as well as work under a lease that records no session id or process, which cannot be shown to be yours. Without it, a dirty worktree is refused with the changed files listed, and another session's lease is refused with its holder named.",
         ),
     } | _IDENTITY_ARGS | _OUTPUT_ARG,
 )
@@ -5423,13 +5423,13 @@ path = task(
 prune = task(
     group = ["worktree"],
     summary = "Delete free slots and their Bazel output bases: one named, or all that have gone stale.",
-    description = _EXPERIMENTAL + "\n\n" + "Reclaim the disk held by free slots. Name a branch, a slot id, a unique prefix of one or a slot's directory to delete that one however recently it was used; name nothing and every free slot nothing has used in `--worktree-pool:max-idle-days` (" + str(PRUNE_IDLE_DAYS) + " by default) goes. Each slot costs a checkout plus a Bazel output base, so a pool that grew during a busy week keeps paying for it afterwards.\n\nOnly free slots — and, by name, stranded ones — are considered: a slot someone is working in is never deleted, however long it has been idle. A free slot whose Bazel server is still running, or whose checkout holds work, is reported and kept, since unlinking an output base from under a live server is how a build starts writing into directories that no longer exist.\n\nA clone that was moved or deleted leaves its slots for the next clone to take over: a free one by any clone, which then ages like its own, and a leased one by the clone whose git still lists its checkout. What no clone can take — a leased slot whose clone was deleted — is stranded, and goes only by being named, whatever its age, with `--force=all` where its checkout holds work; one whose lease's session is still running is refused, since its clone most likely moved.\n\nThis also runs automatically during `aspect worktree add`, by the same idle limit, so the pool stays bounded without anyone remembering to clean up. For a deeper prune once, `aspect worktree prune --worktree-pool:max-idle-days=7`. 0 or less considers every free slot here, where `add` refuses any limit below 1: `prune` lists what it would delete, and asks first unless given `--force`.",
+    description = _EXPERIMENTAL + "\n\n" + "Reclaim the disk held by free slots. Name a branch, a slot id, a unique prefix of one or a slot's directory to delete that one however recently it was used; name nothing and every free slot nothing has used in `--worktree-pool:max-idle-days` (" + str(PRUNE_IDLE_DAYS) + " by default) goes. Each slot costs a checkout plus a Bazel output base, so a pool that grew during a busy week keeps paying for it afterwards.\n\nOnly free slots (and, by name, stranded ones) are considered: a slot someone is working in is never deleted, however long it has been idle. A free slot whose Bazel server is still running, or whose checkout holds work, is reported and kept, since unlinking an output base from under a live server is how a build starts writing into directories that no longer exist.\n\nA clone that was moved or deleted leaves its slots for the next clone to take over: a free one by any clone, which then ages like its own, and a leased one by the clone whose git still lists its checkout. What no clone can take (a leased slot whose clone was deleted) is stranded, and goes only by being named, whatever its age, with `--force=all` where its checkout holds work; one whose lease's session is still running is refused, since its clone most likely moved.\n\nThis also runs automatically during `aspect worktree add`, by the same idle limit, so the pool stays bounded without anyone remembering to clean up. For a deeper prune once, `aspect worktree prune --worktree-pool:max-idle-days=7`. 0 or less considers every free slot here, where `add` refuses any limit below 1: `prune` lists what it would delete, and asks first unless given `--force`.",
     implementation = _prune_impl,
     args = {
         "target": args.positional(
             minimum = 0,
             maximum = 1,
-            description = "A branch, a slot id or a unique prefix of one, or a slot's directory to delete, as `aspect worktree list` shows them. How long it has been idle is not consulted — naming it is the decision. Leave it out to work by idle time across every free slot. A slot id, prefix or directory names a slot of any clone of any repository, as `aspect worktree list --all` shows it, and the slot is pruned as its own clone would prune it; outside a clone, that is how a slot whose clone is gone is deleted.",
+            description = "A branch, a slot id or a unique prefix of one, or a slot's directory to delete, as `aspect worktree list` shows them. How long it has been idle is not consulted: naming it is the decision. Leave it out to work by idle time across every free slot. A slot id, prefix or directory names a slot of any clone of any repository, as `aspect worktree list --all` shows it, and the slot is pruned as its own clone would prune it; outside a clone, that is how a slot whose clone is gone is deleted.",
         ),
         "dry_run": args.boolean(
             default = False,
@@ -5448,7 +5448,7 @@ inspect = task(
     kind = "inspect",
     group = ["worktree"],
     summary = "Show everything about a pooled worktree: the one named, or the one this directory is in.",
-    description = _EXPERIMENTAL + "\n\n" + "Report a slot: its path, the Bazel output base it keys, whether a server is holding that base, how many worktrees it has held and who has had them, and for a checked-out slot its commit, whether a remote has it, and what is uncommitted. The same detail `aspect worktree list --verbose` prints, for one slot — which otherwise means listing the pool and matching a path by eye.\n\nNamed, any slot of this clone answers, free or held by anyone, since reading one acts on nothing. Unnamed, it is the slot the working directory is in, from any subdirectory of it, since the worktree root comes from git rather than from the working directory.\n\nUnnamed outside a slot is an answer rather than an error and exits 0, since that is the expected result in the clone itself, and it lists the slots this session holds, so an agent that lost its place finds them; the two shapes of it are distinguished — the clone, or a git worktree `aspect worktree` does not manage — because they lead different places. Being outside a repository altogether is a refusal, because then there is no pool to have a slot in. `--output=json` reports which of the three in `location`.",
+    description = _EXPERIMENTAL + "\n\n" + "Report a slot: its path, the Bazel output base it keys, whether a server is holding that base, how many worktrees it has held and who has had them, and for a checked-out slot its commit, whether a remote has it, and what is uncommitted. The same detail `aspect worktree list --verbose` prints, for one slot, which otherwise means listing the pool and matching a path by eye.\n\nNamed, any slot of this clone answers, free or held by anyone, since reading one acts on nothing. Unnamed, it is the slot the working directory is in, from any subdirectory of it, since the worktree root comes from git rather than from the working directory.\n\nUnnamed outside a slot is an answer rather than an error and exits 0, since that is the expected result in the clone itself, and it lists the slots this session holds, so an agent that lost its place finds them; the two shapes of it are distinguished (the clone, or a git worktree `aspect worktree` does not manage) because they lead different places. Being outside a repository altogether is a refusal, because then there is no pool to have a slot in. `--output=json` reports which of the three in `location`.",
     implementation = _inspect_impl,
     console_template_preset = "answer",
     args = {
@@ -5464,13 +5464,13 @@ worktree_list = task(
     kind = "list",
     group = ["worktree"],
     summary = "List this repository's worktree slots, what holds them, and how warm each is.",
-    description = _EXPERIMENTAL + "\n\n" + "Show every slot in this repository's pool: which are leased and to what, and which are free along with the branch each last held.\n\nA pool belongs to one repository: slots are keyed by the repository the clone you are in points at, so a slot never holds a worktree of anything else and this listing never shows one. `aspect output-bases` is the machine-wide view — every pool's slots, whatever repository they belong to, beside every other Bazel output base on this machine, with what each slot holds or last held. A pool whose builds went to a different output user root has state neither command can see; this command reads warmth under the root this workspace resolves, given as `output_user_root` in its JSON and named under `--all` when it is not Bazel's default.\n\nSlots are listed in two tables, under a line counting how many are taken and free, because what is worth knowing about a slot somebody holds and one you could take are different things.\n\n`taken` — a worktree is checked out here:\n\n    slot           the directory under the pool that holds the worktree; the pool's own path is printed above the table, with this as its last segment\n    state          `in use`, or `setup` while an `aspect worktree add` is still checking a worktree out here\n    warmth         how much of Bazel's state this slot has behind it\n      hot          a live Bazel server still holds the analysis cache, so a build with the same flags skips loading and analysis\n      warm         no server, but the output base is there\n      cold         no output base yet; the first build pays loading, analysis and fetches\n    age            how long the slot has existed\n    leases         worktrees the slot has held\n    branch         what is checked out\n    agent          the kind of agent holding the slot — `claude-code`, `codex` — where one can be identified\n    session        its session id, in full, so it can be handed straight to that harness\n    notes          anything exceptional about the row\n\n`free` — no worktree here, and the slot is keeping its Bazel state for the next one:\n\n    slot           as above\n    warmth         as above. Which free slot the next `add` takes is decided by how well its last tree fits the branch asked for, not by warmth\n    last used      how long since the slot was last used: Bazel's last activity in it, or a worktree taken or given back there, whichever is newer; what `prune` acts on\n    age            how long the slot has existed\n    leases         worktrees the slot has held\n    last branch    what it held last, which is the signal for how warm it will be for the next thing you put in it\n    notes          anything exceptional about the row\n\n`session` and `notes` are left out when no slot fills them.\n\n`--verbose` adds a block per slot — its path, its output base and why one is absent (`not created yet`, or `reclaimed`), whether a Bazel server holds it, and every holder the slot remembers — then a section per agent session those holders name: its harness, its project, the command that returns to it, and every lease it took, active first. Most leases come from subagents, which report their parent's session, so that section is where the way back into each conversation is said once. A session gets no command where the harness does not publish one, or where the harness's own store no longer has it. Durations in the tables are written in the coarsest unit that still distinguishes: minutes under an hour, hours under two days, then days; how long ago a lease ended is written in full.\n\nRows are ordered by what is happening: in use first, warmest down to cold, then the slots you could take, most recently used first.\n\n`--output=json` reports the same state as one document, with the elapsed times in milliseconds beside the rounded days. One ordering differs: a slot's `history` is oldest first there, since that is the order it was written in, while the table shows it newest first.\n\nWorking with a slot:\n\n    aspect worktree add <branch>\n        Take a free slot and check <branch> out in it, preferring the slot whose Bazel state best fits that branch — the one that last held it, where there is one. Checks out a branch this clone or a remote has; `--create` makes a new one, from HEAD or `--create=<ref>`, and `--detach` checks out any commit on no branch. With --output=path it prints only the directory, for `slot=$(aspect worktree add <branch> --output=path) && cd \"$slot\"`.\n\n    aspect worktree path <branch>\n        Print the directory of a slot you already hold, for the same idiom. Takes a slot id as well as a branch.\n\n    aspect worktree release <branch>\n        End the lease: the worktree goes, the slot keeps its Bazel state for whatever comes next. Refuses a worktree that holds work — uncommitted changes, commits only a detached HEAD has — and names it.\n\n    aspect worktree release --all\n        End every lease this clone holds, each judged as naming it would be. A slot holding work, or held by another session, is refused and named, and the rest are released.\n\n    aspect worktree prune <branch-or-slot>\n        Delete one slot and its Bazel output base, however recently it was used. Refuses a slot somebody is working in.\n\n    aspect worktree prune --dry-run\n        Show which free slots have gone stale, and how long each has been idle. Without --dry-run it asks before deleting anything. For what the disk would actually give back, `aspect output-bases --measure-sizes` reports per-base sizes and `aspect gc` acts on them.",
+    description = _EXPERIMENTAL + "\n\n" + "Show every slot in this repository's pool: which are leased and to what, and which are free along with the branch each last held.\n\nA pool belongs to one repository: slots are keyed by the repository the clone you are in points at, so a slot never holds a worktree of anything else and this listing never shows one. `aspect output-bases` is the machine-wide view: every pool's slots, whatever repository they belong to, beside every other Bazel output base on this machine, with what each slot holds or last held. A pool whose builds went to a different output user root has state neither command can see; this command reads warmth under the root this workspace resolves, given as `output_user_root` in its JSON and named under `--all` when it is not Bazel's default.\n\nSlots are listed in two tables, under a line counting how many are taken and free, because what is worth knowing about a slot somebody holds and one you could take are different things.\n\n`taken` (a worktree is checked out here):\n\n    slot           the directory under the pool that holds the worktree; the pool's own path is printed above the table, with this as its last segment\n    state          `in use`, or `setup` while an `aspect worktree add` is still checking a worktree out here\n    warmth         how much of Bazel's state this slot has behind it\n      hot          a live Bazel server still holds the analysis cache, so a build with the same flags skips loading and analysis\n      warm         no server, but the output base is there\n      cold         no output base yet; the first build pays loading, analysis and fetches\n    age            how long the slot has existed\n    leases         worktrees the slot has held\n    branch         what is checked out\n    agent          the kind of agent holding the slot (`claude-code`, `codex`) where one can be identified\n    session        its session id, in full, so it can be handed straight to that harness\n    notes          anything exceptional about the row\n\n`free` (no worktree here, and the slot is keeping its Bazel state for the next one):\n\n    slot           as above\n    warmth         as above. Which free slot the next `add` takes is decided by how well its last tree fits the branch asked for, not by warmth\n    last used      how long since the slot was last used: Bazel's last activity in it, or a worktree taken or given back there, whichever is newer; what `prune` acts on\n    age            how long the slot has existed\n    leases         worktrees the slot has held\n    last branch    what it held last, which is the signal for how warm it will be for the next thing you put in it\n    notes          anything exceptional about the row\n\n`session` and `notes` are left out when no slot fills them.\n\n`--verbose` adds a block per slot, with its path, its output base and why one is absent (`not created yet`, or `reclaimed`), whether a Bazel server holds it, and every holder the slot remembers; then a section per agent session those holders name: its harness, its project, the command that returns to it, and every lease it took, active first. Most leases come from subagents, which report their parent's session, so that section is where the way back into each conversation is said once. A session gets no command where the harness does not publish one, or where the harness's own store no longer has it. Durations in the tables are written in the coarsest unit that still distinguishes: minutes under an hour, hours under two days, then days; how long ago a lease ended is written in full.\n\nRows are ordered by what is happening: in use first, warmest down to cold, then the slots you could take, most recently used first.\n\n`--output=json` reports the same state as one document, with the elapsed times in milliseconds beside the rounded days. One ordering differs: a slot's `history` is oldest first there, since that is the order it was written in, while the table shows it newest first.\n\nWorking with a slot:\n\n    aspect worktree add <branch>\n        Take a free slot and check <branch> out in it, preferring the slot whose Bazel state best fits that branch: the one that last held it, where there is one. Checks out a branch this clone or a remote has; `--create` makes a new one, from HEAD or `--create=<ref>`, and `--detach` checks out any commit on no branch. With --output=path it prints only the directory, for `slot=$(aspect worktree add <branch> --output=path) && cd \"$slot\"`.\n\n    aspect worktree path <branch>\n        Print the directory of a slot you already hold, for the same idiom. Takes a slot id as well as a branch.\n\n    aspect worktree release <branch>\n        End the lease: the worktree goes, the slot keeps its Bazel state for whatever comes next. Refuses a worktree that holds work (uncommitted changes, commits only a detached HEAD has) and names it.\n\n    aspect worktree release --all\n        End every lease this clone holds, each judged as naming it would be. A slot holding work, or held by another session, is refused and named, and the rest are released.\n\n    aspect worktree prune <branch-or-slot>\n        Delete one slot and its Bazel output base, however recently it was used. Refuses a slot somebody is working in.\n\n    aspect worktree prune --dry-run\n        Show which free slots have gone stale, and how long each has been idle. Without --dry-run it asks before deleting anything. For what the disk would actually give back, `aspect output-bases --measure-sizes` reports per-base sizes and `aspect gc` acts on them.",
     implementation = _list_impl,
     console_template_preset = "answer",
     args = {
         "all": args.boolean(
             default = False,
-            description = "List every pool on this machine rather than this repository's, so one command answers where all your agent sessions are and what each is working on. Works outside a repository too. Only the pool belonging to the clone you run from can be checked against git, so the others report the branch their own records hold; warmth is read from disk for every pool, under the output user root this workspace resolves — named under the listing when this workspace has moved it off Bazel's default.",
+            description = "List every pool on this machine rather than this repository's, so one command answers where all your agent sessions are and what each is working on. Works outside a repository too. Only the pool belonging to the clone you run from can be checked against git, so the others report the branch their own records hold; warmth is read from disk for every pool, under the output user root this workspace resolves, named under the listing when this workspace has moved it off Bazel's default.",
         ),
         "verbose": args.boolean(
             default = False,

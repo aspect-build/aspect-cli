@@ -728,8 +728,8 @@ _ASPECT_API_TOKEN_HOST_DETAIL = {
         degraded_features = "PR check-run creation and updates",
         host_advice = (
             "On Buildkite, provision `ASPECT_API_TOKEN` using any of the approaches in " +
-            "[Buildkite's secrets docs](https://buildkite.com/docs/pipelines/security/secrets) " +
-            "— aspect-cli reads it from the agent's secret store automatically."
+            "[Buildkite's secrets docs](https://buildkite.com/docs/pipelines/security/secrets); " +
+            "aspect-cli reads it from the agent's secret store automatically."
         ),
     ),
     AspectApiTokenHost("circleci").value: struct(
@@ -756,7 +756,7 @@ def tip_add_aspect_api_token(ctx, host: AspectApiTokenHost):
             "GitHub App, which needs `ASPECT_API_TOKEN` (an API token from your " +
             "Aspect organization) provided to the CI job.\n\n" +
             "Without it, " + detail.degraded_features + " degrade. The task itself " +
-            "completes regardless — only the GitHub-side surfaces are affected.\n\n" +
+            "completes regardless; only the GitHub-side surfaces are affected.\n\n" +
             "Issue an `ASPECT_API_TOKEN` from the Aspect Web UI " +
             "(see [Generate an Aspect API token](" + CI_API_TOKEN_URL + ")). " +
             detail.host_advice
@@ -771,7 +771,7 @@ def tip_add_id_token_permission(ctx):
         id = "add-id-token-permission",
         severity = TIP_IMPORTANT,
         title = "Grant `id-token: write` to enable GitHub Actions artifact uploads",
-        body = "aspect-cli is trying to upload an artifact via GitHub Actions' ArtifactService but the API needs an OIDC token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`) that GitHub only exposes to the job when `id-token: write` is granted. Without it, the artifact upload fails.\n\nWhich features depend on this varies by configuration. When enabled, the PR summary comment aggregator and test-log / BEP / profile artifact uploads all ride on the ArtifactService — any of those features will be affected until the permission is granted. The task itself completes regardless.\n\nAdd at the top level of the workflow (so every job inherits) or scope it to the specific job(s) that upload artifacts:\n\n```yaml\n" + ID_TOKEN_PERMISSIONS_YAML + "```",
+        body = "aspect-cli is trying to upload an artifact via GitHub Actions' ArtifactService but the API needs an OIDC token (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`) that GitHub only exposes to the job when `id-token: write` is granted. Without it, the artifact upload fails.\n\nWhich features depend on this varies by configuration. When enabled, the PR summary comment aggregator and test-log / BEP / profile artifact uploads all ride on the ArtifactService, so any of those features will be affected until the permission is granted. The task itself completes regardless.\n\nAdd at the top level of the workflow (so every job inherits) or scope it to the specific job(s) that upload artifacts:\n\n```yaml\n" + ID_TOKEN_PERMISSIONS_YAML + "```",
     )
 
 # ── API ──────────────────────────────────────────────────────────────

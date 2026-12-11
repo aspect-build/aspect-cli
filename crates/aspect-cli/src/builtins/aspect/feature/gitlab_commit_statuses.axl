@@ -329,7 +329,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
             _reason = auth_reason,
         )
         if not token:
-            _LOG.warn(ctx.std, "Authentication failed for %s — %s" % (
+            _LOG.warn(ctx.std, "Authentication failed for %s: %s" % (
                 project_path,
                 auth_reason.get("reason", "unknown"),
             ))

@@ -65,7 +65,7 @@ def shadowed_warning(s) -> str:
     The remedy depends on that file: `auth remove` only edits the user's config,
     so a checked-in repo config is told to edit the entry directly."""
     fix = "Run `aspect auth remove {}`".format(s.name) if s.user_config else "Rename or delete that entry in {}".format(s.path)
-    return "Ignored the deployment named '{}' in {} — that name is reserved for Aspect Cloud. {}, then re-run `aspect auth configure <host>` to re-add it.".format(s.name, s.path, fix)
+    return "Ignored the deployment named '{}' in {}: that name is reserved for Aspect Cloud. {}, then re-run `aspect auth configure <host>` to re-add it.".format(s.name, s.path, fix)
 
 def status_line(d) -> str:
     """The Status row value for a summary: the logged-in identity + token status,
@@ -450,7 +450,7 @@ def _discover_deployment(ctx, host):
             return None
         if info.status == "not_a_deployment":
             error(ctx.std, "'" + host + "' is not an Aspect Workflows deployment authentication endpoint.")
-            error(ctx.std, "Double-check the URL — it should be the deployment's web UI, remote-cache or BES host (e.g. app.<deployment>.example.com).")
+            error(ctx.std, "Double-check the URL: it should be the deployment's web UI, remote-cache or BES host (e.g. app.<deployment>.example.com).")
             return None
         if info.status == "no_build_endpoints":
             error(ctx.std, "'" + host + "' advertises no remote cache, BES or remote executor, so it cannot be recorded as Aspect Cloud.")
@@ -572,7 +572,7 @@ configure = task(
         ),
         "default": args.boolean(
             default = False,
-            description = "Make this what `--remote` targets without an explicit --deployment, taking over from whatever holds it now. Without this, configuring a deployment never moves the default \u2014 it stays with Aspect Cloud until you run `aspect auth use <name>`.",
+            description = "Make this what `--remote` targets without an explicit --deployment, taking over from whatever holds it now. Without this, configuring a deployment never moves the default: it stays with Aspect Cloud until you run `aspect auth use <name>`.",
         ),
         "issuer": args.string(
             description = "Authorization server issuer to log in against, for deployments that advertise more than one (e.g. https://auth.acme.example.com). Required when running non-interactively; on a TTY you are prompted to choose. Fails if the deployment does not advertise it.",
@@ -611,7 +611,7 @@ logout = task(
         ),
         "all": args.boolean(
             default = False,
-            description = "Log out everywhere — clear every stored credential, for every deployment and every profile.",
+            description = "Log out everywhere: clear every stored credential, for every deployment and every profile.",
         ),
         "profile": args.string(
             description = "The identity to log out, defaulting to \"default\". Clears only this profile's credential for the deployment; other profiles keep theirs. See `aspect auth login --help`.",
@@ -708,13 +708,13 @@ status = task(
     group = ["auth"],
     summary = "Show login status for Aspect Cloud and your deployments",
     console_template_preset = "answer",
-    description = "Show Aspect Cloud and every configured Aspect Workflows deployment — the identity and token status of each, the default deployment (●), and how to log in to any that are logged out.",
+    description = "Show Aspect Cloud and every configured Aspect Workflows deployment: the identity and token status of each, the default deployment (●), and how to log in to any that are logged out.",
     implementation = _status_impl,
     args = {
         "output": args.string(
             default = "text",
             values = ["text", "json"],
-            description = "stdout format. `text` (default): the aligned human-readable listing. `json`: one document with `{account, deployments, default_deployment}`, each entry carrying `logged_in`, `status`, `identity`, the endpoints, and the `login_command` that re-authenticates it — so a script or agent can decide what to do without parsing prose.",
+            description = "stdout format. `text` (default): the aligned human-readable listing. `json`: one document with `{account, deployments, default_deployment}`, each entry carrying `logged_in`, `status`, `identity`, the endpoints, and the `login_command` that re-authenticates it, so a script or agent can decide what to do without parsing prose.",
         ),
     },
 )
@@ -730,7 +730,7 @@ def _use_impl(ctx: TaskContext) -> int:
 use = task(
     group = ["auth"],
     summary = "Set the default Aspect Workflows deployment",
-    description = "Make a configured deployment the default, so build/test (and `--deployment`-aware commands) target it — e.g. `aspect build --remote` — without naming it each time.",
+    description = "Make a configured deployment the default, so build/test (and `--deployment`-aware commands) target it (e.g. `aspect build --remote`) without naming it each time.",
     implementation = _use_impl,
     args = {
         "deployment": args.positional(

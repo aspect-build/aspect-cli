@@ -499,7 +499,7 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
             parts.append(rule_id)
         head = " · ".join(parts)
         if message:
-            print("  " + head + " — " + message)
+            print("  " + head + ": " + message)
         else:
             print("  " + head)
 
@@ -1307,7 +1307,7 @@ lint = task(
                 "When omitted, the lint task still produces fix patches " +
                 "if a feature consumes them (e.g. GithubLintComments " +
                 "turns each hunk into a PR review comment with a " +
-                "`suggestion` block) — it just doesn't apply them " +
+                "`suggestion` block); it just doesn't apply them " +
                 "locally. Pass `--fix` to apply on top of producing."
             ),
         ),
@@ -1326,10 +1326,10 @@ lint = task(
             values = ["soft", "hard", "hold-the-line", "hold-the-file"],
             description = (
                 "How lint diagnostics drive the exit code. " +
-                "'hold-the-line' (default): line-level — fails only on " +
+                "'hold-the-line' (default): line-level, failing only on " +
                 "error-severity diagnostics inside a displayed hunk on " +
                 "a changed file (matches what PR comments and annotations " +
-                "can surface). 'hold-the-file': file-level — fails on " +
+                "can surface). 'hold-the-file': file-level, failing on " +
                 "errors anywhere in a changed file, even outside the diff " +
                 "window (broader; rendered details list these but per-line " +
                 "surfaces can't show them). 'hard': fails on any error and " +

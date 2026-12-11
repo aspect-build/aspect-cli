@@ -1069,7 +1069,7 @@ def _check_select_snippets(ctx):
     )
     _eq(
         "select: overflow note lists holding task with 'across'",
-        "_+ 1 more failure — not shown (across `test-task`)._" in over_body,
+        "_+ 1 more failure, not shown (across `test-task`)._" in over_body,
         True,
     )
 
@@ -1161,12 +1161,12 @@ def _check_format_overflow_note():
     _eq(
         "overflow note: singular noun",
         format_overflow_note({"total": 1, "tasks": ["t"]}, "failure", "failures"),
-        "_+ 1 more failure — not shown (across `t`)._",
+        "_+ 1 more failure, not shown (across `t`)._",
     )
     _eq(
         "overflow note: plural + multi-task 'across'",
         format_overflow_note({"total": 5, "tasks": ["a", "b"]}, "failure", "failures"),
-        "_+ 5 more failures — not shown (across `a`, `b`)._",
+        "_+ 5 more failures, not shown (across `a`, `b`)._",
     )
 
 def _check_parse_state_absent():

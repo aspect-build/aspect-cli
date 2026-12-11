@@ -56,8 +56,8 @@ const MAX_LIMIT: u64 = 100;
 fn api_unavailable_message(deployment: &str, api_origin: &str) -> String {
     format!(
         "The deployment '{deployment}' ({api_origin}) does not expose the REST API the MCP server \
-         needs. It requires Aspect Workflows 6.0.30 or later with `webapp.web.api_enabled = true` — \
-         see {DOCS_URL}. Ask your Workflows operator to enable it."
+         needs. It requires Aspect Workflows 6.0.30 or later with `webapp.web.api_enabled = true` \
+         (see {DOCS_URL}). Ask your Workflows operator to enable it."
     )
 }
 
@@ -75,13 +75,13 @@ fn not_found_hint(tool: &str, deployment: &str) -> String {
         // An empty history is a 200. A 404 here means the deployment lacks the route,
         // not that the label is unknown. CLI and Workflows releases ship independently.
         format!(
-            " — deployment '{deployment}' does not expose /api/v1/action-history. \
+            " (deployment '{deployment}' does not expose /api/v1/action-history. \
              Ask your Workflows operator to upgrade to a release that includes action-history \
-             support, then retry. See {}",
+             support, then retry. See {})",
             crate::links::BUILD_RESULTS_API_ACTION_HISTORY
         )
     } else {
-        format!(" — no such resource on deployment '{deployment}'; ids come from list_invocations")
+        format!(" (no such resource on deployment '{deployment}'; ids come from list_invocations)")
     }
 }
 
@@ -176,7 +176,7 @@ fn obj(props: serde_json::Value, required: &[&str]) -> serde_json::Value {
 
 fn id_prop() -> serde_json::Value {
     prop(
-        "The build's id — the `id` field of an invocation from list_invocations (NOT the \
+        "The build's id: the `id` field of an invocation from list_invocations (NOT the \
          `invocation_id` Bazel printed; resolve that with list_invocations first).",
         "string",
     )
@@ -342,7 +342,7 @@ fn tool_defs() -> &'static [ToolDef] {
         },
         ToolDef {
             name: "tail_build_log",
-            description: "The last page of a build's log in one request — the fastest way to see \
+            description: "The last page of a build's log in one request, the fastest way to see \
                           why a build failed.",
             schema: || obj(serde_json::json!({"id": id_prop()}), &["id"]),
             route: |args| {
@@ -397,7 +397,7 @@ fn tool_defs() -> &'static [ToolDef] {
         ToolDef {
             name: "get_target_summary",
             description: "Aggregate counts of one build's targets by outcome (built, failed, \
-                          flaky, …) — read this before listing targets to know what to look for.",
+                          flaky, …); read this before listing targets to know what to look for.",
             schema: || {
                 obj(
                     serde_json::json!({
@@ -466,7 +466,7 @@ fn tool_defs() -> &'static [ToolDef] {
         },
         ToolDef {
             name: "list_target_invocations",
-            description: "The builds that built one target over a lookback window — the \
+            description: "The builds that built one target over a lookback window: the \
                           target-centric view, for questions like \"when did this target start \
                           failing\". Cross-invocation; takes a label, not a build id.",
             schema: || {
@@ -547,7 +547,7 @@ fn tool_defs() -> &'static [ToolDef] {
             name: "get_target_stats",
             description: "Cross-invocation statistics for the organization's targets over a \
                           lookback window: build counts, failure and flake rates, durations. With \
-                          `label`, the same shape narrowed to one target and repository — only \
+                          `label`, the same shape narrowed to one target and repository; only \
                           `repo` may accompany the label, and the collection-wide \
                           `profiled_invocations_daily` series is empty. A label with no builds in \
                           the window is an empty page, not an error.",
@@ -659,7 +659,7 @@ impl BuildResultsServer {
             }
             Ok(_) => Err(api_unavailable_message(&self.deployment, &self.api_origin)),
             Err(e) => Err(format!(
-                "could not reach {probe_url} ({e}) — check the network/VPN and retry; the \
+                "could not reach {probe_url} ({e}); check the network/VPN and retry; the \
                  deployment itself may be fine."
             )),
         }
@@ -698,7 +698,7 @@ impl BuildResultsServer {
             401 | 403 => {
                 *self.token_cache.lock().expect("token cache lock") = None;
                 format!(
-                    " — the credential was not accepted; run `{}`",
+                    " (the credential was not accepted; run `{}`)",
                     auth::login_hint(&self.deployment)
                 )
             }
@@ -748,7 +748,7 @@ impl ServerHandler for BuildResultsServer {
                 .with_title("Aspect Workflows build results");
         info.instructions = Some(format!(
             "Read-only build and test results from the Aspect Workflows deployment '{}'. \
-             Builds are addressed by their `id` from list_invocations — when you only have \
+             Builds are addressed by their `id` from list_invocations; when you only have \
              the invocation UUID Bazel printed, resolve it first with \
              list_invocations(invocation_id=...). Responses carry `links` objects; follow \
              them rather than constructing URLs.",
@@ -822,7 +822,7 @@ fn serve_blocking(deployment_name: Option<&str>) -> anyhow::Result<i32> {
             Ok(r) if r.status().is_success() => true,
             Ok(r) => {
                 errln!(
-                    "warning: {probe_url} answered HTTP {} — serving anyway; tools will explain \
+                    "warning: {probe_url} answered HTTP {}, serving anyway; tools will explain \
                      what the deployment is missing and re-check on every call.",
                     r.status()
                 );
@@ -830,7 +830,7 @@ fn serve_blocking(deployment_name: Option<&str>) -> anyhow::Result<i32> {
             }
             Err(e) => {
                 errln!(
-                    "warning: could not probe {probe_url} ({e}) — serving anyway; tools will \
+                    "warning: could not probe {probe_url} ({e}), serving anyway; tools will \
                      re-check on every call."
                 );
                 false
@@ -1115,7 +1115,7 @@ mod tests {
         {
             assert_eq!(
                 not_found_hint(def.name, "example-deployment"),
-                " — no such resource on deployment 'example-deployment'; ids come from list_invocations"
+                " (no such resource on deployment 'example-deployment'; ids come from list_invocations)"
             );
         }
     }

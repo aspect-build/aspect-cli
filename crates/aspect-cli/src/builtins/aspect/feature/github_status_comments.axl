@@ -1442,7 +1442,7 @@ def _format_overflow_note(overflow, noun_singular, noun_plural):
     noun = noun_singular if total == 1 else noun_plural
     tasks = [tk for tk in (overflow.get("tasks", []) or []) if tk]
     suffix = " (across %s)" % ", ".join(["`%s`" % tk for tk in tasks]) if tasks else ""
-    return "_+ %d more %s — not shown%s._" % (total, noun, suffix)
+    return "_+ %d more %s, not shown%s._" % (total, noun, suffix)
 
 def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None):
     """Render the comment body via the (possibly overridden) Jinja2 template.
@@ -2348,7 +2348,7 @@ def _github_status_comments(ctx: FeatureContext):
         )
         if not token:
             # `_publish` no-ops without `_github_token`, disabling this surface.
-            _LOG.warn(ctx.std, "Authentication failed for %s/%s — %s" % (
+            _LOG.warn(ctx.std, "Authentication failed for %s/%s: %s" % (
                 owner,
                 repo,
                 auth_reason.get("reason", "unknown"),

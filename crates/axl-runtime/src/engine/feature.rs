@@ -508,7 +508,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         for (arg_name, value) in args.entries.into_iter() {
             if arg_name == "enabled" {
                 return Err(anyhow::anyhow!(
-                    "feature arg \"enabled\" is implicit — remove it from `args` and use \
+                    "feature arg \"enabled\" is implicit; remove it from `args` and use \
                      `enabled = True/False` on the `feature()` call instead"
                 ));
             }
@@ -535,7 +535,7 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
             // task it is active on.
             if matches!(cli_arg, Arg::Passthrough { .. }) {
                 return Err(anyhow::anyhow!(
-                    "feature arg {:?}: passthrough args are not allowed in features — \
+                    "feature arg {:?}: passthrough args are not allowed in features; \
                      declare one on the task that forwards them",
                     arg_name
                 ));

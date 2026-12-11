@@ -166,7 +166,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     let current_work_dir = std::env::current_dir().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             anyhow::Error::from(err).context(
-                "the current directory no longer exists — if it was a worktree that was released, \
+                "the current directory no longer exists; if it was a worktree that was released, \
                  `cd` back into the clone",
             )
         } else {
@@ -671,7 +671,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         if file.destination == FileDestination::Stdout {
                             errln!(
                                 "warning: a stdout telemetry exporter is configured, but \
-                                 {owner} — redirecting it to stderr."
+                                 {owner}; redirecting it to stderr."
                             );
                             file.destination = FileDestination::Stderr;
                         }
@@ -900,8 +900,8 @@ impl Unloadable {
             _ => None,
         });
         let blame = match cause {
-            Some(failure) => format!("{} — fix that first", failure.path.display()),
-            None => "the failures above — fix those first".to_owned(),
+            Some(failure) => format!("{}; fix that first", failure.path.display()),
+            None => "the failures above; fix those first".to_owned(),
         };
         let paths: Vec<String> = self
             .configs
