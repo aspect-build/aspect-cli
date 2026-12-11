@@ -744,7 +744,7 @@ gazelle = task(
             description = "Base ref for the changed-file set under --scope=changed, " + BASE_REF_DESCRIPTION_TAIL,
         ),
         "merge_base": args.string(
-            description = "Explicit merge-base SHA to diff against under --scope=changed. When set, it is the only base tried: `git diff` runs against this SHA, with no `git merge-base HEAD <base-ref>` resolution and no GitHub PR Files API, and if that diff fails gazelle updates the whole repository.",
+            description = "Explicit merge-base SHA to diff against under --scope=changed. When set, it is the only base tried: `git diff` runs against this SHA, with no `git merge-base HEAD <base-ref>` resolution and no GitHub PR Files API, and if that diff fails, gazelle runs as with --scope=all.",
         ),
         "scope_all_on_change": args.string_list(
             long = "scope-all-on-change",

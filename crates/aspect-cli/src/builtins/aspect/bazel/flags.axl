@@ -70,8 +70,8 @@ the effective order — lowest precedence first — is:
     ----  -----------------  -----------------  -----------------  -----------------
       1   rc `always`        rc `always`        rc `always`        rc `always`
       2   rc `common`        rc `common`        rc `common`        rc `common`
-      3   rc `build`         rc `build`         —                  rc `build`
-      4   —                  rc `test`          rc `query`         rc `info`
+      3   rc `build`         rc `build`         -                  rc `build`
+      4   -                  rc `test`          rc `query`         rc `info`
       5   base_flags         base_flags         base_flags         base_flags
       6   task `base_flags=` task `base_flags=` task `base_flags=` task `base_flags=`
       7   --bazel-flag       --bazel-flag       --bazel-flag       --bazel-flag
@@ -79,13 +79,13 @@ the effective order — lowest precedence first — is:
       9   unscoped injected: a `--config=NAME` reference from the `build` group,
           expanded here (`common:NAME` + the running command's own `NAME`
           sections), and the `_UNSCOPED_INJECTED` repository flags
-     10   extra_flags        extra_flags        —                  extra_flags
-     11   extra_build_flags  extra_build_flags  —                  extra_build_flags
-     12   task_flags         task_flags         —                  task_flags
-     13   —                  extra_test_flags   extra_query_flags  extra_info_flags
-     14   rc_flags hooks     rc_flags hooks     —                  —
+     10   extra_flags        extra_flags        -                  extra_flags
+     11   extra_build_flags  extra_build_flags  -                  extra_build_flags
+     12   task_flags         task_flags         -                  task_flags
+     13   -                  extra_test_flags   extra_query_flags  extra_info_flags
+     14   rc_flags hooks     rc_flags hooks     not fired          not fired
 
-Ranks 1-4 are the rc files, 5-14 the caller's flags; `—` means that command
+Ranks 1-4 are the rc files, 5-14 the caller's flags; `-` means that command
 does not read the section the entry lands in, so the entry never reaches it. A
 `--config=NAME` in one of the three per-command fields is scoped with the rest
 of its group, so it expands at rank 13 instead of rank 9.

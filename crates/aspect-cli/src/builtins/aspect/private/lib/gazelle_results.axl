@@ -114,8 +114,8 @@ def _normalize_dir(d):
 
 def dir_at_or_below(path, scopes):
     """True if `path` equals any entry in `scopes` or lives under one
-    of them. Used by `--scope=changed × --dirs` intersection: a changed
-    subtree qualifies if it's at-or-below the user's interest scope.
+    of them. Used by the `--scope=changed × positional dirs` intersection: a
+    changed subtree qualifies if it's at-or-below the user's interest scope.
 
     Scopes are normalized first (`./services` ≡ `services`, `.` ≡
     workspace root) so the common shell forms of dir paths all behave
