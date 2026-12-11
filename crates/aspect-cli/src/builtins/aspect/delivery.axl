@@ -466,20 +466,23 @@ def _summary_table(rows: list, prefix: str, color: bool) -> list[str]:
     Each row is `(label, status_text, status_type, detail, output_sha,
     duration)`. `detail` goes under BUILD URL for `ok` (this run's build) and
     `skip` (the build that delivered it), and under REASON for `warn` and
-    `fail`; the REASON column shows only when some row has a reason. KEY is
+    `fail` (`-` where a failed delivery has none); `pending` shows `-` under
+    both. The REASON column shows only when some row has a reason. KEY is
     `<prefix>:<output_sha[:12]>`, the identity a delivery is recorded under.
     """
     cells = []
     for label, status_text, status_type, detail, output_sha, duration in rows:
-        is_reason = status_type in ("warn", "fail") and detail != "-"
+        has_reason = status_type in ("warn", "fail") and detail != "-"
+        url = "-" if has_reason else detail
+        reason = detail if has_reason else "-"
         key = prefix + ":" + output_sha[:12] if output_sha and output_sha != "-" else "-"
-        cells.append((label, status_text, status_type, duration, key, "-" if is_reason else detail, detail if is_reason else "-"))
-    with_reasons = len([c for c in cells if c[6] != "-"]) > 0
-    label_w = max([len("TARGET")] + [len(c[0]) for c in cells])
-    status_w = max([len("STATUS")] + [len(c[1]) for c in cells])
-    duration_w = max([len("DURATION")] + [len(c[3]) for c in cells])
+        cells.append(struct(label = label, status_text = status_text, status_type = status_type, duration = duration, key = key, url = url, reason = reason))
+    with_reasons = any([c.reason != "-" for c in cells])
+    label_w = max([len("TARGET")] + [len(c.label) for c in cells])
+    status_w = max([len("STATUS")] + [len(c.status_text) for c in cells])
+    duration_w = max([len("DURATION")] + [len(c.duration) for c in cells])
     key_w = max(len("KEY"), len(prefix) + 13)
-    url_w = max([len("BUILD URL")] + [len(c[5]) for c in cells])
+    url_w = max([len("BUILD URL")] + [len(c.url) for c in cells])
 
     def line(label, status, status_len, duration, key, url, reason):
         parts = [pad(label, label_w), status + " " * (status_w - status_len), pad(duration, duration_w), pad(key, key_w)]
@@ -487,8 +490,8 @@ def _summary_table(rows: list, prefix: str, color: bool) -> list[str]:
         return "  " + "  ".join(parts)
 
     out = [ansi.style(line("TARGET", "STATUS", len("STATUS"), "DURATION", "KEY", "BUILD URL", "REASON"), ansi.STRONG, color)]
-    for label, status_text, status_type, duration, key, url, reason in cells:
-        out.append(line(label, ansi.style(status_text, _STATUS_STYLES[status_type], color), len(status_text), duration, key, url, reason))
+    for c in cells:
+        out.append(line(c.label, ansi.style(c.status_text, _STATUS_STYLES[c.status_type], color), len(c.status_text), c.duration, c.key, c.url, c.reason))
     return out
 
 def fmt_elapsed(secs):

@@ -2050,12 +2050,21 @@ def test_delivery_summary_table(tc: int) -> int:
     ], "summary table: no reason, no REASON column")
 
     blocked = delivery_scheduler.unstarted_reason("", False)
-    got = delivery_summary_table([ok, ("//b", "FAIL", "fail", blocked, "bbbbbbbbbbbbbbbb", "-")], "d", False)
+    got = delivery_summary_table([
+        ok,
+        ("//b", "FAIL", "fail", blocked, "bbbbbbbbbbbbbbbb", "-"),
+        ("//c", "WARN", "warn", "never built", "-", "-"),
+        ("//d", "SKIP", "skip", url, "dddddddddddddddd", "-"),
+        ("//e", "FAIL", "fail", "-", "eeeeeeeeeeeeeeee", "2.0s"),
+    ], "d", False)
     tc = test_case(tc, got == [
         "  TARGET  STATUS  DURATION  KEY             BUILD URL" + " " * 9 + "REASON",
         "  //a     OK      1.0s      d:aaaaaaaaaaaa  " + url + "  -",
         "  //b     FAIL    -         d:bbbbbbbbbbbb  -" + " " * 17 + blocked,
-    ], "summary table: a scheduler_blocked reason under REASON, not BUILD URL")
+        "  //c     WARN    -         -               -" + " " * 17 + "never built",
+        "  //d     SKIP    -         d:dddddddddddd  " + url + "  -",
+        "  //e     FAIL    2.0s      d:eeeeeeeeeeee  -" + " " * 17 + "-",
+    ], "summary table: a reason under REASON, not BUILD URL")
     return tc
 
 def test_delivery_count_unexplained_unresolved(tc: int) -> int:
