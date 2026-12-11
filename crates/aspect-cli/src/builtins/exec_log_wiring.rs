@@ -21,7 +21,8 @@
 //! A task that drains a `ctx.bazel.run_all` build itself ends it with
 //! `finish_runs` (`bazel/invocation.axl`), which closes the handle and then
 //! waits: each call of it counts as its caller's close, and the close in its
-//! own body as no file's.
+//! own body as no file's. A call counts only if it is passed the handle its
+//! file opened last above it, with no wait on the build in between.
 //!
 //! The source tree is embedded at compile time, the same way the CLI embeds it
 //! to ship it, so these assertions need no data dependency and no filesystem.
@@ -78,9 +79,66 @@ fn finish_runs_body(source: &str) -> std::ops::RangeInclusive<usize> {
     start + 1..=end
 }
 
+/// The arguments of a `finish_runs(` call, when `line` is one as this tree
+/// writes them: the whole statement on one line, bare, assigned to a name or
+/// returned. Prose names the call too, in a docstring sentence or after a
+/// statement's `#`, so a line that only mentions it is not one.
+fn finish_runs_call(line: &str) -> Option<Vec<&str>> {
+    let t = line.trim();
+    let is_name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let call = t
+        .strip_prefix("return ")
+        .or_else(|| {
+            t.split_once(" = ")
+                .filter(|(lhs, _)| is_name(lhs))
+                .map(|(_, rhs)| rhs)
+        })
+        .unwrap_or(t);
+    let args = call.strip_prefix("finish_runs(")?.strip_suffix(')')?;
+    Some(args.split(',').map(str::trim).collect())
+}
+
+/// The handle a `finish_runs` call is passed: its `xl` argument, by keyword
+/// or third by position.
+fn finish_runs_handle<'a>(args: &[&'a str]) -> Option<&'a str> {
+    args.iter()
+        .find_map(|a| {
+            a.strip_prefix("xl")
+                .and_then(|r| r.trim_start().strip_prefix('='))
+        })
+        .map(str::trim)
+        .or_else(|| args.get(2).copied().filter(|a| !a.contains('=')))
+}
+
+/// Each `finish_runs` call in `source`, by line, with its arguments.
+fn finish_runs_calls(source: &str) -> Vec<(usize, Vec<&str>)> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| finish_runs_call(line).map(|args| (i + 1, args)))
+        .collect()
+}
+
+/// Each `bazel_exec_log.open(` call in `source`, by line, with the name it is
+/// assigned to, or `None` when it is not assigned to one.
+fn opened_handles(source: &str) -> Vec<(usize, Option<&str>)> {
+    let lines: Vec<&str> = source.lines().collect();
+    calls(source, "open")
+        .into_iter()
+        .map(|n| {
+            let name = lines[n - 1]
+                .trim()
+                .split_once(" = ")
+                .filter(|(_, rhs)| rhs.starts_with("bazel_exec_log.open("))
+                .map(|(lhs, _)| lhs);
+            (n, name)
+        })
+        .collect()
+}
+
 /// Lines that close an `exec_log_event` handle opened in `source`: a
-/// `bazel_exec_log.close(` call outside [`finish_runs_body`], and each call of
-/// `finish_runs(`, which closes its caller's handle before the caller's
+/// `bazel_exec_log.close(` call outside [`finish_runs_body`], and each
+/// [`finish_runs_call`], which closes its caller's handle before the build's
 /// `runs.wait()`.
 fn closes(source: &str) -> Vec<usize> {
     let body = finish_runs_body(source);
@@ -88,16 +146,7 @@ fn closes(source: &str) -> Vec<usize> {
         .into_iter()
         .filter(|line| !body.contains(line))
         .collect();
-    out.extend(
-        source
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| {
-                let t = line.trim_start();
-                !t.starts_with('#') && !t.starts_with("def ") && t.contains("finish_runs(")
-            })
-            .map(|(i, _)| i + 1),
-    );
+    out.extend(finish_runs_calls(source).into_iter().map(|(n, _)| n));
     out.sort();
     out
 }
@@ -378,6 +427,93 @@ fn every_drain_precedes_the_wait_it_guards() {
                 "{path}:{close}: `exec_log.close` runs after the `wait()` that \
                  releases its handle, so the hook loses every entry that had not \
                  arrived yet. Move the drain above the wait.",
+            );
+        }
+    }
+}
+
+/// Only a statement that calls `finish_runs` counts as one: a docstring
+/// sentence or a trailing comment naming it does not.
+#[test]
+fn only_a_statement_calling_finish_runs_counts_as_a_call() {
+    for (line, args) in [
+        (
+            "    finish_runs(ctx, runs, xl)",
+            Some(vec!["ctx", "runs", "xl"]),
+        ),
+        (
+            "    status = finish_runs(ctx, runs, xl)",
+            Some(vec!["ctx", "runs", "xl"]),
+        ),
+        (
+            "    return finish_runs(ctx, runs, xl = xl)",
+            Some(vec!["ctx", "runs", "xl = xl"]),
+        ),
+        (
+            "    end it with finish_runs(ctx, runs, xl), which closes it.",
+            None,
+        ),
+        (
+            "    runs.wait()  # finish_runs(ctx, runs, xl) waits too",
+            None,
+        ),
+        ("    # finish_runs(ctx, runs, xl)", None),
+        ("def finish_runs(ctx, runs, xl):", None),
+        ("    a.b = finish_runs(ctx, runs, xl)", None),
+    ] {
+        assert_eq!(finish_runs_call(line), args, "{line:?}");
+    }
+    assert_eq!(finish_runs_handle(&["ctx", "runs", "xl"]), Some("xl"));
+    assert_eq!(
+        finish_runs_handle(&["ctx", "runs", "xl = handle"]),
+        Some("handle")
+    );
+    assert_eq!(finish_runs_handle(&["ctx", "runs"]), None);
+}
+
+/// Each `finish_runs` call closes the handle its file opened last above it,
+/// and nothing waits on the build between that open and the call.
+///
+/// [`closes`] counts the call as that handle's close, which holds only if the
+/// call is passed it: a handle opened and never handed over is drained by
+/// nobody. A `runs.wait()` of the caller's own before the call releases the
+/// handle first, and the hook loses every entry that had not arrived yet.
+#[test]
+fn every_finish_runs_call_closes_the_handle_opened_above_it_before_any_wait() {
+    for (path, source) in sources() {
+        let calls = finish_runs_calls(source);
+        if calls.is_empty() {
+            continue;
+        }
+        let opens = opened_handles(source);
+        let waits = handle_waits(source);
+        for (line, args) in calls {
+            let Some(&(opened, name)) = opens.iter().rev().find(|(n, _)| *n < line) else {
+                panic!(
+                    "{path}:{line}: `finish_runs` has no `bazel_exec_log.open` above it to close"
+                );
+            };
+            let Some(name) = name else {
+                panic!(
+                    "{path}:{opened}: assign this `bazel_exec_log.open` handle to a name, \
+                     so the `finish_runs` call at {line} can be checked to close it"
+                );
+            };
+            assert_eq!(
+                finish_runs_handle(&args),
+                Some(name),
+                "{path}:{line}: `finish_runs` must be passed `{name}`, the handle opened at \
+                 {opened}, so that handle is closed before its build's wait",
+            );
+            let early: Vec<&usize> = waits
+                .iter()
+                .filter(|w| **w > opened && **w < line)
+                .collect();
+            assert!(
+                early.is_empty(),
+                "{path}:{line}: the build is awaited at {early:?}, before `finish_runs` \
+                 closes `{name}`, so the hook loses every entry that had not arrived yet. \
+                 Let `finish_runs` do the wait.",
             );
         }
     }
