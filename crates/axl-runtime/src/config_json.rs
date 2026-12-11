@@ -71,17 +71,44 @@ pub(crate) fn user_path() -> anyhow::Result<PathBuf> {
     Ok(home.join(".aspect").join("config.json"))
 }
 
-/// A repository's `.aspect/config.json`: under the task's resolved root, else
-/// the root found from the working directory; `None` outside a repository.
+/// The root a repository's `.aspect/config.json` is under: the task's
+/// resolved root (the working directory where no marker is found), else the
+/// root found from the working directory. `None` only with neither.
+pub(crate) fn repo_root() -> Option<PathBuf> {
+    match crate::engine::store::resolved_aspect_root() {
+        Some(root) => Some(root.to_path_buf()),
+        None => crate::project_root::aspect_root_from_cwd(),
+    }
+}
+
+/// The `.aspect/config.json` under `root`.
+pub(crate) fn repo_file(root: &Path) -> PathBuf {
+    root.join(crate::project_root::DOT_ASPECT_FOLDER)
+        .join("config.json")
+}
+
+/// The repository's `.aspect/config.json` its readers read, under
+/// [`repo_root`]; `None` without a root, and where it is the user's own:
+/// the root is `$HOME` ([`crate::project_root::is_env_home`]), as the
+/// working directory or holding a Bazel workspace file, or its `.aspect`
+/// folder is the user's through a symbolic link (a repository's `.aspect`
+/// linked to `~/.aspect`), whether or not the file exists yet. The account's
+/// home under a `$HOME` set elsewhere is left to `--repo`'s writes
+/// (`crate::settings::repo_write_path`): looking it up can take
+/// milliseconds, too slow for every run.
 pub(crate) fn repo_path() -> Option<PathBuf> {
-    let root = match crate::engine::store::resolved_aspect_root() {
-        Some(root) => root.to_path_buf(),
-        None => crate::project_root::aspect_root_from_cwd()?,
+    let root = repo_root()?;
+    if crate::project_root::is_env_home(&root) {
+        return None;
+    }
+    let path = repo_file(&root);
+    let folder = |file: &Path| {
+        file.parent()
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
     };
-    Some(
-        root.join(crate::project_root::DOT_ASPECT_FOLDER)
-            .join("config.json"),
-    )
+    let users = user_path().ok().and_then(|user| folder(&user));
+    let same = users.is_some_and(|user| folder(&path) == Some(user));
+    (!same).then_some(path)
 }
 
 /// The text of the `config.json` at `path`, `None` when there is no such file.
@@ -753,7 +780,7 @@ pub(crate) fn parse_tui(value: &serde_json::Value) -> Result<TuiMode, String> {
 /// the repository's, else `Off` ([`tui_mode_in`]).
 pub fn tui_mode() -> TuiMode {
     let user = user_path().ok();
-    let repo = crate::settings::repo_read_path(user.as_deref());
+    let repo = repo_path();
     tui_mode_in(user.iter().chain(&repo).map(PathBuf::as_path))
 }
 

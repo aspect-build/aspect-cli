@@ -561,11 +561,12 @@ fn with_theme_field(
 
 /// The repository's `.aspect/config.json` that `--repo` names, whether or
 /// not it may be written ([`checked_repo_write_path`]), else why there is
-/// none: the working directory is in no repository.
+/// none: the working directory is in no repository, or the root found is a
+/// home directory ([`repo_write_file`]).
 pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    crate::project_root::find_aspect_root(&cwd)
-        .and_then(|_| crate::config_json::repo_path())
+    let root = crate::project_root::find_aspect_root(&cwd)
+        .and_then(|_| crate::config_json::repo_root())
         .ok_or_else(|| {
             format!(
                 "--repo means a repository's .aspect/config.json, but {} is not inside one (no \
@@ -573,7 +574,28 @@ pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
                  from inside the repository, or drop --repo",
                 cwd.display()
             )
-        })
+        })?;
+    repo_write_file(&cwd, &root, &crate::project_root::Homes::of_process())
+}
+
+/// The `.aspect/config.json` under `root`, found from `cwd`, for `--repo` to
+/// write, else why not: `root` is one of `homes`, whose
+/// `.aspect/config.json` is a user's own.
+fn repo_write_file(
+    cwd: &Path,
+    root: &Path,
+    homes: &crate::project_root::Homes,
+) -> Result<PathBuf, String> {
+    if homes.is(root) {
+        return Err(format!(
+            "--repo means a repository's .aspect/config.json, but the root found from {} is the \
+             home directory {}, whose .aspect/config.json is a user's own; run it from inside \
+             the repository, or drop --repo",
+            cwd.display(),
+            root.display()
+        ));
+    }
+    Ok(crate::config_json::repo_file(root))
 }
 
 /// Where `--repo` writes: [`repo_write_path`], else why not: no
@@ -590,18 +612,6 @@ pub(crate) fn checked_repo_write_path() -> Result<PathBuf, String> {
         }
     }
     Ok(path)
-}
-
-/// The repository's `.aspect/config.json` as its readers read it
-/// (`crate::config_json::repo_path`), left out when it is the user's own
-/// `user` (from the home directory, outside any repository).
-pub(crate) fn repo_read_path(user: Option<&Path>) -> Option<PathBuf> {
-    let same = |a: &Path, b: &Path| {
-        a == b
-            || std::fs::canonicalize(a)
-                .is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
-    };
-    crate::config_json::repo_path().filter(|repo| !user.is_some_and(|user| same(repo, user)))
 }
 
 /// What [`sources`] reads besides the files: the environment, the
@@ -2036,6 +2046,30 @@ mod tests {
             named,
             [("TERM", &json!(256)), ("default", &json!("auto"))],
             "CLICOLOR_FORCE wins over CLICOLOR=0; with no TERM the depth is 256: {found:?}"
+        );
+    }
+
+    /// `--repo` refuses a root that is either home, the account's under a
+    /// `$HOME` set elsewhere too, and writes under any other root.
+    #[test]
+    fn repo_writes_no_home_directorys_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join("scratch");
+        let account = dir.path().join("account");
+        let repo = dir.path().join("repo");
+        for d in [&env, &account, &repo] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let homes = crate::project_root::Homes::of(Some(&env), Some(&account));
+        let cwd = account.join("plain");
+        for home in [&env, &account] {
+            let err = repo_write_file(&cwd, home, &homes).unwrap_err();
+            assert!(err.contains("is the home directory"), "{err}");
+            assert!(err.contains(&home.display().to_string()), "{err}");
+        }
+        assert_eq!(
+            repo_write_file(&cwd, &repo, &homes),
+            Ok(repo.join(".aspect/config.json"))
         );
     }
 

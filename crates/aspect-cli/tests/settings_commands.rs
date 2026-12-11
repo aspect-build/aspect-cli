@@ -930,6 +930,130 @@ fn repo_outside_a_repository_fails() {
     ok(&output, "the user's file needs no repository");
 }
 
+/// The home directory is never the repository: with the launcher's
+/// `~/.aspect/version.axl` there, from a plain folder under home, from home
+/// itself, and with a Bazel workspace file in home that makes it a root,
+/// `--repo` refuses and the user's file is left alone, and `show` reads it
+/// as the user's alone.
+#[test]
+fn repo_never_names_the_home_directorys_file() {
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let home = dir.path().join("home");
+    let plain = home.join("plain/sub");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::create_dir_all(home.join(".aspect")).unwrap();
+    std::fs::write(home.join(".aspect/version.axl"), "version(\"1.0.0\")\n").unwrap();
+    let mine = r#"{"settings": {"tips": {"silence": ["mine"]}}}"#;
+    let user = home.join(".aspect/config.json");
+    std::fs::write(&user, mine).unwrap();
+    let cache = dir.path().join("cache");
+    for (cwd, bazel_root, says) in [
+        (&plain, false, "is not inside one"),
+        (&home, false, "is not inside one"),
+        (&plain, true, "is the home directory"),
+        (&home, true, "is the home directory"),
+    ] {
+        let module = home.join("MODULE.bazel");
+        if bazel_root {
+            std::fs::write(&module, "").unwrap();
+        } else if module.exists() {
+            std::fs::remove_file(&module).unwrap();
+        }
+        let what = format!(
+            "from {} with a home MODULE.bazel {bazel_root}",
+            cwd.display()
+        );
+        for args in [
+            &["settings", "set", "--repo", "theme", "mono"][..],
+            &["settings", "add", "--repo", "tips.silence", "x"],
+            &["settings", "path", "--repo"],
+        ] {
+            let output = run_in(cwd, &home, &cache, args, &[]);
+            let error = refused(&output, &format!("{} {what}", args.join(" ")));
+            assert!(
+                error.contains(says) && error.contains("or drop --repo"),
+                "{} {what}: {error}",
+                args.join(" ")
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), mine, "{what}");
+        let output = run_in(
+            cwd,
+            &home,
+            &cache,
+            &["settings", "show", "--output=json"],
+            &[],
+        );
+        ok(&output, &what);
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let repo = doc["repo_config_path"]
+            .as_str()
+            .map(std::path::PathBuf::from);
+        assert!(
+            repo.is_none_or(|repo| !repo.starts_with(home.join(".aspect"))
+                && !repo.starts_with(home.canonicalize().unwrap().join(".aspect"))),
+            "{what}: {}",
+            doc["repo_config_path"]
+        );
+        let silence = entry(&doc, "tips.silence");
+        assert_eq!(silence["value"], json!(["mine"]), "{what}");
+        let kinds: Vec<&str> = silence["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["source"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["user_config"], "{what}");
+    }
+}
+
+/// A repository whose `.aspect` is a symbolic link to `~/.aspect` has the
+/// user's file as its own: `show` reads it once, as the user's, and names no
+/// repository's file, whether or not the file exists yet.
+#[cfg(unix)]
+#[test]
+fn a_repository_linked_to_the_users_file_reads_it_once() {
+    for exists in [true, false] {
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let home = dir.path().join("home");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(home.join(".aspect")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("MODULE.aspect"), "").unwrap();
+        std::os::unix::fs::symlink(home.join(".aspect"), work.join(".aspect")).unwrap();
+        if exists {
+            std::fs::write(
+                home.join(".aspect/config.json"),
+                r#"{"settings": {"tips": {"silence": ["mine"]}}}"#,
+            )
+            .unwrap();
+        }
+        let output = run_in(
+            &work,
+            &home,
+            &dir.path().join("cache"),
+            &["settings", "show", "--output=json"],
+            &[],
+        );
+        ok(&output, "settings show");
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            doc["repo_config_path"],
+            Value::Null,
+            "exists {exists}: {doc}"
+        );
+        if exists {
+            let kinds: Vec<&str> = entry(&doc, "tips.silence")["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["source"].as_str().unwrap())
+                .collect();
+            assert_eq!(kinds, ["user_config"]);
+        }
+    }
+}
+
 /// `show` gives each setting's value and every source that sets it, highest
 /// first: a flag, the environment, the `config.json` files, a `config.axl`
 /// and the default.

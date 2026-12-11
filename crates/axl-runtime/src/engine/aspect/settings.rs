@@ -7,7 +7,8 @@
 //! Each writer returns `None` when done (nothing to change included), else
 //! why not as a string, and then writes nothing: an unknown key, a bad
 //! value (in a repository's file, a `console.editor` URL template),
-//! `repo = True` outside a repository, or a file it cannot keep. Every key
+//! `repo = True` outside a repository or where the root found is a home
+//! directory, or a file it cannot keep. Every key
 //! may be written to either file. A repository's file is written
 //! under the user's lock, so the checkout gets no lock file.
 
@@ -69,7 +70,7 @@ fn sources_of(
 ) -> anyhow::Result<(&'static crate::settings::Key, Vec<serde_json::Value>)> {
     let key = crate::settings::key(key).map_err(|e| anyhow::anyhow!(e))?;
     let user = crate::config_json::user_path().ok();
-    let repo = crate::settings::repo_read_path(user.as_deref());
+    let repo = crate::config_json::repo_path();
     let axl = axl_layers(eval);
     let var = |name: &str| std::env::var(name).ok();
     let cx = crate::settings::Context {
@@ -156,20 +157,18 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The path of the repository's `.aspect/config.json` as the readers
-    /// read it, `None` when there is none apart from the user's own
-    /// (`crate::settings::repo_read_path`).
+    /// read it, `None` when there is none (`crate::config_json::repo_path`).
     #[starlark(attribute)]
     fn repo_read_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
-        let user = crate::config_json::user_path().ok();
-        Ok(match crate::settings::repo_read_path(user.as_deref()) {
+        Ok(match crate::config_json::repo_path() {
             Some(path) => NoneOr::Other(path.display().to_string()),
             None => NoneOr::None,
         })
     }
 
     /// The repository's `.aspect/config.json` that `repo = True` names,
-    /// `None` outside a repository (`crate::settings::repo_write_path`), whether
-    /// or not it may be written.
+    /// `None` outside a repository or where its root is a home directory
+    /// (`crate::settings::repo_write_path`), whether or not it may be written.
     #[starlark(attribute)]
     fn repo_write_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
         Ok(match crate::settings::repo_write_path() {
@@ -207,9 +206,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
     /// skips it) where they apply. What is wrong with a `config.json` is
     /// warned about once a run. A list key's sources are the `config.json`
-    /// files' alone. The repository's file is left
-    /// out when it is the user's own (from the home directory, outside any
-    /// repository). Fails on an unknown key.
+    /// files' alone. The repository's file is the one its readers read
+    /// (`crate::config_json::repo_path`). Fails on an unknown key.
     fn sources<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -255,7 +253,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         let run_file = path.is_none();
         let result = target(key, repo, path).and_then(|(key, path, lock)| {
             let user = crate::config_json::user_path().ok();
-            let repo_config = crate::settings::repo_read_path(user.as_deref());
+            let repo_config = crate::config_json::repo_path();
             let library = crate::settings::library(user.as_deref(), repo_config.as_deref(), &axl);
             let value =
                 crate::settings::parse(key, value, repo, &library).map_err(nothing_written)?;
