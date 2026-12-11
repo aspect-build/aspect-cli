@@ -300,8 +300,9 @@ pub fn without_coding_agent(cmd: &mut std::process::Command) -> &mut std::proces
 /// Bazel sets `BASIL_BIN` from the `rust_test` rule's `env` via
 /// `$(rootpath //crates/basil)`, relative to the runfiles root that is a
 /// Bazel-run test's cwd. Under cargo, `CARGO_BIN_EXE_*` covers only this
-/// crate's own binaries, so basil is built on demand and found next to this
-/// test executable — the same recursive-cargo pattern `axl_runtime::test` uses.
+/// crate's own binaries, so basil is built on demand and found in the
+/// profile directory that holds this test executable ([`cargo_built_basil`]),
+/// the same recursive-cargo pattern `axl_runtime::test` uses.
 #[allow(dead_code)]
 pub fn basil_bin() -> &'static str {
     use std::path::{Path, PathBuf};
@@ -316,13 +317,7 @@ pub fn basil_bin() -> &'static str {
                 .to_string_lossy()
                 .into_owned();
         }
-        let test_exe = std::env::current_exe().expect("current_exe");
-        let mut path: PathBuf = test_exe.parent().expect("test exe parent").to_path_buf();
-        if path.ends_with("deps") {
-            path.pop();
-        }
-        path.push("basil");
-        if !path.exists() {
+        if cargo_built_basil().is_none() {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
             // Only reached under cargo, which sets CARGO_MANIFEST_DIR for test
             // binaries. Read at run time: env! would embed the build path.
@@ -344,9 +339,27 @@ pub fn basil_bin() -> &'static str {
                 .expect("invoking cargo to build basil");
             assert!(status.success(), "cargo build -p basil failed: {status}");
         }
-        assert!(path.exists(), "basil not found at {}", path.display());
-        path.to_string_lossy().into_owned()
+        let test_exe = std::env::current_exe().expect("current_exe");
+        cargo_built_basil()
+            .unwrap_or_else(|| panic!("basil not found above {}", test_exe.display()))
+            .to_string_lossy()
+            .into_owned()
     })
+}
+
+/// The `basil` file in the nearest folder above this test executable: cargo
+/// writes basil to `target/<profile>/basil`, and the test executable under
+/// that folder, in `deps/` or, in cargo's newer layout,
+/// `build/<package>/<hash>/out/`. A folder named `basil` there is basil's
+/// build folder, not the binary.
+#[allow(dead_code)]
+fn cargo_built_basil() -> Option<std::path::PathBuf> {
+    let test_exe = std::env::current_exe().ok()?;
+    test_exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("basil"))
+        .find(|basil| basil.is_file())
 }
 
 /// The pids of every process under `pid`, its children's children too,
