@@ -386,7 +386,7 @@ mod tests {
             return;
         };
         assert!(account.is_absolute(), "{account:?}");
-        assert!(Homes::of_process().is(&account));
+        assert!(Homes::of_process().account.is(&account));
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.

@@ -90,9 +90,9 @@ pub(crate) fn repo_file(root: &Path) -> PathBuf {
 /// The repository's `.aspect/config.json` its readers read, under
 /// [`repo_root`]; `None` without a root, and where it is the user's own:
 /// the root is `$HOME` ([`crate::project_root::is_env_home`]), as the
-/// working directory or holding a Bazel workspace file, or the file is the
-/// user's through a symbolic link (a repository's `.aspect` linked to
-/// `~/.aspect`). The account's home under a `$HOME` set elsewhere is left to
+/// working directory or holding a Bazel workspace file, or its `.aspect`
+/// folder is the user's through a symbolic link (a repository's `.aspect`
+/// linked to `~/.aspect`), whether or not the file exists yet. The account's home under a `$HOME` set elsewhere is left to
 /// `--repo`'s writes (`crate::settings::repo_write_path`): looking it up can
 /// take milliseconds, too slow for every run.
 pub(crate) fn repo_path() -> Option<PathBuf> {
@@ -101,10 +101,12 @@ pub(crate) fn repo_path() -> Option<PathBuf> {
         return None;
     }
     let path = repo_file(&root);
-    let users = user_path()
-        .ok()
-        .and_then(|user| std::fs::canonicalize(user).ok());
-    let same = users.is_some_and(|user| std::fs::canonicalize(&path).is_ok_and(|p| p == user));
+    let folder = |file: &Path| {
+        file.parent()
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
+    };
+    let users = user_path().ok().and_then(|user| folder(&user));
+    let same = users.is_some_and(|user| folder(&path) == Some(user));
     (!same).then_some(path)
 }
 
