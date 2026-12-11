@@ -856,7 +856,7 @@ def _assert_fallbacks_use_the_selected_preset(ctx):
     # summary, `full`'s layout for a title.
     bad_preset = {"title": "{{ subject }}", "summary": "{% if unclosed %}"}
     both = _render(_resolved({"summary": "{% for %}", "title": "   "}, "build", bad_preset, "bazel_results"))
-    _contains("both summaries broken", both["summary"], "Status summary unavailable")
+    _contains("both summaries broken", both["summary"], "Status summary unavailable: the build/test summary body failed to render")
     _eq("both titles blank", both["title"], on_full["title"])
 
 def _assert_resolve_templates():
@@ -915,11 +915,8 @@ def _resolve(task, renderer_kind, **kwargs):
     return template_presets.resolve(template_presets.config("F", struct(args = _args(**kwargs), task_paths = [])), task, renderer_kind)
 
 def _resolved(layer, task_kind, base, renderer_kind = ""):
-    """What `template_presets.resolve` returns for `layer` over preset `base`:
-    the layers resolved, and `base`'s own slots for the fallbacks."""
-    resolved = resolve_templates(layer, task_kind, base = base, renderer_kind = renderer_kind)
-    resolved[PRESET_TEMPLATES_KEY] = resolve_templates(None, task_kind, base = base, renderer_kind = renderer_kind)
-    return resolved
+    """What `template_presets.resolve` returns for `layer` over preset `base`."""
+    return template_presets.resolve_over_preset(layer, task_kind, base, renderer_kind)
 
 # The command paths of a repo with built-in, grouped, alias and custom tasks;
 # `console.rs` checks `Console` against the same table.

@@ -1509,7 +1509,7 @@ def title_vars(status, state, target_pattern = "", task_kind = "", state_detail 
     """Template variables for a `title` override.
 
     `state` is the per-kind verdict clause the renderer computed (e.g. "Passed",
-    "3 errors, 8 warnings", "Running..."); the rest mirror what the built-in
+    "3 errors, 8 warnings", "Running..."); the rest mirror what `full`'s
     layout uses. `subject` is pre-truncated to `SUBJECT_TITLE_MAX` so a long
     target pattern can't blow the title cap on its own.
 
@@ -3010,7 +3010,7 @@ _DETAILS_FALLBACK_TEMPLATE = """> ⚠️ **Details unavailable**: the {{ surface
 # this one-line body is degraded. Deliberately terse — the summary is the first
 # thing reviewers read, so we don't dump a stack trace into it (the WARNING and
 # the details fallback carry the message).
-_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable: the {{ surface }} summary body failed to render (see task log)."""
+_SUMMARY_FALLBACK_TEMPLATE = """⚠️ Status summary unavailable: the {{ surface }} body failed to render (see task log)."""
 
 def _render_or_fallback(ctx, template, data, fallback_template, surface, preset_template = ""):
     """Shared try/warn/fallback for a status body. On render error, logs a
@@ -3870,8 +3870,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "build_failures_snippets": _build_failures_snippets,
         "build_failures_count": build_failure_count,
         "build_failures_header": _bucket_header(_BUCKET_FAILED_TO_BUILD, build_failure_count),
-        # Raw counts, for a config whose own template interpolates them; the
-        # built-in templates read the `*overflow_note` strings instead.
+        # Raw counts, for a config whose own template interpolates them;
+        # `full`'s templates read the `*overflow_note` strings instead.
         "build_failures_overflow": str(failed_actions_overflow) if failed_actions_overflow > 0 else "",
         "build_failures_overflow_note": overflow_note(len(_failed_action_labels(data)), len(data["bazel"].get("failed_actions", [])), "root failure"),
         "build_failures_icon": _BUCKET_ICONS[_BUCKET_FAILED_TO_BUILD],

@@ -284,9 +284,14 @@ def _resolve(config, task, renderer_kind: str = "") -> dict:
     layer = {} if own_preset else dict(config.templates)
     for key in _task_keys(task):
         layer.update(config.task_templates.get(key) or {})
-    base = _templates(own_preset or config.template_preset)
-    resolved = resolve_templates(layer, task.kind, base = base, renderer_kind = renderer_kind) or {}
-    resolved[PRESET_TEMPLATES_KEY] = resolve_templates(None, task.kind, base = base, renderer_kind = renderer_kind) or {}
+    return _resolve_over_preset(layer, task.kind, _templates(own_preset or config.template_preset), renderer_kind)
+
+def _resolve_over_preset(layer: dict | None, task_kind: str, preset: dict, renderer_kind: str = "") -> dict:
+    """`layer` resolved over `preset` (`check_dispatch.resolve_templates`),
+    with `preset`'s own flat slots under `PRESET_TEMPLATES_KEY`: the shape
+    the renderers take (`bazel_results.renderer_templates`)."""
+    resolved = resolve_templates(layer, task_kind, base = preset, renderer_kind = renderer_kind) or {}
+    resolved[PRESET_TEMPLATES_KEY] = resolve_templates(None, task_kind, base = preset, renderer_kind = renderer_kind) or {}
     return resolved
 
 def _key_order(key):
@@ -535,6 +540,7 @@ template_presets = namespace(
     config_errors = _config_errors,
     near_miss_warnings = _near_miss_warnings,
     resolve = _resolve,
+    resolve_over_preset = _resolve_over_preset,
     task_args = _task_args,
     templates = _templates,
     templates_description = _templates_description,

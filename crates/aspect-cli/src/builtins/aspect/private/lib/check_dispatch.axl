@@ -185,8 +185,8 @@ def resolve_templates(templates, task_kind, base = None, renderer_kind = ""):
     template is written against one renderer's data keys, so the renderer is what
     it is really keyed to; but only the task kind can name one task among several
     that share a renderer. Keying on the task kind alone silently misses every
-    task whose kind is not one of the built-in seven — a `format.alias` such as
-    `buildifier`, or any custom task — leaving it on the built-in body.
+    task whose kind is not one of the built-in seven (a `format.alias` such as
+    `buildifier`, or any custom task), leaving it on `full`'s details.
 
     `base` is an optional lower-precedence layer, the templates of the
     selected preset, which `templates` overrides.

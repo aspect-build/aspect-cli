@@ -101,7 +101,8 @@ slot ("title", "summary", "details") to template for every task;
 
 Every built-in preset holds every slot: `full` is the complete report, and
 `default` is `full` with its own title, summary and details. A slot a config
-leaves out, or one that fails to render, is the selected preset's.
+leaves out, or a title or summary that fails to render, is the selected
+preset's.
 `STATUS_TEMPLATE_PRESETS`, loaded from here (or from any status surface
 feature), holds them all, preset name to templates, read-only. `title` and
 `summary` sit at the top level and apply to every task. A `details` is written
