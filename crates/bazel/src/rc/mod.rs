@@ -708,9 +708,9 @@ impl Bazelrc {
 
     /// Refuse a caller flag that would otherwise apply nowhere: one whose
     /// version condition is not a semver constraint, or whose section (before
-    /// any `:config`) is not a Bazel command, `always`, `common` or `startup`
-    /// (a startup option, which `startup_flags` reads). Both name the flag's
-    /// origin.
+    /// any `:config`) is not a Bazel command, `always` or `common`, and is not
+    /// a plain `startup` (a startup option; config expansion never reads a
+    /// `startup:<config>`). Both name the flag's origin.
     pub fn check_caller_flags(flags: &[RcOption]) -> Result<(), BazelrcError> {
         for flag in flags {
             if let Some(condition) = &flag.version_condition
@@ -724,10 +724,10 @@ impl Bazelrc {
                 });
             }
             let section = flag.section();
-            if !flag.command.is_empty()
-                && !["always", "common", "startup"].contains(&section)
-                && !BAZEL_COMMANDS.contains(&section)
-            {
+            let known = ["always", "common"].contains(&section)
+                || BAZEL_COMMANDS.contains(&section)
+                || flag.command == "startup";
+            if !flag.command.is_empty() && !known {
                 return Err(BazelrcError::UnknownSection {
                     flag: flag.value.clone(),
                     section: flag.command.clone(),
@@ -2025,7 +2025,7 @@ mod caller_flag_tests {
 
     #[test]
     fn an_unknown_section_names_the_flag_and_its_origin() {
-        for command in ["biuld", "biuld:ci", ":ci"] {
+        for command in ["biuld", "biuld:ci", ":ci", "startup:ci"] {
             let err = Bazelrc::check_caller_flags(&[flag(None, command)]).unwrap_err();
             assert_eq!(
                 err.to_string(),
