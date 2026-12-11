@@ -237,6 +237,41 @@ pub(crate) fn clone_or_copy(
     Ok(CopyMethod::Copy)
 }
 
+/// Whether the filesystem holding `dir` can clone files, probed by cloning a
+/// scratch file created in it. Any failure, and any system other than Linux,
+/// reads as no.
+pub fn reflink_supported(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let base = dir.join(format!(".warming-reflink-{}", std::process::id()));
+        let clone = base.with_extension("clone");
+        let probe = || -> io::Result<()> {
+            let src = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&base)?;
+            (&src).write_all(&[0; 4096])?;
+            let dst = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&clone)?;
+            Ok(rustix::fs::ioctl_ficlone(&dst, &src)?)
+        };
+        let supported = probe().is_ok();
+        let _ = fs::remove_file(&base);
+        let _ = fs::remove_file(&clone);
+        supported
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +320,16 @@ mod tests {
         fs::write(full.join("keep"), b"keep").unwrap();
         assert!(symlink(Path::new("target"), &full).is_err());
         assert_eq!(fs::read(full.join("keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn reflink_probe_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let supported = reflink_supported(dir.path());
+        if cfg!(not(target_os = "linux")) {
+            assert!(!supported);
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(!reflink_supported(&dir.path().join("missing")));
     }
 }

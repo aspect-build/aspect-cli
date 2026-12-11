@@ -148,6 +148,8 @@ pub struct RestoreReport {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RestoreCounts {
+    /// Slices downloaded and extracted.
+    pub slices: u64,
     pub files: u64,
     pub symlinks: u64,
     pub hard_links: u64,
@@ -226,6 +228,7 @@ pub async fn restore_version<S: Store>(
             report.directories = phase.stop(0);
 
             let phase = Clock::start();
+            report.counts.slices = manifest.slices.len() as u64;
             let jobs = manifest
                 .slices
                 .iter()
@@ -263,6 +266,7 @@ pub async fn restore_version<S: Store>(
             report.directories = phase.stop(outcome.downloaded);
 
             let phase = Clock::start();
+            report.counts.slices = v1.slices.len() as u64;
             let outcome = run_jobs(store, &ctx, v1.slices, concurrency).await?;
             stats.add(&outcome.stats);
             dirs.extend(outcome.dirs);
