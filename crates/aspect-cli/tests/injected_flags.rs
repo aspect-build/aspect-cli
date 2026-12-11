@@ -1,7 +1,9 @@
 //! Flags a repository's `config.axl` injects through `BazelTrait`'s
 //! `extra_*_flags` fields reach Bazel, in every shape the fields take: a plain
 //! string, a `(flag, version)` pair and a `(flag, version, command)` triple,
-//! whether appended to the list or added with `+=`.
+//! whether appended to the list, added with `+=` or assigned. An entry whose
+//! version condition or section is malformed ends the task before Bazel runs,
+//! naming the field.
 //!
 //! Each case runs `aspect build` in a fresh workspace against the `basil` fake;
 //! `BASIL_ARGV_LOG` records every command line Bazel was given.
@@ -69,7 +71,7 @@ fn tuple_entries_from_config_reach_bazel() {
     let dir = workspace_with_config(
         r#"    t = ctx.traits[BazelTrait]
     t.extra_flags.append(("--remote_cache=grpc://cache:9092", "", "always"))
-    t.extra_flags += [("--jobs=7", ">=7.0.0"), "--keep_going"]
+    t.extra_flags += [("--jobs=7", ">=7.0.0"), "--keep_going", ("--old=1", "<8.0.0")]
     t.extra_build_flags = [("--verbose_failures", "", "build")]
     t.extra_test_flags.append(("--test_env=FOO=1", "", "test"))
     t.extra_query_flags += [("--output=label", "")]
@@ -87,7 +89,53 @@ fn tuple_entries_from_config_reach_bazel() {
     ] {
         assert!(argv.contains(want), "`{want}` in: {argv}");
     }
-    for unwanted in ["--test_env=FOO=1", "--output=label", "--show_make_env"] {
+    // basil reports Bazel 9.0.0, so the `<8.0.0` entry is gated off.
+    for unwanted in [
+        "--old=1",
+        "--test_env=FOO=1",
+        "--output=label",
+        "--show_make_env",
+    ] {
         assert!(!argv.contains(unwanted), "no `{unwanted}` in: {argv}");
     }
+}
+
+/// `aspect build` with `body` in `config.axl` was refused with `message`: exit
+/// 2, the message as an ERROR line, no traceback, and no Bazel `build`.
+fn assert_refused(body: &str, message: &str) {
+    let dir = workspace_with_config(body);
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!("ERROR: {message}")),
+        "expected `ERROR: {message}` in:\n{stderr}"
+    );
+    assert!(!stderr.contains("Traceback"), "no traceback:\n{stderr}");
+    let log = std::fs::read_to_string(dir.path().join("argv.log")).unwrap_or_default();
+    assert!(
+        !log.lines()
+            .any(|l| l.split_whitespace().any(|a| a == "build")),
+        "Bazel never ran build: {log}"
+    );
+}
+
+#[test]
+fn a_malformed_version_condition_names_its_field() {
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].extra_test_flags.append(("--x=1", "bogus"))"#,
+        "Invalid version condition 'bogus' for --x=1 set in BazelTrait.extra_test_flags: ",
+    );
+}
+
+#[test]
+fn an_unknown_section_names_its_field() {
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].extra_flags.append(("--x=1", "", "biuld"))"#,
+        "Invalid rc section 'biuld' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always' or 'common'",
+    );
+    assert_refused(
+        r#"    ctx.traits[BazelTrait].task_flags.append(lambda c: [("--x=1", "", "tset")])"#,
+        "Invalid rc section 'tset' for --x=1 set by a BazelTrait.task_flags hook: ",
+    );
 }

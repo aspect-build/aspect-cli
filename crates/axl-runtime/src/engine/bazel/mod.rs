@@ -649,7 +649,9 @@ fn cancellation_token(
 
 /// `flags` with each given the origin its label in `origins` names (see
 /// `parse_rc`), checked as a call's are ([`check_flag_origins`]); all left
-/// unspecified when `origins` is empty.
+/// unspecified when `origins` is empty. Refuses a flag with a malformed
+/// version condition or an unknown section, naming its origin
+/// ([`bazel::rc::Bazelrc::check_caller_flags`]).
 fn with_origins(
     mut flags: Vec<bazel::rc::RcOption>,
     origins: &[String],
@@ -658,6 +660,7 @@ fn with_origins(
     for (flag, label) in flags.iter_mut().zip(origins) {
         flag.origin = bazel::rc::Origin::from_label(label).map_err(|e| anyhow::anyhow!(e))?;
     }
+    bazel::rc::Bazelrc::check_caller_flags(&flags)?;
     Ok(flags)
 }
 
@@ -1609,7 +1612,9 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// * `flags` - Command flags to inject as synthetic rc entries: a `str`, a
     ///   `(flag, version_condition)` tuple, or `(flag, version_condition, command)`
     ///   naming the section (`"build"` for an option only build-like commands
-    ///   accept; default `always`, which every command reads).
+    ///   accept; default `always`, which every command reads). A condition
+    ///   that is not a semver constraint, or a section that is not a Bazel
+    ///   command, `always` or `common`, fails, naming the flag's origin.
     /// * `skip_config_if_missing` - `--config` names the expansion drops where
     ///   the command reads no section defining them, wherever requested.
     ///   `check_configs` ignores it.
