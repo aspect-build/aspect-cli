@@ -139,9 +139,11 @@ file, and the key or `ctx.theme` call), and that setting or role falls back to
 the layer below. It never fails a run. Output that takes no colour (piped,
 `NO_COLOR`) gets the same warnings, but the background it picks a family's
 variant by is only what is known without asking: a CI log viewer known to be
-dark, or `COLORFGBG`. A terminal is also asked its background, and on macOS
-the system's appearance is read, so a warning only one of a family's variants
-gives can differ between the two. A `ctx.theme` call given the wrong kind
+dark, or `COLORFGBG`. A terminal known to answer at once (the `TERM_PROGRAM`
+list in [Light, dark, and an unknown
+background](#light-dark-and-an-unknown-background)) is also asked its
+background, and on macOS the system's appearance is read, so a warning only
+one of a family's variants gives can differ between the two. A `ctx.theme` call given the wrong kind
 of argument (`roles` that is not a dict) fails that config as any bad call
 does.
 
