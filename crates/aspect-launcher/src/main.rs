@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod version;
 mod warming;
 
 use std::collections::HashMap;
@@ -1004,8 +1005,7 @@ fn main() -> Result<ExitCode> {
     let matches = cmd.get_matches();
 
     if matches.get_flag("version") {
-        let v = cargo_pkg_short_version();
-        println!("aspect launcher {v:}");
+        version::print();
         return Ok(ExitCode::SUCCESS);
     }
 
