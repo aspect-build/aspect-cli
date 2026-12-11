@@ -1,0 +1,830 @@
+"""The `full` status-surface layout: the complete report, every slot of every
+surface.
+
+Selected by `template_preset = "full"`. The registry that validates and exposes
+it lives in `template_presets.axl`; this file is only the templates.
+`FULL_TEMPLATES` holds every slot in the scoped shape `resolve_templates`
+takes: the top-level `title` and `summary` that every renderer draws, the
+comment surfaces' `body`, and a `details` under each renderer key, as each is
+written against that renderer's data. Every other built-in preset is this one
+overlaid with its own overrides, so it defines every slot too.
+
+The renderers own no templates: they draw the slots of the preset a config
+selected. A direct caller that passes no templates (a test, a snapshot) gets
+these.
+
+The fragments the slots are assembled from (`TIPS_BLOCK`,
+`REPRO_COMMANDS_BLOCK`, `FIX_COMMANDS_BLOCK`, `SNIPPET_MACRO`,
+`BAZEL_TARGETS_TEMPLATE`, `SHARED_DETAILS_BODY_TEMPLATE`) are public so the
+renderer modules can re-export them. A new renderer's `details` ends with
+`REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE` (with
+`FIX_COMMANDS_BLOCK` when it has fixes), so the rendered body has the same
+Artifacts / Task timing / Bazel targets / Bazel details tail as every other
+task.
+
+Live configs `.replace()` fragments of these strings, loaded through the
+aliases `bazel_results.TITLE_TEMPLATE`, each `*_results.SUMMARY_TEMPLATE` and
+`DETAILS_TEMPLATE`, and `github_status_comments.DEFAULT_BODY_TEMPLATE`, behind
+their own load-time `fail()` guards. Changing a byte here is a config-load
+failure for them.
+"""
+
+load("./links.axl", "INSTALL_LINK_MARKDOWN")
+load("./repro_commands.axl", "ASPECT_CLI_INSTALL_HINT_MARKDOWN")
+
+# The title, shared by every renderer kind: `{icon} {task_kind} {subject} ·
+# {state}`, with each clause dropped when empty. `compose_title` renders it as
+# the last resort for a title, which it can be because it never renders blank:
+# `icon` always has a value.
+_TITLE = (
+    "{% if icon %}{{ icon }}{% endif %}" +
+    "{% if task_kind %}{% if icon %} {% endif %}{{ task_kind }}{% endif %}" +
+    "{% if subject %} {{ subject }}{% endif %}" +
+    "{% if state %}{% if icon or task_kind or subject %} · {% endif %}{{ state }}{% endif %}"
+)
+
+# Shared tips block spliced into every surface template (lint/format/gazelle/
+# delivery/bazel-results) for consistency: one blockquote per tip,
+# severity-emoji + label + title header, `> `-prefixed body (from
+# `decorate_tip`), optional silence-hint footer. Each tip is preceded by
+# `<div class="border-top my3"></div>` (visible on both GitHub and BK dark mode,
+# where a Markdown `---` reads faint).
+TIPS_BLOCK = """{% if tips %}{% for tip in tips %}
+
+<div class="border-top my3"></div>
+
+> {{ tip.severity_emoji }} **{{ tip.severity_label|upper }}: {{ tip.title }}**
+>
+{{ tip.body_quoted }}{% if tip.silence_hint %}
+>
+> {{ tip.silence_hint }}{% endif %}
+{% endfor %}{% endif %}"""
+
+_SUMMARY = """{% if detail_rows %}{% for row in detail_rows %}
+{% for item in row %}{{ item.icon }} {{ item.value }}{% if not loop.last %} · {% endif %}{% endfor %}{% if not loop.last %}  {% endif %}
+{%- endfor %}{% endif %}
+{% if config_items %}
+⚙️ {% for item in config_items %}**{{ item.key }}:** `{{ item.value }}`{% if not loop.last %} · {% endif %}{% endfor %}{% if last_update %}  {% endif %}{% endif %}{% if last_update %}
+💬 **Last update:** `{{ last_update }}`{% endif %}""" + TIPS_BLOCK
+
+# Reusable Jinja snippets: iterate producer-authored repro_commands/fix_commands
+# into one fenced code block per entry + optional italic description. These
+# render inside a check run or annotation, where the emoji is the only visual
+# break in a wall of text; the PR comment drops it, having its own structure.
+REPRO_COMMANDS_BLOCK = """{%- if repro_commands %}
+### 🔁 Reproduce
+{% for c in repro_commands %}
+```
+{% if c.description %}# {{ c.description }}
+{% endif %}{{ c.command }}
+```
+{% endfor %}
+""" + ASPECT_CLI_INSTALL_HINT_MARKDOWN + """
+
+{% endif %}"""
+
+FIX_COMMANDS_BLOCK = """{%- if fix_commands %}
+### 🛠️ Fix
+{% for c in fix_commands %}
+```
+{% if c.description %}# {{ c.description }}
+{% endif %}{{ c.command }}
+```
+{% endfor %}
+""" + ASPECT_CLI_INSTALL_HINT_MARKDOWN + """
+
+{% endif %}"""
+
+# Per-row inline failure snippets: a collapsed code block under a failure table,
+# one per row carrying a `snippet` (attached in build_details_data, budget-gated).
+# Rendered as a Jinja2 macro so each bucket reuses the same markup.
+# Renders a row's failure header (always) + its code block (when `snippet` is
+# still set). The trim ladder can pop `snippet` under the size cap to shed the
+# heavy log while keeping the one-line header visible.
+SNIPPET_MACRO = """{% macro failure_snippets(rows) %}
+{%- for t in rows %}
+❌ {{ t.kind }} `{{ t.label }}` {{ t.snippet_verb }}:
+{%- if t.snippet %}
+{{ t.snippet_fence }}text
+{% if t.snippet_trunc_head %}…
+{% endif %}{{ t.snippet }}
+{% if t.snippet_trunc_tail %}…
+{% endif %}{{ t.snippet_fence }}
+{% endif %}
+{%- if t.repros %}
+Reproduce with:
+{% for r in t.repros %}
+```
+{% if r.description %}# {{ r.description }}
+{% endif %}{{ r.command }}
+```
+{%- endfor %}
+{% endif %}{%- endfor %}
+{%- endmacro %}"""
+
+# Bazel-targets detail block: build failures (root + dep-broken),
+# failed/timeout/flaky tests, optional repro/fix (gated by
+# render_repro_in_targets), built-targets / cached-tests tables. Split out of
+# SHARED so build/test render it as slot 1 while non-bazel tasks render it as
+# slot 4 (via the `include_bazel_targets` flag in SHARED).
+BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
+
+{% if no_targets_info %}
+{%- if targets_pending %}
+⏳ **Build in progress**: target data will appear here as Bazel reports them.
+{% endif %}
+{%- else %}
+{%- if build_failures or build_failures_snippets or derived_failures %}
+<details open>
+<summary>{{ build_failures_icon }} {{ build_failures_header }}</summary>
+{{ failure_snippets(build_failures_snippets) }}
+{% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }}, output not shown._
+
+{% endif %}
+{%- if build_failures %}<pre>
+{{- build_failures_table_head }}
+{{ build_failures_table_sep }}
+{%- for t in build_failures %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_mnemonic }}
+{%- endfor %}</pre>
+{% endif %}
+{% if build_failures_overflow_note %}
+{{ build_failures_overflow_note }}
+{% endif %}
+{% if derived_failures %}
+<details><summary>{{ derived_failures_count }} more target{{ derived_failures_plural }} blocked by a failed dependency</summary>
+
+<pre>
+{{- derived_failures_table_head }}
+{{ derived_failures_table_sep }}
+{%- for t in derived_failures %}
+{{ t.aligned_label }} | {{ t.aligned_kind }}
+{%- endfor %}</pre>
+{% if derived_failures_overflow_note %}
+{{ derived_failures_overflow_note }}
+{% endif %}
+</details>
+{% endif %}
+</details>
+
+{% endif %}
+{%- if failed_tests or failed_tests_snippets %}
+<details open>
+<summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>
+{{ failure_snippets(failed_tests_snippets) }}
+{% if failed_tests_snippet_overflow %}_+ {{ failed_tests_snippet_overflow }} more failure{{ failed_tests_snippet_overflow_plural }}, output not shown._
+
+{% endif %}
+{%- if failed_tests %}<pre>
+{{- failed_tests_table_head }}
+{{ failed_tests_table_sep }}
+{%- for t in failed_tests %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if failed_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
+{%- endfor %}</pre>
+{% endif %}
+</details>
+
+{% endif %}
+{%- if timeout_tests or timeout_tests_snippets %}
+<details open>
+<summary>{{ timeout_tests_icon }} {{ timeout_tests_header }}</summary>
+{{ failure_snippets(timeout_tests_snippets) }}
+{% if timeout_tests_snippet_overflow %}_+ {{ timeout_tests_snippet_overflow }} more failure{{ timeout_tests_snippet_overflow_plural }}, output not shown._
+
+{% endif %}
+{%- if timeout_tests %}<pre>
+{{- timeout_tests_table_head }}
+{{ timeout_tests_table_sep }}
+{%- for t in timeout_tests %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if timeout_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
+{%- endfor %}</pre>
+{% endif %}
+</details>
+
+{% endif %}
+{%- if flaky_tests %}
+<details open>
+<summary>{{ flaky_tests_icon }} {{ flaky_tests_header }}</summary>
+
+<pre>
+{{- flaky_tests_table_head }}
+{{ flaky_tests_table_sep }}
+{%- for t in flaky_tests %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if flaky_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
+{%- endfor %}</pre>
+</details>
+
+{% endif %}
+{%- if passed_tests %}
+<details>
+<summary>✅ {{ passed_tests_header }}</summary>
+
+<pre>
+{{- passed_tests_table_head }}
+{{ passed_tests_table_sep }}
+{%- for t in passed_tests %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if passed_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
+{%- endfor %}</pre>
+{% if passed_tests_overflow_note %}
+{{ passed_tests_overflow_note }}
+{% endif %}
+</details>
+
+{% endif %}
+{%- if cached_tests %}
+<details>
+<summary>⚡ {{ cached_tests_header }}</summary>
+
+<pre>
+{{- cached_tests_table_head }}
+{{ cached_tests_table_sep }}
+{%- for t in cached_tests %}
+{{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_duration }}{% if cached_tests_has_artifacts %} | {{ t.aligned_artifacts }}{% endif %}
+{%- endfor %}
+</pre>
+{% if cached_tests_overflow_note %}
+{{ cached_tests_overflow_note }}
+{% endif %}
+</details>
+
+{% endif %}
+{%- if built_targets_any %}
+<details>
+<summary>✅ {{ built_targets_header }}</summary>
+
+{% if built_targets %}<pre>
+{{- built_targets_table_head }}
+{{ built_targets_table_sep }}
+{%- for t in built_targets %}
+{{ t.aligned_label }} | {{ t.aligned_kind }}
+{%- endfor %}</pre>
+{% endif %}
+{% if built_targets_overflow_note %}
+{{ built_targets_overflow_note }}
+{% endif %}
+</details>
+
+{% endif %}
+{%- if skipped_targets_any %}
+<details>
+<summary>{{ skipped_targets_icon }} {{ skipped_targets_header }}</summary>
+
+{% if skipped_targets %}<pre>
+{{- skipped_targets_table_head }}
+{{ skipped_targets_table_sep }}
+{%- for t in skipped_targets %}
+{{ t.aligned_label }} | {{ t.aligned_kind }}
+{%- endfor %}</pre>
+{% endif %}
+{% if skipped_targets_overflow_note %}
+{{ skipped_targets_overflow_note }}
+{% endif %}
+</details>
+
+{% endif %}
+{% endif %}
+{% if render_repro_in_targets %}""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + """{% endif %}
+"""
+
+# Section block every task renders below its primary data, in order:
+# Artifacts; Task timing (when phases used); Bazel targets (when not hoisted);
+# Bazel details (umbrella: command line, invocation, metrics, workspace status,
+# build metadata, options); Runner metadata (Aspect Workflows only); footer.
+# Mirrors the Aspect UI tabs (Bazel targets ↔ Targets, Bazel details ↔ Details).
+# `include_bazel_targets` is True for non-bazel tasks; False for build/test
+# (which hoist Bazel targets to slot 1).
+#
+# Leads with SNIPPET_MACRO so `failure_snippets(...)`, used by the embedded
+# BAZEL_TARGETS_TEMPLATE, is in scope wherever SHARED is composed into a
+# details template. Non-bazel surfaces (lint, format, gazelle, delivery,
+# warming) embed SHARED with include_bazel_targets=True but don't hoist their
+# own copy of BAZEL_TARGETS_TEMPLATE, so this is their only macro definition.
+# Redefining it (build/test also prepend SNIPPET_MACRO for their hoisted slot)
+# is harmless in minijinja: last definition wins and macro blocks emit nothing.
+SHARED_DETAILS_BODY_TEMPLATE = SNIPPET_MACRO + """{% if artifacts_browse_url or artifact_links %}
+### 📎 Artifacts
+
+{% if artifacts_browse_url %}[Artifacts]({{ artifacts_browse_url }}){% endif %}{% if artifact_links %}{% if artifacts_browse_url %} · {% endif %}{% for a in artifact_links %}[{{ a.label }}]({{ a.url }}){% if not loop.last %} · {% endif %}{% endfor %}{% endif %}
+
+{% endif %}
+{% if task_timing_rows %}
+### ⏱️ Task timing
+
+<pre>
+{{- task_timing_table_head }}
+{{ task_timing_table_sep }}
+{%- for p in task_timing_rows %}
+{{ p.aligned_name }} | {{ p.aligned_description }} | {{ p.aligned_duration }}
+{%- endfor %}
+{%- if task_timing_total_line %}
+{{ task_timing_total_separator }}
+{{ task_timing_total_line }}
+{%- endif %}</pre>
+
+{% endif %}
+{% if include_bazel_targets %}
+""" + BAZEL_TARGETS_TEMPLATE + """
+{% endif %}
+{% if explicit_command_line or invocation_rows or invocation_stats or workspace_status_rows or build_metadata_rows or startup_options or cmd_line_options or retry_attempt_rows %}
+### 🧮 Bazel details
+
+{% if retry_attempt_rows -%}
+<details open>
+<summary>🔁 Retry attempts ({{ retry_attempt_rows|length }})</summary>
+
+{% for a in retry_attempt_rows -%}
+- Attempt {{ a.attempt }} ({{ a.outcome }}){% if a.aspect_url %} · [Aspect UI]({{ a.aspect_url }}){% endif %}
+{% endfor %}
+</details>
+
+{% endif -%}
+{% if explicit_command_line -%}
+<details>
+<summary>📟 Command line · <code>{{ explicit_command_line_short | e }}</code></summary>
+
+<pre>{{ explicit_command_line | e }}</pre>
+</details>
+
+{% endif -%}
+{% if invocation_rows -%}
+<details>
+<summary>ℹ️ Invocation details</summary>
+
+{% for r in invocation_rows -%}
+- **{{ r.key }}:** `{{ r.value }}`
+{% endfor %}
+</details>
+
+{% endif -%}
+{% if invocation_stats -%}
+{% if invocation_stats.analysis_time or invocation_stats.execution_time or invocation_stats.elapsed_time or invocation_stats.critical_path or invocation_stats.bazel_server_time or invocation_stats.executed_tests_time or invocation_stats.cached_tests_time_saved -%}
+<details>
+<summary>⏱ Timing</summary>
+
+{% if invocation_stats.elapsed_time -%}
+- Elapsed time: `{{ invocation_stats.elapsed_time }}`
+{% endif -%}
+{% if invocation_stats.analysis_time -%}
+- Analysis time: `{{ invocation_stats.analysis_time }}`
+{% endif -%}
+{% if invocation_stats.execution_time -%}
+- Execution time: `{{ invocation_stats.execution_time }}`
+{% endif -%}
+{% if invocation_stats.critical_path -%}
+- Critical path: `{{ invocation_stats.critical_path }}`
+{% endif -%}
+{% if invocation_stats.bazel_server_time -%}
+- Bazel server time: `{{ invocation_stats.bazel_server_time }}`
+{% endif -%}
+{% if invocation_stats.executed_tests_time -%}
+- Executed Tests Time: `{{ invocation_stats.executed_tests_time }}`
+{% endif -%}
+{% if invocation_stats.cached_tests_time_saved -%}
+- Cached tests time saved: `{{ invocation_stats.cached_tests_time_saved }}`
+{% endif %}
+</details>
+
+{% endif -%}
+{% if invocation_stats.targets_line or invocation_stats.actions_line or invocation_stats.packages_line -%}
+<details>
+<summary>📦 Build graph</summary>
+
+{% if invocation_stats.targets_line -%}
+- **Targets**: {{ invocation_stats.targets_line }}
+{% endif -%}
+{% if invocation_stats.actions_line -%}
+- **Actions**: {{ invocation_stats.actions_line }}
+{% endif -%}
+{% if invocation_stats.packages_line -%}
+- **Packages**: {{ invocation_stats.packages_line }}
+{% endif %}
+</details>
+
+{% endif -%}
+{% if invocation_stats.cache_actions_line or invocation_stats.cache_tests_line -%}
+<details>
+<summary>💾 Cache stats</summary>
+
+{% if invocation_stats.cache_actions_line -%}
+- **Actions**: {{ invocation_stats.cache_actions_line }}
+{% endif -%}
+{% if invocation_stats.cache_tests_line -%}
+- **Tests**: {{ invocation_stats.cache_tests_line }}
+{% endif -%}
+{% if invocation_stats.local_cache_hits or invocation_stats.local_cache_misses %}
+- **Local cache**:{% if invocation_stats.local_cache_hits %} {{ invocation_stats.local_cache_hits }} hits{% endif %}{% if invocation_stats.local_cache_misses %}{% if invocation_stats.local_cache_hits %} ·{% endif %} {{ invocation_stats.local_cache_misses }} misses{% endif %}
+{% endif -%}
+{% if invocation_stats.miss_reasons_table %}
+<details><summary>Local cache miss reasons</summary>
+
+<pre>
+{{ invocation_stats.miss_reasons_table }}
+</pre>
+</details>
+{% endif %}
+</details>
+
+{% endif -%}
+{% if invocation_stats.mnemonic_table -%}
+<details>
+<summary>⚡ Actions by mnemonic ({{ invocation_stats.mnemonic_count }})</summary>
+
+<pre>
+{{ invocation_stats.mnemonic_table }}
+</pre>
+</details>
+
+{% endif -%}
+{% if invocation_stats.runner_table -%}
+<details>
+<summary>🏃 Actions by runner ({{ invocation_stats.runner_count }})</summary>
+
+<pre>
+{{ invocation_stats.runner_table }}
+</pre>
+</details>
+
+{% endif -%}
+{% endif -%}
+{% if workspace_status_rows -%}
+<details>
+<summary>🏠 Workspace status ({{ workspace_status_rows|length }})</summary>
+
+{% for r in workspace_status_rows -%}
+- **{{ r.key }}:** `{{ r.value }}`
+{% endfor %}
+</details>
+
+{% endif -%}
+{% if build_metadata_rows -%}
+<details>
+<summary>🏷️ Build metadata ({{ build_metadata_rows|length }})</summary>
+
+{% for r in build_metadata_rows -%}
+- **{{ r.key }}:** `{{ r.value }}`
+{% endfor %}
+</details>
+
+{% endif -%}
+{% if startup_options -%}
+<details><summary>🎛️ Startup options ({{ startup_options|length }})</summary>
+
+<pre>
+{%- for opt in startup_options %}
+{{ opt | e }}
+{%- endfor %}
+</pre>
+</details>
+
+{% endif -%}
+{% if cmd_line_options -%}
+<details><summary>🎛️ Command options ({{ cmd_line_options|length }})</summary>
+
+<pre>
+{%- for opt in cmd_line_options %}
+{{ opt | e }}
+{%- endfor %}
+</pre>
+</details>
+
+{% endif -%}
+{% endif %}
+{% if aspect_runner_rows %}
+### ⚙️ Runner metadata
+
+<details>
+<summary>🚀 Workflows runner</summary>
+
+{% for r in aspect_runner_rows -%}
+- **{{ r.key }}:** `{{ r.value }}`
+{% endfor %}
+</details>
+
+{% endif %}
+---
+
+{% if last_updated_at or api_usage %}<sub>{% if last_updated_at %}⏱ Last updated {{ last_updated_at }}{% endif %}{% if last_updated_at and api_usage %} · {% endif %}{% if api_usage %}{{ api_usage }}{% endif %}</sub><br>
+{%- endif %}<sub>🚀 Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %} &nbsp;|&nbsp; [Aspect Build](https://aspect.build/) · [X](https://twitter.com/aspect_build) · [LinkedIn](https://www.linkedin.com/company/aspect-dev/) · [YouTube](http://www.youtube.com/@aspectbuild)</sub>
+"""
+
+# Build/test detail template: aborted prelude, hoisted Bazel targets as the
+# primary slot, then SHARED (which skips its own Bazel targets via
+# include_bazel_targets=False).
+# SNIPPET_MACRO is prepended so `failure_snippets(...)` is in scope for the
+# hoisted BAZEL_TARGETS_TEMPLATE, which precedes SHARED. (SHARED prepends its
+# own copy too; the redefinition is harmless, see the note there.)
+_BAZEL_DETAILS = SNIPPET_MACRO + """
+{% if aborted %}
+> ⚠️ **Build aborted**{% if abort_reason %} (`{{ abort_reason }}`){% endif %}{% if abort_description %}: {{ abort_description }}{% endif %}
+
+{% endif %}
+""" + BAZEL_TARGETS_TEMPLATE + SHARED_DETAILS_BODY_TEMPLATE
+
+# lint: the failure notices, findings grouped by severity, auto fixes and
+# the linters that ran.
+_LINT_DETAILS = """{% if failure_message %}
+> ❌ {{ failure_message }}
+
+{% endif %}{% if lint_no_diagnostics_failure %}
+> ⚠️ Lint task was aborted: {{ lint_no_diagnostics_failure }}
+
+{% endif %}
+{% if build_failed %}
+> ⚠️ Underlying Bazel invocation failed; findings below may be incomplete.
+
+{% endif %}
+### 🔍 Lint findings ({{ total }}){% if total == 0 %}
+
+_No lint diagnostics reported._{% else %}
+
+{% for group in groups %}
+<details{% if group.open %} open{% endif %}>
+<summary>{{ group.icon }} {{ group.count }} {{ group.label }}</summary>
+
+{% for row in group.rows -%}
+- {{ row.anchor }}{% if row.rule_display %} · {% if row.rule_is_id %}`{{ row.rule_display }}`{% else %}{{ row.rule_display }}{% endif %}{% endif %}{% if row.message %} · {{ row.message }}{% endif %}{% if row.comment_url %} · [💬 {{ row.comment_label }}]({{ row.comment_url }}){% endif %}
+{% endfor -%}
+{% if group.overflow %}
+
+_… {{ group.overflow }} more {{ group.overflow_label }} not shown._
+{% endif %}
+</details>
+{% endfor %}{% endif %}
+{% if suggestions %}
+### 🪄 Auto fixes ({{ suggestions|length }})
+
+{% for s in suggestions -%}
+- {{ s.icon }} **{{ s.tool }}**{% if s.rule_id %} · `{{ s.rule_id }}`{% endif %} · `{{ s.file }}:{{ s.line_span }}`{% if s.comment_url %} · [💬 fix]({{ s.comment_url }}){% endif %}
+{% endfor %}
+{% endif %}
+{% if linter_summaries or clean_linters %}
+### 🧹 Linters ({{ linters_count }})
+
+{% for l in linter_summaries %}- **{{ l.tool }}**: {{ l.summary }}
+{% endfor %}{% if clean_linters %}
+No findings from {% for t in clean_linters %}**{{ t }}**{% if not loop.last %}, {% endif %}{% endfor %}.
+{% endif %}
+{% endif %}
+""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
+
+# format: the verdict, the files the formatter changed and the patch.
+_FORMAT_DETAILS = """{% if is_running %}
+> 🔄 Format task in progress...
+
+{% elif formatter_error %}
+> ❌ The formatter binary exited with code {{ formatter_error_code }}. Check the task log for details.
+
+{% elif is_aborted %}
+> ⚠️ Format task was aborted before producing a verdict. Check the task log for details.
+
+{% elif failure_message %}
+> ❌ {{ failure_message }}
+
+{% elif is_failed %}
+> ❌ Format task failed before the formatter could run. Check the task log for details.
+
+{% elif no_git %}
+> ⚠️ No initial git commit (or not in a git repository). The formatter ran but change detection was skipped.
+
+{% elif no_files_to_format %}
+> ℹ️ {% if scope == "git" %}No files git knows about are in scope for `--scope=git`{% else %}No changed files found for `--scope=changed`{% endif %}. Nothing to format.
+
+{% elif is_clean %}
+### ✅ All {% if checked_count %}{{ checked_count }} {% endif %}files {% if checked_count %}in scope {% endif %}are properly formatted.
+
+{% else %}
+{% if applied %}
+### ✅ Formatted {{ total }} {{ noun }}
+
+The formatter rewrote {{ total }} {{ noun }} in your working tree. Review and commit the changes.
+{% else %}
+### ❌ {{ total }} {{ noun }} need{{ verb_suffix }} formatting
+{% endif %}
+
+### 📝 Files
+```
+{{ file_list }}
+```
+{% if has_overflow %}
+_… {{ overflow }} more file(s) not shown._
+{% endif %}
+{% if has_filtered %}
+_({{ filtered_count }} file(s) hidden by pattern filters; not counted toward failure.)_
+{% endif %}
+{% if warn_signal %}
+> ⚠️ `--severity=warn` is set: this task returned 0 with a warning signal despite formatting being required.
+{% endif %}
+
+""" + FIX_COMMANDS_BLOCK + """{% if not applied and patch_url %}
+### 📥 Patch
+[Download the patch]({{ patch_url }}), then run `git apply -p1 <file>` in your workspace.
+{% if patch_download_cmd %}
+<details>
+<summary>One-line download + apply</summary>
+
+```shell
+{{ patch_download_cmd }}
+```
+</details>
+{% endif %}
+{% endif %}
+{% endif %}
+""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
+
+# gazelle: the verdict, the BUILD files out of date and the patch.
+_GAZELLE_DETAILS = """{% if is_running %}
+> 🔄 Gazelle task in progress...
+
+{% elif gazelle_error %}
+> ❌ Gazelle exited with code {{ gazelle_error_code }} without producing a diff. This usually indicates a configuration error; check the task log.
+
+{% elif apply_error %}
+> ❌ `git apply -p0` failed after generating the diff. This usually means the working tree changed during the run.
+{% if apply_error_msg %}
+> Error: {{ apply_error_msg }}
+{% endif %}
+
+{% elif is_aborted %}
+> ⚠️ Gazelle task was aborted before producing a verdict. Check the task log for details.
+
+{% elif is_failed %}
+> ❌ Gazelle task failed before gazelle could run. Check the task log for details.
+
+{% elif is_clean %}
+### ✅ All BUILD files are up to date.
+
+{% else %}
+### ❌ {{ total }} BUILD {{ noun }} {{ verb }} out of date
+
+### 📝 Files
+```
+{{ file_list }}
+```
+{% if has_overflow %}
+_… {{ overflow }} more file(s) not shown._
+{% endif %}
+
+""" + FIX_COMMANDS_BLOCK + """
+{% if patch_url %}
+### 📥 Patch
+[Download the patch]({{ patch_url }}), then run `git apply -p0 <file>` in your workspace.
+{% if patch_download_cmd %}
+<details>
+<summary>One-line download + apply</summary>
+
+```shell
+{{ patch_download_cmd }}
+```
+</details>
+{% endif %}
+{% endif %}
+{% endif %}
+""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
+
+# delivery: counts by outcome, then a collapsible table per outcome.
+_DELIVERY_DETAILS = """{% if total == 0 %}### 🚀 No deliveries
+
+_No targets selected for delivery._{% else %}### 🚀 Delivery results
+
+**Summary**
+{% for s in summary_rows %}
+- {{ s.icon }} **{{ s.count }}** {{ s.label }}{% if s.note %} ({{ s.note }}){% endif %}{% endfor %}
+
+{% for group in groups %}
+<details{% if group.open %} open{% endif %}>
+<summary>{{ group.icon }} {{ group.count }} {{ group.heading }}</summary>
+
+<pre>
+{{ group.table }}
+</pre>
+{% if group.overflow %}
+_… {{ group.overflow }} more {{ group.label_singular }} not shown._
+{% endif %}
+</details>
+{% endfor %}{% endif %}
+""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
+
+# warming: the verdict and the cleanup, populate and archive steps.
+_WARMING_DETAILS = """{% if is_running %}
+> 🔄 Warming task in progress...
+
+{% elif is_aborted %}
+> ⚠️ Warming task was aborted before completing. Check the task log for details.
+
+{% elif build_failed %}
+> ❌ The `bazel build --nobuild` cache-populate step failed. Check the task log for details.
+
+{% elif archive_error %}
+> ❌ The warming archive upload failed: {{ archive_error }}
+
+{% else %}
+### ✅ {% if archive_succeeded %}Warming complete{% else %}Caches populated{% endif %}
+
+{% if cleaned %}- 🧹 Cleaned prior Bazel state under the runner storage mount.
+{% endif %}- 🔨 Populated the repository, output, and Bazel caches (`bazel build --nobuild`).
+{% if archive_succeeded %}- 📦 Uploaded the warming archive to the warming bucket.
+{% elif archive_skipped_reason %}- ℹ️ Archive upload skipped: {{ archive_skipped_reason }}.
+{% endif %}
+{% endif %}
+""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
+
+# The PR comment and MR note body, shared by `GithubStatusComments` and
+# `GitlabStatusComments`. Every cell is precomputed in AXL
+# (`_prepare_for_render` in `feature/github_status_comments.axl`), so what a
+# cell says is changed there.
+_BODY = """{{ marker }}
+
+## Aspect Workflows Tasks
+{% if not entries -%}
+_No tasks have reported yet._
+{% else -%}
+## Task Results
+
+{% for e in entries -%}
+- {{ status_badges[e._badge_key] }} **{{ e.name or e.kind }}**{% if e.name and e.name != e.kind %} [{{ e.kind }}]{% endif %}{% if e._result_text %} · {{ e._result_text }}{% endif %}{% if e._elapsed_text %} · {{ e._elapsed_text }}{% endif %}{% if e._links_text %} · {{ e._links_text }}{% endif %}
+{% endfor -%}
+{% macro snippet_block(s) %}
+❌ {{ s.kind or (s.bucket if s.bucket != "timeout" else "test") }} `{{ s.label }}` {{ s.verb }}:
+{{ s.fence }}text
+{% if s.trunc_head %}…
+{% endif %}{{ s.snippet }}
+{% if s.trunc_tail %}…
+{% endif %}{{ s.fence }}
+{% if s.task_label %}<sub>in {{ s.task_noun }} {{ s.task_label }}</sub>
+{% endif %}
+{%- if s.repros %}
+Reproduce with:
+{% for r in s.repros %}
+```
+{% if r.description %}# {{ r.description }}
+{% endif %}{{ r.command }}
+```
+{%- endfor %}
+{% endif %}
+{% endmacro -%}
+{% if build_snippets %}
+## Build Failures
+{% for s in build_snippets %}{{ snippet_block(s) }}{% endfor %}
+{% endif -%}
+{% if test_snippets %}
+## Test Failures
+{% for s in test_snippets %}{{ snippet_block(s) }}{% endfor %}
+{% endif -%}
+{% if snippet_overflow_note %}
+{{ snippet_overflow_note }}
+{% endif %}
+{% if tip_rows %}
+## Tips
+{% for tip in tip_rows %}
+> {{ tip.severity_emoji }} **{{ tip.severity_label|upper }}: {{ tip.title }}**
+>
+{{ tip.body_quoted }}
+>
+> <sub>_Surfaced by: {{ tip.task_names|join(", ") }}_</sub>{% if tip.silence_hint %}
+>
+> {{ tip.silence_hint }}{% endif %}
+
+{% endfor %}{% endif -%}
+{% if fix_rows %}
+## Fix
+{% for r in fix_rows %}{% if r.show_heading %}
+#### {% if r.severity_emoji %}{{ r.severity_emoji }} {% endif %}{% if r.kind %}{{ r.kind }} {% endif %}{% if r.task_names %}({{ r.task_names|join(" · ") }}){% endif %}{% endif %}
+```
+{% if r.description %}# {{ r.description }}
+{% endif %}{{ r.command }}
+```
+{% endfor %}
+{% if fix_overflow_note %}
+{{ fix_overflow_note }}
+{% endif %}
+{% endif -%}
+{% if repro_rows %}
+## Reproduce
+{% for r in repro_rows %}{% if r.show_heading %}
+#### {% if r.severity_emoji %}{{ r.severity_emoji }} {% endif %}{% if r.kind %}{{ r.kind }} {% endif %}{% if r.task_names %}({{ r.task_names|join(" · ") }}){% endif %}{% endif %}
+```
+{% if r.description %}# {{ r.description }}
+{% endif %}{{ r.command }}
+```
+{% endfor %}
+{% if repro_overflow_note %}
+{{ repro_overflow_note }}
+{% endif %}
+{% endif -%}
+{% endif %}
+---
+
+<sub>Install `aspect`: """ + INSTALL_LINK_MARKDOWN + """ · Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %}</sub>
+"""
+
+FULL_TEMPLATES = {
+    "title": _TITLE,
+    "summary": _SUMMARY,
+    "body": _BODY,
+    "bazel_results": {"details": _BAZEL_DETAILS},
+    "lint_results": {"details": _LINT_DETAILS},
+    "format_results": {"details": _FORMAT_DETAILS},
+    "gazelle_results": {"details": _GAZELLE_DETAILS},
+    "delivery_results": {"details": _DELIVERY_DETAILS},
+    "warming_results": {"details": _WARMING_DETAILS},
+}

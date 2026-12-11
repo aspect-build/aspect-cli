@@ -4012,8 +4012,13 @@ def test_template_presets(tc: int) -> int:
     ones, so the precedence lattice stays covered whatever ships.
     """
 
-    # `full` contributes nothing: that is what makes it the original layout.
-    tc = test_case(tc, template_presets.templates("full") == {}, "the full preset contributes no templates")
+    # Every registered preset holds every slot, as the renderers own no templates.
+    for _name in template_presets.NAMES:
+        tc = test_case(
+            tc,
+            template_presets.completeness_errors({_name: TemplatePreset(name = _name, description = "d", templates = template_presets.templates(_name))}) == [],
+            "the %s preset holds every slot" % _name,
+        )
     tc = test_case(tc, template_presets.DEFAULT == "default", "default is the default preset")
     tc = test_case(
         tc,
@@ -4042,7 +4047,7 @@ def test_template_presets(tc: int) -> int:
     tc = test_case(
         tc,
         (resolve_templates(None, "buildifier", base = _default_templates) or {}).get("details") == None,
-        "without a renderer kind an alias falls through to the built-in details",
+        "without a renderer kind an alias resolves no details, so the renderer draws full's",
     )
 
     # A task-kind block still outranks the renderer block in the same layer.
@@ -4071,11 +4076,6 @@ def test_template_presets(tc: int) -> int:
             tc,
             resolve_templates(templates, kind, base = None) == got,
             "base = None matches the single-layer call for %r" % (templates,),
-        )
-        tc = test_case(
-            tc,
-            resolve_templates(templates, kind, base = template_presets.templates("full")) == got,
-            "the full preset as base is a no-op for %r" % (templates,),
         )
         tc = test_case(
             tc,
@@ -4131,8 +4131,9 @@ def test_template_presets(tc: int) -> int:
         "empty per-kind blocks in both layers resolve to None",
     )
 
-    # Registry validation. `_validation_errors` returns messages rather than
-    # calling fail(), so the rules that guard preset authors are testable.
+    # Registry validation. `_validation_errors` and `_completeness_errors`
+    # return messages rather than calling fail(), so the rules that guard
+    # preset authors are testable.
     ok = {"a": TemplatePreset(name = "a", description = "d", templates = {})}
     tc = test_case(tc, template_presets.validation_errors(ok, "a") == [], "a valid registry reports no errors")
     tc = test_case(
@@ -4154,19 +4155,18 @@ def test_template_presets(tc: int) -> int:
             {"a": TemplatePreset(name = "a", description = "d", templates = {"body": "B", "summary": ""})},
             "a",
         )) == 1,
-        "an empty template is an error: it would yield the built-in it meant to replace",
+        "an empty template is an error: it would yield the preset's it meant to replace",
     )
 
-    # A preset may target a subset of the surfaces: `template_preset` is a
-    # per-feature arg, so a check-surfaces-only preset is a normal thing to
-    # write, and a comment feature selecting it just keeps the built-in body.
+    # `validation_errors` checks the slots a preset sets, so a subset passes it;
+    # that a registered preset sets every slot is `completeness_errors`' rule.
     tc = test_case(
         tc,
         template_presets.validation_errors(
             {"a": TemplatePreset(name = "a", description = "d", templates = {"summary": "S"})},
             "a",
         ) == [],
-        "a preset covering only the check surfaces is valid",
+        "a preset covering only the check surfaces has valid slots",
     )
     tc = test_case(
         tc,
@@ -4174,7 +4174,7 @@ def test_template_presets(tc: int) -> int:
             {"a": TemplatePreset(name = "a", description = "d", templates = {"body": "B"})},
             "a",
         ) == [],
-        "a preset covering only the comment surfaces is valid",
+        "a preset covering only the comment surfaces has valid slots",
     )
 
     # A subset is fine; a slot no renderer reads is not. Without this a typo

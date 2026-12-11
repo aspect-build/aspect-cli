@@ -14,10 +14,8 @@ body is lint-specific (by-severity / by-tool counts + per-severity finding table
 
 load(
     "./bazel_results.axl",
-    "FIX_COMMANDS_BLOCK",
+    "PRESET_TEMPLATES_KEY",
     "RENDER_META_STANDARD_KEYS",
-    "REPRO_COMMANDS_BLOCK",
-    "SHARED_DETAILS_BODY_TEMPLATE",
     "active_phase_data",
     "build_details_data",
     "build_summary_data",
@@ -27,15 +25,20 @@ load(
     "merged_meta",
     "render_details_or_fallback",
     "render_summary_or_fallback",
+    "renderer_templates",
     _SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_init_data = "init_data",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status")
 load("./sarif.axl", "format_location", "scope_files")
+load("./template_preset_full.axl", "FULL_TEMPLATES")
 load("./text.axl", "pluralize")
 
-# Re-exported so a config can patch the shared summary template from any kind.
+# `full`'s summary and lint details under the names configs load them by
+# from here, to `.replace()` a fragment; the strings live in
+# `template_preset_full.axl`.
 SUMMARY_TEMPLATE = _SUMMARY_TEMPLATE
+DETAILS_TEMPLATE = FULL_TEMPLATES["lint_results"]["details"]
 
 _DETAILS_LIMIT = 65000  # GitHub check-run `output.text` hard limit (~65535).
 
@@ -236,51 +239,6 @@ def _findings_phrase(errs, warns, infos):
     if not parts:
         return "0 findings"
     return ", ".join(parts)
-
-DETAILS_TEMPLATE = """{% if failure_message %}
-> ❌ {{ failure_message }}
-
-{% endif %}{% if lint_no_diagnostics_failure %}
-> ⚠️ Lint task was aborted: {{ lint_no_diagnostics_failure }}
-
-{% endif %}
-{% if build_failed %}
-> ⚠️ Underlying Bazel invocation failed; findings below may be incomplete.
-
-{% endif %}
-### 🔍 Lint findings ({{ total }}){% if total == 0 %}
-
-_No lint diagnostics reported._{% else %}
-
-{% for group in groups %}
-<details{% if group.open %} open{% endif %}>
-<summary>{{ group.icon }} {{ group.count }} {{ group.label }}</summary>
-
-{% for row in group.rows -%}
-- {{ row.anchor }}{% if row.rule_display %} · {% if row.rule_is_id %}`{{ row.rule_display }}`{% else %}{{ row.rule_display }}{% endif %}{% endif %}{% if row.message %} · {{ row.message }}{% endif %}{% if row.comment_url %} · [💬 {{ row.comment_label }}]({{ row.comment_url }}){% endif %}
-{% endfor -%}
-{% if group.overflow %}
-
-_… {{ group.overflow }} more {{ group.overflow_label }} not shown._
-{% endif %}
-</details>
-{% endfor %}{% endif %}
-{% if suggestions %}
-### 🪄 Auto fixes ({{ suggestions|length }})
-
-{% for s in suggestions -%}
-- {{ s.icon }} **{{ s.tool }}**{% if s.rule_id %} · `{{ s.rule_id }}`{% endif %} · `{{ s.file }}:{{ s.line_span }}`{% if s.comment_url %} · [💬 fix]({{ s.comment_url }}){% endif %}
-{% endfor %}
-{% endif %}
-{% if linter_summaries or clean_linters %}
-### 🧹 Linters ({{ linters_count }})
-
-{% for l in linter_summaries %}- **{{ l.tool }}**: {{ l.summary }}
-{% endfor %}{% if clean_linters %}
-No findings from {% for t in clean_linters %}**{{ t }}**{% if not loop.last %}, {% endif %}{% endfor %}.
-{% endif %}
-{% endif %}
-""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
 
 def _truncate(s, max_len):
     if len(s) <= max_len:
@@ -874,7 +832,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     snippet_options/max_snippets are accepted for signature parity with the
     bazel_results renderer and ignored here (lint has no log snippets).
     """
-    t = templates or {}
+    t = renderer_templates(templates, "lint_results")
     run_date = format_run_date(ctx, data.get("start_time_ms", 0))
 
     # Reuse bazel_results' summary builder; bazel-specific fields are zero in
@@ -909,10 +867,9 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     details_data = dict(shared_data)
     details_data.update(_build_details_data(data, render_ctx, status, links = links))
 
-    summary_tmpl = t.get("summary") or SUMMARY_TEMPLATE
-    details_tmpl = t.get("details") or DETAILS_TEMPLATE
+    details_tmpl = t["details"]
 
-    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, summary_tmpl, summary_data, surface = "lint")
+    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "lint", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
 
     # Re-render via the fallback helper: the trim cascade mutates details_data,
     # so a template that only errors on a trimmed shape must still degrade
@@ -963,12 +920,13 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     return {
         "title": compose_title(
             ctx,
-            t.get("title"),
+            t["title"],
             status,
             lint_summary_title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
             cancelled = cancelled_in(render_ctx),
+            preset_template = t[PRESET_TEMPLATES_KEY]["title"],
         ),
         "summary": summary_text,
         "text": details_text,

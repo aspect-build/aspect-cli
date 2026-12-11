@@ -756,6 +756,20 @@ neither a task with its own `task_presets` entry nor a pinned one;
 `template_preset` replaces. `show_icons` applies to every task but an
 `agent` one.
 
+**The CI status surfaces' presets.** `GithubStatusChecks`,
+`GitlabCommitStatuses` and `BuildkiteAnnotations` take the same four layout
+args, and the PR comment and MR note features take `template_preset` and
+`templates`, all over one registry of their own: `default`, and `full`, the
+complete report. `STATUS_TEMPLATE_PRESETS`, loaded from any of those features,
+holds every preset's templates, read-only, each preset complete: preset name
+to a top-level `title`, `summary` and `body`, and a `details` under each
+renderer's key (`bazel_results`, `lint_results`, ...). A copied `title` or
+`summary` goes in `templates`. A `details` is written against one renderer's
+data, so it goes in `task_templates` under each task that renderer draws; in
+`templates` it would reach every task. The recipe in
+`feature/buildkite_annotations.axl` keeps the `default` annotation with
+`full`'s summary and its build and test details.
+
 **Pinning.** `console_template_preset = pinned(...)`, of a preset name or a
 dict per audience, makes the declared preset hold against the `Console` feature's layout settings in a `config.axl`
 (`template_preset`, `templates`, `task_presets`, `task_templates`) and with

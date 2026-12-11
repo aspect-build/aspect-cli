@@ -40,7 +40,9 @@ Reuses every render helper from `GithubStatusComments` (loaded via
 public re-exports). The body template, status badges, and state
 serialization are VCS-agnostic — only the create/update/list/delete API
 surface differs. See `feature/github_status_comments.axl` for the
-template's variable contract.
+template's variable contract. The body is the selected `template_preset`'s
+unless `templates` sets one; `STATUS_TEMPLATE_PRESETS`, loaded from here,
+holds each preset's, `["full"]["body"]` among them.
 
 ## Out of scope vs GH counterpart
 
@@ -55,7 +57,6 @@ template's variable contract.
 
 load(
     "@aspect//feature/github_status_comments.axl",
-    "DEFAULT_BODY_TEMPLATE",
     "absorb_duplicate_states",
     "bucket_entries",
     "contribute_rejected",
@@ -94,7 +95,7 @@ load(
     "epoch_now_s",
     "should_emit_phase_change",
 )
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 
 _LOG = feature_logger("GitLab status comments")
 
@@ -145,7 +146,7 @@ def _own_entry(ctx, _state, run_id, run_attempt, job_name):
 
 def _gitlab_status_comments(ctx: FeatureContext):
     lifecycle = ctx.traits[Phases]
-    body_template = template_presets.comment_body("GitlabStatusComments", ctx.args, DEFAULT_BODY_TEMPLATE)
+    body_template = template_presets.comment_body("GitlabStatusComments", ctx.args)
     status_badges = status_badges_for("GitlabStatusComments", ctx.args.status_badges)
 
     mode = ctx.args.mode
@@ -666,6 +667,10 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
 
 MARKER_FMT = _MARKER_FMT
 
+# Every built-in status template preset, preset name to templates; see the
+# module docstring.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
+
 GitlabStatusComments = feature(
     summary = "Post live task status as a GitLab MR comment.",
     implementation = _gitlab_status_comments,
@@ -697,7 +702,8 @@ GitlabStatusComments = feature(
                           "(`aspect feature github-status-comments` lists them), except that `build_snippets`, " +
                           "`test_snippets`, the `*_overflow_note` lines, `last_updated_at` and " +
                           "`api_usage` are always empty here. " +
-                          "Empty dict → the selected `template_preset`.",
+                          "Empty dict → the selected `template_preset`'s body. Each preset's is " +
+                          "`STATUS_TEMPLATE_PRESETS[<preset>][\"body\"]`, loaded next to this feature.",
         ),
         "status_badges": args.custom(
             dict,

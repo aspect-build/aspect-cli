@@ -80,9 +80,7 @@ there is downgraded to a publish and logged. See `StatusSurface`.
 
 Rendering goes through the shared `check_dispatch.RENDERERS` table, so
 `templates` and `metadata_keys` configure exactly as they do for
-`GithubStatusChecks` and `GitlabCommitStatuses`. Each per-kind renderer
-module exports its `SUMMARY_TEMPLATE` / `DETAILS_TEMPLATE` so a config can
-patch the built-in rather than re-author it.
+`GithubStatusChecks` and `GitlabCommitStatuses`.
 
 Templates are set through four args, each holding one kind of value:
 `template_preset` names the layout every task starts from; `templates` maps
@@ -100,6 +98,31 @@ slot ("title", "summary", "details") to template for every task;
         "lint": {"details": my_lint_details_template},
     }
     ctx.features[BuildkiteAnnotations].args.metadata_keys = ["DEPLOY_ENV"]
+
+Every built-in preset holds every slot: `full` is the complete report, and
+`default` is `full` with its own title, summary and details. A slot a config
+leaves out, or one that fails to render, is the selected preset's.
+`STATUS_TEMPLATE_PRESETS`, loaded from here (or from any status surface
+feature), holds them all, preset name to templates, read-only. `title` and
+`summary` sit at the top level and apply to every task. A `details` is written
+against one renderer's data, so it sits under that renderer's key
+(`"bazel_results"`, `"lint_results"`, ...) and goes in `task_templates` under
+each task that renderer draws; set in `templates` it would reach every task,
+lint and delivery included. To keep the shipped `default` annotation but take
+`full`'s summary, and `full`'s details for build and test:
+
+    load("@aspect//feature/buildkite_annotations.axl", "BuildkiteAnnotations", "STATUS_TEMPLATE_PRESETS")
+
+    def config(ctx):
+        full = STATUS_TEMPLATE_PRESETS["full"]
+        ctx.features[BuildkiteAnnotations].args.templates = {"summary": full["summary"]}
+        ctx.features[BuildkiteAnnotations].args.task_templates = {
+            "build": {"details": full["bazel_results"]["details"]},
+            "test": {"details": full["bazel_results"]["details"]},
+        }
+
+To edit a template rather than replace it, `.replace()` a fragment of the
+copied string.
 """
 
 load("../private/lib/bazel_results.axl", "format_run_date", "html_escape", "now_ms", "render_bes_url", "resolve_aspect_url")
@@ -125,7 +148,7 @@ load(
 )
 load("../private/lib/rate_limit.axl", "usage_footer")
 load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 load("../private/lib/tips.axl", "SURFACE_BUILDKITE_ANNOTATIONS", "collect_tips_sorted")
 
 # ─── Style selection ──────────────────────────────────────────────────────────
@@ -495,6 +518,10 @@ def _start_for_task(ctx: FeatureContext, lifecycle, template_config, metadata_ke
         _write_annotation(ctx, style, body, context_id)
 
     return _task_update
+
+# Every built-in status template preset, preset name to templates; see
+# "Templates and metadata" above.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
 
 BuildkiteAnnotations = feature(
     summary = "Post live task status as Buildkite annotations.",

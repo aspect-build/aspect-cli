@@ -535,18 +535,16 @@ def init_data():
     return r
 ```
 
-…and append `SHARED_DETAILS_BODY_TEMPLATE` (exported from `bazel_results.axl`) to their `_DETAILS_TEMPLATE`:
+…and their `details` template, in each preset (`full`'s in `template_preset_full.axl`), appends `SHARED_DETAILS_BODY_TEMPLATE` to its task-specific top section:
 
 ```python
-load("./bazel_results.axl", "SHARED_DETAILS_BODY_TEMPLATE", "build_details_data")
-
-_DETAILS_TEMPLATE = """{% if no_files_to_format %}
+_FORMAT_DETAILS = """{% if no_files_to_format %}
 ... task-specific top section ...
 {% endif %}
-""" + SHARED_DETAILS_BODY_TEMPLATE
+""" + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
 ```
 
-Result: every task — even gazelle and format — renders the same `### Bazel targets` / `### Bazel details` body sections at the bottom. Adding a sub-block under `### Bazel details` in `bazel_results` automatically appears across every task type with no per-kind change.
+Result: under `full`, every task, even gazelle and format, renders the same `### Bazel targets` / `### Bazel details` body sections at the bottom. Adding a sub-block under `### Bazel details` in `SHARED_DETAILS_BODY_TEMPLATE` automatically appears across every task type with no per-kind change.
 
 ### Results dict shape
 
@@ -974,7 +972,7 @@ If your task's data shape doesn't fit any existing kind:
                            templates = None, metadata_keys = None):
        return {"title": ..., "summary": ..., "text": ...}
    ```
-2. Append `bazel_results.SHARED_DETAILS_BODY_TEMPLATE` to your `_DETAILS_TEMPLATE` so the rendered body has the same Targets / Build Metrics / Invocation / etc. tail as every other task.
+2. Give every preset a `details` for the new renderer, under its key: `full`'s in `private/lib/template_preset_full.axl` (ending in `REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE`, so the rendered body has the same Targets / Build Metrics / Invocation / etc. tail as every other task) and `default`'s in `template_preset_default.axl`. The registry fails at load while a preset lacks one. The renderer draws them through `bazel_results.renderer_templates(templates, "<kind>_results")`.
 3. In `private/lib/check_dispatch.axl`, add an entry to `RENDERERS` and (if your task name should resolve to this kind for the *initial* pre-update render) to `_TASK_KIND_DEFAULTS`.
 4. Add a snapshot test at `private/lib/<kind>_results_test.axl` mirroring the existing ones.
 5. Register the snapshot test as a task in `.aspect/config.axl` so `aspect dev test-<kind>-template-snapshots` runs it.

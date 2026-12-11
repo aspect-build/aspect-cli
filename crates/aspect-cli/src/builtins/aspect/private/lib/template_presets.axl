@@ -1,44 +1,51 @@
-"""Named bundles of status-surface template overrides.
+"""Named bundles of status-surface templates.
 
 A preset is one coherent layout for the CI status surfaces, selected by name
 through each surface feature's `template_preset` arg. It resolves as the
 lower-precedence `base` layer of `check_dispatch.resolve_templates`, so a
 config's own `args.templates` still overrides individual slots on top of it.
 
-To add a preset, author its templates in their own `template_preset_<name>.axl`
-and register a `TemplatePreset` here pointing at them — a layout is long enough to
-crowd out the registry. The rules `_validation_errors` enforces at load time, and
-why each exists:
+Every registered preset is complete: it defines every slot of every surface,
+the `title` and `summary` each renderer draws, a `details` per renderer and
+the comment surfaces' `body`. The renderers own no templates, so the slots of
+the selected preset are what they draw, and a fallback (a summary that fails
+to render, a title that fails or renders blank) is that preset's slot too.
+`full` (`template_preset_full.axl`) is the complete report; every other preset
+is `full` overlaid with its own overrides (`_overlay`), so it writes only what
+differs. `STATUS_TEMPLATE_PRESETS` exposes the registry, preset name to
+templates in the scoped shape below, for a config to copy one slot of a
+preset; each surface feature re-exports it.
+
+To add a preset, author its overrides in their own `template_preset_<name>.axl`
+and register a `TemplatePreset` here, overlaid on `FULL_TEMPLATES`: a layout is
+long enough to crowd out the registry. The rules checked at load time, and why
+each exists:
 
   - The registered key must equal the preset's own `name`, and `description`
-    must be set — both are user-visible, in `--help` and `aspect feature`.
+    must be set: both are user-visible, in `--help` and `aspect feature`.
 
   - `_DEFAULT` must name a registered preset. Clap validates a config-supplied
     value against `values`, but not on `--help` or `aspect feature`, so a
     broken default would leave those paths quietly reporting a layout that
     cannot render. The load-time check covers them.
 
-  - A slot's value must be a non-empty string. `""` cannot blank a slot:
-    renderers resolve `templates.get(slot) or BUILT_IN`, so a falsy override
-    yields the built-in it meant to replace. Use a comment-only template
-    (`{# blank #}`) instead. `title` cannot be blanked by any means — a blank
-    render falls back to the built-in layout because GitHub requires a
-    check-run title.
+  - A slot's value must be a non-empty string. `""` cannot blank a slot: a
+    falsy slot yields the selected preset's, the one it meant to replace. Use
+    a comment-only template (`{# blank #}`) instead. `title` cannot be
+    blanked by any means: a blank render falls back to the preset's title
+    because GitHub requires a check-run title.
 
   - A per-kind block must name a real task kind, and every slot must be one a
     renderer actually consumes. A misspelled slot is inert: it would leave the
     preset selectable while changing nothing.
 
-A preset may cover any subset of the surfaces. `template_preset` is a
-per-feature arg, so a config selects presets surface by surface — a preset that
-only defines check-surface slots is a normal thing to write, and applying it to
-a comment feature simply leaves `body` on the built-in. Slots a preset does not
-define always fall through, which is the same rule that makes the empty `full`
-preset render the original layout exactly.
+  - Every preset defines every slot for every renderer, and the `body`
+    (`_completeness_errors`): a missing one would leave a surface nothing to
+    render.
 
-`default` is such a preset: it sets `title`, `summary` and a `details` per
-renderer, so it governs the check-run, commit-status and annotation surfaces,
-while the PR comment and MR note keep their built-in `body`.
+`default` sets `title`, `summary` and a `details` per renderer, so it changes
+the check-run, commit-status and annotation surfaces, while the PR comment and
+MR note keep `full`'s `body`.
 
 A config's own layer reaches `resolve_templates` flat. On the per-task surfaces
 (check runs, commit statuses, annotations) it comes from four feature args,
@@ -52,24 +59,27 @@ each holding one kind of value:
 A task is keyed by its kind ("lint") or its command path ("worktree add"),
 the path winning. A task with its own preset starts from that preset alone,
 without `templates`; `task_templates` beat both. A `template_preset` typed on
-the command line applies to every task, over `task_presets`. `config`
-validates the four when the feature loads and `resolve` applies them per
-task. An unknown slot or preset fails, naming the near miss when there is
-one (`did_you_mean_then` in `text.axl`). A key that names no task here is
-inert, so a user-level config can name tasks only some repos have; `config`
-warns about one that is a near miss of a task here (`"tset"`), by the rule
-the `Console` feature applies. The comment surfaces aggregate every task, so
-they take only `template_preset` and `templates`, which `comment_body`
-validates.
+the command line applies to every task, over `task_presets`. The preset a
+task starts from is the one its fallbacks use. `config` validates the four
+when the feature loads and `resolve` applies them per task. An unknown slot
+or preset fails, naming the near miss when there is one (`did_you_mean_then`
+in `text.axl`). A key that names no task here is inert, so a user-level
+config can name tasks only some repos have; `config` warns about one that is
+a near miss of a task here (`"tset"`), by the rule the `Console` feature
+applies. The comment surfaces aggregate every task, so they take only
+`template_preset` and `templates`, which `comment_body` validates.
 
 Presets themselves keep the scoped shape `resolve_templates` documents,
-because a `details` template is written against one renderer's data.
+because a `details` template is written against one renderer's data. So a
+`details` copied out of `STATUS_TEMPLATE_PRESETS` belongs in `task_templates`
+under each task its renderer draws; in `templates` it would reach every task.
 
 Author a preset's templates as new strings, never by extracting fragments out
-of the built-in template constants — live configs `.replace()` against those
-behind their own load-time drift guards.
+of `full`'s: live configs `.replace()` against those behind their own
+load-time drift guards.
 """
 
+load("./bazel_results.axl", "PRESET_TEMPLATES_KEY")
 load(
     "./check_dispatch.axl",
     "COMMENT_TEMPLATE_SLOT",
@@ -82,6 +92,7 @@ load(
 load("./environment.axl", "warn")
 load("./task_template_args.axl", "TASK_PRESET_PRECEDENCE", "task_template_args")
 load("./template_preset_default.axl", "DEFAULT_TEMPLATES")
+load("./template_preset_full.axl", "FULL_TEMPLATES")
 load("./text.axl", "closest", "did_you_mean_then")
 
 TemplatePreset = record(
@@ -90,35 +101,43 @@ TemplatePreset = record(
     templates = field(dict, default = {}),
 )
 
+def _overlay(base: dict, overrides: dict) -> dict:
+    """`base` with `overrides` on top, both in the scoped preset shape: a
+    per-kind block merges into `base`'s block, slot by slot."""
+    merged = dict(base)
+    for key, value in overrides.items():
+        if type(value) == "dict" and type(base.get(key)) == "dict":
+            merged[key] = base[key] | value
+        else:
+            merged[key] = value
+    return merged
+
 _PRESETS = {
     "default": TemplatePreset(
         name = "default",
         description = "the verdict, the results links, the task's findings with their repro commands, and the downloads",
-        templates = DEFAULT_TEMPLATES,
+        templates = _overlay(FULL_TEMPLATES, DEFAULT_TEMPLATES),
     ),
-    # Contributes nothing: every renderer falls back to its built-in when a slot
-    # is absent, so the original layout *is* the empty preset — selectable with
-    # no template string duplicated here.
     "full": TemplatePreset(
         name = "full",
         description = "the complete report: every target bucket, the Bazel details umbrella, and workspace status",
-        templates = {},
+        templates = FULL_TEMPLATES,
     ),
 }
 
 _DEFAULT = "default"
 
 def _template_errors(label: str, template, slot: str = "") -> list[str]:
-    """Errors in one template value, named by `label`. `""` is refused: the
-    renderers read `templates.get(slot) or BUILT_IN`, so it would yield the
-    built-in it meant to replace. A `title` can't be blanked at all: a blank
-    render falls back to the built-in layout, as GitHub requires a title."""
+    """Errors in one template value, named by `label`. `""` is refused: a
+    falsy slot yields the selected preset's, the one it meant to replace. A
+    `title` can't be blanked at all: a blank render falls back to the
+    preset's title, as GitHub requires a title."""
     if type(template) != "string":
         return ["{} must be a Jinja2 string, got {!r}".format(label, template)]
     if not template:
         if slot == "title":
-            return ["{} is empty; a title can't be blank, so leave the key out to keep the built-in".format(label)]
-        return [("{} is empty, which yields the built-in it meant to replace. " +
+            return ["{} is empty; a title can't be blank, so leave the key out to keep the preset's".format(label)]
+        return [("{} is empty, which yields the preset's template it meant to replace. " +
                  "Use a comment-only template such as `{{# blank #}}`.").format(label)]
     return []
 
@@ -195,17 +214,39 @@ def _validation_errors(presets: dict, default: str) -> list[str]:
         errors.extend(_preset_errors(name, presets[name]))
     return errors
 
+def _completeness_errors(presets: dict) -> list[str]:
+    """Every slot a registered preset leaves out, as messages: a `body`, and
+    for each renderer a `title`, `summary` and `details`, set at the top
+    level or in the renderer's block. A slot a preset leaves out would have
+    nothing to render with, as the renderers own no templates. Pure, so the
+    rule stays unit-testable."""
+    errors = []
+    for name in sorted(presets.keys()):
+        templates = presets[name].templates
+        if not templates.get(COMMENT_TEMPLATE_SLOT):
+            errors.append("preset {!r} has no {!r}".format(name, COMMENT_TEMPLATE_SLOT))
+        for renderer in sorted(RENDERERS.keys()):
+            block = templates.get(renderer) or {}
+            for slot in RENDERER_TEMPLATE_SLOTS:
+                if not (block.get(slot) or templates.get(slot)):
+                    errors.append("preset {!r} has no {!r} for {!r}".format(name, slot, renderer))
+    return errors
+
 def _validate(presets: dict, default: str) -> list[str]:
     """Check a registry at load time; return its sorted names."""
-    errors = _validation_errors(presets, default)
+    errors = _validation_errors(presets, default) + _completeness_errors(presets)
     if errors:
         fail("invalid template preset registry:\n  " + "\n  ".join(errors))
     return sorted(presets.keys())
 
 _NAMES = _validate(_PRESETS, _DEFAULT)
 
+# Every registered preset's templates, preset name to the scoped shape: the
+# registry as it is, each preset complete. The surface features re-export it.
+STATUS_TEMPLATE_PRESETS = {name: _PRESETS[name].templates for name in _NAMES}
+
 def _templates(name: str) -> dict:
-    """The template overrides `name` contributes, shaped as a `resolve_templates` layer."""
+    """The templates preset `name` holds, every slot, shaped as a `resolve_templates` layer."""
     if name not in _PRESETS:
         fail("unknown template preset {!r}{}".format(name, did_you_mean_then(name, _NAMES, "; ", "known presets: " + ", ".join(_NAMES))))
     return _PRESETS[name].templates
@@ -228,7 +269,7 @@ def _for_task(by_task: dict, task):
             return by_task[key]
     return None
 
-def _resolve(config, task, renderer_kind: str = "") -> dict | None:
+def _resolve(config, task, renderer_kind: str = "") -> dict:
     """The flat templates `task` renders with, from a `config` result.
 
     The base layer is the task's `task_presets` entry, else `template_preset`;
@@ -236,17 +277,17 @@ def _resolve(config, task, renderer_kind: str = "") -> dict | None:
     Above it sit `templates`, left out for a task with its own preset, then
     the task's `task_templates` by kind and then by command path. The config
     layer stays above any preset, so a preset never outranks the config that
-    selected it."""
+    selected it. The preset's own flat slots ride along under
+    `PRESET_TEMPLATES_KEY`, for the renderers' fallbacks
+    (`bazel_results.renderer_templates`)."""
     own_preset = None if config.preset_from_cli else _for_task(config.task_presets, task)
     layer = {} if own_preset else dict(config.templates)
     for key in _task_keys(task):
         layer.update(config.task_templates.get(key) or {})
-    return resolve_templates(
-        layer,
-        task.kind,
-        base = _templates(own_preset or config.template_preset),
-        renderer_kind = renderer_kind,
-    )
+    base = _templates(own_preset or config.template_preset)
+    resolved = resolve_templates(layer, task.kind, base = base, renderer_kind = renderer_kind) or {}
+    resolved[PRESET_TEMPLATES_KEY] = resolve_templates(None, task.kind, base = base, renderer_kind = renderer_kind) or {}
+    return resolved
 
 def _key_order(key):
     """Sort key for config dict keys: strings in plain order, as Console sorts
@@ -422,8 +463,12 @@ def _templates_description(output: str) -> str:
             "\"title\", \"summary\", \"details\". They apply to every task that renders with " +
             "`template_preset` (not one with its own `task_presets` entry); one task's own go in " +
             "`task_templates`. The \"title\" template renders with `icon`, `task_kind`, `subject`, " +
-            "`state`, `state_detail` and `status`; a title that fails to render or renders blank " +
-            "falls back to the built-in layout. Empty dict " +
+            "`state`, `state_detail` and `status`; a title that fails to render or renders blank, " +
+            "or a summary that fails to render, falls back to the selected preset's. Every preset's " +
+            "templates are in `STATUS_TEMPLATE_PRESETS`, loaded next to this feature: a copied " +
+            "\"title\" or \"summary\" goes here, but a \"details\" sits under its renderer's key " +
+            "(`[\"full\"][\"bazel_results\"][\"details\"]`) and goes in `task_templates` under each " +
+            "task that renderer draws (build and test), as here it would reach every task. Empty dict " +
             "(default) leaves the selected `template_preset` in effect.")
 
 def _task_args() -> dict:
@@ -468,16 +513,15 @@ def _comment_errors(feature: str, templates) -> list[str]:
             ))
     return errors
 
-def _comment_body(feature: str, args, built_in: str) -> str:
+def _comment_body(feature: str, args) -> str:
     """The body a comment surface renders with: its `templates` body, else
-    its preset's, else `built_in`. Fails on anything `_comment_errors` finds."""
+    its preset's. Fails on anything `_comment_errors` finds."""
     templates = {} if args.templates == None else args.templates
     errors = _comment_errors(feature, templates)
     if errors:
         fail("\n".join(errors))
     return (templates.get(COMMENT_TEMPLATE_SLOT) or
-            _templates(args.template_preset).get(COMMENT_TEMPLATE_SLOT) or
-            built_in)
+            _templates(args.template_preset)[COMMENT_TEMPLATE_SLOT])
 
 template_presets = namespace(
     DEFAULT = _DEFAULT,
@@ -486,6 +530,7 @@ template_presets = namespace(
     closest_task_key = _closest_task_key,
     comment_body = _comment_body,
     comment_errors = _comment_errors,
+    completeness_errors = _completeness_errors,
     config = _config,
     config_errors = _config_errors,
     near_miss_warnings = _near_miss_warnings,
