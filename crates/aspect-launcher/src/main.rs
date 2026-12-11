@@ -219,7 +219,8 @@ async fn save_response(
         .ok_or_else(|| miette!("cache entry {cache_entry:?} has no parent directory"))?;
     let prefix = format!(".{name}.");
     const SUFFIX: &str = ".tmp";
-    remove_stale_downloads(dir, &prefix, SUFFIX, STALE_DOWNLOAD_AGE);
+    let legacy = format!("{name}{SUFFIX}");
+    remove_stale_downloads(dir, &prefix, SUFFIX, &legacy, STALE_DOWNLOAD_AGE);
     let tmp_file = tempfile::Builder::new()
         .prefix(&prefix)
         .suffix(SUFFIX)
@@ -237,13 +238,16 @@ async fn save_response(
     Ok(())
 }
 
-/// Remove the files in `dir` named `<prefix>*<suffix>` that were last
-/// modified more than `max_age` ago. Best effort: a file that can't be read
-/// or removed is left.
+/// Remove the files in `dir` named `<prefix>*<suffix>`, or exactly
+/// `legacy`, that were last modified more than `max_age` ago. `legacy` is the
+/// one temporary name older launchers gave every download of an entry, which
+/// one killed mid-download leaves. Best effort: a file that can't be read or
+/// removed is left.
 fn remove_stale_downloads(
     dir: &std::path::Path,
     prefix: &str,
     suffix: &str,
+    legacy: &str,
     max_age: std::time::Duration,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -254,7 +258,8 @@ fn remove_stale_downloads(
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        if !(file_name.starts_with(prefix) && file_name.ends_with(suffix)) {
+        if !(file_name == legacy || (file_name.starts_with(prefix) && file_name.ends_with(suffix)))
+        {
             continue;
         }
         let stale = entry
@@ -1986,8 +1991,9 @@ mod tests {
     }
 
     /// A download removes the temporary files killed downloads left next to
-    /// the entry once they are stale, and keeps the fresh ones, which may
-    /// belong to downloads still running.
+    /// the entry once they are stale, its own kind and the one name older
+    /// launchers used alike, and keeps the fresh ones, which may belong to
+    /// downloads still running.
     #[tokio::test]
     async fn test_download_removes_stale_temporary_files() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2003,11 +2009,12 @@ mod tests {
         let stale = dir.join(".aspect-cli.stale1.tmp");
         let fresh = dir.join(".aspect-cli.fresh1.tmp");
         let unrelated = dir.join(".other.stale2.tmp");
+        let legacy = dir.join("aspect-cli.tmp");
         let two_hours_ago = std::time::SystemTime::now() - 2 * STALE_DOWNLOAD_AGE;
-        for path in [&stale, &fresh, &unrelated] {
+        for path in [&stale, &fresh, &unrelated, &legacy] {
             fs::write(path, b"partial").unwrap();
         }
-        for path in [&stale, &unrelated] {
+        for path in [&stale, &unrelated, &legacy] {
             fs::File::options()
                 .write(true)
                 .open(path)
@@ -2024,6 +2031,15 @@ mod tests {
         let mut left = leftovers(&dest);
         left.sort();
         assert_eq!(left, [".aspect-cli.fresh1.tmp", ".other.stale2.tmp"]);
+
+        // A fresh legacy file may belong to an older launcher still running.
+        fs::write(&legacy, b"partial").unwrap();
+        fs::remove_file(&got).unwrap();
+        http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(legacy.exists());
     }
 
     #[test]
