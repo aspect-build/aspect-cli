@@ -938,14 +938,5 @@ overlay_rc = _overlay_rc
 testonly_flags_delta = _flags_delta
 testonly_requested_config_names = _requested_config_names
 testonly_eviction_retry_flag = _eviction_retry_flag
-
-# Exported for the unit tests: the per-entry section rule is only reachable from
-# AXL through a `task_flags` hook (the `extra_*_flags` fields are `list[str]`, so
-# the constructor rejects a tuple), and the rule has to hold for all four
-# sections, not just the one a hook happens to use. Both halves are exported so
-# a test composes them the way `_resolve_flags` does — plan, then apply — rather
-# than through a second composition production never runs.
-testonly_plan_sections = _plan_sections
 testonly_label_by_value = _label_by_value
-testonly_apply_plan = _apply_plan
 testonly_unscoped_injected = _UNSCOPED_INJECTED
