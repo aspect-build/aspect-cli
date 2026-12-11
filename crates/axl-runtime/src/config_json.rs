@@ -92,9 +92,10 @@ pub(crate) fn repo_file(root: &Path) -> PathBuf {
 /// the root is `$HOME` ([`crate::project_root::is_env_home`]), as the
 /// working directory or holding a Bazel workspace file, or its `.aspect`
 /// folder is the user's through a symbolic link (a repository's `.aspect`
-/// linked to `~/.aspect`), whether or not the file exists yet. The account's home under a `$HOME` set elsewhere is left to
-/// `--repo`'s writes (`crate::settings::repo_write_path`): looking it up can
-/// take milliseconds, too slow for every run.
+/// linked to `~/.aspect`), whether or not the file exists yet. The account's
+/// home under a `$HOME` set elsewhere is left to `--repo`'s writes
+/// (`crate::settings::repo_write_path`): looking it up can take
+/// milliseconds, too slow for every run.
 pub(crate) fn repo_path() -> Option<PathBuf> {
     let root = repo_root()?;
     if crate::project_root::is_env_home(&root) {
