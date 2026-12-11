@@ -11,10 +11,12 @@ rust_binary(
     visibility = ["//:__pkg__"],
     deps = [
         "//crates/aspect-telemetry",
+        "//crates/aspect-warming",
         "@crates//clap",
         "@crates//dirs",
         "@crates//fork",
         "@crates//futures-util",
+        "@crates//libc",
         "@crates//miette",
         "@crates//reqwest",
         "@crates//rustix",
@@ -31,6 +33,7 @@ rust_test(
     size = "small",
     crate = ":aspect-launcher",
     deps = [
+        "@crates//regex",
         "@crates//serde_json",
     ],
 )
