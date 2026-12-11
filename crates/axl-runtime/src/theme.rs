@@ -47,8 +47,9 @@
 //! drawn: the palette is `mono` under `NO_COLOR`, for the full-screen console,
 //! which needs reverse video and asks for it ungated, and otherwise writes no
 //! SGR. The settings are still read and, when anything names or sets a theme,
-//! the theme selected as for an unknown background, asking nothing of the
-//! terminal, so a bad setting warns whether or not output is a terminal.
+//! the theme selected, a family's variant from what is known of the
+//! background ([`seen`]) without asking the terminal or the system, so a bad
+//! setting warns whether or not output is a terminal.
 //! Neither has icons or marks of its own, so the console's built-in ones
 //! show then too (see `crate::console::Console::with_palette`), as they do
 //! for a run a coding agent starts ([`crate::agent::detected`]): its theme
@@ -497,8 +498,10 @@ pub fn resolve(
 
 /// The palette `inputs` and `axl` make, and the warnings. Streams that take
 /// no colour get no theme, but the settings' warnings: the theme is selected
-/// for them alone, when anything names or sets one, a family's variant as
-/// for an unknown background, asking nothing of the terminal or the system.
+/// for them alone, when anything names or sets one, a family's variant from
+/// what is known of the background ([`seen`]: a dark CI log viewer,
+/// `COLORFGBG`, the terminal's earlier answer), asking neither the terminal
+/// nor the system.
 pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) {
     let text = |name: &str| inputs.text(name);
     let depth = || {
@@ -509,6 +512,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     };
     let ci = crate::ci::renders_ansi(|name| text(name).is_some()) || inputs.vars.contains_key("CI");
     let hyperlinks = aspect_theme::hyperlinks(|name| text(name), ci);
+    let mut settings = ThemeSettings::of(inputs, axl);
     if !inputs.color.stdout && !inputs.color.stderr {
         let palette = match text("NO_COLOR") {
             Some(_) => {
@@ -517,13 +521,13 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
             }
             None => Palette::plain(),
         };
-        let mut settings = Settings::of(inputs, axl);
         if text("ASPECT_THEME").is_some() || !settings.layers.iter().all(unset) {
-            settings.select(inputs, &mut || Seen::Unknown);
+            settings.select(inputs, &mut || {
+                seen(&|name| text(name), inputs.learnt, || None)
+            });
         }
         return (palette, settings.warnings);
     }
-    let mut settings = Settings::of(inputs, axl);
     let mut theme = settings.select(inputs, &mut || match seen(
         &|name| text(name),
         inputs.learnt,
@@ -549,16 +553,16 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
 /// The theme settings of a resolution: the layers, highest first, the themes
 /// by name, the depth the `config.json` files' `color_depth` names
 /// ([`config_json_layer`]), and what is wrong with any of it.
-struct Settings {
+struct ThemeSettings {
     layers: [Layer; 4],
     library: Library,
     color_depth: Option<Option<Depth>>,
     warnings: Vec<String>,
 }
 
-impl Settings {
+impl ThemeSettings {
     /// The settings `inputs` and `axl` give.
-    fn of(inputs: &Inputs, axl: &AxlLayers) -> Settings {
+    fn of(inputs: &Inputs, axl: &AxlLayers) -> ThemeSettings {
         let mut warnings = Vec::new();
         let user_path = inputs
             .home
@@ -581,7 +585,7 @@ impl Settings {
                 axl.repo.themes.clone(),
             ],
         };
-        Settings {
+        ThemeSettings {
             layers: [user_json, repo_json, axl.user.clone(), axl.repo.clone()],
             library,
             color_depth: user_depth.or(repo_depth),
@@ -982,6 +986,32 @@ mod tests {
         assert_eq!(w, coloured);
         let (_, w) = resolve(off, env(&[]), None, never);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// With colour off, a family's variant follows what is known of the
+    /// background as a coloured run's does: `COLORFGBG` light finds the
+    /// family's only light variant, dark warns there is no dark one, both
+    /// piped and coloured, asking the system neither way.
+    #[test]
+    fn plain_streams_pick_the_variant_a_known_background_does() {
+        let dir = home(
+            r#"{"settings": {"theme": "solo", "themes": {"solo-light": {"extends": "aspect-light"}}}}"#,
+        );
+        let off = StreamColor {
+            stdout: false,
+            stderr: false,
+        };
+        for (colorfgbg, warns) in [("0;15", false), ("15;0", true)] {
+            let vars = [("COLORFGBG", colorfgbg)];
+            let (_, plain) = resolve(off, env(&vars), Some(dir.path()), never);
+            let (_, coloured) = resolve(ON, env(&vars), Some(dir.path()), never);
+            assert_eq!(plain, coloured, "{colorfgbg}");
+            assert_eq!(
+                plain.iter().any(|w| w.contains("has no dark variant")),
+                warns,
+                "{colorfgbg}: {plain:?}"
+            );
+        }
     }
 
     #[test]

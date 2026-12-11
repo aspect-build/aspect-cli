@@ -3420,3 +3420,25 @@ fn a_reference_to_a_role_past_the_most_says_so() {
         ]
     );
 }
+
+/// A family with one variant, chosen for the other background, says it has
+/// no variant for it, naming the one it has, and the default is used.
+#[test]
+fn a_family_missing_a_variant_says_which_it_has() {
+    let lib = library(json!({"solo-light": {"extends": "aspect-light"}}));
+    let theme = sel(None, Some(&json!("solo")), None, &lib, &mut || {
+        Seen::Unknown
+    });
+    assert_eq!(theme.name, "aspect-dark");
+    assert_eq!(
+        theme.warnings,
+        [
+            r#"config.json "theme": family "solo" has no dark variant ("solo-dark" is not defined), only "solo-light"; define "solo-dark", or name "solo-light" itself; using "aspect""#
+        ]
+    );
+    let light = sel(None, Some(&json!("solo")), None, &lib, &mut || {
+        Seen::Known(Appearance::Light)
+    });
+    assert_eq!(light.name, "solo-light");
+    assert!(light.warnings.is_empty(), "{:?}", light.warnings);
+}
