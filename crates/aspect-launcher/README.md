@@ -112,7 +112,7 @@ http(
 )
 ```
 
-`headers` is optional and sent on the download request. A header value may reference an environment variable as `{env.NAME}`, which the launcher expands when it tries the source; `{env.NAME}` is expanded only in header values, never in `url`, and other braces in a value are kept as written. If the variable is unset or empty, that source fails with an error naming the variable and the header, and the launcher moves on to the next source, as it does when a download fails. A CLI already in the launcher cache is used without a request, so the variable is needed only for the download. The launcher never prints header values.
+`headers` is optional and sent on the download request. A header value may reference an environment variable as `{env.NAME}`, which the launcher expands when it tries the source; `{env.NAME}` is expanded only in header values, never in `url`, and other braces in a value are kept as written. If the variable is unset or empty, that source fails with an error naming the variable and the header, and the launcher moves on to the next source, as it does when a download fails. A CLI already in the launcher cache is used without a request, so the variable is needed only for the download. Headers go only to the origin (scheme, host and port) of `url`: a redirect to another origin, such as a signed storage URL, is followed without them, and a source with headers refuses a redirect from https to http. The launcher never prints header values.
 
 Don't commit a token to `version.axl` as a literal header value: reference an environment variable with `{env.NAME}` and set it in CI or your shell.
 

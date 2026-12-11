@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::env::current_dir;
+use std::ffi::OsString;
 use std::fmt::Debug;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -156,16 +157,20 @@ impl HttpHeaders {
     }
 
     /// The request headers, with each `{env.NAME}` in a value replaced by the
-    /// variable's value from `env`. A variable `env` has no value for, or an
-    /// empty one, is an error naming the variable and the header. Errors never
-    /// include a value, and every value is marked sensitive.
-    pub fn resolve(&self, env: impl Fn(&str) -> Option<String>) -> Result<HeaderMap> {
+    /// variable's value from `env`. A variable `env` has no value for, an
+    /// empty one, or one that is not UTF-8, is an error naming the variable
+    /// and the header. Errors never include a value, and every value is
+    /// marked sensitive.
+    pub fn resolve(&self, env: impl Fn(&str) -> Option<OsString>) -> Result<HeaderMap> {
         let mut map = HeaderMap::new();
         for (name, template) in &self.0 {
-            let value = expand_env(template, |var| {
-                env(var).filter(|v| !v.is_empty()).ok_or_else(|| {
-                    miette!("header '{name}' uses {{env.{var}}}, which is unset or empty")
-                })
+            let value = expand_env(template, |var| match env(var) {
+                Some(v) if !v.is_empty() => v.into_string().map_err(|_| {
+                    miette!("header '{name}' uses {{env.{var}}}, which is not valid UTF-8")
+                }),
+                _ => Err(miette!(
+                    "header '{name}' uses {{env.{var}}}, which is unset or empty"
+                )),
             })?;
             let mut value = HeaderValue::from_str(&value).map_err(|_| {
                 miette!("header '{name}' has a value that is not a valid header value")
@@ -340,6 +345,12 @@ fn headers_arg(named: &HashMap<&str, &AstExpr>) -> Result<HttpHeaders> {
             .map_err(|_| miette!("'headers' in http() has an invalid header name '{key}'"))?;
         if seen.contains(&header) {
             return Err(miette!("'headers' in http() names header '{key}' twice"));
+        }
+        let placeholders = expand_env(value, |_| Ok("x".to_string()))?;
+        if HeaderValue::from_str(&placeholders).is_err() {
+            return Err(miette!(
+                "'headers' in http() has an invalid value for header '{key}'"
+            ));
         }
         seen.push(header);
         headers.push((key.to_owned(), value.to_owned()));
@@ -743,7 +754,7 @@ version(
 
     #[test]
     fn test_http_headers_resolve_env_references() {
-        let env = |name: &str| (name == "ASPECT_TOKEN").then(|| "s3cret".to_string());
+        let env = |name: &str| (name == "ASPECT_TOKEN").then(|| OsString::from("s3cret"));
         let map = HttpHeaders::from_pairs(&[
             ("Authorization", "Bearer {env.ASPECT_TOKEN}"),
             ("X-Literal", "{version} {env.} {env.1X} {envX}"),
@@ -761,15 +772,69 @@ version(
         let want = "header 'Authorization' uses {env.ASPECT_TOKEN}, which is unset or empty";
         assert_eq!(h.resolve(|_| None).unwrap_err().to_string(), want);
         assert_eq!(
-            h.resolve(|_| Some(String::new())).unwrap_err().to_string(),
+            h.resolve(|_| Some(OsString::new()))
+                .unwrap_err()
+                .to_string(),
             want
+        );
+    }
+
+    #[test]
+    fn test_http_headers_non_utf8_env_is_an_error() {
+        use std::os::unix::ffi::OsStringExt;
+        let err = HttpHeaders::from_pairs(&[("Authorization", "{env.ASPECT_TOKEN}")])
+            .resolve(|_| Some(OsString::from_vec(vec![0xff])))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "header 'Authorization' uses {env.ASPECT_TOKEN}, which is not valid UTF-8"
+        );
+    }
+
+    /// A variable's value is inserted as is, never expanded again.
+    #[test]
+    fn test_http_headers_env_expansion_is_not_recursive() {
+        let env = |name: &str| match name {
+            "OUTER" => Some(OsString::from("{env.INNER}")),
+            _ => Some(OsString::from("inner")),
+        };
+        let map = HttpHeaders::from_pairs(&[("X-Token", "{env.OUTER}")])
+            .resolve(env)
+            .unwrap();
+        assert_eq!(map["x-token"], "{env.INNER}");
+    }
+
+    /// An invalid literal value fails the load, naming the file and the
+    /// header but not the value.
+    #[test]
+    fn test_load_config_rejects_invalid_header_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("version.axl");
+        fs::write(
+            &path,
+            r#"version("1.0.0", sources = [http(url = "https://x", headers = {"X-Token": "s3cret\n{env.A}"})])"#,
+        )
+        .unwrap();
+        let err = load_config(&path).unwrap_err();
+        let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(
+            chain,
+            [
+                format!("invalid {}", path.display()),
+                "'headers' in http() has an invalid value for header 'X-Token'".to_string(),
+            ]
+        );
+        // A template whose only braces are `{env.NAME}` is valid.
+        http_headers(
+            r#"version("1.0.0", sources = [http(url = "https://x", headers = {"X-Token": "Bearer {env.A}"})])"#,
         );
     }
 
     #[test]
     fn test_http_headers_invalid_value_error_hides_the_value() {
         let err = HttpHeaders::from_pairs(&[("Authorization", "{env.ASPECT_TOKEN}")])
-            .resolve(|_| Some("s3cret\nmore".to_string()))
+            .resolve(|_| Some(OsString::from("s3cret\nmore")))
             .unwrap_err()
             .to_string();
         assert!(
