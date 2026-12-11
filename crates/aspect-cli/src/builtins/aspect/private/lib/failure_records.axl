@@ -511,17 +511,19 @@ def bazel_line(line: str) -> str:
         return line
     return line[close + 2:]
 
-def new_state(read = None, bb_root: str | None = None, ansi = None) -> dict:
+def new_state(read = None, bb_root: str | None = None, ansi = None, root: str = "") -> dict:
     """A fresh state for the build event hooks to collect into
     (`collect_event`) and the failure summary to read. `read` reads a file's
     tail (`std.fs.try_read_tail`), `bb_root` is the runner's bb_clientd mount
-    (`bb_clientd_root`), for finding a remote cache's log, and `ansi` the
+    (`bb_clientd_root`), for finding a remote cache's log, `ansi` the
     compiled `ANSI` pattern, to read a kept log's text as an error quotes
-    it."""
+    it, and `root` the workspace directory the CLI found
+    (`std.env.bazel_root_dir()`), for a build whose events name none."""
     return dict(
         read = read,
         bb_root = bb_root,
         ansi = ansi,
+        root = root,
         build = None,
         collected_errors = None,
         fails = [],
@@ -909,9 +911,10 @@ def _plain_text(state: dict, text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 def _workspace(state: dict) -> str:
-    """The workspace directory Bazel's `build_started` names, else ""."""
+    """The workspace directory Bazel's `build_started` names, else the one
+    the CLI found (`new_state`'s `root`), else ""."""
     started = (state.get("inv") or {}).get("build_started")
-    return str(bes_get(started, "workspace_directory", "") or "")
+    return str(bes_get(started, "workspace_directory", "") or state.get("root") or "")
 
 def _referrers(state: dict) -> dict:
     """Each root cause Bazel names (`root_causes`) with the targets that

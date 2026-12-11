@@ -338,10 +338,12 @@ It puts `default_stages` from `@aspect//bazel/console.axl` on
   `── Other errors from Bazel ──`, on a passing build too. Every build
   then ends with one line of counts (`193 built, 1 failed · 47 tests
   passed, 2 failed · Bazel's raw log: <path>`, the log named when it is
-  kept: `build.output_log_kept`). Under the TUI the run's view shows the
-  failures in its own tab instead. A task that ran a build and keeps a
-  history ends, once, however many builds it ran (a retry, a `--watch`
-  session), with `INFO: Full logs and results: aspect history open <id>`
+  kept: `build.output_log_kept`). The counts come from Bazel's build
+  events, so a build whose events reach no `BazelTrait.build_event` hook
+  (a task's own `ctx.bazel.build`) ends on the raw log alone. Under the
+  TUI the run's view shows the failures in its own tab instead. A task
+  that ran a build and keeps a history ends, once, however many builds it
+  ran (a retry, a `--watch` session), with `INFO: Full logs and results: aspect history open <id>`
   (`info` off a terminal), after everything else it printed;
 - a run of identical lines, an action's output included, shows as its first
   and a count, but never Bazel's progress or status lines;
@@ -533,7 +535,7 @@ def _console_impl(ctx: FeatureContext):
     summary = [None]
 
     def _fresh(task_ctx):
-        return failure_records.new_state(task_ctx.std.fs.try_read_tail, bb_clientd_root(task_ctx.std.env), task_ctx.std.re.compile(term_text.ANSI))
+        return failure_records.new_state(task_ctx.std.fs.try_read_tail, bb_clientd_root(task_ctx.std.env), task_ctx.std.re.compile(term_text.ANSI), task_ctx.std.env.bazel_root_dir())
 
     def _collect(task_ctx, event):
         if event.kind == "build_started" or summary[0] == None:
@@ -547,13 +549,14 @@ def _console_impl(ctx: FeatureContext):
     def _summarize(task_ctx, build):
         if trait.output_display == "none":
             return
+        events_read = summary[0] != None
         state = summary[0] or _fresh(task_ctx)
         state["build"] = build
         state["collected_errors"] = build.output_collected_errors()
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std)):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), events_read = events_read):
             err.write(line + "\n")
         summary[0] = None
 
