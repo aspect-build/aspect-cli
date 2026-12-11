@@ -476,8 +476,9 @@ pub enum BazelrcError {
 
     /// A caller flag naming a section no Bazel command reads.
     #[error(
-        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always', 'common' or 'startup'",
-        origin_suffix(origin)
+        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always', 'common' or 'startup'{}",
+        origin_suffix(origin),
+        if section.starts_with("startup:") { " ('startup' takes no config)" } else { "" }
     )]
     UnknownSection {
         flag: String,
@@ -2025,7 +2026,7 @@ mod caller_flag_tests {
 
     #[test]
     fn an_unknown_section_names_the_flag_and_its_origin() {
-        for command in ["biuld", "biuld:ci", ":ci", "startup:ci"] {
+        for command in ["biuld", "biuld:ci", ":ci"] {
             let err = Bazelrc::check_caller_flags(&[flag(None, command)]).unwrap_err();
             assert_eq!(
                 err.to_string(),
@@ -2034,6 +2035,11 @@ mod caller_flag_tests {
                 )
             );
         }
+        let err = Bazelrc::check_caller_flags(&[flag(None, "startup:ci")]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid rc section 'startup:ci' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup' ('startup' takes no config)"
+        );
     }
 
     #[test]
