@@ -267,7 +267,7 @@ tools_bazel_wrapper = task(
         ),
         "yes": args.boolean(
             default = False,
-            description = "Skip the confirmation when upgrading an existing tools/bazel, or when removing it with --uninstall. Required for those when stdin or stderr is not a terminal.",
+            description = "Skip the confirmation when upgrading an existing tools/bazel, or when removing it with --uninstall; required for those when stdin or stderr is not a terminal. Also replaces a tools/bazel that is not the Aspect wrapper, which is otherwise refused.",
         ),
         "uninstall": args.boolean(
             default = False,

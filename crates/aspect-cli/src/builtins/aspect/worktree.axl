@@ -223,8 +223,9 @@ def _runnable(ctx: TaskContext, command: str) -> str:
 
     A refusal's whole value is the line a reader can paste, and a deletion
     refuses without a terminal — so printing the bare form to a non-interactive
-    caller hands them a command that cannot work. The tty is known here, so the
-    suggestion accounts for it rather than the caller discovering it.
+    caller hands them a command that cannot work. Whether it can ask is known
+    here, so the suggestion accounts for it rather than the caller discovering
+    it.
     """
     return command if confirm.can_prompt(ctx) else command + " --force"
 
