@@ -412,6 +412,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_parse_error_has_no_inner_error_prefix() {
+        let err = parse_version_axl("version(").unwrap_err().to_string();
+        assert!(
+            err.starts_with("failed to parse version.axl: Parse error:"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn test_parse_version_with_pinned_version_and_github_source() {
         let content = r#"
 version(

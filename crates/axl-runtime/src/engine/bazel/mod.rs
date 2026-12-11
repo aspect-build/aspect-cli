@@ -69,7 +69,8 @@ use wrappers::ExecLogSink;
 /// its flags itself or there is none.
 /// A processor with an `intercept` stage needs `BazelTrait.output_intercept`
 /// hooks to answer its lines; without them the call is refused as a
-/// `TaskExit`, a config mistake reported without a traceback.
+/// `TaskExit`, reported without a traceback, whether the stage came from the
+/// trait or from the call's own `output`.
 fn console_for<'v>(
     output: Option<bazel::console::Config>,
     stderr_free: bool,

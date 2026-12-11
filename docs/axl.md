@@ -312,8 +312,8 @@ e = DeployTimeout("no ack", deployment = "prod", after_ms = 30000, cause = previ
   other than a single error behaves as it always has.
 - **How an escaping error renders.** A type's `traceback` decides what the
   user sees when an error of that type ends the task. `True` (the default)
-  shows the traceback and `TypeName: message`: right for bugs and failures
-  someone has to debug. `False` prints only the message as an `ERROR:` line
+  shows the traceback and `TypeName: message` (just the message for a plain
+  `error`): right for bugs and failures someone has to debug. `False` prints only the message as an `ERROR:` line
   and exits with code 1, as `ctx.std.process.exit(1, message)` would: right
   for expected refusals like a missing login. Post-task hooks, `ctx.defer`
   callbacks and `ASPECT_DEBUG=1` behave as for any exit (§13, §14). A child

@@ -941,7 +941,7 @@ async fn configure_tool_task(
         if errs.is_empty() {
             msg.push_str(": no tool sources are configured");
         } else {
-            msg.push_str(" — every source failed:");
+            msg.push_str(": every source failed:");
             for failure in &errs {
                 msg.push_str(&format!(
                     "\n  {}: {}",
@@ -952,7 +952,7 @@ async fn configure_tool_task(
         }
         if errs.iter().any(|failure| failure.transient) {
             return Err(miette!(
-                help = "these failures look like a network or GitHub outage — check https://www.githubstatus.com and retry. A previously downloaded CLI is reused from the launcher cache (ASPECT_LAUNCHER_CACHE), so pre-seeding that cache avoids the download entirely.",
+                help = "these failures look like a network or GitHub outage: check https://www.githubstatus.com and retry. A previously downloaded CLI is reused from the launcher cache (ASPECT_LAUNCHER_CACHE), so pre-seeding that cache avoids the download entirely.",
                 "{msg}"
             ));
         }
@@ -986,7 +986,7 @@ fn detach_stdio() {
 }
 
 /// Run the launcher, and print an error it ends with the way the CLI prints
-/// its own: one `error: ` line, then the message and its causes.
+/// its own: `error: `, the message and its causes, then any `help: `.
 fn main() -> ExitCode {
     match launch() {
         Ok(code) => code,
@@ -997,10 +997,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// `err` and each cause under it, joined with `: ` after one `error: `.
+/// `err` and each cause under it, joined with `: ` after one `error: `, then
+/// its help, if any, on a `help: ` line.
 fn render_error(err: &Report) -> String {
     let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
-    format!("error: {}", chain.join(": "))
+    let mut text = format!("error: {}", chain.join(": "));
+    if let Some(help) = err.help() {
+        text.push_str(&format!("\nhelp: {help}"));
+    }
+    text
 }
 
 fn launch() -> Result<ExitCode> {
@@ -1108,6 +1113,12 @@ mod tests {
             .wrap_err("failed to move tool")
             .unwrap_err();
         assert_eq!(render_error(&err), "error: failed to move tool: disk full");
+    }
+
+    #[test]
+    fn an_error_prints_its_help_after_it() {
+        let err = miette!(help = "h", "m");
+        assert_eq!(render_error(&err), "error: m\nhelp: h");
     }
 
     #[test]
