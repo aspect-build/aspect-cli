@@ -210,7 +210,7 @@ steps:
       echo "OK: server PID unchanged ($$BEFORE_PID)"
   # Dedicated buildifier-only step that runs in parallel with format-task.
   # Models the legacy Rosetta `buildifier` task using a Starlark-only
-  # `format_multirun` target — see https://aspect.build/docs/cli/migration/buildifier
+  # `format_multirun` target — see https://aspect.build/docs/cli/migration/format#buildifier
   - key: buildifier-task
     label: ":aspect: Buildifier Task"
     depends_on:
