@@ -103,42 +103,36 @@ fn theme_warnings_print_when_the_run_ends_early() {
     );
 }
 
-/// With colour forced, a bad `theme.*` value warns while the palette
-/// resolves, and a key no reader reads warns once it has: each once, and
-/// the run ends, on a terminal's environment and on CI's. Reading
-/// `config.json` asks for no theme (a reader that printed from there once
-/// waited forever on the theme it was resolving). With colour off, the
-/// theme reads no `config.json`, and the key no reader reads still warns
-/// once.
+/// A bad `theme.*` value warns while the palette resolves, and a key no
+/// reader reads warns once it has: each once, and the run ends, with colour
+/// forced on a terminal's environment and on CI's, and plain with colour
+/// off, under `NO_COLOR` or piped. Reading `config.json` asks for no theme
+/// (a reader that printed from there once waited forever on the theme it was
+/// resolving).
 #[test]
-fn config_warnings_with_colour_forced_end_and_print_once() {
-    let config =
-        r#"{"tui": "auto", "settings": {"theme": {"appearance": "dim"}, "editor": "zed"}}"#;
-    for vars in [
-        &[("TERM", "xterm-256color")][..],
-        &[("BUILDKITE", "true"), ("CI", "true")],
+fn config_warnings_end_and_print_once() {
+    let config = r#"{"tui": "auto", "settings": {"theme": {"name": "drak", "appearance": "dim"}, "editor": "zed"}}"#;
+    for (vars, coloured) in [
+        (&[("TERM", "xterm-256color")][..], true),
+        (&[("BUILDKITE", "true"), ("CI", "true")], true),
+        (&[("NO_COLOR", "1")], false),
+        (
+            &[("NO_COLOR", "1"), ("BUILDKITE", "true"), ("CI", "true")],
+            false,
+        ),
+        (&[("CLICOLOR_FORCE", ""), ("TERM", "xterm-256color")], false),
     ] {
         let output = aspect(&["version"], "", &[], Some(config), vars);
         assert!(output.status.success(), "{vars:?}: {output:?}");
         let err = text(&output.stderr);
         for said in [
             r#"~/.aspect/config.json "settings"."theme"."appearance": "dim" is not auto, light or dark; ignoring it"#,
+            r#"~/.aspect/config.json "settings"."theme": no theme or family named "drak""#,
             r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#,
         ] {
             assert_eq!(err.matches(said).count(), 1, "{vars:?} {said}: {err:?}");
         }
-        assert!(err.contains("\x1b["), "coloured: {err:?}");
-    }
-    for vars in [
-        &[("NO_COLOR", "1")][..],
-        &[("NO_COLOR", "1"), ("BUILDKITE", "true"), ("CI", "true")],
-    ] {
-        let output = aspect(&["version"], "", &[], Some(config), vars);
-        assert!(output.status.success(), "{vars:?}: {output:?}");
-        let err = text(&output.stderr);
-        let said = r#"~/.aspect/config.json "settings"."editor" is not a setting; did you mean "settings"."console"."editor"?"#;
-        assert_eq!(err.matches(said).count(), 1, "{vars:?}: {err:?}");
-        assert!(!err.contains("\x1b["), "plain: {err:?}");
+        assert_eq!(err.contains("\x1b["), coloured, "{vars:?}: {err:?}");
     }
 }
 

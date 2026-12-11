@@ -502,15 +502,21 @@ impl Library {
             "dark"
         };
         let file = format!("{name}-{suffix}");
-        if self.find(&file).is_none() {
-            return Err(self.no_theme(name));
-        }
-        let mut theme = self.load(&file)?;
-        theme.background = known;
         let other = format!(
             "{name}-{}",
             if suffix == "light" { "dark" } else { "light" }
         );
+        if self.find(&file).is_none() {
+            if self.find(&other).is_some() {
+                return Err(format!(
+                    "family {name:?} has no {suffix} variant ({file:?} is not defined), only \
+                     {other:?}; define {file:?}, or name {other:?} itself"
+                ));
+            }
+            return Err(self.no_theme(name));
+        }
+        let mut theme = self.load(&file)?;
+        theme.background = known;
         if let Some(warning) = self.variants_differ(name, &file, &theme, &other) {
             theme.warnings.push(warning);
         }

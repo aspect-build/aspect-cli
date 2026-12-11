@@ -43,9 +43,13 @@
 //! TUI's bridged child takes what the TUI's terminal said.
 //!
 //! A stream that takes no colour ([`crate::color`], which a non-empty
-//! `NO_COLOR` turns off) gets plain text. When neither does, nothing is read:
-//! the palette is `mono` under `NO_COLOR`, for the full-screen console, which
-//! needs reverse video and asks for it ungated, and otherwise writes no SGR.
+//! `NO_COLOR` turns off) gets plain text. When neither does, no theme is
+//! drawn: the palette is `mono` under `NO_COLOR`, for the full-screen console,
+//! which needs reverse video and asks for it ungated, and otherwise writes no
+//! SGR. The settings are still read and, when anything names or sets a theme,
+//! the theme selected, a family's variant from what is known of the
+//! background ([`seen`]) without asking the terminal or the system, so a bad
+//! setting warns whether or not output is a terminal.
 //! Neither has icons or marks of its own, so the console's built-in ones
 //! show then too (see `crate::console::Console::with_palette`), as they do
 //! for a run a coding agent starts ([`crate::agent::detected`]): its theme
@@ -227,16 +231,19 @@ pub struct AxlLayers {
 
 impl AxlLayers {
     fn is_empty(&self) -> bool {
-        [&self.user, &self.repo].iter().all(|l| {
-            l.theme.is_none()
-                && l.appearance.is_none()
-                && l.bazel_colors.is_none()
-                && l.show_icons.is_none()
-                && l.show_logo.is_none()
-                && l.roles.is_empty()
-                && l.themes.is_empty()
-        })
+        unset(&self.user) && unset(&self.repo)
     }
+}
+
+/// Whether `layer` sets nothing.
+fn unset(layer: &Layer) -> bool {
+    layer.theme.is_none()
+        && layer.appearance.is_none()
+        && layer.bazel_colors.is_none()
+        && layer.show_icons.is_none()
+        && layer.show_logo.is_none()
+        && layer.roles.is_empty()
+        && layer.themes.is_empty()
 }
 
 /// A run's theme, which its configs may change once they have run: shared by
@@ -489,7 +496,12 @@ pub fn resolve(
     )
 }
 
-/// The palette `inputs` and `axl` make, and the warnings.
+/// The palette `inputs` and `axl` make, and the warnings. Streams that take
+/// no colour get no theme, but the settings' warnings: the theme is selected
+/// for them alone, when anything names or sets one, a family's variant from
+/// what is known of the background ([`seen`]: a dark CI log viewer,
+/// `COLORFGBG`, the terminal's earlier answer), asking neither the terminal
+/// nor the system.
 pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) {
     let text = |name: &str| inputs.text(name);
     let depth = || {
@@ -500,6 +512,7 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
     };
     let ci = crate::ci::renders_ansi(|name| text(name).is_some()) || inputs.vars.contains_key("CI");
     let hyperlinks = aspect_theme::hyperlinks(|name| text(name), ci);
+    let mut settings = ThemeSettings::of(inputs, axl);
     if !inputs.color.stdout && !inputs.color.stderr {
         let palette = match text("NO_COLOR") {
             Some(_) => {
@@ -508,43 +521,21 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
             }
             None => Palette::plain(),
         };
-        return (palette, Vec::new());
+        if text("ASPECT_THEME").is_some() || !settings.layers.iter().all(unset) {
+            settings.select(inputs, &mut || {
+                seen(&|name| text(name), inputs.learnt, || None)
+            });
+        }
+        return (palette, settings.warnings);
     }
-    let mut warnings = Vec::new();
-    let user_path = inputs
-        .home
-        .as_ref()
-        .map(|home| home.join(".aspect").join("config.json"));
-    let (user_json, user_depth) = config_json_layer(user_path.as_deref(), &mut warnings);
-    let (repo_json, repo_depth) = config_json_layer(inputs.repo_config.as_deref(), &mut warnings);
-    let color_depth = user_depth.or(repo_depth);
-    let dir = inputs
-        .home
-        .as_ref()
-        .map(|h| h.join(".aspect").join("themes"));
-    log_clashes(&user_json, &repo_json, dir.as_deref(), axl);
-    let library = Library {
-        config: user_json.themes.clone(),
-        dir,
-        extra: vec![
-            repo_json.themes.clone(),
-            axl.user.themes.clone(),
-            axl.repo.themes.clone(),
-        ],
-    };
-    let layers = [user_json, repo_json, axl.user.clone(), axl.repo.clone()];
-    let mut theme = aspect_theme::select(
-        text("ASPECT_THEME").as_deref(),
-        &layers,
-        &library,
-        &|| default_family(&|name| text(name), inputs.process),
-        &mut || match seen(&|name| text(name), inputs.learnt, inputs.system) {
-            Seen::Known(bg) => Seen::Known(bg),
-            unsure => asked_background(inputs).map_or(unsure, Seen::Known),
-        },
-    );
-    warnings.append(&mut theme.warnings);
-    warnings.extend(crate::console::theme_icon_mark_warnings(&theme));
+    let mut theme = settings.select(inputs, &mut || match seen(
+        &|name| text(name),
+        inputs.learnt,
+        inputs.system,
+    ) {
+        Seen::Known(bg) => Seen::Known(bg),
+        unsure => asked_background(inputs).map_or(unsure, Seen::Known),
+    });
     if inputs.coding_agent {
         theme.icons.clear();
         theme.marks.clear();
@@ -552,11 +543,72 @@ pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) 
         theme.show_logo = false;
         theme.logo = None;
     }
-    let depth = match color_depth {
+    let depth = match settings.color_depth {
         Some(explicit) => explicit,
         None => depth(),
     };
-    (Palette::new(theme, depth, hyperlinks), warnings)
+    (Palette::new(theme, depth, hyperlinks), settings.warnings)
+}
+
+/// The theme settings of a resolution: the layers, highest first, the themes
+/// by name, the depth the `config.json` files' `color_depth` names
+/// ([`config_json_layer`]), and what is wrong with any of it.
+struct ThemeSettings {
+    layers: [Layer; 4],
+    library: Library,
+    color_depth: Option<Option<Depth>>,
+    warnings: Vec<String>,
+}
+
+impl ThemeSettings {
+    /// The settings `inputs` and `axl` give.
+    fn of(inputs: &Inputs, axl: &AxlLayers) -> ThemeSettings {
+        let mut warnings = Vec::new();
+        let user_path = inputs
+            .home
+            .as_ref()
+            .map(|home| home.join(".aspect").join("config.json"));
+        let (user_json, user_depth) = config_json_layer(user_path.as_deref(), &mut warnings);
+        let (repo_json, repo_depth) =
+            config_json_layer(inputs.repo_config.as_deref(), &mut warnings);
+        let dir = inputs
+            .home
+            .as_ref()
+            .map(|h| h.join(".aspect").join("themes"));
+        log_clashes(&user_json, &repo_json, dir.as_deref(), axl);
+        let library = Library {
+            config: user_json.themes.clone(),
+            dir,
+            extra: vec![
+                repo_json.themes.clone(),
+                axl.user.themes.clone(),
+                axl.repo.themes.clone(),
+            ],
+        };
+        ThemeSettings {
+            layers: [user_json, repo_json, axl.user.clone(), axl.repo.clone()],
+            library,
+            color_depth: user_depth.or(repo_depth),
+            warnings,
+        }
+    }
+
+    /// The theme these settings select, a family's variant from `probe`
+    /// ([`aspect_theme::select`]), its warnings added to theirs.
+    fn select(&mut self, inputs: &Inputs, probe: &mut dyn FnMut() -> Seen) -> Theme {
+        let text = |name: &str| inputs.text(name);
+        let mut theme = aspect_theme::select(
+            text("ASPECT_THEME").as_deref(),
+            &self.layers,
+            &self.library,
+            &|| default_family(&|name| text(name), inputs.process),
+            probe,
+        );
+        self.warnings.append(&mut theme.warnings);
+        self.warnings
+            .extend(crate::console::theme_icon_mark_warnings(&theme));
+        theme
+    }
 }
 
 /// The theme settings of the `config.json` at `path` as a layer, named in
@@ -910,26 +962,56 @@ mod tests {
         panic!("the system probe must not run")
     }
 
+    /// Streams that take no colour get no theme, and no SGR, or `mono`
+    /// under `NO_COLOR`, but the same warnings as coloured ones, asking
+    /// nothing of the system or the terminal for them.
     #[test]
-    fn plain_streams_read_nothing_and_no_color_keeps_mono_for_the_full_screen() {
-        let dir = home("{");
+    fn plain_streams_warn_as_coloured_ones_and_no_color_keeps_mono_for_the_full_screen() {
+        let dir = home(r#"{"settings": {"theme": {"name": "nope", "appearance": "dim"}}}"#);
         let off = StreamColor {
             stdout: false,
             stderr: false,
         };
-        let (plain, w) = resolve(
-            off,
-            env(&[("ASPECT_THEME", "ansi")]),
-            Some(dir.path()),
-            never,
-        );
+        let (plain, w) = resolve(off, env(&[]), Some(dir.path()), never);
         assert_eq!(plain.depth(), None);
         assert_eq!(plain.sgr("error"), "");
-        assert!(w.is_empty(), "the broken config was not read: {w:?}");
+        let (_, coloured) = resolve(ON, env(&[("COLORFGBG", "15;0")]), Some(dir.path()), never);
+        assert_eq!(w, coloured);
+        assert_eq!(w.len(), 2, "{w:?}");
+        let (_, w) = resolve(off, env(&[("ASPECT_THEME", "drak")]), None, never);
+        assert!(w.iter().any(|w| w.contains("\"drak\"")), "{w:?}");
         let (mono, w) = resolve(off, env(&[("NO_COLOR", "1")]), Some(dir.path()), never);
         assert_eq!(mono.theme().name, "mono");
         assert_eq!(mono.params("active"), "7");
+        assert_eq!(w, coloured);
+        let (_, w) = resolve(off, env(&[]), None, never);
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// With colour off, a family's variant follows what is known of the
+    /// background as a coloured run's does: `COLORFGBG` light finds the
+    /// family's only light variant, dark warns there is no dark one, both
+    /// piped and coloured, asking the system neither way.
+    #[test]
+    fn plain_streams_pick_the_variant_a_known_background_does() {
+        let dir = home(
+            r#"{"settings": {"theme": "solo", "themes": {"solo-light": {"extends": "aspect-light"}}}}"#,
+        );
+        let off = StreamColor {
+            stdout: false,
+            stderr: false,
+        };
+        for (colorfgbg, warns) in [("0;15", false), ("15;0", true)] {
+            let vars = [("COLORFGBG", colorfgbg)];
+            let (_, plain) = resolve(off, env(&vars), Some(dir.path()), never);
+            let (_, coloured) = resolve(ON, env(&vars), Some(dir.path()), never);
+            assert_eq!(plain, coloured, "{colorfgbg}");
+            assert_eq!(
+                plain.iter().any(|w| w.contains("has no dark variant")),
+                warns,
+                "{colorfgbg}: {plain:?}"
+            );
+        }
     }
 
     #[test]
