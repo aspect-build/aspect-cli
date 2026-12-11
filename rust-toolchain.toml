@@ -1,0 +1,5 @@
+# The Rust that cargo uses here, which must be the one Bazel builds with:
+# toolchains.toolchain(version) in MODULE.bazel and rust-version in Cargo.toml.
+# //bazel/rust:rust_version_test fails when they differ.
+[toolchain]
+channel = "1.100.0"

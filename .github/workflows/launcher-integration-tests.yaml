@@ -10,6 +10,9 @@ on:
       - .cargo/**
       - patches/**
       - .github/actions/cargo-patch-crate/**
+      - .github/workflows/launcher-integration-tests.yaml
+      - Cargo.toml
+      - rust-toolchain.toml
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -36,9 +39,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/
-          key: ${{ runner.os }}-cargo-launcher-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-launcher-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-launcher-
+      - name: Install Rust toolchain
+        run: rustup toolchain install
       # The published aspect-cli artifacts are named after the Rust target triple
       # (e.g. aspect-cli-x86_64-unknown-linux-musl). LLVM_TRIPLE is baked into
       # the launcher at compile time via build.rs. In production the launcher is

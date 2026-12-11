@@ -342,7 +342,7 @@ mod linux {
         } else if NO_TOOL_ATTACHES.load(SeqCst) {
             out.push_str("HANG-DIAG   no stacks: no tool could attach (see above)\n");
         } else if STACKS_LEFT
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
             .is_err()
         {
             out.push_str("HANG-DIAG   no stacks: those of two processes were printed already\n");
