@@ -466,8 +466,8 @@ def _summary_table(rows: list, prefix: str, color: bool) -> list[str]:
     Each row is `(label, status_text, status_type, detail, output_sha,
     duration)`. `detail` goes under BUILD URL for `ok` (this run's build) and
     `skip` (the build that delivered it), and under REASON for `warn` and
-    `fail` (`-` where a failed delivery has none); `pending` shows `-` under
-    both. The REASON column shows only when some row has a reason. KEY is
+    `fail` (a delivery that ran and failed: `exit N`); `pending` shows `-`
+    under both. The REASON column shows only when some row has a reason. KEY is
     `<prefix>:<output_sha[:12]>`, the identity a delivery is recorded under.
     """
     cells = []
@@ -2380,8 +2380,9 @@ def _delivery_impl(ctx):
                     )
                 else:
                     failed_count += 1
-                    rows.append((label, "FAIL" + forced_marker, "fail", "-", output_sha, duration))
-                    delivery_scheduler.record(data, outcomes, label, "fail", message = "exit {}".format(exit_code), output_sha = output_sha, is_forced = is_forced, metadata = file_metadata)
+                    exited = "exit {}".format(exit_code)
+                    rows.append((label, "FAIL" + forced_marker, "fail", exited, output_sha, duration))
+                    delivery_scheduler.record(data, outcomes, label, "fail", message = exited, output_sha = output_sha, is_forced = is_forced, metadata = file_metadata)
 
                 # The hook runs before the state write so its additions are
                 # stored with the delivery; one that raises leaves the file's.

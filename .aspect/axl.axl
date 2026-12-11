@@ -2055,7 +2055,8 @@ def test_delivery_summary_table(tc: int) -> int:
         ("//b", "FAIL", "fail", blocked, "bbbbbbbbbbbbbbbb", "-"),
         ("//c", "WARN", "warn", "never built", "-", "-"),
         ("//d", "SKIP", "skip", url, "dddddddddddddddd", "-"),
-        ("//e", "FAIL", "fail", "-", "eeeeeeeeeeeeeeee", "2.0s"),
+        ("//e", "FAIL", "fail", "exit 3", "eeeeeeeeeeeeeeee", "2.0s"),
+        ("//f", "FAIL", "fail", "-", "ffffffffffffffff", "-"),
     ], "d", False)
     tc = test_case(tc, got == [
         "  TARGET  STATUS  DURATION  KEY             BUILD URL" + " " * 9 + "REASON",
@@ -2063,7 +2064,8 @@ def test_delivery_summary_table(tc: int) -> int:
         "  //b     FAIL    -         d:bbbbbbbbbbbb  -" + " " * 17 + blocked,
         "  //c     WARN    -         -               -" + " " * 17 + "never built",
         "  //d     SKIP    -         d:dddddddddddd  " + url + "  -",
-        "  //e     FAIL    2.0s      d:eeeeeeeeeeee  -" + " " * 17 + "-",
+        "  //e     FAIL    2.0s      d:eeeeeeeeeeee  -" + " " * 17 + "exit 3",
+        "  //f     FAIL    -         d:ffffffffffff  -" + " " * 17 + "-",
     ], "summary table: a reason under REASON, not BUILD URL")
     return tc
 
