@@ -4668,12 +4668,23 @@ def test_parse_dep_spec_version(tc: int) -> int:
     return tc
 
 def test_prompt_choice(tc: int) -> int:
-    """prompt_choice returns None off a TTY rather than blocking on stdin — the
-    branch that keeps `configure`/`init` safe in CI. The interactive selection
-    loop needs a real terminal and is exercised via live CI, not here."""
-    fake_ctx = struct(std = struct(io = struct(stdout = struct(is_tty = False))))
-    got = prompt_choice(fake_ctx, ["a", "b"], lambda x: x, ["Choose:"])
-    tc = test_case(tc, got == None, "prompt_choice: off-TTY returns None")
+    """prompt_choice returns None unless stdin and stdout are both terminals,
+    rather than prompting where no answer can be read or no prompt seen, and
+    on two terminals returns the item whose number was entered."""
+
+    def fake_ctx(stdin_tty, stdout_tty):
+        stdin = struct(is_tty = stdin_tty, read = lambda _n: "2\n")
+        stdout = struct(is_tty = stdout_tty, write = lambda _s: None, flush = lambda: None)
+        return struct(std = struct(io = struct(stdin = stdin, stdout = stdout)))
+
+    for (stdin_tty, stdout_tty, want) in [
+        (False, False, None),
+        (False, True, None),
+        (True, False, None),
+        (True, True, "b"),
+    ]:
+        got = prompt_choice(fake_ctx(stdin_tty, stdout_tty), ["a", "b"], lambda x: x, ["Choose:"])
+        tc = test_case(tc, got == want, "prompt_choice: stdin tty %r, stdout tty %r -> %r (got %r)" % (stdin_tty, stdout_tty, want, got))
     return tc
 
 def test_gitlab_token_cache(ctx: TaskContext, tc: int, temp_dir: str) -> int:
