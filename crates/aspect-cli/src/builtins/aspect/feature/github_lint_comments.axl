@@ -49,7 +49,7 @@ CIRCLE_BUILD_NUM): siblings in separate jobs would then see each other as
 load("@aspect//lint.axl", "LintEndResult", "LintStartInfo", "LintTrait", lint_findings_destination = "findings_destination")
 load("../private/lib/environment.axl", "debug", "feature_logger")
 load("../private/lib/github.axl", "github")
-load("../private/lib/lint_comments.axl", lc_build_marker = "build_marker", lc_can_attempt_comment = "can_attempt_comment", lc_diff_window = "diff_window", lc_extract_marker = "extract_marker", lc_parse_marker = "parse_marker", lc_patch_suggestions = "patch_suggestions", lc_suggestion_block = "suggestion_block")
+load("../private/lib/lint_comments.axl", lc_build_marker = "build_marker", lc_can_attempt_comment = "can_attempt_comment", lc_diff_window = "diff_window", lc_extract_marker = "extract_marker", lc_parse_marker = "parse_marker", lc_patch_suggestions = "patch_suggestions", lc_suggestion_block = "suggestion_block", lc_suggestion_diagnostic = "suggestion_diagnostic")
 load("../private/lib/lint_results.axl", "detect_lint_tool", "diagnostics_by_anchor", "patch_linter")
 load("../private/lib/sarif.axl", "parse_sarif", "sarif_result_to_comment")
 
@@ -655,8 +655,8 @@ def _github_lint_impl(ctx: FeatureContext):
         block (contiguous +/- run within a hunk).
 
         Correlation: when a same-linter SARIF diagnostic (`diagnostics_by_anchor`)
-        sits on a line of the block's range, copy its severity + rule_id onto the
-        record; else `correlated = False`
+        sits on a line the block edits (`suggestion_diagnostic`), copy its
+        severity + rule_id onto the record; else `correlated = False`
         ("uncorrelated" — patch-only, or SARIF dropped upstream; see
         shellcheck-sarif-investigation.md). Each comment dict carries internal
         `_severity`, `_correlated`, `_rule_id`, `_hunk_start`, `_hunk_end`,
@@ -677,14 +677,7 @@ def _github_lint_impl(ctx: FeatureContext):
                 end_line = block["end_line"]
                 replacement = block["replacement"]
 
-                # Correlate with a same-linter diagnostic on any line in
-                # the hunk's new-side range; first match wins.
-                diag = None
-                for ln in range(start_line, end_line + 1):
-                    d = diag_by_anchor.get((file_path, ln, tool_key))
-                    if d:
-                        diag = d
-                        break
+                diag = lc_suggestion_diagnostic(diag_by_anchor, file_path, block, tool_key)
                 correlated = diag != None
                 severity = diag.get("severity", "") if diag else ""
                 sarif_rule_id = diag.get("rule_id", "") if diag else ""
