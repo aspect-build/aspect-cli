@@ -190,12 +190,21 @@ async fn _download_into_cache(
     save_response(cache_entry, response, download_msg).await
 }
 
-/// Stream `response`'s body into the cache at `cache_entry`, through a
-/// temporary file of this download's own next to it, so an interrupted
-/// download never leaves a partial entry and concurrent downloads of the same
-/// entry never write or remove each other's file. The finished file is renamed
-/// over `cache_entry`, which replaces an entry another download put there in
-/// the meantime; the temporary file is removed when the download fails.
+/// How long a temporary download file may go unmodified before
+/// [`save_response`] takes it for the leftover of a killed launcher and
+/// removes it. A download in progress writes its file on every chunk.
+const STALE_DOWNLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Stream `response`'s body into the cache at `cache_entry`.
+///
+/// Each download writes a temporary file next to the entry that no other
+/// download uses, so an interrupted download never leaves a partial entry
+/// and concurrent downloads of the same entry never write or remove each
+/// other's file. The finished file is closed, then renamed over
+/// `cache_entry`, which replaces an entry another download put there in the
+/// meantime. A download that fails removes its temporary file; one whose
+/// process is killed leaves it, for a later download to remove once it is
+/// [`STALE_DOWNLOAD_AGE`] old ([`remove_stale_downloads`]).
 async fn save_response(
     cache_entry: &PathBuf,
     response: reqwest::Response,
@@ -208,18 +217,56 @@ async fn save_response(
     let dir = cache_entry
         .parent()
         .ok_or_else(|| miette!("cache entry {cache_entry:?} has no parent directory"))?;
+    let prefix = format!(".{name}.");
+    const SUFFIX: &str = ".tmp";
+    remove_stale_downloads(dir, &prefix, SUFFIX, STALE_DOWNLOAD_AGE);
     let tmp_file = tempfile::Builder::new()
-        .prefix(&format!(".{name}."))
-        .suffix(".tmp")
+        .prefix(&prefix)
+        .suffix(SUFFIX)
         .tempfile_in(dir)
         .into_diagnostic()
         .context("failed to create temporary file")?;
     stream_into_file(&tmp_file, response, download_msg).await?;
+    // Dropping the error's path removes the file.
     tmp_file
+        .into_temp_path()
         .persist(cache_entry)
+        .map_err(|e| e.error)
         .into_diagnostic()
         .context("failed to move tool")?;
     Ok(())
+}
+
+/// Remove the files in `dir` named `<prefix>*<suffix>` that were last
+/// modified more than `max_age` ago. Best effort: a file that can't be read
+/// or removed is left.
+fn remove_stale_downloads(
+    dir: &std::path::Path,
+    prefix: &str,
+    suffix: &str,
+    max_age: std::time::Duration,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if !(file_name.starts_with(prefix) && file_name.ends_with(suffix)) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The body of [`save_response`]: make `tmp_file` executable, write
@@ -326,7 +373,7 @@ async fn stream_into_file(
         .flush()
         .await
         .into_diagnostic()
-        .wrap_err("failed to slab stream to file")?;
+        .wrap_err("failed to flush the download to its temporary file")?;
 
     // FIXME: Check download integrity/signatures?
     Ok(())
@@ -1790,9 +1837,11 @@ mod tests {
     }
 
     /// The files next to the cache entry `dest`, other than `dest` itself.
+    /// None while the folder does not exist yet.
     fn leftovers(dest: &std::path::Path) -> Vec<String> {
         fs::read_dir(dest.parent().unwrap())
-            .unwrap()
+            .into_iter()
+            .flatten()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.as_str() != dest.file_name().unwrap())
             .collect()
@@ -1840,10 +1889,11 @@ mod tests {
         gates_rx
     }
 
-    /// Two downloads of the same cache entry from a [`serve_gated`] server,
-    /// both halfway through their body at once: the first to arrive is let
-    /// finish (`first_completes`) or cut off, and only once it has ended is
-    /// the second let finish. Returns the entry and both results.
+    /// Two downloads of the same cache entry from a [`serve_gated`] server.
+    /// Once both have a temporary file open next to the entry, the first
+    /// request to arrive is let finish (`first_completes`) or cut off, and
+    /// only once its download has ended is the second let finish. Returns
+    /// the entry and both results.
     async fn two_downloads_of_one_entry(
         label: &str,
         first_completes: bool,
@@ -1857,6 +1907,7 @@ mod tests {
         let gates = serve_gated(listener);
         let cache = make_cache(&tmp_cache_dir(label));
         let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let dest = cache.tool_path("aspect-cli", &url);
         let ended = AtomicUsize::new(0);
         let download = || async {
             let result = http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
@@ -1865,30 +1916,37 @@ mod tests {
             ended.fetch_add(1, Ordering::SeqCst);
             result
         };
-        let next_gate = || async {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            loop {
-                if let Ok(gate) = gates.try_recv() {
-                    return gate;
-                }
-                assert!(std::time::Instant::now() < deadline, "no request came in");
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        };
         let drive = async {
-            let first = next_gate().await;
-            let second = next_gate().await;
-            // Time for both downloads to open their temporary file and
-            // write the first half of the body to it.
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let mut gates_seen = Vec::new();
+            wait_until("both requests came in", || {
+                gates_seen.extend(gates.try_iter());
+                gates_seen.len() == 2
+            })
+            .await;
+            wait_until("both downloads opened a temporary file", || {
+                leftovers(&dest).len() == 2
+            })
+            .await;
+            let [first, second] = <[_; 2]>::try_from(gates_seen).unwrap();
             first.send(first_completes).unwrap();
-            while ended.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            wait_until("the first download ended", || {
+                ended.load(Ordering::SeqCst) > 0
+            })
+            .await;
             second.send(true).unwrap();
         };
         let (a, b, ()) = tokio::join!(download(), download(), drive);
-        (cache.tool_path("aspect-cli", &url), vec![a, b])
+        (dest, vec![a, b])
+    }
+
+    /// Poll `done` every 10ms until it holds, failing the test after 10s
+    /// with `what` as the condition that never came.
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// Asserts that `dest` holds all of [`GATED_BODY`], is executable, and
@@ -1925,6 +1983,47 @@ mod tests {
         );
         assert_eq!(ok.len(), 1, "{ok:?}");
         assert_valid_entry(&dest);
+    }
+
+    /// A download removes the temporary files killed downloads left next to
+    /// the entry once they are stale, and keeps the fresh ones, which may
+    /// belong to downloads still running.
+    #[tokio::test]
+    async fn test_download_removes_stale_temporary_files() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/cli",
+            listener.local_addr().unwrap().port()
+        );
+        serve(listener, vec![]);
+        let cache = make_cache(&tmp_cache_dir("stale-tmp"));
+        let dest = cache.tool_path("aspect-cli", &url);
+        let dir = dest.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let stale = dir.join(".aspect-cli.stale1.tmp");
+        let fresh = dir.join(".aspect-cli.fresh1.tmp");
+        let unrelated = dir.join(".other.stale2.tmp");
+        let two_hours_ago = std::time::SystemTime::now() - 2 * STALE_DOWNLOAD_AGE;
+        for path in [&stale, &fresh, &unrelated] {
+            fs::write(path, b"partial").unwrap();
+        }
+        for path in [&stale, &unrelated] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
+        let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
+        let got = http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&got).unwrap(), b"bin");
+        let mut left = leftovers(&dest);
+        left.sort();
+        assert_eq!(left, [".aspect-cli.fresh1.tmp", ".other.stale2.tmp"]);
     }
 
     #[test]
