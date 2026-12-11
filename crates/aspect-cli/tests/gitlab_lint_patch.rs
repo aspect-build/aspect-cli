@@ -226,3 +226,18 @@ fn the_users_fix_flag_outranks_the_one_it_asks_for() {
     let last_fix = flags.iter().rev().find(|f| f.starts_with(FIX_FLAG));
     assert_eq!(last_fix, Some(&user_fix), "{flags:?}\n{}", run.stderr);
 }
+
+#[test]
+fn the_added_flags_stay_undisclosed_with_the_disclosure_off() {
+    let env = can_post(&fake_gitlab());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let run = lint_on_a_merge_request(&["--announce-bazel-rc=false"], &env);
+    let flags = build_flags(&run);
+    assert!(
+        flags.iter().any(|f| f == PATCH_GROUP),
+        "{flags:?}\n{}",
+        run.stderr
+    );
+    assert!(!disclosed(&run, PATCH_GROUP), "{}", run.stderr);
+    assert!(!disclosed(&run, FIX_FLAG), "{}", run.stderr);
+}

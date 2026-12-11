@@ -26,7 +26,7 @@ Usage:
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
-load("@aspect//bazel/rc.axl", "flags_and_origins", "resolve_rc")
+load("@aspect//bazel/rc.axl", "announce_added_flags", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
@@ -926,7 +926,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         base_flags.extend(late_flags)
         rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True, trace_role = "task-late")
         ctx.bazel.use_rc(rc)
-        bazel_rc.announce_added(ctx, "build", late_flags)
+        announce_added_flags(ctx, "build", late_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))
