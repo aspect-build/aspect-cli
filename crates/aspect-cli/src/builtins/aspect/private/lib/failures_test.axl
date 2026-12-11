@@ -427,6 +427,28 @@ def _test_christmas_marks(ctx):
     got = failures.failure_summary(ended("INTERRUPTED"), "t-1", False, log_path = "/log", bazel_exit = 8)
     _eq("an interrupted build's mark", "⛄ Bazel was interrupted (exit 8)" in [term_text.plain(l) for l in got], True)
 
+def _test_no_events(ctx):
+    """A build whose events reach no hook (a task's own `ctx.bazel.build`):
+    no counts, which only events give, and Bazel's errors relative to the
+    workspace the CLI found (`new_state`'s `root`), as the console shows
+    them; with events, the workspace they name."""
+    console = _error("/ws/pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'")
+
+    def ended(events, root):
+        state = failure_records.new_state(None, None, ctx.std.re.compile(term_text.ANSI), root)
+        for e in events:
+            failure_records.collect_event(state, e)
+        state.update(building = False, collected_errors = bazel.output._collected_errors(console, relay_cap = _RELAY_CAP))
+        return state
+
+    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", bazel_exit = 1, hooked_events = False)
+    _eq("no events: the error relative, the raw log alone", got[-2:], ["ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'", "Bazel's raw log: /log"])
+    got = failures.failure_summary(ended([], "/ws"), "t-1", False, log_path = "/log", log_named = False, hooked_events = False)
+    _eq("no events, no log named: no last line", got[-1], "ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'")
+    started = _event("build_started", struct(), struct(workspace_directory = "/ws"))
+    got = failures.failure_summary(ended([started], "/elsewhere"), "t-1", False, log_path = "/log", bazel_exit = 1)
+    _eq("events: their workspace, the counts", got[-2:], ["ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'", "0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /log"])
+
 def _test_history_command(ctx):
     """A run's pointers name `open` (the TUI's run view) where the TUI could
     open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
@@ -461,6 +483,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_target_counts(ctx)
     _test_last_words(ctx)
     _test_interrupted(ctx)
+    _test_no_events(ctx)
     _test_history_command(ctx)
     _test_christmas_marks(ctx)
     print("failures_test.axl: OK")

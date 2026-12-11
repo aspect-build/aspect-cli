@@ -313,6 +313,64 @@ fn a_ctx_bazel_run_status_ends_its_console() {
     assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
 
+/// The lines of the failure summary a build ends with, the last of which
+/// names Bazel's raw log: from its `── Other errors from Bazel ──` rule, or
+/// the raw log's line alone where there is none.
+fn summary_lines(stderr: &str) -> Vec<&str> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let last = lines
+        .iter()
+        .rposition(|l| l.contains("Bazel's raw log:"))
+        .unwrap_or_else(|| panic!("no raw log line: {stderr}"));
+    let first = lines[..last]
+        .iter()
+        .rposition(|l| l.starts_with("── "))
+        .unwrap_or(last);
+    lines[first..=last].to_vec()
+}
+
+/// A task's own `ctx.bazel.run` hands its build's events to no
+/// `BazelTrait.build_event` hook, so its failure summary's last line names
+/// Bazel's raw log alone: no counts, which only those events give.
+#[test]
+fn a_tasks_own_build_ends_on_its_raw_log_without_counts() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    with_hooks(&ws, "");
+    let (status, stderr, _ws) = ws.start(&["run-status"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let summary = summary_lines(&stderr);
+    assert!(
+        summary[summary.len() - 1].starts_with("Bazel's raw log: "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(" built, "), "{stderr}");
+}
+
+/// The same build failing: Bazel's errors under `── Other errors from Bazel
+/// ──` name paths relative to the workspace the CLI found, as no event names
+/// it.
+#[test]
+fn a_tasks_own_failed_build_lists_its_errors_relative_to_the_workspace() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let root = canonical(ws.root());
+    std::fs::remove_file(ws.root().join("t.basil.json")).expect("removing t.basil.json");
+    with_hooks(&ws, "");
+    let (status, stderr, _ws) = ws.start(&["run-one"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let summary = summary_lines(&stderr);
+    assert_eq!(summary[0], "── Other errors from Bazel ──", "{stderr}");
+    assert!(
+        summary[1].starts_with("ERROR: no such target '//:t': t.basil.json: "),
+        "{stderr}"
+    );
+    let absolute = format!("{}/", root.display());
+    assert!(!summary.iter().any(|l| l.contains(&absolute)), "{stderr}");
+    assert!(
+        summary[summary.len() - 1].starts_with("Bazel's raw log: "),
+        "{stderr}"
+    );
+}
+
 /// `run.status()` raises a console hook's error.
 #[test]
 fn a_ctx_bazel_run_status_raises_its_hook_error() {
