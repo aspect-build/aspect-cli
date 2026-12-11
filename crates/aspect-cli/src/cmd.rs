@@ -1510,7 +1510,16 @@ fn recognized_flags(cmd: &Command) -> impl Iterator<Item = &ClapArg> {
 /// The span is what both scans advance by: a declared flag's value must never be
 /// examined as a flag of its own (`--coverage-tool genhtml`) or mistaken for a
 /// command name (`--task:name build build`).
-fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
+///
+/// `next` is the token after the flag. A flag whose value is optional and may
+/// be a separate token (`args.boolean_list`: `--flags false`) takes it the way
+/// Clap does, when it is not hyphen-led. Passing `None` never takes it.
+fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>, next: Option<&str>) -> Option<usize> {
+    let takes_next = |arg: &ClapArg| {
+        takes_separate_value(arg)
+            || (takes_optional_separate_value(arg)
+                && next.is_some_and(|next| !next.starts_with('-')))
+    };
     match flag {
         Flag::Long { name, has_value } => {
             let arg = declared.iter().copied().find(|arg| {
@@ -1519,9 +1528,9 @@ fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
                         .get_all_aliases()
                         .is_some_and(|aliases| aliases.contains(name))
             })?;
-            Some(1 + usize::from(!has_value && takes_separate_value(arg)))
+            Some(1 + usize::from(!has_value && takes_next(arg)))
         }
-        Flag::Short(shorts) => short_span(declared, shorts),
+        Flag::Short(shorts) => short_span(declared, shorts, takes_next),
     }
 }
 
@@ -1532,7 +1541,13 @@ fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
 /// the whole of it is: `-vv` is two declared `-v`, while `-vx` is neither a
 /// cluster nor a value and must be treated as unknown. The first character that
 /// takes a value ends the walk — the rest of the token is that value.
-fn short_span(declared: &[&ClapArg], shorts: &str) -> Option<usize> {
+/// `takes_next` says whether a short whose value is not attached takes the
+/// token after it.
+fn short_span(
+    declared: &[&ClapArg],
+    shorts: &str,
+    takes_next: impl Fn(&ClapArg) -> bool,
+) -> Option<usize> {
     for (offset, c) in shorts.char_indices() {
         let arg = declared.iter().copied().find(|arg| {
             arg.get_short() == Some(c)
@@ -1540,9 +1555,9 @@ fn short_span(declared: &[&ClapArg], shorts: &str) -> Option<usize> {
                     .get_all_short_aliases()
                     .is_some_and(|aliases| aliases.contains(&c))
         })?;
-        if takes_separate_value(arg) {
+        if takes_separate_value(arg) || takes_optional_separate_value(arg) {
             let value_attached = offset + c.len_utf8() < shorts.len();
-            return Some(if value_attached { 1 } else { 2 });
+            return Some(1 + usize::from(!value_attached && takes_next(arg)));
         }
     }
     Some(1)
@@ -1560,6 +1575,15 @@ fn takes_separate_value(arg: &ClapArg) -> bool {
         // take one, none for the flag-shaped actions.
         None => matches!(arg.get_action(), ArgAction::Set | ArgAction::Append),
     }
+}
+
+/// Whether this arg's value is optional and, when given, may be the next argv
+/// token (`num_args(0..=1)` without `require_equals`).
+fn takes_optional_separate_value(arg: &ClapArg) -> bool {
+    !arg.is_require_equals_set()
+        && arg
+            .get_num_args()
+            .is_some_and(|range| range.min_values() == 0 && range.max_values() >= 1)
 }
 
 /// The `tasks` index a task command carries in its hidden id arg — the same
@@ -1702,7 +1726,7 @@ fn select_command<'c>(root: &'c Command, tokens: &[Option<&str>]) -> Option<Sele
             break;
         }
         if let Some(flag) = parse_flag(token) {
-            let span = declared_span(&anywhere, &flag);
+            let span = declared_span(&anywhere, &flag, None);
             after_unrecognized_flag = span.is_none();
             index += span.unwrap_or(1);
             continue;
@@ -1772,7 +1796,7 @@ impl Selection<'_> {
             .expect("a selection always names at least the task command")
     }
 
-    /// Walk one slot, stopping at `--`, and say which argv indices to route.
+    /// Walk one slot, stopping at `--`, and sort its tokens into a [`Routing`].
     ///
     /// The slot decides both halves at once — which tokens are in range, and
     /// which declared flags they are judged against — so the two cannot be
@@ -1808,6 +1832,7 @@ impl Selection<'_> {
                 continue;
             };
             if token == "--" {
+                routing.bare.extend(index + 1..range.end);
                 break;
             }
             let Some(flag) = parse_flag(token) else {
@@ -1815,7 +1840,9 @@ impl Selection<'_> {
                 index += 1;
                 continue;
             };
-            if let Some(span) = declared_span(declared, &flag) {
+            if let Some(span) =
+                declared_span(declared, &flag, tokens.get(index + 1).copied().flatten())
+            {
                 index += span;
                 continue;
             }
@@ -1850,8 +1877,9 @@ impl Selection<'_> {
 struct Routing {
     /// The indices to route: unrecognized flags and the values they take.
     routed: Vec<usize>,
-    /// The tokens that are neither flags nor a flag's value, in order. After
-    /// the task name these are what Clap reads as positionals.
+    /// The tokens that are neither flags nor a flag's value, in order, and
+    /// every token past `--`. After the task name these are what Clap reads as
+    /// positionals.
     bare: Vec<usize>,
     /// Tokens in one of this CLI's namespaces typed as the separate value of a
     /// listed value flag (`--test_arg --workflows:x`). The flag does not take
@@ -1877,8 +1905,8 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// rewritten in place, since a wrapped tool's flags are order-sensitive.
     /// The one exception is a flag typed between two positionals
     /// (`aspect build //a --keep_going //b`): Clap reads a positional's values
-    /// as one run, so it moves to just before the first of them, still in
-    /// order with the rest of the bucket.
+    /// as one run, even across `--`, so it moves to just before the first
+    /// positional, still in order with the rest of the bucket.
     /// "Before" spans the whole command path, so with a grouped task
     /// (`aspect --a cache --b diff`) both `--a` and `--b` are pre-command. A
     /// `--` ends routing on both sides: past it every token is a value.
@@ -1974,7 +2002,6 @@ impl<'a, 'v> Cmd<'a, 'v> {
         err: clap::Error,
     ) -> clap::Error {
         use clap::error::{ContextKind, ContextValue, ErrorKind};
-        use std::fmt::Write as _;
 
         if err.kind() != ErrorKind::UnknownArgument {
             return err;
@@ -2021,19 +2048,12 @@ impl<'a, 'v> Cmd<'a, 'v> {
             styles.get_invalid(),
             styles.get_literal(),
         );
-        let mut msg = format!(
+        let msg = format!(
             "unexpected argument '{invalid}{value}{invalid:#}' found\n\n  \
              {valid}tip:{valid:#} to pass it as the value of '{literal}{flag}{literal:#}', \
              write '{valid}{flag}={value}{valid:#}'"
         );
-        if let Some(ContextValue::StyledStr(usage)) = err.get(ContextKind::Usage) {
-            let _ = write!(msg, "\n\n{}", usage.ansi());
-        }
-        let _ = writeln!(
-            msg,
-            "\n\nFor more information, try '{literal}--help{literal:#}'."
-        );
-        clap::Error::raw(ErrorKind::UnknownArgument, msg).with_cmd(root)
+        with_usage_and_help(ErrorKind::UnknownArgument, msg, &err, root)
     }
 }
 
@@ -4061,11 +4081,7 @@ pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Err
         return err;
     };
     let styles = cmd.get_styles();
-    let (valid, invalid, literal) = (
-        styles.get_valid(),
-        styles.get_invalid(),
-        styles.get_literal(),
-    );
+    let (valid, invalid) = (styles.get_valid(), styles.get_invalid());
     let quoted = |s: &str| format!("'{valid}{s}{valid:#}'");
     let mut msg = format!("unrecognized command '{invalid}{name}{invalid:#}'");
     let similar = match err.get(ContextKind::SuggestedSubcommand) {
@@ -4094,14 +4110,29 @@ pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Err
             let _ = write!(msg, "\n  {valid}tip:{valid:#} {}", tip.ansi());
         }
     }
+    with_usage_and_help(ErrorKind::InvalidSubcommand, msg, &err, cmd)
+}
+
+/// A reworded Clap error: `msg`, then `err`'s usage and the `--help` pointer
+/// Clap ends its own errors with.
+fn with_usage_and_help(
+    kind: clap::error::ErrorKind,
+    mut msg: String,
+    err: &clap::Error,
+    cmd: &Command,
+) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+    use std::fmt::Write as _;
+
     if let Some(ContextValue::StyledStr(usage)) = err.get(ContextKind::Usage) {
         let _ = write!(msg, "\n\n{}", usage.ansi());
     }
+    let literal = cmd.get_styles().get_literal();
     let _ = writeln!(
         msg,
         "\n\nFor more information, try '{literal}--help{literal:#}'."
     );
-    clap::Error::raw(ErrorKind::InvalidSubcommand, msg).with_cmd(cmd)
+    clap::Error::raw(kind, msg).with_cmd(cmd)
 }
 
 /// Warn that a task has no `summary`, which will become required.
@@ -8485,7 +8516,7 @@ mod tests {
                 &task,
                 &[
                     "aspect", "build", "--stamp", "//a", "--jobs", "8", "//b", "-c", "opt", "//c",
-                    "--x", "--", "--y"
+                    "--x"
                 ]
             ),
             [
@@ -8499,11 +8530,86 @@ mod tests {
                 "//a",
                 "//b",
                 "//c",
-                "--bazel-passthrough-flags=--x",
-                "--",
-                "--y"
+                "--bazel-passthrough-flags=--x"
             ]
         );
+    }
+
+    /// The run of positionals continues past `--`, so a flag typed before it
+    /// still moves out of the run (`//... --keep_going -- -//foo/...`).
+    #[test]
+    fn lifts_a_flag_typed_between_a_positional_and_dash_dash() {
+        let task = routing_task("build", &[]);
+        let argv = [
+            "aspect",
+            "build",
+            "//...",
+            "--keep_going",
+            "--",
+            "-//foo/...",
+        ];
+        assert_eq!(
+            route(&task, &argv),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--keep_going",
+                "//...",
+                "--",
+                "-//foo/..."
+            ]
+        );
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("the flag before `--` parses");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "targets"),
+            ["//...", "-//foo/..."]
+        );
+    }
+
+    /// A declared flag whose value is optional takes the next token the way
+    /// Clap does (`--flags false`), so that value is not a positional and a
+    /// flag typed after it stays put.
+    #[test]
+    fn a_declared_optional_value_is_not_a_positional() {
+        let mut args: SmallMap<String, Arg> = SmallMap::new();
+        args.insert("targets".to_owned(), arg_positional());
+        args.insert(
+            "flags".to_owned(),
+            Arg::BooleanList {
+                required: false,
+                default: vec![],
+                short: None,
+                long: None,
+                description: None,
+                config_only: false,
+            },
+        );
+        args.insert(
+            "bazel_passthrough_flags".to_owned(),
+            arg_passthrough(PassthroughPosition::PostCommand),
+        );
+        let task = stub_task("build", &[], args);
+        let argv = ["aspect", "build", "--flags", "false", "--x", "//a"];
+        assert_eq!(
+            route(&task, &argv),
+            [
+                "aspect",
+                "build",
+                "--flags",
+                "false",
+                "--bazel-passthrough-flags=--x",
+                "//a"
+            ]
+        );
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("parses");
+        let dispatch = cmd.dispatch(matches.clone()).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(&task, heap);
+            assert_eq!(merged.get("flags").expect("present").to_repr(), "[False]");
+        });
+        assert_eq!(resolved_list(&cmd, &task, matches, "targets"), ["//a"]);
     }
 
     /// Parse `argv` for `task` the way `main` does, routing first.
@@ -8611,7 +8717,8 @@ mod tests {
 
         let task = task_with_maximum(2);
         let (_, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--zz", "b", "c"]);
-        assert!(parsed.is_err(), "three values exceed a maximum of two");
+        let err = parsed.expect_err("three values exceed a maximum of two");
+        assert_eq!(err.kind(), clap::error::ErrorKind::TooManyValues, "{err}");
     }
 
     /// A token in one of this CLI's namespaces typed as a forwarded value
