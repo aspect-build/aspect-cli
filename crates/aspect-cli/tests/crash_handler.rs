@@ -98,11 +98,13 @@ fn stack_overflow_on_spawned_thread_is_reported() {
     );
 }
 
-/// The static offset of the crash pc, from its `<runtime> (+<static offset>)`
-/// line.
-fn crash_pc_offset(stderr: &str) -> Option<&str> {
-    let line = stderr.lines().find(|l| l.starts_with("crash pc: "))?;
-    Some(line.split_once(" (+")?.1.strip_suffix(')')?)
+/// The crash pc's runtime address and static offset, from its
+/// `crash pc: <runtime> (+<static offset>)` line. `None` when the line has no
+/// offset, as for an unknown (0) pc.
+fn crash_pc(stderr: &str) -> Option<(&str, &str)> {
+    let line = stderr.lines().find_map(|l| l.strip_prefix("crash pc: "))?;
+    let (runtime, offset) = line.split_once(" (+")?;
+    Some((runtime, offset.strip_suffix(')')?))
 }
 
 /// The crash pc must be read from the signal context, and its offset must be
@@ -115,14 +117,14 @@ fn crash_pc_offset_is_the_same_in_every_run() {
     let second = run_with_trigger("segv", &[]);
     let first = String::from_utf8_lossy(&first.stderr);
     let second = String::from_utf8_lossy(&second.stderr);
-    let offset = crash_pc_offset(&first);
+    let pc = crash_pc(&first);
     assert!(
-        offset.is_some_and(|o| o != "0x0"),
+        pc.is_some_and(|(runtime, _)| runtime != "0x0"),
         "crash pc was not read from the signal context: {first}"
     );
     assert_eq!(
-        offset,
-        crash_pc_offset(&second),
+        pc.map(|(_, offset)| offset),
+        crash_pc(&second).map(|(_, offset)| offset),
         "crash pc offsets differ between runs:\n{first}\n---\n{second}"
     );
 }

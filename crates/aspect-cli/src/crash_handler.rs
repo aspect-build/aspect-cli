@@ -157,7 +157,7 @@ mod unix {
             return;
         }
         let _ = CRASH_LOG_PATH.set(crash_log_path_from_env());
-        LOAD_BIAS.store(load_bias(), Ordering::Relaxed);
+        LOAD_BIAS.store(load_bias(), Ordering::Release);
         let f: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) = handler;
         for &(sig, _) in FATAL_SIGNALS {
             // SAFETY: standard sigaction registration; `sa` is fully
@@ -374,9 +374,12 @@ mod unix {
     /// Write a runtime code address to `fd` as `<abs> (+<offset>)`, where
     /// `offset` is `abs - bias` — the static offset that resolves against the
     /// on-disk binary regardless of ASLR. When `bias` is 0 the offset equals
-    /// `abs`.
+    /// `abs`. An `abs` of 0 means unknown and prints as `0x0` alone.
     fn write_addr(fd: libc::c_int, abs: usize, bias: usize) {
         write_hex(fd, abs);
+        if abs == 0 {
+            return;
+        }
         write_fd(fd, b" (+");
         write_hex(fd, abs.wrapping_sub(bias));
         write_fd(fd, b")");
@@ -430,12 +433,14 @@ mod unix {
         write_fd(
             fd,
             b"\ncode addresses print as `<runtime> (+<static offset>)`; resolve the \
-              static offset against this binary:\n  ",
+              static offset against this binary with its symbols:\n  ",
         );
         write_fd(fd, RESOLVE_COMMAND);
         write_fd(
             fd,
-            b".\ncrash pc is the fault site; the frames below may be truncated to the \
+            b".\nrelease binaries are stripped: reproduce the crash with \
+              ASPECT_DEBUG_CLI=1 and resolve against that debug-variant binary.\n\
+              crash pc is the fault site; the frames below may be truncated to the \
               handler frame on static-musl builds:\n",
         );
         write_raw_backtrace(fd, bias);
@@ -559,7 +564,7 @@ mod unix {
         axl_runtime::engine::restore_terminal_after_crash();
         write_marker(libc::STDERR_FILENO, sig);
 
-        let bias = LOAD_BIAS.load(Ordering::Relaxed);
+        let bias = LOAD_BIAS.load(Ordering::Acquire);
 
         // Complete and sync the durable copy before the first byte reaches
         // stderr: if that write blocks forever, the file still holds the whole
