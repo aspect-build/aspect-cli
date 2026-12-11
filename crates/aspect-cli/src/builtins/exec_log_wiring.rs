@@ -12,7 +12,7 @@
 //! ones where a missing handle hides: a hook watching `aspect delivery` hears
 //! about three invocations, and a per-file rule is satisfied by the first. A
 //! spawn that deliberately carries no handle is named in `DEVIATIONS`, which
-//! records that file's whole shape — spawn sites, handles, pumps — beside the
+//! records that file's whole shape (spawn sites, handles, pumps) beside the
 //! reason.
 //! `sites` and `opens` are asserted for every row, so a stale entry fails rather
 //! than lingering; `pumps` is only reached when the file opens a handle at all,
