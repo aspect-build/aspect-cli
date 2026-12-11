@@ -204,6 +204,35 @@ fn an_intercepting_processor_drains_without_a_build_event_consumer() {
     assert_answered(&stderr, &seen);
 }
 
+/// An `intercept` stage with no hook to answer it is a config mistake: the
+/// task ends on its message, with no traceback through the builtin AXL that
+/// started Bazel.
+#[test]
+fn an_intercept_with_no_hook_fails_without_a_traceback() {
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].output_stages.append(bazel.output.intercept({"x": "password"}))
+"#
+        .to_string()
+    });
+    let out = aspect(dir.path(), "build")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "an `intercept` stage holds lines for the `BazelTrait.output_intercept` hooks"
+        ),
+        "{stderr}"
+    );
+    for absent in ["error: error:", "Traceback", "invocation.axl"] {
+        assert!(!stderr.contains(absent), "{absent:?} in:\n{stderr}");
+    }
+}
+
 /// `aspect build` in a fresh workspace with basil's `console_noise`
 /// scenario, `args` and `env`; its stderr.
 fn noisy_build(args: &[&str], env: &[(&str, &str)]) -> (tempfile::TempDir, String) {

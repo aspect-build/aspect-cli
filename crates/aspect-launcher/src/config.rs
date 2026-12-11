@@ -300,8 +300,14 @@ fn parse_source(expr: &AstExpr) -> Result<ToolSource> {
 
 /// Parse the content of a version.axl file into an AspectLauncherConfig.
 fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
-    let ast = AstModule::parse("version.axl", content.to_owned(), &Dialect::Standard)
-        .map_err(|e| miette!("failed to parse version.axl: {}", e))?;
+    let ast =
+        AstModule::parse("version.axl", content.to_owned(), &Dialect::Standard).map_err(|e| {
+            let e = e.to_string();
+            miette!(
+                "failed to parse version.axl: {}",
+                e.trim_start_matches("error: ")
+            )
+        })?;
 
     let root = ast.statement();
 
@@ -404,6 +410,15 @@ pub fn load_config(path: &PathBuf) -> Result<AspectLauncherConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parse_error_has_no_inner_error_prefix() {
+        let err = parse_version_axl("version(").unwrap_err().to_string();
+        assert!(
+            err.starts_with("failed to parse version.axl: Parse error:"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn test_parse_version_with_pinned_version_and_github_source() {

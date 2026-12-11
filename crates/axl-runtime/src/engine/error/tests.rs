@@ -172,6 +172,29 @@ fn fail_raises_the_error_with_its_type_name() {
 }
 
 #[test]
+fn fail_raises_a_plain_error_with_one_error_prefix() {
+    for code in [
+        r#"fail(error("no ack"))"#,
+        r#"err, _ = __test_future(error = "no ack").catch().block()
+fail(err)"#,
+    ] {
+        let msg = err(code);
+        assert!(msg.contains("error: no ack"), "{msg}");
+        assert!(!msg.contains("error: error:"), "{msg}");
+        assert!(msg.contains("Traceback"), "{msg}");
+    }
+}
+
+/// With no message, a plain error still ends on an `error: ` line, which is
+/// what a task's history records as its error rather than the traceback.
+#[test]
+fn fail_raises_a_plain_error_with_no_message_on_an_error_line() {
+    let msg = err(r#"fail(error(""))"#);
+    let line = crate::engine::task_record::error_line(&msg);
+    assert!(!line.contains("Traceback"), "{line:?} from {msg}");
+}
+
+#[test]
 fn catch_passes_success_through_as_the_value() {
     ok(r#"
 err, value = __test_future(value = "hello").catch().block()

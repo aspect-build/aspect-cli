@@ -2106,7 +2106,8 @@ Test = task(implementation = _impl)
     }
 
     /// Lines held for hooks nobody registered would each wait out their
-    /// timeout, so the build is refused.
+    /// timeout, so the build is refused: a `TaskExit`, which ends the task
+    /// with exit 1 and no traceback.
     #[test]
     fn an_intercept_stage_needs_hooks() {
         for script in [
@@ -2123,14 +2124,13 @@ Test = task(implementation = _impl)
                 "    ctx.bazel.build(flags = [\"--scenario=success\"], output = {})\n    return 0",
                 script.1
             );
-            let err = if script.0 {
+            let exit = if script.0 {
                 run_with_trait("", &body)
             } else {
                 run(&body)
             }
-            .expect_err("the build must be refused")
-            .to_string();
-            assert!(err.contains("`BazelTrait.output_intercept` hooks"), "{err}");
+            .expect("a refusal ends the task rather than raising");
+            assert_eq!(exit, Some(1), "the build must be refused");
         }
     }
 
