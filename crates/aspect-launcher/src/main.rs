@@ -190,9 +190,9 @@ async fn _download_into_cache(
     save_response(cache_entry, response, download_msg).await
 }
 
-/// How long a temporary download file may go unmodified before
-/// [`save_response`] takes it for the leftover of a killed launcher and
-/// removes it. A download in progress writes its file on every chunk.
+/// How far a temporary download file's modification time may be from now
+/// before [`save_response`] takes it for the leftover of a killed launcher
+/// and removes it. A download in progress writes its file on every chunk.
 const STALE_DOWNLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Stream `response`'s body into the cache at `cache_entry`.
@@ -203,8 +203,8 @@ const STALE_DOWNLOAD_AGE: std::time::Duration = std::time::Duration::from_secs(6
 /// other's file. The finished file is closed, then renamed over
 /// `cache_entry`, which replaces an entry another download put there in the
 /// meantime. A download that fails removes its temporary file; one whose
-/// process is killed leaves it, for a later download to remove once it is
-/// [`STALE_DOWNLOAD_AGE`] old ([`remove_stale_downloads`]).
+/// process is killed leaves it, for a later download of any entry of the
+/// same tool to remove once it is stale ([`remove_stale_downloads`]).
 async fn save_response(
     cache_entry: &PathBuf,
     response: reqwest::Response,
@@ -220,7 +220,9 @@ async fn save_response(
     let prefix = format!(".{name}.");
     const SUFFIX: &str = ".tmp";
     let legacy = format!("{name}{SUFFIX}");
-    remove_stale_downloads(dir, &prefix, SUFFIX, &legacy, STALE_DOWNLOAD_AGE);
+    if let Some(tool_dir) = dir.parent() {
+        remove_stale_downloads(tool_dir, &prefix, SUFFIX, &legacy, STALE_DOWNLOAD_AGE);
+    }
     let tmp_file = tempfile::Builder::new()
         .prefix(&prefix)
         .suffix(SUFFIX)
@@ -238,38 +240,58 @@ async fn save_response(
     Ok(())
 }
 
-/// Remove the files in `dir` named `<prefix>*<suffix>`, or exactly
-/// `legacy`, that were last modified more than `max_age` ago. `legacy` is the
-/// one temporary name older launchers gave every download of an entry, which
-/// one killed mid-download leaves. Best effort: a file that can't be read or
-/// removed is left.
+/// Remove the stale temporary download files of every entry of a tool.
+///
+/// `tool_dir` holds one folder per entry of the tool. In each of those
+/// folders that is a real directory (a symlink is not followed), this
+/// removes the regular files named `<prefix>*<suffix>`, or exactly `legacy`,
+/// whose modification time is more than `max_age` before now, or after it
+/// (a clock that was wrong). No entry has such a name. `legacy` is the one
+/// temporary name older launchers gave every download of an entry, which
+/// one killed mid-download leaves. Sweeping every entry's folder, not just
+/// the one being downloaded, lets the download of a later version clean up
+/// after an interrupted one whose entry is now always a cache hit. Best
+/// effort: anything that can't be read or removed is left.
 fn remove_stale_downloads(
-    dir: &std::path::Path,
+    tool_dir: &std::path::Path,
     prefix: &str,
     suffix: &str,
     legacy: &str,
     max_age: std::time::Duration,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entry_dirs) = fs::read_dir(tool_dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        if !(file_name == legacy || (file_name.starts_with(prefix) && file_name.ends_with(suffix)))
-        {
+    let now = std::time::SystemTime::now();
+    for entry_dir in entry_dirs.flatten() {
+        if !entry_dir.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let stale = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > max_age);
-        if stale {
-            let _ = fs::remove_file(entry.path());
+        let Ok(files) = fs::read_dir(entry_dir.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let file_name = file.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            let is_download = file_name == legacy
+                || (file_name.starts_with(prefix) && file_name.ends_with(suffix));
+            if !is_download || !file.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let stale = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| {
+                    let distance = now
+                        .duration_since(modified)
+                        .unwrap_or_else(|future| future.duration());
+                    distance > max_age
+                });
+            if stale {
+                let _ = fs::remove_file(file.path());
+            }
         }
     }
 }
@@ -1990,10 +2012,25 @@ mod tests {
         assert_valid_entry(&dest);
     }
 
-    /// A download removes the temporary files killed downloads left next to
-    /// the entry once they are stale, its own kind and the one name older
-    /// launchers used alike, and keeps the fresh ones, which may belong to
-    /// downloads still running.
+    /// Set `path`'s modification time to `offset` from now, earlier when
+    /// `ago`.
+    fn set_mtime(path: &std::path::Path, offset: std::time::Duration, ago: bool) {
+        let now = std::time::SystemTime::now();
+        let time = if ago { now - offset } else { now + offset };
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// A download removes the temporary files killed downloads left in the
+    /// folder of any entry of the same tool once they are stale, its own
+    /// kind and the one name older launchers used alike, whether their time
+    /// is long past or far in the future. It keeps fresh ones, which may
+    /// belong to downloads still running, and leaves entries, other files,
+    /// and folders reached through a symlink alone.
     #[tokio::test]
     async fn test_download_removes_stale_temporary_files() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2002,25 +2039,35 @@ mod tests {
             listener.local_addr().unwrap().port()
         );
         serve(listener, vec![]);
-        let cache = make_cache(&tmp_cache_dir("stale-tmp"));
+        let root = tmp_cache_dir("stale-tmp");
+        let cache = make_cache(&root);
         let dest = cache.tool_path("aspect-cli", &url);
         let dir = dest.parent().unwrap();
-        fs::create_dir_all(dir).unwrap();
-        let stale = dir.join(".aspect-cli.stale1.tmp");
-        let fresh = dir.join(".aspect-cli.fresh1.tmp");
-        let unrelated = dir.join(".other.stale2.tmp");
-        let legacy = dir.join("aspect-cli.tmp");
-        let two_hours_ago = std::time::SystemTime::now() - 2 * STALE_DOWNLOAD_AGE;
-        for path in [&stale, &fresh, &unrelated, &legacy] {
-            fs::write(path, b"partial").unwrap();
+        let sibling = dir.parent().unwrap().join("other-version");
+        let outside = root.join("outside");
+        for d in [dir, &sibling, &outside] {
+            fs::create_dir_all(d).unwrap();
         }
-        for path in [&stale, &unrelated, &legacy] {
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(two_hours_ago)
-                .unwrap();
+        std::os::unix::fs::symlink(&outside, dir.parent().unwrap().join("linked")).unwrap();
+        let hour = STALE_DOWNLOAD_AGE;
+        let minute = std::time::Duration::from_secs(60);
+        let removed = [
+            (dir.join(".aspect-cli.stale1.tmp"), 2 * hour, true),
+            (dir.join("aspect-cli.tmp"), 2 * hour, true),
+            (dir.join(".aspect-cli.future1.tmp"), 2 * hour, false),
+            (sibling.join(".aspect-cli.stale2.tmp"), 2 * hour, true),
+        ];
+        let kept = [
+            (dir.join(".aspect-cli.fresh1.tmp"), minute, true),
+            (dir.join(".aspect-cli.soon1.tmp"), minute, false),
+            (dir.join(".other.stale3.tmp"), 2 * hour, true),
+            (sibling.join("aspect-cli.tmp"), minute, true),
+            (sibling.join("aspect-cli"), 2 * hour, true),
+            (outside.join(".aspect-cli.stale4.tmp"), 2 * hour, true),
+        ];
+        for (path, offset, ago) in removed.iter().chain(&kept) {
+            fs::write(path, b"partial").unwrap();
+            set_mtime(path, *offset, *ago);
         }
         let client = HttpSourceClient::from_builder(Client::builder().no_proxy()).unwrap();
         let got = http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
@@ -2028,18 +2075,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fs::read(&got).unwrap(), b"bin");
-        let mut left = leftovers(&dest);
-        left.sort();
-        assert_eq!(left, [".aspect-cli.fresh1.tmp", ".other.stale2.tmp"]);
-
-        // A fresh legacy file may belong to an older launcher still running.
-        fs::write(&legacy, b"partial").unwrap();
-        fs::remove_file(&got).unwrap();
-        http_fetch(&client, &cache, "aspect-cli", &url, &HttpHeaders::default())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(legacy.exists());
+        for (path, ..) in &removed {
+            assert!(!path.exists(), "{} was kept", path.display());
+        }
+        for (path, ..) in &kept {
+            assert!(path.exists(), "{} was removed", path.display());
+        }
     }
 
     #[test]
