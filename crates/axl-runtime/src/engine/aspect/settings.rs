@@ -206,9 +206,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
     /// skips it) where they apply. What is wrong with a `config.json` is
     /// warned about once a run. A list key's sources are the `config.json`
-    /// files' alone. The repository's file is left
-    /// out when it is the user's own (from the home directory, outside any
-    /// repository). Fails on an unknown key.
+    /// files' alone. The repository's file is the one its readers read
+    /// (`crate::config_json::repo_path`). Fails on an unknown key.
     fn sources<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,

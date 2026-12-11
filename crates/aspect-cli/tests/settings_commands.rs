@@ -1007,6 +1007,42 @@ fn repo_never_names_the_home_directorys_file() {
     }
 }
 
+/// A repository whose `.aspect` is a symbolic link to `~/.aspect` has the
+/// user's file as its own: `show` reads it once, as the user's.
+#[cfg(unix)]
+#[test]
+fn a_repository_linked_to_the_users_file_reads_it_once() {
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(home.join(".aspect")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("MODULE.aspect"), "").unwrap();
+    std::os::unix::fs::symlink(home.join(".aspect"), work.join(".aspect")).unwrap();
+    std::fs::write(
+        home.join(".aspect/config.json"),
+        r#"{"settings": {"tips": {"silence": ["mine"]}}}"#,
+    )
+    .unwrap();
+    let output = run_in(
+        &work,
+        &home,
+        &dir.path().join("cache"),
+        &["settings", "show", "--output=json"],
+        &[],
+    );
+    ok(&output, "settings show");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["repo_config_path"], Value::Null, "{doc}");
+    let kinds: Vec<&str> = entry(&doc, "tips.silence")["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["user_config"]);
+}
+
 /// `show` gives each setting's value and every source that sets it, highest
 /// first: a flag, the environment, the `config.json` files, a `config.axl`
 /// and the default.

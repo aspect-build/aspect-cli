@@ -10,7 +10,7 @@
 //! the one process that resolves nothing at startup: the `aspect get` credential
 //! helper, which Bazel spawns as a bare subprocess.
 //!
-//! Also whether a directory is a home ([`is_home`]), whose
+//! Also whether a directory is a home ([`Homes`], [`is_env_home`]), whose
 //! `.aspect/config.json` is a user's own, never a repository's.
 //!
 //! Synchronous on purpose: these are a handful of `stat`s up a path (and, for
@@ -63,6 +63,7 @@ pub fn find_aspect_root_with_home(start: &Path, home: Option<&Path>) -> Option<P
 /// links resolved, since a path walked up from the current directory spells
 /// it physically: an ancestor that is either is home. Mirrored in the
 /// launcher's `config.rs`, whose root finding must agree.
+#[derive(Clone)]
 struct HomeDir {
     given: Option<PathBuf>,
     resolved: Option<PathBuf>,
@@ -81,55 +82,84 @@ impl HomeDir {
     }
 }
 
-/// Whether `dir` is a home directory: `$HOME` ([`is_env_home`]), or the
-/// account's own ([`is_account_home`]), which differs when `$HOME` is set
-/// elsewhere. A home's `.aspect/config.json` is a user's own file, never a
-/// repository's, whatever root is found there.
-pub fn is_home(dir: &Path) -> bool {
-    is_env_home(dir) || is_account_home(dir)
-}
-
 /// Whether `dir` is `$HOME`, as given or with its symbolic links resolved
 /// ([`HomeDir`]).
 pub fn is_env_home(dir: &Path) -> bool {
     HomeDir::of(dirs::home_dir().as_deref()).is(dir)
 }
 
-/// Whether `dir` is the account's home directory from the password database,
-/// as given or with its symbolic links resolved. Looked up once a process:
-/// the first lookup can wait on a directory service for milliseconds.
-pub fn is_account_home(dir: &Path) -> bool {
-    static ACCOUNT: std::sync::OnceLock<HomeDir> = std::sync::OnceLock::new();
-    ACCOUNT
-        .get_or_init(|| HomeDir::of(account_home().as_deref()))
-        .is(dir)
+/// The home directories: `$HOME`, and the account's own from the password
+/// database, which differs when `$HOME` is set elsewhere. Each is matched as
+/// given or with its symbolic links resolved ([`HomeDir`]). A home's
+/// `.aspect/config.json` is a user's own file, never a repository's,
+/// whatever root is found there.
+#[derive(Clone)]
+pub struct Homes {
+    env: HomeDir,
+    account: HomeDir,
+}
+
+impl Homes {
+    /// The process's: `$HOME` as it is now, and the account's home, looked
+    /// up once a process, as the first lookup can wait on a directory
+    /// service for milliseconds. Where the lookup fails (no entry for the
+    /// user), only `$HOME` is a home.
+    pub fn of_process() -> Homes {
+        static ACCOUNT: std::sync::OnceLock<HomeDir> = std::sync::OnceLock::new();
+        Homes {
+            env: HomeDir::of(dirs::home_dir().as_deref()),
+            account: ACCOUNT
+                .get_or_init(|| HomeDir::of(account_home().as_deref()))
+                .clone(),
+        }
+    }
+
+    /// `env` as `$HOME` and `account` as the account's home.
+    pub fn of(env: Option<&Path>, account: Option<&Path>) -> Homes {
+        Homes {
+            env: HomeDir::of(env),
+            account: HomeDir::of(account),
+        }
+    }
+
+    /// Whether `dir` is either home.
+    pub fn is(&self, dir: &Path) -> bool {
+        self.env.is(dir) || self.account.is(dir)
+    }
 }
 
 /// The current user's home directory from the password database, whatever
-/// `$HOME` says.
+/// `$HOME` says; `None` where the lookup fails.
 #[cfg(unix)]
 fn account_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    // SAFETY: an all-zero `passwd` is a valid value for `getpwuid_r` to fill.
-    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut found = std::ptr::null_mut();
-    // SAFETY: every pointer is to a live local, and `buf.len()` is its size.
-    let status = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            &mut entry,
-            buf.as_mut_ptr(),
-            buf.len(),
-            &mut found,
-        )
-    };
-    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
-        return None;
+    let mut size = 16 * 1024;
+    loop {
+        let mut buf = vec![0 as libc::c_char; size];
+        // SAFETY: an all-zero `passwd` is a valid value for `getpwuid_r` to fill.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: every pointer is to a live local, and `buf.len()` is its size.
+        let status = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut entry,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        if status == libc::ERANGE && size < 1024 * 1024 {
+            size *= 4;
+            continue;
+        }
+        if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: `pw_dir` points into `buf`, NUL-terminated by `getpwuid_r`.
+        let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+        return Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())));
     }
-    // SAFETY: `pw_dir` points into `buf`, NUL-terminated by `getpwuid_r`.
-    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
 #[cfg(not(unix))]
@@ -333,19 +363,30 @@ mod tests {
         }
     }
 
-    /// The account's home is a home whatever `$HOME` says, and neither a
-    /// folder under it nor another folder is. Skipped where the password
-    /// database has no entry for the test's user.
+    /// Either home is a home, and neither a folder under one nor another
+    /// folder is; the account's home is a home whatever `$HOME` says.
     #[test]
-    fn the_account_home_is_a_home() {
+    fn homes_are_env_and_account() {
+        let (_tmp, root) = setup(&[]);
+        let env = subdir(&root, "scratch");
+        let account = subdir(&root, "account");
+        let homes = Homes::of(Some(&env), Some(&account));
+        assert!(homes.is(&env));
+        assert!(homes.is(&account), "the account's home under another $HOME");
+        assert!(!homes.is(&account.join("plain")));
+        assert!(!homes.is(&root));
+        assert!(!Homes::of(None, None).is(&env));
+    }
+
+    /// The process's account home is the password database's. Skipped
+    /// where it has no entry for the test's user.
+    #[test]
+    fn the_process_account_home_is_a_home() {
         let Some(account) = account_home() else {
             return;
         };
         assert!(account.is_absolute(), "{account:?}");
-        assert!(is_account_home(&account));
-        assert!(!is_account_home(&account.join("plain")));
-        let (_tmp, root) = setup(&[]);
-        assert!(!is_account_home(&root));
+        assert!(Homes::of_process().is(&account));
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.
