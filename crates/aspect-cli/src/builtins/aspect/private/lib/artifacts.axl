@@ -33,7 +33,7 @@ load("./bazel_results.axl", "bes_get", "file_uri_to_path", "test_result_cached",
 load("./buildkite.axl", "buildkite")
 load("./ci.axl", "detect_artifacts_browse_url", "detect_ci_host")
 load("./circleci.axl", "circleci")
-load("./environment.axl", "ci_var_set", "debug", "detail", "detect_ci", "info", "warn")
+load("./environment.axl", "ci_var_set", "debug", "detail", "detect_ci", "info", "warn", "warn_once")
 load("./exit_status.axl", "exit_code_of")
 load("./github.axl", "github")
 load("./report.axl", "REPORT_ARTIFACT_KIND", "REPORT_ARTIFACT_NAME", "build_report")
@@ -427,19 +427,13 @@ def _upload_group_per_file(ctx, provider, group, entries, name):
 
 # Provider factory — pick the right strategy + auth check per CI host
 
-# Set once the missing-`buildkite-agent` warning has printed, so a run with
-# several uploads warns once.
-_BUILDKITE_AGENT_WARNED_ENV = "ASPECT_BUILDKITE_AGENT_MISSING_WARNED"
-
 def _buildkite_agent_missing(ctx) -> bool:
     """Whether `buildkite-agent` is missing from PATH, as on a docker step
     that doesn't mount it, warning the first time in this process: Buildkite
     uploads go through it."""
     if ctx.std.process.which("buildkite-agent") != None:
         return False
-    if not ctx.std.env.var(_BUILDKITE_AGENT_WARNED_ENV):
-        ctx.std.env.set_var(_BUILDKITE_AGENT_WARNED_ENV, "1")
-        warn(ctx.std, "Skipping artifact uploads: `buildkite-agent` is not on PATH.")
+    warn_once(ctx.std, "artifacts: no buildkite-agent", "Skipping artifact uploads: `buildkite-agent` is not on PATH.")
     return True
 
 def _info_skip_no_ci_host(ctx, name):

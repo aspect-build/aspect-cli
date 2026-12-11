@@ -1986,15 +1986,26 @@ def _api_host_mismatch(std):
     return ""
 
 def _bail_if_not_public_github(std, log, skip_label):
-    """True (feature should bail) when the run targets a non-github.com host
-    (`_target_host`) without the configuration it needs, or its API base
-    fails `_api_host_mismatch`, logging an actionable info() first.
+    """True (feature should bail) when `_not_public_github_notice` finds a
+    reason, logging it with `log.info` first. `skip_label` names what won't
+    happen (e.g. "Skipping check-run creation.").
+    """
+    notice = _not_public_github_notice(std, skip_label)
+    if notice:
+        log.info(std, notice)
+        return True
+    return False
+
+def _not_public_github_notice(std, skip_label):
+    """Why a feature must skip, as an actionable notice ending in
+    `skip_label`, or "" when it may go on: the run targets a non-github.com
+    host (`_target_host`) without the configuration it needs, or its API
+    base fails `_api_host_mismatch`.
 
     Every App-authenticating feature needs this gate. The Aspect App is
     github.com-only, so an Enterprise host needs both `ASPECT_GITHUB_TOKEN`
     and an API base other than api.github.com; without them every call would
-    go to the wrong host or 401. `skip_label` names what won't happen (e.g.
-    "Skipping check-run creation.").
+    go to the wrong host or 401.
     """
     env = std.env
     var, host = _target_host(std)
@@ -2005,9 +2016,9 @@ def _bail_if_not_public_github(std, log, skip_label):
         if _resolve_api_base(env) == DEFAULT_GITHUB_API:
             missing.append(_API_URL_ENV)
     if missing:
-        log.info(std, ("%s points at '%s', not github.com. GitHub Enterprise needs a token " +
-                       "for that host in %s and its API base (e.g. %s) in %s; " +
-                       "missing %s. %s") % (
+        return ("%s points at '%s', not github.com. GitHub Enterprise needs a token " +
+                "for that host in %s and its API base (e.g. %s) in %s; " +
+                "missing %s. %s") % (
             var,
             host,
             _EXPLICIT_TOKEN_ENV,
@@ -2015,13 +2026,11 @@ def _bail_if_not_public_github(std, log, skip_label):
             _API_URL_ENV,
             " and ".join(missing),
             skip_label,
-        ))
-        return True
+        )
     mismatch = _api_host_mismatch(std)
     if mismatch:
-        log.info(std, "%s; not sending a GitHub token there. %s" % (mismatch, skip_label))
-        return True
-    return False
+        return "%s; not sending a GitHub token there. %s" % (mismatch, skip_label)
+    return ""
 
 def _api_base_of_web_host(host):
     """The likely API base for an Enterprise web host, the inverse of
@@ -2683,6 +2692,7 @@ github = struct(
     resolve_api_base = _resolve_api_base,
     web_host = _web_host,
     bail_if_not_public_github = _bail_if_not_public_github,
+    not_public_github_notice = _not_public_github_notice,
     api_host_mismatch = _api_host_mismatch,
     extract_host = _extract_host,
     status_checks = struct(

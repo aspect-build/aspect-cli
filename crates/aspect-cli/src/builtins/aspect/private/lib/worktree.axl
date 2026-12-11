@@ -92,7 +92,7 @@ load("@std//hash.axl", "md5", "sha256")
 load("@std//time.axl", "time")
 load("./agent.axl", "is_running")
 load("./bazel_paths.axl", "last_used", "output_user_root")
-load("./environment.axl", "warn")
+load("./environment.axl", "warn", "warn_once")
 load("./fs_tree.axl", "remove_tree")
 load("./process_info.axl", "alive", "is_same_process", "started_at")
 load("./worktree_layout.axl", _SLOT_PREFIX = "SLOT_PREFIX")
@@ -1132,16 +1132,6 @@ def registry_path(pool_dir: str) -> str:
     this library and for anything else that reads a pool."""
     return pool_dir + "/" + _REGISTRY_NAME
 
-def _warn_once(std, about: str, message: str) -> None:
-    """`warn`, once per process for `about`. The registry is read more than
-    once per command, and the process environment is the one place a "said
-    already" can live — which every child process inherits, so a nested
-    `aspect` run says it no more than once either."""
-    said = "ASPECT_WORKTREE_WARNED_" + _digest(about)[:16]
-    if not std.env.var(said):
-        std.env.set_var(said, "1")
-        warn(std, message)
-
 def read_registry(std, pool_dir: str) -> dict:
     """The pool's registry, or an empty one. Never fails: a registry that cannot
     be parsed is a cache we can rebuild, not state worth stopping for.
@@ -1164,15 +1154,15 @@ def read_registry(std, pool_dir: str) -> dict:
     # Written by rename, so an empty file is damage as much as garbage is.
     parsed = json.try_decode(raw) if raw.strip() else None
     if parsed == None or type(parsed) != "dict" or type(parsed.get("slots")) != "dict":
-        _warn_once(std, pool_dir, "worktree registry at " + pool_dir + " is unreadable, so its slots are not listed; " +
-                                  "the next command that changes this pool rebuilds it from git, keeping every slot " +
-                                  "git still lists and forgetting the free ones")
+        warn_once(std, pool_dir, "worktree registry at " + pool_dir + " is unreadable, so its slots are not listed; " +
+                                 "the next command that changes this pool rebuilds it from git, keeping every slot " +
+                                 "git still lists and forgetting the free ones")
         return {"version": _REGISTRY_VERSION, "slots": {}, "unreadable": True}
 
     version = parsed.get("version", _REGISTRY_VERSION)
     if type(version) != "int" or version < 1:
-        _warn_once(std, pool_dir, "worktree registry at " + pool_dir + " records a version no aspect CLI writes, so " +
-                                  "it is read as unreadable; the next command that changes this pool rebuilds it from git")
+        warn_once(std, pool_dir, "worktree registry at " + pool_dir + " records a version no aspect CLI writes, so " +
+                                 "it is read as unreadable; the next command that changes this pool rebuilds it from git")
         return {"version": _REGISTRY_VERSION, "slots": {}, "unreadable": True}
     newer = version > _REGISTRY_VERSION
     if newer:
@@ -1188,7 +1178,7 @@ def read_registry(std, pool_dir: str) -> dict:
         if newer and shaped and not known:
             continue
         if not known:
-            _warn_once(
+            warn_once(
                 std,
                 pool_dir + "\0" + str(slot_id),
                 "worktree registry at " + pool_dir + " has an unusable slot entry %r; ignoring it" % slot_id,

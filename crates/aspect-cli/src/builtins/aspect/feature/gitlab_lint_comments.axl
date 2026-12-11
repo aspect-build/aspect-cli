@@ -523,6 +523,13 @@ def _gitlab_lint_impl(ctx: FeatureContext):
     def _lint_start(ctx, start: LintStartInfo):
         state["destination"] = lint_findings_destination(ctx)
         gl["ready"] = _open_mr(ctx)
+        if not gl["ready"]:
+            return
+
+        # Registered only once the MR is open: a `lint_patch` hook turns on
+        # patch production, and a `lint_report` hook the machine output.
+        lint_trait.lint_report.append(_lint_report)
+        lint_trait.lint_patch.append(_lint_patch)
 
         # Bazel-workspace-root path relative to the git repo root. SARIF/patch
         # paths are workspace-relative but GitLab MR diff paths are repo-relative;
@@ -539,8 +546,6 @@ def _gitlab_lint_impl(ctx: FeatureContext):
         )
 
     def _lint_report(ctx, filepath):
-        if not gl["ready"]:
-            return
         comments = _build_comments(ctx, filepath, run_id, ctx.task.name, destination = state["destination"])
         state["all_comments"].extend(comments)
         if "existing_markers" not in gl:
@@ -590,8 +595,6 @@ def _gitlab_lint_impl(ctx: FeatureContext):
                 debug(ctx.std, "  post error: %s" % e)
 
     lint_trait.lint_start.append(_lint_start)
-    lint_trait.lint_report.append(_lint_report)
-    lint_trait.lint_patch.append(_lint_patch)
     lint_trait.lint_end.append(_lint_end)
 
 GitlabLintComments = feature(

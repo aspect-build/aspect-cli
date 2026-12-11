@@ -6,6 +6,7 @@ records, plus host/CI detection and the shared console-output helpers. The
 Bazel flags derived from this environment live in `aspect_flags.axl`.
 """
 
+load("@std//hash.axl", "sha256")
 load("./ansi.axl", "ansi")
 
 DEFAULT_STORAGE_PATH = "/mnt/ephemeral"
@@ -171,6 +172,17 @@ def detail(std, msg):
 def warn(std, msg):
     """Print a `WARNING:` line, in `label.warning`, for non-fatal subsystem failures."""
     print(ansi.style("WARNING", ansi.WARNING_LABEL, std.io.stderr.color) + ": " + msg)
+
+def warn_once(std, about: str, msg: str) -> None:
+    """`warn`, once per process for `about`. The process environment is the
+    one place a "said already" can live, and every child process inherits
+    it, so a nested `aspect` run says it no more than once either."""
+    h = sha256()
+    h.update(about)
+    said = "ASPECT_WARNED_" + h.hexdigest()[:16]
+    if not std.env.var(said):
+        std.env.set_var(said, "1")
+        warn(std, msg)
 
 def error(std, msg):
     """Print an `ERROR:` line, in `label.error`, for recoverable errors preceding non-zero exit."""

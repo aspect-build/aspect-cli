@@ -478,13 +478,9 @@ def _github_lint_impl(ctx: FeatureContext):
     # The host gate decides here whether the lint hooks register, but its
     # notice waits for `_lint_start`: the feature loads for every task, and
     # only the lint task has comments to skip.
-    notices = []
-    if github.bail_if_not_public_github(ctx.std, struct(info = lambda _std, msg: notices.append(msg)), "Skipping PR review comments."):
-        def _notify(ctx, _start):
-            for msg in notices:
-                _LOG.info(ctx.std, msg)
-
-        lint_trait.lint_start.append(_notify)
+    notice = github.not_public_github_notice(ctx.std, "Skipping PR review comments.")
+    if notice:
+        lint_trait.lint_start.append(lambda ctx, _start: _LOG.info(ctx.std, notice))
         return
 
     # CI-run identity for cross-run cleanup (see `_ci_run_id`); "" off CI.
