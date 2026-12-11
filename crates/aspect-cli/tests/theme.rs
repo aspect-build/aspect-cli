@@ -103,14 +103,14 @@ fn theme_warnings_print_when_the_run_ends_early() {
     );
 }
 
-/// With colour forced, a bad `theme.*` value warns while the palette
-/// resolves, and a key no reader reads warns once it has: each once, and
-/// the run ends, on a terminal's environment and on CI's. Reading
-/// `config.json` asks for no theme (a reader that printed from there once
-/// waited forever on the theme it was resolving). With colour off, under
-/// `NO_COLOR` or piped, the same warnings print, plain.
+/// A bad `theme.*` value warns while the palette resolves, and a key no
+/// reader reads warns once it has: each once, and the run ends, with colour
+/// forced on a terminal's environment and on CI's, and plain with colour
+/// off, under `NO_COLOR` or piped. Reading `config.json` asks for no theme
+/// (a reader that printed from there once waited forever on the theme it was
+/// resolving).
 #[test]
-fn config_warnings_with_colour_forced_end_and_print_once() {
+fn config_warnings_end_and_print_once() {
     let config = r#"{"tui": "auto", "settings": {"theme": {"name": "drak", "appearance": "dim"}, "editor": "zed"}}"#;
     for (vars, coloured) in [
         (&[("TERM", "xterm-256color")][..], true),

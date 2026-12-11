@@ -285,7 +285,8 @@ pub fn flush_warnings() {
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
         return;
     }
-    // Both files, whether or not a reader has asked for them yet.
+    // Both files, whether or not a reader has asked for them yet, so a key
+    // no reader reads is warned of in every run.
     for path in user_path().ok().into_iter().chain(repo_path()) {
         let _ = snapshot(&path);
     }

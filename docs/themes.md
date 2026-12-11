@@ -136,7 +136,8 @@ control and bidirectional characters escaped, so none reaches the terminal.
 
 An invalid setting, role name or value is a warning naming its source (the
 file, and the key or `ctx.theme` call), and that setting or role falls back to
-the layer below, whether or not the output takes colour. It never fails a run. A `ctx.theme` call given the wrong kind
+the layer below, whether or not the output takes colour. It never fails a
+run. A `ctx.theme` call given the wrong kind
 of argument (`roles` that is not a dict) fails that config as any bad call
 does.
 

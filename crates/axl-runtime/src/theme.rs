@@ -46,8 +46,9 @@
 //! `NO_COLOR` turns off) gets plain text. When neither does, no theme is
 //! drawn: the palette is `mono` under `NO_COLOR`, for the full-screen console,
 //! which needs reverse video and asks for it ungated, and otherwise writes no
-//! SGR. The settings are still read and the theme selected, asking nothing of
-//! the terminal, so a bad one warns whether or not output is a terminal.
+//! SGR. The settings are still read and, when anything names or sets a theme,
+//! the theme selected as for an unknown background, asking nothing of the
+//! terminal, so a bad setting warns whether or not output is a terminal.
 //! Neither has icons or marks of its own, so the console's built-in ones
 //! show then too (see `crate::console::Console::with_palette`), as they do
 //! for a run a coding agent starts ([`crate::agent::detected`]): its theme
@@ -495,9 +496,9 @@ pub fn resolve(
 }
 
 /// The palette `inputs` and `axl` make, and the warnings. Streams that take
-/// no colour get no theme, but the same warnings: the theme is selected for
-/// them alone, when anything names or sets one, asking nothing of the
-/// terminal or the system.
+/// no colour get no theme, but the settings' warnings: the theme is selected
+/// for them alone, when anything names or sets one, a family's variant as
+/// for an unknown background, asking nothing of the terminal or the system.
 pub fn resolve_with(inputs: &Inputs, axl: &AxlLayers) -> (Palette, Vec<String>) {
     let text = |name: &str| inputs.text(name);
     let depth = || {
