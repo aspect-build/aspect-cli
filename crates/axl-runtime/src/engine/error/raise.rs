@@ -16,7 +16,9 @@ use super::value::ErrorValueRef;
 
 /// A raised error value: what `fail(e)` produces.
 ///
-/// It renders as `TypeName: message`, the line the traceback ends on. For a
+/// It renders as `TypeName: message`, the line the traceback ends on, or as
+/// the bare message for a plain `error`, whose type name would only repeat
+/// the `error:` the diagnostic already starts with. For a
 /// type declared with `traceback = False`, [`RaisedError::exit`] is the
 /// `TaskExit` the runtime reports instead, so the error ends the task as
 /// `ctx.std.process.exit(1, message)` would. Whoever catches it gets the value
@@ -42,7 +44,12 @@ impl RaisedError {
             .carried_exit()
             .map(|exit| TaskExit::new(exit.code, Some(message.to_owned())));
         let (rendered, exit) = if error.traceback() {
-            (format!("{}: {message}", error.type_name()), carried)
+            let rendered = if error.is_root() {
+                message.to_owned()
+            } else {
+                format!("{}: {message}", error.type_name())
+            };
+            (rendered, carried)
         } else {
             (
                 message.to_owned(),

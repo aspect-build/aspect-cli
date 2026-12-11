@@ -37,7 +37,7 @@
 //! Everything else in this module is private.
 
 use axl_runtime::{errln, out, outln};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -3983,13 +3983,23 @@ pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Err
     clap::Error::raw(ErrorKind::InvalidSubcommand, msg).with_cmd(cmd)
 }
 
-/// Warn that a task has no `summary`, which will become required.
+/// Warn that a task has no `summary`, which will become required. Once per
+/// task per process: the CLI builds its command tree more than once (to
+/// parse, then again to render help or a parse error).
 fn warn_missing_summary(kind: &str, defined_in: &str) {
-    diag::warn(&format!(
-        "task {kind:?} in {defined_in} has no summary, so it shows as \
-         \"{kind} task defined in {defined_in}\" in `aspect --help`. \
-         Add summary = \"…\" to task(...) — this becomes an error in a future release."
-    ));
+    static WARNED: std::sync::Mutex<BTreeSet<(String, String)>> =
+        std::sync::Mutex::new(BTreeSet::new());
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((kind.to_owned(), defined_in.to_owned()));
+    if first {
+        diag::warn(&format!(
+            "task {kind:?} in {defined_in} has no summary, so it shows as \
+             \"{kind} task defined in {defined_in}\" in `aspect --help`. \
+             Add summary = \"…\" to task(...); this becomes an error in a future release."
+        ));
+    }
 }
 
 /// Undocumented, and defined in this repo rather than a module (`@mod//…`) —

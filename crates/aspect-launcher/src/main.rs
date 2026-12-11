@@ -985,7 +985,25 @@ fn detach_stdio() {
     }
 }
 
-fn main() -> Result<ExitCode> {
+/// Run the launcher, and print an error it ends with the way the CLI prints
+/// its own: one `error: ` line, then the message and its causes.
+fn main() -> ExitCode {
+    match launch() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("{}", render_error(&err));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `err` and each cause under it, joined with `: ` after one `error: `.
+fn render_error(err: &Report) -> String {
+    let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+    format!("error: {}", chain.join(": "))
+}
+
+fn launch() -> Result<ExitCode> {
     let cmd = Command::new("aspect")
         .disable_help_flag(true)
         .arg(
@@ -1082,6 +1100,15 @@ fn main() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_prints_once_prefixed_with_its_causes() {
+        let err = Err::<(), _>(std::io::Error::other("disk full"))
+            .into_diagnostic()
+            .wrap_err("failed to move tool")
+            .unwrap_err();
+        assert_eq!(render_error(&err), "error: failed to move tool: disk full");
+    }
 
     #[test]
     fn test_replace_vars_version() {

@@ -172,6 +172,20 @@ fn fail_raises_the_error_with_its_type_name() {
 }
 
 #[test]
+fn fail_raises_a_plain_error_with_one_error_prefix() {
+    for code in [
+        r#"fail(error("no ack"))"#,
+        r#"err, _ = __test_future(error = "no ack").catch().block()
+fail(err)"#,
+    ] {
+        let msg = err(code);
+        assert!(msg.contains("error: no ack"), "{msg}");
+        assert!(!msg.contains("error: error:"), "{msg}");
+        assert!(msg.contains("Traceback"), "{msg}");
+    }
+}
+
+#[test]
 fn catch_passes_success_through_as_the_value() {
     ok(r#"
 err, value = __test_future(value = "hello").catch().block()

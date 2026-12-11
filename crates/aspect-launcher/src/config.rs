@@ -300,8 +300,14 @@ fn parse_source(expr: &AstExpr) -> Result<ToolSource> {
 
 /// Parse the content of a version.axl file into an AspectLauncherConfig.
 fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
-    let ast = AstModule::parse("version.axl", content.to_owned(), &Dialect::Standard)
-        .map_err(|e| miette!("failed to parse version.axl: {}", e))?;
+    let ast =
+        AstModule::parse("version.axl", content.to_owned(), &Dialect::Standard).map_err(|e| {
+            let e = e.to_string();
+            miette!(
+                "failed to parse version.axl: {}",
+                e.trim_start_matches("error: ")
+            )
+        })?;
 
     let root = ast.statement();
 

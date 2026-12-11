@@ -68,7 +68,8 @@ use wrappers::ExecLogSink;
 /// they are among the call's own options; none where the console appended
 /// its flags itself or there is none.
 /// A processor with an `intercept` stage needs `BazelTrait.output_intercept`
-/// hooks to answer its lines.
+/// hooks to answer its lines; without them the call is refused as a
+/// `TaskExit`, a config mistake reported without a traceback.
 fn console_for<'v>(
     output: Option<bazel::console::Config>,
     stderr_free: bool,
@@ -130,10 +131,11 @@ fn console_for<'v>(
         && config.intercepts()
         && from_trait.as_ref().is_none_or(|t| t.intercept.is_empty())
     {
-        anyhow::bail!(
+        return Err(crate::eval::TaskExit::error(
             "an `intercept` stage holds lines for the `BazelTrait.output_intercept` hooks to \
-             answer, and this task has none: add a hook, or leave the stage out"
-        );
+             answer, and this task has none: add a hook, or leave the stage out",
+        )
+        .into());
     }
     Ok((config, carried))
 }

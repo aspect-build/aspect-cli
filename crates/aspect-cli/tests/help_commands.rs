@@ -919,6 +919,26 @@ def config(ctx):
     );
 }
 
+/// Help and a parse error build the command tree a second time; the warning
+/// for a task with no summary still prints once.
+#[test]
+fn a_task_with_no_summary_warns_once() {
+    let files = [(
+        "nosummary.axl",
+        "def _impl(ctx):\n    return 0\n\nship = task(implementation = _impl)\n",
+    )];
+    for args in [&["--help"][..], &["ship", "--bogus"], &["ship"]] {
+        let output = run_with(&files, args, "en_US.UTF-8");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            err.matches(r#"task "ship" in .aspect/nosummary.axl has no summary"#)
+                .count(),
+            1,
+            "{args:?}: {err}"
+        );
+    }
+}
+
 #[test]
 fn a_declaration_matching_no_group_warns_with_a_near_miss() {
     let output = run_with(
