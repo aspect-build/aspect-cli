@@ -452,6 +452,45 @@ DeliveryTrait = trait(
 def pad(s, width):
     return s + " " * (width - len(s))
 
+_STATUS_STYLES = {
+    "ok": ansi.SUCCESS_LABEL,
+    "skip": ansi.WARNING_LABEL,
+    "pending": ansi.WARNING_LABEL,
+    "warn": ansi.ERROR_LABEL,
+    "fail": ansi.ERROR_LABEL,
+}
+
+def _summary_table(rows: list, prefix: str, color: bool) -> list[str]:
+    """The lines of the table a run ends with, a header then one per row.
+
+    Each row is `(label, status_text, status_type, detail, output_sha,
+    duration)`. `detail` goes under BUILD URL for `ok` (this run's build) and
+    `skip` (the build that delivered it), and under REASON for `warn` and
+    `fail`; the REASON column shows only when some row has a reason. KEY is
+    `<prefix>:<output_sha[:12]>`, the identity a delivery is recorded under.
+    """
+    cells = []
+    for label, status_text, status_type, detail, output_sha, duration in rows:
+        is_reason = status_type in ("warn", "fail") and detail != "-"
+        key = prefix + ":" + output_sha[:12] if output_sha and output_sha != "-" else "-"
+        cells.append((label, status_text, status_type, duration, key, "-" if is_reason else detail, detail if is_reason else "-"))
+    with_reasons = len([c for c in cells if c[6] != "-"]) > 0
+    label_w = max([len("TARGET")] + [len(c[0]) for c in cells])
+    status_w = max([len("STATUS")] + [len(c[1]) for c in cells])
+    duration_w = max([len("DURATION")] + [len(c[3]) for c in cells])
+    key_w = max(len("KEY"), len(prefix) + 13)
+    url_w = max([len("BUILD URL")] + [len(c[5]) for c in cells])
+
+    def line(label, status, status_len, duration, key, url, reason):
+        parts = [pad(label, label_w), status + " " * (status_w - status_len), pad(duration, duration_w), pad(key, key_w)]
+        parts += [pad(url, url_w), reason] if with_reasons else [url]
+        return "  " + "  ".join(parts)
+
+    out = [ansi.style(line("TARGET", "STATUS", len("STATUS"), "DURATION", "KEY", "BUILD URL", "REASON"), ansi.STRONG, color)]
+    for label, status_text, status_type, duration, key, url, reason in cells:
+        out.append(line(label, ansi.style(status_text, _STATUS_STYLES[status_type], color), len(status_text), duration, key, url, reason))
+    return out
+
 def fmt_elapsed(secs):
     """Format elapsed seconds as `S.Ts` (<1 min, truncated to tenths) or
     `MmSs` (≥1 min, whole-second; minute is the largest unit, 3661 → "61m1s")."""
@@ -2403,55 +2442,9 @@ def _delivery_impl(ctx):
     _target_order = {label: i for i, label in enumerate(targets)}
     rows = sorted(rows, key = lambda r: _target_order.get(r[0], len(targets)))
 
-    # Calculate column widths for alignment
-    max_label_width = len("TARGET")
-    for label, _, _, _, _, _ in rows:
-        if len(label) > max_label_width:
-            max_label_width = len(label)
-
-    max_status_width = len("STATUS")
-    for _, status_text, _, _, _, _ in rows:
-        if len(status_text) > max_status_width:
-            max_status_width = len(status_text)
-
-    max_duration_width = len("DURATION")
-    for _, _, _, _, _, duration in rows:
-        if len(duration) > max_duration_width:
-            max_duration_width = len(duration)
-
-    status_styles = {
-        "ok": ansi.SUCCESS_LABEL,
-        "skip": ansi.WARNING_LABEL,
-        "pending": ansi.WARNING_LABEL,
-        "warn": ansi.ERROR_LABEL,
-        "fail": ansi.ERROR_LABEL,
-    }
-
-    # KEY = <prefix>:<hash[:12]> — the change-detection identity (namespace +
-    # content) naming this delivery.
-    key_width = max(len("KEY"), len(prefix) + 13)
-
     print("")
-    header = "  {}  {}  {}  {}  {}".format(
-        pad("TARGET", max_label_width),
-        pad("STATUS", max_status_width),
-        pad("DURATION", max_duration_width),
-        pad("KEY", key_width),
-        "BUILD URL",
-    )
-    print(ansi.style(header, ansi.STRONG, color))
-    for label, status_text, status_type, delivered_by, output_sha, duration in rows:
-        styled_status = ansi.style(status_text, status_styles[status_type], color)
-        padding = " " * (max_status_width - len(status_text))
-        key = prefix + ":" + output_sha[:12] if output_sha and output_sha != "-" else "-"
-        print("  {}  {}{}  {}  {}  {}".format(
-            pad(label, max_label_width),
-            styled_status,
-            padding,
-            pad(duration, max_duration_width),
-            pad(key, key_width),
-            delivered_by,
-        ))
+    for line in _summary_table(rows, prefix, color):
+        print(line)
 
     total_elapsed = fmt_elapsed(time.monotonic() - _t_total)
     print("")
@@ -2599,3 +2592,4 @@ testonly_delivered_dict = _delivered_dict
 testonly_metadata_to_store = _metadata_to_store
 testonly_fire_target_hook = _fire_target_hook
 testonly_record_build_failure = _record_build_failure
+testonly_summary_table = _summary_table
