@@ -1411,7 +1411,7 @@ def _impl(ctx):
     ws = watch.new(ctx)
     supervisor = watch_supervisor.new(ctx, lambda environment, stdin: _spawn(ctx))
     supervisor.restart()
-    return supervisor.run(ws, lambda batch: None)
+    return watch_supervisor.run(ws, [supervisor], lambda batch: None)
 
 watching = task(summary = "Test fixture.", implementation = _impl)
 "#;
