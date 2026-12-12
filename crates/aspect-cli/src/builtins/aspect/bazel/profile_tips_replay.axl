@@ -12,7 +12,7 @@ build as a CI job's, `--show` prints each tip. `slower-than-usual` is left
 out: it compares the running task with its own history.
 """
 
-load("./profile_tips.axl", "PROFILE_TIP_RULES")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES")
 load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/tips.axl", "emit_profile_rule_tips", "tips")
 
