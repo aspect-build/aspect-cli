@@ -979,7 +979,8 @@ fn credential_helper_deadline(value: Option<&std::ffi::OsStr>) -> anyhow::Result
 
 /// When a credential lookup must end, and the budget it was given: a
 /// [`REFRESH_DEADLINE`] after a caller asks, or the credential helper's
-/// ([`credential_helper_deadline`]) after it started.
+/// ([`credential_helper_deadline`]) after it started, or what is left of that
+/// for its renewal ([`Deadline::rest`]).
 #[derive(Clone, Copy, Debug)]
 struct Deadline {
     at: Instant,
@@ -1007,12 +1008,13 @@ impl Deadline {
 
     /// What is left of it, as a deadline of its own for a step starting now
     /// that names its budget when it runs out (a renewal, [`renew_stored`]):
-    /// the same end, with what is left, to the millisecond, as its budget.
+    /// the same end, with what is left, to the millisecond and at least one,
+    /// as its budget.
     fn rest(self) -> Self {
         let left = u64::try_from(self.left().as_millis()).unwrap_or(u64::MAX);
         Deadline {
             at: self.at,
-            budget: Duration::from_millis(left),
+            budget: Duration::from_millis(left.max(1)),
         }
     }
 
@@ -12650,6 +12652,31 @@ mod tests {
             passed.within(),
             "in time: the 9s deadline had passed before it started"
         );
+    }
+
+    /// A renewal given what is left of a deadline keeps its end and names
+    /// what was left, to the millisecond and at least one, so one left under
+    /// a millisecond never says its renewal had none.
+    #[test]
+    fn a_renewal_given_the_rest_of_a_deadline_names_at_least_a_millisecond() {
+        let passed = Deadline {
+            at: Instant::now(),
+            budget: Duration::from_secs(9),
+        };
+        let rest = passed.rest();
+        assert_eq!(rest.at, passed.at);
+        assert_eq!(rest.budget, Duration::from_millis(1));
+        assert_eq!(
+            time_for_grant(rest).unwrap_err(),
+            format!(
+                "token refresh not sent: less than {MIN_GRANT_TIME:?} of the renewal's 1ms was left"
+            )
+        );
+
+        let later = Deadline::after(Duration::from_secs(5));
+        let rest = later.rest();
+        assert_eq!(rest.at, later.at);
+        assert!(rest.budget > Duration::from_secs(4) && rest.budget <= Duration::from_secs(5));
     }
 
     /// A lookup that starts after its deadline has passed runs no secret
