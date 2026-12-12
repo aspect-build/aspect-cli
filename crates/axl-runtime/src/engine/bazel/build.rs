@@ -1095,6 +1095,12 @@ pub struct Build {
     #[allocative(skip)]
     profile_telemetry: Option<bazel::profile::telemetry::Recorder>,
 
+    /// The run's secrets, its typed values' and those its flags hide (as the
+    /// build event stream's copies are scrubbed of), which the profile's
+    /// summary is scrubbed of once read, for every reader.
+    #[allocative(skip)]
+    profile_secrets: Vec<String>,
+
     /// The profile's summary, for `profile()`: read in the background from
     /// the reap when the build was spawned with `profile = True`.
     #[allocative(skip)]
@@ -1940,7 +1946,7 @@ impl Build {
         // Made under the build's span, which has ended by the time the
         // summary is read, so the critical path's spans are its children.
         let profile_telemetry = (telemetry.profile() && !matches!(profile, BuildProfile::Unplaced))
-            .then(|| bazel::profile::telemetry::Recorder::new(verb, run_secrets.clone()));
+            .then(|| bazel::profile::telemetry::Recorder::new(verb));
 
         // The workspace log stays in the history too; a path the caller asked
         // for is written as a copy while it is read. Without a history folder
@@ -2324,6 +2330,7 @@ impl Build {
             profile_copy: RefCell::new(profile_copy),
             profile: RefCell::new(profile),
             profile_telemetry,
+            profile_secrets: run_secrets.clone(),
             console: RefCell::new(console),
             console_stdout: RefCell::new(console_stdout),
             console_observations,
@@ -2888,6 +2895,7 @@ impl Build {
             self.bound.ended(),
             build_id.as_deref(),
             interrupted,
+            &self.profile_secrets,
         )?;
         if let (Some(summary), Some(slot), true) = (&summary, &self.history_slot, first) {
             slot.profiled(summary);

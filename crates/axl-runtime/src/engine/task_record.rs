@@ -478,9 +478,8 @@ const KEPT_DESCRIPTION: usize = 120;
 /// the [`KEPT_MNEMONICS`] mnemonics that took longest and the
 /// [`KEPT_FETCHES`] slowest repository fetches; an action's `description`
 /// cut to [`KEPT_DESCRIPTION`] characters; and none of what reads back as
-/// it is anyway (the summary is
-/// `#[serde(default)]`): `null`, an empty list or object, a breakdown's
-/// zero fields, `critical: false`.
+/// it is anyway, the summary being `#[serde(default)]`: `null`, an empty
+/// list or object, a breakdown's zero fields, `critical: false`.
 fn compact_profile<S: serde::Serializer>(
     profile: &Option<bazel::profile::summary::Summary>,
     serializer: S,
@@ -531,31 +530,6 @@ fn compact_profile<S: serde::Serializer>(
     let mut json = serde_json::to_value(&profile).map_err(serde::ser::Error::custom)?;
     prune(&mut json, false);
     serde::Serialize::serialize(&json, serializer)
-}
-
-/// `profile` with each of `secrets` ([`scrub`]) replaced in every string it
-/// holds: its descriptions, labels, outputs and repository names. None when
-/// it does not read back once scrubbed, so nothing unscrubbed is kept.
-fn scrub_profile(
-    profile: &bazel::profile::summary::Summary,
-    secrets: &[String],
-) -> Option<bazel::profile::summary::Summary> {
-    fn walk(v: &mut serde_json::Value, secrets: &[String]) {
-        match v {
-            serde_json::Value::String(s) => {
-                *s = scrub(std::slice::from_ref(s), secrets).remove(0);
-            }
-            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
-            serde_json::Value::Object(map) => map.values_mut().for_each(|v| walk(v, secrets)),
-            _ => {}
-        }
-    }
-    if !secrets.iter().any(|s| scrubs(s)) {
-        return Some(profile.clone());
-    }
-    let mut json = serde_json::to_value(profile).ok()?;
-    walk(&mut json, secrets);
-    serde_json::from_value(json).ok()
 }
 
 /// The shortest secret value scrubbed wherever it appears ([`scrub`]):
@@ -1498,14 +1472,13 @@ impl BazelSlot {
         });
     }
 
-    /// What its trace profile said: kept in its record with the run's
-    /// secret values scrubbed from every string in it, as from its command
-    /// line. Nothing for a build dropped from the record meanwhile.
+    /// What its trace profile said, as the build scrubbed it of the run's
+    /// secrets (`Summary::scrubbed`), kept in its record. Nothing for a
+    /// build dropped from the record meanwhile.
     pub fn profiled(&self, profile: &bazel::profile::summary::Summary) {
         self.file.update(|r| {
-            let secrets = r.secret_values();
             if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
-                b.profile = scrub_profile(profile, &secrets);
+                b.profile = Some(profile.clone());
             }
         });
     }
@@ -1670,43 +1643,6 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A secret value the run was given is scrubbed from every string of
-    /// the profile summary its record keeps, however deep.
-    #[test]
-    fn a_kept_profile_holds_no_secret_value() {
-        use bazel::profile::summary::{CriticalPath, Fetch, Repositories, Step, Summary};
-        let profile = Summary {
-            critical_path: Some(CriticalPath {
-                steps: vec![Step {
-                    description: "Fetching https://host/x?k=hunter22".into(),
-                    label: Some("//a:hunter22".into()),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-            repositories: Some(Repositories {
-                slowest: vec![Fetch {
-                    name: "@hunter22".into(),
-                    ms: 1,
-                }],
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let kept = scrub_profile(&profile, &["hunter22".into()]).unwrap();
-        let json = serde_json::to_string(&kept).unwrap();
-        assert!(!json.contains("hunter22"), "{json}");
-        assert_eq!(
-            kept.critical_path.unwrap().steps[0].label.as_deref(),
-            Some("//a:<REDACTED>")
-        );
-        assert_eq!(
-            scrub_profile(&profile, &[]),
-            Some(profile),
-            "nothing to scrub"
-        );
-    }
-
     /// A record keeps a profile summary small: the longest steps in their
     /// order, the rest counted; each description cut short; no empty value
     /// or zero breakdown field. It reads back as the summary it kept.
@@ -1733,7 +1669,7 @@ mod tests {
                 ms: 1,
                 steps: (0..50).map(step).collect(),
                 steps_omitted: 3,
-                share_of_execution: None,
+                ..Default::default()
             }),
             ..Default::default()
         };

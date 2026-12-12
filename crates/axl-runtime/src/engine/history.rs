@@ -1703,6 +1703,14 @@ impl History {
         file.as_ref()?.path().parent().map(Path::to_path_buf)
     }
 
+    /// This run's git details (commit, branch, dirtiness), read beside its
+    /// task ([`RecordFile::git_details`]), which its record holds only once
+    /// it ends; None for a run that keeps no record, or outside a checkout.
+    pub fn running_git(&self) -> Option<crate::engine::task_record::Git> {
+        let file = self.task_record.lock().unwrap();
+        file.as_ref()?.git_details()
+    }
+
     /// The record of the run `id` names ([`find`](Self::find)), when it is
     /// one that reads.
     pub fn record(&self, id: &str) -> Option<(PathBuf, TaskRecord)> {

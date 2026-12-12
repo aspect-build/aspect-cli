@@ -16,8 +16,9 @@
 //! build is one point of each histogram, so the builds of one task all
 //! count.
 //!
-//! The spans carry labels, as the build event stream's do, scrubbed of the
-//! run's secrets as those are. The summary is read once the client exits,
+//! The spans carry labels, as the build event stream's do, from a summary
+//! the build scrubbed of the run's secrets as those are
+//! ([`Summary::scrubbed`]). The summary is read once the client exits,
 //! after the build's span has ended, so a [`Recorder`] made while the
 //! build's span is current keeps its context: the `critical_path` span is
 //! that span's child. Times are placed by the profile's own clock
@@ -186,25 +187,22 @@ pub struct Recorder {
     parent: Context,
     spawned: SystemTime,
     command: String,
-    secrets: Vec<String>,
 }
 
 impl Recorder {
     /// A recorder of the build of `command` whose span is current, its
-    /// client spawned now; what it exports is scrubbed of `secrets`, the
-    /// run's.
-    pub fn new(command: &str, secrets: Vec<String>) -> Self {
+    /// client spawned now.
+    pub fn new(command: &str) -> Self {
         Self {
             parent: tracing::Span::current().context(),
             spawned: SystemTime::now(),
             command: command.to_owned(),
-            secrets,
         }
     }
 
-    /// Export `summary`, scrubbed of the run's secrets: its metrics, and its
-    /// critical path as spans, for a build that ended as `success` says.
-    /// Nothing when it does not read back once scrubbed.
+    /// Export `summary`, already scrubbed of the run's secrets
+    /// ([`Summary::scrubbed`]): its metrics, and its critical path as spans,
+    /// for a build that ended as `success` says.
     pub fn record(&self, summary: &Summary, success: bool) {
         self.record_to(
             summary,
@@ -218,42 +216,15 @@ impl Recorder {
     where
         T::Span: Send + Sync + 'static,
     {
-        let Some(summary) = scrubbed(summary, &self.secrets) else {
-            return;
-        };
-        ProfileInstruments::new(meter).record(&summary, &self.command, success);
+        ProfileInstruments::new(meter).record(summary, &self.command, success);
         let origin = summary
             .start_epoch_ms
             .and_then(|ms| u64::try_from(ms).ok())
             .map_or(self.spawned, |ms| {
                 SystemTime::UNIX_EPOCH + Duration::from_millis(ms)
             });
-        export_critical_path(&summary, tracer, &self.parent, origin);
+        export_critical_path(summary, tracer, &self.parent, origin);
     }
-}
-
-/// `summary` with each of `secrets` replaced in every string it holds
-/// (`crate::bes::redact::redact_bytes`, as the build event stream's spans
-/// are scrubbed); None when it does not read back so.
-fn scrubbed(summary: &Summary, secrets: &[String]) -> Option<Summary> {
-    fn walk(v: &mut serde_json::Value, secrets: &[String]) {
-        match v {
-            serde_json::Value::String(s) => {
-                if let Some(out) = crate::bes::redact::redact_bytes(s.as_bytes(), secrets) {
-                    *s = String::from_utf8_lossy(&out).into_owned();
-                }
-            }
-            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
-            serde_json::Value::Object(map) => map.values_mut().for_each(|v| walk(v, secrets)),
-            _ => {}
-        }
-    }
-    if secrets.iter().all(String::is_empty) {
-        return Some(summary.clone());
-    }
-    let mut json = serde_json::to_value(summary).ok()?;
-    walk(&mut json, secrets);
-    serde_json::from_value(json).ok()
 }
 
 /// When a summary's `start_ms` falls, counted from `origin`.
@@ -293,8 +264,10 @@ fn step_attributes(step: &Step) -> Vec<KeyValue> {
 }
 
 /// The `critical_path` span under `parent`, from its first step's start to
-/// its last step's end, with a `step` span per step it kept (at most
-/// [`super::summary::MAX_STEPS`]); none without a critical path.
+/// its last step's end (`end_ms`, over every step, those the summary did
+/// not keep too), the waits between them included, with a `step` span per
+/// step it kept (at most [`super::summary::MAX_STEPS`]); none without a
+/// critical path.
 fn export_critical_path<T: Tracer>(
     summary: &Summary,
     tracer: &T,
@@ -311,6 +284,7 @@ fn export_critical_path<T: Tracer>(
         .steps
         .iter()
         .map(|s| s.start_ms + s.ms as i64)
+        .chain(cp.end_ms)
         .max()
         .unwrap_or(start + cp.ms as i64);
     let mut attributes = vec![
@@ -502,10 +476,11 @@ mod tests {
     }
 
     /// A recorder made inside the build's span parents the critical path to
-    /// it, once that span has ended; places its steps by the profile's own
-    /// clock, else from when it was made; and exports no secret of the run.
+    /// it, once that span has ended, and places its steps by the profile's
+    /// own clock, else from when it was made; the path's span ends with its
+    /// last step, one the summary did not keep too.
     #[test]
-    fn a_recorder_parents_places_and_scrubs_the_critical_path() {
+    fn a_recorder_parents_and_places_the_critical_path() {
         use crate::otel::test_support::provider;
         use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -519,7 +494,7 @@ mod tests {
             let (recorder, made) = tracing::subscriber::with_default(subscriber, || {
                 let _build = tracing::info_span!("ctx.bazel.build").entered();
                 let made = SystemTime::now();
-                (Recorder::new("build", vec!["hunter22".into()]), made)
+                (Recorder::new("build"), made)
             });
             let mut summary = fixture();
             if !clock {
@@ -527,7 +502,7 @@ mod tests {
             }
             let cp = summary.critical_path.as_mut().unwrap();
             cp.steps.truncate(1);
-            cp.steps[0].label = Some("//secret:hunter22".into());
+            cp.end_ms = Some(cp.steps[0].start_ms + 60_000);
             let (meter_provider, _) = provider();
             recorder.record_to(
                 &summary,
@@ -549,17 +524,12 @@ mod tests {
             } else {
                 recorder.spawned
             };
-            assert!(!clock || recorder.spawned >= made, "made at the spawn");
+            assert!(recorder.spawned >= made, "made at the spawn");
             assert_eq!(step.start_time, at(origin, first.start_ms), "clock {clock}");
-            let label = step
-                .attributes
-                .iter()
-                .find(|kv| kv.key.as_str() == "label")
-                .map(|kv| kv.value.to_string());
-            assert_eq!(label.as_deref(), Some("//secret:<REDACTED>"));
-            assert!(
-                !format!("{spans:?}").contains("hunter22"),
-                "no secret exported"
+            assert_eq!(
+                path.end_time,
+                at(origin, first.start_ms + 60_000),
+                "the path's last end"
             );
         }
     }

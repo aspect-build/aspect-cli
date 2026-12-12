@@ -246,12 +246,15 @@ impl BuildProfile {
     /// short), or it is another build's: its `build_id` is not `build_id`,
     /// the build event stream's `BuildStarted.uuid`, when that is known,
     /// and otherwise the file was last written before the client was
-    /// spawned (`written_since`).
+    /// spawned (`written_since`). Read, it is scrubbed of `secrets`, the
+    /// run's (`Summary::scrubbed`), once for every reader: the hooks, the
+    /// task's record and its telemetry; None when it does not read back so.
     pub(crate) fn summary(
         &mut self,
         exited: bool,
         build_id: Option<&str>,
         interrupted: bool,
+        secrets: &[String],
     ) -> anyhow::Result<(Option<Arc<Summary>>, bool)> {
         let (read, written) = match std::mem::replace(self, Self::Unplaced) {
             Self::Unplaced => (None, None),
@@ -301,6 +304,7 @@ impl BuildProfile {
                 (Some(want), Some(got)) => want == got,
                 _ => written != Some(false),
             })
+            .and_then(|s| s.scrubbed(secrets))
             .map(Arc::new);
         *self = Self::Read(summary.clone());
         Ok((summary, true))
@@ -373,20 +377,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut asked = pending(profile(&dir), true);
         assert!(
-            asked.summary(false, None, false).is_err(),
+            asked.summary(false, None, false, &[]).is_err(),
             "not before the exit"
         );
         asked.reaped();
         assert!(matches!(asked, BuildProfile::Reading { .. }));
         assert_eq!(
-            asked.summary(true, None, false).unwrap().0.unwrap().actions,
+            asked
+                .summary(true, None, false, &[])
+                .unwrap()
+                .0
+                .unwrap()
+                .actions,
             Some(1)
         );
 
         let mut unasked = pending(profile(&dir), false);
         unasked.reaped();
         assert!(matches!(unasked, BuildProfile::Pending { .. }));
-        assert!(unasked.summary(true, None, false).unwrap().0.is_some());
+        assert!(unasked.summary(true, None, false, &[]).unwrap().0.is_some());
     }
 
     #[test]
@@ -394,20 +403,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = profile(&dir);
         let mut p = pending(path.clone(), false);
-        let (first, read) = p.summary(true, None, false).unwrap();
+        let (first, read) = p.summary(true, None, false, &[]).unwrap();
         assert!(read && first.is_some());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(p.summary(true, None, false).unwrap(), (first, false));
+        assert_eq!(p.summary(true, None, false, &[]).unwrap(), (first, false));
     }
 
     #[test]
     fn another_builds_profile_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        let ours = pending(profile(&dir), false).summary(true, Some("b1"), false);
+        let ours = pending(profile(&dir), false).summary(true, Some("b1"), false, &[]);
         assert!(ours.unwrap().0.is_some());
-        let theirs = pending(profile(&dir), false).summary(true, Some("b2"), false);
+        let theirs = pending(profile(&dir), false).summary(true, Some("b2"), false, &[]);
         assert!(theirs.unwrap().0.is_none());
-        let unknown = pending(profile(&dir), false).summary(true, None, false);
+        let unknown = pending(profile(&dir), false).summary(true, None, false, &[]);
         assert!(
             unknown.unwrap().0.is_some(),
             "kept when the build's id is unknown"
@@ -427,10 +436,16 @@ mod tests {
             spawned,
         };
         let later = SystemTime::now() + std::time::Duration::from_secs(5);
-        assert!(at(later).summary(true, None, false).unwrap().0.is_none());
         assert!(
             at(later)
-                .summary(true, Some("b1"), false)
+                .summary(true, None, false, &[])
+                .unwrap()
+                .0
+                .is_none()
+        );
+        assert!(
+            at(later)
+                .summary(true, Some("b1"), false, &[])
                 .unwrap()
                 .0
                 .is_some(),
@@ -438,7 +453,11 @@ mod tests {
         );
         let written = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert!(
-            at(written).summary(true, None, false).unwrap().0.is_some(),
+            at(written)
+                .summary(true, None, false, &[])
+                .unwrap()
+                .0
+                .is_some(),
             "written as the client was spawned"
         );
     }
@@ -464,10 +483,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut p = pending(dir.path().join("missing.gz"), true);
         p.reaped();
-        assert!(p.summary(true, None, false).unwrap().0.is_none());
+        assert!(p.summary(true, None, false, &[]).unwrap().0.is_none());
         assert!(
             BuildProfile::Unplaced
-                .summary(false, None, false)
+                .summary(false, None, false, &[])
                 .unwrap()
                 .0
                 .is_none()

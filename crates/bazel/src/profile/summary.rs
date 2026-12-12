@@ -202,6 +202,8 @@ pub struct CriticalPath {
     pub steps: Vec<Step>,
     /// The steps past [`MAX_STEPS`].
     pub steps_omitted: u64,
+    /// Where its last step ends, those past [`MAX_STEPS`] too.
+    pub end_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -400,6 +402,34 @@ pub struct SlowAction {
     pub breakdown: Breakdown,
     /// Whether it is one of the critical path's steps.
     pub critical: bool,
+}
+
+impl Summary {
+    /// The summary with each of `secrets` replaced in every string it holds
+    /// (its descriptions, labels, outputs and repository names), as the
+    /// build event stream's copies and spans are scrubbed
+    /// (`crate::bes::redact`); None when it does not read back so, for the
+    /// caller to keep and show nothing rather than an unscrubbed summary.
+    pub fn scrubbed(&self, secrets: &[String]) -> Option<Summary> {
+        fn walk(v: &mut serde_json::Value, secrets: &[String]) {
+            match v {
+                serde_json::Value::String(s) => {
+                    if let Some(out) = crate::bes::redact::redact_bytes(s.as_bytes(), secrets) {
+                        *s = String::from_utf8_lossy(&out).into_owned();
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
+                serde_json::Value::Object(map) => map.values_mut().for_each(|v| walk(v, secrets)),
+                _ => {}
+            }
+        }
+        if secrets.iter().all(String::is_empty) {
+            return Some(self.clone());
+        }
+        let mut json = serde_json::to_value(self).ok()?;
+        walk(&mut json, secrets);
+        serde_json::from_value(json).ok()
+    }
 }
 
 /// The actions a `--jobs` value lets Bazel run at once: a count, or
@@ -1060,6 +1090,9 @@ struct Summarizer {
     longest: TopN<Kept>,
 
     critical: Vec<(String, i64, i64)>,
+    /// Where the critical path's last component ends, over every one of
+    /// them, the steps past [`MAX_STEPS`] too.
+    critical_end: Option<i64>,
     critical_total: i64,
     critical_count: u64,
 
@@ -1149,6 +1182,7 @@ impl Summarizer {
             slowest: TopN::new(MAX_SLOWEST),
             longest: TopN::new(LONGEST_KEPT),
             critical: vec![],
+            critical_end: None,
             critical_total: 0,
             critical_count: 0,
             action_samples: vec![],
@@ -1226,6 +1260,7 @@ impl Summarizer {
             "critical path component" => {
                 self.critical_total += dur;
                 self.critical_count += 1;
+                self.critical_end = self.critical_end.max(Some(ts + dur));
                 if self.critical.len() < MAX_ROWS {
                     let description = name
                         .strip_prefix("action '")
@@ -1610,6 +1645,7 @@ impl Summarizer {
                 share_of_execution: share,
                 steps,
                 steps_omitted: self.critical_count.saturating_sub(MAX_STEPS as u64),
+                end_ms: self.critical_end.map(|end| since(origin, end)),
             },
             joined,
         ))

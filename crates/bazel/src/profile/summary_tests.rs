@@ -675,3 +675,39 @@ fn a_million_actions_stay_within_the_caps() {
     assert_eq!(summary.mnemonics.len(), MAX_MNEMONICS);
     assert!(serde_json::to_vec(&summary).unwrap().len() < 32 << 10);
 }
+
+/// A secret value is scrubbed from every string of a summary, however
+/// deep; nothing to scrub leaves it as it was.
+#[test]
+fn a_scrubbed_summary_holds_no_secret_value() {
+    let profile = Summary {
+        critical_path: Some(CriticalPath {
+            steps: vec![Step {
+                description: "Fetching https://host/x?k=hunter22".into(),
+                label: Some("//a:hunter22".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        repositories: Some(Repositories {
+            slowest: vec![Fetch {
+                name: "@hunter22".into(),
+                ms: 1,
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let kept = profile.scrubbed(&["hunter22".into()]).unwrap();
+    let json = serde_json::to_string(&kept).unwrap();
+    assert!(!json.contains("hunter22"), "{json}");
+    assert_eq!(
+        kept.critical_path.unwrap().steps[0].label.as_deref(),
+        Some("//a:<REDACTED>")
+    );
+    assert_eq!(
+        profile.scrubbed(&[]),
+        Some(profile.clone()),
+        "nothing to scrub"
+    );
+}

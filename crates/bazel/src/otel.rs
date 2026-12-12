@@ -92,8 +92,8 @@ pub(crate) mod test_support {
     /// value is its sum.
     pub(crate) type Point = (String, Vec<String>, f64);
 
-    /// Every u64 or f64 sum, f64 gauge and f64 histogram data point
-    /// `exporter` holds, sorted.
+    /// Every u64 or f64 sum and f64 histogram data point `exporter` holds,
+    /// sorted.
     pub(crate) fn points(exporter: &InMemoryMetricExporter) -> Vec<Point> {
         let mut points = Vec::new();
         for resource in exporter.get_finished_metrics().unwrap() {
@@ -118,11 +118,6 @@ pub(crate) mod test_support {
                         }
                         AggregatedMetrics::F64(MetricData::Sum(sum)) => {
                             for p in sum.data_points() {
-                                points.push((name.clone(), attrs(&mut p.attributes()), p.value()));
-                            }
-                        }
-                        AggregatedMetrics::F64(MetricData::Gauge(gauge)) => {
-                            for p in gauge.data_points() {
                                 points.push((name.clone(), attrs(&mut p.attributes()), p.value()));
                             }
                         }

@@ -1094,7 +1094,8 @@ fn history_methods(registry: &mut MethodsBuilder) {
 
     /// The record of the run with task ID `id`, in any workspace, or whose
     /// entry's folder is named `id`, or whose ID alone starts with `id`, as
-    /// `list` gives it; None when it is not kept. A record a newer CLI wrote,
+    /// `list` gives it; None when it is not kept. This run's own record has
+    /// its `git` details, which its file gets only as it ends. A record a newer CLI wrote,
     /// of a schema this one cannot read, is a dict of only `dir`,
     /// `cli_version` (the version that wrote it, "" when unknown) and `newer`
     /// (True); one whose record does not read, or that has none yet, of only
@@ -1117,7 +1118,12 @@ fn history_methods(registry: &mut MethodsBuilder) {
                     .collect::<Vec<_>>(),
             }),
             Found::One(dir) => match engine_history::read_entry(&dir) {
-                Kept::Record(record) => {
+                Kept::Record(mut record) => {
+                    // A running record gets its git details only as it
+                    // ends; this run's own has them already.
+                    if record.git.is_none() && history.entry().as_deref() == Some(dir.as_path()) {
+                        record.git = history.running_git();
+                    }
                     let gone = abandoned(&dir, &record);
                     shown(&dir, &record, gone)
                 }

@@ -217,7 +217,8 @@
         }
       }
     ],
-    "steps_omitted": 0
+    "steps_omitted": 0,
+    "end_ms": 11119
   },
   "time": {
     "cache_check_ms": 0,
