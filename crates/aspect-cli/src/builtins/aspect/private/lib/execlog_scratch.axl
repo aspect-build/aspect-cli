@@ -9,10 +9,12 @@ big disk, and the new one shares that disk and the runner's
 `--output_user_root`, so the install base and the repository cache are
 reused. Otherwise it goes in the temporary directory.
 
-`capture` uses the same path for the same workspace on every machine, so an
-action that records its absolute path reads the same in two captures and
-only what differs between the machines shows in their diff. `repro` gives
-each of its two builds a new random folder, so such an action shows.
+`capture` puts the build at a path that depends only on the named output
+base, or else on the workspace's path and the temporary directory, so an
+action that records its absolute path reads the same in two captures made
+where those agree, and the caller names an output base where they do not.
+`repro` gives each of its two builds a new random folder, so such an action
+shows.
 """
 
 load("@std//hash.axl", "md5")

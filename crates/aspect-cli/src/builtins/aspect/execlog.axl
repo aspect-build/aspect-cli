@@ -313,7 +313,7 @@ execlog_list = task(
 # What `aspect execlog capture --help` shows of each CI: two jobs, each on
 # its own runner, then a third that compares their logs. Kept in step with
 # the README's `execlog` section.
-_CI_RECIPES = """In CI, capture in two jobs on two runners and compare the logs in a third. The Buildkite, GitLab CI and CircleCI recipes assume `aspect` is on the PATH, as the CI's other jobs install it.
+_CI_RECIPES = """In CI, capture in two jobs on two runners and compare the logs in a third. The Buildkite, GitLab CI and CircleCI recipes assume `aspect` is on the PATH, as the CI's other jobs install it. Buildkite and GitLab check out to a path that names the agent or runner, so their recipes name the output base, for both captures to build at one path.
 
 GitHub Actions:
 
@@ -341,10 +341,10 @@ Buildkite:
 
     steps:
       - key: capture-a
-        command: aspect execlog capture //... --log=execlog-a.zstd
+        command: aspect --output_base=/tmp/aspect-ci execlog capture //... --log=execlog-a.zstd
         artifact_paths: execlog-a.zstd
       - key: capture-b
-        command: aspect execlog capture //... --log=execlog-b.zstd
+        command: aspect --output_base=/tmp/aspect-ci execlog capture //... --log=execlog-b.zstd
         artifact_paths: execlog-b.zstd
       - depends_on: [capture-a, capture-b]
         command: |
@@ -355,7 +355,7 @@ GitLab CI:
 
     capture:
       parallel: {matrix: [{SIDE: [a, b]}]}
-      script: aspect execlog capture //... --log=execlog-$SIDE.zstd
+      script: aspect --output_base=/tmp/aspect-ci execlog capture //... --log=execlog-$SIDE.zstd
       artifacts: {paths: [execlog-$SIDE.zstd]}
     compare:
       needs: [capture]
@@ -389,7 +389,7 @@ execlog_capture = task(
     kind = "capture",
     group = ["execlog"],
     summary = "Build targets once from scratch and keep the compact execution log, to compare with a build elsewhere.",
-    description = "Build the targets once in a fresh output base with no remote or disk cache, and write the compact execution log to `--log`. A log from a warm output base leaves out every spawn Bazel's action cache answered, so this is the log to compare with `aspect execlog diff` against the same capture on another machine: whatever moved depends on where it was built. The output base is `<output base>-execlog` beside the one the build would otherwise use, when the startup options name one, as on an Aspect Workflows runner, so it shares the runner's disk and `--output_user_root`; otherwise it is a folder in the temporary directory named for the workspace. Either way it is the same path on every machine, so an action that records its absolute path does not show as a difference. Whatever an earlier run left there is removed first, and the output base is removed, its server stopped, once the build ends. Exits with Bazel's exit code: 0 when the build passed, nonzero when it failed, keeping whatever log Bazel wrote; and 2 when the build passed but left no log.\n\n" + _CI_RECIPES,
+    description = "Build the targets once in a fresh output base with no remote or disk cache, and write the compact execution log to `--log`. A log from a warm output base leaves out every spawn Bazel's action cache answered, so this is the log to compare with `aspect execlog diff` against the same capture on another machine: whatever moved depends on where it was built. The output base is `<output base>-execlog` beside the one the build would otherwise use, when the startup options name one, as on an Aspect Workflows runner, so it shares the runner's disk and `--output_user_root`; otherwise it is a folder in the temporary directory named for the workspace's path. An action that records its absolute path reads the same in two captures only when both built at the same path: on machines whose checkout paths or temporary directories differ, as on Buildkite and GitLab runners, name the output base, `aspect --output_base=/tmp/aspect-ci execlog capture ...`, to build in `/tmp/aspect-ci-execlog` on each. One machine runs one capture at a time in one output base. Whatever an earlier run left there is removed first, and the output base is removed, its server stopped, once the build ends. Exits with Bazel's exit code: 0 when the build passed, nonzero when it failed, keeping whatever log Bazel wrote; and 2 when the build passed but left no log.\n\n" + _CI_RECIPES,
     implementation = _capture_impl,
     args = bazel_invocation.targets_arg("build") | bazel_flags.args("the build") | bazel_invocation.target_pattern_file_arg() | {
         "log": args.string(
