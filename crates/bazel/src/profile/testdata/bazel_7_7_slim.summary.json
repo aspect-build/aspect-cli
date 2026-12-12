@@ -270,7 +270,14 @@
     "copy_ms": 7,
     "delete_ms": 11,
     "run_ms": 1861,
-    "overhead_ratio": 0.023
+    "overhead_ratio": 0.023,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 29,
+        "ms": 42
+      }
+    ]
   },
   "gc": {
     "major_count": 0,

@@ -26,7 +26,7 @@
 //! * A profile tip rule (`on_profile`) reaches the terminal after the recap,
 //!   once a repository opens its size gate in `TipsTrait.thresholds`; it is
 //!   quiet on the small fixture as shipped, and `--tips:silence=<id>`
-//!   silences it.
+//!   silences it. A CI-only rule fires on CI (`CI` set) and not off it.
 //! * With an OTLP exporter, the summary becomes a `critical_path` span with a
 //!   `step` per step and the profile metrics, seen through the console
 //!   exporters beside it; `--telemetry:profile=off` turns them off.
@@ -824,19 +824,20 @@ fn a_baseline_on_this_runs_commit_is_named_by_its_run() {
     );
 }
 
-/// A `config.axl` opening the `critical-path-not-dominant` rule's size gate,
-/// so the small fixture's shares alone fire it.
+/// A `config.axl` opening the `unusual-phase` rule's size gates, so the
+/// small fixture's launch and init phases fire it.
 const OPEN_GATE_CONFIG: &str = r#"
 load("@aspect//tips.axl", "TipsTrait")
 
 def config(ctx: ConfigContext):
-    ctx.traits[TipsTrait].thresholds["critical-path-not-dominant"] = {"min_execution_ms": 0}
+    ctx.traits[TipsTrait].thresholds["unusual-phase"] = {"min_wall_ms": 0, "min_phase_ms": 0}
 "#;
 
 #[test]
 fn a_profile_tip_follows_the_recap_unless_silenced() {
-    const HEAD: &str = "TIP[critical-path-not-dominant] suggestion: The build waited for free jobs, not for its dependencies";
-    const BODY: &str = "  Its critical path took 3.9s, 51% of its 7.7s of execution, so with more jobs at once it could take about 7.2s rather than 11.0s. Raise `--jobs` from 4 toward 7, as far as the machine's cores allow.";
+    const HEAD: &str =
+        "TIP[unusual-phase] suggestion: The launch phase took 703ms of the build's 11.0s";
+    const BODY: &str = "  A slow launch most often means Bazel started a new server, without the caches of the last one: give every command, script and IDE the same startup flags, so they share one.";
     let build = [
         "build",
         "//...",
@@ -848,7 +849,7 @@ fn a_profile_tip_follows_the_recap_unless_silenced() {
     let out = run(dir.path(), &build);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stderr.contains("TIP[critical-path-not-dominant]"),
+        !stderr.contains("TIP[unusual-phase]"),
         "quiet on a small build:\n{stderr}"
     );
 
@@ -866,15 +867,53 @@ fn a_profile_tip_follows_the_recap_unless_silenced() {
     );
 
     let mut silenced = build.to_vec();
-    silenced.push("--tips:silence=critical-path-not-dominant");
+    silenced.push("--tips:silence=unusual-phase");
     let out = run(dir.path(), &silenced);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("INFO: Critical path 3.9s of 11.0s"),
         "the recap stays:\n{stderr}"
     );
+    assert!(!stderr.contains("unusual-phase"), "silenced:\n{stderr}");
+}
+
+/// A `config.axl` opening the `slow-repository-fetch` rule's size gates, so
+/// the small fixture's fetches fire it where the rule runs: on CI.
+const CI_RULE_CONFIG: &str = r#"
+load("@aspect//tips.axl", "TipsTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[TipsTrait].thresholds["slow-repository-fetch"] = {"min_fetch_wall_ms": 0}
+"#;
+
+#[test]
+fn a_ci_only_profile_tip_fires_on_ci_alone() {
+    const HEAD: &str =
+        "TIP[slow-repository-fetch] suggestion: Fetching 9 external repositories took 465ms";
+    let build = [
+        "build",
+        "//...",
+        "--console:template-preset=full",
+        "--bazel-flag=--jobs=4",
+    ];
+    let dir = workspace();
+    std::fs::write(dir.path().join(".aspect/config.axl"), CI_RULE_CONFIG).unwrap();
+
+    let out = run(dir.path(), &build);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stderr.contains("critical-path-not-dominant"),
-        "silenced:\n{stderr}"
+        !stderr.contains("TIP[slow-repository-fetch]"),
+        "off CI: quiet:\n{stderr}"
+    );
+
+    let out = aspect(dir.path(), &build)
+        .env("CI", "true")
+        .output()
+        .expect("running aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "on CI:\n{stderr}");
+    assert!(
+        stderr.lines().any(|l| l == HEAD),
+        "on CI: the tip:\n{stderr}"
     );
 }

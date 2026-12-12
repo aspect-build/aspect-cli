@@ -298,7 +298,29 @@
     "copy_ms": 23,
     "delete_ms": 44,
     "run_ms": 18803,
-    "overhead_ratio": 0.011
+    "overhead_ratio": 0.011,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 150,
+        "ms": 146
+      },
+      {
+        "mnemonic": "FakeArchive",
+        "actions": 30,
+        "ms": 38
+      },
+      {
+        "mnemonic": "FakeLink",
+        "actions": 10,
+        "ms": 11
+      },
+      {
+        "mnemonic": "Genrule",
+        "actions": 10,
+        "ms": 10
+      }
+    ]
   },
   "gc": {
     "major_count": 0,

@@ -44,6 +44,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_STEPS: usize = 50;
 /// Mnemonics kept, by total time.
 pub const MAX_MNEMONICS: usize = 15;
+/// The mnemonics kept by their sandboxes' overhead, the most first.
+pub const MAX_SANDBOX_MNEMONICS: usize = 5;
 /// Slowest actions kept.
 pub const MAX_SLOWEST: usize = 20;
 /// Low-parallelism windows kept, by estimated gain.
@@ -305,6 +307,20 @@ pub struct Sandbox {
     pub run_ms: u64,
     /// (setup + copy + delete) / run.
     pub overhead_ratio: Option<f64>,
+    /// The mnemonics whose sandboxes cost most, the first
+    /// [`MAX_SANDBOX_MNEMONICS`].
+    pub mnemonics: Vec<SandboxMnemonic>,
+}
+
+/// One mnemonic's sandboxes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxMnemonic {
+    pub mnemonic: String,
+    /// Its actions that set up a sandbox.
+    pub actions: u64,
+    /// Their setup, output copies and deletion, added up.
+    pub ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1039,6 +1055,10 @@ struct Stat {
     count: u64,
     total: i64,
     max: i64,
+    /// Its sandboxed actions, and their sandboxes' setup, copies and
+    /// deletion.
+    sandboxed: u64,
+    sandbox: i64,
 }
 
 #[derive(Default)]
@@ -1408,6 +1428,10 @@ impl Summarizer {
             stat.count += 1;
             stat.total += dur;
             stat.max = stat.max.max(dur);
+            if at(SandboxSetup) > 0 {
+                stat.sandboxed += 1;
+                stat.sandbox += at(SandboxSetup) + at(SandboxCopy) + at(SandboxDelete);
+            }
         }
         let key = description_key(name);
         if self.index.len() < MAX_INDEXED_ACTIONS {
@@ -1504,6 +1528,7 @@ impl Summarizer {
                 run_ms: ms(self.sandbox_run),
                 overhead_ratio: (self.sandbox_run > 0)
                     .then(|| round3((setup + copy + delete) as f64 / self.sandbox_run as f64)),
+                mnemonics: self.sandbox_mnemonics(),
             }
         });
 
@@ -1664,6 +1689,26 @@ impl Summarizer {
             },
             joined,
         ))
+    }
+
+    /// The mnemonics whose sandboxes cost most, the first
+    /// [`MAX_SANDBOX_MNEMONICS`].
+    fn sandbox_mnemonics(&self) -> Vec<SandboxMnemonic> {
+        let mut by: Vec<(u32, Stat)> = self
+            .mnemonics
+            .iter()
+            .filter(|(_, s)| s.sandboxed > 0)
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        by.sort_by(|a, b| b.1.sandbox.cmp(&a.1.sandbox).then(a.0.cmp(&b.0)));
+        by.into_iter()
+            .take(MAX_SANDBOX_MNEMONICS)
+            .map(|(id, stat)| SandboxMnemonic {
+                mnemonic: self.string(id).unwrap_or_default(),
+                actions: stat.sandboxed,
+                ms: ms(stat.sandbox),
+            })
+            .collect()
     }
 
     fn action_time(&self) -> ActionTime {
