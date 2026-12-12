@@ -374,7 +374,7 @@ pub struct LowWindow {
     /// The share of the wall time the window would save at full capacity.
     pub est_gain_pct: f64,
     /// The actions that ran for most of it, the most first: those that held
-    /// it.
+    /// it, from the [`LONGEST_KEPT`] longest of the build.
     pub actions: Vec<WindowAction>,
 }
 
@@ -390,6 +390,11 @@ pub struct WindowAction {
     pub start_ms: i64,
     /// How much of the window it ran for.
     pub overlap_ms: u64,
+    /// How much of the window it ran for with no other action beside it:
+    /// what splitting it alone can save. Judged against the first
+    /// [`MAX_INDEXED_ACTIONS`] actions; a window's actions are among the
+    /// [`LONGEST_KEPT`] longest.
+    pub alone_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -425,6 +430,10 @@ pub struct Repositories {
 pub struct Fetch {
     pub name: String,
     pub ms: u64,
+    /// Whether it is a WORKSPACE repository, not a Bzlmod one: its download
+    /// was a `//external:` repository function call's (Bazel 7 and 8).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub workspace: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1957,6 +1966,16 @@ impl Summarizer {
                 .map(|k| ((k.ts + k.dur).min(w_end) - k.ts.max(w_start), k))
                 .collect();
             held.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.dur.cmp(&a.1.dur)));
+
+            // Every indexed action running in the window, clipped to it,
+            // for each kept one's time with none beside it.
+            let mut beside: Vec<(i64, i64, u64, i64)> = self
+                .index
+                .iter()
+                .filter(|a| a.dur > 0 && a.ts < w_end && a.ts + a.dur > w_start)
+                .map(|a| (a.ts.max(w_start), (a.ts + a.dur).min(w_end), a.key, a.ts))
+                .collect();
+            beside.sort_unstable();
             w.actions = held
                 .into_iter()
                 .take(MAX_WINDOW_ACTIONS)
@@ -1967,6 +1986,12 @@ impl Summarizer {
                     ms: ms(k.dur),
                     start_ms: since(origin, k.ts),
                     overlap_ms: ms(overlap),
+                    alone_ms: ms(alone_us(
+                        &beside,
+                        (k.key, k.ts),
+                        k.ts.max(w_start),
+                        (k.ts + k.dur).min(w_end),
+                    )),
                 })
                 .collect();
         }
@@ -2000,12 +2025,17 @@ impl Summarizer {
             .map(|(us, name)| Fetch {
                 name: kept_text(&repository_name(&name), &self.secrets),
                 ms: ms(us),
+                workspace: name.starts_with("//external:"),
             })
             .collect();
         let slowest = std::mem::replace(&mut self.slowest_fetches, TopN::new(0))
             .into_sorted()
             .into_iter()
-            .map(|(dur, name)| Fetch { name, ms: ms(dur) })
+            .map(|(dur, name)| Fetch {
+                name,
+                ms: ms(dur),
+                workspace: false,
+            })
             .collect();
         Some(Repositories {
             fetched: self.fetch_count,
@@ -2031,6 +2061,32 @@ fn repository_name(call: &str) -> String {
     } else {
         format!("@@{name}")
     }
+}
+
+/// How much of `from..to` no span of `spans` (sorted `(start, end, key,
+/// ts)`) covers but the one of `itself`, its `(key, ts)`.
+fn alone_us(spans: &[(i64, i64, u64, i64)], itself: (u64, i64), from: i64, to: i64) -> i64 {
+    let mut covered = 0;
+    let mut current: Option<(i64, i64)> = None;
+    for &(start, end, key, ts) in spans {
+        let (start, end) = (start.max(from), end.min(to));
+        if (key, ts) == itself || end <= start {
+            continue;
+        }
+        match &mut current {
+            Some((_, e)) if start <= *e => *e = (*e).max(end),
+            _ => {
+                if let Some((s, e)) = current {
+                    covered += e - s;
+                }
+                current = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = current {
+        covered += e - s;
+    }
+    (to - from - covered).max(0)
 }
 
 /// The time any of `spans` covers, each counted once where they overlap.

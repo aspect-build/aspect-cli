@@ -755,6 +755,7 @@ fn a_scrubbed_summary_holds_no_secret_value() {
             slowest: vec![Fetch {
                 name: "@hunter22".into(),
                 ms: 1,
+                ..Default::default()
             }],
             ..Default::default()
         }),
@@ -801,17 +802,17 @@ fn downloads_count_for_the_repository_call_around_them() {
         .unwrap()
         .repositories
         .unwrap();
-    let got: Vec<(&str, u64)> = r
+    let got: Vec<(&str, u64, bool)> = r
         .slowest_downloads
         .iter()
-        .map(|f| (f.name.as_str(), f.ms))
+        .map(|f| (f.name.as_str(), f.ms, f.workspace))
         .collect();
     assert_eq!(
         got,
         [
-            ("@@rules_java+", 5_000),
-            ("@@platforms", 2_000),
-            ("@@skylib_tgz", 500)
+            ("@@rules_java+", 5_000, false),
+            ("@@platforms", 2_000, false),
+            ("@@skylib_tgz", 500, true)
         ],
         "a call on another thread (`@@rules_go+`) claims none"
     );
@@ -852,4 +853,50 @@ fn a_window_keeps_the_actions_that_held_it() {
     let w = &p.low_windows[0];
     assert_eq!(w.actions.len(), MAX_WINDOW_ACTIONS, "{w:?}");
     assert_eq!(w.actions[0].description, "Genrule holder", "{w:?}");
+}
+
+/// A window action's time alone counts every action beside it, those past
+/// the window's kept few too: a long test beside a chain of eight short
+/// actions ran alone only for what the chain left.
+#[test]
+fn a_window_action_runs_alone_only_where_nothing_is_beside_it() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 80_000_000),
+        finishing(80_000_000),
+        action("TestRunner long", "TestRunner", 2_000_000, 70_000_000, 9),
+    ];
+    for i in 0..8 {
+        events.push(action(
+            &format!("Genrule step {i}"),
+            "Genrule",
+            4_000_000 + i * 8_000_000,
+            8_000_000,
+            10,
+        ));
+    }
+    for i in 0..400 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..72_000_000).contains(&ts) {
+            2.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert_eq!(
+        w.actions.len(),
+        MAX_WINDOW_ACTIONS,
+        "fewer kept than ran beside it: {w:?}"
+    );
+    let long = w
+        .actions
+        .iter()
+        .find(|a| a.description == "TestRunner long")
+        .unwrap();
+    assert_eq!(long.alone_ms, long.overlap_ms - 64_000, "{long:?}");
 }
