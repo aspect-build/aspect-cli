@@ -1010,7 +1010,8 @@ fn repo_never_names_the_home_directorys_file() {
 /// Under a `$HOME` set elsewhere, an account's home (the one
 /// `ASPECT_TEST_ACCOUNT_HOME` adds), with the launcher's `.aspect/version.axl`,
 /// is no repository from a folder under it: no reader reads its
-/// `config.json`, neither `show` nor a run's warnings, and `--repo` refuses.
+/// `config.json`, neither `show` nor a run's warnings, `--repo` refuses, and
+/// `show` names no repository file there, with or without one.
 #[test]
 fn the_account_homes_file_is_never_the_repositorys() {
     let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
@@ -1060,6 +1061,21 @@ fn the_account_homes_file_is_never_the_repositorys() {
     let error = refused(&output, "path --repo");
     assert!(error.contains("is the home directory"), "{error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    std::fs::remove_file(&file).unwrap();
+    let output = run_in(
+        &cwd,
+        &home,
+        &cache,
+        &["settings", "show", "--output=json"],
+        &env,
+    );
+    ok(&output, "settings show, no config.json");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        doc["repo_config_path"],
+        Value::Null,
+        "the account's home names no file, with none there: {doc}"
+    );
 }
 
 /// A repository whose `.aspect` is a symbolic link to `~/.aspect` has the

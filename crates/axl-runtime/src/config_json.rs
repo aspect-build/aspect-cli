@@ -99,6 +99,18 @@ pub(crate) fn repo_path() -> Option<PathBuf> {
     )
 }
 
+/// [`repo_path`], for a command to name: also `None` under an account's
+/// home where the file does not exist, which [`repo_path`] leaves unasked
+/// as there is nothing to read. Naming a file is no start-up path, so it
+/// asks of every root.
+pub(crate) fn repo_named_path() -> Option<PathBuf> {
+    let root = repo_root()?;
+    if crate::project_root::Homes::of_process().is_account(&root) {
+        return None;
+    }
+    repo_path()
+}
+
 /// The repository's `.aspect/config.json` under `root`, `None` where it is
 /// a user's own: the root is `$HOME` (`is_env_home`), as the working
 /// directory or holding a Bazel workspace file; its `.aspect` folder is the
