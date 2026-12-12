@@ -193,7 +193,7 @@ async fn restores_a_format_1_archive() {
     assert!(report.directories.bytes > 0);
 
     let skip: Vec<&str> = if is_root() { vec![] } else { vec![UNREADABLE] };
-    let expected = Snapshot::of(&env.src, &skip);
+    let expected = Snapshot::of(&env.src, &skip).owned_by_runner(&restore_layout);
     let actual = Snapshot::of(&env.dst, &[]);
     assert_eq!(
         expected.nodes.keys().collect::<Vec<_>>(),

@@ -90,8 +90,10 @@ impl Extractor<'_> {
                     let written = fsutil::copy_with(&mut entry, &mut file, &mut buf)
                         .map_err(Error::fs("write", &abs))?;
                     self.chown(&rel, &abs)?;
-                    file.set_permissions(std::fs::Permissions::from_mode(mode))
-                        .map_err(Error::fs("chmod", &abs))?;
+                    file.set_permissions(std::fs::Permissions::from_mode(
+                        self.file_mode(&rel, mode),
+                    ))
+                    .map_err(Error::fs("chmod", &abs))?;
                     fsutil::set_file_mtime(&file, mtime).map_err(Error::fs("set mtime", &abs))?;
                     stats.files += 1;
                     stats.bytes += written;
@@ -122,6 +124,15 @@ impl Extractor<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `mode` without setuid and setgid on a file [`Owner`] hands to the
+    /// runner user, whose chown would have cleared them.
+    pub(crate) fn file_mode(&self, rel: &Path, mode: u32) -> u32 {
+        match self.owner {
+            Some(owner) if owner.covers(rel) => mode & !0o6000,
+            _ => mode,
+        }
     }
 
     pub(crate) fn chown(&self, rel: &Path, abs: &Path) -> Result<()> {
