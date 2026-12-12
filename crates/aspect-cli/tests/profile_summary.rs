@@ -13,6 +13,8 @@
 //!   the history, where `aspect history info` shows its line and
 //!   `--output=json` its dict, and ask Bazel for target labels unless the
 //!   user set that flag either way.
+//! * The `ProfileInsights` recap line follows the build's counts in the
+//!   `full` and `emoji` layouts and is hidden in the others.
 
 #![cfg(unix)]
 
@@ -294,4 +296,40 @@ fn turned_off_the_feature_adds_no_flag_and_keeps_no_summary() {
     let (text, json) = history_info(root);
     assert!(!text.contains("profile:"), "{text}");
     assert!(json["bazel"][0].get("profile").is_none(), "{json}");
+}
+
+#[test]
+fn the_recap_follows_the_counts_in_full_and_emoji_only() {
+    for (preset, shown) in [
+        ("full", true),
+        ("emoji", true),
+        ("compact", false),
+        ("agent", false),
+        ("answer", false),
+        ("bare", false),
+    ] {
+        let dir = workspace();
+        let root = dir.path();
+        let out = run(
+            root,
+            &[
+                "build",
+                "//...",
+                &format!("--console:template-preset={preset}"),
+                "--bazel-flag=--jobs=4",
+            ],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let recap = lines.iter().position(|l| {
+            *l == "INFO: Critical path 3.9s of 11.0s (36%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time"
+        });
+        assert_eq!(recap.is_some(), shown, "{preset}:\n{stderr}");
+        if let Some(at) = recap {
+            assert!(
+                at > 0 && lines[at - 1].starts_with("0 built, 0 failed"),
+                "{preset}: the recap follows the counts:\n{stderr}"
+            );
+        }
+    }
 }

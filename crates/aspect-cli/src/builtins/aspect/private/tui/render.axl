@@ -21,6 +21,7 @@ load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
 load("../lib/links.axl", "CLI_TIPS_SILENCE_URL")
 load("../lib/option_origins.axl", "option_origins")
+load("../lib/profile_view.axl", "profile_view")
 load("../lib/report.axl", "shown_entries")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
@@ -38,6 +39,7 @@ _slice_escaped = term_text.slice_escaped
 _tail = term_text.tail
 _elapsed = term_text.elapsed
 _fit = term_text.fit
+_tenths = term_text.tenths
 _link = term_text.link
 _mark_cells = term_text.mark_cells
 _text_width = term_text.text_width
@@ -1323,6 +1325,72 @@ def _targets_configured(build_metrics) -> int:
         targets = bes_get(metrics, "targets_configured", 0)
     return targets or 0
 
+def _critical_path(profile: dict | None, timing) -> str:
+    """Metrics' critical path: the profile's, with its share of the
+    execution phase (`7m32s · 52% of execution`), else the length Bazel's
+    `TimingMetrics` reports (`critical_path_time`), else none."""
+    row = profile_view.critical_path_row(profile)
+    if row != None:
+        return row[0] + (" · " + row[1] if row[1] else "")
+    cp = bes_get(timing, "critical_path_time", None)
+    ms = (bes_get(cp, "seconds", 0) or 0) * 1000 + (bes_get(cp, "nanos", 0) or 0) // 1000000
+    return _tenths(ms) if ms > 0 else ""
+
+# The longest critical-path steps Metrics lists, and the cells of its bars.
+_STEPS_SHOWN = 10
+_BAR_CELLS = 12
+
+def _bar(share: float, cells: int = _BAR_CELLS) -> str:
+    """`share` (0 to 1) of `cells` as a bar, at least one cell for any."""
+    n = int(share * cells + 0.5)
+    return "█" * (max(1, n) if share > 0 else 0)
+
+def _profile_lines(profile: dict | None) -> list:
+    """Metrics' sections from the build's profile summary
+    (`profile_view`'s): its phases, each with a bar of its share of the
+    wall time; the critical path's longest steps, each with a bar against
+    the longest; the jobs busy, with their course over the build and its
+    stretches of low parallelism; where action time went; and the garbage
+    collections. Nothing without a summary, and a section the summary has
+    no data for is left out. A row wider than the tab is cut where it is
+    drawn (`_tab_pane`)."""
+    if not profile:
+        return []
+    out = []
+    phases = profile_view.phase_rows(profile)
+    if phases:
+        out += ["", _c("heading") + "Phases" + _RESET]
+        wide = max([len(p["time"]) for p in phases])
+        for p in phases:
+            out.append(_row_of(p["name"], " " * (wide - len(p["time"])) + p["time"] + "  " + _c("accent") + _bar(p["share"]) + _RESET))
+    steps = profile_view.step_rows(profile, _STEPS_SHOWN)
+    if steps["rows"]:
+        out += ["", _c("heading") + "Critical path" + _RESET + _c("muted") + " (%s)" % _counts("%d step" + ("" if steps["total"] == 1 else "s"), steps["total"]) + _RESET]
+        wide = max([len(r["time"]) for r in steps["rows"]])
+        names = min(16, max([len(r["mnemonic"]) for r in steps["rows"]]))
+        for r in steps["rows"]:
+            bar = _bar(r["share"])
+            row = "  " + _c("accent") + bar + _RESET + " " * (_BAR_CELLS - len(bar) + 1) + " " * (wide - len(r["time"])) + r["time"] + "  " + _fit(r["mnemonic"], names) + "  " + r["target"]
+            out.append(row)
+        if steps["more"]:
+            out.append(_c("muted") + _counts("  … %d more", steps["more"]) + _RESET)
+    jobs = profile_view.jobs_words(profile)
+    if jobs:
+        out += ["", _c("heading") + "Parallelism" + _RESET]
+        spark = profile_view.sparkline(profile)
+        out.append(_row_of("jobs", jobs + ("  " + _c("accent") + spark + _RESET if spark else "")))
+        for line in profile_view.window_lines(profile):
+            out.append("  " + line)
+    spent = profile_view.action_time_parts(profile)
+    gc = profile_view.gc_words(profile)
+    if spent or gc:
+        out += ["", _c("heading") + "Where time went" + _RESET]
+        if spent:
+            out.append(_row_of("actions", " · ".join(spent)))
+        if gc:
+            out.append(_row_of("garbage collection", gc))
+    return out
+
 def metrics_lines(state: dict, width: int = 0) -> list:
     """The Metrics tab, `width` cells wide where given: the build's
     actions (`action_lines`), tests (what a cache served from their
@@ -1332,7 +1400,9 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     repositories and once per configuration (`_targets_configured`), and
     the packages loaded (`package_metrics.packages_loaded`, one over
     Bazel's line on Bazel 7 where it loads `//external` from `WORKSPACE`);
-    then built, failed and blocked), timing and memory."""
+    then built, failed and blocked), timing (the critical path
+    `_critical_path`'s) and memory, then what the build's profile summary
+    says (`_profile_lines`), then the slowest actions."""
     c = state["counts"]
     bm = state.get("inv", {}).get("build_metrics")
     out = _action_lines(state, width)
@@ -1358,8 +1428,9 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     builds = state.get("builds", [])
     took = builds[picked]["ms"] if 0 <= picked and picked < len(builds) else state["now_ms"] - state.get("build_start_ms", state["start_ms"])
     out.append(_row_of("elapsed", _elapsed(took)))
-    if state.get("critical"):
-        out.append(_row_of("critical path", state["critical"]))
+    critical = _critical_path(state.get("profile"), timing)
+    if critical:
+        out.append(_row_of("critical path", critical))
     for field, name in (("analysis_phase_time_in_ms", "analysis"), ("execution_phase_time_in_ms", "execution"), ("cpu_time_in_ms", "CPU")):
         ms = bes_get(timing, field, 0) or 0
         if ms:
@@ -1367,6 +1438,7 @@ def metrics_lines(state: dict, width: int = 0) -> list:
     heap = bes_get(bes_get(bm, "memory_metrics"), "peak_post_gc_heap_size", 0) or 0
     if heap:
         out += ["", _c("heading") + "Memory" + _RESET, _row_of("peak heap after GC", "%d MiB" % (heap // (1024 * 1024)))]
+    out += _profile_lines(state.get("profile"))
     slow = [] if state.get("building") else _slowest_rows(state)
     if slow:
         out += ["", _c("heading") + "Slowest" + _RESET] + ["  " + r for r in slow]

@@ -800,6 +800,14 @@ def take_message(s: dict, child: dict, message: dict, now_ms: int, clean = None)
     elif kind == "tips":
         tips = _field(message, "tips", "list", [])
         s["tips"] = [t for t in tips if type(t) == "dict"]
+    elif kind == "profile":
+        # Read once the attempt's client exited, after its `end`: the build
+        # it is of has folded to a row, which keeps it for its Metrics.
+        profile = _field(message, "profile", "dict")
+        if profile != None:
+            s["profile"] = profile
+            if not s.get("building") and s.get("builds"):
+                s["builds"][-1]["snapshot"]["profile"] = profile
     elif kind == "attempt_end":
         s["fresh"] = True
         s["exec_log_read"] = True

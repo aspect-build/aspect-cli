@@ -1378,7 +1378,8 @@ def _replay_build(s: dict, record: dict, build: dict, events: str, stream) -> No
     history kept them (`option_origins`, `_kept_option_origins`), its failures
     pointed at the history's copies of their logs (`use_kept_logs`), Bazel's
     raw log the history's copy beside them (`console.log`), its profile there
-    (`profile_path`) and its exit code (`bazel_exit`), then folded to a row
+    (`profile_path`) and what the record kept of it (`profile`, for
+    Metrics) and its exit code (`bazel_exit`), then folded to a row
     (`end_build`), timed by its record; one whose stream was cut short says
     so on its row, and one still being written is in progress."""
     _new_build(s, 0)
@@ -1406,6 +1407,7 @@ def _replay_build(s: dict, record: dict, build: dict, events: str, stream) -> No
     s["log_path"] = console if s["read"](console, 0) != None else ""
     profile = folder + "/command.profile.gz"
     s["profile_path"] = profile if s["read"](profile, 0) != None else ""
+    s["profile"] = build.get("profile") if type(build.get("profile")) == "dict" else None
 
     # As the record says it ended, for the failure summary's interrupted
     # mark (cancelled and a non-zero exit, as every surface reads it); not

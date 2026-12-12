@@ -1,12 +1,13 @@
 """Unit tests for profile_view.axl, how a profile summary reads as text, and
-for the ProfileInsights feature's label flag.
+for the ProfileInsights feature's label flag. The recap and the check view
+are read from real summaries, `crates/bazel/src/profile/testdata`'s.
 
 Run with:
   aspect dev test-profile-view
 """
 
 load("@aspect//feature/profile_insights.axl", "label_flags")
-load("./profile_view.axl", "history_line")
+load("./profile_view.axl", "check_view", "duration", "history_line", "recap_line")
 
 def _eq(label, got, want):
     if got != want:
@@ -35,6 +36,41 @@ def _test_history_line(_ctx):
     _eq("a summary with nothing to say", history_line({"wall_ms": 5, "repositories": None}), None)
     _eq("no summary", history_line(None), None)
 
+_FIXTURES = "crates/bazel/src/profile/testdata/"
+
+def _fixture(ctx, name: str) -> dict:
+    """The summary of the fixture profile `name`, as the history keeps it."""
+    return json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _FIXTURES + name + ".summary.json"))
+
+def _test_duration(_ctx):
+    _eq("under a second", duration(850), "850ms")
+    _eq("under a minute", duration(12345), "12.3s")
+    _eq("under an hour", duration(272000), "4m32s")
+    _eq("past an hour", duration(5880000), "1h38m")
+    _eq("past an hour, few minutes", duration(3725000), "1h02m")
+
+def _test_recap_line(ctx):
+    _eq("a local build", recap_line(_fixture(ctx, "bazel_9_3_labels")), "Critical path 3.9s of 11.0s (36%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time")
+    _eq("Bazel 7", recap_line(_fixture(ctx, "bazel_7_7_nolabels")), "Critical path 3.6s of 7.3s (49%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time")
+    _eq("from a disk cache: no counter, no sandbox", recap_line(_fixture(ctx, "bazel_8_9_disk_cache")), "Critical path 21ms of 180ms (12%)")
+    _eq("the silo build", recap_line(dict(_SILO, sandbox = {"overhead_ratio": 0.469})), "Critical path 7m31s of 14m32s (52%) · 10.3 of 16 jobs busy · sandbox overhead 47% of process time")
+    _eq("no critical path: the rest capitalized", recap_line({"parallelism": {"mean_actions": 4.9, "capacity": 10}}), "4.9 of 10 jobs busy")
+    _eq("nothing to say", recap_line({"wall_ms": 5}), None)
+    _eq("no summary", recap_line(None), None)
+
+def _test_check_view(ctx):
+    view = check_view(_fixture(ctx, "bazel_9_3_labels"), limit = 2)
+    _eq("its title", view["title"], "Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy")
+    _eq("the longest steps, numbered by their place in the chain", [(r["n"], r["mnemonic"], r["target"], r["time"]) for r in view["steps"]], [(3, "FakeLink", "//:link_0", "395ms"), (9, "FakeLink", "//:link_6", "374ms")])
+    _eq("the rest counted", view["more"], 10)
+    _eq("the phases", view["phases"], "launch 703ms · init 1.7s · target patterns 274ms · analyze + build 8.3s · finish 12ms")
+    _eq("where action time went", view["action_time"], "local 19.1s, sandbox setup 163ms, sandbox delete 50ms, sandbox copy 26ms")
+    unlabelled = check_view(_fixture(ctx, "bazel_9_3_nolabels"), limit = 1)
+    _eq("no label: Bazel's description", unlabelled["steps"][0]["target"].startswith("FakeLink //:link_"), True)
+    odd = check_view({"critical_path": {"ms": 5, "steps": [{"ms": 5, "description": "Compiling a|b `c`", "mnemonic": "X"}]}})
+    _eq("a cell keeps no pipe or backtick", odd["steps"][0]["target"], "Compiling a\\|b 'c'")
+    _eq("no critical path nor counter: none", check_view({"wall_ms": 5, "phases": []}), None)
+
 def _test_label_flags(ctx):
     def flags(*given):
         rc = ctx.bazel.parse_rc(startup_flags = ["--ignore_all_rc_files"], flags = list(given))
@@ -47,7 +83,10 @@ def _test_label_flags(ctx):
     _eq("set false: left to the user", flags("--experimental_profile_include_target_label=false"), ([], [], []))
 
 _UNIT_TESTS = [
+    _test_check_view,
+    _test_duration,
     _test_history_line,
+    _test_recap_line,
     _test_label_flags,
 ]
 

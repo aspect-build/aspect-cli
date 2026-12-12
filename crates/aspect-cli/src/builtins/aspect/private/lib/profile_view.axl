@@ -1,14 +1,65 @@
 """What a build's profile summary says, as text: the one library every
 surface draws a summary from (`bazel.profile.Summary.to_dict()`, as the task
-history keeps it), so the CLI and the TUI agree.
+history keeps it), so the console, the TUI, the CI check details and `aspect
+history info` agree. The surfaces keep only the drawing: rows, bars, colours
+and Markdown.
 
-`history_line` is `aspect history info`'s line under a build. Each part is
-left out when the summary has no data for it, and a summary with none gives
-no line.
+- `history_line` is `aspect history info`'s line under a build.
+- `recap_line` is the console's line after a build's counts.
+- `critical_path_row`, `phase_rows`, `step_rows`, `jobs_words`, `sparkline`,
+  `window_lines`, `action_time_parts` and `gc_words` are the TUI Metrics
+  tab's pieces.
+- `check_view` is the CI check details' `profile` template variable.
+
+Each part is left out when the summary has no data for it, and a summary with
+none gives no line. Durations read as `duration` writes them.
 """
 
 load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
+
+# Bazel's phase markers, by the short names the surfaces show.
+_PHASE_NAMES = {
+    "Launch Blaze": "launch",
+    "Initialize command": "init",
+    "Evaluate target patterns": "target patterns",
+    "Load and analyze dependencies": "analyze",
+    "Load, analyze dependencies and build artifacts": "analyze + build",
+    "Prepare for build": "prepare",
+    "Build artifacts": "build",
+    "Complete build": "finish",
+}
+
+# Where action time went (the summary's `time`), by the names shown.
+_ACTION_TIME_NAMES = [
+    ("local", "local"),
+    ("remote_execute", "remote execution"),
+    ("sandbox_setup", "sandbox setup"),
+    ("sandbox_copy", "sandbox copy"),
+    ("sandbox_delete", "sandbox delete"),
+    ("cache_check", "cache check"),
+    ("download", "download"),
+    ("upload", "upload"),
+    ("queue", "queue"),
+    ("remote_setup", "remote setup"),
+    ("resource_wait", "resource wait"),
+    ("dependency_check", "dependency check"),
+    ("merkle_tree", "Merkle tree"),
+    ("input_mapping", "input mapping"),
+]
+
+_SPARKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+
+# The longest target a CI table cell keeps.
+_MAX_CELL = 100
+
+def duration(ms: int) -> str:
+    """A duration, `850ms`, `12.3s`, `4m05s` or, past an hour, `1h38m`:
+    summed thread time often is."""
+    if ms < 3600000:
+        return history_query.duration(ms)
+    m = ms // 60000
+    return "%dh%s%dm" % (m // 60, "0" if m % 60 < 10 else "", m % 60)
 
 def _tenths(v) -> str:
     """`v` to one decimal place (`4.9`); AXL's `%` takes no precision."""
@@ -25,7 +76,7 @@ def critical_path_text(profile: dict) -> str | None:
     cp = profile.get("critical_path")
     if not cp:
         return None
-    text = "critical path " + history_query.duration(cp["ms"])
+    text = "critical path " + duration(cp["ms"])
     wall = profile.get("wall_ms")
     if wall:
         text += " (%s)" % _percent(cp["ms"], wall)
@@ -39,13 +90,33 @@ def jobs_text(profile: dict) -> str | None:
         return None
     return "%s/%d jobs" % (_tenths(p["mean_actions"]), p["capacity"])
 
+def jobs_words(profile: dict) -> str | None:
+    """`4.9 of 10 jobs busy`, `jobs_text` in words."""
+    p = profile.get("parallelism")
+    if not p:
+        return None
+    return "%s of %d jobs busy" % (_tenths(p["mean_actions"]), p["capacity"])
+
 def gc_text(profile: dict) -> str | None:
     """`major GC 0.5s`: the time major collections stopped Bazel. None
     without one."""
     gc = profile.get("gc")
     if not gc or not gc.get("major_count"):
         return None
-    return "major GC " + history_query.duration(gc["major_ms"])
+    return "major GC " + duration(gc["major_ms"])
+
+def gc_words(profile: dict) -> str | None:
+    """`1 major (0.3s) · 294 minor (4.0s)`: the collections that stopped
+    Bazel, each kind left out when there was none. None without either."""
+    gc = profile.get("gc")
+    if not gc:
+        return None
+    parts = []
+    for kind in ("major", "minor"):
+        n = gc.get(kind + "_count") or 0
+        if n:
+            parts.append("%s %s (%s)" % (term_text.thousands(n), kind, duration(gc.get(kind + "_ms") or 0)))
+    return " · ".join(parts) or None
 
 def repositories_text(profile: dict) -> str | None:
     """`3,460 repos fetched (14.6s)`: the repositories fetched, and the wall
@@ -54,7 +125,16 @@ def repositories_text(profile: dict) -> str | None:
     if not r or not r.get("fetched"):
         return None
     noun = "repo" if r["fetched"] == 1 else "repos"
-    return "%s %s fetched (%s)" % (term_text.thousands(r["fetched"]), noun, history_query.duration(r["wall_ms"]))
+    return "%s %s fetched (%s)" % (term_text.thousands(r["fetched"]), noun, duration(r["wall_ms"]))
+
+def sandbox_text(profile: dict) -> str | None:
+    """`sandbox overhead 47% of process time`: the time setting sandboxes
+    up, copying their outputs and deleting them, against the time their
+    processes ran. None without sandboxed actions."""
+    s = profile.get("sandbox")
+    if not s or s.get("overhead_ratio") == None:
+        return None
+    return "sandbox overhead %s of process time" % _percent(s["overhead_ratio"], 1)
 
 def history_line(profile: dict | None) -> str | None:
     """`profile: critical path 7m32s (52%) · 4.9/10 jobs · major GC 0.5s ·
@@ -70,3 +150,156 @@ def history_line(profile: dict | None) -> str | None:
     if not parts:
         return None
     return "profile: " + " · ".join(parts)
+
+def _critical_path_head(profile: dict) -> str | None:
+    """`Critical path 7m32s of 14m33s`, the wall time where the profile has
+    one. None without a critical path."""
+    cp = profile.get("critical_path")
+    if not cp:
+        return None
+    wall = profile.get("wall_ms")
+    return "Critical path " + duration(cp["ms"]) + (" of " + duration(wall) if wall else "")
+
+def recap_line(profile: dict | None) -> str | None:
+    """`Critical path 7m32s of 14m33s (52%) · 4.9 of 10 jobs busy · sandbox
+    overhead 47% of process time`: what the console says after a build's
+    counts. None when `profile` says none of it."""
+    if not profile:
+        return None
+    head = _critical_path_head(profile)
+    if head and profile.get("wall_ms"):
+        head += " (%s)" % _percent(profile["critical_path"]["ms"], profile["wall_ms"])
+    parts = [p for p in [head, jobs_words(profile), sandbox_text(profile)] if p]
+    if not parts:
+        return None
+    line = " · ".join(parts)
+    return line[0].upper() + line[1:]
+
+def critical_path_row(profile: dict | None) -> tuple | None:
+    """`("7m32s", "52% of execution")`: the critical path's length and its
+    share of the execution phase (`""` where the profile has none). None
+    without a critical path."""
+    cp = (profile or {}).get("critical_path")
+    if not cp:
+        return None
+    share = cp.get("share_of_execution")
+    return (duration(cp["ms"]), (_percent(share, 1) + " of execution") if share != None else "")
+
+def phase_rows(profile: dict | None) -> list:
+    """Each phase that lasted, in order: `{name, ms, time, share}`, its short
+    name, its length and its share of the wall time (0 without one)."""
+    profile = profile or {}
+    wall = profile.get("wall_ms") or 0
+    out = []
+    for p in profile.get("phases") or []:
+        ms = p.get("ms")
+        if ms == None:
+            continue
+        out.append({
+            "name": _PHASE_NAMES.get(p["name"], p["name"]),
+            "ms": ms,
+            "time": duration(ms),
+            "share": ms / wall if wall else 0,
+        })
+    return out
+
+def target_of(step: dict) -> str:
+    """What a critical-path step or action built: its label, else Bazel's
+    description of it."""
+    return step.get("label") or step.get("description") or ""
+
+def step_rows(profile: dict | None, limit: int) -> dict:
+    """The critical path's longest `limit` steps, longest first:
+    `{rows, total, more}`, each row `{n, ms, time, share, mnemonic,
+    target}` (`n` its place in the chain, from 1; `share` its length
+    against the longest), `total` the steps in the chain (those the summary
+    dropped past its cap too) and `more` those not in `rows`."""
+    cp = (profile or {}).get("critical_path")
+    if not cp:
+        return {"rows": [], "total": 0, "more": 0}
+    steps = cp.get("steps") or []
+    total = len(steps) + (cp.get("steps_omitted") or 0)
+    ranked = sorted([(s["ms"], i, s) for i, s in enumerate(steps)], key = lambda t: (-t[0], t[1]))[:limit]
+    longest = ranked[0][0] if ranked else 0
+    rows = [{
+        "n": i + 1,
+        "ms": ms,
+        "time": duration(ms),
+        "share": ms / longest if longest else 0,
+        "mnemonic": s.get("mnemonic") or "",
+        "target": target_of(s),
+    } for ms, i, s in ranked]
+    return {"rows": rows, "total": total, "more": total - len(rows)}
+
+def sparkline(profile: dict | None) -> str:
+    """The actions running over the build, one block a sample, as tall as
+    their share of the capacity: `▁▃▇█▇▅▂`. Empty without the counter."""
+    p = (profile or {}).get("parallelism")
+    if not p or not p.get("series") or not p.get("capacity"):
+        return ""
+    top = len(_SPARKS) - 1
+    return "".join([_SPARKS[max(0, min(top, int(v / p["capacity"] * top + 0.5)))] for v in p["series"]])
+
+def window_lines(profile: dict | None) -> list:
+    """Each stretch the build ran well under its capacity: `low parallelism
+    3m10s–4m05s: 1.2 busy · Genrule //gen:schema 52s`, its longest action
+    named."""
+    p = (profile or {}).get("parallelism")
+    out = []
+    for w in (p or {}).get("low_windows") or []:
+        line = "low parallelism %s–%s: %s busy" % (duration(w["start_ms"]), duration(w["start_ms"] + w["ms"]), _tenths(w["mean"]))
+        actions = w.get("actions") or []
+        if actions:
+            a = actions[0]
+            line += " · %s%s %s" % ((a["mnemonic"] + " ") if a.get("mnemonic") else "", target_of(a), duration(a["ms"]))
+        out.append(line)
+    return out
+
+def action_time_parts(profile: dict | None, limit: int = 4) -> list:
+    """Where action time went, the most first: `["local 1h38m", "sandbox
+    setup 46m", ...]`, at most `limit`, each summed over every thread."""
+    time = (profile or {}).get("time") or {}
+    spent = sorted([(time.get(key) or 0, name) for key, name in _ACTION_TIME_NAMES if time.get(key)], key = lambda t: -t[0])
+    return ["%s %s" % (name, duration(ms)) for ms, name in spent[:limit]]
+
+def _cell(text: str) -> str:
+    """`text` fit for a Markdown table cell in a code span: no pipe or
+    backtick to end either early, at most `_MAX_CELL` characters."""
+    text = text.replace("`", "'").replace("|", "\\|")
+    return text if len(text) <= _MAX_CELL else text[:_MAX_CELL - 1] + "…"
+
+def check_view(profile: dict | None, limit: int = 10) -> dict | None:
+    """The CI check details' `profile` variable: `title` (`Critical path
+    7m32s of 14m33s · 4.9 of 10 jobs busy`), `steps` (the longest `limit`,
+    `step_rows`'s, their `mnemonic` and `target` fit for a table cell),
+    `more` (the steps left out), `phases` (`analyze + build 14m32s · ...`)
+    and `action_time` (`local 1h38m, sandbox setup 46m, ...`). None when
+    the profile has neither a critical path nor the actions' counter."""
+    if not profile:
+        return None
+    title = [p for p in [_critical_path_head(profile), jobs_words(profile)] if p]
+    if not title:
+        return None
+    steps = step_rows(profile, limit)
+    return {
+        "title": " · ".join(title),
+        "steps": [dict(r, mnemonic = _cell(r["mnemonic"]), target = _cell(r["target"])) for r in steps["rows"]],
+        "more": steps["more"],
+        "phases": " · ".join(["%s %s" % (p["name"], p["time"]) for p in phase_rows(profile)]),
+        "action_time": ", ".join(action_time_parts(profile)),
+    }
+
+profile_view = namespace(
+    action_time_parts = action_time_parts,
+    check_view = check_view,
+    critical_path_row = critical_path_row,
+    duration = duration,
+    gc_words = gc_words,
+    history_line = history_line,
+    jobs_words = jobs_words,
+    phase_rows = phase_rows,
+    recap_line = recap_line,
+    sparkline = sparkline,
+    step_rows = step_rows,
+    window_lines = window_lines,
+)

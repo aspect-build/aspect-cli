@@ -3,8 +3,21 @@
 For the `build` and `test` tasks, `ProfileInsights` registers a
 `BazelTrait.profile_summary` hook, which has their Bazel calls summarize the
 profile as each build winds down; the task's history keeps every summary
-(`aspect history info`, `bazel[].profile` in its `--output=json`). The
-surfaces that show one draw it through `private/lib/profile_view.axl`.
+(`aspect history info`, `bazel[].profile` in its `--output=json`). The hook
+feeds the surfaces, each drawing the summary through
+`private/lib/profile_view.axl`:
+
+- the console, a line after the build's counts (`profile_view.recap_line`),
+  a `detail` line, so the `full` and `emoji` layouts show it and `compact`,
+  `agent`, `answer` and `bare` do not:
+
+      INFO: Critical path 7m32s of 14m33s (52%) · 4.9 of 10 jobs busy · sandbox overhead 47% of process time
+
+- the TUI's Metrics tab, through a `profile` message on the bridge of a task
+  the TUI runs (`private/feature/bridge.axl`).
+
+The CI check details take the summary themselves, as the build/test results
+handle (`bazel_results`) keeps it.
 
 It also asks Bazel to put each action's target label in the profile
 (`--experimental_profile_include_target_label`), through `rc_flags`, when the
@@ -22,6 +35,8 @@ Turn it off like any feature: `--profile-insights=false`, or
 """
 
 load("@aspect//bazel.axl", "BazelTrait")
+load("../private/lib/environment.axl", "detail")
+load("../private/lib/profile_view.axl", "recap_line")
 
 # The tasks whose builds are summarized.
 _TASKS = ["build", "test"]
@@ -43,11 +58,15 @@ def label_flags(rc, command: str) -> list[str]:
 
 def _profile_insights_impl(ctx: FeatureContext):
     bazel_trait = ctx.traits[BazelTrait]
+    bridge = ctx.std.bridge
 
-    def _on_profile(_task_ctx, _summary):
-        # Registered so the build's profile is summarized and kept in the
-        # history; the surfaces that show the summary read it here.
-        return None
+    def _on_profile(task_ctx, summary):
+        profile = summary.to_dict()
+        if bridge != None:
+            bridge.send({"t": "profile", "profile": profile})
+        line = recap_line(profile)
+        if line:
+            detail(task_ctx.std, line)
 
     def _pre(task_ctx):
         if task_ctx.task.kind not in _TASKS:
@@ -59,6 +78,6 @@ def _profile_insights_impl(ctx: FeatureContext):
 
 ProfileInsights = feature(
     display_name = "Profile insights",
-    summary = "Summarize each build's trace profile (critical path, parallelism, where action time went) and keep it in the task history.",
+    summary = "Summarize each build's trace profile (critical path, parallelism, where action time went), show it after the build and in the TUI, and keep it in the task history.",
     implementation = _profile_insights_impl,
 )
