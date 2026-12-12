@@ -3516,10 +3516,12 @@ enum RefreshFailure {
     /// The renewal ran out of time, for the reason it carries: its
     /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
     /// credential, or left too little for a grant's [`REFRESH_TIMEOUT`]
-    /// ([`time_for_grant`]), or a grant timed out on its own. The store holds the
-    /// latest refresh token the renewal got, so the message asks for another try
-    /// before a login; a grant that timed out may still have spent it, which that
-    /// try reports.
+    /// ([`time_for_grant`]) or a tenant switch before one, or a grant timed out
+    /// on its own. Also a credential that other logins replaced twice while it
+    /// was renewed ([`renew_stored`]), which the next try renews at once. The
+    /// store holds the latest refresh token the renewal got, so the message asks
+    /// for another try before a login; a grant that timed out may still have
+    /// spent it, which that try reports.
     OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
@@ -3569,12 +3571,11 @@ impl RefreshFailure {
 /// refreshed at all fails for that before any time check, however little time
 /// is left.
 ///
-/// `save_rotated` is handed the newest refresh token each time a grant that does
-/// not finish the refresh returns: the first grant when it lands in another
-/// tenant, and each grant of a tenant restore. The issuer may have rotated it,
-/// which spends the one stored, so the caller saves it at once
-/// ([`renew_stored`]); a restore that ends early then leaves a live token for
-/// the next try.
+/// `save_rotated` is handed the refresh token of every grant once a tenant
+/// restore is needed: the first grant's, when it lands in another tenant, and
+/// each restore grant's. The issuer may have rotated it, which spends the one
+/// stored, so the caller saves it at once ([`renew_stored`]); a restore that
+/// ends early then leaves a live token for the next try.
 ///
 /// It ends by `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
 /// after it asked). Each grant is sent only with its whole [`REFRESH_TIMEOUT`]
@@ -3716,7 +3717,7 @@ fn refresh_filed(
 /// sent. The store's lock ([`lock_store`]) is held only to read and write the
 /// store, never over a request, so renewals of other credentials go on.
 ///
-/// A refresh token `refresh` hands back before it finishes (a tenant restore's,
+/// A refresh token `refresh` hands to its `save_rotated` (a tenant restore's,
 /// see [`refresh_access_token`]) is saved at once, over the stored credential's
 /// refresh token alone: its access token and tenant stay as they were, so
 /// nothing minted for another organization is stored. Then a restore that runs
@@ -3727,11 +3728,11 @@ fn refresh_filed(
 /// that is while the store holds the refresh token this renewal last sent or
 /// saved: one replaced meanwhile (a login) is newer, and is kept, and used when
 /// current; one that has expired too is refreshed in its turn, rather than
-/// answered with a credential minted from the one it replaced. A refused grant is checked
-/// against the store once more before it counts: a writer that takes no lock
-/// (an older CLI) may have spent the token, and stored its successor, first. A
-/// successor still current is used; one that has expired too is refreshed. At
-/// most two refreshes run.
+/// answered with a credential minted from the one it replaced. A refused grant
+/// is checked against the store once more before it counts: a writer that
+/// takes no lock (an older CLI) may have spent the token, and stored its
+/// successor, first. A successor still current is used; one that has expired
+/// too is refreshed. At most two refreshes run.
 ///
 /// All of it, the wait for the renewal lock included, ends at
 /// [`REFRESH_DEADLINE`] from the call, which `refresh` is given to end by. So
@@ -9412,13 +9413,14 @@ mod tests {
         server: Option<std::thread::JoinHandle<()>>,
     }
 
-    /// What a [`TenantIssuer`] has done, how long it takes to answer discovery
-    /// (404), and how many of the next tenant switches it accepts and never
-    /// answers, which then change nothing.
+    /// What a [`TenantIssuer`] has done, with when each grant it honored reached
+    /// it, how long it takes to answer discovery (404), and how many of the next
+    /// tenant switches it accepts and never answers, which then change nothing.
     struct TenantIssuerState {
         default_tenant: String,
         valid: String,
         grants: usize,
+        granted_at: Vec<Instant>,
         refused: usize,
         discovery_delay: Duration,
         stall_switches: usize,
@@ -9434,6 +9436,7 @@ mod tests {
                 default_tenant: default_tenant.to_string(),
                 valid: "refresh-token".to_string(),
                 grants: 0,
+                granted_at: Vec::new(),
                 refused: 0,
                 discovery_delay: Duration::ZERO,
                 stall_switches: 0,
@@ -9498,6 +9501,7 @@ mod tests {
                             .unwrap_or_default();
                         if sent == state.valid {
                             state.grants += 1;
+                            state.granted_at.push(Instant::now());
                             state.valid = format!("r{}", state.grants);
                             let bearer = jwt_with_payload(&format!(
                                 r#"{{"tenantId":"{}","exp":4102444800,"n":{}}}"#,
@@ -9973,12 +9977,11 @@ mod tests {
         (output, started.elapsed())
     }
 
-    /// A refresh against a provider that accepts connections and never answers
-    /// ends by its deadline. Discovery is cut short for the grant to get its
-    /// whole [`REFRESH_TIMEOUT`], so the grant ends by its own timeout, never by
-    /// the deadline: a grant the issuer answered in time always counts.
+    /// A refresh against a provider that accepts connections and never answers,
+    /// discovery included, gives discovery up and runs out of time when its grant
+    /// times out, rather than hanging.
     #[test]
-    fn a_provider_that_stops_answering_fails_the_refresh_by_its_deadline() {
+    fn a_provider_that_stops_answering_runs_the_refresh_out_of_time() {
         let provider = StalledServer::start(false);
         let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
 
@@ -10020,25 +10023,71 @@ mod tests {
         assert_eq!(issuer.grants(), 0);
     }
 
-    /// A discovery that does not answer is given up on in time for the grant,
-    /// which goes to the conventional endpoint and succeeds.
+    /// A discovery that does not answer is given up on in time for the grant to
+    /// have its whole [`REFRESH_TIMEOUT`] before the deadline, at the deadline
+    /// less that timeout, and the grant goes to the conventional endpoint and
+    /// succeeds. The deadline leaves discovery a fraction of
+    /// [`DISCOVERY_TIMEOUT`], so a discovery held for that whole timeout would
+    /// send the grant after the deadline.
     #[test]
     fn a_stalled_discovery_leaves_the_grant_its_whole_timeout() {
         let issuer = TenantIssuer::start("t1");
         issuer.state().discovery_delay = Duration::from_secs(3600);
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        let deadline = Instant::now() + REFRESH_TIMEOUT + DISCOVERY_TIMEOUT / 4;
 
         let refreshed = current_thread_runtime()
             .block_on(refresh_access_token(
                 &entry,
                 None,
-                deadline(),
+                deadline,
                 &discard_rotated,
             ))
             .unwrap();
 
         assert_eq!(refreshed.refresh_token, "r1");
-        assert_eq!(issuer.state().grants, 1);
+        let granted_at = issuer.state().granted_at.clone();
+        assert_eq!(granted_at.len(), 1);
+        let left = deadline.saturating_duration_since(granted_at[0]);
+        assert!(
+            left >= REFRESH_TIMEOUT / 4,
+            "the grant reached the issuer with {left:?} left"
+        );
+    }
+
+    /// A tenant switch during a restore gets only the time a grant after it can
+    /// spare, so one slower than that is given up on, with nothing sent after
+    /// it, rather than left its own timeout to hold the grant past the deadline.
+    #[test]
+    fn a_tenant_switch_slower_than_the_time_to_spare_runs_the_restore_out_of_time() {
+        let issuer = TenantIssuer::start("t2");
+        issuer.state().stall_switches = 1;
+        let wanted = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let mut minted = wanted.clone();
+        minted.tenant_id = "t2".into();
+        // Less to spare than the switch's own timeout, which would end it later.
+        let deadline = Instant::now() + REFRESH_TIMEOUT + REFRESH_TIMEOUT / 2;
+
+        let failure = current_thread_runtime().block_on(restore_default_tenant(
+            &auth_client(),
+            &wanted,
+            minted,
+            &issuer.url(),
+            &format!("{}/oauth/token", issuer.url()),
+            "client-id",
+            deadline,
+            &discard_rotated,
+        ));
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(
+            why.starts_with("setting the default organization back to t1 took longer than"),
+            "{why}"
+        );
+        let state = issuer.state();
+        assert_eq!((state.grants, state.refused), (0, 0));
     }
 
     /// A credential that cannot be refreshed says so, and how to fix it, even
