@@ -1,165 +1,109 @@
 # Aspect CLI
 
-`aspect` is a free, open-source, programmable task runner built on top of Bazel. It replaces the pile of bespoke shell scripts and CI YAML that every Bazel monorepo eventually grows — format pre-submits, lint enforcement, BUILD-file generation, release-tag delivery — with a single command-line tool that behaves identically on a developer laptop and in CI.
+[![Latest release](https://img.shields.io/github/v/release/aspect-build/aspect-cli)](https://github.com/aspect-build/aspect-cli/releases/latest)
+[![License](https://img.shields.io/github/license/aspect-build/aspect-cli)](LICENSE)
+[![Slack](https://img.shields.io/badge/slack-aspect.build-4A154B?logo=slack)](https://slack.aspect.build/)
 
-```text
-$ aspect test //...
-▸ Running test task
+`aspect` is a free, open-source CLI for Bazel. Run `aspect build` or `aspect test` where you'd run `bazel`: you get output you can read, every failure summarized at the end, and the same command on your laptop and on CI. It also ships the CI checks Bazel repositories otherwise script by hand, and you add commands of your own in Starlark.
 
-▸ Setup
-▹ Running setup
+Every build ends with a summary of what failed, with each target's error and its log:
 
-▸ Test
-▹ Spawning bazel test
-INFO: Bazel 9.0.1
-INFO: Analyzed 147 targets (0 packages loaded, 0 targets configured).
-INFO: Found 122 targets and 25 test targets...
-INFO: Elapsed time: 0.866s, Critical Path: 0.07s
-INFO: 1 process: 31 action cache hit, 1 internal.
-INFO: Build completed successfully, 1 total action
+![aspect test ending with a summary of a failed build and a failed test](docs/images/readme-failure-summary.png)
 
-Executed 0 out of 25 tests: 25 tests pass.
-INFO: Build Event Protocol files produced successfully.
+Add `--tui` for the terminal UI: running actions, the slowest ones, results, and every failed test with its log one keystroke away.
 
-✓ Passed test task in 1.2s · Tests passed (cached)
-    Setup   2ms  Prepare the task environment
-    Test   1.2s  Run bazel tests
+![The Aspect CLI terminal UI after a test run with one failed test](docs/images/readme-tui.png)
+
+## Try it
+
+```shell
+curl -fsSL https://install.aspect.build | bash   # or: brew install aspect-build/aspect/aspect
+cd your-bazel-repo
+aspect test //...
 ```
 
-Every `aspect <task>` ends with that per-phase breakdown, so the slow part of a CI step is always called out by name. The same content gets posted back to your PR as Buildkite annotations, GitHub Status Checks, and a PR task summary comment (see [examples below](#see-it-in-action)). [The CLI overview](https://aspect.build/docs/cli/overview#what-youll-see) shows `aspect format`, `aspect buildifier`, and `aspect lint` runs too — including the hold-the-line output (linter surfaces findings in unmodified files; the task still passes because no *new* violations were introduced).
+macOS and Linux. No Aspect account needed. `aspect` runs the `bazel` on your `PATH` (usually Bazelisk, which reads your `.bazelversion`), and plain `bazel` is unchanged.
 
-Want a shorter log? `--console:template-preset=compact` keeps only the verdict line (and, on CI, the log groups' titles), `emoji` prints `full`'s lines as arrows, with an emoji on the header, phase, breakdown and tip lines, and the `Console` feature's `templates` arg rewrites any of them in Jinja2. [`docs/axl.md`](docs/axl.md) §20 shows every preset.
+The script installs the `aspect` launcher to `/usr/local/bin` (it asks for `sudo`). The launcher fetches the CLI version your repository pins, or the latest release, the first time you run it. Then:
+
+```shell
+aspect build //...          # build, with the failure summary at the end
+aspect test //... --tui     # the same run in the terminal UI
+aspect help                 # every command, including the ones your repository adds
+```
+
+To pin the version for your team, add `.aspect/version.axl` next to `MODULE.bazel`:
+
+```starlark
+version("2026.50.66")
+```
+
+The [quickstart](https://aspect.build/docs/quickstart) goes from install to a command of your own. The full docs are at [aspect.build/docs/cli](https://aspect.build/docs/cli/overview).
+
+## What you get
+
+- **Builds you can read.** Bazel's console with paths shortened, repeated warnings collapsed and a failure summary at the end. File paths open in your editor, and Bazel's raw log is always kept. [Bazel console](https://aspect.build/go/cli-console)
+- **A terminal UI, and every past run.** `--tui` shows a build as it runs. `aspect history` lists past runs, prints any run's failures and logs, and reopens it in the terminal UI. [Terminal UI](https://aspect.build/go/cli-tui)
+- **Results on your pull request.** On CI, each `aspect <task>` adds a Buildkite annotation, a GitHub check run or a GitLab commit status, and one pull request comment sums up the whole pipeline. It retries transient Bazel failures and uploads logs to your CI's artifact storage. [Status surfaces](https://aspect.build/docs/cli/guides/status-surfaces)
+- **The CI checks you'd otherwise script.** `aspect lint`, by default, fails only on errors in the code a change touched. `aspect format` and `aspect gazelle` fix files locally and fail CI when they drift. `aspect delivery` deploys only the targets whose outputs changed since their last delivery. [Commands](https://aspect.build/docs/cli/tasks)
+- **Watch mode, in place of ibazel.** `--watch` on `build`, `test`, `run` and `gazelle` reruns as you edit, with the failure summary on every run. `aspect run --watch` speaks ibazel's protocol, so rules written for ibazel work unchanged, and the faster Incremental Build Protocol that rules_js uses. [Watch mode](https://aspect.build/docs/cli/tasks/build_test#watch-mode)
+- **Your own commands in Starlark.** Drop a `.axl` file in `.aspect/` and `aspect <name>` is a command, with typed flags and `--help`. Tasks run Bazel, read its build events, run processes and hook into the built-in commands. [Write a task](https://aspect.build/docs/cli/guides/basic)
+- **Built for coding agents too.** `aspect describe` prints every command and flag as JSON, `aspect worktree` gives each agent its own checkout with a warm Bazel output base, and on Aspect Workflows `aspect mcp` serves build results over MCP. [Scripts and agents](https://aspect.build/docs/cli/guides/agents)
+
+## Commands
+
+Most commands work in any Bazel workspace with no setup. `lint`, `format`, `gazelle` and `delivery` need something in your repository (linters, a formatter, Gazelle, the targets you deliver), and each one's page shows how to wire it up.
+
+| Command | What it does |
+|---|---|
+| [`aspect build`, `aspect test`](https://aspect.build/docs/cli/tasks/build_test) | Build and test, with retries, the failure summary, coverage and `--watch` |
+| [`aspect run`](https://aspect.build/docs/cli/tasks/run) | Build and run a binary, with `--watch` |
+| [`aspect lint`](https://aspect.build/docs/cli/tasks/lint) | Run [rules_lint](https://registry.bazel.build/modules/aspect_rules_lint) linters and by default fail only on errors in changed code |
+| [`aspect format`](https://aspect.build/docs/cli/tasks/format) | Run your formatter on the files you changed |
+| [`aspect gazelle`](https://aspect.build/docs/cli/tasks/gazelle) | Generate and update BUILD files |
+| [`aspect delivery`](https://aspect.build/docs/cli/tasks/delivery) | Deliver the targets whose outputs changed since their last delivery |
+| [`aspect cache diff`](https://aspect.build/docs/cli/tasks/cache_diff) | Find the tests a change can affect, from the remote cache |
+| [`aspect history`](https://aspect.build/docs/cli/tasks/history) | List and reopen past runs |
+| [`aspect worktree`](https://aspect.build/docs/cli/worktrees) | Hand out checkouts that keep a warm Bazel output base |
+| [`aspect gc`](https://aspect.build/docs/cli/tasks/gc) | Reclaim the disk idle Bazel output bases use |
+| [`aspect init`](https://aspect.build/docs/cli/tasks/init) | Start a new Bazel repository from a template |
+| [`aspect setup tools-bazel-wrapper`](https://aspect.build/docs/cli/tasks/setup_tools_bazel_wrapper) | Let your team keep typing `bazel` and get `aspect` |
+
+`aspect help` lists every command. The [Commands](https://aspect.build/docs/cli/tasks) page has the rest.
 
 ## Configure and extend in AXL
 
-[AXL, the Aspect Extension Language](https://aspect.build/docs/cli/overview#aspect-extension-language), is how you configure built-in tasks (in `.aspect/config.axl`) and add your own (as `.aspect/*.axl` files). It's a [typed Starlark](https://github.com/facebook/starlark-rust/blob/main/docs/types.md) dialect evaluated by the [Rust Starlark](https://github.com/facebook/starlark-rust) interpreter built by the [Buck2](https://buck2.build/) team, so `.axl` files catch type errors at parse time and parse fast even on huge repos.
+AXL is a typed Starlark dialect, run by the [Starlark interpreter](https://github.com/meta/starlark-rust) the Buck2 team built. `.aspect/config.axl` sets how the built-in commands behave for your repository:
 
-Here's an example `.aspect/config.axl` that exercises several built-ins (for a full live config running in CI, see [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples/blob/main/.aspect/config.axl)):
-
-```python
-"""Aspect CLI configuration."""
-
-load("@aspect//feature/artifacts.axl", "ArtifactUpload")
-load("@aspect//format.axl", "format")
+```starlark
 load("@aspect//traits.axl", "BazelTrait")
 
-buildifier = format.alias(
-    defaults = {
-        "formatter_target": "@buildifier_prebuilt//buildifier",
-        "formatter_args_for_tree_walk": ["-r", "."],
-        "run_in": "cwd",
-        "include_patterns": [
-            "**/BUILD",
-            "**/BUILD.bazel",
-            "**/MODULE.bazel",
-            "**/*.MODULE.bazel",
-            "**/WORKSPACE",
-            "**/WORKSPACE.bazel",
-            "**/*.axl",
-            "**/*.bzl",
-            "**/*.star",
-        ],
-    },
-    summary = "Format Starlark files using buildifier.",
-)
-
 def config(ctx: ConfigContext):
-    # Set --config=ci on all bazel commands on all CI environments. Like any
-    # --config, `ci` (and `release` below) must be defined in the workspace's
-    # .bazelrc, or the task fails as Bazel would; set
-    # ctx.traits[BazelTrait].undefined_configs = "warn" to drop an undefined
-    # one with a warning instead.
-    if bool(ctx.std.env.var("CI")):
-        ctx.traits[BazelTrait].extra_flags.extend([
-            "--config=ci",
-        ])
+    # Every built-in Bazel command on CI also passes --config=ci
+    # (define build:ci in your .bazelrc).
+    if ctx.std.env.var("CI"):
+        ctx.traits[BazelTrait].extra_flags.append("--config=ci")
 
-    # Register the buildifier alias as a CLI command.
-    ctx.tasks.add(buildifier)
-
-    # Lint aspects — required by the built-in `aspect lint` task. Same set
-    # locally as on CI; CI invocations don't need to repeat the --aspect flags.
+    # The linters `aspect lint` runs, the same locally and on CI.
     ctx.tasks["lint"].args.aspects = [
-        "//tools/lint:linters.bzl%buf",
-        "//tools/lint:linters.bzl%checkstyle",
-        "//tools/lint:linters.bzl%clippy",
         "//tools/lint:linters.bzl%eslint",
-        "//tools/lint:linters.bzl%keep_sorted",
-        "//tools/lint:linters.bzl%pmd",
         "//tools/lint:linters.bzl%ruff",
         "//tools/lint:linters.bzl%shellcheck",
     ]
 
-    # Delivery.
-    ctx.tasks["delivery"].args.query = "kind(\"oci_push rule\", //...)"
-    ctx.tasks["delivery"].args.bazel_flags = [
-        "--config=release",
-    ]
-
-    # Enable artifact uploads for testlogs, profile, and BEP.
-    # upload_test_logs="failed" — the logs from passing tests are noise;
-    # failing/flaky tests' logs are the ones anyone would actually open.
-    ctx.features[ArtifactUpload].args.upload_test_logs = "failed"
-    ctx.features[ArtifactUpload].args.upload_profile = True
-    ctx.features[ArtifactUpload].args.upload_bep = True
+    # What `aspect delivery` delivers.
+    ctx.tasks["delivery"].args.query = 'kind("oci_push rule", //...)'
 ```
 
-## Why another tool on top of Bazel?
+A `.axl` file in `.aspect/` adds a command:
 
-`bazel` is a build system, not a developer-workflow tool. Every Bazel monorepo eventually grows the same scaffolding by hand — format pre-submits, lint enforcement, BUILD-file generation, release-tag delivery — written in shell or YAML, copy-pasted across teams, behaving differently in CI than on a laptop.
-
-`aspect` replaces that scaffolding. It's a programmable task-runner layer on top of `bazel`: built-in tasks you tune in `.aspect/config.axl`, custom tasks you add as `.aspect/*.axl` files, and a clean fallthrough to raw `bazel` for anything `aspect` doesn't wrap. You're not switching build systems — you're extending the one you already have.
-
-**What's in the box:**
-
-- **Same command, every environment.** `aspect lint` on a laptop does the same thing as in a CI pipeline. Cuts an entire class of "works on my machine but not in CI" bugs.
-- **The CI scaffolding every Bazel repo eventually re-invents** — built in: hold-the-line lint (fails only on violations *you* introduced), selective delivery (re-deploys only services whose Bazel outputs actually changed), smart changed-file detection, bounded retry on transient Bazel errors, native artifact upload, and per-step status checks on GitHub, Buildkite, GitLab, and CircleCI.
-- **Custom CLI commands in ~10 lines of Starlark.** Drop a `.axl` file into `.aspect/` and `aspect <name>` is a real CLI command (see below). Tasks can shell out, read/write files, query the build graph, and subscribe to Bazel's Build Event Stream and Compact Execution Log.
-- **Per-repo version pin.** `.aspect/version.axl` pins the CLI version; the launcher fetches the matching binary on first invocation, so local and CI stay in sync.
-- **Standalone or with Aspect Workflows.** The CLI works on its own with any Bazel workspace. Pair it with [Aspect Workflows](https://aspect.build/docs/aspect-workflows) — Aspect's managed Bazel-CI runners, deployed in your AWS or GCP account or hosted by Aspect — for sub-minute cached builds, 2–3× faster CI, 40–80% cloud-compute savings, plus a Web UI, remote cache, and remote build execution.
-
-## Install
-
-```shell
-curl -fsSL https://install.aspect.build | bash
-```
-
-macOS and Linux. Apache-2.0. No Aspect account required.
-
-The [10-minute Quickstart](https://aspect.build/docs/quickstart) walks from install to writing a custom task. Full docs: [aspect.build/docs/cli](https://aspect.build/docs/cli/overview).
-
-## Built-in tasks
-
-Three tasks work in any Bazel workspace with no extra setup — they're `bazel build` / `bazel test` / `bazel run` plus the retry, BES streaming, artifact upload, status checks, and CI-platform reporting described above:
-
-| Task | What it does |
-|---|---|
-| [`aspect build`](https://aspect.build/docs/cli/tasks/build_test) | Build Bazel targets |
-| [`aspect test`](https://aspect.build/docs/cli/tasks/build_test) | Run Bazel tests, with optional LCOV coverage |
-| [`aspect run`](https://aspect.build/docs/cli/tasks/run) | Build and run a binary target |
-
-The remaining built-ins need both **Bazel-graph wiring** (a tool dependency in `MODULE.bazel`, plus a BUILD target or rule wired up to it) and **AXL wiring** (programmable configuration in `.aspect/config.axl`) to point the task at your repo's setup. Each task page walks through both:
-
-| Task | What it does | What it needs |
-|---|---|---|
-| [`aspect format`](https://aspect.build/docs/cli/tasks/format) | Format files changed in the PR | A `//tools:format` BUILD target (the task's default) that wraps a formatter binary — typically via [`aspect_rules_lint`](https://registry.bazel.build/modules/aspect_rules_lint) or [`buildifier_prebuilt`](https://registry.bazel.build/modules/buildifier_prebuilt), plus the matching `bazel_dep`. Override the target path with `formatter_target` in `.aspect/config.axl` if you put it somewhere else. |
-| [`aspect lint`](https://aspect.build/docs/cli/tasks/lint) | Run linters with hold-the-line strategy | [`aspect_rules_lint`](https://registry.bazel.build/modules/aspect_rules_lint) plus the linter rules of choice (eslint, ruff, golangci-lint, …); lint aspects declared in `.aspect/config.axl` |
-| [`aspect gazelle`](https://aspect.build/docs/cli/tasks/gazelle) | Generate and sync BUILD files | A `//tools:gazelle` BUILD target (the task's default) that wraps a Gazelle binary — typically via [`gazelle`](https://registry.bazel.build/modules/gazelle) or [`aspect_gazelle_prebuilt`](https://registry.bazel.build/modules/aspect_gazelle_prebuilt) (for Starlark-defined extensions), plus the matching `bazel_dep`. Override the target path with `gazelle_target` in `.aspect/config.axl` if you put it somewhere else. |
-| [`aspect delivery`](https://aspect.build/docs/cli/tasks/delivery) | Deliver only targets whose Bazel-built outputs changed | BUILD targets that implement delivery (e.g. `oci_push`, `helm_push`, custom `bazel_run`-able scripts); a `--query` (or `config.axl` equivalent) selecting which targets are deliverables |
-
-`aspect help` lists every task available in your repo (built-ins plus any custom ones you've added).
-
-## Custom tasks
-
-Drop a `.axl` file into `.aspect/`, define a task, and `aspect <name>` is a CLI command:
-
-```python
+```starlark
 # .aspect/codegen.axl
 def _impl(ctx: TaskContext) -> int:
     return ctx.bazel.build(*ctx.args.targets).wait().code
 
 codegen = task(
-    summary = "Run the code generator.",
+    summary = "Run the code generators.",
     implementation = _impl,
     args = {
         "targets": args.positional(default = ["//gen/..."]),
@@ -171,50 +115,36 @@ codegen = task(
 aspect codegen //gen/services/...
 ```
 
-Tasks can shell out to any subprocess, read and write files, query the build graph, subscribe to Bazel's Build Event Stream, and declare typed arguments. [How to run and define tasks](https://aspect.build/docs/cli/guides/basic) covers the full walkthrough. The [AXL reference](https://aspect.build/docs/axl/types) documents every type and built-in.
+[Write a task](https://aspect.build/docs/cli/guides/basic) walks through tasks, and the [AXL overview](https://aspect.build/docs/cli/axl) shows everything else you can change. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples/blob/main/.aspect/config.axl) has a complete `config.axl` that runs on CI.
 
-## Running in CI
+## On CI
 
-The same `aspect <task>` command you run locally works identically in CI. [Running tasks in CI](https://aspect.build/docs/cli/tasks-ci) has ready-to-paste YAML for GitHub Actions, Buildkite, GitLab CI, and CircleCI — for both provider-hosted runners and Aspect Workflows CI runners.
+Run the same `aspect <task>` your developers run. [Run tasks on CI](https://aspect.build/docs/cli/tasks-ci) has complete pipelines for GitHub Actions, Buildkite, GitLab CI and CircleCI, each with a setup step that installs the launcher: the [`setup-aspect`](https://github.com/aspect-build/setup-aspect) action, the Buildkite plugin, the GitLab component or the CircleCI orb.
 
-On GitHub Actions specifically, [`aspect-build/setup-aspect`](https://github.com/aspect-build/setup-aspect) handles the install, wires up GHA caching, and exchanges your `ASPECT_API_TOKEN` for a short-lived JWT — in one action step.
+Each task reports back to the pull request. One comment sums up the whole pipeline and updates as tasks finish, with links to each task's check run, CI job and build results:
 
-## See it in action
+![A pull request comment from Aspect listing five tasks: four complete and clean, and the test task still running](docs/images/readme-pr-comment.png)
 
-The [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) repo runs `aspect <task>` pipelines on every commit on GitHub Actions and Buildkite. Click through to inspect a current build:
+Buildkite annotations need nothing extra. GitHub check runs, GitLab commit statuses and the pull request comment need the Aspect GitHub or GitLab App and an Aspect API token, or a GitHub or GitLab token of your own. The Aspect API token also connects the Aspect remote cache and stores delivery state. [`aspect-build/bazel-examples`](https://github.com/aspect-build/bazel-examples) runs the GitHub Actions pipeline on every commit; see its [runs](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain).
 
-| CI provider | Live pipeline |
-|---|---|
-| GitHub Actions | [Actions tab](https://github.com/aspect-build/bazel-examples/actions?query=branch%3Amain) |
-| Buildkite | [Recent builds](https://buildkite.com/aspect-build/bazel-examples/builds?branch=main) |
+The CLI works on its own with any Bazel repository and any CI. [Aspect Workflows](https://aspect.build/docs/aspect-workflows) adds managed Bazel CI runners, in your AWS or GCP account or hosted by Aspect, with a remote cache, remote build execution and a web UI for every build.
 
-`aspect <task>` posts task results to three surfaces:
-
-- **PR task summary comment** — a single comment summarising every task in the pipeline.
-- **GitHub Status Checks** — one check per `aspect <task>` invocation, named by `--task:name`.
-- **Buildkite annotations** _(when running on Buildkite)_ — one annotation per `aspect <task>` invocation, rendered at the top of the build page.
-
-Live links to each, from real runs of this repo's own CI: [What `aspect <task>` reports back](https://aspect.build/docs/cli/tasks-ci#what-aspect-%3Ctask%3E-reports-back).
-
-## Comparison to older versions
+## Upgrading from the Go CLI
 
 > [!NOTE]
-> This is a Rust rewrite, superseding the legacy Go version published as version 2025.41 and earlier.
-> The older implementation is now in maintenance mode at [aspect-build/aspect-cli-legacy](https://github.com/aspect-build/aspect-cli-legacy).
+> This is a Rust rewrite of the Aspect CLI. The Go version, 2025.41 and earlier, is in maintenance mode at [aspect-build/aspect-cli-legacy](https://github.com/aspect-build/aspect-cli-legacy).
 
-Versions before 2025.42 differed in some notable ways:
-
-- Older versions shadowed the `bazel` command in the recommended installation, using homebrew or `bazeliskrc` to override `bazel`. Now `aspect` works alongside `bazel`.
-- The plugin system used a gRPC client/server protocol. Now `aspect` uses Starlark via the Aspect Extension Language (AXL).
-- Older versions included a fully pre-compiled Gazelle binary along with some Gazelle extensions, using the `configure` command. This has moved to a standalone repo: [aspect-build/aspect-gazelle](https://github.com/aspect-build/aspect-gazelle).
+- The Go CLI replaced the `bazel` command, through Homebrew or `.bazeliskrc`. This one runs alongside `bazel`; [`aspect setup tools-bazel-wrapper`](https://aspect.build/docs/cli/tasks/setup_tools_bazel_wrapper) routes `bazel` through it if you want that.
+- Plugins were gRPC servers. Extensions are now AXL.
+- The prebuilt Gazelle binary and its extensions, once the `configure` command, are in [aspect-build/aspect-gazelle](https://github.com/aspect-build/aspect-gazelle), and `aspect gazelle` runs them.
 
 ## Community and support
 
-- Documentation: [aspect.build/docs/cli](https://aspect.build/docs/cli/overview)
-- Quickstart: [aspect.build/docs/quickstart](https://aspect.build/docs/quickstart)
+- Docs: [aspect.build/docs/cli](https://aspect.build/docs/cli/overview)
 - Slack: [slack.aspect.build](https://slack.aspect.build/)
-- Issues and discussions: this repo
+- Bugs and feature requests: [GitHub issues](https://github.com/aspect-build/aspect-cli/issues)
+- Contributing: building and testing the CLI is in [DEVELOPMENT.md](DEVELOPMENT.md)
 
 ## License
 
-[Apache License 2.0](./LICENSE).
+[Apache License 2.0](./LICENSE)
