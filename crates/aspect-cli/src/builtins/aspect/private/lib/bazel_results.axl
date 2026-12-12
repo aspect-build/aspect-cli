@@ -85,6 +85,7 @@ load(
     _SNIPPET_MACRO = "SNIPPET_MACRO",
     _TIPS_BLOCK = "TIPS_BLOCK",
 )
+load("./template_profile.axl", "PROFILE_SECTION_TEMPLATE")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
 load("./watch.axl", "watch")
@@ -3990,8 +3991,9 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "workspace_status_rows": build_kv_rows(shown_entries(data["bazel"].get("workspace_status", {}))),
         "build_metadata_rows": build_kv_rows(shown_entries(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
-        # The collapsed profile section (`profile_view.check_view`); None
-        # without a summary (template skips it).
+        # What the build's profile says (`profile_view.check_view`), for a
+        # config's own details; the renderer appends its section to the
+        # summary. None without a summary.
         "profile": profile_check_view(data["bazel"].get("profile")),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),
@@ -4152,6 +4154,17 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
 
     return out
 
+def _with_profile_section(ctx, summary: str, profile: dict | None) -> str:
+    """`summary` with the build's profile section after it
+    (`PROFILE_SECTION_TEMPLATE`), collapsed, whatever the preset; as it was
+    without a profile, or where the section does not render."""
+    if not profile:
+        return summary
+    ok, section = ctx.template.try_jinja2(PROFILE_SECTION_TEMPLATE, data = {"profile": profile})
+    if not ok or not section.strip():
+        return summary
+    return summary.rstrip("\n") + "\n\n" + section.strip() + "\n"
+
 def render_check_output(ctx, data, status, render_ctx, links, templates = None, metadata_keys = None, snippet_options = None, max_snippets = 0):
     """Render {title, summary, text} for a GitHub check run output field.
 
@@ -4251,6 +4264,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
 
     details_tmpl = t["details"]
     (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "build/test", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
+    summary_text = _with_profile_section(ctx, summary_text, details_data["profile"])
 
     # Re-render the details body after a trim step, degrading to the fallback on
     # any render error. Trimming mutates details_data, so a template that only
@@ -4270,7 +4284,6 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     # go next, before the failure/target lists themselves:
     #   0a. snippets in secondary buckets  0b. all snippets
     #   1. Build Metadata  2. Workspace Status  3. Invocation  4. Performance
-    #   and the profile section
     #   5. parsed-options lists  6. halve built_targets  7. halve passed_tests
     #   8. drop cached_tests (last resort)
     # Shed the heavy log body but keep each failure's one-line header (the macro
@@ -4329,7 +4342,6 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             debug(ctx.std, "[render_check_output]   still OVER (" + str(len(details_text)) +
                            "), dropping Performance")
         details_data["invocation_stats"] = None
-        details_data["profile"] = None
         details_text = _render_details()
 
     if len(details_text) > _DETAILS_LIMIT:
