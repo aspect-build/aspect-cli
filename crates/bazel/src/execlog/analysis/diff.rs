@@ -1240,6 +1240,11 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
             let mut old_names: HashMap<Str, Str> = HashMap::new();
             for (p, l) in old.inputs(a.input_set) {
                 let as_new = renamed(renames, p.clone(), &mut used);
+                // Two old paths on one new name: the one the rename left
+                // alone is the same path in both logs, and wins.
+                if old_names.get(&as_new).is_some_and(|was| *was == as_new) {
+                    continue;
+                }
                 old_names.insert(as_new.clone(), p);
                 before.insert(as_new, l);
             }
@@ -2857,5 +2862,72 @@ mod tests {
             .unwrap();
         assert!(user.invalidated_by.iter().any(|k| k
             == "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles (was bazel-out/k8-fastbuild-ST-1/bin/pkg/tool.runfiles)"));
+    }
+
+    /// Old, when `old`: User reads a tree in `k8-fastbuild-ST-1`; Tool
+    /// reads that one and another already in `k8-fastbuild`, two old paths
+    /// on one name in the new log's terms. New: one tree in `k8-fastbuild`.
+    fn both_names(old: bool) -> Log {
+        let mut e = vec![];
+        let user_dir = if old {
+            "k8-fastbuild-ST-1"
+        } else {
+            "k8-fastbuild"
+        };
+        e.push(file(1, "pkg/data.txt", "d1"));
+        e.push(set(2, &[1], &[]));
+        e.push(runfiles_tree(
+            3,
+            &format!("bazel-out/{user_dir}/bin/pkg/tool.runfiles"),
+            2,
+        ));
+        e.push(set(4, &[3], &[]));
+        let tool_inputs = if old {
+            e.push(file(10, "pkg/other.txt", "d2"));
+            e.push(set(11, &[10], &[]));
+            e.push(runfiles_tree(
+                12,
+                "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles",
+                11,
+            ));
+            e.push(set(13, &[3, 12], &[]));
+            13
+        } else {
+            4
+        };
+        e.push(file(5, "bazel-out/k8-opt-exec-X/bin/pkg/s", "s"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "Tool",
+            inputs: tool_inputs,
+            outputs: &[5],
+            ..Default::default()
+        }));
+        e.push(file(6, &format!("bazel-out/{user_dir}/bin/pkg/u"), "u"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "User",
+            inputs: 4,
+            outputs: &[6],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn the_path_a_rename_left_alone_wins_over_a_renamed_one() {
+        let mut seen = BTreeSet::new();
+        for _ in 0..64 {
+            let d = diff(&both_names(true), &both_names(false)).unwrap();
+            let tool = d
+                .causes
+                .iter()
+                .chain(&d.invalidated)
+                .find(|c| c.spawn.mnemonic == "Tool");
+            seen.insert((d.summary.runfiles, tool.map(|t| t.invalidated_by.clone())));
+        }
+        let tree = "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles".to_string();
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [(1, Some(vec![tree]))]
+        );
     }
 }
