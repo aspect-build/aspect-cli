@@ -42,6 +42,10 @@
 //!
 //!     When `--profile <path>` is present, any build writes a stand-in
 //!     profile there before the client exits, as Bazel finishes its own.
+//!     With `BASIL_PROFILE_FIXTURE` naming a real profile, the build writes a
+//!     copy of that instead, and its `BuildStarted` carries the profile's
+//!     `build_id` as its uuid, as a real build's do; `BASIL_PROFILE_FOREIGN`
+//!     keeps basil's own uuid, so the profile reads as another build's.
 //!
 //!     When `--build_event_json_file <path>` is present, a scenario with
 //!     `json_bep_tests` writes the loading-only test selection that
@@ -97,6 +101,25 @@ use runnable::run_runnable;
 
 /// What basil writes at `--profile <path>`, standing in for a trace profile.
 const BASIL_PROFILE: &[u8] = b"basil profile\n";
+
+/// The real profile basil writes at `--profile <path>` instead, when set.
+const PROFILE_FIXTURE: &str = "BASIL_PROFILE_FIXTURE";
+
+/// The invocation's uuid: the `build_id` of the profile in
+/// [`PROFILE_FIXTURE`] unless `BASIL_PROFILE_FOREIGN` is set, else one of
+/// basil's process, the same for each attempt, as Bazel restarting a build
+/// in place keeps its invocation.
+fn invocation_uuid() -> String {
+    env::var_os(PROFILE_FIXTURE)
+        .filter(|_| env::var_os("BASIL_PROFILE_FOREIGN").is_none())
+        .and_then(|fixture| {
+            let options = bazel::profile::summary::Options::default();
+            bazel::profile::summary::read(Path::new(&fixture), &options)
+                .ok()?
+                .build_id
+        })
+        .unwrap_or_else(|| format!("00000000-0000-4000-8000-{:012x}", process::id()))
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -286,7 +309,11 @@ fn run_build(args: &[String], verb: &str) {
     let execlog_path = flag("--execution_log_compact_file");
     // Bazel finishes the profile before its client exits; any build writes one.
     if let Some(path) = flag("--profile") {
-        fs::write(&path, BASIL_PROFILE).unwrap_or_else(|e| panic!("basil: writing {path}: {e}"));
+        match env::var_os(PROFILE_FIXTURE) {
+            Some(fixture) => fs::copy(&fixture, &path).map(|_| ()),
+            None => fs::write(&path, BASIL_PROFILE),
+        }
+        .unwrap_or_else(|e| panic!("basil: writing {path}: {e}"));
     }
     let scenario_name = flag("--scenario").unwrap_or_else(|| "success".to_string());
     if scenario_name == "async_bep_tail_after_client_exit" {
@@ -1369,9 +1396,8 @@ fn scenario(name: &str) -> Scenario {
     }
 }
 
-/// `BuildStarted`, naming the invocation as Bazel always does: a UUID of
-/// basil's process, the same for each attempt, as Bazel restarting a build
-/// in place keeps its invocation.
+/// `BuildStarted`, naming the invocation as Bazel always does
+/// ([`invocation_uuid`]).
 fn build_started() -> BuildEvent {
     BuildEvent {
         // `id` is required for AXL's `event.kind` accessor (renamed from
@@ -1382,7 +1408,7 @@ fn build_started() -> BuildEvent {
         }),
         last_message: false,
         payload: Some(Payload::Started(BuildStarted {
-            uuid: format!("00000000-0000-4000-8000-{:012x}", process::id()),
+            uuid: invocation_uuid(),
             ..Default::default()
         })),
         ..Default::default()

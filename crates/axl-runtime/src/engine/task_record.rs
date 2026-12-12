@@ -1331,6 +1331,8 @@ pub struct BazelSlot {
     /// Whether [`summarize`](Self::summarize) has begun, or the build
     /// [`failed`](Self::failed) to get going: no other call writes anything.
     summarized: AtomicBool,
+    /// Bazel's id for the invocation, once its summary is read.
+    invocation_id: std::sync::OnceLock<String>,
 }
 
 impl BazelSlot {
@@ -1348,7 +1350,15 @@ impl BazelSlot {
             tally: Mutex::new(None),
             keep: Mutex::new(None),
             summarized: AtomicBool::new(false),
+            invocation_id: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Bazel's id for the invocation (`BuildStarted.uuid`), once
+    /// [`summarize`](Self::summarize) has read it from the build event
+    /// stream.
+    pub fn invocation_id(&self) -> Option<String> {
+        self.invocation_id.get().cloned()
     }
 
     /// Whether [`summarize`](Self::summarize) has begun, or the build
@@ -1418,6 +1428,9 @@ impl BazelSlot {
             return;
         };
         drop(tally);
+        if !summary.invocation_id.is_empty() {
+            let _ = self.invocation_id.set(summary.invocation_id.clone());
+        }
         if let Some(folder) = &self.folder {
             attach_logs(&mut summary, folder);
         }

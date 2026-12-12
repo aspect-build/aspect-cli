@@ -41,6 +41,7 @@ mod build;
 mod cancel;
 mod iter;
 mod output;
+mod profile;
 mod query;
 mod retry;
 mod run;
@@ -861,6 +862,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   `--execution_log_json_file`), which Bazel will not write with a compact
     ///   one, a list of only iterators (and `record()`) writes none: each
     ///   iterator ends with no entries, a task's own with a warning.
+    /// * `profile` - Summarize the build's trace profile on a thread of its
+    ///   own as soon as the client exits, alongside the rest of the build's
+    ///   wind-down, for `build.profile()` to return. Without it,
+    ///   `build.profile()` reads the profile when first called. Profiling
+    ///   itself is unchanged either way.
     ///
     /// **Examples**
     ///
@@ -922,6 +928,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = "none")] keep_action_logs: &str,
         #[starlark(require = named, default = "none")] keep_test_logs: &str,
         #[starlark(require = named, default = false)] publish_all_actions: bool,
+        #[starlark(require = named, default = false)] profile: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<build::Build> {
         let keep_logs = keep_logs(keep_action_logs, keep_test_logs)?;
@@ -998,6 +1005,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &env.history,
             keep_logs,
             publish_all_actions,
+            profile,
         )?;
         Ok(build)
     }
@@ -1112,6 +1120,11 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   `--execution_log_json_file`), which Bazel will not write with a compact
     ///   one, a list of only iterators (and `record()`) writes none: each
     ///   iterator ends with no entries, a task's own with a warning.
+    /// * `profile` - Summarize the build's trace profile on a thread of its
+    ///   own as soon as the client exits, alongside the rest of the build's
+    ///   wind-down, for `build.profile()` to return. Without it,
+    ///   `build.profile()` reads the profile when first called. Profiling
+    ///   itself is unchanged either way.
     ///
     /// **Examples**
     ///
@@ -1171,6 +1184,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = "none")] keep_action_logs: &str,
         #[starlark(require = named, default = "none")] keep_test_logs: &str,
         #[starlark(require = named, default = false)] publish_all_actions: bool,
+        #[starlark(require = named, default = false)] profile: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<build::Build> {
         let keep_logs = keep_logs(keep_action_logs, keep_test_logs)?;
@@ -1247,6 +1261,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &env.history,
             keep_logs,
             publish_all_actions,
+            profile,
         )?;
         Ok(test)
     }
@@ -2345,6 +2360,8 @@ pub fn register_globals(globals: &mut GlobalsBuilder) {
         register_execlog_types(globals);
         register_execlog_sinks(globals);
     });
+
+    globals.namespace("profile", profile::register_profile);
 
     globals.namespace("run", |globals| {
         run::register_run_types(globals);

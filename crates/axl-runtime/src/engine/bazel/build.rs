@@ -55,6 +55,7 @@ use super::iter::ExecLogIter;
 use super::iter::Handle;
 use super::iter::WorkspaceEventIter;
 use super::output::TraitConsole;
+use super::profile::{BuildProfile, ProfileSummary};
 use super::wrappers::ExecLogSink;
 use bazel::bes::BuildEventEnvelope;
 use bazel::bes::feed::{BuildEventStream, FileSignal, FileSink};
@@ -1089,6 +1090,11 @@ pub struct Build {
     #[allocative(skip)]
     profile_copy: RefCell<Option<(PathBuf, PathBuf)>>,
 
+    /// The profile's summary, for `profile()`: read in the background from
+    /// the reap when the build was spawned with `profile = True`.
+    #[allocative(skip)]
+    profile: RefCell<BuildProfile>,
+
     /// The captured console's forwarder, when the build was given `output =`.
     /// `wait()` joins it as soon as the child exits, so bazel's last lines are
     /// out before anything the task prints next.
@@ -1513,10 +1519,11 @@ impl Build {
     /// so a pid another process may reuse is not probed for it, the
     /// console's PTY follows the screen size no more, and the
     /// profile Bazel has finished by then is copied to the path the caller
-    /// asked for. Only the first call copies. A copy that fails is a warning,
-    /// as a profile Bazel cannot write is. A build never reaped here (a
-    /// cancelled wait, a task that does not wait) leaves the profile only in
-    /// the history.
+    /// asked for, and its summary started when the build asked for one
+    /// (`profile = True`). Only the first call copies. A copy that fails is
+    /// a warning, as a profile Bazel cannot write is. A build never reaped
+    /// here (a cancelled wait, a task that does not wait) leaves the profile
+    /// only in the history.
     fn reaped(&self, status: &std::process::ExitStatus) {
         if let Some(slot) = &self.history_slot {
             slot.exited(status.code(), self.sink_invocation_id());
@@ -1534,6 +1541,7 @@ impl Build {
                 to.display(),
             ));
         }
+        self.profile.borrow_mut().reaped();
     }
 
     /// Spawn one bazel command and the readers of what it writes.
@@ -1577,6 +1585,7 @@ impl Build {
         history: &History,
         keep_logs: bazel::bes::sink::keep::Keep,
         publish_all_actions: bool,
+        profile: bool,
     ) -> Result<Build, std::io::Error> {
         // Logs to keep are read from the stream, which a build keeping some
         // has even with no other consumer; and keeping them makes the history
@@ -1615,8 +1624,10 @@ impl Build {
         let profile_unplaced = requested_profile.is_none()
             && bazel::rc::last_flag_value(&flags, bazel::profile::FLAG, verb)
                 .is_some_and(|v| !v.is_empty());
-        let profile_kept =
-            rc_visible && !profile_unplaced && !bazel::profile::turned_off(&flags, verb);
+        let profile_off = bazel::profile::turned_off(&flags, verb);
+        let profile_kept = rc_visible && !profile_unplaced && !profile_off;
+        let profile_jobs =
+            bazel::rc::last_flag_value(&flags, "--jobs", verb).and_then(|jobs| jobs.parse().ok());
         // Bazel refuses a build naming more than one log format. Beside the
         // caller's binary or JSON one, iterators that only read entries (with
         // no file of the compact log asked for) get none: every handle, a
@@ -1896,19 +1907,30 @@ impl Build {
         // Bazel writes the profile into the history, where it stays, as the
         // execution log does below; a profile the caller asked for is copied
         // to the caller's path once the client exits (see `Build::reaped`).
-        let profile_copy = history_dir
+        let profile_written = history_dir
             .as_ref()
             .filter(|_| profile_kept)
-            .and_then(|dir| {
-                let path = dir.join(bazel::profile::file_name(requested_profile.as_deref()));
-                cmd.arg(format!("{}={}", bazel::profile::FLAG, path.display()));
-                // An earlier run's profile at the caller's path is not left to
-                // be read as this build's, should this one never be reaped.
-                requested_profile.map(|to| {
-                    let _ = std::fs::remove_file(&to);
-                    (path, to)
-                })
-            });
+            .map(|dir| dir.join(bazel::profile::file_name(requested_profile.as_deref())));
+        let profile_copy = profile_written.as_ref().and_then(|path| {
+            cmd.arg(format!("{}={}", bazel::profile::FLAG, path.display()));
+            // An earlier run's profile at the caller's path is not left to
+            // be read as this build's, should this one never be reaped.
+            requested_profile.clone().map(|to| {
+                let _ = std::fs::remove_file(&to);
+                (path.clone(), to)
+            })
+        });
+        // The summary reads the history's copy, else the caller's own path,
+        // where Bazel writes it itself; one left at Bazel's default path is
+        // not looked for.
+        let profile = match profile_written.or(requested_profile.filter(|_| !profile_off)) {
+            Some(path) => BuildProfile::Pending {
+                path,
+                jobs: profile_jobs,
+                background: profile,
+            },
+            None => BuildProfile::Unplaced,
+        };
 
         // The workspace log stays in the history too; a path the caller asked
         // for is written as a copy while it is read. Without a history folder
@@ -2290,6 +2312,7 @@ impl Build {
             workspace_event_iters,
             execlog_read: asked,
             profile_copy: RefCell::new(profile_copy),
+            profile: RefCell::new(profile),
             console: RefCell::new(console),
             console_stdout: RefCell::new(console_stdout),
             console_observations,
@@ -2653,6 +2676,23 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         })
     }
 
+    /// The build's profile, summarized: a `bazel.profile.Summary`, or None
+    /// when there is none to read. A build spawned with `profile = True`
+    /// started reading it when its client exited, and this waits for that;
+    /// any other build reads it now. Read once, whatever the calls.
+    ///
+    /// None when profiling was off (`--nogenerate_json_trace_profile`), the
+    /// profile is where only Bazel knows (no rendered rc, and no `--profile`
+    /// path the CLI can tell), Bazel wrote none, it could not be read (a
+    /// warning says why), or it is another build's: one whose `build_id` is
+    /// not this build's `BuildStarted.uuid`, when the task's history read
+    /// that from the build event stream. Fails before the client has
+    /// exited: call `wait()` first.
+    fn profile<'v>(this: values::Value<'v>) -> anyhow::Result<NoneOr<ProfileSummary>> {
+        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+        build.profile_summary()
+    }
+
     /// Block until the Bazel invocation finishes and return a `BuildStatus`.
     ///
     /// Every `execution_log.iterator()` and `workspace_events.iterator()`
@@ -2825,6 +2865,16 @@ fn cause(e: &anyhow::Error) -> String {
 }
 
 impl Build {
+    /// `build.profile()`, for a build's handle and a `bazel.run` one.
+    pub(super) fn profile_summary(&self) -> anyhow::Result<NoneOr<ProfileSummary>> {
+        let build_id = self.history_slot.as_ref().and_then(|s| s.invocation_id());
+        let summary = self
+            .profile
+            .borrow_mut()
+            .summary(self.bound.ended(), build_id.as_deref())?;
+        Ok(NoneOr::from_option(summary.map(ProfileSummary::new)))
+    }
+
     /// Keep `e`, the first a console hook of `kind` (`frame`, `intercept`,
     /// `end`) raised, for `wait()`, and let go of the held lines: the rest
     /// are shown at once. No frame runs after it, so a screen the build's

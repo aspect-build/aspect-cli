@@ -65,6 +65,13 @@ rust_library(
     }),
 )
 
+# The golden profiles, for the CLI's integration tests to have basil write.
+filegroup(
+    name = "profile_fixtures",
+    srcs = glob(["src/profile/testdata/*.profile.gz"]),
+    visibility = ["//crates/aspect-cli:__pkg__"],
+)
+
 rust_test(
     name = "bazel_test",
     compile_data = glob(["src/**/testdata/*"]),
