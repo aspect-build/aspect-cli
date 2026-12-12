@@ -44,13 +44,8 @@ pub fn is_invocation() -> bool {
 /// unresolved token is an error (non-zero exit) so a tool never attaches a
 /// credential a server will reject.
 ///
-/// Runs before the CLI enters its main async runtime. `resolve_helper_token` is
-/// synchronous but its refresh / token-exchange paths internally call
-/// `Handle::current().block_on(..)` on async HTTP, so it must run on a
-/// `spawn_blocking` worker while the runtime itself drives the reactor via
-/// `block_on`, the same arrangement `main` uses. (Merely `enter()`ing a
-/// current-thread runtime registers a handle but never pumps the IO driver, so
-/// the inner `block_on` on the refresh path would hang.)
+/// Runs before the CLI enters its main async runtime; `resolve_helper_token`
+/// runs on a runtime of its own ([`on_blocking_worker`]).
 pub fn run() -> anyhow::Result<()> {
     // Read the request `{"uri": "..."}`. A malformed/empty request yields an empty
     // URI, which owns no deployment and so gets no header (see below).
@@ -75,23 +70,12 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("building the credential-helper runtime")?;
     // The helper takes no flags, so $ASPECT_AUTH_PROFILE is the only way to point
-    // it at an identity other than the default one. Resolve on a blocking worker so
-    // the runtime's `block_on` keeps driving the reactor while
-    // `resolve_helper_token`'s inner refresh `block_on` runs.
+    // it at an identity other than the default one.
     let profile = resolve_profile(None);
     let target = deployment.clone();
     let started = axl_runtime::startup::process_start();
-    let token = runtime
-        .block_on(async move {
-            tokio::task::spawn_blocking(move || resolve_helper_token(&profile, &target, started))
-                .await
-        })
-        .context("running the credential-helper token resolution")?
+    let token = on_blocking_worker(move || resolve_helper_token(&profile, &target, started))?
         .context("resolving the Aspect access token")?
         .with_context(|| {
             // Named the way the user knows it, and given the command that actually
@@ -108,6 +92,30 @@ pub fn run() -> anyhow::Result<()> {
         })?;
 
     write_response(&bearer_response(&token))
+}
+
+/// `resolve`'s result, run on a `spawn_blocking` worker of a current-thread
+/// runtime of its own. `resolve_helper_token` is synchronous, but its refresh
+/// and token-exchange paths call `Handle::current().block_on(..)` on async
+/// HTTP, so the runtime's own `block_on` must drive the IO and timer drivers
+/// meanwhile; a runtime that is only `enter()`ed never does, and those calls
+/// hang.
+///
+/// The runtime is shut down without waiting for blocking work `resolve` left
+/// running, such as a DNS lookup (reqwest resolves names on a `spawn_blocking`
+/// thread) that a step's deadline cut short: dropping it would wait for that
+/// work, past the helper's deadline and Bazel's timeout. The helper exits
+/// right after, which ends it.
+fn on_blocking_worker<T: Send + 'static>(
+    resolve: impl FnOnce() -> T + Send + 'static,
+) -> anyhow::Result<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("building the credential-helper runtime")?;
+    let resolved = runtime.block_on(async move { tokio::task::spawn_blocking(resolve).await });
+    runtime.shutdown_background();
+    resolved.context("running the credential-helper token resolution")
 }
 
 /// Write the helper's JSON response to stdout.
@@ -138,6 +146,8 @@ fn bearer_response(token: &str) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -158,33 +168,36 @@ mod tests {
         );
     }
 
-    /// Guards the runtime arrangement `run()` relies on: the synchronous token
-    /// resolver internally does `Handle::current().block_on(<async HTTP>)` on the
-    /// refresh path, so it must run on a `spawn_blocking` worker while the runtime
-    /// drives the reactor via `block_on`. The earlier `runtime.enter()`-only form
-    /// registered a handle but never pumped the IO driver, so this same shape
-    /// deadlocked as soon as a token needed refreshing. If someone reverts to
-    /// `enter()`, this test hangs (and CI times out) rather than passing silently.
+    /// The resolver's inner `block_on` of a timer-driven future completes:
+    /// the runtime's own `block_on` drives its drivers meanwhile.
     #[test]
-    fn resolver_arrangement_drives_inner_block_on() {
-        use std::time::Duration;
-
-        // Stand-in for resolve_helper_token's refresh branch: a sync fn that
-        // block_on's an awaiting (timer-driven) future via the ambient handle.
-        fn sync_resolve_like() -> u32 {
+    fn a_resolver_blocking_on_async_work_completes() {
+        let resolved = on_blocking_worker(|| {
             tokio::runtime::Handle::current().block_on(async {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 7
             })
-        }
+        });
+        assert_eq!(resolved.unwrap(), 7);
+    }
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let out = runtime
-            .block_on(async { tokio::task::spawn_blocking(sync_resolve_like).await })
-            .unwrap();
-        assert_eq!(out, 7);
+    /// Blocking work a resolver leaves running when it returns, such as a DNS
+    /// lookup its deadline cut short (reqwest resolves names on a
+    /// `spawn_blocking` thread), does not hold the helper past its answer, so
+    /// an error at the helper's deadline reaches Bazel before Bazel's timeout.
+    #[test]
+    fn blocking_work_left_running_does_not_hold_the_helper() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let left = Duration::from_secs(5);
+        let started = Instant::now();
+
+        let resolved = on_blocking_worker(move || {
+            tokio::runtime::Handle::current().spawn_blocking(move || held.recv_timeout(left));
+            7
+        });
+
+        assert_eq!(resolved.unwrap(), 7);
+        assert!(started.elapsed() < left / 2, "took {:?}", started.elapsed());
+        drop(release);
     }
 }
