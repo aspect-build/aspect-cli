@@ -408,14 +408,14 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     arguments after `--` come with several targets, which would leave which
     target they are for unsaid. With several targets, none may read as a
     program argument (`_reads_as_argument`): `bazel run //t a b` passes
-    `a b` to the program. Spellings of one target that differ (`//foo` and
-    `//foo:foo`) are caught after the build, by `_same_target`."""
+    `a b` to the program. The advice counts distinct labels: with at most
+    one (`aspect run a b` likely means `a -- b`), arguments go after `--`;
+    with more, in each rule's `args`. Spellings of one target that differ
+    (`//foo` and `//foo:foo`) are caught after the build, by
+    `_same_target`."""
     seen = {}
     words = [t for t in targets if len(targets) > 1 and _reads_as_argument(ctx, t)]
     if words:
-        # Distinct, so that a label listed twice counts once; with none at
-        # all, the first word is likely the target and the rest its
-        # arguments, as `bazel run a b` reads them.
         labels = {t: True for t in targets if t not in words}
         if len(labels) <= 1:
             advice = "pass arguments to the program after `--`"
