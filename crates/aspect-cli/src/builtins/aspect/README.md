@@ -296,7 +296,7 @@ A log is a file, or a run in the task history by its task ID (or the start of on
 
 `repro` resolves the rc as `build` does and runs two builds one after the other, each with `--output_base` in a fresh folder and `--noremote_accept_cached --noremote_upload_local_results --disk_cache=` given after the rc's own flags, so a `--config` cannot turn a cache back on. It stops each build's server and removes its output base once the build ends, refuses an rc `startup --output_base`, which would win over its own, and diffs the two logs, which it keeps. It exits 1 on any change (`--fail-on=changes` by default) and 2 when there is nothing to compare.
 
-`capture` runs one such build and writes its log to `--log`, exiting with Bazel's exit code. Both put a fresh output base beside the one the startup options name, when they name one, as an Aspect Workflows runner's do: it shares the runner's disk and `--output_user_root`, so the install base and downloads are reused. Otherwise it goes in the temporary directory ([`private/lib/execlog_scratch.axl`](private/lib/execlog_scratch.axl)). Neither fires `build_start` or `build_end` hooks, so `ArtifactUpload`'s `upload_exec_log` does not apply; it could not pass a log between jobs anyway (the same artifact name from two GitHub Actions jobs, a per-run file name on GitLab, artifacts no later CircleCI job reads). Each CI passes the log on its own way, as in these recipes (also in `aspect execlog capture --help`); [`.github/workflows/execlog-ci.yaml`](../../../../../.github/workflows/execlog-ci.yaml) runs the GitHub Actions one on this repository. Each assumes `aspect` is installed as the CI's other jobs install it.
+`capture` runs one such build and writes its log to `--log`, exiting with Bazel's exit code. Both put their output base beside the one the startup options name, when they name one, as an Aspect Workflows runner's do: it shares the runner's disk and `--output_user_root`, so the install base and downloads are reused. Otherwise it goes in the temporary directory ([`private/lib/execlog_scratch.axl`](private/lib/execlog_scratch.axl)). `capture`'s is the same path on every machine (`<output base>-execlog`, or one named for the workspace), emptied before the build, so an action that records its absolute path is no difference between two captures; `repro`'s two are new random folders, so such an action shows. Neither fires `build_start` or `build_end` hooks, so `ArtifactUpload`'s `upload_exec_log` does not apply; it could not pass a log between jobs anyway (the same artifact name from two GitHub Actions jobs, a per-run file name on GitLab, artifacts no later CircleCI job reads). Each CI passes the log on its own way, as in these recipes (also in `aspect execlog capture --help`); [`.github/workflows/execlog-ci.yaml`](../../../../../.github/workflows/execlog-ci.yaml) runs the GitHub Actions one on this repository. The Buildkite, GitLab CI and CircleCI recipes assume `aspect` is on the PATH, as the CI's other jobs install it.
 
 GitHub Actions:
 
@@ -353,6 +353,7 @@ compare:
 CircleCI:
 
 ```yaml
+version: 2.1
 jobs:
   capture:
     parameters: {side: {type: string}}
