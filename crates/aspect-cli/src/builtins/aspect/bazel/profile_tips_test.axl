@@ -1,0 +1,360 @@
+"""Tests for `bazel/profile_tips.axl`: every built-in profile rule is well
+formed, fires on a crafted summary just past its thresholds and stays quiet
+just short of them; and which fire on real profiles: the golden fixtures of
+`crates/bazel/src/profile/testdata/`, and a large build's numbers.
+
+Run with:
+  aspect dev test-bazel-profile-tips
+"""
+
+load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "slower_than_usual")
+load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST")
+load("../private/lib/profile_build.axl", "profile_build")
+load("../private/lib/tips.axl", "all_tip_rules", "emit_profile_rule_tips", "tips")
+
+_RULES = {r.id: r for r in PROFILE_TIP_RULES}
+
+_FIXTURES = "crates/bazel/src/profile/testdata/"
+
+# Every golden fixture: a couple of hundred actions in seconds, too small
+# for any rule.
+_FIXTURE_NAMES = [
+    "bazel_%s_%s" % (v, kind)
+    for v in ("7_7", "8_9", "9_3")
+    for kind in ("disk_cache", "labels", "nolabels", "remote_cache", "slim")
+]
+
+# A 14m33s build of 30,403 actions (Bazel 9.3.1, local with a disk cache,
+# tests that failed), as its summary's `to_dict()` gave it, cut to what the
+# rules read, its labels and repositories renamed.
+_LARGE = json.decode((
+    "{\"complete\":true,\"cut\":null,\"wall_ms\":872919,\"actions\":30403,\"phases\":[{\"name\":\"Launch Blaze\",\"start" +
+    "_ms\":0,\"ms\":23},{\"name\":\"Initialize command\",\"start_ms\":23,\"ms\":94},{\"name\":\"Evaluate target pattern" +
+    "s\",\"start_ms\":117,\"ms\":13},{\"name\":\"Load, analyze dependencies and build artifacts\",\"start_ms\":129,\"" +
+    "ms\":872781},{\"name\":\"Complete build\",\"start_ms\":872911,\"ms\":8}],\"time\":{\"cache_check_ms\":40324,\"down" +
+    "load_ms\":4908,\"upload_ms\":118,\"queue_ms\":0,\"remote_setup_ms\":0,\"remote_execute_ms\":0,\"local_ms\":5862" +
+    "626,\"sandbox_setup_ms\":2747028,\"sandbox_copy_ms\":25490,\"sandbox_delete_ms\":20425,\"resource_wait_ms\":" +
+    "0,\"dependency_check_ms\":0,\"merkle_tree_ms\":50993,\"input_mapping_ms\":11000},\"classified\":{\"cache_hit\"" +
+    ":4347,\"local\":17870,\"remote\":0,\"internal\":8186,\"unknown\":0},\"sandbox\":{\"actions\":17870,\"setup_ms\":27" +
+    "47028,\"copy_ms\":25490,\"delete_ms\":20425,\"run_ms\":5862626,\"overhead_ratio\":0.476},\"gc\":{\"major_count\"" +
+    ":1,\"major_ms\":540,\"minor_count\":294,\"minor_ms\":3962,\"major_share\":0.001},\"memory\":{\"bazel_peak_mb\":4" +
+    "926.882,\"system_peak_mb\":121083.874},\"remote\":{\"check_ms\":40324,\"download_ms\":4908,\"upload_ms\":118,\"" +
+    "queue_ms\":0,\"execute_ms\":0,\"transfer_share\":0.001,\"critical_path_ms\":33},\"critical_path\":{\"ms\":45170" +
+    "8,\"share_of_execution\":0.518,\"steps\":[{\"mnemonic\":\"CppModuleMap\",\"ms\":545,\"breakdown\":{\"queue_ms\":0," +
+    "\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}}" +
+    ",{\"mnemonic\":\"CppCompile\",\"ms\":8,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":1,\"uploa" +
+    "d_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"CppTransitiveArchive\",\"ms\":" +
+    "4,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"" +
+    "local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"CppLink\",\"ms\":2,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\"" +
+    ":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"Sy" +
+    "mlink\",\"ms\":1,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_exe" +
+    "cute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"CppCompile\",\"ms\":5,\"breakdown\":{\"queue_ms\":0,\"" +
+    "cache_check_ms\":1,\"download_ms\":1,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}}," +
+    "{\"mnemonic\":\"CppLink\",\"ms\":2,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms" +
+    "\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"Rustc\",\"ms\":3,\"breakdown\":{\"que" +
+    "ue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbo" +
+    "x_ms\":0}},{\"mnemonic\":\"Rustc\",\"ms\":10,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"" +
+    "upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":0,\"sandbox_ms\":0}},{\"mnemonic\":\"Rustc\",\"ms\":466,\"break" +
+    "down\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms" +
+    "\":424,\"sandbox_ms\":37}},{\"mnemonic\":\"Rustc\",\"ms\":4727,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"" +
+    "download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":4695,\"sandbox_ms\":23}},{\"mnemonic\":\"Ru" +
+    "stc\",\"ms\":1564,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_ex" +
+    "ecute_ms\":0,\"local_ms\":1507,\"sandbox_ms\":46}},{\"mnemonic\":\"Rustc\",\"ms\":510,\"breakdown\":{\"queue_ms\":0" +
+    ",\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":469,\"sandbox_ms\":" +
+    "38}},{\"mnemonic\":\"Rustc\",\"ms\":2374,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upl" +
+    "oad_ms\":0,\"remote_execute_ms\":0,\"local_ms\":2336,\"sandbox_ms\":8}},{\"mnemonic\":\"Rustc\",\"ms\":7862,\"brea" +
+    "kdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_m" +
+    "s\":7774,\"sandbox_ms\":65}},{\"mnemonic\":\"Rustc\",\"ms\":90855,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":" +
+    "1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":90491,\"sandbox_ms\":144}},{\"mnemonic" +
+    "\":\"Rustc\",\"ms\":716,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remot" +
+    "e_execute_ms\":0,\"local_ms\":644,\"sandbox_ms\":66}},{\"mnemonic\":\"Rustc\",\"ms\":1167,\"breakdown\":{\"queue_m" +
+    "s\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":1130,\"sandbox" +
+    "_ms\":28}},{\"mnemonic\":\"Rustc\",\"ms\":31712,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":" +
+    "0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":31553,\"sandbox_ms\":99}},{\"mnemonic\":\"Rustc\",\"ms\":14" +
+    "09,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0," +
+    "\"local_ms\":1103,\"sandbox_ms\":205}},{\"mnemonic\":\"Rustc\",\"ms\":2722,\"breakdown\":{\"queue_ms\":0,\"cache_ch" +
+    "eck_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":2395,\"sandbox_ms\":218}},{\"m" +
+    "nemonic\":\"CopyFile\",\"ms\":374,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms" +
+    "\":0,\"remote_execute_ms\":0,\"local_ms\":134,\"sandbox_ms\":44}},{\"mnemonic\":\"PackageZip\",\"ms\":2536,\"break" +
+    "down\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms" +
+    "\":2229,\"sandbox_ms\":273}},{\"mnemonic\":\"PackageTar\",\"ms\":2007,\"breakdown\":{\"queue_ms\":0,\"cache_check_" +
+    "ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":1084,\"sandbox_ms\":124}},{\"mnemo" +
+    "nic\":null,\"ms\":1,\"breakdown\":null},{\"mnemonic\":\"TestRunner\",\"ms\":300126,\"breakdown\":{\"queue_ms\":0,\"c" +
+    "ache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":300101,\"sandbox_ms\":" +
+    "15}}]},\"parallelism\":{\"capacity\":16,\"capacity_from\":\"host_cores\",\"mean_actions\":10.251,\"utilization\"" +
+    ":0.641,\"low_windows\":[{\"start_ms\":538825,\"ms\":334200,\"mean_actions\":1.422,\"est_gain_pct\":33.5,\"actio" +
+    "ns\":[{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg0:target\",\"ms\":300126},{\"mnemonic\":\"GoStdlib\",\"label\":\"/" +
+    "/pkg1:target\",\"ms\":23902},{\"mnemonic\":\"CppCompile\",\"label\":\"//pkg2:target\",\"ms\":14844},{\"mnemonic\":\"" +
+    "TestRunner\",\"label\":\"//pkg3:target\",\"ms\":14394},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg4:target\",\"ms\":824" +
+    "7}]}]},\"repositories\":{\"fetched\":3460,\"thread_ms\":48171,\"wall_ms\":14685,\"slowest\":[{\"name\":\"@@repo0\"" +
+    ",\"ms\":11458},{\"name\":\"@@repo1\",\"ms\":3313},{\"name\":\"@@repo2\",\"ms\":3262}]},\"mnemonics\":[{\"mnemonic\":\"C" +
+    "ppCompile\",\"count\":18603,\"ms\":5149880,\"max_ms\":14844},{\"mnemonic\":\"Rustc\",\"count\":2106,\"ms\":2125758," +
+    "\"max_ms\":90855},{\"mnemonic\":\"TestRunner\",\"count\":22,\"ms\":1115520,\"max_ms\":300380},{\"mnemonic\":\"Cargo" +
+    "BuildScriptRun\",\"count\":214,\"ms\":152558,\"max_ms\":8221},{\"mnemonic\":\"GoStdlib\",\"count\":5,\"ms\":117218," +
+    "\"max_ms\":25574}],\"slowest\":[{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg0:target\",\"ms\":300380,\"breakdown\"" +
+    ":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":300" +
+    "311,\"sandbox_ms\":32},\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg1:target\",\"ms\":300253," +
+    "\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"lo" +
+    "cal_ms\":300211,\"sandbox_ms\":27},\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg2:target\",\"" +
+    "ms\":300126,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote_execut" +
+    "e_ms\":0,\"local_ms\":300101,\"sandbox_ms\":15},\"critical\":true},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg3:targ" +
+    "et\",\"ms\":90855,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_ex" +
+    "ecute_ms\":0,\"local_ms\":90491,\"sandbox_ms\":144},\"critical\":true},{\"mnemonic\":\"TestRunner\",\"label\":\"//" +
+    "pkg4:target\",\"ms\":56540,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"" +
+    "remote_execute_ms\":0,\"local_ms\":56492,\"sandbox_ms\":19},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\"" +
+    ":\"//pkg5:target\",\"ms\":46009,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\"" +
+    ":0,\"remote_execute_ms\":0,\"local_ms\":45018,\"sandbox_ms\":864},\"critical\":false},{\"mnemonic\":\"Rustc\",\"l" +
+    "abel\":\"//pkg6:target\",\"ms\":42047,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"uploa" +
+    "d_ms\":0,\"remote_execute_ms\":0,\"local_ms\":41321,\"sandbox_ms\":463},\"critical\":false},{\"mnemonic\":\"Test" +
+    "Runner\",\"label\":\"//pkg7:target\",\"ms\":40137,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms" +
+    "\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":40086,\"sandbox_ms\":24},\"critical\":false},{\"mnemon" +
+    "ic\":\"Rustc\",\"label\":\"//pkg8:target\",\"ms\":36188,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"downloa" +
+    "d_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":35194,\"sandbox_ms\":839},\"critical\":false},{\"m" +
+    "nemonic\":\"Rustc\",\"label\":\"//pkg9:target\",\"ms\":35886,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"do" +
+    "wnload_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":34742,\"sandbox_ms\":970},\"critical\":false" +
+    "},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg10:target\",\"ms\":31713,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\"" +
+    ":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":31553,\"sandbox_ms\":99},\"critical\":" +
+    "true},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg11:target\",\"ms\":26535,\"breakdown\":{\"queue_ms\":0,\"cache_check" +
+    "_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25788,\"sandbox_ms\":574},\"criti" +
+    "cal\":false},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg12:target\",\"ms\":26402,\"breakdown\":{\"queue_ms\":0,\"cache" +
+    "_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25892,\"sandbox_ms\":398}," +
+    "\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"//pkg13:target\",\"ms\":25574,\"breakdown\":{\"queue_ms\"" +
+    ":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":23781,\"sandbox_" +
+    "ms\":1620},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"//pkg14:target\",\"ms\":24805,\"breakdown\":{" +
+    "\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":23435" +
+    ",\"sandbox_ms\":1231},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"//pkg15:target\",\"ms\":23902,\"br" +
+    "eakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local" +
+    "_ms\":22356,\"sandbox_ms\":1308},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"//pkg16:target\",\"ms\"" +
+    ":22902,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms" +
+    "\":0,\"local_ms\":21863,\"sandbox_ms\":748},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg17:target" +
+    "\",\"ms\":22618,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_exec" +
+    "ute_ms\":0,\"local_ms\":22195,\"sandbox_ms\":301},\"critical\":false},{\"mnemonic\":\"GoToolchainBinaryBuild\"," +
+    "\"label\":\"//pkg18:target\",\"ms\":21240,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"up" +
+    "load_ms\":0,\"remote_execute_ms\":0,\"local_ms\":18305,\"sandbox_ms\":2806},\"critical\":false},{\"mnemonic\":\"" +
+    "GoStdlib\",\"label\":\"//pkg19:target\",\"ms\":20035,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download" +
+    "_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":19277,\"sandbox_ms\":620},\"critical\":false}]}"
+))
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}):
+    """A build's facts as `profile_build` gives them."""
+    state = profile_build.new(on_ci = on_ci)
+    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts))
+    return profile_build.facts(state)
+
+def _fired(ctx, id: str, d: dict, build = None) -> list:
+    """`(title, body)` of each tip rule `id` emits for the summary `d`, read
+    whole, of a build with the facts `build`."""
+    tips._reset_for_test(ctx)
+    rule = _RULES[id]
+    summary = bazel.profile.Summary.from_dict(dict({"complete": True}, **d))
+    emit_profile_rule_tips(ctx, rule, summary, build or _facts(), "1", rule.thresholds)
+    got = [(t["title"], t["body"]) for t in tips._inspect_for_test(ctx)]
+    tips._reset_for_test(ctx)
+    for title, body in got:
+        if "{{" in title + body or "{%" in title + body:
+            fail("%s: its template did not render: %r" % (id, title + "\n" + body))
+    return got
+
+def _edges(ctx, id: str, over: dict, under: list, build = None) -> list:
+    """Rule `id` fires on `over` and on none of `under`; what it emitted on
+    `over`."""
+    got = _fired(ctx, id, over, build)
+    if not got:
+        fail("%s: silent just past its thresholds" % id)
+    for i, d in enumerate(under):
+        if _fired(ctx, id, d, build):
+            fail("%s: fires just short of its thresholds (case %d)" % (id, i + 1))
+    return got
+
+def _test_rules_are_well_formed(_ctx):
+    all_tip_rules(CONSOLE_TIP_RULES + PROFILE_TIP_RULES, [])
+    for r in PROFILE_TIP_RULES:
+        _eq(r.id + ": a profile rule", r.when.kind, "profile")
+        _eq(r.id + ": shows once", r.show, TIP_SHOW_FIRST)
+        _eq(r.id + ": on the task's screens", r.surfaces, TASK_SCREENS)
+        if not r.thresholds:
+            fail("%s has no thresholds" % r.id)
+        if "\u2014" in r.title + r.body:
+            fail("%s: an em dash" % r.id)
+
+def _test_critical_path_not_dominant(ctx):
+    base = {"wall_ms": 61000, "parallelism": {"capacity": 8, "capacity_from": "host_cores"}}
+    cp = lambda ms, share: dict(base, critical_path = {"ms": ms, "share_of_execution": share})
+    got = _edges(ctx, "critical-path-not-dominant", cp(44400, 0.74), [cp(44399, 0.74), cp(45000, 0.75)])
+    _eq("its text", got, [(
+        "The build waited for free jobs, not for its dependencies",
+        "Its critical path took 44.4s, 74% of its 1m00s of execution, so with more jobs at once it could take about 45.4s rather than 1m01s. Run it on about 11 cores rather than 8, or with remote execution.",
+    )])
+    remote = dict(cp(44400, 0.74), time = {"remote_execute_ms": 5}, parallelism = {"capacity": 200, "capacity_from": "jobs"})
+    _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 269."), True)
+    jobs = dict(cp(44400, 0.74), parallelism = {"capacity": 4, "capacity_from": "jobs"})
+    _eq("a --jobs of the user's", _fired(ctx, "critical-path-not-dominant", jobs)[0][1].endswith("Raise `--jobs` from 4 toward 6, as far as the machine's cores allow."), True)
+
+def _test_parallelism_bottleneck(ctx):
+    window = lambda gain: {"start_ms": 20000, "ms": 10000, "mean_actions": 1.0, "est_gain_pct": gain, "actions": [{"mnemonic": "TestRunner", "label": "//a:t", "ms": 9000}]}
+    run = lambda wall, gain: {"wall_ms": wall, "parallelism": {"capacity": 8, "low_windows": [window(gain)]}}
+    got = _edges(ctx, "parallelism-bottleneck", run(60000, 5.0), [run(59999, 5.0), run(60000, 4.99)])
+    _eq("its text", got, [(
+        "For 10.0s the build ran 1.0 of 8 jobs at once",
+        "From 20.0s to 30.0s it waited on TestRunner //a:t (9.0s). Split them into smaller targets so more can run at once, or shard a long test with `shard_count`. At best that saves 5% of the build.",
+    )])
+
+def _test_heap_pressure(ctx):
+    gc = lambda share, ms: {"wall_ms": 100000, "gc": {"major_count": 3, "major_ms": ms, "major_share": share}}
+    got = _edges(ctx, "heap-pressure", gc(0.05, 5000), [gc(0.0499, 5000), gc(0.05, 4999)], build = _facts(exit_code = 1))
+    _eq("a failed build's too", got[0][0], "Bazel spent 5.0s in full garbage collection")
+    full = lambda peak: _facts(startup_options = ["--host_jvm_args=-Xmx1g"], heap_peak_mb = peak)
+    _eq("a heap near -Xmx", _fired(ctx, "heap-pressure", gc(0, 0), full(870.4))[0][0], "Bazel's heap peaked at 870 MB of 1.0 GB")
+    _eq("a heap under its share", _fired(ctx, "heap-pressure", gc(0, 0), full(870.3)), [])
+    _eq("no -Xmx set: no share to judge", _fired(ctx, "heap-pressure", gc(0, 0), _facts(heap_peak_mb = 99999.0)), [])
+
+def _test_sandbox_overhead(ctx):
+    sb = lambda setup, run: {"wall_ms": 100000, "sandbox": {"actions": 50, "setup_ms": setup, "run_ms": run, "overhead_ratio": setup / run}, "mnemonics": [{"mnemonic": "CppCompile", "count": 40, "ms": 9}, {"mnemonic": "Javac", "count": 10, "ms": 5}]}
+    got = _edges(ctx, "sandbox-overhead", sb(60000, 240000), [sb(59999, 200000), sb(60000, 240100)])
+    _eq("its text", got, [(
+        "Sandboxing took 1m00s, 25% of the time its actions ran",
+        "Setting up and removing the sandboxes of 50 actions took 1m00s, against 4m00s in their own processes; the longest-running were CppCompile, Javac. Run a mnemonic you trust without the sandbox (`--strategy=CppCompile=local`), or in persistent workers where its rules support them.",
+    )])
+
+def _test_remote_download_heavy(ctx):
+    dl = lambda ms, rest: {"wall_ms": 100000, "time": {"download_ms": ms, "remote_execute_ms": rest}}
+    every = _facts(options = {"remote_download_outputs": "all"})
+    got = _edges(ctx, "remote-download-heavy", dl(60000, 140000), [dl(59999, 100000), dl(60000, 140001)], build = every)
+    _eq("its title", got[0][0], "Downloading every remote output took 1m00s, 30% of action time")
+    _eq("downloads left to Bazel's default: silent", _fired(ctx, "remote-download-heavy", dl(60000, 0), _facts()), [])
+    _eq("toplevel: silent", _fired(ctx, "remote-download-heavy", dl(60000, 0), _facts(options = {"remote_download_toplevel": "true"})), [])
+
+def _test_remote_queuing(ctx):
+    q = lambda cp, queued: {"wall_ms": 300000, "critical_path": {"ms": cp, "steps": [{"ms": cp, "breakdown": {"queue_ms": queued}}]}, "time": {"queue_ms": queued * 2}}
+    got = _edges(ctx, "remote-queuing", q(100000, 10000), [q(100000, 9999), q(200000, 19999)])
+    _eq("its title", got[0][0], "Critical-path actions waited 10.0s for a remote executor")
+
+def _test_local_actions_under_rbe(ctx):
+    rbe = lambda ms, remote = 9: {"wall_ms": 100000, "time": {"remote_execute_ms": remote}, "slowest": [{"mnemonic": "Genrule", "label": "//gen:x", "ms": ms, "breakdown": {"local_ms": ms}}]}
+    got = _edges(ctx, "local-actions-under-rbe", rbe(5000), [rbe(4999), rbe(5000, remote = 0)])
+    _eq("its text", got[0], ("1 long action ran on this machine in a remote build", "Genrule //gen:x (5.0s). Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local."))
+
+def _test_remote_cache_misses(ctx):
+    s = {"wall_ms": 100000, "time": {"cache_check_ms": 50}, "slowest": [{"mnemonic": "CppCompile", "label": "//a:b", "ms": 9000, "breakdown": {"cache_check_ms": 1000, "local_ms": 8000}}]}
+    ci = lambda hits, missed: _facts(on_ci = True, runner_counts = {"remote cache hit": hits, "linux-sandbox": missed, "internal": 500})
+    got = _edges(ctx, "remote-cache-misses", s, [], build = ci(49, 51))
+    _eq("its title", got[0][0], "Only 49% of actions came from the cache")
+    _eq("the misses, without their check", "CppCompile //a:b (8.0s)" in got[0][1], True)
+    for i, build in enumerate([ci(50, 50), ci(40, 59), _facts(runner_counts = {"remote cache hit": 1, "linux-sandbox": 99})]):
+        if _fired(ctx, "remote-cache-misses", s, build):
+            fail("remote-cache-misses: fires just short of its thresholds (case %d)" % (i + 1))
+    _eq("no cache checked: silent", _fired(ctx, "remote-cache-misses", dict(s, time = {}), ci(1, 99)), [])
+
+def _test_slow_repository_fetch(ctx):
+    r = lambda fetch, wall = 100000: {"wall_ms": wall, "repositories": {"fetched": 12, "wall_ms": fetch, "slowest": [{"name": "@@rules_go+", "ms": 9000}]}}
+    got = _edges(ctx, "slow-repository-fetch", r(30000), [r(29999)])
+    _eq("its title", got[0][0], "Fetching 12 external repositories took 30.0s")
+    _edges(ctx, "slow-repository-fetch", r(10000, wall = 50000), [r(9999, wall = 40000), r(10000, wall = 50001)], build = _facts(on_ci = True))
+    _eq("off CI, a share alone: silent", _fired(ctx, "slow-repository-fetch", r(10000, wall = 50000)), [])
+
+def _test_resource_wait(ctx):
+    w = lambda wait, local: {"wall_ms": 100000, "time": {"resource_wait_ms": wait, "local_ms": local}}
+    got = _edges(ctx, "resource-wait", w(30000, 300000), [w(29999, 200000), w(30000, 300010)])
+    _eq("its title", got[0][0], "Local actions waited 30.0s for CPU and memory")
+
+def _test_unusual_phase(ctx):
+    p = lambda wall, launch, init = 1: {"wall_ms": wall, "phases": [{"name": "Launch Blaze", "ms": launch}, {"name": "Initialize command", "ms": init}, {"name": "Build artifacts", "ms": wall}]}
+    got = _edges(ctx, "unusual-phase", p(30000, 601), [p(30000, 600), p(29999, 5000)])
+    _eq("its title", got[0][0], "The launch phase took 601ms, 2% of the build")
+    _eq("a tip per phase", [t for t, _ in _fired(ctx, "unusual-phase", p(30000, 601, init = 900))], ["The launch phase took 601ms, 2% of the build", "The init phase took 900ms, 3% of the build"])
+    _eq("the build phase is no unusual one", _fired(ctx, "unusual-phase", p(30000, 1)), [])
+
+def _test_slower_than_usual(_ctx):
+    t = _RULES["slower-than-usual"].thresholds
+    delta = lambda grew: {"critical_path_ms": grew, "grew": [{"mnemonic": "GoLink", "target": "//cmd:x", "ms": grew}]}
+    base = {"critical_path": {"ms": 150000}}
+    got = slower_than_usual(delta(30000), base, "3f2a1c9", t)
+    _eq("past both: the step that grew most", got, {"grew": "30.0s", "now": "3m00s", "before": "2m30s", "against": "3f2a1c9", "step": "GoLink //cmd:x (+30.0s)"})
+    _eq("short of the time", slower_than_usual(delta(29999), {"critical_path": {"ms": 100000}}, "x", t), None)
+    _eq("short of the share", slower_than_usual(delta(30000), {"critical_path": {"ms": 150001}}, "x", t), None)
+    _eq("no critical path to compare", slower_than_usual({"critical_path_ms": None}, base, "x", t), None)
+
+def _fires_on(ctx, d: dict, build, thresholds = {}) -> list:
+    """The ids of the rules that fire on the summary `d`, each rule's
+    thresholds with `thresholds[id]` over them."""
+    out = []
+    for r in PROFILE_TIP_RULES:
+        t = dict(r.thresholds)
+        t.update(thresholds.get(r.id) or {})
+        tips._reset_for_test(ctx)
+        emit_profile_rule_tips(ctx, r, bazel.profile.Summary.from_dict(d), build, "1", t)
+        if tips._inspect_for_test(ctx):
+            out.append(r.id)
+    tips._reset_for_test(ctx)
+    return out
+
+# The size gates, opened.
+_NO_GATES = {
+    "critical-path-not-dominant": {"min_execution_ms": 0},
+    "parallelism-bottleneck": {"min_wall_ms": 0},
+    "unusual-phase": {"min_wall_ms": 0},
+}
+
+# What fires on each golden fixture with its size gates opened, by its kind:
+# its shares alone would trip these, so the gates keep it quiet.
+_UNGATED = {
+    "disk_cache": ["critical-path-not-dominant", "unusual-phase"],
+    "labels": ["critical-path-not-dominant", "unusual-phase"],
+    "nolabels": ["critical-path-not-dominant"],
+    "remote_cache": ["critical-path-not-dominant", "unusual-phase"],
+    "slim": ["critical-path-not-dominant", "unusual-phase"],
+}
+
+def _test_real_profiles(ctx):
+    """No rule fires on a golden fixture, on CI or off it, a failed build's
+    or not, its runners as its profile classified its actions; the large
+    build gets the three its numbers call for."""
+    root = ctx.std.env.aspect_root_dir() + "/" + _FIXTURES
+    for name in _FIXTURE_NAMES:
+        d = json.decode(ctx.std.fs.read_to_string(root + name + ".summary.json"))
+        c = d.get("classified") or {}
+        runners = {"disk cache hit": c.get("cache_hit", 0), "linux-sandbox": c.get("local", 0), "internal": c.get("internal", 0)}
+        for on_ci in (False, True):
+            for exit_code in (0, 1):
+                build = _facts(exit_code = exit_code, on_ci = on_ci, runner_counts = runners)
+                _eq("%s (on CI: %s, exit %d): quiet" % (name, on_ci, exit_code), _fires_on(ctx, d, build), [])
+        _eq(name + ": without its size gates", _fires_on(ctx, d, _facts(), _NO_GATES), _UNGATED[name.split("_", 3)[3]])
+    _eq("the large build", _fires_on(ctx, _LARGE, _facts(exit_code = 3)), ["critical-path-not-dominant", "parallelism-bottleneck", "sandbox-overhead"])
+    _eq("the large build, failed", _fires_on(ctx, _LARGE, _facts(exit_code = 1)), [])
+    _eq("the large build, cut", _fires_on(ctx, dict(_LARGE, complete = False, cut = "truncated"), _facts(exit_code = 3)), [])
+
+_TESTS = [
+    _test_rules_are_well_formed,
+    _test_critical_path_not_dominant,
+    _test_parallelism_bottleneck,
+    _test_heap_pressure,
+    _test_sandbox_overhead,
+    _test_remote_download_heavy,
+    _test_remote_queuing,
+    _test_local_actions_under_rbe,
+    _test_remote_cache_misses,
+    _test_slow_repository_fetch,
+    _test_resource_wait,
+    _test_unusual_phase,
+    _test_slower_than_usual,
+    _test_real_profiles,
+]
+
+def _test_impl(ctx: TaskContext) -> int:
+    for t in _TESTS:
+        t(ctx)
+    print("profile_tips_test.axl: OK (%d tests, %d rules)" % (len(_TESTS), len(PROFILE_TIP_RULES)))
+    return 0
+
+profile_tips_tests = task(
+    summary = "Check the built-in profile tip rules: their thresholds' edges, and which fire on real profiles.",
+    kind = "test-bazel-profile-tips",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

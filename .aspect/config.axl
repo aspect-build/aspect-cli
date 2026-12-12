@@ -5,6 +5,7 @@ load("@aspect//bazel/console_test.axl", "console_tests")
 load("@aspect//bazel/console_tips_test.axl", "console_tips_tests")
 load("@aspect//bazel/exec_log_test.axl", "exec_log_tests")
 load("@aspect//bazel/invocation_test.axl", "invocation_tests")
+load("@aspect//bazel/profile_tips_test.axl", "profile_tips_tests")
 load("@aspect//bazel_test.axl", "bazel_facade_tests")
 load("@aspect//bazelrc_test.axl", "bazelrc_tests")
 load("@aspect//delivery_state.axl", "DeliveryState", "delivery_api", "deliveryd")
@@ -653,6 +654,11 @@ def config(ctx: ConfigContext):
     # bazel/console_tips.axl: unique ids, compiling patterns, matching examples.
     # Run with: aspect dev test-bazel-console-tips
     ctx.tasks.add(console_tips_tests)
+
+    # bazel/profile_tips.axl: each rule's threshold edges, and which fire on
+    # real profiles.
+    # Run with: aspect dev test-bazel-profile-tips
+    ctx.tasks.add(profile_tips_tests)
 
     # .aspect/plugins: the console plugins' parsing.
     # Run with: aspect dev test-console-plugins

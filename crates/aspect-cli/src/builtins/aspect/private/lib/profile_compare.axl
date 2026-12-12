@@ -11,6 +11,9 @@ newer one was, and where. Pure, over the dicts the task history keeps
   outcome = "ok")`), the newest one of the same Bazel workspace whose last
   build of the same Bazel command and target patterns exited 0 and kept a
   profile with labels as this one's has them.
+- `against_baseline(history)` is the running task's newest build against
+  its baseline, as the console's line and the `slower-than-usual` tip take
+  it.
 - `delta_line(delta, record, ...)` is how the console and `aspect history
   info --compare` say it: `1m12s slower than 3f2a1c9 (same command, main):
   CppCompile //core:engine +58s`.
@@ -233,7 +236,41 @@ def delta_line(delta: dict, record: dict, commit: str = "", build_number: int | 
         line += ": %s%s +%s" % ((top["mnemonic"] + " ") if top["mnemonic"] else "", top["target"], duration(top["ms"]))
     return line
 
+def against_baseline(history) -> struct | None:
+    """How the running task's newest build compares with the newest earlier
+    run of the same task (as typed) in the same Bazel workspace that ended
+    `ok` and has a build of the same command and patterns (`baseline`), as
+    `history` (`ctx.std.history`) keeps both: `struct(delta, record,
+    baseline, commit)`, `delta` from `compare` (this build less the
+    earlier), `record` the earlier run's, `baseline` its build's profile
+    and `commit` this run's. None when this run keeps no
+    record, its build failed or kept no profile, or no earlier run has one
+    to compare."""
+    entry = history.entry()
+    record = history.get(entry.rpartition("/")[2]) if entry else None
+    builds = (record or {}).get("bazel") or []
+    if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
+        return None
+    build = builds[-1]
+    found = baseline(
+        history.list(tasks = [task_name(record)], outcome = "ok", limit = LOOKBACK_RUNS),
+        build.get("command") or "",
+        build.get("patterns") or [],
+        exclude = record.get("dir") or "",
+        workspace = record.get("workspace"),
+        has_labels = bool(build["profile"].get("has_labels")),
+    )
+    if found == None:
+        return None
+    return struct(
+        delta = compare(found[1]["profile"], build["profile"]),
+        record = found[0],
+        baseline = found[1]["profile"],
+        commit = (record.get("git") or {}).get("commit") or "",
+    )
+
 profile_compare = namespace(
+    against_baseline = against_baseline,
     baseline = baseline,
     comparable = comparable,
     compare = compare,

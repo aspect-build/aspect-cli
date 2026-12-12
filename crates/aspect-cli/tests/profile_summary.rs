@@ -23,6 +23,10 @@
 //! * A value the build's flags hide is scrubbed from its summary before any
 //!   reader: the hooks and the task's record.
 //! * Two runs on one commit: the console names the earlier by its run.
+//! * A profile tip rule (`on_profile`) reaches the terminal after the recap,
+//!   once a repository opens its size gate in `TipsTrait.thresholds`; it is
+//!   quiet on the small fixture as shipped, and `--tips:silence=<id>`
+//!   silences it.
 //! * With an OTLP exporter, the summary becomes a `critical_path` span with a
 //!   `step` per step and the profile metrics, seen through the console
 //!   exporters beside it; `--telemetry:profile=off` turns them off.
@@ -817,5 +821,60 @@ fn a_baseline_on_this_runs_commit_is_named_by_its_run() {
     assert_eq!(
         lines(run(root, &["build", "//..."])),
         [format!("INFO: As fast as run {short} (same command, main)")]
+    );
+}
+
+/// A `config.axl` opening the `critical-path-not-dominant` rule's size gate,
+/// so the small fixture's shares alone fire it.
+const OPEN_GATE_CONFIG: &str = r#"
+load("@aspect//tips.axl", "TipsTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[TipsTrait].thresholds["critical-path-not-dominant"] = {"min_execution_ms": 0}
+"#;
+
+#[test]
+fn a_profile_tip_follows_the_recap_unless_silenced() {
+    const HEAD: &str = "TIP[critical-path-not-dominant] suggestion: The build waited for free jobs, not for its dependencies";
+    const BODY: &str = "  Its critical path took 3.9s, 51% of its 7.7s of execution, so with more jobs at once it could take about 7.2s rather than 11.0s. Raise `--jobs` from 4 toward 7, as far as the machine's cores allow.";
+    let build = [
+        "build",
+        "//...",
+        "--console:template-preset=full",
+        "--bazel-flag=--jobs=4",
+    ];
+
+    let dir = workspace();
+    let out = run(dir.path(), &build);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("TIP[critical-path-not-dominant]"),
+        "quiet on a small build:\n{stderr}"
+    );
+
+    std::fs::write(dir.path().join(".aspect/config.axl"), OPEN_GATE_CONFIG).unwrap();
+    let out = run(dir.path(), &build);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let recap = lines
+        .iter()
+        .position(|l| l.starts_with("INFO: Critical path 3.9s of 11.0s"));
+    let tip = lines.iter().position(|l| *l == HEAD);
+    assert!(
+        matches!((recap, tip), (Some(r), Some(t)) if t > r && lines[t + 1] == BODY),
+        "the tip, after the recap:\n{stderr}"
+    );
+
+    let mut silenced = build.to_vec();
+    silenced.push("--tips:silence=critical-path-not-dominant");
+    let out = run(dir.path(), &silenced);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("INFO: Critical path 3.9s of 11.0s"),
+        "the recap stays:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("critical-path-not-dominant"),
+        "silenced:\n{stderr}"
     );
 }

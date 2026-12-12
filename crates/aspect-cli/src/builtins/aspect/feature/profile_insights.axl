@@ -26,12 +26,12 @@ feeds the surfaces, each drawing the summary through
   the TUI runs (`private/feature/bridge.axl`).
 
 - tips, after the recap line: the `on_profile` tip rules
-  (`TipsTrait.rules`; "Profile rules" in `private/lib/tips.axl`), each
-  checked against the summary and what the build's own events said
-  (`private/lib/profile_build.axl`, from a `BazelTrait.build_event` hook of
-  its own), with `TipsTrait.thresholds` over the rules' own.
-  `--tips:silence=<id>` silences one, and the `Tips` feature turned off
-  runs none.
+  (`@aspect//bazel/profile_tips.axl` and `TipsTrait.rules`; "Profile rules"
+  in `private/lib/tips.axl`), each checked against the summary and what
+  the build's own events said (`private/lib/profile_build.axl`, from a
+  `BazelTrait.build_event` hook of its own), with `TipsTrait.thresholds`
+  over the rules' own. `--tips:silence=<id>` silences one, and the `Tips`
+  feature turned off runs none.
 
 The CI check details take the summary themselves, as the build/test results
 handle (`bazel_results`) keeps it.
@@ -69,31 +69,13 @@ _COMMANDS = ["build", "test"]
 _LABEL_FLAG = "--experimental_profile_include_target_label"
 
 def comparison_line(history) -> str | None:
-    """How the running task's newest build compares with the newest earlier
-    run of the same task (as typed) in the same Bazel workspace that ended
-    `ok` and has a build of the same command and patterns
-    (`profile_compare.baseline`), as `history` (`ctx.std.history`) keeps
-    both; None when this run keeps no record, its build failed or kept no
-    profile, or no earlier run has one to compare."""
-    entry = history.entry()
-    record = history.get(entry.rpartition("/")[2]) if entry else None
-    builds = (record or {}).get("bazel") or []
-    if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
-        return None
-    build = builds[-1]
-    task = profile_compare.task_name(record)
-    found = profile_compare.baseline(
-        history.list(tasks = [task], outcome = "ok", limit = profile_compare.LOOKBACK_RUNS),
-        build.get("command") or "",
-        build.get("patterns") or [],
-        exclude = record.get("dir") or "",
-        workspace = record.get("workspace"),
-        has_labels = bool(build["profile"].get("has_labels")),
-    )
+    """How the running task's newest build compares with its baseline
+    (`profile_compare.against_baseline`), as the console's second line says
+    it; None when there is nothing to compare."""
+    found = profile_compare.against_baseline(history)
     if found == None:
         return None
-    commit = (record.get("git") or {}).get("commit") or ""
-    line = profile_compare.delta_line(profile_compare.compare(found[1]["profile"], build["profile"]), found[0], commit = commit)
+    line = profile_compare.delta_line(found.delta, found.record, commit = found.commit)
     return line[0].upper() + line[1:] if line else None
 
 def label_flags(rc, command: str) -> list[str]:
