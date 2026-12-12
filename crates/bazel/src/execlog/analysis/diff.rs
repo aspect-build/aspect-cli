@@ -428,8 +428,12 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
         for input in node.change.inputs.iter_mut() {
             let source = node.sources.get(input.path.as_str()).cloned();
             let lookup = source.as_deref().unwrap_or(input.path.as_str());
-            let producer = if is_runfiles(input) {
+            let producer = if is_both_runfiles(input) {
+                // Compared as a node of its own.
                 Some(input.path.clone())
+            } else if is_runfiles(input) {
+                // A tree only one log has moved the key whatever it holds.
+                None
             } else {
                 producer_of(new, lookup).or_else(|| {
                     // The old log names it as it was before a rename, and
@@ -2613,5 +2617,48 @@ mod tests {
                 "an added input cannot have moved with a rename (tree={tree})"
             );
         }
+    }
+
+    /// A tree holding `data` that a genrule reads, and a link that reads it
+    /// too when `gains`.
+    fn shared_tree(data: &str, gains: bool) -> Log {
+        let mut e = vec![
+            file(1, "pkg/data.txt", data),
+            set(2, &[1], &[]),
+            runfiles_tree(3, &format!("{OUT}/pkg/tool.runfiles"), 2),
+            set(4, &[3], &[]),
+            file(5, &format!("{OUT}/pkg/b"), "b"),
+            spawn(SpawnSpec {
+                inputs: 4,
+                outputs: &[5],
+                ..Default::default()
+            }),
+            file(6, "pkg/x.txt", "x"),
+        ];
+        e.push(if gains {
+            set(7, &[6, 3], &[])
+        } else {
+            set(7, &[6], &[])
+        });
+        e.push(file(8, &format!("{OUT}/pkg/a"), "a"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "CppLink",
+            inputs: 7,
+            outputs: &[8],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_spawn_gaining_a_tree_that_moved_elsewhere_is_a_cause() {
+        let d = diff(&shared_tree("d1", false), &shared_tree("d2", true)).unwrap();
+        let link = d
+            .causes
+            .iter()
+            .find(|c| c.spawn.mnemonic == "CppLink")
+            .unwrap();
+        assert_eq!(link.inputs[0].change, How::Added);
+        assert_eq!(link.inputs[0].produced_by, None);
     }
 }
