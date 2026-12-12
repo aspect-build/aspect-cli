@@ -291,9 +291,16 @@ pub fn clear_warming_paths(layout: &WarmingLayout) -> Result<()> {
         let abs = layout.root().join(path);
         fsutil::clear_dir(&abs).map_err(Error::fs("clear", &abs))?;
     }
+    // An additional path can be a mount point, which cannot be removed, so a
+    // directory keeps itself and loses its contents.
     for path in layout.additional_paths() {
         let abs = layout.root().join(path);
-        fsutil::remove_any(&abs).map_err(Error::fs("remove", &abs))?;
+        let is_dir = fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir());
+        if is_dir {
+            fsutil::clear_dir(&abs).map_err(Error::fs("clear", &abs))?;
+        } else {
+            fsutil::remove_any(&abs).map_err(Error::fs("remove", &abs))?;
+        }
     }
     Ok(())
 }
