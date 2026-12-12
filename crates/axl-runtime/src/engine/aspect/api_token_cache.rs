@@ -27,7 +27,6 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ring::aead;
@@ -126,16 +125,15 @@ fn expiry(path: &Path) -> Option<u64> {
 }
 
 /// This user's directory for shared lookups under the temp dir, made if
-/// missing, checked once per process. `None` (traced once) when it cannot be
-/// made, when it or the temp dir fails [`private_dir`]'s checks, or off Unix.
-pub(super) fn dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        private_dir(&std::env::temp_dir())
-            .inspect_err(|e| crate::trace!("CI API token lookup not shared: {e}"))
-            .ok()
-    })
-    .as_deref()
+/// missing. Checked each time it is asked for, once per lookup that memory
+/// cannot answer, so a long-lived process never goes on using one that has
+/// since been removed, and perhaps made again by another user. `None`
+/// (traced) when it cannot be made, when it or the temp dir fails
+/// [`private_dir`]'s checks, or off Unix.
+pub(super) fn dir() -> Option<PathBuf> {
+    private_dir(&std::env::temp_dir())
+        .inspect_err(|e| crate::trace!("CI API token lookup not shared: {e}"))
+        .ok()
 }
 
 /// `aspect-api-tokens-<uid>` under `parent`, made `0700` if missing, when it
@@ -544,6 +542,44 @@ mod tests {
         assert_eq!(unmapped_uid(None, Some("65534\n")), None, "no /proc");
         assert_eq!(unmapped_uid(Some(sandbox), None), None);
         assert_eq!(unmapped_uid(Some(sandbox), Some("x")), None);
+    }
+
+    /// The directory is checked each time it is asked for: a long-lived
+    /// process never goes on using one that has since stopped passing the
+    /// checks, or been removed (and perhaps made again by another user), and
+    /// makes it again once removed. Runs in a child of this test binary with
+    /// a temp dir of its own, so it neither reads nor changes the machine's.
+    #[cfg(unix)]
+    #[test]
+    fn the_directory_is_checked_each_time_it_is_asked_for() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "ASPECT_API_TOKEN_CACHE_TEST_CHILD";
+        const NAME: &str = "engine::aspect::api_token_cache::tests::the_directory_is_checked_each_time_it_is_asked_for";
+        if std::env::var_os(CHILD).is_some() {
+            let made = dir().expect("the directory is made");
+            fs::set_permissions(&made, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(dir(), None, "one others can enter is refused");
+            fs::remove_dir(&made).unwrap();
+            assert_eq!(dir(), Some(made), "a removed one is made again");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--test-threads=1"])
+            .env(CHILD, "1")
+            .env("TMPDIR", temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the child ran no test"
+        );
     }
 
     #[cfg(unix)]

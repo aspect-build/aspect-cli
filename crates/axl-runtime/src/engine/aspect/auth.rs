@@ -2852,11 +2852,11 @@ fn credentials_from_api_token_env(
 /// Every wait ends at `deadline`: the lock, the secret store and the exchange
 /// fail with an error naming the step, and what it had left when it started,
 /// when it passes.
-fn lookup_api_token<'a>(
+fn lookup_api_token(
     var: &str,
     source: &ApiTokenSource,
     env: &AuthEnv,
-    cache_dir: impl FnOnce() -> Option<&'a std::path::Path>,
+    cache_dir: impl FnOnce() -> Option<std::path::PathBuf>,
     agent: &std::ffi::OsStr,
     deadline: Deadline,
 ) -> anyhow::Result<Option<CredentialsEntry>> {
@@ -2869,7 +2869,7 @@ fn lookup_api_token<'a>(
             Some(dir) => {
                 let step = deadline.step();
                 let seal = super::api_token_cache::Seal::new(secret.as_bytes());
-                super::api_token_cache::lock(dir, key, seal, deadline.at).map_err(|_| {
+                super::api_token_cache::lock(&dir, key, seal, deadline.at).map_err(|_| {
                     anyhow::anyhow!(
                         "{var}: another process's exchange of it did not finish {}",
                         step.within()
@@ -12126,7 +12126,7 @@ mod tests {
                 "ASPECT_API_TOKEN",
                 source,
                 env,
-                || Some(dir),
+                || Some(dir.to_path_buf()),
                 agent.as_os_str(),
                 Deadline::after(Duration::from_secs(5)),
             )
@@ -12383,7 +12383,7 @@ mod tests {
                         "ASPECT_API_TOKEN",
                         &source,
                         &env,
-                        || Some(cache.as_path()),
+                        || Some(cache.clone()),
                         agent.as_os_str(),
                         Deadline::after(budget),
                     )
@@ -12430,7 +12430,7 @@ mod tests {
                         job: None,
                     },
                     &env,
-                    || Some(cache.as_path()),
+                    || Some(cache.clone()),
                     std::ffi::OsStr::new("unused"),
                     Deadline::after(budget),
                 )
@@ -12466,7 +12466,7 @@ mod tests {
                 "ASPECT_API_TOKEN",
                 &source,
                 &api_token_env(UNREACHABLE.to_string()),
-                || Some(cache.as_path()),
+                || Some(cache.clone()),
                 std::ffi::OsStr::new("unused"),
                 deadline,
             )
