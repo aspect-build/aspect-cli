@@ -12,11 +12,13 @@
 //! dispatches here before waiting for warming, telemetry or any cache access.
 //!
 //! The exit code is the [`aspect_warming::fallback`] outcome (0, 10, 11, 20,
-//! 21, 23, 24), or 1 for a usage error or a runner unsafe to start: a partial
-//! restore that could not be cleared, or a version file that could not be
-//! written. A bucket that cannot be opened has touched nothing and exits 20,
-//! as both pointers are unreadable. After a restore (0, 10, 11) the restored
-//! version is written to `--version-file`; otherwise the file is left alone.
+//! 21, 23, 24), or 1 for a usage error or a partial restore that could not be
+//! cleared, which leaves the runner unsafe to start. A bucket that cannot be
+//! opened, or `--additional-paths` naming an unusable path (customer
+//! configuration), touches nothing and exits 20, as both pointers are
+//! unreadable. After a restore (0, 10, 11) the restored version is written to
+//! `--version-file`, which only reports it: a failed write removes the file
+//! and keeps the exit code. Otherwise the file is left alone.
 //!
 //! The standard warming paths end up owned by `--owner`'s uid and group 0;
 //! additional paths keep root's ownership.
@@ -186,8 +188,17 @@ impl Request {
             FATAL
         };
         let args = Args::parse(args).map_err(|e| usage(err, &e))?;
-        let layout = WarmingLayout::new(&args.storage_path, &args.additional_paths)
-            .map_err(|e| usage(err, &e))?;
+        WarmingLayout::new(&args.storage_path, "").map_err(|e| usage(err, &e))?;
+        let layout =
+            WarmingLayout::new(&args.storage_path, &args.additional_paths).map_err(|e| {
+                line(
+                    err,
+                    format_args!(
+                        "[WARMING] Skipping the restore: --additional-paths: {e}; the runner starts cold"
+                    ),
+                );
+                POINTERS_UNREADABLE
+            })?;
         let uid = uid_of(&args.owner).map_err(|e| usage(err, &e))?;
         let options = RestoreOptions {
             runner_image_id: args.image_id,
@@ -231,19 +242,18 @@ async fn execute<S: Store>(store: &Arc<S>, request: &Request, err: &mut dyn Writ
     let Some(version) = &result.version else {
         return exit_code(&result);
     };
-    match write_version_file(&request.version_file, version) {
-        Ok(()) => exit_code(&result),
-        Err(e) => {
-            line(
-                err,
-                format_args!(
-                    "[WARMING] Failed to write {}: {e}",
-                    request.version_file.display()
-                ),
-            );
-            FATAL
-        }
+    if let Err(e) = write_version_file(&request.version_file, version) {
+        // A stale file would report the wrong version.
+        let _ = std::fs::remove_file(&request.version_file);
+        line(
+            err,
+            format_args!(
+                "[WARMING] Failed to write {}: {e}",
+                request.version_file.display()
+            ),
+        );
     }
+    exit_code(&result)
 }
 
 fn exit_code(result: &WarmingResult) -> u8 {
@@ -263,12 +273,12 @@ fn messages(result: &WarmingResult) -> Vec<String> {
             Some(version) => format!(
                 "[WARMING] Failed to restore version {version} from {}: {}",
                 failure.pointer.key(),
-                failure.error
+                one_line(&failure.error)
             ),
             None => format!(
                 "[WARMING] Failed to read {}: {}",
                 failure.pointer.key(),
-                failure.error
+                one_line(&failure.error)
             ),
         })
         .collect();
@@ -290,6 +300,11 @@ fn messages(result: &WarmingResult) -> Vec<String> {
         _ => lines.push("[WARMING] Restored no archive; the runner starts cold".into()),
     }
     lines
+}
+
+/// `error` on one line: storage errors can embed a multi-line response body.
+fn one_line(error: &dyn Display) -> String {
+    error.to_string().replace(['\r', '\n'], " ")
 }
 
 /// One line per phase the restore ran, then the totals line. `bytes=` is
@@ -585,6 +600,28 @@ mod tests {
             assert!(lines[1].starts_with("[WARMING] usage: "), "{err}");
         }
         assert!(!dir.path().join("version").exists());
+    }
+
+    #[test]
+    fn unusable_additional_paths_start_the_runner_cold() {
+        let dir = tempfile::tempdir().unwrap();
+        for paths in ["/opt/cache,/", "/home/runner/../cache"] {
+            let mut args = args_in(dir.path(), &[]);
+            args.retain(|a| !a.to_string_lossy().starts_with("--additional-paths="));
+            args.push(format!("--additional-paths={paths}").into());
+            let (request, err) = prepare(&args);
+            assert_eq!(request.err(), Some(POINTERS_UNREADABLE), "{paths}: {err}");
+            assert_eq!(err.lines().count(), 1, "{err}");
+            assert!(err.starts_with("[WARMING] Skipping the restore: "), "{err}");
+        }
+    }
+
+    #[test]
+    fn one_line_joins_a_multi_line_error() {
+        assert_eq!(
+            one_line(&"403\n<?xml?>\r\n<Error/>"),
+            "403 <?xml?>  <Error/>"
+        );
     }
 
     #[test]
@@ -887,12 +924,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn exits_1_when_the_version_file_cannot_be_written() {
+    async fn keeps_the_exit_code_when_the_version_file_cannot_be_written() {
         let mut runner = Runner::new();
         scenario(&runner, 0);
         runner.request.version_file = runner.dir.path().join("missing/version");
         let (code, lines) = runner.restore().await;
-        assert_eq!(code, FATAL, "{lines:#?}");
+        assert_eq!(code, 0, "{lines:#?}");
         assert!(
             lines
                 .last()
