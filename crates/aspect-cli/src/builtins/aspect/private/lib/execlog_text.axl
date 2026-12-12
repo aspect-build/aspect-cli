@@ -132,7 +132,10 @@ def _path_lines(changes: list, label: str) -> list:
     return lines
 
 def _is_tree(c: dict) -> bool:
-    return (c.get("old") or {}).get("kind") == "runfiles" or (c.get("new") or {}).get("kind") == "runfiles"
+    """Whether input `c` is a runfiles tree in both logs, which the diff
+    compares as a node of its own; one only one log has is added or
+    removed like any other input."""
+    return (c.get("old") or {}).get("kind") == "runfiles" and (c.get("new") or {}).get("kind") == "runfiles"
 
 def _tally(changes: list) -> str:
     n = {"added": 0, "removed": 0, "changed": 0}

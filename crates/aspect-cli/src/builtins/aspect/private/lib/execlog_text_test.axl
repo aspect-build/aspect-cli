@@ -294,11 +294,18 @@ def _test_files_bazel_wrote_under_a_rename_say_so_and_group(ctx):
     _has("grouped", lines, "  and 1 more spawn the same way: bazel-out/k8-x/bin/b")
     _has("counted", lines, "Of those changed: 2 started a change (2 perhaps by an output directory's rename alone).")
 
+def _test_a_gained_runfiles_tree_is_an_added_input(ctx):
+    gained = _change("out/bin", inputs = [{"path": "out/tool.runfiles", "change": "added", "new": {"kind": "runfiles"}}])
+    lines = execlog_text.change_lines(gained)
+    _has("added", lines, "    added    out/tool.runfiles")
+    _lacks("not compared", lines, "its runfiles tree changed")
+
 def _test_warnings_come_first(ctx):
     lines = execlog_text.diff_lines(_diff(_counts(only_new = 1), warnings = ["the old log records no spawns"]), "causes")
     _eq("first", lines[0], "warning: the old log records no spawns.")
 
 _UNIT_TESTS = [
+    _test_a_gained_runfiles_tree_is_an_added_input,
     _test_files_bazel_wrote_under_a_rename_say_so_and_group,
     _test_a_group_counts_what_all_of_it_invalidated,
     _test_a_generated_input_shows_its_contents_and_where_it_came_from,
