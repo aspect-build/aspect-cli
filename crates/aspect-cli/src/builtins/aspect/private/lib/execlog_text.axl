@@ -124,6 +124,8 @@ def _path_lines(changes: list, label: str) -> list:
             line += ": %s -> %s" % (_content(c.get("old")), _content(c.get("new")))
         if c.get("produced_by"):
             line += "  [from %s]" % c["produced_by"]
+        elif c.get("renamed_dir"):
+            line += "  [written by Bazel under %s, renamed: the rename alone, or a flag too, moved it]" % c["renamed_dir"]
         lines.append(line)
     if len(changes) > _LIST_LIMIT:
         lines.append("    ... %s more (--output=json lists them)" % format_int_comma(len(changes) - _LIST_LIMIT))
@@ -214,24 +216,63 @@ def _invalidated(inv: dict) -> str:
     return "invalidated " + " and ".join(parts)
 
 def _signature(c: dict) -> str:
-    """What two causes share when what started in each is the same: inputs
-    that another change wrote are left out."""
+    """What two causes share when what started in each is the same, whatever
+    their mnemonics: inputs that another change wrote are left out, and an
+    action key that moved with nothing recorded to say why is each one's
+    own."""
     args = c.get("args")
     middle = None
     if args:
         p, s = args["prefix"], args["suffix"]
         middle = [args["old"][p:len(args["old"]) - s], args["new"][p:len(args["new"]) - s]]
     return json.encode([
-        c["mnemonic"],
         c["verdict"],
+        c.get("action_key"),
         c.get("attributes", []),
         c.get("env", []),
         c.get("platform", []),
         middle,
-        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", []) if not i.get("produced_by")],
+        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", []) if not i.get("produced_by") and not i.get("renamed_dir")],
+        sorted({i["renamed_dir"]: None for i in c.get("inputs", []) if i.get("renamed_dir")}.keys()),
         [[o["path"], o["change"], o.get("old"), o.get("new")] for o in c.get("outputs", [])],
         c.get("exit_code"),
     ])
+
+def _consumers(invalidated: list) -> dict:
+    """What moved because of each key, from the effects' `invalidated_by`."""
+    by = {}
+    for e in invalidated:
+        for k in e.get("invalidated_by", []):
+            by.setdefault(k, []).append(e)
+    return by
+
+def _invalidated_by_all(group: list, consumers: dict) -> dict | None:
+    """What a group of causes invalidated between them, each spawn or
+    runfiles tree once, as an `invalidates` dict."""
+    seen = {}
+    queue = [c["key"] for c in group]
+    for _ in range(len(consumers) + len(queue) + 1):
+        if not queue:
+            break
+        next = []
+        for k in queue:
+            for e in consumers.get(k, []):
+                if e["key"] not in seen:
+                    seen[e["key"]] = e
+                    next.append(e["key"])
+        queue = next
+    if not seen:
+        return None
+    by = {}
+    runfiles = 0
+    for e in seen.values():
+        if e.get("kind") == "runfiles":
+            runfiles += 1
+            continue
+        k = (e["mnemonic"], bool(e.get("as_tool")))
+        by[k] = by.get(k, 0) + 1
+    rows = sorted([{"mnemonic": k[0], "as_tool": k[1], "count": n} for k, n in by.items()], key = lambda r: (-r["count"], r["mnemonic"]))
+    return {"total": len(seen) - runfiles, "runfiles": runfiles, "by_mnemonic": rows}
 
 def _grouped(causes: list) -> list:
     """`causes` as `(first, others)`, the spawns that changed the same way
@@ -301,14 +342,18 @@ def diff_lines(d: dict, show: str) -> list:
             lines.append("")
             lines.extend(change_lines(c))
     else:
+        consumers = _consumers(d["invalidated"])
         for c, same in _grouped(causes):
+            if same:
+                c = dict(c)
+                c["invalidates"] = _invalidated_by_all([c] + same, consumers)
             lines.append("")
             lines.extend(change_lines(c))
             if same:
                 # Labels, unless two spawns of one target share one.
-                keys = [o.get("label") for o in same]
-                if not all(keys) or len({k: None for k in keys}) < len(keys):
-                    keys = [o["key"] for o in same]
+                labels = [o.get("label") for o in [c] + same]
+                unique = all(labels) and len({k: None for k in labels}) == len(labels)
+                keys = labels[1:] if unique else [o["key"] for o in same]
                 lines.append("  and %s the same way: %s%s" % (
                     _count(len(same), "more spawn"),
                     ", ".join(keys[:3]),

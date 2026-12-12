@@ -29,6 +29,7 @@ b/execlog.zstd --fail-on=changes`.
 load("@aspect//bazel/invocation.axl", "resolve_targets")
 load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_exec_log", "bazel_flags", "bazel_invocation")
+load("@std//time.axl", "sleep")
 load("./private/lib/execlog_text.axl", "execlog_text")
 load("./private/lib/exit_status.axl", "exit_code_of")
 load("./private/lib/fs_tree.axl", "remove_tree")
@@ -42,7 +43,7 @@ _OUTPUT = args.string(
 _SHOW = args.string(
     default = "causes",
     values = ["causes", "all", "nondeterministic"],
-    description = "What the text lists: `causes` (default), the spawns whose change started in themselves; `all`, also the spawns that changed only because something they read did, the test reports that changed alone, and the top of what only one log has; `nondeterministic`, only the spawns whose outputs or exit code moved while their action key held.",
+    description = "What the text lists: `causes` (default), the spawns whose change started in themselves; `all`, each cause even of those that changed the same way, the spawns that changed only because something they read did, the tests that differ only as a rerun does, and the top of what only one log has; `nondeterministic`, only the spawns whose outputs or exit code moved while their action key held, tests whose outputs alone moved left out.",
 )
 
 def _fail_on(default: str):
@@ -76,6 +77,10 @@ def _show_diff(ctx: TaskContext, old: str, new: str, output: str, show: str, fai
         ctx.std.io.stdout.write(json.encode(d, indent = 2) + "\n")
     else:
         _write(ctx, execlog_text.diff_lines(d, show))
+    if fail_on != "none" and (d["old"].get("error") or d["new"].get("error")):
+        # What a cut log lacks would read as changes.
+        ctx.std.io.stderr.write("error: a log stopped early, so `--fail-on` has nothing whole to judge.\n")
+        return 2
     return 1 if execlog_text.fails(d, fail_on) else 0
 
 def _diff_impl(ctx: TaskContext) -> int:
@@ -143,9 +148,17 @@ def _stop(ctx: TaskContext, rc, base: str) -> None:
         return
     ctx.bazel.use_rc(rc)
     catch(ctx.bazel.shutdown)
-    error = remove_tree(ctx.std, base)
-    if error:
-        ctx.std.io.stderr.write("warning: could not remove %s: %s\n" % (base, error))
+    _remove(ctx, base)
+
+def _remove(ctx: TaskContext, path: str) -> None:
+    """Remove `path`, once more after a moment should a Bazel client that
+    is going away still be writing to it, and say so when that fails."""
+    error = remove_tree(ctx.std, path)
+    if error and ctx.std.fs.exists(path):
+        sleep(500)
+        error = remove_tree(ctx.std, path)
+    if error and ctx.std.fs.exists(path):
+        ctx.std.io.stderr.write("warning: could not remove %s: %s\n" % (path, error))
 
 def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
     """Build in a fresh output base under `root`: `(exit code, log path)`, or
@@ -183,7 +196,7 @@ def _cached(ctx: TaskContext, log: str) -> int:
 
 def _drop(ctx: TaskContext, root: str, kept: dict) -> None:
     if not kept["logs"]:
-        remove_tree(ctx.std, root)
+        _remove(ctx, root)
 
 def _repro_impl(ctx: TaskContext) -> int:
     startup = bazel_flags.resolve_startup(ctx)
@@ -192,12 +205,17 @@ def _repro_impl(ctx: TaskContext) -> int:
     ctx.defer(_drop, ctx, root, kept)
     logs = []
     for n in (1, 2):
+        if ctx.cancellation.root.cancelled:
+            return ctx.cancellation.exit_code or 130
         code, log = _repro_build(ctx, n, root, startup)
         if code == None:
             ctx.std.io.stderr.write("error: %s\n" % log)
             return 2
         if code == _INTERRUPTED:
             return code
+        if ctx.cancellation.root.cancelled:
+            # Stopped by Ctrl-C, whatever Bazel exited with on the way out.
+            return ctx.cancellation.exit_code or 130
         if code != 0:
             ctx.std.io.stderr.write("error: build %d failed (Bazel exited %d); nothing to compare.\n" % (n, code))
             return 2
@@ -214,7 +232,7 @@ execlog_diff = task(
     kind = "diff",
     group = ["execlog"],
     summary = "Explain why two builds' spawns differ: what moved in each spawn whose change started there, and what it invalidated.",
-    description = "Compare two compact execution logs. A spawn whose action key moved because of something of its own (an argument, an environment variable, a platform property, a source or tool input) is a cause, listed with what moved and how many spawns it invalidated; a spawn that moved only because an input another spawn wrote moved is folded under that spawn. A spawn whose action key held while its outputs moved is nondeterministic; one whose exit code alone moved is flaky. A log is a file Bazel wrote with `--execution_log_compact_file`, or a task run in the history by its task ID or the start of one (`aspect history list`), with `#<n>` for its `n`th build (its last by default). Exits 2 when a log does not read or the two were made with different digest functions or runfiles layouts.",
+    description = "Compare two compact execution logs. A spawn whose action key moved because of something of its own (an argument, an environment variable, a platform property, a source or tool input) is a cause, listed with what moved and how many spawns it invalidated; a spawn that moved only because an input another spawn wrote moved is folded under that spawn. A spawn whose action key held while its outputs moved is nondeterministic; one whose exit code alone moved is flaky. A log is a file Bazel wrote with `--execution_log_compact_file`, or a task run in the history by its task ID or the start of one (`aspect history list`), with `#<n>` for its `n`th build (by default its last that kept a log). Exits 2 when a log does not read or the two were made with different digest functions or runfiles layouts, and, with `--fail-on`, when a log stopped early.",
     implementation = _diff_impl,
     keep_history = False,
     console_template_preset = "answer",
