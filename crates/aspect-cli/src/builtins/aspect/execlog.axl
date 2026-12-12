@@ -82,7 +82,7 @@ def _show_diff(ctx: TaskContext, old: str, new: str, output: str, show: str, fai
         _write(ctx, execlog_text.diff_lines(d, show))
     if fail_on != "none" and (d["old"].get("error") or d["new"].get("error")):
         # What a cut log lacks would read as changes.
-        error(ctx.std, "a log stopped early, so `--fail-on` has nothing whole to judge.")
+        error(ctx.std, "A log stopped early, so `--fail-on` has nothing whole to judge.")
         return 2
     return 1 if execlog_text.fails(d, fail_on) else 0
 
@@ -153,7 +153,7 @@ def _remove(ctx: TaskContext, path: str) -> None:
         sleep(500)
         failure = remove_tree(ctx.std, path)
     if failure and ctx.std.fs.exists(path):
-        warn(ctx.std, "could not remove %s: %s" % (path, failure))
+        warn(ctx.std, "Could not remove %s: %s" % (path, failure))
 
 def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
     """Build in a fresh output base under `root`: `(exit code, log path)`.
@@ -208,7 +208,7 @@ def _repro_impl(ctx: TaskContext) -> int:
             # Stopped by Ctrl-C, whatever Bazel exited with on the way out.
             return ctx.cancellation.exit_code or 130
         if code != 0:
-            error(ctx.std, "build %d failed (Bazel exited %d); nothing to compare." % (n, code))
+            error(ctx.std, "Build %d failed (Bazel exited %d); nothing to compare." % (n, code))
             return 2
         logs.append(log)
     kept["logs"] = True
@@ -216,7 +216,7 @@ def _repro_impl(ctx: TaskContext) -> int:
     for n, log in enumerate(logs):
         hits = _cached(ctx, log)
         if hits:
-            warn(ctx.std, "a cache answered %d spawns of build %d, so they did not run twice; a flag of your own turned one on." % (hits, n + 1))
+            warn(ctx.std, "A cache answered %d spawns of build %d, so they did not run twice; a flag of your own turned one on." % (hits, n + 1))
     return _show_diff(ctx, logs[0], logs[1], ctx.args.output, ctx.args.show, ctx.args.fail_on)
 
 execlog_diff = task(

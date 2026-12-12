@@ -310,9 +310,9 @@ def diff_warnings(d: dict) -> list:
     warnings = []
     for side in ("old", "new"):
         if d[side].get("error"):
-            warnings.append("the %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
+            warnings.append("The %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
     for w in d.get("warnings", []):
-        warnings.append(w + ".")
+        warnings.append(w[:1].upper() + w[1:] + ".")
     return warnings
 
 def diff_lines(d: dict, show: str) -> list:
@@ -436,7 +436,7 @@ def summary_warnings(s: dict) -> list:
     """What `aspect execlog report` warns of before its text: a log that
     stopped early."""
     if s.get("error"):
-        return ["the log stopped early (%s); this describes what was read." % s["error"]]
+        return ["The log stopped early (%s); this describes what was read." % s["error"]]
     return []
 
 def summary_lines(s: dict, path: str) -> list:
