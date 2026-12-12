@@ -221,7 +221,7 @@ def _test_critical_path_not_dominant(ctx):
     _eq("no execution phase: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(40000), phases = [])), [])
     _eq("an execution phase past the build's time: judged against the build's", _fired(ctx, "critical-path-not-dominant", cp(50000, execution = 70000)), [])
     _eq("no more jobs would help: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(44000), parallelism = _par(8, 40, mean = 3.0))), [])
-    advice = lambda d: [b.rpartition(" of it). ")[2] for _, b in _fired(ctx, "critical-path-not-dominant", d)]
+    advice = lambda d, build = None: [b.rpartition(" of it). ")[2] for _, b in _fired(ctx, "critical-path-not-dominant", d, build)]
 
     # More jobs for a remote build, or a local one with cores to spare;
     # more cores for a local one whose jobs fill its cores, however
@@ -261,6 +261,35 @@ def _test_critical_path_not_dominant(ctx):
     queued = lambda queue, on_path = 0: dict(remote, time = {"remote_execute_ms": 5, "queue_ms": queue}, critical_path = {"ms": 44000, "share_of_execution": 0.5, "steps": [{"ms": 44000, "breakdown": {"queue_ms": on_path}}]})
     _eq("jobs queued for executors: left out of the estimate", advice(queued(600000)), ["Raise `--jobs` toward 246."])
     _eq("remote-queuing fires: silent", _fired(ctx, "critical-path-not-dominant", queued(600000, on_path = 10000)), [])
+    _eq("more than a tenth of the jobs queued off the critical path: not busy, silent", _fired(ctx, "critical-path-not-dominant", queued(1200060, on_path = 6000)), [])
+    _eq("a tenth queued: still busy", advice(queued(1200000, on_path = 6000)), ["Raise `--jobs` toward 232."])
+
+    # A `--jobs` the host's cores give (`HOST_CPUS*.5`) under them: raised,
+    # named as the build spells it, never more cores than the machine has.
+    half = on(8, 16, "host_cores")
+    _eq("HOST_CPUS*.5 on 16 cores: raise it", advice(half, _facts(options = {"jobs": "HOST_CPUS*.5"})), ["Raise `--jobs` from `HOST_CPUS*.5` (8) toward 11, within this machine's 16 cores."])
+    _eq("no --jobs read, under the cores: raise it", advice(half), ["Raise `--jobs` from 8 toward 11, within this machine's 16 cores."])
+
+    # The cores a build declares with `--local_resources=cpu=` or
+    # `--local_cpu_resources`, when fewer than the host's.
+    cpus = lambda v, name = "local_resources": _facts(options = {name: v})
+    _eq("--local_resources=cpu=8: up to its 8", advice(on(6, 16), cpus("cpu=8")), ["Raise `--jobs` from 6 toward 8, within the 8 cores the build declares."])
+    _eq("--local_cpu_resources=HOST_CPUS*.5: the same", advice(on(6, 16), cpus("HOST_CPUS*.5", "local_cpu_resources")), ["Raise `--jobs` from 6 toward 8, within the 8 cores the build declares."])
+    _eq("HOST_CPUS-4: 12", advice(on(6, 16), cpus("HOST_CPUS-4", "local_cpu_resources")), ["Raise `--jobs` from 6 toward 9, within the 12 cores the build declares."])
+    _eq("declared past the host's: the host's", advice(on(6, 16), cpus("cpu=32")), ["Raise `--jobs` from 6 toward 9, within this machine's 16 cores."])
+    _eq("jobs filling the declared cores: more of them", advice(on(8, 16), cpus("cpu=8")), ["Run it on about 11 cores rather than the 8 the build declares, or with remote execution."])
+
+    # Jobs past the cores that serve remote cache lookups: more of them.
+    cache = _facts(options = {"jobs": "64", "remote_cache": "grpcs://cache"})
+    _eq("a remote cache's lookups: raise --jobs", advice(on(64, 16), cache), ["Its jobs past the cores serve remote cache lookups: raise `--jobs` from 64 toward 88."])
+    _eq("a remote cache, jobs of the cores: more cores", advice(on(16, 16), _facts(options = {"remote_cache": "grpcs://cache"})), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
+
+    # A build that keeps actions on this machine is not offered remote
+    # execution, which would have to undo that.
+    for v in ["CppCompile=local", "Javac=worker", "Genrule=sandboxed,standalone"]:
+        _eq("--strategy=%s: no remote execution offered" % v, advice(on(16, 16), _facts(option_values = {"strategy": [v]})), ["Run it on about 22 cores rather than this machine's 16."])
+    _eq("--spawn_strategy=local: the same", advice(on(16, 16), _facts(option_values = {"spawn_strategy": ["local"]})), ["Run it on about 22 cores rather than this machine's 16."])
+    _eq("--strategy=CppCompile=remote,local: offered", advice(on(16, 16), _facts(option_values = {"strategy": ["CppCompile=remote,local"]})), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
 
     # Another rule's thresholds as the repository sets them.
     rule = _RULES["critical-path-not-dominant"]
@@ -352,7 +381,12 @@ def _test_parallelism_bottleneck(ctx):
         _act("Genrule", "//gen:other", 74000, 19000, 74000, 40000, alone = 0),
         _act("RunfilesTree", "//a:t", 93000, 1000, 74000, 40000, alone = 1000),
     ]}
-    _eq("a test's compile and run: both named", [b.partition(". ")[0] for _, b in _fired(ctx, "parallelism-bottleneck", run(w = built))], ["From 1m14s to 1m40s it waited on TestRunner //a:t (19.0s), GoCompilePkg //a:t (19.0s)"])
+    _eq("a test's compile and run: both named, the test's advice once", [b for _, b in _fired(ctx, "parallelism-bottleneck", run(w = built))], ["From 1m14s to 1m40s it waited on TestRunner //a:t (19.0s), GoCompilePkg //a:t (19.0s). Shard that test with `shard_count`, if its test runner supports sharding, or split it into smaller tests. That saves up to 35.4s, 35% of the build."])
+    two_actions = {"start_ms": 74000, "ms": 40000, "mean_actions": 1.0, "est_gain_pct": 60.0, "actions": [
+        _act("Javac", "//j:lib", 74000, 19000, 74000, 40000, alone = 18000),
+        _act("JavaSourceJar", "//j:lib", 93000, 19000, 74000, 40000, alone = 18000),
+    ]}
+    _eq("two actions of one target: one target to split", [b.rpartition(" it waited on ")[2] for _, b in _fired(ctx, "parallelism-bottleneck", run(w = two_actions))], ["Javac //j:lib (19.0s), JavaSourceJar //j:lib (19.0s). Split that target into smaller ones, so more can run at once. That saves up to 35.4s, 35% of the build."])
     side = {"start_ms": 74000, "ms": 80000, "mean_actions": 1.0, "est_gain_pct": 60.0, "actions": [
         _act("GoCompilePkg", "//a:t", 74000, 20000, 74000, 80000),
         _act("TestRunner", "//a:t", 94000, 19000, 74000, 80000),
@@ -734,6 +768,31 @@ def _test_no_tips_contradict(ctx):
                 fail("%s: %s turned %s" % (name, knob, ", ".join(["%s by %s" % (w, r) for w, r in sorted(by.items())])))
         _eq(name + ": the rules that advise on it", sorted({rule: True for rule, _, _ in turned}.keys()), want)
 
+def _test_following_tips_does_not_undo_them(ctx):
+    """Builds one after another, each following the last's tips: no tip
+    turns a knob back the way an earlier one turned it."""
+    saturated = lambda sandbox_ms: {
+        "wall_ms": 300000,
+        "phases": [{"name": "Build artifacts", "ms": 290000}],
+        "critical_path": {"ms": 60000, "share_of_execution": 0.2},
+        "parallelism": dict(_par(16, 60, mean = 16.0, capacity_from = "host_cores"), host_cores = 16, execution_ms = 290000),
+        "sandbox": {"actions": 400, "setup_ms": sandbox_ms, "run_ms": 100000, "mnemonics": [{"mnemonic": "CppCompile", "actions": 400, "ms": sandbox_ms, "run_ms": 100000}]},
+    }
+    steps = [
+        ("sandboxes cost most", saturated(200000), _facts(runner_counts = {"linux-sandbox": 5000})),
+        ("CppCompile runs unsandboxed", saturated(1000), _facts(option_values = {"strategy": ["CppCompile=local"]}, runner_counts = {"local": 400, "linux-sandbox": 4600})),
+    ]
+    turned = {}
+    for name, d, build in steps:
+        now = _knobs_turned(ctx, d, build)
+        if not now:
+            fail("%s: no tip to follow" % name)
+        for rule, knob, way in now:
+            if knob in turned and turned[knob][0] != way:
+                fail("%s: %s turns %s %s, undoing %s's %s" % (name, rule, knob, way, turned[knob][1], turned[knob][0]))
+        for rule, knob, way in now:
+            turned[knob] = (way, rule)
+
 _TESTS = [
     _test_rules_are_well_formed,
     _test_critical_path_not_dominant,
@@ -751,6 +810,7 @@ _TESTS = [
     _test_slower_than_usual,
     _test_real_profiles,
     _test_no_tips_contradict,
+    _test_following_tips_does_not_undo_them,
 ]
 
 def _test_impl(ctx: TaskContext) -> int:

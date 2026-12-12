@@ -118,10 +118,62 @@ _MAX_JOBS_FACTOR = 4
 def _fires(ctx, rule, summary, build) -> bool:
     """Whether another rule's check finds something in the build, with its
     thresholds as the repository sets them (`TipsTrait.thresholds`): for a
-    rule whose advice that rule's would contradict."""
+    rule whose advice that rule's would contradict. It runs the built-in
+    check even when a repository silences that rule or replaces it: the
+    condition holds either way."""
     err, overrides = catch(lambda: ctx.traits[TipsTrait].thresholds)
     t, _ = rule_thresholds(rule, overrides if err == None and type(overrides) == "dict" else {})
     return bool(rule.when.check(ctx, summary, build, t))
+
+def _cpus(value: str, host: int):
+    """The CPUs a `--local_cpu_resources` or `--local_resources=cpu=` value
+    gives: a count, or `HOST_CPUS`, `HOST_CPUS*<f>` or `HOST_CPUS-<n>` of
+    `host` cores (0 when unknown); None when it says neither."""
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    if not value.startswith("HOST_CPUS") or not host:
+        return None
+    rest = value[len("HOST_CPUS"):]
+    if not rest:
+        return host
+    number = rest[1:]
+    whole, _, frac = number.partition(".")
+    if not (whole + frac).isdigit():
+        return None
+    n = float(number if whole else "0" + number)
+    if rest[0] == "*":
+        return int(host * n)
+    if rest[0] == "-":
+        return host - int(n)
+    return None
+
+def _declared_cpus(build, host: int):
+    """The CPUs the build says the machine has, the last of
+    `--local_resources=cpu=` and `--local_cpu_resources`; None when it says
+    none."""
+    found = None
+    for v in build.option_values.get("local_cpu_resources") or []:
+        found = _cpus(v, host)
+    for v in build.option_values.get("local_resources") or []:
+        if v.startswith("cpu="):
+            found = _cpus(v[len("cpu="):], host)
+    return found
+
+# Strategies that run actions on this machine, which a `--strategy` or
+# `--spawn_strategy` naming only them pins there.
+_LOCAL_STRATEGIES = ["local", "standalone", "sandboxed", "worker", "linux-sandbox", "darwin-sandbox", "processwrapper-sandbox"]
+
+def _pins_local(build) -> bool:
+    """Whether the build keeps some actions on this machine with a
+    `--strategy` (`CppCompile=local`) or `--spawn_strategy` naming local
+    strategies alone, which remote execution would have to undo."""
+    for name in ["strategy", "spawn_strategy"]:
+        for v in build.option_values.get(name) or []:
+            ways = v.rpartition("=")[2].split(",")
+            if [w for w in ways if w in _LOCAL_STRATEGIES] and not [w for w in ways if w in ("remote", "dynamic")]:
+                return True
+    return False
 
 def _critical_path_not_dominant(ctx, summary, build, t):
     s = summary.to_dict()
@@ -144,7 +196,13 @@ def _critical_path_not_dominant(ctx, summary, build, t):
     if _fires(ctx, _RESOURCE_WAIT, summary, build) or _fires(ctx, _REMOTE_QUEUING, summary, build):
         return None
     time = s.get("time") or {}
-    running = p["mean_actions"] - ((time.get("resource_wait_ms") or 0) + (time.get("queue_ms") or 0)) / execution
+
+    # With more than a tenth of the jobs waiting on average, at most the
+    # rest ran: fewer than "at least 90% busy" says.
+    waiting = ((time.get("resource_wait_ms") or 0) + (time.get("queue_ms") or 0)) / execution
+    if p["capacity"] - waiting < _BUSY_SHARE * p["capacity"]:
+        return None
+    running = p["mean_actions"] - waiting
 
     # The jobs that would run the execution phase's work in its critical
     # path, its best case: more than the build had, or more would not help.
@@ -152,15 +210,21 @@ def _critical_path_not_dominant(ctx, summary, build, t):
     if jobs <= p["capacity"]:
         return None
 
-    # More jobs help a remote build, or a local one with cores to spare;
-    # past the host's cores a local build needs more of them. Remote
-    # execution is offered unless `sandbox-overhead` asks to run a
-    # mnemonic unsandboxed here, which a remote build would undo.
+    # More jobs help a remote build, a local one with cores to spare (the
+    # host's, or fewer when the build declares fewer), or one whose jobs
+    # past the cores serve remote cache lookups; past the cores a local
+    # build needs more of them. Remote execution is offered unless the
+    # build keeps actions local, or `sandbox-overhead` asks it to, which a
+    # remote build would undo.
     remote = bool(time.get("remote_execute_ms"))
-    cores = p.get("host_cores") or 0
-    more_jobs = remote or (p.get("capacity_from") == "jobs" and (not cores or p["capacity"] < cores))
-    if not remote and more_jobs and cores:
+    host = p.get("host_cores") or 0
+    declared = _declared_cpus(build, host)
+    cores = min(host, declared) if host and declared else host or declared or 0
+    lookups = bool(build.options.get("remote_cache")) and cores and p["capacity"] > cores
+    more_jobs = remote or lookups or (p["capacity"] < cores if cores else p.get("capacity_from") == "jobs")
+    if not remote and not lookups and more_jobs and cores:
         jobs = min(jobs, cores)
+    typed = build.options.get("jobs") or ""
     return {
         "critical_path": duration(cp),
         "execution": duration(execution),
@@ -170,8 +234,11 @@ def _critical_path_not_dominant(ctx, summary, build, t):
         "jobs": jobs if jobs <= _MAX_JOBS_FACTOR * p["capacity"] else 0,
         "remote": remote,
         "more_jobs": more_jobs,
+        "lookups": lookups,
+        "typed": "" if typed.isdigit() else typed,
         "cores": cores,
-        "offer_remote": not more_jobs and not _fires(ctx, _SANDBOX_OVERHEAD, summary, build),
+        "declared": bool(declared) and (not host or declared < host),
+        "offer_remote": not more_jobs and not _pins_local(build) and not _fires(ctx, _SANDBOX_OVERHEAD, summary, build),
     }
 
 _CRITICAL_PATH_NOT_DOMINANT = tip_rule(
@@ -182,8 +249,9 @@ _CRITICAL_PATH_NOT_DOMINANT = tip_rule(
     body = (
         "At least 90% of its {{ capacity }} jobs were busy for {{ busy }} of its {{ execution }} of execution, while its critical path, the least the build could take with unlimited jobs, took {{ critical_path }} ({{ share }} of it). " +
         "{% if remote %}Raise `--jobs`{% if jobs %} toward {{ jobs }}{% endif %}." +
-        "{% elif more_jobs %}Raise `--jobs` from {{ capacity }}{% if jobs %} toward {{ jobs }}{% endif %}{% if cores %}, within this machine's {{ cores }} cores{% else %}, as far as the machine's cores allow{% endif %}." +
-        "{% elif jobs and cores %}Run it on about {{ jobs }} cores rather than this machine's {{ cores }}{% if offer_remote %}, or with remote execution{% endif %}." +
+        "{% elif lookups %}Its jobs past the cores serve remote cache lookups: raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}." +
+        "{% elif more_jobs %}Raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}{% if declared %}, within the {{ cores }} cores the build declares{% elif cores %}, within this machine's {{ cores }} cores{% else %}, as far as the machine's cores allow{% endif %}." +
+        "{% elif jobs and cores %}Run it on about {{ jobs }} cores rather than {% if declared %}the {{ cores }} the build declares{% else %}this machine's {{ cores }}{% endif %}{% if offer_remote %}, or with remote execution{% endif %}." +
         "{% else %}Run it on more cores{% if offer_remote %}, or with remote execution{% endif %}.{% endif %}"
     ),
     thresholds = {
@@ -294,6 +362,14 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
     if best == None:
         return None
     w, held, saving = best
+
+    # What it waited on, test runs first; the advice per target, a test's
+    # covering its compile too.
+    runs = [a for a in held if a.get("mnemonic") == "TestRunner"]
+    tested = {a.get("label"): True for a in runs}
+    waited = [_action(a) for a in runs if a.get("label") not in build.sharded_tests]
+    waited += ["%s (%s)" % (_action(a), _plural(build.sharded_tests[a["label"]], "shard")) for a in runs if a.get("label") in build.sharded_tests]
+    waited += [_action(a) for a in held if a.get("mnemonic") != "TestRunner"]
     return {
         "window": duration(w["ms"]),
         "start": duration(w["start_ms"]),
@@ -302,9 +378,10 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         "capacity": p["capacity"],
         "saving": duration(saving),
         "gain": _pct(saving / wall),
-        "tests": [_action(a) for a in held if a.get("mnemonic") == "TestRunner" and a.get("label") not in build.sharded_tests],
-        "sharded": ["%s (%s)" % (_action(a), _plural(build.sharded_tests[a["label"]], "shard")) for a in held if a.get("mnemonic") == "TestRunner" and a.get("label") in build.sharded_tests],
-        "others": [_action(a) for a in held if a.get("mnemonic") != "TestRunner"],
+        "waited": waited,
+        "tests": [label for label in tested if label not in build.sharded_tests],
+        "sharded": [label for label in tested if label in build.sharded_tests],
+        "others": {a.get("label"): True for a in held if a.get("label") not in tested}.keys(),
     }
 
 _PARALLELISM_BOTTLENECK = tip_rule(
@@ -313,7 +390,7 @@ _PARALLELISM_BOTTLENECK = tip_rule(
     severity = TIP_SUGGESTION,
     title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} jobs at once",
     body = (
-        "From {{ start }} to {{ end }} it waited on {{ (tests + sharded + others) | join(', ') }}. " +
+        "From {{ start }} to {{ end }} it waited on {{ waited | join(', ') }}. " +
         "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, if {{ 'its' if tests | length == 1 else 'their' }} test runner supports sharding, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
         "{% if sharded %}Give {{ 'the sharded test' if sharded | length == 1 else 'the sharded tests' }} more shards, or balance the work between them. {% endif %}" +
         "{% if others %}Split {{ 'that target' if others | length == 1 else 'those targets' }} into smaller ones, so more can run at once. {% endif %}" +
@@ -1003,7 +1080,10 @@ PROFILE_TIP_RULES = [
 def _critical_path_knobs(d: dict) -> dict:
     if d["more_jobs"]:
         return {"--jobs": "up"}
-    return {"cores": "up", "--strategy": "remote"} if d["offer_remote"] else {"cores": "up"}
+    out = {"local_resources": "up"} if d["declared"] else {"cores": "up"}
+    if d["offer_remote"]:
+        out["--strategy"] = "remote"
+    return out
 
 def _bottleneck_knobs(d: dict) -> dict:
     out = {}
@@ -1034,7 +1114,7 @@ def _resource_wait_knobs(d: dict) -> dict:
 PROFILE_TIP_KNOBS = {
     "critical-path-not-dominant": _critical_path_knobs,
     "parallelism-bottleneck": _bottleneck_knobs,
-    "heap-pressure": lambda _d: {"heap": "up"},
+    "heap-pressure": lambda _d: {"heap": "up", "--heap_dump_on_oom": "on"},
     "sandbox-overhead": lambda _d: {"--strategy": "local", "sandboxing": "off"},
     "remote-download-heavy": lambda _d: {"--remote_download_outputs": "down"},
     "remote-queuing": lambda _d: {"remote executors": "up", "--jobs": "hold"},
