@@ -2865,13 +2865,17 @@ fn cause(e: &anyhow::Error) -> String {
 }
 
 impl Build {
-    /// `build.profile()`, for a build's handle and a `bazel.run` one.
+    /// `build.profile()`, for a build's handle and a `bazel.run` one: the
+    /// summary, which the task's record keeps the first time it is read.
     pub(super) fn profile_summary(&self) -> anyhow::Result<NoneOr<ProfileSummary>> {
         let build_id = self.history_slot.as_ref().and_then(|s| s.invocation_id());
-        let summary = self
+        let (summary, first) = self
             .profile
             .borrow_mut()
             .summary(self.bound.ended(), build_id.as_deref())?;
+        if let (Some(summary), Some(slot), true) = (&summary, &self.history_slot, first) {
+            slot.profiled(summary);
+        }
         Ok(NoneOr::from_option(summary.map(ProfileSummary::new)))
     }
 

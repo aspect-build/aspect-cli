@@ -10,6 +10,7 @@ took is history_query.axl's.
 load("@std//theme.axl", "theme")
 load("@std//time.axl", "local_offset_s")
 load("./history_query.axl", "history_query")
+load("./profile_view.axl", profile_history_line = "history_line")
 load("./term_text.axl", "term_text")
 load("./text.axl", "display_width", "printable")
 
@@ -289,7 +290,9 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
-    lines up after the widest number. A run that found no tests
+    lines up after the widest number, each with what its profile said under
+    it (`profile_view.history_line`) when the record keeps that. A run that
+    found no tests
     (`history_query.found_no_tests`), which its outcome says
     (`no tests · exit 4`), leaves its conclusion, which says it again, off
     its Started line; each build reads its exit as the outcome does
@@ -346,6 +349,9 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         else:
             head += " · not waited for"
         lines.append(_label("Bazel %d" % build_number(build, n), width) + head)
+        profile = profile_history_line(build.get("profile"))
+        if profile:
+            lines.append(indent + profile)
         summary = build.get("summary")
         if not summary:
             continue

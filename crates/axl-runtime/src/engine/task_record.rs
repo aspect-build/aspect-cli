@@ -249,6 +249,12 @@ pub struct BazelRecord {
     /// What its build event stream said, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
+    /// What its trace profile said, once the task read it
+    /// (`build.profile()`), the run's secret values scrubbed from it. It
+    /// outlives the profile itself, so builds can be compared after their
+    /// files are pruned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<bazel::profile::summary::Summary>,
     /// The pid of the Bazel server it ran on, as read before it started (a
     /// hint: a server replaced in between leaves the old one's), which says
     /// which later builds' starts bound its upload (see
@@ -450,6 +456,32 @@ impl TaskRecord {
         values.extend(self.values.iter().cloned());
         values
     }
+}
+
+/// `profile` with each of `secrets` ([`scrub`]) replaced in every string it
+/// holds: its descriptions, labels, outputs and repository names.
+fn scrub_profile(
+    profile: &bazel::profile::summary::Summary,
+    secrets: &[String],
+) -> bazel::profile::summary::Summary {
+    fn walk(v: &mut serde_json::Value, secrets: &[String]) {
+        match v {
+            serde_json::Value::String(s) => {
+                *s = scrub(std::slice::from_ref(s), secrets).remove(0);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
+            serde_json::Value::Object(map) => map.values_mut().for_each(|v| walk(v, secrets)),
+            _ => {}
+        }
+    }
+    if !secrets.iter().any(|s| scrubs(s)) {
+        return profile.clone();
+    }
+    let Ok(mut json) = serde_json::to_value(profile) else {
+        return profile.clone();
+    };
+    walk(&mut json, secrets);
+    serde_json::from_value(json).unwrap_or_else(|_| profile.clone())
 }
 
 /// The shortest secret value scrubbed wherever it appears ([`scrub`]):
@@ -1392,6 +1424,18 @@ impl BazelSlot {
         });
     }
 
+    /// What its trace profile said: kept in its record with the run's
+    /// secret values scrubbed from every string in it, as from its command
+    /// line. Nothing for a build dropped from the record meanwhile.
+    pub fn profiled(&self, profile: &bazel::profile::summary::Summary) {
+        self.file.update(|r| {
+            let secrets = r.secret_values();
+            if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
+                b.profile = Some(scrub_profile(profile, &secrets));
+            }
+        });
+    }
+
     /// It failed to get going, for `reason`, and its client was stopped: no
     /// summary will come.
     pub fn failed(&self, reason: &str) {
@@ -1554,6 +1598,39 @@ mod tests {
 
     /// A temp file a writer left beside the record goes with the next
     /// write, once it is old enough to be no writer's; a fresh one stays.
+    /// A secret value the run was given is scrubbed from every string of
+    /// the profile summary its record keeps, however deep.
+    #[test]
+    fn a_kept_profile_holds_no_secret_value() {
+        use bazel::profile::summary::{CriticalPath, Fetch, Repositories, Step, Summary};
+        let profile = Summary {
+            critical_path: Some(CriticalPath {
+                steps: vec![Step {
+                    description: "Fetching https://host/x?k=hunter22".into(),
+                    label: Some("//a:hunter22".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            repositories: Some(Repositories {
+                slowest: vec![Fetch {
+                    name: "@hunter22".into(),
+                    ms: 1,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let kept = scrub_profile(&profile, &["hunter22".into()]);
+        let json = serde_json::to_string(&kept).unwrap();
+        assert!(!json.contains("hunter22"), "{json}");
+        assert_eq!(
+            kept.critical_path.unwrap().steps[0].label.as_deref(),
+            Some("//a:<REDACTED>")
+        );
+        assert_eq!(scrub_profile(&profile, &[]), profile, "nothing to scrub");
+    }
+
     #[test]
     fn a_stale_temp_beside_the_record_is_removed() {
         let dir = tempfile::tempdir().unwrap();

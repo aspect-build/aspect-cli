@@ -83,7 +83,7 @@ https://github.com/bazel-contrib/bazel-gazelle#lazy-indexing-in-fix-and-update
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "drain_tick_ms", "finish_runs", "start_bazel")
-load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
+load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "dispatch_profile_summary", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
@@ -528,6 +528,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         directory = ctx.std.env.bazel_root_dir(),
         announce_version = announce_version,
         announce_command = announce_command,
+        profile = bool(bazel_trait.profile_summary),
     ))
 
     # sink_invocation_id is minted in Build::spawn before it returns. Populate
@@ -581,6 +582,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)
     data["sink_invocation_id"] = last_sink_invocation_id(runs)
+    dispatch_profile_summary(ctx, bazel_trait, runs)
     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(build_status))
     dispatch_bazel_build_end(ctx, bazel_trait, exit_code_of(build_status))
 

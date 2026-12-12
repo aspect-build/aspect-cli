@@ -1,0 +1,72 @@
+"""What a build's profile summary says, as text: the one library every
+surface draws a summary from (`bazel.profile.Summary.to_dict()`, as the task
+history keeps it), so the CLI and the TUI agree.
+
+`history_line` is `aspect history info`'s line under a build. Each part is
+left out when the summary has no data for it, and a summary with none gives
+no line.
+"""
+
+load("./history_query.axl", "history_query")
+load("./term_text.axl", "term_text")
+
+def _tenths(v) -> str:
+    """`v` to one decimal place (`4.9`); AXL's `%` takes no precision."""
+    n = int(v * 10 + 0.5)
+    return "%d.%d" % (n // 10, n % 10)
+
+def _percent(part, whole) -> str:
+    """`part` of `whole` as a whole percent, `52%`."""
+    return "%d%%" % int(100 * part / whole + 0.5)
+
+def critical_path_text(profile: dict) -> str | None:
+    """`critical path 7m32s (52%)`: its length, and its share of the wall
+    time when the profile has one. None without a critical path."""
+    cp = profile.get("critical_path")
+    if not cp:
+        return None
+    text = "critical path " + history_query.duration(cp["ms"])
+    wall = profile.get("wall_ms")
+    if wall:
+        text += " (%s)" % _percent(cp["ms"], wall)
+    return text
+
+def jobs_text(profile: dict) -> str | None:
+    """`4.9/10 jobs`: the actions running on average over the execution
+    phase, against the capacity. None without the `action count` counter."""
+    p = profile.get("parallelism")
+    if not p:
+        return None
+    return "%s/%d jobs" % (_tenths(p["mean_actions"]), p["capacity"])
+
+def gc_text(profile: dict) -> str | None:
+    """`major GC 0.5s`: the time major collections stopped Bazel. None
+    without one."""
+    gc = profile.get("gc")
+    if not gc or not gc.get("major_count"):
+        return None
+    return "major GC " + history_query.duration(gc["major_ms"])
+
+def repositories_text(profile: dict) -> str | None:
+    """`3,460 repos fetched (14.6s)`: the repositories fetched, and the wall
+    time while any fetch ran. None when none was."""
+    r = profile.get("repositories")
+    if not r or not r.get("fetched"):
+        return None
+    noun = "repo" if r["fetched"] == 1 else "repos"
+    return "%s %s fetched (%s)" % (term_text.thousands(r["fetched"]), noun, history_query.duration(r["wall_ms"]))
+
+def history_line(profile: dict | None) -> str | None:
+    """`profile: critical path 7m32s (52%) · 4.9/10 jobs · major GC 0.5s ·
+    3,460 repos fetched (14.6s)`, or None when `profile` says none of it."""
+    if not profile:
+        return None
+    parts = [p for p in [
+        critical_path_text(profile),
+        jobs_text(profile),
+        gc_text(profile),
+        repositories_text(profile),
+    ] if p]
+    if not parts:
+        return None
+    return "profile: " + " · ".join(parts)

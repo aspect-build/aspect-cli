@@ -8,6 +8,11 @@
 //!   type annotates a parameter.
 //! * A profile whose `build_id` is not the build's `BuildStarted.uuid` is
 //!   another build's, and `build.profile()` is None.
+//! * `aspect build` and `aspect test` fire `BazelTrait.profile_summary`
+//!   hooks (the `ProfileInsights` feature registers one), keep the summary in
+//!   the history, where `aspect history info` shows its line and
+//!   `--output=json` its dict, and ask Bazel for target labels unless the
+//!   user set that flag either way.
 
 #![cfg(unix)]
 
@@ -96,6 +101,69 @@ fn aspect(root: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// The `config.axl` of [`hooked`]: a `profile_summary` hook that records,
+/// per call, the task, its phase and what the summary it was given says.
+const HOOK_CONFIG: &str = r#"
+load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    seen = []
+
+    def _on_profile(task_ctx, s):
+        phase = task_ctx.task.current_phase()
+        seen.append({
+            "task": task_ctx.task.kind,
+            "phase": phase.name if phase else None,
+            "version": s.bazel_version,
+            "links": len([step for step in s.critical_path.steps if step.mnemonic == "FakeLink"]),
+        })
+        ctx.std.fs.create(ctx.std.env.var("HOOK_REPORT")).write(json.encode(seen))
+
+    ctx.traits[BazelTrait].profile_summary.append(_on_profile)
+"#;
+
+/// A scratch workspace whose `config.axl` is [`HOOK_CONFIG`].
+fn hooked() -> tempfile::TempDir {
+    let dir = workspace();
+    std::fs::write(dir.path().join(".aspect/config.axl"), HOOK_CONFIG).unwrap();
+    dir
+}
+
+/// Run `aspect <args>` to its end, with the hook's report at
+/// `report.json` and basil's argv at `argv.log`.
+fn run(root: &Path, args: &[&str]) -> std::process::Output {
+    let out = aspect(root, args)
+        .env("HOOK_REPORT", root.join("report.json"))
+        .env("BASIL_ARGV_LOG", root.join("argv.log"))
+        .output()
+        .expect("running aspect");
+    assert!(
+        out.status.success(),
+        "`aspect {}` exited {:?}\n--- stderr ---\n{}",
+        args.join(" "),
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// The one run the history at `root` keeps: `aspect history info` of it as
+/// text, and as JSON.
+fn history_info(root: &Path) -> (String, serde_json::Value) {
+    let entries = common::history_entries(&root.join("history"));
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(entries[0].join("task.json")).unwrap())
+            .unwrap();
+    let id = record["task"]["id"].as_str().unwrap().to_string();
+    let text = run(root, &["history", "info", &id]);
+    let json = run(root, &["history", "info", &id, "--output=json"]);
+    (
+        String::from_utf8_lossy(&text.stdout).into_owned(),
+        serde_json::from_slice(&json.stdout).unwrap(),
+    )
+}
+
 /// Run the probe and return its report.
 fn probe(root: &Path, foreign: bool) -> serde_json::Value {
     let report = root.join("report.json");
@@ -162,4 +230,68 @@ fn another_builds_profile_is_no_summary() {
     let dir = workspace();
     let r = probe(dir.path(), true);
     assert_eq!(r["none"], true, "{r}");
+}
+
+#[test]
+fn build_and_test_hand_each_hook_the_summary_and_keep_it() {
+    for task in ["build", "test"] {
+        let dir = hooked();
+        let root = dir.path();
+        run(root, &[task, "//..."]);
+        let seen: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("report.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            seen,
+            serde_json::json!([{"task": task, "phase": task, "version": FIXTURE_VERSION, "links": 10}]),
+            "{task}"
+        );
+        let (text, json) = history_info(root);
+        assert!(
+            text.contains("          profile: critical path "),
+            "{task}: no profile line in:\n{text}"
+        );
+        let profile = &json["bazel"][0]["profile"];
+        assert_eq!(profile["bazel_version"], FIXTURE_VERSION, "{task}: {json}");
+        assert_eq!(profile["has_labels"], true, "{task}");
+        let argv = std::fs::read_to_string(root.join("argv.log")).unwrap();
+        assert!(
+            argv.contains("--experimental_profile_include_target_label"),
+            "{task}: the label flag is added:\n{argv}"
+        );
+    }
+}
+
+#[test]
+fn a_label_flag_the_user_set_either_way_is_theirs() {
+    for given in [
+        "--noexperimental_profile_include_target_label",
+        "--experimental_profile_include_target_label",
+    ] {
+        let dir = hooked();
+        let root = dir.path();
+        run(root, &["build", "//...", &format!("--bazel-flag={given}")]);
+        let argv = std::fs::read_to_string(root.join("argv.log")).unwrap();
+        let build = argv
+            .lines()
+            .find(|l| l.split_whitespace().any(|w| w == "build"))
+            .unwrap_or_else(|| panic!("no build in:\n{argv}"));
+        assert_eq!(
+            build.matches("profile_include_target_label").count(),
+            1,
+            "{given}: only the user's own:\n{build}"
+        );
+    }
+}
+
+#[test]
+fn turned_off_the_feature_adds_no_flag_and_keeps_no_summary() {
+    let dir = workspace();
+    let root = dir.path();
+    run(root, &["build", "//...", "--profile-insights=false"]);
+    let argv = std::fs::read_to_string(root.join("argv.log")).unwrap();
+    assert!(!argv.contains("profile_include_target_label"), "{argv}");
+    let (text, json) = history_info(root);
+    assert!(!text.contains("profile:"), "{text}");
+    assert!(json["bazel"][0].get("profile").is_none(), "{json}");
 }

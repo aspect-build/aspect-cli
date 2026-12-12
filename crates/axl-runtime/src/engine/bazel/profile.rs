@@ -226,20 +226,20 @@ impl BuildProfile {
     }
 
     /// The summary, read now if it was not yet, once the client has
-    /// `exited`. None when there is no profile, it could not be read (a
-    /// warning says why, unless Bazel wrote none), or it is another
-    /// build's: its `build_id` is not `build_id`, the build event stream's
-    /// `BuildStarted.uuid`, when that is known.
+    /// `exited`, and whether this call read it. None when there is no
+    /// profile, it could not be read (a warning says why, unless Bazel wrote
+    /// none), or it is another build's: its `build_id` is not `build_id`,
+    /// the build event stream's `BuildStarted.uuid`, when that is known.
     pub(crate) fn summary(
         &mut self,
         exited: bool,
         build_id: Option<&str>,
-    ) -> anyhow::Result<Option<Arc<Summary>>> {
+    ) -> anyhow::Result<(Option<Arc<Summary>>, bool)> {
         let read = match std::mem::replace(self, Self::Unplaced) {
             Self::Unplaced => None,
             Self::Read(summary) => {
                 *self = Self::Read(summary.clone());
-                return Ok(summary);
+                return Ok((summary, false));
             }
             pending @ Self::Pending { .. } if !exited => {
                 *self = pending;
@@ -269,7 +269,7 @@ impl BuildProfile {
             })
             .map(Arc::new);
         *self = Self::Read(summary.clone());
-        Ok(summary)
+        Ok((summary, true))
     }
 }
 
@@ -315,12 +315,15 @@ mod tests {
         assert!(asked.summary(false, None).is_err(), "not before the exit");
         asked.reaped();
         assert!(matches!(asked, BuildProfile::Reading(_)));
-        assert_eq!(asked.summary(true, None).unwrap().unwrap().actions, Some(1));
+        assert_eq!(
+            asked.summary(true, None).unwrap().0.unwrap().actions,
+            Some(1)
+        );
 
         let mut unasked = pending(profile(&dir), false);
         unasked.reaped();
         assert!(matches!(unasked, BuildProfile::Pending { .. }));
-        assert!(unasked.summary(true, None).unwrap().is_some());
+        assert!(unasked.summary(true, None).unwrap().0.is_some());
     }
 
     #[test]
@@ -328,21 +331,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = profile(&dir);
         let mut p = pending(path.clone(), false);
-        let first = p.summary(true, None).unwrap();
+        let (first, read) = p.summary(true, None).unwrap();
+        assert!(read && first.is_some());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(p.summary(true, None).unwrap(), first);
+        assert_eq!(p.summary(true, None).unwrap(), (first, false));
     }
 
     #[test]
     fn another_builds_profile_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let ours = pending(profile(&dir), false).summary(true, Some("b1"));
-        assert!(ours.unwrap().is_some());
+        assert!(ours.unwrap().0.is_some());
         let theirs = pending(profile(&dir), false).summary(true, Some("b2"));
-        assert!(theirs.unwrap().is_none());
+        assert!(theirs.unwrap().0.is_none());
         let unknown = pending(profile(&dir), false).summary(true, None);
         assert!(
-            unknown.unwrap().is_some(),
+            unknown.unwrap().0.is_some(),
             "kept when the build's id is unknown"
         );
     }
@@ -352,11 +356,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut p = pending(dir.path().join("missing.gz"), true);
         p.reaped();
-        assert!(p.summary(true, None).unwrap().is_none());
+        assert!(p.summary(true, None).unwrap().0.is_none());
         assert!(
             BuildProfile::Unplaced
                 .summary(false, None)
                 .unwrap()
+                .0
                 .is_none()
         );
     }

@@ -1,0 +1,66 @@
+"""Unit tests for profile_view.axl, how a profile summary reads as text, and
+for the ProfileInsights feature's label flag.
+
+Run with:
+  aspect dev test-profile-view
+"""
+
+load("@aspect//feature/profile_insights.axl", "label_flags")
+load("./profile_view.axl", "history_line")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+# The silo build's summary, as `to_dict()` gives it, cut to what the line reads.
+_SILO = {
+    "wall_ms": 872919,
+    "critical_path": {"ms": 451708, "steps": []},
+    "parallelism": {"mean_actions": 10.251, "capacity": 16},
+    "gc": {"major_count": 1, "major_ms": 540, "minor_count": 294, "minor_ms": 3962},
+    "repositories": {"fetched": 3460, "ms": 48171, "wall_ms": 14685},
+}
+
+def _test_history_line(_ctx):
+    _eq(
+        "every part",
+        history_line(_SILO),
+        "profile: critical path 7m31s (52%) · 10.3/16 jobs · major GC 540ms · 3,460 repos fetched (14.6s)",
+    )
+    _eq("no wall time: no share", history_line({"critical_path": {"ms": 900}}), "profile: critical path 900ms")
+    _eq("no major GC, one repository", history_line({
+        "gc": {"major_count": 0, "major_ms": 0},
+        "repositories": {"fetched": 1, "wall_ms": 2000},
+    }), "profile: 1 repo fetched (2.0s)")
+    _eq("a summary with nothing to say", history_line({"wall_ms": 5, "repositories": None}), None)
+    _eq("no summary", history_line(None), None)
+
+def _test_label_flags(ctx):
+    def flags(*given):
+        rc = ctx.bazel.parse_rc(startup_flags = ["--ignore_all_rc_files"], flags = list(given))
+        return (label_flags(rc, "build"), label_flags(rc, "test"), label_flags(rc, "query"))
+
+    added = ["--experimental_profile_include_target_label"]
+    _eq("unset: added to build and test", flags(), (added, added, []))
+    _eq("set on: left to the user", flags("--experimental_profile_include_target_label"), ([], [], []))
+    _eq("set off: left to the user", flags("--noexperimental_profile_include_target_label"), ([], [], []))
+    _eq("set false: left to the user", flags("--experimental_profile_include_target_label=false"), ([], [], []))
+
+_UNIT_TESTS = [
+    _test_history_line,
+    _test_label_flags,
+]
+
+def _impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("profile_view_test.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+profile_view_tests = task(
+    summary = "Run the profile summary text and ProfileInsights unit tests.",
+    kind = "test-profile-view",
+    group = ["dev"],
+    implementation = _impl,
+    args = {},
+)

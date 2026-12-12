@@ -25,6 +25,12 @@
 //! function opened last above it, with no wait on a build between that open
 //! and the call; a nested `def` shares its outer function's scope.
 //!
+//! The same spawns fire `BazelTrait.profile_summary`: in a file that spawns
+//! Bazel, each opened handle is matched by one `dispatch_profile_summary(`
+//! call, and the file asks its spawns to summarize the profile
+//! (`profile = bool(...)`) at least as often
+//! (`every_hooked_spawn_dispatches_its_profile_summary`).
+//!
 //! The source tree is embedded at compile time, the same way the CLI embeds it
 //! to ship it, so these assertions need no data dependency and no filesystem.
 
@@ -403,6 +409,35 @@ fn every_spawn_site_opens_a_handle_or_is_recorded() {
 /// A row for a renamed or deleted file is an exemption nothing enforces and a
 /// reason nobody can check, and it would silently excuse a *new* file that
 /// happened to take the old path.
+#[test]
+fn every_hooked_spawn_dispatches_its_profile_summary() {
+    let count = |source: &str, needle: &str| {
+        statement_lines(source)
+            .into_iter()
+            .filter(|(_, line)| code(line).contains(needle))
+            .count()
+    };
+    let mut checked = 0;
+    for (path, source) in sources() {
+        let opens = calls(source, "open").len();
+        if opens == 0 || spawn_lines(source).is_empty() {
+            continue;
+        }
+        checked += 1;
+        let dispatches = count(source, "dispatch_profile_summary(");
+        assert_eq!(
+            dispatches, opens,
+            "{path}: {opens} execution log handles opened, {dispatches} profile summaries dispatched"
+        );
+        let asked = count(source, "profile = bool(");
+        assert!(
+            asked >= dispatches,
+            "{path}: {dispatches} profile summaries dispatched, but {asked} spawns ask for one"
+        );
+    }
+    assert!(checked >= 8, "only {checked} files spawn hooked builds");
+}
+
 #[test]
 fn every_recorded_deviation_matches_a_real_file() {
     let paths: Vec<String> = sources().into_iter().map(|(path, _)| path).collect();
