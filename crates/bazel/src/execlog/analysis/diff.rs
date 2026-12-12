@@ -352,17 +352,41 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
         .into_iter()
         .flatten()
         .collect();
-    let trees: BTreeMap<Str, ()> = nodes
+    // Each tree is compared with the one the old log's spawns read under
+    // that name: a renamed directory's, or one the old log has under the
+    // new name already. Should both be read, the renamed one's node is
+    // told apart by its old path.
+    let pairs: BTreeSet<(Str, Str)> = nodes
         .iter()
         .flat_map(|n| n.moved_trees.iter().cloned())
-        .map(|t| (t, ()))
         .collect();
-    let trees: Vec<Str> = trees.into_keys().collect();
+    let mut olds: HashMap<Str, usize> = HashMap::new();
+    for (_, path) in &pairs {
+        *olds.entry(path.clone()).or_default() += 1;
+    }
+    let tree_key: HashMap<(Str, Str), String> = pairs
+        .iter()
+        .map(|(was, path)| {
+            let key = if olds[path] > 1 && was != path {
+                format!("{path} (was {was})")
+            } else {
+                path.to_string()
+            };
+            ((was.clone(), path.clone()), key)
+        })
+        .collect();
+    let pairs: Vec<(Str, Str)> = pairs.into_iter().collect();
     nodes.extend(
-        par_map(&trees, |t| compare_runfiles(old, new, t, &renames))
-            .into_iter()
-            .flatten(),
+        par_map(&pairs, |(was, path)| {
+            compare_runfiles(old, new, was, path, &tree_key[&(was.clone(), path.clone())])
+        })
+        .into_iter()
+        .flatten(),
     );
+    let key_of = |trees: &[(Str, Str)], path: &str| -> Option<String> {
+        let pair = trees.iter().find(|(_, p)| **p == *path)?;
+        tree_key.get(pair).cloned()
+    };
 
     // A runfiles tree whose input set was laid out another way, or moved to
     // another output directory, can hold the same files: flattening it is
@@ -373,9 +397,10 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
         .map(|n| n.change.spawn.key.clone())
         .collect();
     for node in nodes.iter_mut() {
-        node.change
-            .inputs
-            .retain(|i| !is_both_runfiles(i) || tree_nodes.contains(&i.path));
+        node.change.inputs.retain(|i| {
+            !is_both_runfiles(i)
+                || key_of(&node.moved_trees, &i.path).is_some_and(|k| tree_nodes.contains(&k))
+        });
         if node.spawn && !key_moved(node) {
             if let Some(keys) = node.digests.take() {
                 node.change.action_key = Some(keys);
@@ -430,7 +455,7 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
             let lookup = source.as_deref().unwrap_or(input.path.as_str());
             let producer = if is_both_runfiles(input) {
                 // Compared as a node of its own.
-                Some(input.path.clone())
+                key_of(&node.moved_trees, &input.path)
             } else if is_runfiles(input) {
                 // A tree only one log has moved the key whatever it holds.
                 None
@@ -970,8 +995,9 @@ struct Node {
     /// A spawn, as opposed to a runfiles tree.
     spawn: bool,
     test: bool,
-    /// Runfiles trees among its inputs whose contents moved.
-    moved_trees: Vec<Str>,
+    /// Runfiles trees among its inputs whose contents may have moved: the
+    /// old log's path, then the new log's.
+    moved_trees: Vec<(Str, Str)>,
     /// For a runfiles member, the exec path of the artifact behind it.
     sources: HashMap<String, String>,
     /// The output directory renames (`Renames`) the spawn's paths took.
@@ -1208,18 +1234,25 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
                 .map(|p| renamed(renames, p, &mut used))
                 .chain(new.tool_paths(b.tool_set))
                 .collect();
-            let before: HashMap<Str, Leaf> = old
-                .inputs(a.input_set)
-                .into_iter()
-                .map(|(p, l)| (renamed(renames, p, &mut used), l))
-                .collect();
+            // Each input in the new log's terms, and the name the old log
+            // read it by, which a rename can have changed.
+            let mut before: HashMap<Str, Leaf> = HashMap::new();
+            let mut old_names: HashMap<Str, Str> = HashMap::new();
+            for (p, l) in old.inputs(a.input_set) {
+                let as_new = renamed(renames, p.clone(), &mut used);
+                old_names.insert(as_new.clone(), p);
+                before.insert(as_new, l);
+            }
             let after = new.inputs(b.input_set);
             change.inputs = path_changes(&before, &after, &tools, &mut changed_paths);
             for input in &change.inputs {
-                if input.old.as_ref().is_some_and(|c| c.kind == "runfiles")
-                    && input.new.as_ref().is_some_and(|c| c.kind == "runfiles")
-                {
-                    moved_trees.push(Str::from(input.path.as_str()));
+                if is_both_runfiles(input) {
+                    let path = Str::from(input.path.as_str());
+                    let was = old_names
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or_else(|| path.clone());
+                    moved_trees.push((was, path));
                 }
             }
         }
@@ -1271,7 +1304,7 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
         && change
             .inputs
             .iter()
-            .all(|i| moved_trees.iter().any(|t| **t == *i.path));
+            .all(|i| moved_trees.iter().any(|(_, t)| **t == *i.path));
 
     if !key_moved
         && !moved_dirs
@@ -1348,15 +1381,11 @@ fn renamed(renames: &Renames, path: Str, used: &mut BTreeSet<usize>) -> Str {
     }
 }
 
-/// Compare the runfiles tree at `path` across the logs, as a node of its
-/// own. None when either log lacks it or nothing in it moved.
-fn compare_runfiles(old: &Log, new: &Log, path: &Str, renames: &Renames) -> Option<Node> {
-    // Under the old name of a renamed directory, or, when the old log has
-    // a tree of its own under the new name, there.
-    let a = renames
-        .back(path)
-        .and_then(|p| old.runfiles_tree(&p))
-        .or_else(|| old.runfiles_tree(path))?;
+/// Compare the old log's runfiles tree at `was` with the new log's at
+/// `path`, as a node of its own named `key`. None when either log lacks it
+/// or nothing in it moved.
+fn compare_runfiles(old: &Log, new: &Log, was: &str, path: &Str, key: &str) -> Option<Node> {
+    let a = old.runfiles_tree(was)?;
     let b = new.runfiles_tree(path)?;
     let (before, after) = (old.runfiles(a), new.runfiles(b));
     let mut changed_paths = (HashSet::new(), HashSet::new());
@@ -1376,7 +1405,7 @@ fn compare_runfiles(old: &Log, new: &Log, path: &Str, renames: &Renames) -> Opti
     }
     let mut change = Change::new(
         SpawnRef {
-            key: path.to_string(),
+            key: key.to_string(),
             mnemonic: "Runfiles".to_string(),
             label: runfiles_owner(new, path).unwrap_or_default(),
             kind: Kind::Runfiles,
@@ -2748,5 +2777,85 @@ mod tests {
             ),
             (1, 1, 0, 0)
         );
+    }
+
+    /// Old, when `old`: a tree in `k8-fastbuild-ST-1` holding `user_data`,
+    /// read by User there, and one already in `k8-fastbuild` holding
+    /// `tool_data`, read by Tool in the exec directory. New: one tree in
+    /// `k8-fastbuild`, holding `d1`, read by both, User renamed with it.
+    fn two_trees(old: bool, tool_data: &str, user_data: &str) -> Log {
+        let mut e = vec![];
+        let user_dir = if old {
+            "k8-fastbuild-ST-1"
+        } else {
+            "k8-fastbuild"
+        };
+        e.push(file(1, "pkg/data.txt", if old { user_data } else { "d1" }));
+        e.push(set(2, &[1], &[]));
+        e.push(runfiles_tree(
+            3,
+            &format!("bazel-out/{user_dir}/bin/pkg/tool.runfiles"),
+            2,
+        ));
+        e.push(set(4, &[3], &[]));
+        let tool_inputs = if old {
+            e.push(file(10, "pkg/other.txt", tool_data));
+            e.push(set(11, &[10], &[]));
+            e.push(runfiles_tree(
+                12,
+                "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles",
+                11,
+            ));
+            e.push(set(13, &[12], &[]));
+            13
+        } else {
+            4
+        };
+        e.push(file(5, "bazel-out/k8-opt-exec-X/bin/pkg/s", "s"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "Tool",
+            inputs: tool_inputs,
+            outputs: &[5],
+            ..Default::default()
+        }));
+        e.push(file(6, &format!("bazel-out/{user_dir}/bin/pkg/u"), "u"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "User",
+            inputs: 4,
+            outputs: &[6],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn each_spawn_s_tree_is_compared_with_the_one_it_read() {
+        let d = diff(&two_trees(true, "d2", "d1"), &two_trees(false, "", "")).unwrap();
+        let moved = |m: &str| {
+            d.causes
+                .iter()
+                .chain(&d.invalidated)
+                .find(|c| c.spawn.mnemonic == m)
+        };
+        // Tool's tree moved (other.txt went, data.txt came); User's did not.
+        let tool = moved("Tool").expect("Tool read a tree whose contents moved");
+        assert_eq!(
+            tool.invalidated_by,
+            ["bazel-out/k8-fastbuild/bin/pkg/tool.runfiles"]
+        );
+        let user = moved("User").expect("User moved with its directory's rename");
+        assert_eq!(user.invalidated_by, ["bazel-out/k8-fastbuild"]);
+        assert_eq!(d.summary.runfiles, 1);
+        // Both trees moved: each is a node, told apart.
+        let d = diff(&two_trees(true, "d2", "d9"), &two_trees(false, "", "")).unwrap();
+        assert_eq!(d.summary.runfiles, 2);
+        let user = d
+            .invalidated
+            .iter()
+            .chain(&d.causes)
+            .find(|c| c.spawn.mnemonic == "User")
+            .unwrap();
+        assert!(user.invalidated_by.iter().any(|k| k
+            == "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles (was bazel-out/k8-fastbuild-ST-1/bin/pkg/tool.runfiles)"));
     }
 }
