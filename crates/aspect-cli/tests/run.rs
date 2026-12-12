@@ -1365,7 +1365,10 @@ fn run_stops_a_runset_whose_command_cannot_start() {
     .expect("chmod");
     let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
     assert_eq!(status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("db could not start: "), "{stderr}");
+    assert!(
+        stderr.contains("db: `tools/bad.sh` could not start (check its `#!` line): "),
+        "{stderr}"
+    );
     assert!(!stderr.contains("Traceback"), "{stderr}");
     assert!(ws.runs().is_empty(), "{stderr}");
 }
@@ -1393,4 +1396,48 @@ fn run_watch_starts_nothing_until_a_failed_first_build_is_fixed() {
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
+/// Under `--watch`, a member released while the last rebuild failed (what
+/// it waits for became ready meanwhile) waits for a successful build, then
+/// starts on its outputs.
+#[test]
+fn run_watch_holds_a_member_released_during_a_failed_rebuild() {
+    let ws = Workspace::new(RECORDING_TARGET)
+        .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"))
+        .with_runsets(
+            r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["sh", "-c", "exec sleep 120"], ready = command_ready(["sh", "-c", "test -e \"$RUN_LOG.go\""])),
+    run_target("//:u"),
+    run_target("//:t", after = ["db"]),
+)"#,
+        );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.wait_for_runs(1);
+    session.cli.wait_until("the wait for db", |stderr| {
+        stderr.contains("progress=Waiting for db")
+    });
+
+    let state = session.ws.state();
+    let root = session.ws.root().to_path_buf();
+    std::fs::rename(root.join("u.sh"), state.join("u.sh.saved")).expect("hiding u.sh");
+    session.cli.wait_until("the failed rebuild", |stderr| {
+        stderr.matches("build_end=").count() >= 2 && stderr.contains("progress=Build failed")
+    });
+    std::fs::write(state.join("runs.log.go"), "").expect("go");
+    session.cli.wait_until("db's check", |stderr| {
+        stderr.contains("progress=db is ready")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(
+        !names(&runs(&state)).contains(&"t"),
+        "//:t held back: {}",
+        session.cli.stderr
+    );
+
+    std::fs::rename(state.join("u.sh.saved"), root.join("u.sh")).expect("restoring u.sh");
+    let ran = session.wait_for_runs(2);
+    assert!(names(&ran).contains(&"t"), "{ran:#?}");
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
 }

@@ -187,7 +187,7 @@ def _spawn_command(ctx: TaskContext, member, root: str, stdin = None) -> tuple:
     # catch, so nothing else is caught with it.
     err, child = catch(watch_supervisor.watched_command(command, stdin).spawn)
     if err != None:
-        return None, err.message
+        return None, readiness.spawn_error(member.command[0], err)
     return child, None
 
 def _enter_run_phase(ph, label: str, name: str) -> None:
@@ -272,9 +272,6 @@ def _stop_children(children) -> None:
     for child in running:
         child.wait()
 
-# How a `--watch` error about a command member ends.
-_COMMAND_NOT_RESTARTED = "a command is not restarted under --watch, so what waits for it starts only when `aspect run` is run again."
-
 def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str | None, rc, hook_flags: list, announce_version: bool, announce_command: bool, distinct_targets: bool):
     """Start `members` in the order their `after` lists give, and rebuild
     their targets together on workspace changes, incrementally updating
@@ -354,12 +351,21 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
             _enter_run_phase(ph, label, name)
             child, why = _spawn_command(ctx, by_name[name], root)
             if child == None:
-                error(ctx.std, "%s could not start: %s; %s" % (name, why, _COMMAND_NOT_RESTARTED))
+                error(ctx.std, "%s: %s%s" % (name, why, waiters_note(name)))
                 return
             commands[name] = child
             start.started(name)
         elif w.built[0] and w.current[0] != None:
             w.supervisor.restart()
+
+    def waiters_note(name):
+        """How an error about the member `name` ends: when what waits for
+        it starts, if anything does."""
+        if not any([name in m.after for m in members]):
+            return "."
+        if name in watched_by_name:
+            return "; what waits for it starts once a rebuild restarts it and it is ready."
+        return "; a command is not restarted under --watch, so what waits for it starts only when `aspect run` is run again."
 
     def handle(events):
         # Once Ctrl-C has stopped the members, their checks and exits say
@@ -373,12 +379,8 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
                 _progress(ph, "%s is ready; watching for changes..." % event.member)
             elif event.kind == "waiting":
                 _progress(ph, "Waiting for %s: %s" % (event.member, event.detail))
-            elif not any([event.member in m.after for m in members]):
-                error(ctx.std, "%s %s." % (event.member, event.detail))
-            elif event.member in watched_by_name:
-                error(ctx.std, "%s %s; what waits for it starts once a rebuild restarts it and it is ready." % (event.member, event.detail))
             else:
-                error(ctx.std, "%s %s; %s" % (event.member, event.detail, _COMMAND_NOT_RESTARTED))
+                error(ctx.std, "%s %s%s" % (event.member, event.detail, waiters_note(event.member)))
 
     def exited(name, code):
         message = "%s exited with code %d" % (name, code)
@@ -642,7 +644,7 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
         else:
             child, why = _spawn_command(ctx, member, root)
             if child == None:
-                fail_with(1, "%s could not start: %s" % (name, why))
+                fail_with(1, "%s: %s" % (name, why))
                 return
             children[name] = child
         start.started(name)

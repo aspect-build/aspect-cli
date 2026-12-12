@@ -11,12 +11,23 @@ _PROBE_MS = 1000
 # How often a check command is polled for its exit.
 _COMMAND_POLL_MS = 20
 
+def _ascii_digits(text: str) -> bool:
+    """Whether `text` is one or more of `0`-`9`; `isdigit` takes other
+    scripts' digits too, which `int` refuses."""
+    return bool(text) and all([c in "0123456789" for c in text.elems()])
+
+def _spawn_error(word: str, err) -> str:
+    """Why the program `word`, found on disk, did not start: the OS error
+    alone, since the runtime's message repeats the absolute path."""
+    reason = err.message.rpartition(": ")[2] if ": " in err.message else err.message
+    return "`%s` could not start (check its `#!` line): %s" % (word, reason)
+
 def _http_target(url: str) -> tuple | None:
     """`(address, host, target)` of an `http://` URL: the `host:port` to
     connect to, port 80 unless given; the `Host` header, which keeps a port
     the URL gives; and the request target, its path and query. Userinfo and
     a fragment are dropped, and an IPv6 host keeps its brackets. None when
-    the URL names no host, or a port that is not a number."""
+    the URL names no host, or a port that is not a number from 1 to 65535."""
     rest = url[len("http://"):] if url.startswith("http://") else url
     end = len(rest)
     for c in "/?#".elems():
@@ -34,7 +45,7 @@ def _http_target(url: str) -> tuple | None:
     else:
         colon = authority.find(":")
         hostname, port = (authority, "") if colon < 0 else (authority[:colon], authority[colon:])
-    if not hostname or (port and not (port[1:].isdigit() and int(port[1:]) > 0 and int(port[1:]) < 65536)):
+    if not hostname or (port and not (_ascii_digits(port[1:]) and int(port[1:]) > 0 and int(port[1:]) < 65536)):
         return None
     return hostname + (port or ":80"), authority, target
 
@@ -114,7 +125,7 @@ def _command(ctx: TaskContext, check, cwd: str) -> tuple:
     command = ctx.std.process.command(program).args(check.command[1:]).current_dir(cwd).process_group(0).stdin("null").stdout("null").stderr("null")
     err, child = catch(command.spawn)
     if err != None:
-        return False, "`%s` could not start: %s" % (check.command[0], err.message)
+        return False, _spawn_error(check.command[0], err)
     for _ in range(check.timeout_ms // _COMMAND_POLL_MS + 1):
         if ctx.cancellation.root.cancelled:
             break
@@ -142,6 +153,7 @@ def _probe(ctx: TaskContext, check, cwd: str) -> tuple:
 readiness = namespace(
     http_target = _http_target,
     not_found = _not_found,
+    spawn_error = _spawn_error,
     probe = _probe,
     program = _program,
     status_code = _status_code,
