@@ -13,6 +13,11 @@
 //! also carries Bazel and module versions. When adding fields, prefer reusing
 //! the module's names over inventing new ones; Bazel-specific fields are
 //! intentionally omitted because the module already covers those.
+//!
+//! The launcher, the CLI and the AXL runtime all depend on this crate, so it
+//! also holds what they share about the build and the environment: the
+//! version and platform of this binary, and [`ci_value_marks_ci`], the one rule
+//! for the generic `CI` variable.
 
 use chrono::Utc;
 use reqwest::header::HeaderName;
@@ -20,7 +25,8 @@ use reqwest::redirect::Policy;
 use reqwest::{self, Method, StatusCode};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::env::{current_dir, var};
+use std::env::{current_dir, var, var_os};
+use std::ffi::{OsStr, OsString};
 use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -221,8 +227,21 @@ fn first_env(vars: &[&str]) -> Option<String> {
     None
 }
 
-fn is_ci() -> bool {
-    var("CI").is_ok()
+/// Whether a value of the generic `CI` variable marks a CI run: set, and not
+/// `false` or `0` (case ignored). The one rule for `CI` in every crate. An
+/// empty value counts here; a caller that ignores empty variables filters them
+/// out first.
+pub fn ci_value_marks_ci(value: Option<impl AsRef<OsStr>>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.as_ref();
+        !(v.eq_ignore_ascii_case("false") || v == "0")
+    })
+}
+
+/// The report's `ci` field, where `var` reads one environment variable. An
+/// empty `CI` counts, as `tools_telemetry` counts any set `CI`.
+fn is_ci_from(var: impl Fn(&str) -> Option<OsString>) -> bool {
+    ci_value_marks_ci(var("CI"))
 }
 
 /// Identify the CI/CD runner, mirroring `tools_telemetry`'s `_build_runner`.
@@ -274,7 +293,7 @@ fn build_payload() -> Value {
         "cli_version": cargo_pkg_version(),
         "os": BZLOS,
         "arch": BZLARCH,
-        "ci": is_ci(),
+        "ci": is_ci_from(|name| var_os(name)),
     });
     let obj = payload.as_object_mut().expect("object literal");
     if let Some(v) = runner() {
@@ -426,6 +445,24 @@ mod tests {
     /// Covers the no-salt path only: mutating env vars in tests is racy under
     /// the multi-threaded test runner, so a set salt skips the assertions
     /// instead of being unset.
+    #[test]
+    fn ci_false_or_zero_marks_no_ci_run() {
+        let cases = [
+            (None, false),
+            (Some(""), true),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("FALSE"), false),
+            (Some("true"), true),
+            (Some("1"), true),
+        ];
+        for (value, ci) in cases {
+            assert_eq!(ci_value_marks_ci(value), ci, "CI={value:?}");
+            let var = |name: &str| (name == "CI").then(|| value.map(OsString::from)).flatten();
+            assert_eq!(is_ci_from(var), ci, "report ci with CI={value:?}");
+        }
+    }
+
     #[test]
     fn salted_hash_is_stable_and_hex() {
         if std::env::var("ASPECT_TOOLS_TELEMETRY_SALT").is_ok() {

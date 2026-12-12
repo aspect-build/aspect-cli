@@ -46,7 +46,7 @@ load("@aspect//private/lib/deliveryd_test.axl", "deliveryd_tests")
 load("@aspect//private/lib/deployment_flags_test.axl", "deployment_flags_tests")
 load("@aspect//private/lib/deployment_rc_test.axl", "deployment_rc_tests")
 load("@aspect//private/lib/duration_test.axl", "duration_tests")
-load("@aspect//private/lib/environment.axl", "info")
+load("@aspect//private/lib/environment.axl", "ci_var_set", "info")
 load("@aspect//private/lib/errors_test.axl", "errors_tests")
 load("@aspect//private/lib/execlog_test.axl", "execlog_tests")
 load("@aspect//private/lib/failures_test.axl", "failures_tests")
@@ -858,7 +858,7 @@ def config(ctx: ConfigContext):
     # On CI, run with `--config=ci` (see .bazelrc) — notably `--keep_going`, so a
     # failed build action surfaces every failing target/test in one run instead
     # of aborting the test phase before any test executes.
-    if bool(ctx.std.env.var("CI")):
+    if ci_var_set(ctx.std.env):
         ctx.traits[BazelTrait].extra_flags.extend([
             "--config=ci",
         ])
