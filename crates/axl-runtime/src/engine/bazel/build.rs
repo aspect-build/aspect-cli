@@ -1626,8 +1626,8 @@ impl Build {
                 .is_some_and(|v| !v.is_empty());
         let profile_off = bazel::profile::turned_off(&flags, verb);
         let profile_kept = rc_visible && !profile_unplaced && !profile_off;
-        let profile_jobs =
-            bazel::rc::last_flag_value(&flags, "--jobs", verb).and_then(|jobs| jobs.parse().ok());
+        let profile_jobs = bazel::rc::last_flag_value(&flags, "--jobs", verb)
+            .and_then(|jobs| bazel::profile::summary::jobs_capacity(&jobs));
         // Bazel refuses a build naming more than one log format. Beside the
         // caller's binary or JSON one, iterators that only read entries (with
         // no file of the compact log asked for) get none: every handle, a
@@ -1928,6 +1928,7 @@ impl Build {
                 path,
                 jobs: profile_jobs,
                 background: profile,
+                spawned: std::time::SystemTime::now(),
             },
             None => BuildProfile::Unplaced,
         };
@@ -2869,10 +2870,15 @@ impl Build {
     /// summary, which the task's record keeps the first time it is read.
     pub(super) fn profile_summary(&self) -> anyhow::Result<NoneOr<ProfileSummary>> {
         let build_id = self.history_slot.as_ref().and_then(|s| s.invocation_id());
-        let (summary, first) = self
-            .profile
-            .borrow_mut()
-            .summary(self.bound.ended(), build_id.as_deref())?;
+        // Ended by a signal, or interrupted (Bazel's exit 8), or in a
+        // cancelled task: its profile may well be cut short.
+        let interrupted =
+            matches!(self.exited.get(), None | Some(8)) || self.signals.root().is_cancelled();
+        let (summary, first) = self.profile.borrow_mut().summary(
+            self.bound.ended(),
+            build_id.as_deref(),
+            interrupted,
+        )?;
         if let (Some(summary), Some(slot), true) = (&summary, &self.history_slot, first) {
             slot.profiled(summary);
         }

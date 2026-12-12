@@ -20,14 +20,17 @@ const FIXTURES: &[(&str, &[u8], &str)] = fixtures![
     "bazel_7_7_nolabels",
     "bazel_7_7_disk_cache",
     "bazel_7_7_slim",
+    "bazel_7_7_remote_cache",
     "bazel_8_9_labels",
     "bazel_8_9_nolabels",
     "bazel_8_9_disk_cache",
     "bazel_8_9_slim",
+    "bazel_8_9_remote_cache",
     "bazel_9_3_labels",
     "bazel_9_3_nolabels",
     "bazel_9_3_disk_cache",
     "bazel_9_3_slim",
+    "bazel_9_3_remote_cache",
 ];
 
 /// The options every fixture is summarized with: the `--jobs=4` it was
@@ -97,7 +100,7 @@ fn every_golden_profile_shows_its_variant() {
         assert!(s.complete, "{name}");
         assert!(s.build_id.is_some(), "{name}");
         assert_eq!(s.skymeld, Some(true), "{name}");
-        let cached = name.ends_with("disk_cache");
+        let cached = name.ends_with("disk_cache") || name.ends_with("remote_cache");
         assert!(s.wall_ms.is_some(), "{name}");
         assert_eq!(s.phases[0].name, LAUNCH, "{name}");
 
@@ -146,6 +149,58 @@ fn every_golden_profile_shows_its_variant() {
     }
 }
 
+/// Bazel 9.3 from a remote cache writes some `Remote.download` rows inside
+/// a `remote output download` one on the same thread: download time counts
+/// each outer row, and an inner one only outside them.
+#[test]
+fn a_real_download_inside_its_outer_row_counts_once() {
+    let (_, profile, _) = FIXTURES
+        .iter()
+        .find(|(name, _, _)| *name == "bazel_9_3_remote_cache")
+        .unwrap();
+    let json: Value = serde_json::from_slice(&gunzip(profile)).unwrap();
+    let rows: Vec<(&str, i64, i64, i64)> = json["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["ph"] == "X")
+        .filter_map(|e| {
+            let name = e["name"].as_str()?;
+            let kind = match (e["cat"].as_str(), name) {
+                (Some("remote output download"), _) => "outer",
+                (_, "Remote.download") => "inner",
+                _ => return None,
+            };
+            Some((
+                kind,
+                e["tid"].as_i64()?,
+                e["ts"].as_i64()?,
+                e["dur"].as_i64()?,
+            ))
+        })
+        .collect();
+    let outer: Vec<_> = rows.iter().filter(|r| r.0 == "outer").collect();
+    assert!(!outer.is_empty(), "the fixture has outer rows");
+    let inside = |r: &&(&str, i64, i64, i64)| {
+        outer
+            .iter()
+            .any(|o| o.1 == r.1 && o.2 <= r.2 && r.2 + r.3 <= o.2 + o.3)
+    };
+    let inner: Vec<_> = rows.iter().filter(|r| r.0 == "inner").collect();
+    assert!(
+        inner.iter().any(inside),
+        "some inner row sits in an outer one"
+    );
+    let us: i64 = outer.iter().map(|o| o.3).sum::<i64>()
+        + inner
+            .iter()
+            .filter(|r| !inside(r))
+            .map(|r| r.3)
+            .sum::<i64>();
+    let s = summarize(profile, &fixture_options()).unwrap();
+    assert_eq!(s.time.unwrap().download_ms, ms(us));
+}
+
 #[test]
 fn a_plain_json_profile_reads_as_its_gzipped_one_does() {
     let (_, profile, _) = FIXTURES[0];
@@ -169,16 +224,32 @@ fn a_summary_round_trips_through_json() {
     );
 }
 
+/// A profile that ends inside its events (an interrupted build's, a crashed
+/// server's) is summarized as far as it goes, gzipped or not, and says so;
+/// one that ends before them is an error saying so.
 #[test]
-fn a_truncated_profile_is_an_error_saying_so() {
+fn a_truncated_profile_is_summarized_as_far_as_it_goes() {
     let (_, profile, _) = FIXTURES[0];
-    let err = summarize(&profile[..profile.len() / 2], &fixture_options()).unwrap_err();
+    let json = gunzip(profile);
+    for (what, cut) in [
+        ("gzipped", &profile[..profile.len() / 2]),
+        ("plain", &json[..json.len() / 2]),
+    ] {
+        let s = summarize(cut, &fixture_options()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(
+            (s.complete, s.cut.as_deref()),
+            (false, Some("truncated")),
+            "{what}"
+        );
+        assert!(
+            s.actions.is_some_and(|n| n > 0),
+            "{what}: what was read is kept"
+        );
+    }
+
+    let err = summarize(&json[..40], &fixture_options()).unwrap_err();
     assert!(matches!(err, Error::Truncated(..)), "{err}");
     assert!(err.to_string().contains("cut short"), "{err}");
-
-    let json = gunzip(profile);
-    let err = summarize(&json[..json.len() / 2], &fixture_options()).unwrap_err();
-    assert!(matches!(err, Error::Truncated(..)), "{err}");
 }
 
 #[test]
@@ -304,8 +375,8 @@ fn an_inner_row_counts_only_outside_its_outer_one() {
         action("Compiling a", "CppCompile", 0, 100_000, 7),
     ]);
     let t = s.time.unwrap();
-    assert_eq!(t.download, 60, "50 ms outer + 10 ms inner outside it");
-    assert_eq!((t.sandbox_setup, t.local), (5, 10));
+    assert_eq!(t.download_ms, 60, "50 ms outer + 10 ms inner outside it");
+    assert_eq!((t.sandbox_setup_ms, t.local_ms), (5, 10));
     assert_eq!(s.classified.unwrap().local, 1);
     let sandbox = s.sandbox.unwrap();
     assert_eq!((sandbox.actions, sandbox.run_ms), (1, 10));
@@ -402,10 +473,56 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
     let p = summary_of(events).parallelism.unwrap();
     assert_eq!(p.low_windows.len(), 1, "{p:?}");
     let w = &p.low_windows[0];
-    assert_eq!((w.start_ms, w.ms, w.mean), (2_001, 10_000, 1.0));
+    assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 1.0));
     assert_eq!(w.est_gain_pct, round3(100.0 * (10.0 - 2.5) / 20.001));
     assert_eq!(w.actions[0].description, "Genrule slow");
     assert_eq!(p.utilization, round3(p.mean_actions / 4.0));
+}
+
+/// Bazel writes the `action count` counter as `args: {}` while no action
+/// runs: those samples are 0, so an idle stretch lowers the mean and is a
+/// low window.
+#[test]
+fn an_empty_action_count_sample_is_none_running() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 20_000_000),
+        finishing(20_000_000),
+    ];
+    // Full for 2 s, nothing running for 10 s, full again.
+    for i in 0..100 {
+        let ts = i * 200_000;
+        events.push(if (2_000_000..12_000_000).contains(&ts) {
+            json!({"name": "action count", "ph": "C", "ts": ts, "pid": 1, "tid": 1, "args": {}})
+        } else {
+            counter(ts, 4.0)
+        });
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    assert_eq!(p.mean_actions, 2.0, "{p:?}");
+    assert_eq!(p.low_windows.len(), 1, "{p:?}");
+    let w = &p.low_windows[0];
+    assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 0.0));
+}
+
+#[test]
+fn a_jobs_value_reads_as_bazel_reads_it() {
+    let cores = std::thread::available_parallelism().unwrap().get() as u32;
+    assert_eq!(jobs_capacity("8"), Some(8));
+    assert_eq!(jobs_capacity("auto"), Some(cores));
+    assert_eq!(jobs_capacity("HOST_CPUS"), Some(cores));
+    assert_eq!(jobs_capacity("HOST_CPUS*2"), Some(cores * 2));
+    assert_eq!(jobs_capacity("HOST_CPUS*.5"), Some((cores / 2).max(1)));
+    assert_eq!(
+        jobs_capacity(&format!("HOST_CPUS-{}", cores + 5)),
+        Some(1),
+        "at least one"
+    );
+    for unknown in ["0", "HOST_RAM*.5", "HOST_CPUS/2", "HOST_CPUS*x", "lots"] {
+        assert_eq!(jobs_capacity(unknown), None, "{unknown}");
+    }
 }
 
 #[test]

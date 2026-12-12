@@ -32,20 +32,20 @@ _PHASE_NAMES = {
 
 # Where action time went (the summary's `time`), by the names shown.
 _ACTION_TIME_NAMES = [
-    ("local", "local"),
-    ("remote_execute", "remote execution"),
-    ("sandbox_setup", "sandbox setup"),
-    ("sandbox_copy", "sandbox copy"),
-    ("sandbox_delete", "sandbox delete"),
-    ("cache_check", "cache check"),
-    ("download", "download"),
-    ("upload", "upload"),
-    ("queue", "queue"),
-    ("remote_setup", "remote setup"),
-    ("resource_wait", "resource wait"),
-    ("dependency_check", "dependency check"),
-    ("merkle_tree", "Merkle tree"),
-    ("input_mapping", "input mapping"),
+    ("local_ms", "local"),
+    ("remote_execute_ms", "remote execution"),
+    ("sandbox_setup_ms", "sandbox setup"),
+    ("sandbox_copy_ms", "sandbox copy"),
+    ("sandbox_delete_ms", "sandbox delete"),
+    ("cache_check_ms", "cache check"),
+    ("download_ms", "download"),
+    ("upload_ms", "upload"),
+    ("queue_ms", "queue"),
+    ("remote_setup_ms", "remote setup"),
+    ("resource_wait_ms", "resource wait"),
+    ("dependency_check_ms", "dependency check"),
+    ("merkle_tree_ms", "Merkle tree"),
+    ("input_mapping_ms", "input mapping"),
 ]
 
 _SPARKS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
@@ -247,7 +247,7 @@ def window_lines(profile: dict | None) -> list:
     p = (profile or {}).get("parallelism")
     out = []
     for w in (p or {}).get("low_windows") or []:
-        line = "low parallelism %s–%s: %s busy" % (duration(w["start_ms"]), duration(w["start_ms"] + w["ms"]), _tenths(w["mean"]))
+        line = "low parallelism %s–%s: %s busy" % (duration(w["start_ms"]), duration(w["start_ms"] + w["ms"]), _tenths(w["mean_actions"]))
         actions = w.get("actions") or []
         if actions:
             a = actions[0]

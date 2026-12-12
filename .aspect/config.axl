@@ -616,8 +616,12 @@ def config(ctx: ConfigContext):
     # Runner job history: append_runner_job_history silent-no-op + dedup
     # (scenarios in the test file's module docstring).
     # Run with: aspect dev test-runner-job-history
-    ctx.tasks.add(profile_view_tests)
     ctx.tasks.add(runner_job_history_tests)
+
+    # Profile summaries as text (recap, Metrics pieces, check view, history
+    # line) and the ProfileInsights label flag.
+    # Run with: aspect dev test-profile-view
+    ctx.tasks.add(profile_view_tests)
 
     # Bazel health check ordering: startup_flags must contain --output_base
     # before the check runs (catches the silent "wrong server" bug).

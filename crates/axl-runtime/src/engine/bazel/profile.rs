@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use allocative::Allocative;
 use derive_more::Display;
@@ -163,8 +164,10 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     /// in the task history. `jobs` is the build's `--jobs`, the capacity
     /// parallelism is measured against; the host's cores when None. A file
     /// over 256 MiB is refused, and a pass past 10 seconds is cut short
-    /// (`cut = "deadline"`). Fails naming `path` when it is not a profile,
-    /// or one Bazel did not finish writing.
+    /// (`cut = "deadline"`); a file that ends inside its events, as an
+    /// interrupted build's can, is summarized as far as it goes (`cut =
+    /// "truncated"`). Fails naming `path` when it is not a profile, or ends
+    /// before its events.
     fn read(
         #[starlark(require = pos)] path: &str,
         #[starlark(require = named, default = NoneOr::None)] jobs: NoneOr<i32>,
@@ -190,14 +193,20 @@ pub(crate) enum BuildProfile {
     /// The build writes no profile the CLI can find: profiling is off, or
     /// left to Bazel's own default path.
     Unplaced,
-    /// Not read yet: where Bazel writes it, the build's `--jobs`, and
-    /// whether the read starts when the client exits.
+    /// Not read yet: where Bazel writes it, the build's `--jobs`, whether
+    /// the read starts when the client exits, and when the client was
+    /// spawned.
     Pending {
         path: PathBuf,
         jobs: Option<u32>,
         background: bool,
+        spawned: SystemTime,
     },
-    Reading(JoinHandle<Result<Summary, summary::Error>>),
+    Reading {
+        handle: JoinHandle<Result<Summary, summary::Error>>,
+        path: PathBuf,
+        spawned: SystemTime,
+    },
     Read(Option<Arc<Summary>>),
 }
 
@@ -208,6 +217,7 @@ impl BuildProfile {
             path,
             jobs,
             background,
+            spawned,
         } = self
         else {
             return;
@@ -215,28 +225,36 @@ impl BuildProfile {
         if !std::mem::take(background) {
             return;
         }
-        let (path, jobs) = (path.clone(), *jobs);
+        let (read, jobs, path, spawned) = (path.clone(), *jobs, path.clone(), *spawned);
         // A thread that cannot be started leaves the read to `summary`.
         if let Ok(handle) = std::thread::Builder::new()
             .name("bazel-profile-summary".into())
-            .spawn(move || summarize(&path, jobs))
+            .spawn(move || summarize(&read, jobs))
         {
-            *self = Self::Reading(handle);
+            *self = Self::Reading {
+                handle,
+                path,
+                spawned,
+            };
         }
     }
 
     /// The summary, read now if it was not yet, once the client has
     /// `exited`, and whether this call read it. None when there is no
     /// profile, it could not be read (a warning says why, unless Bazel wrote
-    /// none), or it is another build's: its `build_id` is not `build_id`,
-    /// the build event stream's `BuildStarted.uuid`, when that is known.
+    /// none or the build was `interrupted`, whose profile may well be cut
+    /// short), or it is another build's: its `build_id` is not `build_id`,
+    /// the build event stream's `BuildStarted.uuid`, when that is known,
+    /// and otherwise the file was last written before the client was
+    /// spawned (`written_since`).
     pub(crate) fn summary(
         &mut self,
         exited: bool,
         build_id: Option<&str>,
+        interrupted: bool,
     ) -> anyhow::Result<(Option<Arc<Summary>>, bool)> {
-        let read = match std::mem::replace(self, Self::Unplaced) {
-            Self::Unplaced => None,
+        let (read, written) = match std::mem::replace(self, Self::Unplaced) {
+            Self::Unplaced => (None, None),
             Self::Read(summary) => {
                 *self = Self::Read(summary.clone());
                 return Ok((summary, false));
@@ -245,32 +263,73 @@ impl BuildProfile {
                 *self = pending;
                 anyhow::bail!("build.profile() needs the build to have ended: call wait() first");
             }
-            Self::Pending { path, jobs, .. } => Some(summarize(&path, jobs)),
-            Self::Reading(handle) => Some(handle.join().unwrap_or_else(|_| {
-                Err(summary::Error::Io(
-                    PathBuf::new(),
-                    std::io::Error::other("the profile summary panicked"),
-                ))
-            })),
+            Self::Pending {
+                path,
+                jobs,
+                spawned,
+                ..
+            } => (
+                Some(summarize(&path, jobs)),
+                Some(written_since(&path, spawned)),
+            ),
+            Self::Reading {
+                handle,
+                path,
+                spawned,
+            } => (
+                Some(handle.join().unwrap_or_else(|_| {
+                    Err(summary::Error::Io(
+                        PathBuf::new(),
+                        std::io::Error::other("the profile summary panicked"),
+                    ))
+                })),
+                Some(written_since(&path, spawned)),
+            ),
         };
         let summary = match read {
             None => None,
             Some(Ok(summary)) => Some(summary),
-            Some(Err(summary::Error::Io(_, e))) if e.kind() == std::io::ErrorKind::NotFound => None,
             Some(Err(e)) => {
-                crate::diag::warn(&format!("no profile summary: {e}"));
+                if let Some(warning) = unread_warning(&e, interrupted) {
+                    crate::diag::warn(&warning);
+                }
                 None
             }
         };
         let summary = summary
             .filter(|s| match (build_id, s.build_id.as_deref()) {
                 (Some(want), Some(got)) => want == got,
-                _ => true,
+                _ => written != Some(false),
             })
             .map(Arc::new);
         *self = Self::Read(summary.clone());
         Ok((summary, true))
     }
+}
+
+/// What to warn of a profile that could not be read: nothing when Bazel
+/// wrote none, or the build was `interrupted`, whose profile may well be cut
+/// short.
+fn unread_warning(e: &summary::Error, interrupted: bool) -> Option<String> {
+    match e {
+        summary::Error::Io(_, io) if io.kind() == std::io::ErrorKind::NotFound => None,
+        _ if interrupted => None,
+        e => Some(format!("no profile summary: {e}")),
+    }
+}
+
+/// Whether the file at `path` was last written at or after `spawned`, to
+/// the second, as a coarse file system keeps it: a profile from an earlier
+/// command is not. True when its time cannot be read.
+fn written_since(path: &std::path::Path, spawned: SystemTime) -> bool {
+    let floor = spawned
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(d.as_secs()))
+        .unwrap_or(spawned);
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .is_none_or(|modified| modified >= floor)
 }
 
 fn summarize(path: &std::path::Path, jobs: Option<u32>) -> Result<Summary, summary::Error> {
@@ -305,6 +364,7 @@ mod tests {
             path,
             jobs: None,
             background,
+            spawned: SystemTime::UNIX_EPOCH,
         }
     }
 
@@ -312,18 +372,21 @@ mod tests {
     fn a_build_that_asked_starts_reading_when_its_client_exits() {
         let dir = tempfile::tempdir().unwrap();
         let mut asked = pending(profile(&dir), true);
-        assert!(asked.summary(false, None).is_err(), "not before the exit");
+        assert!(
+            asked.summary(false, None, false).is_err(),
+            "not before the exit"
+        );
         asked.reaped();
-        assert!(matches!(asked, BuildProfile::Reading(_)));
+        assert!(matches!(asked, BuildProfile::Reading { .. }));
         assert_eq!(
-            asked.summary(true, None).unwrap().0.unwrap().actions,
+            asked.summary(true, None, false).unwrap().0.unwrap().actions,
             Some(1)
         );
 
         let mut unasked = pending(profile(&dir), false);
         unasked.reaped();
         assert!(matches!(unasked, BuildProfile::Pending { .. }));
-        assert!(unasked.summary(true, None).unwrap().0.is_some());
+        assert!(unasked.summary(true, None, false).unwrap().0.is_some());
     }
 
     #[test]
@@ -331,24 +394,69 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = profile(&dir);
         let mut p = pending(path.clone(), false);
-        let (first, read) = p.summary(true, None).unwrap();
+        let (first, read) = p.summary(true, None, false).unwrap();
         assert!(read && first.is_some());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(p.summary(true, None).unwrap(), (first, false));
+        assert_eq!(p.summary(true, None, false).unwrap(), (first, false));
     }
 
     #[test]
     fn another_builds_profile_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        let ours = pending(profile(&dir), false).summary(true, Some("b1"));
+        let ours = pending(profile(&dir), false).summary(true, Some("b1"), false);
         assert!(ours.unwrap().0.is_some());
-        let theirs = pending(profile(&dir), false).summary(true, Some("b2"));
+        let theirs = pending(profile(&dir), false).summary(true, Some("b2"), false);
         assert!(theirs.unwrap().0.is_none());
-        let unknown = pending(profile(&dir), false).summary(true, None);
+        let unknown = pending(profile(&dir), false).summary(true, None, false);
         assert!(
             unknown.unwrap().0.is_some(),
             "kept when the build's id is unknown"
         );
+    }
+
+    /// With the build's id unknown, a profile last written before the client
+    /// was spawned is an earlier command's: no summary.
+    #[test]
+    fn with_no_id_a_file_older_than_the_spawn_is_no_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = profile(&dir);
+        let at = |spawned: SystemTime| BuildProfile::Pending {
+            path: path.clone(),
+            jobs: None,
+            background: false,
+            spawned,
+        };
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        assert!(at(later).summary(true, None, false).unwrap().0.is_none());
+        assert!(
+            at(later)
+                .summary(true, Some("b1"), false)
+                .unwrap()
+                .0
+                .is_some(),
+            "the id decides when known"
+        );
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(
+            at(written).summary(true, None, false).unwrap().0.is_some(),
+            "written as the client was spawned"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_builds_unreadable_profile_warns_of_nothing() {
+        let cut =
+            summary::Error::Truncated(PathBuf::from("p.gz"), "the gzip stream ends early".into());
+        assert_eq!(unread_warning(&cut, true), None);
+        assert_eq!(
+            unread_warning(&cut, false).as_deref(),
+            Some(
+                "no profile summary: p.gz is cut short (the gzip stream ends early): Bazel did not finish writing it"
+            )
+        );
+        let missing =
+            summary::Error::Io(PathBuf::from("p.gz"), std::io::ErrorKind::NotFound.into());
+        assert_eq!(unread_warning(&missing, false), None);
     }
 
     #[test]
@@ -356,10 +464,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut p = pending(dir.path().join("missing.gz"), true);
         p.reaped();
-        assert!(p.summary(true, None).unwrap().0.is_none());
+        assert!(p.summary(true, None, false).unwrap().0.is_none());
         assert!(
             BuildProfile::Unplaced
-                .summary(false, None)
+                .summary(false, None, false)
                 .unwrap()
                 .0
                 .is_none()

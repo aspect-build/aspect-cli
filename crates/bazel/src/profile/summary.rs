@@ -123,6 +123,8 @@ pub enum Error {
     TooLarge { path: PathBuf, size: u64, max: u64 },
     #[error("could not read {0}: {1}")]
     Io(PathBuf, io::Error),
+    /// It ends before its events: one that ends among them is summarized
+    /// as far as it goes ([`Summary::cut`]).
     #[error("{0} is cut short ({1}): Bazel did not finish writing it")]
     Truncated(PathBuf, String),
     #[error("{0} is not a Bazel JSON trace profile: {1}")]
@@ -141,7 +143,9 @@ pub struct Summary {
     /// Whether the profile was read to its end and Bazel finished it
     /// (`Finishing` is in it).
     pub complete: bool,
-    /// Why the pass stopped early: `deadline`. None when it did not.
+    /// Why the pass stopped early: `deadline`, or `truncated` when the file
+    /// ends inside its events (a build interrupted or a server that
+    /// crashed). None when it did not.
     pub cut: Option<String>,
     /// Whether Bazel merged short events (`--slim_profile`), which makes
     /// the per-action numbers approximate.
@@ -227,20 +231,20 @@ pub struct Breakdown {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActionTime {
-    pub cache_check: u64,
-    pub download: u64,
-    pub upload: u64,
-    pub queue: u64,
-    pub remote_setup: u64,
-    pub remote_execute: u64,
-    pub local: u64,
-    pub sandbox_setup: u64,
-    pub sandbox_copy: u64,
-    pub sandbox_delete: u64,
-    pub resource_wait: u64,
-    pub dependency_check: u64,
-    pub merkle_tree: u64,
-    pub input_mapping: u64,
+    pub cache_check_ms: u64,
+    pub download_ms: u64,
+    pub upload_ms: u64,
+    pub queue_ms: u64,
+    pub remote_setup_ms: u64,
+    pub remote_execute_ms: u64,
+    pub local_ms: u64,
+    pub sandbox_setup_ms: u64,
+    pub sandbox_copy_ms: u64,
+    pub sandbox_delete_ms: u64,
+    pub resource_wait_ms: u64,
+    pub dependency_check_ms: u64,
+    pub merkle_tree_ms: u64,
+    pub input_mapping_ms: u64,
 }
 
 /// Actions by how they ran: executed remotely, run locally, a cache hit
@@ -335,7 +339,7 @@ pub struct LowWindow {
     pub start_ms: i64,
     pub ms: u64,
     /// The mean number of actions running.
-    pub mean: f64,
+    pub mean_actions: f64,
     /// The share of the wall time the window would save at full capacity.
     pub est_gain_pct: f64,
     /// The longest actions running during it.
@@ -365,8 +369,8 @@ pub struct Cpu {
 #[serde(default)]
 pub struct Repositories {
     pub fetched: u64,
-    /// Thread time.
-    pub ms: u64,
+    /// Thread time, the fetches' durations added up.
+    pub thread_ms: u64,
     /// Wall time while any fetch ran.
     pub wall_ms: u64,
     pub slowest: Vec<Fetch>,
@@ -385,7 +389,7 @@ pub struct SlowAction {
     pub description: String,
     pub mnemonic: Option<String>,
     pub label: Option<String>,
-    /// Its primary output.
+    /// Its primary output, when it has no label to name it.
     pub out: Option<String>,
     pub ms: u64,
     pub start_ms: i64,
@@ -394,8 +398,34 @@ pub struct SlowAction {
     pub critical: bool,
 }
 
+/// The actions a `--jobs` value lets Bazel run at once: a count, or
+/// `auto` or `HOST_CPUS`, the host's cores, optionally scaled as Bazel's
+/// resource expressions are (`HOST_CPUS*0.5`, `HOST_CPUS-1`), at least 1.
+/// None for what it cannot tell, `HOST_RAM` among them: a memory size is no
+/// count of jobs.
+pub fn jobs_capacity(value: &str) -> Option<u32> {
+    let value = value.trim();
+    if let Ok(n) = value.parse::<u32>() {
+        return (n > 0).then_some(n);
+    }
+    let cores = || std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+    let rest = match value {
+        "auto" | "HOST_CPUS" => return Some(cores() as u32),
+        _ => value.strip_prefix("HOST_CPUS")?,
+    };
+    let (op, by) = rest.split_at_checked(1)?;
+    let by: f64 = by.parse().ok().filter(|b: &f64| b.is_finite())?;
+    let jobs = match op {
+        "*" => cores() * by,
+        "-" => cores() - by,
+        _ => return None,
+    };
+    Some(jobs.floor().max(1.0) as u32)
+}
+
 /// Summarize the profile at `path`. A file over `options.max_bytes`, or one
-/// that is not a regular file, is refused before it is read.
+/// that is not a regular file, is refused before it is read; one that ends
+/// inside its events is summarized as far as it goes.
 pub fn read(path: &Path, options: &Options) -> Result<Summary, Error> {
     let meta = std::fs::metadata(path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
     if !meta.is_file() {
@@ -434,6 +464,8 @@ pub fn from_reader(reader: impl Read, name: &Path, options: &Options) -> Result<
     };
     match result {
         Ok(()) | Err(Scan::Cut) => {}
+        // Ended inside its events: what was read is summarized.
+        Err(e) if summarizer.saw_events && e.is_truncation() => summarizer.cut = Some("truncated"),
         Err(e) => return Err(e.into_error(name, gzipped)),
     }
     if !summarizer.saw_events {
@@ -458,6 +490,15 @@ enum Scan {
 }
 
 impl Scan {
+    /// Whether the input ended early: the JSON, or the gzip stream.
+    fn is_truncation(&self) -> bool {
+        match self {
+            Scan::Eof => true,
+            Scan::Io(e) => e.kind() == io::ErrorKind::UnexpectedEof,
+            _ => false,
+        }
+    }
+
     fn into_error(self, name: &Path, gzipped: bool) -> Error {
         let name = name.to_path_buf();
         match self {
@@ -556,7 +597,7 @@ fn events(s: &mut Scanner<impl Read>, summarizer: &mut Summarizer) -> Result<(),
         if n.is_multiple_of(DEADLINE_EVERY)
             && summarizer.deadline.is_some_and(|d| Instant::now() >= d)
         {
-            summarizer.cut = true;
+            summarizer.cut = Some("deadline");
             return Err(Scan::Cut);
         }
         match s.peek()? {
@@ -973,7 +1014,8 @@ fn peak(slot: &mut Option<f64>, v: f64) {
 struct Summarizer {
     jobs: Option<u32>,
     deadline: Option<Instant>,
-    cut: bool,
+    /// Why the pass stopped early, as [`Summary::cut`] says it.
+    cut: Option<&'static str>,
     saw_events: bool,
     other: OtherData,
 
@@ -993,7 +1035,6 @@ struct Summarizer {
     sandbox_actions: u64,
     sandbox_run: i64,
     index: Vec<Indexed>,
-    index_full: bool,
     slowest: TopN<Kept>,
     longest: TopN<Kept>,
 
@@ -1066,7 +1107,7 @@ impl Summarizer {
         Self {
             jobs: options.jobs,
             deadline: options.deadline.map(|d| Instant::now() + d),
-            cut: false,
+            cut: None,
             saw_events: false,
             other: OtherData::default(),
             launch: None,
@@ -1084,7 +1125,6 @@ impl Summarizer {
             sandbox_actions: 0,
             sandbox_run: 0,
             index: vec![],
-            index_full: false,
             slowest: TopN::new(MAX_SLOWEST),
             longest: TopN::new(LONGEST_KEPT),
             critical: vec![],
@@ -1129,11 +1169,10 @@ impl Summarizer {
                     return;
                 };
                 match name {
+                    // Bazel writes `{}` when no action is running.
                     "action count" => {
-                        if let Some(v) = args.action
-                            && self.action_samples.len() < MAX_ROWS
-                        {
-                            self.action_samples.push((ts, v));
+                        if self.action_samples.len() < MAX_ROWS {
+                            self.action_samples.push((ts, args.action.unwrap_or(0.0)));
                         }
                     }
                     "CPU usage (Bazel)" => args.cpu.into_iter().for_each(|v| self.bazel_cpu.add(v)),
@@ -1310,8 +1349,6 @@ impl Summarizer {
                 label,
                 breakdown,
             });
-        } else {
-            self.index_full = true;
         }
         let kept = |out: Option<&str>| Kept {
             dur,
@@ -1439,15 +1476,20 @@ impl Summarizer {
         let slowest = std::mem::replace(&mut self.slowest, TopN::new(0))
             .into_sorted()
             .into_iter()
-            .map(|k| SlowAction {
-                critical: on_path.contains(&(k.key, k.ts)),
-                mnemonic: self.string(k.mnemonic),
-                label: self.string(k.label),
-                description: k.description,
-                out: k.out,
-                ms: ms(k.dur),
-                start_ms: at(k.ts),
-                breakdown: k.breakdown,
+            .map(|k| {
+                let label = self.string(k.label);
+                SlowAction {
+                    critical: on_path.contains(&(k.key, k.ts)),
+                    mnemonic: self.string(k.mnemonic),
+                    // The label names what it built; its output stands in only
+                    // without one.
+                    out: k.out.filter(|_| label.is_none()),
+                    label,
+                    description: k.description,
+                    ms: ms(k.dur),
+                    start_ms: at(k.ts),
+                    breakdown: k.breakdown,
+                }
             })
             .collect();
 
@@ -1458,8 +1500,8 @@ impl Summarizer {
                 .as_deref()
                 .map(|v| v.strip_prefix("release ").unwrap_or(v).to_string()),
             build_id: self.other.build_id.clone(),
-            complete: !self.cut && self.finishing.is_some(),
-            cut: self.cut.then(|| "deadline".to_string()),
+            complete: self.cut.is_none() && self.finishing.is_some(),
+            cut: self.cut.map(str::to_string),
             slimmed: self.slimmed,
             has_labels: self.has_labels,
             wall_ms: wall.map(ms),
@@ -1552,20 +1594,20 @@ impl Summarizer {
         use Category::*;
         let t = |c: Category| ms(self.time[c as usize]);
         ActionTime {
-            cache_check: t(CacheCheck),
-            download: t(Download),
-            upload: t(Upload),
-            queue: t(Queue),
-            remote_setup: t(RemoteSetup),
-            remote_execute: t(RemoteExecute),
-            local: t(Local),
-            sandbox_setup: t(SandboxSetup),
-            sandbox_copy: t(SandboxCopy),
-            sandbox_delete: t(SandboxDelete),
-            resource_wait: t(ResourceWait),
-            dependency_check: t(DependencyCheck),
-            merkle_tree: t(MerkleTree),
-            input_mapping: t(InputMapping),
+            cache_check_ms: t(CacheCheck),
+            download_ms: t(Download),
+            upload_ms: t(Upload),
+            queue_ms: t(Queue),
+            remote_setup_ms: t(RemoteSetup),
+            remote_execute_ms: t(RemoteExecute),
+            local_ms: t(Local),
+            sandbox_setup_ms: t(SandboxSetup),
+            sandbox_copy_ms: t(SandboxCopy),
+            sandbox_delete_ms: t(SandboxDelete),
+            resource_wait_ms: t(ResourceWait),
+            dependency_check_ms: t(DependencyCheck),
+            merkle_tree_ms: t(MerkleTree),
+            input_mapping_ms: t(InputMapping),
         }
     }
 
@@ -1663,7 +1705,7 @@ impl Summarizer {
                 LowWindow {
                     start_ms: since(origin, w_start),
                     ms: ms(dur),
-                    mean: round3(w_mean),
+                    mean_actions: round3(w_mean),
                     est_gain_pct: round3(gain),
                     actions: vec![],
                 },
@@ -1738,7 +1780,7 @@ impl Summarizer {
             .collect();
         Some(Repositories {
             fetched: self.fetch_count,
-            ms: ms(self.fetch_total),
+            thread_ms: ms(self.fetch_total),
             wall_ms: ms(wall),
             slowest,
         })

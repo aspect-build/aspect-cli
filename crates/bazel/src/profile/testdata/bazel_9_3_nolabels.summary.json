@@ -235,20 +235,20 @@
     "steps_omitted": 0
   },
   "time": {
-    "cache_check": 0,
-    "download": 0,
-    "upload": 0,
-    "queue": 0,
-    "remote_setup": 0,
-    "remote_execute": 0,
-    "local": 18968,
-    "sandbox_setup": 132,
-    "sandbox_copy": 26,
-    "sandbox_delete": 50,
-    "resource_wait": 0,
-    "dependency_check": 0,
-    "merkle_tree": 0,
-    "input_mapping": 2
+    "cache_check_ms": 0,
+    "download_ms": 0,
+    "upload_ms": 0,
+    "queue_ms": 0,
+    "remote_setup_ms": 0,
+    "remote_execute_ms": 0,
+    "local_ms": 18968,
+    "sandbox_setup_ms": 132,
+    "sandbox_copy_ms": 26,
+    "sandbox_delete_ms": 50,
+    "resource_wait_ms": 0,
+    "dependency_check_ms": 0,
+    "merkle_tree_ms": 0,
+    "input_mapping_ms": 2
   },
   "classified": {
     "cache_hit": 0,
@@ -385,7 +385,7 @@
   },
   "repositories": {
     "fetched": 9,
-    "ms": 3,
+    "thread_ms": 3,
     "wall_ms": 3,
     "slowest": [
       {

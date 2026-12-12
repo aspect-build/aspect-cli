@@ -250,10 +250,14 @@ pub struct BazelRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<Summary>,
     /// What its trace profile said, once the task read it
-    /// (`build.profile()`), the run's secret values scrubbed from it. It
-    /// outlives the profile itself, so builds can be compared after their
-    /// files are pruned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// (`build.profile()`), the run's secret values scrubbed from it, kept
+    /// small (`compact_profile`). It outlives the profile itself, so builds
+    /// can be compared after their files are pruned.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "compact_profile"
+    )]
     pub profile: Option<bazel::profile::summary::Summary>,
     /// The pid of the Bazel server it ran on, as read before it started (a
     /// hint: a server replaced in between leaves the old one's), which says
@@ -460,6 +464,71 @@ impl TaskRecord {
 
 /// `profile` with each of `secrets` ([`scrub`]) replaced in every string it
 /// holds: its descriptions, labels, outputs and repository names.
+/// What a record keeps of a profile summary's lists, the longest first:
+/// what the surfaces that read a record show.
+const KEPT_STEPS: usize = 15;
+const KEPT_SLOWEST: usize = 10;
+const KEPT_MNEMONICS: usize = 10;
+const KEPT_FETCHES: usize = 5;
+
+/// A profile summary as a record keeps it, small however large the build:
+/// the critical path's [`KEPT_STEPS`] longest steps in their order (the
+/// rest counted in `steps_omitted`), the [`KEPT_SLOWEST`] slowest actions,
+/// the [`KEPT_MNEMONICS`] mnemonics that took longest and the
+/// [`KEPT_FETCHES`] slowest repository fetches; an action's `description` only where it has no `label` to name
+/// it; and none of what reads back as it is anyway (the summary is
+/// `#[serde(default)]`): `null`, an empty list or object, a breakdown's
+/// zero fields, `critical: false`.
+fn compact_profile<S: serde::Serializer>(
+    profile: &Option<bazel::profile::summary::Summary>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde_json::Value;
+    fn prune(v: &mut Value, in_breakdown: bool) {
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(|v| prune(v, false)),
+            Value::Object(map) => {
+                if map.get("label").is_some_and(Value::is_string) {
+                    map.remove("description");
+                }
+                map.iter_mut()
+                    .for_each(|(key, v)| prune(v, key == "breakdown"));
+                map.retain(|key, v| match v {
+                    Value::Null => false,
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(o) => !o.is_empty(),
+                    Value::Number(n) if in_breakdown => n.as_f64() != Some(0.0),
+                    Value::Bool(false) => key != "critical",
+                    _ => true,
+                });
+            }
+            _ => {}
+        }
+    }
+    let Some(profile) = profile else {
+        return serializer.serialize_none();
+    };
+    let mut profile = profile.clone();
+    if let Some(cp) = &mut profile.critical_path
+        && cp.steps.len() > KEPT_STEPS
+    {
+        let mut longest: Vec<usize> = (0..cp.steps.len()).collect();
+        longest.sort_by_key(|&i| (std::cmp::Reverse(cp.steps[i].ms), i));
+        longest.truncate(KEPT_STEPS);
+        longest.sort_unstable();
+        cp.steps_omitted += (cp.steps.len() - KEPT_STEPS) as u64;
+        cp.steps = longest.into_iter().map(|i| cp.steps[i].clone()).collect();
+    }
+    profile.slowest.truncate(KEPT_SLOWEST);
+    profile.mnemonics.truncate(KEPT_MNEMONICS);
+    if let Some(r) = &mut profile.repositories {
+        r.slowest.truncate(KEPT_FETCHES);
+    }
+    let mut json = serde_json::to_value(&profile).map_err(serde::ser::Error::custom)?;
+    prune(&mut json, false);
+    serde::Serialize::serialize(&json, serializer)
+}
+
 fn scrub_profile(
     profile: &bazel::profile::summary::Summary,
     secrets: &[String],
@@ -1596,8 +1665,6 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A temp file a writer left beside the record goes with the next
-    /// write, once it is old enough to be no writer's; a fresh one stays.
     /// A secret value the run was given is scrubbed from every string of
     /// the profile summary its record keeps, however deep.
     #[test]
@@ -1631,6 +1698,58 @@ mod tests {
         assert_eq!(scrub_profile(&profile, &[]), profile, "nothing to scrub");
     }
 
+    /// A record keeps a profile summary small: the longest steps in their
+    /// order, the rest counted; a description only where no label names the
+    /// action; no empty value or zero breakdown field. It reads back as the
+    /// summary it kept.
+    #[test]
+    fn a_kept_profile_is_compact_and_reads_back() {
+        use bazel::profile::summary::{Breakdown, CriticalPath, Step, Summary};
+        let step = |i: u64| Step {
+            description: format!("Compiling {i}.c"),
+            mnemonic: Some("CppCompile".into()),
+            label: i.is_multiple_of(2).then(|| format!("//a:{i}")),
+            ms: i,
+            start_ms: i as i64,
+            breakdown: Some(Breakdown {
+                local_ms: i as u32,
+                ..Default::default()
+            }),
+        };
+        let profile = Summary {
+            critical_path: Some(CriticalPath {
+                ms: 1,
+                steps: (0..50).map(step).collect(),
+                steps_omitted: 3,
+                share_of_execution: None,
+            }),
+            ..Default::default()
+        };
+        let record = BazelRecord {
+            profile: Some(profile),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        let cp = &json["profile"]["critical_path"];
+        let steps = cp["steps"].as_array().unwrap();
+        let kept: Vec<u64> = steps.iter().map(|s| s["ms"].as_u64().unwrap()).collect();
+        assert_eq!(kept, (35..50).collect::<Vec<_>>(), "the longest, in order");
+        assert_eq!(cp["steps_omitted"], 3 + 35);
+        assert_eq!(steps[0]["description"], "Compiling 35.c", "no label: kept");
+        assert!(steps[1].get("description").is_none(), "{}", steps[1]);
+        assert_eq!(steps[0]["breakdown"], serde_json::json!({"local_ms": 35}));
+        for empty in ["slowest", "mnemonics", "phases", "time", "bazel_version"] {
+            assert!(json["profile"].get(empty).is_none(), "{empty}: {json}");
+        }
+        let back: BazelRecord = serde_json::from_value(json).unwrap();
+        let back = back.profile.unwrap().critical_path.unwrap();
+        assert_eq!(back.steps.len(), 15);
+        assert_eq!(back.steps[0].breakdown.unwrap().local_ms, 35);
+        assert_eq!(back.steps[0].breakdown.unwrap().queue_ms, 0);
+    }
+
+    /// A temp file a writer left beside the record goes with the next
+    /// write, once it is old enough to be no writer's; a fresh one stays.
     #[test]
     fn a_stale_temp_beside_the_record_is_removed() {
         let dir = tempfile::tempdir().unwrap();
