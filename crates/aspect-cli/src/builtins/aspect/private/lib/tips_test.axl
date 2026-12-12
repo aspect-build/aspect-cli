@@ -1417,13 +1417,19 @@ def _test_profile_build_facts(_ctx):
 
     # A failed run of a test that passed on a retry is no failed test.
     profile_build.on_event(state, struct(kind = "test_result", id = struct(label = "//t:flaky"), payload = struct(status = "failed")))
-    for label, status in [("//t:hang", "timeout"), ("//t:ok", "passed"), ("//t:bad", "failed"), ("//t:flaky", "flaky")]:
-        profile_build.on_event(state, struct(kind = "test_summary", id = struct(label = label), payload = struct(overall_status = status)))
+    for label, status, shards in [("//t:hang", "timeout", 1), ("//t:ok", "passed", 0), ("//t:bad", "failed", 3), ("//t:flaky", "flaky", 1)]:
+        profile_build.on_event(state, struct(kind = "test_summary", id = struct(label = label), payload = struct(overall_status = status, shard_count = shards)))
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
     _eq("tests that failed or timed out", got.failed_tests, ["//t:bad", "//t:hang"])
     _eq("tests that passed on a retry", got.flaky_tests, ["//t:flaky"])
     _eq("targets tagged to run alone, not an aspect's", got.exclusive_tests, ["//t:hang", "//t:ok"])
+    _eq("tests run in shards", got.sharded_tests, {"//t:bad": 3})
+    many = profile_build.new()
+    for i in range(profile_build.MAX_TOP_LEVEL + 1):
+        profile_build.on_event(many, struct(kind = "target_configured", id = struct(label = "//t:%d" % i, aspect = ""), payload = struct(tag = ["exclusive"] if i == profile_build.MAX_TOP_LEVEL else [])))
+    past = profile_build.facts(many)
+    _eq("a tag past the top-level targets kept still counts", (past.top_level_count, len(past.top_level_targets), past.exclusive_tests), (1001, 1000, ["//t:1000"]))
     _eq("the targets asked for, not an aspect's", (got.top_level_targets, got.top_level_count), (["//t:hang", "//t:ok"], 2))
     _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
         3,

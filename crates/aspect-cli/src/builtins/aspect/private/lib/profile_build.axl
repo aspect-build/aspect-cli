@@ -40,7 +40,10 @@ source.
   `exclusive_tests`  the top-level targets tagged `exclusive` or
                      `exclusive-if-local` (`TargetConfigured.tag`), which
                      Bazel runs one at a time, their shards too, the first
-                     `MAX_TOP_LEVEL`.
+                     `MAX_EXCLUSIVE` of them, however many targets the build
+                     asked for.
+  `sharded_tests`    `{label: shards}` of the tests that ran in more than one
+                     shard (`TestSummary.shard_count`).
   `on_ci`            whether the build runs on CI.
 """
 
@@ -48,6 +51,9 @@ load("./bazel_results.axl", "bes_get")
 
 # The most top-level targets kept by label.
 MAX_TOP_LEVEL = 1000
+
+# The most exclusive tests, and sharded ones, kept by label.
+MAX_EXCLUSIVE = 10000
 
 def new(on_ci: bool = False) -> dict:
     """A build's facts before its first event."""
@@ -61,6 +67,7 @@ def new(on_ci: bool = False) -> dict:
         "failed_tests": {},
         "flaky_tests": {},
         "exclusive_tests": {},
+        "sharded_tests": {},
         "top_level": {},
         "top_level_count": 0,
         "on_ci": on_ci,
@@ -150,9 +157,10 @@ def on_event(state: dict, event) -> None:
             state["top_level_count"] += 1
             if len(state["top_level"]) < MAX_TOP_LEVEL:
                 state["top_level"][label] = True
-                tags = list(bes_get(event.payload, "tag", None) or [])
-                if "exclusive" in tags or "exclusive-if-local" in tags:
-                    state["exclusive_tests"][label] = True
+        if label and not bes_get(event.id, "aspect", "") and len(state["exclusive_tests"]) < MAX_EXCLUSIVE:
+            tags = list(bes_get(event.payload, "tag", None) or [])
+            if "exclusive" in tags or "exclusive-if-local" in tags:
+                state["exclusive_tests"][label] = True
     elif kind == "test_summary":
         status = str(bes_get(event.payload, "overall_status", "") or "").lower()
         label = bes_get(event.id, "label", "") or ""
@@ -160,6 +168,9 @@ def on_event(state: dict, event) -> None:
             state["failed_tests"][label] = True
         elif status == "flaky":
             state["flaky_tests"][label] = True
+        shards = bes_get(event.payload, "shard_count", 0) or 0
+        if shards > 1 and len(state["sharded_tests"]) < MAX_EXCLUSIVE:
+            state["sharded_tests"][label] = shards
     elif kind == "build_finished":
         exit_code = bes_get(event.payload, "exit_code")
         if exit_code != None:
@@ -179,12 +190,14 @@ def facts(state: dict) -> struct:
         failed_tests = sorted(state["failed_tests"].keys()),
         flaky_tests = sorted(state["flaky_tests"].keys()),
         exclusive_tests = sorted(state["exclusive_tests"].keys()),
+        sharded_tests = dict(state["sharded_tests"]),
         top_level_targets = list(state["top_level"].keys()),
         top_level_count = state["top_level_count"],
         on_ci = state["on_ci"],
     )
 
 profile_build = namespace(
+    MAX_TOP_LEVEL = MAX_TOP_LEVEL,
     facts = facts,
     heap_max_mb = heap_max_mb,
     new = new,

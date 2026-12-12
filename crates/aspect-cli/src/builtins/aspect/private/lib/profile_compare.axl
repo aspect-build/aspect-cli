@@ -241,9 +241,10 @@ def against_baseline(history) -> struct | None:
     run of the same task (as typed) in the same Bazel workspace that ended
     `ok` and has a build of the same command and patterns (`baseline`), as
     `history` (`ctx.std.history`) keeps both: `struct(delta, record,
-    build, baseline, commit)`, `delta` from `compare` (this build less the
-    earlier), `record` the earlier run's, `build` its build, `baseline`
-    that build's profile and `commit` this run's. Runs are taken newest
+    build, baseline, commit, run_id)`, `delta` from `compare` (this build
+    less the earlier), `record` the earlier run's, `build` its build,
+    `baseline` that build's profile, and `commit` and `run_id` (its task
+    ID) this run's. Runs are taken newest
     start first; of runs that started in the same millisecond, the one
     whose folder name sorts last, an order the folders' random IDs make
     arbitrary but fixed. None when this run keeps no record, its build
@@ -271,6 +272,7 @@ def against_baseline(history) -> struct | None:
         build = found[1],
         baseline = found[1]["profile"],
         commit = (record.get("git") or {}).get("commit") or "",
+        run_id = (record.get("task") or {}).get("id") or "",
     )
 
 profile_compare = namespace(

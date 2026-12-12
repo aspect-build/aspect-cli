@@ -377,7 +377,8 @@ TipsTrait = trait(
     tip_suggestion = attr(list[typing.Callable[[TaskContext, TipInfo], TipSuggestion]], default = []),
     # Rules of a repository's own: `tip_rule(...)` values, appended from
     # config.axl or a feature. They join the built-in rules; an id used twice
-    # fails, unless the second says `replaces = True`. See "Tip rules" below.
+    # fails; a rule of a built-in one's id that says `replaces = True`
+    # takes its place instead. See "Tip rules" below.
     rules = attr(list, default = []),
     # Threshold overrides, by rule id: `{"sandbox-overhead":
     # {"min_overhead_ratio": 0.4}}`, each name one of the rule's own
@@ -433,7 +434,8 @@ TipsTrait = trait(
 #               `top_level_targets` and `top_level_count` (what the build
 #               was asked for), `failed_tests` (labels: in the end failed
 #               or timed out), `flaky_tests` (passed on a retry),
-#               `exclusive_tests` (tagged to run alone) and `on_ci`;
+#               `exclusive_tests` (tagged to run alone), `sharded_tests`
+#               (`{label: shards}`) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #

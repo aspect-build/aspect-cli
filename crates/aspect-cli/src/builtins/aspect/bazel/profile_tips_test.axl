@@ -8,7 +8,7 @@ Run with:
 """
 
 load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
-load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "remote_cache_misses", "remote_cache_of", "slower_than_usual")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "compare_command", "remote_cache_misses", "remote_cache_of", "slower_than_usual")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST")
 load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/tips.axl", "all_tip_rules", "emit_profile_rule_tips", "rule_thresholds", "tips")
@@ -151,11 +151,11 @@ def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, failed = [], flaky = [], exclusive = [], asked = [], asked_count = None):
+def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, failed = [], flaky = [], exclusive = [], sharded = {}, asked = [], asked_count = None):
     """A build's facts as `profile_build` gives them, `asked` its top-level
     targets, of `asked_count` in all (by default, those)."""
     state = profile_build.new(on_ci = on_ci)
-    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), failed_tests = {label: True for label in failed}, flaky_tests = {label: True for label in flaky}, exclusive_tests = {label: True for label in exclusive}, top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
+    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), failed_tests = {label: True for label in failed}, flaky_tests = {label: True for label in flaky}, exclusive_tests = {label: True for label in exclusive}, sharded_tests = dict(sharded), top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
     return profile_build.facts(state)
 
 def _fired(ctx, id: str, d: dict, build = None) -> list:
@@ -247,7 +247,7 @@ def _test_parallelism_bottleneck(ctx):
         "wall_ms": wall,
         "critical_path": {"ms": 99000, "share_of_execution": 0.99},
         "time": {"remote_execute_ms": remote},
-        "parallelism": _par(8, 0, windows = [w or window(gain)]),
+        "parallelism": _par(64, 0, windows = [w or window(gain)]),
     }
     got = _edges(ctx, "parallelism-bottleneck", run(), [
         run(wall = 59999, gain = 60.0),
@@ -259,8 +259,8 @@ def _test_parallelism_bottleneck(ctx):
         run(w = window(60.0, alone = 29999)),
     ])
     _eq("its text: the time it ran with nothing beside it", got, [(
-        "For 32.0s the build ran 1.0 of 8 jobs at once",
-        "From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s). Shard that test with `shard_count`, if its test runner supports sharding, or split it into smaller tests. At best that saves 31.0s, 31% of the build.",
+        "For 32.0s the build ran 1.0 of 64 jobs at once",
+        "From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s). Shard that test with `shard_count`, if its test runner supports sharding, or split it into smaller tests. That saves up to 30.5s, 31% of the build.",
     )])
 
     # Four tests of the same length side by side: each ran alone only
@@ -274,11 +274,11 @@ def _test_parallelism_bottleneck(ctx):
         _act("Javac", "//j:a", 0, 70000, 0, 70000, alone = 20000),
         _act("Javac", "//j:b", 0, 60000, 0, 70000, alone = 15000),
     ]}
-    _eq("several named: their times alone add up", _fired(ctx, "parallelism-bottleneck", run(w = two))[0][1].endswith("At best that saves 35.0s, 35% of the build."), True)
+    _eq("several named: their times alone add up", _fired(ctx, "parallelism-bottleneck", run(w = two))[0][1].endswith("That saves up to 34.4s, 34% of the build."), True)
 
     small = window(31.0)
     large = {"start_ms": 30000, "ms": 40000, "mean_actions": 1.0, "est_gain_pct": 60.0, "actions": [_act("TestRunner", "//b:big", 30000, 40000, 30000, 40000, alone = 40000)]}
-    _eq("of two stretches, the one that saves most", _fired(ctx, "parallelism-bottleneck", dict(run(), parallelism = _par(8, 0, windows = [small, large])))[0][0], "For 40.0s the build ran 1.0 of 8 jobs at once")
+    _eq("of two stretches, the one that saves most", _fired(ctx, "parallelism-bottleneck", dict(run(), parallelism = _par(64, 0, windows = [small, large])))[0][0], "For 40.0s the build ran 1.0 of 64 jobs at once")
 
     for why, facts in [
         ("failed or timed out", _facts(exit_code = 3, failed = ["//a:t"])),
@@ -287,6 +287,9 @@ def _test_parallelism_bottleneck(ctx):
         ("every test exclusive", _facts(options = {"test_strategy": "exclusive"})),
     ]:
         _eq("a test " + why + ": silent", _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), facts), [])
+    _eq("its time alone unknown: silent", _fired(ctx, "parallelism-bottleneck", run(w = dict(window(40.0), actions = [dict(a, alone_ms = None) for a in window(40.0)["actions"]]))), [])
+    sharded = _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(sharded = {"//a:t": 4}))[0][1]
+    _eq("a test already sharded: more shards, or balanced ones", sharded, "From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s) (4 shards). Give the sharded test more shards, or balance the work between them. That saves up to 30.5s, 31% of the build.")
     _eq("another test exclusive: this one named", len(_fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(exclusive = ["//b:other"]))), 1)
     _eq("one test asked for alone, and its run all it waited on: silent", _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(asked = ["//a:t"])), [])
     _eq("that test among others asked for: named", len(_fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(asked = ["//a:t", "//b:u"]))), 1)
@@ -296,10 +299,10 @@ def _test_parallelism_bottleneck(ctx):
     for mnemonic in ["CcConfigureMakeRule", "CargoBuildScriptRun", "CppLink", "GoLink", "ObjcLink"]:
         _eq(mnemonic + " alone: silent", _fired(ctx, "parallelism-bottleneck", run(w = window(40.0, label = "//x:y", mnemonic = mnemonic))), [])
     mixed = {"start_ms": 74000, "ms": 60000, "mean_actions": 1.0, "est_gain_pct": 40.0, "actions": [
-        _act("Javac", "//j:lib", 74000, 60000, 74000, 60000, alone = 30000),
+        _act("Javac", "//j:lib", 74000, 60000, 74000, 60000, alone = 31000),
         _act("CppLink", "//c:bin", 74000, 30000, 74000, 60000),
     ]}
-    _eq("beside a link: only the other named, saving its time alone", _fired(ctx, "parallelism-bottleneck", run(w = mixed))[0][1], "From 1m14s to 1m40s it waited on Javac //j:lib (1m00s). Split that target into smaller ones, so more can run at once. At best that saves 30.0s, 30% of the build.")
+    _eq("beside a link: only the other named, saving its time alone", _fired(ctx, "parallelism-bottleneck", run(w = mixed))[0][1], "From 1m14s to 1m40s it waited on Javac //j:lib (1m00s). Split that target into smaller ones, so more can run at once. That saves up to 30.5s, 31% of the build.")
     rule = _RULES["parallelism-bottleneck"]
     mine = window(40.0, label = "//tools:big", mnemonic = "MyForeignBuild")
     t, _ = rule_thresholds(rule, {rule.id: {"unsplittable_mnemonics": ["MyForeignBuild"]}})
@@ -308,7 +311,7 @@ def _test_parallelism_bottleneck(ctx):
     emit_profile_rule_tips(ctx, rule, bazel.profile.Summary.from_dict(dict(run(w = mine), complete = True)), _facts(), "1", t)
     _eq("and is left out", tips._inspect_for_test(ctx), [])
     other = _fired(ctx, "parallelism-bottleneck", run(w = window(40.0, label = "//:slow", mnemonic = "Genrule")))
-    _eq("anything else: split the target", other[0][1], "From 1m14s to 1m40s it waited on Genrule //:slow (32.0s). Split that target into smaller ones, so more can run at once. At best that saves 31.0s, 31% of the build.")
+    _eq("anything else: split the target", other[0][1], "From 1m14s to 1m40s it waited on Genrule //:slow (32.0s). Split that target into smaller ones, so more can run at once. That saves up to 30.5s, 31% of the build.")
 
 def _test_both_tips_on_their_own_conditions(ctx):
     """A build that waited for jobs, then for one long test, gets both
@@ -333,15 +336,28 @@ def _test_heap_pressure(ctx):
     _eq("no -Xmx set: no share to judge", _fired(ctx, "heap-pressure", gc(0, 0), _facts(heap_peak_mb = 99999.0)), [])
 
 def _test_sandbox_overhead(ctx):
-    by = [{"mnemonic": "TestRunner", "actions": 30, "ms": 40000}, {"mnemonic": "Javac", "actions": 10, "ms": 15000}, {"mnemonic": "CppCompile", "actions": 10, "ms": 5000}]
-    sb = lambda setup, run, by = by, wall = 100000: {"wall_ms": wall, "sandbox": {"actions": 50, "setup_ms": setup, "run_ms": run, "overhead_ratio": setup / run, "mnemonics": by}, "mnemonics": [{"mnemonic": "CppCompile", "count": 40, "ms": 999999}]}
-    got = _edges(ctx, "sandbox-overhead", sb(60000, 240000), [sb(59999, 200000), sb(60000, 240100), sb(60000, 240000, wall = 59999)])
-    _eq("its text: ranked by sandbox time, never a test unsandboxed", got, [(
-        "Sandboxing took 25% as long as the actions' own processes",
-        "Setting up and removing the sandboxes of 50 actions took 1m00s, against 4m00s in their processes, both added up across actions; most went to TestRunner (40.0s, 30 actions), Javac (15.0s, 10 actions), CppCompile (5.0s, 10 actions). Run a mnemonic you trust without the sandbox (`--strategy=Javac=local`), or in persistent workers where its rules support them.",
+    test = {"mnemonic": "TestRunner", "actions": 30, "ms": 60000, "run_ms": 100000}
+    javac = lambda ms = 45000, run = 60000: {"mnemonic": "Javac", "actions": 10, "ms": ms, "run_ms": run}
+    cc = {"mnemonic": "CppCompile", "actions": 1, "ms": 15000, "run_ms": 40000}
+    sb = lambda by, wall = 100000: {"wall_ms": wall, "sandbox": {"actions": 41, "setup_ms": _sum_ms(by), "run_ms": _sum_ms(by, "run_ms"), "overhead_ratio": 0.5, "mnemonics": by}}
+    got = _edges(ctx, "sandbox-overhead", sb([test, javac(), cc]), [
+        sb([test, javac(ms = 44999), cc]),
+        sb([test, javac(run = 200001), cc]),
+        sb([test, javac(), cc], wall = 59999),
+    ])
+    _eq("its text: judged without the tests', ranked by sandbox time", got, [(
+        "Sandboxing took 60% as long as the actions' own processes",
+        "Setting up and removing the sandboxes of 11 actions other than tests took 1m00s, against 1m40s in their processes, both added up across actions; most went to Javac (45.0s, 10 actions), CppCompile (15.0s, 1 action). Run a mnemonic you trust without the sandbox (`--strategy=Javac=local`), or in persistent workers where its rules support them.",
     )])
-    _eq("more than the processes: times", _fired(ctx, "sandbox-overhead", sb(92000, 10000))[0][0], "Sandboxing took 9.2 times as long as the actions' own processes")
-    _eq("tests alone costly: no advice fits, silent", _fired(ctx, "sandbox-overhead", sb(60000, 240000, by = by[:1])), [])
+    _eq("more than the processes: times", _fired(ctx, "sandbox-overhead", sb([javac(ms = 92000, run = 10000)]))[0][0], "Sandboxing took 9.2 times as long as the actions' own processes")
+    _eq("tests nearly all of it: silent", _fired(ctx, "sandbox-overhead", sb([dict(test, ms = 59000), {"mnemonic": "Genrule", "actions": 1, "ms": 1000, "run_ms": 1000}])), [])
+    _eq("tests alone costly: silent", _fired(ctx, "sandbox-overhead", sb([dict(test, ms = 200000)])), [])
+
+def _sum_ms(by: list, key = "ms") -> int:
+    total = 0
+    for m in by:
+        total += m[key]
+    return total
 
 def _test_remote_download_heavy(ctx):
     dl = lambda ms, rest: {"wall_ms": 100000, "time": {"download_ms": ms, "remote_execute_ms": rest}}
@@ -447,6 +463,7 @@ def _test_slower_than_usual(_ctx):
     _eq("short of the share", slower_than_usual(delta(30000), {"critical_path": {"ms": 150001}, "actions": 1000}, 1000, "x", t), None)
     _eq("a much larger build: not compared", slower_than_usual(delta(30000), base, 1251, "x", t), None)
     _eq("a much smaller one: not compared", slower_than_usual(delta(30000), base, 749, "x", t), None)
+    _eq("the command to see it, by short IDs", (compare_command("0123456789ab", "fedcba987654"), compare_command("0123456789ab", ""), compare_command("", "x")), ("aspect history info 01234567 --compare=fedcba98", "aspect history info 01234567 --compare", ""))
     _eq("no critical path to compare", slower_than_usual({"critical_path_ms": None}, base, 1000, "x", t), None)
 
 def _fires_on(ctx, d: dict, build, thresholds = {}) -> list:

@@ -209,16 +209,18 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         held = [
             a
             for a in actions
-            if _in_workspace(a) and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and
+            if _in_workspace(a) and a.get("alone_ms") != None and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and
                a.get("mnemonic") not in t["unsplittable_mnemonics"] and not (a.get("mnemonic") == "TestRunner" and not _shardable(build, a.get("label")))
         ]
         if not held or _asked_alone(build, held):
             continue
 
         # The tip names three at most; splitting them saves the time each
-        # ran with no other action beside it.
+        # ran with no other action beside it, less what its pieces still
+        # take on the build's jobs: a `1 / capacity` share at best.
         named = held[:3]
-        saving = min(int(w["est_gain_pct"] * wall / 100), _sum([a.get("alone_ms") or 0 for a in named]))
+        alone = _sum([a["alone_ms"] for a in named])
+        saving = min(int(w["est_gain_pct"] * wall / 100), alone * (p["capacity"] - 1) // max(p["capacity"], 1))
         if saving < t["min_saving_ms"]:
             continue
         if best == None or saving > best[2]:
@@ -234,7 +236,8 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         "capacity": p["capacity"],
         "saving": duration(saving),
         "gain": _pct(saving / wall),
-        "tests": [_action(a) for a in held if a.get("mnemonic") == "TestRunner"],
+        "tests": [_action(a) for a in held if a.get("mnemonic") == "TestRunner" and a.get("label") not in build.sharded_tests],
+        "sharded": ["%s (%s)" % (_action(a), _plural(build.sharded_tests[a["label"]], "shard")) for a in held if a.get("mnemonic") == "TestRunner" and a.get("label") in build.sharded_tests],
         "others": [_action(a) for a in held if a.get("mnemonic") != "TestRunner"],
     }
 
@@ -244,10 +247,11 @@ _PARALLELISM_BOTTLENECK = tip_rule(
     severity = TIP_SUGGESTION,
     title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} jobs at once",
     body = (
-        "From {{ start }} to {{ end }} it waited on {{ (tests + others) | join(', ') }}. " +
+        "From {{ start }} to {{ end }} it waited on {{ (tests + sharded + others) | join(', ') }}. " +
         "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, if {{ 'its' if tests | length == 1 else 'their' }} test runner supports sharding, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
+        "{% if sharded %}Give {{ 'the sharded test' if sharded | length == 1 else 'the sharded tests' }} more shards, or balance the work between them. {% endif %}" +
         "{% if others %}Split {{ 'that target' if others | length == 1 else 'those targets' }} into smaller ones, so more can run at once. {% endif %}" +
-        "At best that saves {{ saving }}, {{ gain }} of the build."
+        "That saves up to {{ saving }}, {{ gain }} of the build."
     ),
     thresholds = {
         # The shortest build judged.
@@ -347,27 +351,36 @@ _HEAP_PRESSURE = tip_rule(
 # keeps it from reading what it did not declare.
 _KEEP_SANDBOXED = ["TestRunner"]
 
+def _plural(n: int, word: str) -> str:
+    """`1 action`, `1,944 actions`."""
+    return "%s %s%s" % (term_text.thousands(n), word, "" if n == 1 else "s")
+
 def _sandbox_overhead(_ctx, summary, _build, t):
     s = summary.to_dict()
     sb = s.get("sandbox")
-    if not sb or sb.get("overhead_ratio") == None:
+    if not sb or (s.get("wall_ms") or 0) < t["min_wall_ms"]:
         return None
-    overhead = (sb.get("setup_ms") or 0) + (sb.get("copy_ms") or 0) + (sb.get("delete_ms") or 0)
-    if sb["overhead_ratio"] < t["min_overhead_ratio"] or overhead < t["min_overhead_ms"] or (s.get("wall_ms") or 0) < t["min_wall_ms"]:
+
+    # Judged without the tests', which keep their sandbox whatever it
+    # costs: only the rest's could be saved.
+    tests = [m for m in sb.get("mnemonics") or [] if m["mnemonic"] in _KEEP_SANDBOXED]
+    others = [m for m in sb.get("mnemonics") or [] if m["mnemonic"] not in _KEEP_SANDBOXED]
+    if not others:
         return None
-    ratio = sb["overhead_ratio"]
-    costliest = (sb.get("mnemonics") or [])[:3]
-    trusted = [m["mnemonic"] for m in costliest if m["mnemonic"] not in _KEEP_SANDBOXED]
-    if not trusted:
-        # A test's sandbox stays, and a test runs in no persistent worker.
+    overhead = (sb.get("setup_ms") or 0) + (sb.get("copy_ms") or 0) + (sb.get("delete_ms") or 0) - _sum([m["ms"] for m in tests])
+    run = (sb.get("run_ms") or 0) - _sum([m.get("run_ms") or 0 for m in tests])
+    if overhead < t["min_overhead_ms"] or run <= 0 or overhead < t["min_overhead_ratio"] * run:
         return None
+    ratio = overhead / run
+    costliest = others[:3]
     return {
         "overhead": duration(overhead),
         "ratio": ("%s as long as" % _pct(ratio)) if ratio < 1 else ("%s times as long as" % _tenths(ratio)),
-        "run": duration(sb.get("run_ms") or 0),
-        "actions": term_text.thousands(sb.get("actions") or 0),
-        "mnemonics": ["%s (%s, %s actions)" % (m["mnemonic"], duration(m["ms"]), term_text.thousands(m["actions"])) for m in costliest],
-        "top": trusted[0],
+        "run": duration(run),
+        "actions": _plural((sb.get("actions") or 0) - _sum([m["actions"] for m in tests]), "action"),
+        "tests": bool(tests),
+        "mnemonics": ["%s (%s, %s)" % (m["mnemonic"], duration(m["ms"]), _plural(m["actions"], "action")) for m in costliest],
+        "top": costliest[0]["mnemonic"],
     }
 
 _SANDBOX_OVERHEAD = tip_rule(
@@ -376,15 +389,17 @@ _SANDBOX_OVERHEAD = tip_rule(
     severity = TIP_SUGGESTION,
     title = "Sandboxing took {{ ratio }} the actions' own processes",
     body = (
-        "Setting up and removing the sandboxes of {{ actions }} actions took {{ overhead }}, against {{ run }} in their processes, both added up across actions" +
-        "{% if mnemonics %}; most went to {{ mnemonics | join(', ') }}{% endif %}. " +
+        "Setting up and removing the sandboxes of {{ actions }}{% if tests %} other than tests{% endif %} took {{ overhead }}, against {{ run }} in their processes, both added up across actions" +
+        "; most went to {{ mnemonics | join(', ') }}. " +
         "Run a mnemonic you trust without the sandbox (`--strategy={{ top }}=local`), or in persistent workers where its rules support them."
     ),
     thresholds = {
         # The least share of the actions' process time spent on their
-        # sandboxes: setup, copying outputs and deleting them.
+        # sandboxes (setup, copying outputs and deleting them), tests' left
+        # out of both.
         "min_overhead_ratio": 0.25,
-        # The least time spent on them, added up across actions.
+        # The least time spent on them, added up across actions, tests'
+        # left out.
         "min_overhead_ms": 60000,
         # The shortest build judged: a short one has little to win.
         "min_wall_ms": 60000,
@@ -707,7 +722,14 @@ _MINOR_PHASES = {
     "Complete build": "finish",
 }
 
-def _unusual_phase(_ctx, summary, _build, t):
+def _run_id(history) -> str:
+    """The running task's ID in `history` (`ctx.std.history`), empty when
+    it keeps no record of it."""
+    entry = history.entry()
+    record = history.get(entry.rpartition("/")[2]) if entry else None
+    return ((record or {}).get("task") or {}).get("id") or ""
+
+def _unusual_phase(ctx, summary, _build, t):
     s = summary.to_dict()
     wall = s.get("wall_ms") or 0
     if wall < t["min_wall_ms"]:
@@ -718,6 +740,10 @@ def _unusual_phase(_ctx, summary, _build, t):
         ms = p.get("ms") or 0
         if name and ms >= t["min_phase_ms"] and ms > t["max_phase_share"] * wall:
             out.append({"phase": name, "took": duration(ms), "wall": duration(wall)})
+    if out:
+        run = _run_id(ctx.std.history)[:8]
+        for d in out:
+            d["run"] = run
     return out
 
 _UNUSUAL_PHASE = tip_rule(
@@ -727,7 +753,7 @@ _UNUSUAL_PHASE = tip_rule(
     title = "The {{ phase }} phase took {{ took }} of the build's {{ wall }}",
     body = (
         "{% if phase == 'launch' %}A slow launch most often means Bazel started a new server, without the caches of the last one: give every command, script and IDE the same startup flags, so they share one." +
-        "{% else %}It usually takes a sliver of the build. Open this build's profile, in its folder of the task history (`aspect history info`), in https://ui.perfetto.dev to see what it did.{% endif %}"
+        "{% else %}It usually takes a sliver of the build. Open this build's profile (`command.profile.gz`, in its folder of the task history{% if run %}, which `aspect history info {{ run }}` names{% endif %}) in https://ui.perfetto.dev to see what it did.{% endif %}"
     ),
     group_by = ["phase"],
     thresholds = {
@@ -771,6 +797,14 @@ def slower_than_usual(delta: dict, baseline: dict, actions, against: str, t: dic
         "step": step,
     }
 
+def compare_command(run_id: str, baseline_id: str) -> str:
+    """The command that compares the run `run_id` with the run
+    `baseline_id`, each by its short ID as `aspect history list` shows it;
+    empty without the run's."""
+    if not run_id:
+        return ""
+    return "aspect history info %s --compare%s" % (run_id[:8], ("=" + baseline_id[:8]) if baseline_id else "")
+
 def _slower_than_usual(ctx, summary, _build, t):
     cp = summary.critical_path
     if cp == None or cp.ms < t["min_growth_ms"]:
@@ -778,14 +812,17 @@ def _slower_than_usual(ctx, summary, _build, t):
     found = profile_compare.against_baseline(ctx.std.history)
     if found == None:
         return None
-    return slower_than_usual(found.delta, found.baseline, summary.actions, profile_compare.reference(found.record, found.commit), t)
+    out = slower_than_usual(found.delta, found.baseline, summary.actions, profile_compare.reference(found.record, found.commit), t)
+    if out != None:
+        out["command"] = compare_command(found.run_id, (found.record.get("task") or {}).get("id") or "")
+    return out
 
 _SLOWER_THAN_USUAL = tip_rule(
     id = "slower-than-usual",
     when = on_profile(_slower_than_usual),
     severity = TIP_NOTE,
     title = "The critical path took {{ grew }} longer than on {{ against }}",
-    body = "It took {{ now }} against {{ before }}{% if step %}; {{ step }} grew most{% endif %}. `aspect history info --compare` shows what else changed.",
+    body = "It took {{ now }} against {{ before }}{% if step %}; {{ step }} grew most{% endif %}.{% if command %} `{{ command }}` shows what else changed.{% endif %}",
     thresholds = {
         # The least growth of the critical path, as a share of the
         # baseline's...
