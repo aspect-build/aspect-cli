@@ -183,7 +183,7 @@ impl Store for CloudStore {
                 Err(e) => Err(e),
             };
             if let Err(e) = written {
-                let _ = writer.abort().await;
+                let _ = tokio::time::timeout(REQUEST_TIMEOUT, writer.abort()).await;
                 return Err(Error::storage(key, e));
             }
         }
