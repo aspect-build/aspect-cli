@@ -154,20 +154,25 @@ pub fn recover(output_base: &Path) -> RecoveryOutcome {
     }
 }
 
-/// Extract `--output_base=<path>` from the passed startup flags without
-/// invoking bazel: the last one, as Bazel takes it. Returns `None` when no
-/// `--output_base` flag is present or the last one's value is empty.
+/// Extract the output base from the passed startup flags without invoking
+/// bazel: the last `--output_base=<path>` or `--output_base <path>`, as Bazel
+/// takes it. Returns `None` when no `--output_base` flag is present or the
+/// last one's value is empty.
 ///
 /// Shared with the health-check probe. Both read it off the startup flags
 /// rather than asking bazel, so recovery doesn't depend on a wedged bazel
 /// server to resolve its own output_base.
 pub fn output_base_from_flags(startup_flags: &[String]) -> Option<PathBuf> {
-    startup_flags
-        .iter()
-        .rev()
-        .find_map(|flag| flag.strip_prefix("--output_base="))
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    let mut last = None;
+    let mut flags = startup_flags.iter();
+    while let Some(flag) = flags.next() {
+        if let Some(value) = flag.strip_prefix("--output_base=") {
+            last = Some(value);
+        } else if flag == "--output_base" {
+            last = flags.next().map(String::as_str);
+        }
+    }
+    last.filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -299,6 +304,24 @@ mod tests {
         assert_eq!(
             output_base_from_flags(&flags),
             Some(PathBuf::from("/from-task"))
+        );
+    }
+
+    #[test]
+    fn output_base_from_flags_reads_a_separate_value() {
+        let flags: Vec<String> = ["--output_base=/from-rc", "--output_base", "/from-task"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            output_base_from_flags(&flags),
+            Some(PathBuf::from("/from-task"))
+        );
+        let flags: Vec<String> = ["--output_base", "/from-task", "--output_base=/later"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            output_base_from_flags(&flags),
+            Some(PathBuf::from("/later"))
         );
     }
 
