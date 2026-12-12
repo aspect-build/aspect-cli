@@ -34,7 +34,7 @@ def _http_target(url: str) -> tuple | None:
     else:
         colon = authority.find(":")
         hostname, port = (authority, "") if colon < 0 else (authority[:colon], authority[colon:])
-    if not hostname or (port and not port[1:].isdigit()):
+    if not hostname or (port and not (port[1:].isdigit() and int(port[1:]) > 0 and int(port[1:]) < 65536)):
         return None
     return hostname + (port or ":80"), authority, target
 
@@ -107,8 +107,14 @@ def _command(ctx: TaskContext, check, cwd: str) -> tuple:
         return False, _not_found(check.command[0])
 
     # In its own process group, so that stopping it on a timeout stops what
-    # it started too.
-    child = ctx.std.process.command(program).args(check.command[1:]).current_dir(cwd).process_group(0).stdin("null").stdout("null").stderr("null").spawn()
+    # it started too. A program found can still fail to execute (a bad `#!`
+    # line), which fails the check rather than the run.
+    # A failed spawn raises an untyped error: only `spawn` is inside the
+    # catch, so nothing else is caught with it.
+    command = ctx.std.process.command(program).args(check.command[1:]).current_dir(cwd).process_group(0).stdin("null").stdout("null").stderr("null")
+    err, child = catch(command.spawn)
+    if err != None:
+        return False, "`%s` could not start: %s" % (check.command[0], err.message)
     for _ in range(check.timeout_ms // _COMMAND_POLL_MS + 1):
         if ctx.cancellation.root.cancelled:
             break

@@ -122,6 +122,18 @@ def _test_expected_start_quiets_failed_checks(_ctx):
     clock.tick(1.0)
     _eq("reported after it", [(e.kind, e.detail) for e in start.advance(checks.check)], [("waiting", "refused")])
 
+def _test_waiting_is_reported_once_per_reason(_ctx):
+    clock = _clock()
+    start = runset_start.new([run_command("db", ["db"], ready = tcp_ready(1, expected_start_ms = 0))], clock.now)
+    start.advance(_no_checks)
+    start.started("db")
+    checks = _checks({"db": [(False, "refused"), (False, "refused"), (False, "reset"), (False, "reset")]})
+    details = []
+    for _ in range(4):
+        clock.tick(0.2)
+        details.extend([e.detail for e in start.advance(checks.check) if e.kind == "waiting"])
+    _eq("one line per reason", details, ["refused", "reset"])
+
 def _test_check_times_out(_ctx):
     clock = _clock()
     start = runset_start.new([
@@ -195,6 +207,8 @@ def _test_http_target(_ctx):
     _eq("no host", readiness.http_target("http://"), None)
     _eq("an empty port", readiness.http_target("http://h:/"), None)
     _eq("a port that is not a number", readiness.http_target("http://h:x/"), None)
+    _eq("port 0", readiness.http_target("http://h:0/"), None)
+    _eq("a port past 65535", readiness.http_target("http://h:65536/"), None)
 
 def _test_status_code(_ctx):
     _eq("200", readiness.status_code(bytes("HTTP/1.1 200 OK\r\n")), 200)
@@ -220,6 +234,12 @@ def _test_program(ctx):
     _eq("a file without the execute bit", readiness.program(ctx.std, plain, "/"), None)
     ok, detail = readiness.probe(ctx, command_ready(["no-such-program-for-aspect-run"]), "/")
     _eq("a check whose program is missing", (ok, detail), (False, "`no-such-program-for-aspect-run` is not an executable on PATH"))
+    bad = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/bad.sh"
+    ctx.std.fs.write(bad, "#!/no/such/interpreter\n")
+    ctx.std.process.command("chmod").args(["+x", bad]).spawn().wait()
+    ok, detail = readiness.probe(ctx, command_ready([bad]), "/")
+    _eq("a check that cannot start fails", ok, False)
+    _eq("and says why", detail.startswith("`%s` could not start: " % bad), True)
 
 def _test_tcp_check(ctx):
     listener = ctx.std.net.tcp.listen("127.0.0.1:0")
@@ -236,6 +256,7 @@ _UNIT_TESTS = [
     _test_trait_default,
     _test_starts_in_order,
     _test_expected_start_quiets_failed_checks,
+    _test_waiting_is_reported_once_per_reason,
     _test_check_times_out,
     _test_watch_keeps_checking_after_a_timeout,
     _test_exits_before_ready,

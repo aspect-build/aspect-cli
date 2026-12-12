@@ -170,21 +170,34 @@ def _build_targets(members: list) -> list[str]:
             targets.append(member.target)
     return targets
 
-def _spawn_command(ctx: TaskContext, member, root: str, stdin = None) -> std.process.Child:
+def _spawn_command(ctx: TaskContext, member, root: str, stdin = None) -> tuple:
     """Spawn the command member `member` from `root`, set up as
-    `watch_supervisor.watched_command` sets up a watched target."""
-    command = ctx.std.process.command(readiness.program(ctx.std, member.command[0], root)).args(member.command[1:]).current_dir(root)
+    `watch_supervisor.watched_command` sets up a watched target. Returns
+    `(child, None)`, or `(None, why)` when it could not start: a program
+    found before the build can still fail to execute (a bad `#!` line) or
+    be gone by now."""
+    program = readiness.program(ctx.std, member.command[0], root)
+    if program == None:
+        return None, readiness.not_found(member.command[0])
+    command = ctx.std.process.command(program).args(member.command[1:]).current_dir(root)
     for key, value in member.env.items():
         command = command.env(key, value)
-    return watch_supervisor.watched_command(command, stdin).spawn()
 
-def _enter_run_phase(ph, label: str) -> None:
-    """Mark the watch's run phase as begun, naming the whole run."""
+    # A failed spawn raises an untyped error: only `spawn` is inside the
+    # catch, so nothing else is caught with it.
+    err, child = catch(watch_supervisor.watched_command(command, stdin).spawn)
+    if err != None:
+        return None, err.message
+    return child, None
+
+def _enter_run_phase(ph, label: str, name: str) -> None:
+    """Mark the watch's run phase as begun as the member `name` starts: the
+    progress line names the whole run (`label`), the stream line `name`."""
     ph.update(
         "running",
         phases.ProgressStyles(
             body = "Running %s (watching for changes)..." % label,
-            stream = "Running %s" % label,
+            stream = "Running %s" % name,
         ),
         kind = "bazel_results",
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
@@ -214,14 +227,16 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd
 
 def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str | None, start) -> struct:
     """One target member of a watch: its change detector, the source tracker
-    its protocol candidates mirror the workspace into, its supervisor, and
-    `current`, boxed, the target as the last successful build left it (None
-    after a failed one). The supervisor starts it only once `start`, the
-    run's `runset_start` scheduler, has released it, and tells `start` each
-    time it does."""
+    its protocol candidates mirror the workspace into, its supervisor,
+    `current`, boxed, the target as the last build resolved it (None when
+    it left nothing to run), and `built`, boxed, whether that build
+    succeeded. The supervisor starts it only once `start`, the run's
+    `runset_start` scheduler, has released it, and tells `start` each time
+    it does."""
     detector = changedetector.new(ctx, member.target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     current = [None]
+    built = [False]
 
     def spawn(environment, stdin):
         if not start.released(member.name):
@@ -239,6 +254,7 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
         name = member.name,
     )
     return struct(
+        built = built,
         current = current,
         detector = detector,
         member = member,
@@ -255,6 +271,9 @@ def _stop_children(children) -> None:
         child.cancellation.cancel()
     for child in running:
         child.wait()
+
+# How a `--watch` error about a command member ends.
+_COMMAND_NOT_RESTARTED = "a command is not restarted under --watch, so what waits for it starts only when `aspect run` is run again."
 
 def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str | None, rc, hook_flags: list, announce_version: bool, announce_command: bool, distinct_targets: bool):
     """Start `members` in the order their `after` lists give, and rebuild
@@ -313,6 +332,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
         for w in watched:
             resolved = build_result.resolved[w.member.target]
             w.current[0] = resolved.runnable
+            w.built[0] = build_result.status.success
             if build_result.status.success and resolved.runnable != None:
                 w.detector.capture_baseline(resolved.runnable, report = build_result.report)
             else:
@@ -327,14 +347,18 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
 
     def begin(name):
         """Start the member `name`, which `start` has released. A target
-        member the last build left nothing to run for starts after the next
-        successful build instead."""
+        member whose last build failed or left nothing to run starts after
+        the next successful build instead, as the supervisor starts it."""
         w = watched_by_name.get(name)
         if w == None:
-            _enter_run_phase(ph, label)
-            commands[name] = _spawn_command(ctx, by_name[name], root)
+            _enter_run_phase(ph, label, name)
+            child, why = _spawn_command(ctx, by_name[name], root)
+            if child == None:
+                error(ctx.std, "%s could not start: %s; %s" % (name, why, _COMMAND_NOT_RESTARTED))
+                return
+            commands[name] = child
             start.started(name)
-        elif w.current[0] != None:
+        elif w.built[0] and w.current[0] != None:
             w.supervisor.restart()
 
     def handle(events):
@@ -349,10 +373,12 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
                 _progress(ph, "%s is ready; watching for changes..." % event.member)
             elif event.kind == "waiting":
                 _progress(ph, "Waiting for %s: %s" % (event.member, event.detail))
+            elif not any([event.member in m.after for m in members]):
+                error(ctx.std, "%s %s." % (event.member, event.detail))
             elif event.member in watched_by_name:
                 error(ctx.std, "%s %s; what waits for it starts once a rebuild restarts it and it is ready." % (event.member, event.detail))
             else:
-                error(ctx.std, "%s %s; a command is not restarted under --watch, so what waits for it starts only when `aspect run` is run again." % (event.member, event.detail))
+                error(ctx.std, "%s %s; %s" % (event.member, event.detail, _COMMAND_NOT_RESTARTED))
 
     def exited(name, code):
         message = "%s exited with code %d" % (name, code)
@@ -429,6 +455,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
             w = watched[index]
             resolved = build_result.resolved[w.member.target]
             w.current[0] = resolved.runnable
+            w.built[0] = build_status.success
 
             # The child may have exited or a protocol client may have
             # connected during the synchronous rebuild. Establish a sources
@@ -586,8 +613,10 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
     exited left running in its process group keeps running then, as
     `bazel run` leaves it.
 
-    Returns `struct(code, text)` for the first failure, or for Ctrl-C, None
-    when every member exited 0."""
+    Returns `struct(code, text)` for the first failure, or for Ctrl-C
+    (`ctx.cancellation.exit_code`) when no member failed before it, None
+    when every member exited 0. A member that cannot be spawned is a
+    failure."""
     by_name = {m.name: m for m in members}
     start = runset_start.new(members, monotonic)
     root = ctx.std.env.bazel_root_dir()
@@ -601,7 +630,8 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
     ctx.defer(stop_running)
 
     def fail_with(code, text):
-        if failure[0] == None:
+        # After Ctrl-C, members exit because they were stopped.
+        if failure[0] == None and not ctx.cancellation.root.cancelled:
             failure[0] = struct(code = code, text = text)
 
     def begin(name):
@@ -610,7 +640,11 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
             command = resolved[member.target].runnable.command(args = member.args, env = member.env, cwd = spawn_cwd)
             children[name] = watch_supervisor.watched_command(command).spawn()
         else:
-            children[name] = _spawn_command(ctx, member, root)
+            child, why = _spawn_command(ctx, member, root)
+            if child == None:
+                fail_with(1, "%s could not start: %s" % (name, why))
+                return
+            children[name] = child
         start.started(name)
 
     def handle(events):
@@ -640,7 +674,7 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
             codes[name] = code
             handle(start.exited(name, code))
             if code != 0:
-                fail_with(code, "%s exited %d" % (name, code))
+                fail_with(code, "%s exited with code %d" % (name, code))
         if failure[0] == None and not ctx.cancellation.root.cancelled:
             handle(start.advance(lambda m: readiness.probe(ctx, m.ready, root)))
         running = [child for name, child in children.items() if name not in codes]
@@ -649,8 +683,8 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
                 child.cancellation.cancel()
         if not running:
             break
-    if ctx.cancellation.root.cancelled:
-        return struct(code = failure[0].code if failure[0] != None else 130, text = "Cancelled")
+    if failure[0] == None and ctx.cancellation.root.cancelled:
+        return struct(code = ctx.cancellation.exit_code, text = "Cancelled")
     return failure[0]
 
 def _run_impl(ctx: TaskContext) -> int | TaskConclusion:

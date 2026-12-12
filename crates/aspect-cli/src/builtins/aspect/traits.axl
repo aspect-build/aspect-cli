@@ -36,7 +36,8 @@ files can load the full trait set with a single import:
 Internal modules should load directly from the owning module — this
 facade is purely a user-facing convenience. The tip authoring API
 (`TipsTrait`, `tip_suggestion` records, severities, surfaces, …) lives
-in its own facade: `@aspect//tips.axl`.
+in its own facade: `@aspect//tips.axl`, and so do runsets (`RunTrait` and
+the `runset` constructors): `@aspect//runset.axl`.
 
 Note (internal): artifact URLs are not exposed via a trait. Built-in
 code uses the `artifacts` struct (owned by the `ArtifactUpload` feature)

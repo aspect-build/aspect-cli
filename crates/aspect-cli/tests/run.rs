@@ -822,7 +822,7 @@ fn run_stops_the_other_targets_when_one_fails() {
         .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"));
     let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
     assert_eq!(status.code(), Some(3), "{stderr}");
-    assert!(stderr.contains("//:t exited 3"), "{stderr}");
+    assert!(stderr.contains("//:t exited with code 3"), "{stderr}");
     let runs = ws.runs();
     let u = runs.iter().find(|run| run["name"] == "u").expect("u ran");
     assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
@@ -1179,7 +1179,9 @@ fn run_waits_for_an_http_member_to_answer() {
         "{}",
         session.cli.stderr
     );
-    let (_status, stderr, ws) = session.interrupt();
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled"), "{stderr}");
     let web = std::fs::read_to_string(ws.state().join("runs.log.web")).expect("web ran");
     assert!(!is_running(web.trim()), "web was stopped: {stderr}");
 }
@@ -1326,4 +1328,69 @@ fn run_refuses_a_runset_whose_command_is_not_executable() {
         "{stderr}"
     );
     assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// Ctrl-C ends a runset with 130 and "Cancelled", even when a member exits
+/// 1 on the signal: it exited because it was stopped.
+#[test]
+fn run_cancelled_runset_ends_with_130_whatever_its_members_exit_with() {
+    let ws = Workspace::new(&format!(
+        "{RECORDING_TARGET}trap 'exit 1' INT TERM\nwhile :; do sleep 0.1; done\n"
+    ))
+    .with_runsets(r#"ctx.traits[RunTrait].runsets["dev"] = runset(run_target("//:t"))"#);
+    let mut session = ws.start(&["run", "dev"]);
+    session.wait_for_runs(1);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled"), "{stderr}");
+}
+
+/// A command member that passes the executable check but cannot start (a
+/// bad `#!` line) ends the runset with exit 1 and says why, rather than a
+/// traceback.
+#[test]
+fn run_stops_a_runset_whose_command_cannot_start() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["tools/bad.sh"]),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    std::fs::create_dir_all(ws.root().join("tools")).expect("tools");
+    ws.write("tools/bad.sh", "#!/no/such/interpreter\n");
+    std::fs::set_permissions(
+        ws.root().join("tools/bad.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("chmod");
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("db could not start: "), "{stderr}");
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Under `--watch`, a failed first build starts nothing, not even the
+/// targets that built; the fix starts them all.
+#[test]
+fn run_watch_starts_nothing_until_a_failed_first_build_is_fixed() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    std::fs::remove_file(ws.root().join("u.sh")).expect("removing u.sh");
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    session.cli.wait_until("the failed build", |stderr| {
+        stderr.contains("Build failed; watching")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let state = session.ws.state();
+    assert!(
+        runs(&state).is_empty(),
+        "nothing ran: {}",
+        session.cli.stderr
+    );
+
+    session.ws.write("u.sh", RECORDING_U);
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
