@@ -1,0 +1,78 @@
+"""Unit tests for where `aspect execlog capture` and `repro` put a fresh
+output base and their log (`execlog_scratch.axl`).
+
+Run with:
+  aspect dev test-execlog-scratch
+"""
+
+load("./execlog_scratch.axl", "execlog_scratch")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+# The startup options the Workflows feature gives a task on a runner
+# (`runner_startup_flags`).
+_RUNNER = [
+    "--nohome_rc",
+    "--nosystem_rc",
+    "--output_user_root=/mnt/ephemeral/bazel/repo/checkout",
+    "--output_base=/mnt/ephemeral/output/repo/checkout",
+]
+
+def _test_the_last_output_base_wins_in_either_spelling(ctx):
+    _eq("none", execlog_scratch.output_base(["--nohome_rc"]), "")
+    _eq("joined", execlog_scratch.output_base(["--output_base=/a"]), "/a")
+    _eq("separate", execlog_scratch.output_base(["--output_base", "/a"]), "/a")
+    _eq("last", execlog_scratch.output_base(["--output_base=/a", "--output_base", "/b", "--output_base=/c"]), "/c")
+    _eq("dangling", execlog_scratch.output_base(["--output_base=/a", "--output_base"]), "/a")
+    _eq("a lookalike", execlog_scratch.output_base(["--output_base_suffix=/a"]), "")
+
+def _test_with_no_output_base_it_goes_in_the_temp_dir(ctx):
+    _eq("bare", execlog_scratch.fresh_spot([]), ("", "aspect-execlog-"))
+    _eq("only a user root", execlog_scratch.fresh_spot(["--output_user_root=/big"]), ("", "aspect-execlog-"))
+
+def _test_on_a_runner_it_goes_beside_the_warm_output_base(ctx):
+    _eq("runner", execlog_scratch.fresh_spot(_RUNNER), ("/mnt/ephemeral/output/repo", "checkout-execlog-"))
+    _eq("trailing slash", execlog_scratch.fresh_spot(["--output_base=/o/base/"]), ("/o", "base-execlog-"))
+    _eq("at the root", execlog_scratch.fresh_spot(["--output_base=/base"]), ("/", "base-execlog-"))
+
+def _test_a_fresh_output_base_is_a_new_empty_sibling(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "execlog-scratch-test-")
+    warm = root + "/output/repo/checkout"
+    a = execlog_scratch.fresh_output_base(ctx.std, ["--output_base=" + warm])
+    b = execlog_scratch.fresh_output_base(ctx.std, ["--output_base=" + warm])
+    _eq("parent made", ctx.std.fs.exists(root + "/output/repo"), True)
+    _eq("beside", a.rpartition("/")[0], root + "/output/repo")
+    _eq("named after it", a.rpartition("/")[2].startswith("checkout-execlog-"), True)
+    _eq("each its own", a != b, True)
+    _eq("empty", ctx.std.fs.read_dir(a), [])
+    _eq("the warm one untouched", ctx.std.fs.exists(warm), False)
+    ctx.std.fs.remove_dir_all(root)
+
+def _test_a_relative_log_is_read_against_the_current_directory(ctx):
+    _eq("bare", execlog_scratch.absolute("/w/sub", "execlog.zstd"), "/w/sub/execlog.zstd")
+    _eq("dot", execlog_scratch.absolute("/w/sub/", "./logs/a.zstd"), "/w/sub/logs/a.zstd")
+    _eq("absolute", execlog_scratch.absolute("/w", "/tmp/a.zstd"), "/tmp/a.zstd")
+
+_UNIT_TESTS = [
+    _test_the_last_output_base_wins_in_either_spelling,
+    _test_with_no_output_base_it_goes_in_the_temp_dir,
+    _test_on_a_runner_it_goes_beside_the_warm_output_base,
+    _test_a_fresh_output_base_is_a_new_empty_sibling,
+    _test_a_relative_log_is_read_against_the_current_directory,
+]
+
+def _test_impl(ctx: TaskContext) -> int:
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("execlog_scratch.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+execlog_scratch_tests = task(
+    summary = "Run the `aspect execlog capture` scratch output base AXL unit tests.",
+    kind = "test-execlog-scratch",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)
