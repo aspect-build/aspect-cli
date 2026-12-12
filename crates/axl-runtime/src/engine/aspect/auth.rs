@@ -3699,7 +3699,7 @@ struct RefreshRoute {
     issuer_kind: IssuerKind,
     /// The token endpoint discovery found in the issuer's document, when the
     /// refresh ran discovery and got one.
-    discovered: Option<String>,
+    discovered_token_endpoint: Option<String>,
 }
 
 impl RefreshRoute {
@@ -3708,8 +3708,8 @@ impl RefreshRoute {
     /// endpoint discovery found, so the next refresh skips discovery.
     fn record(self, refreshed: &mut CredentialsEntry) {
         refreshed.issuer_kind = self.issuer_kind;
-        if self.discovered.is_some() {
-            refreshed.issuer_token_endpoint = self.discovered;
+        if self.discovered_token_endpoint.is_some() {
+            refreshed.issuer_token_endpoint = self.discovered_token_endpoint;
         }
     }
 }
@@ -3744,15 +3744,15 @@ async fn refresh_route(
         return RefreshRoute {
             token_url: token_url.to_owned(),
             issuer_kind: entry.issuer_kind,
-            discovered: None,
+            discovered_token_endpoint: None,
         };
     }
     let endpoints = resolve_oidc_endpoints(client, auth_domain, timeout).await;
-    let discovered = endpoints.discovered.then(|| endpoints.token.clone());
+    let discovered_token_endpoint = endpoints.discovered.then(|| endpoints.token.clone());
     RefreshRoute {
         token_url: recorded.map_or(endpoints.token, str::to_owned),
         issuer_kind: entry.issuer_kind.or(endpoints.issuer_kind),
-        discovered,
+        discovered_token_endpoint,
     }
 }
 
