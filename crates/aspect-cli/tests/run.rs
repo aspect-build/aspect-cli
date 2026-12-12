@@ -632,6 +632,37 @@ fn run_watch_runs_the_target_with_its_new_data_after_an_edit_to_it() {
     assert_eq!(status.code(), Some(0), "{stderr}");
 }
 
+/// A `BazelTrait.rc_flags` hook's flag comes after `extra_flags` in the
+/// first build and in every rebuild.
+#[test]
+fn run_watch_puts_a_hook_flag_last_in_every_build() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let config = std::fs::read_to_string(ws.root().join(".aspect/config.axl")).unwrap();
+    ws.write(
+        ".aspect/config.axl",
+        &format!(
+            "{config}    t.extra_flags.append(\"--jobs=7\")\n    t.rc_flags.append(lambda ctx, rc, command: [\"--jobs=9\"])\n"
+        ),
+    );
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+    session.ws.write("data.txt", "data 2");
+    session.wait_for_runs(2);
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let log = std::fs::read_to_string(ws.state().join("argv.log")).unwrap_or_default();
+    let jobs: Vec<Option<&str>> = log
+        .lines()
+        .filter(|l| l.split_whitespace().any(|a| a == "build"))
+        .map(|l| {
+            l.split_whitespace()
+                .filter_map(|a| a.strip_prefix("--jobs="))
+                .next_back()
+        })
+        .collect();
+    assert_eq!(jobs, [Some("9"), Some("9")], "{log}");
+}
+
 /// A rebuild that fails runs nothing, and the build that fixes it runs the
 /// target again with what changed while the build was broken: an edit to a
 /// data file in its runfiles during the failed rebuilds reaches the fixed

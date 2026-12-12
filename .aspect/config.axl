@@ -135,7 +135,7 @@ buildifier = format.alias(
         # MODULE.bazel, WORKSPACE(.bazel), *.bzl, *.star — so --scope=all skips
         # *.axl, *.MODULE.bazel, Tiltfile, BUCK from include_patterns below;
         # --scope=changed passes them positionally so they're covered.
-        # https://aspect.build/docs/cli/tasks/buildifier#run-it-locally
+        # https://aspect.build/docs/cli/commands/format#format-starlark-with-buildifier
         "formatter_args_for_tree_walk": ["-r", "."],
         # Symlink to the raw Go binary, doesn't cd to $BUILD_WORKING_DIRECTORY,
         # so run in the user's cwd for relative paths to resolve.

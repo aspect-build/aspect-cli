@@ -215,9 +215,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aspect-home"
+version = "0.0.0-dev"
+dependencies = [
+ "dirs",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "aspect-launcher"
 version = "0.0.0-dev"
 dependencies = [
+ "aspect-home",
  "aspect-telemetry",
  "clap",
  "dirs",
@@ -360,6 +370,7 @@ dependencies = [
  "allocative",
  "anyhow",
  "arc-slice",
+ "aspect-home",
  "aspect-telemetry",
  "aspect-theme",
  "axl-proto",

@@ -4,10 +4,11 @@
 //! Both start one `bazel build` and inject only command options: the
 //! `runinfo` aspect (what `bazel run` reads but no provider exposes: the
 //! executable, the expanded `args` attribute, `RunEnvironmentInfo`), its
-//! output group, and `--remote_download_outputs=toplevel` when the rc resolves
-//! to `minimal`, which is the download set Bazel's own RUN mode computes. The
-//! runfiles tree is built from the manifest after the fact ([`super::runfiles`]),
-//! so `--build_runfile_links` is never touched and the analysis cache survives.
+//! output group, and `--remote_download_outputs=toplevel` when the rc and the
+//! call's `flags` resolve to `minimal`, which is the download set Bazel's own
+//! RUN mode computes. The runfiles tree is built from the manifest after the
+//! fact ([`super::runfiles`]), so `--build_runfile_links` is never touched and
+//! the analysis cache survives.
 //!
 //! A tracker thread follows the build's BES stream and settles one slot per
 //! target the moment its default and `aspect_runinfo` output groups, and every
@@ -388,8 +389,9 @@ fn spawn_child(runnable: &bazel::command::run::Runnable, dirs: &Dirs, spec: Spaw
 /// injected flags read that command line as it does.
 const BUILD_COMMAND: &str = "build";
 
-/// The flags both verbs add to the rc-resolved command line, and the
-/// runfiles mode the rc implies; see [`bazel::command::run::prepare_flags`].
+/// The flags both verbs add to the command line (the rc's expansion and the
+/// call's `flags`), and the runfiles mode it implies; see
+/// [`bazel::command::run::prepare_flags`].
 /// Probed on `token`; a stop that ended the probe fails as the stop.
 fn prepare_flags(
     signals: &Arc<Signals>,
@@ -432,35 +434,44 @@ struct Resolved {
     mode: SymlinksMode,
 }
 
-/// Resolve the build's command line: `rc`, the only build input, is the one
-/// given, else the active one from `use_rc`, else none, in which case Bazel
-/// reads its own rc files.
+/// Resolve the build's command line: `rc` is the one given, else the active
+/// one from `use_rc`, else none, in which case Bazel reads its own rc files.
+/// The call's own `flags` follow the rc's expansion, each with the origin its
+/// label in `flag_origins` names, as on `ctx.bazel.build`; a
+/// `(flag, version_condition)` pair is kept only where the rc's Bazel
+/// version, else the running Bazel's, matches it.
 fn resolve<'v>(
     this: values::Value<'v>,
     env: &Env,
     rc: Option<bazel::rc::Bazelrc>,
+    flags: &[Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>],
+    flag_origins: &[String],
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Resolved> {
     super::require_claimed_flags(this)?;
-    let (mut flags, startup_flags, options) = match rc.or_else(|| super::read_active_rc(this)) {
+    super::check_flag_origins(flag_origins, flags.len())?;
+    let rc = rc.or_else(|| super::read_active_rc(this));
+    let (mut cmd, startup_flags, mut options) = match &rc {
         Some(rc) => {
             let (startup, cmd, options) = rc.resolve_with_options(BUILD_COMMAND)?;
-            (
-                cmd,
-                startup,
-                crate::engine::option_origins::OptionOrigins::new(
-                    &options,
-                    false,
-                    &env.history.secret_values(),
-                ),
-            )
+            (cmd, startup, options)
         }
-        None => (
-            vec![],
-            super::read_startup_flags(this)?,
-            crate::engine::option_origins::OptionOrigins::new(&[], true, &[]),
-        ),
+        None => (vec![], super::read_startup_flags(this)?, Vec::new()),
     };
+    let extras = super::resolve_gated_flags(
+        &env.signals,
+        flags,
+        &startup_flags,
+        rc.as_ref().and_then(|rc| rc.version()),
+    )?;
+    options.extend(super::call_options(&extras, flag_origins)?);
+    cmd.extend(extras.into_iter().map(|(_, flag)| flag));
+    let options = crate::engine::option_origins::OptionOrigins::new(
+        &options,
+        rc.is_none(),
+        &env.history.secret_values(),
+    );
+    let mut flags = cmd;
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
     Ok(Resolved {
         flags,
@@ -1032,15 +1043,16 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// Build one target and run it, the way `bazel run` does, without
     /// changing any build option.
     ///
-    /// The build is a plain `bazel build` under `rc`, the only build input.
-    /// It injects command options only: the `runinfo` aspect that captures
-    /// the executable, the `args` attribute and `RunEnvironmentInfo`, and
-    /// `--remote_download_outputs=toplevel` when `rc` resolves to `minimal`,
-    /// the same download set Bazel's run command computes. The runfiles tree
-    /// is built from the manifest afterwards, so `--build_runfile_links` is
-    /// left as the rc has it and the analysis cache survives.
-    /// `--nobuild_runfile_manifests` is refused with `bazel.run.Error`, as
-    /// `bazel run` refuses it: before the build when `rc` shows it, and at
+    /// The build is a plain `bazel build` under `rc`, with `flags` after the
+    /// rc's expansion. It injects command options only: the `runinfo` aspect
+    /// that captures the executable, the `args` attribute and
+    /// `RunEnvironmentInfo`, and `--remote_download_outputs=toplevel` when
+    /// `rc` and `flags` resolve to `minimal`, the same download set Bazel's
+    /// run command computes. The runfiles tree is built from the manifest
+    /// afterwards, so `--build_runfile_links` is left as the rc and `flags`
+    /// have it and the analysis cache survives. `--nobuild_runfile_manifests`
+    /// is refused with `bazel.run.Error`, as `bazel run` refuses it: before
+    /// the build when `rc` or `flags` show it, and at
     /// resolution otherwise, since the aspect reports whether Bazel wrote
     /// the manifest.
     ///
@@ -1085,6 +1097,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `"null"`, or a writable file stream from `ctx.std.fs.create(...)`.
     /// * `rc` - The `Bazelrc` the build runs under; the active one from
     ///   `use_rc` when omitted.
+    /// * `flags`, `flag_origins` - Command flags after the rc's expansion,
+    ///   and where each came from, as on `ctx.bazel.build`.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
     ///   `announce_command` - As on `ctx.bazel.build`. The build's own
     ///   stdout and stderr are left to the CLI, so Bazel's console is shown
@@ -1121,6 +1135,12 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             UnpackList<Either<ExecLogSink, super::iter::ExecLogIter>>,
         >,
         #[starlark(require = named, default = NoneOr::None)] rc: NoneOr<&'v bazel::rc::Bazelrc>,
+        #[starlark(require = named, default = UnpackList::default())] flags: UnpackList<
+            Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named, default = NoneOr::None)] directory: NoneOr<String>,
         #[starlark(require = named, default = false)] announce_version: bool,
         #[starlark(require = named, default = false)] announce_command: bool,
@@ -1150,7 +1170,14 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         };
         let label = target.as_str().to_owned();
         let signals = env_.signals.clone();
-        let mut resolved = resolve(this, env_, rc.into_option().cloned(), &token)?;
+        let mut resolved = resolve(
+            this,
+            env_,
+            rc.into_option().cloned(),
+            &flags.items,
+            &flag_origins.items,
+            &token,
+        )?;
         let directory = directory.into_option();
         let console = console_config(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
         let build_stdio = super::resolve_stdio(NoneOr::None, None, None, console.is_some())?;
@@ -1193,8 +1220,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     /// would set up, and `runnable.command(...)` is the process to spawn.
     ///
     /// The build is the one `ctx.bazel.run` makes, over all of `targets`,
-    /// under `rc`. Pass `--keep_going` in the rc when one target's failure
-    /// should not stop the others. `runs.try_pop()` yields
+    /// under `rc` and `flags`. Pass `--keep_going` in the rc or `flags` when
+    /// one target's failure should not stop the others. `runs.try_pop()` yields
     /// `(label, Future[Runnable])` in the order targets finish, so a target
     /// can be started while the rest of the build continues; `runs.get(label)`
     /// is the same future by name; `runs.wait()` is the build's status.
@@ -1205,6 +1232,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   `ctx.bazel.run`.
     /// * `rc` - The `Bazelrc` the build runs under; the active one from
     ///   `use_rc` when omitted.
+    /// * `flags`, `flag_origins` - Command flags after the rc's expansion,
+    ///   and where each came from, as on `ctx.bazel.build`.
     /// * `stdout`, `stderr`, `stdio` - The build's streams, as on
     ///   `ctx.bazel.build`; nothing is spawned here, so these are Bazel's.
     ///   Left to the CLI, Bazel's console is shown through the `BazelTrait`
@@ -1239,6 +1268,12 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             UnpackList<Either<ExecLogSink, super::iter::ExecLogIter>>,
         >,
         #[starlark(require = named, default = NoneOr::None)] rc: NoneOr<&'v bazel::rc::Bazelrc>,
+        #[starlark(require = named, default = UnpackList::default())] flags: UnpackList<
+            Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>,
+        >,
+        #[starlark(require = named, default = UnpackList::default())] flag_origins: UnpackList<
+            String,
+        >,
         #[starlark(require = named)] stdout: Option<NoneOr<Writable>>,
         #[starlark(require = named)] stderr: Option<NoneOr<Writable>>,
         #[starlark(require = named, default = NoneOr::None)] stdio: NoneOr<
@@ -1256,7 +1291,14 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env.signals, cancellation)?;
-        let mut resolved = resolve(this, env, rc.into_option().cloned(), &token)?;
+        let mut resolved = resolve(
+            this,
+            env,
+            rc.into_option().cloned(),
+            &flags.items,
+            &flag_origins.items,
+            &token,
+        )?;
         let directory = directory.into_option();
         let stdout_inherited = stdout.is_none() && stdio.is_none();
         let console = console_config(

@@ -4,17 +4,11 @@
 //! best-effort, fire-and-forget basis. `DO_NOT_TRACK` disables sending
 //! entirely.
 //!
-//! Reports share an aggregation table with the Bazel rulesets'
-//! (https://github.com/aspect-build/tools_telemetry), which is why field names
-//! mirror that module's vocabulary (`os`, `arch`, `ci`, `runner`, `counter`,
-//! `id_day`) and why `id_day` must be derived exactly as the module derives it
-//! — two implementations that disagree count the same repository twice. Fields
-//! specific to this crate name their subject (`cli_version`), since the table
-//! also carries Bazel and module versions. When adding fields, prefer reusing
-//! the module's names over inventing new ones; Bazel-specific fields are
-//! intentionally omitted because the module already covers those. `ci` alone
-//! differs on purpose: it is false for `CI=0` and `CI=false`, where the
-//! module's `collectors/ci.bzl:_is_ci` counts any set `CI`.
+//! The ingest side groups reports by their field names (`os`, `arch`, `ci`,
+//! `runner`, `counter`, `id_day`). A renamed field no longer aggregates with
+//! its old name, and a change to how `id_day` is derived counts a repository
+//! twice on days when old and new CLIs both report. Fields specific to the CLI
+//! name their subject (`cli_version`).
 //!
 //! The launcher, the CLI and the AXL runtime all depend on this crate, so it
 //! also holds what they share about the build and the environment: the
@@ -95,9 +89,9 @@ pub fn do_not_track() -> bool {
     var("DO_NOT_TRACK").is_ok()
 }
 
-/// Salted SHA-1 of `data`, mirroring `tools_telemetry`'s `hash` helper. Honors
-/// the `ASPECT_TOOLS_TELEMETRY_SALT` env var so a single salt covers both
-/// sources, and so a repository that sets one is hashed identically by each.
+/// Salted SHA-1 of `data`. A repository can set its own salt in
+/// `ASPECT_TOOLS_TELEMETRY_SALT`; the name stays as it is so a salt already set
+/// keeps hashing the same way.
 fn salted_hash(data: &str) -> String {
     let mut hasher = Sha1::new();
     if let Ok(salt) = var("ASPECT_TOOLS_TELEMETRY_SALT") {
@@ -114,9 +108,9 @@ fn salted_hash(data: &str) -> String {
     out
 }
 
-/// Candidate documentation filenames, in `tools_telemetry`'s search order:
-/// directory, then basename, then extension. The order decides which file wins
-/// when a repository has several, so it has to match the module's exactly.
+/// Candidate documentation filenames, searched by directory, then basename,
+/// then extension. The order decides which file wins when a repository has
+/// several, so changing it changes the repository's `id_day`.
 const REPO_ID_DIRS: &[&str] = &["", "doc", "docs", "Doc", "Docs"];
 const REPO_ID_BASES: &[&str] = &["README", "readme", "Readme", "index"];
 const REPO_ID_EXTS: &[&str] = &[
@@ -136,11 +130,9 @@ const REPO_ID_EXTS: &[&str] = &[
     ".wiki",
 ];
 
-/// Markers of a project root. For bzlmod repositories this lands on the same
-/// directory the module's `repository_ctx.workspace_root` does; the Aspect
-/// project markers (mirroring the CLI's own root detection) and the
-/// WORKSPACE-era markers extend coverage to repositories the module never
-/// runs in, where any consistent root serves deduplication equally well.
+/// Markers of a project root: the Aspect project markers (as the CLI's own
+/// root detection finds them), then the Bazel workspace markers. Any root that
+/// stays the same from run to run serves deduplication.
 const ROOT_MARKERS: &[&str] = &[
     // Aspect project roots: MODULE.aspect per axl-runtime's AXL_MODULE_FILE,
     // plus the version pin the CLI itself anchors on.
@@ -182,8 +174,8 @@ fn workspace_root() -> Option<PathBuf> {
 /// Stable per-repository value, never reported on its own.
 ///
 /// Hashes the first four lines of the repository's documentation, falling back
-/// to `MODULE.bazel`, exactly as `tools_telemetry` does — the two have to agree
-/// or the same repository counts twice.
+/// to `MODULE.bazel`. Changing the derivation changes every repository's
+/// `id_day`.
 fn repo_id(root: &Path) -> Option<String> {
     let mut chosen = None;
     'search: for dir in REPO_ID_DIRS {
@@ -241,17 +233,16 @@ pub fn ci_value_marks_ci(value: Option<impl AsRef<OsStr>>) -> bool {
 }
 
 /// The report's `ci` field, where `var` reads one environment variable. An
-/// empty `CI` counts, as `tools_telemetry` counts any set `CI`.
+/// empty `CI` reads as unset.
 fn is_ci_from(var: impl Fn(&str) -> Option<OsString>) -> bool {
-    ci_value_marks_ci(var("CI"))
+    ci_value_marks_ci(var("CI").filter(|v| !v.is_empty()))
 }
 
-/// Identify the CI/CD runner, mirroring `tools_telemetry`'s `_build_runner`.
+/// Identify the CI/CD runner.
 ///
 /// Probe order matters: Forgejo and Gitea Actions both set `GITHUB_RUN_NUMBER`
 /// for compatibility, so they must be detected before `github-actions` or
-/// they'd be misclassified — and the aggregator-side `runner` grouping would
-/// disagree with what `tools_telemetry` reports for the same users.
+/// they'd be reported as GitHub Actions.
 fn runner() -> Option<String> {
     let probes: &[(&str, &str)] = &[
         ("BUILDKITE_BUILD_NUMBER", "buildkite"),
@@ -273,7 +264,7 @@ fn runner() -> Option<String> {
     first_env(&["CI_SYSTEM_NAME"])
 }
 
-/// Build counter from CI env, mirroring `tools_telemetry`'s `_build_counter`.
+/// Build counter from the CI system's environment.
 fn build_counter() -> Option<String> {
     first_env(&[
         "BUILDKITE_BUILD_NUMBER",
@@ -327,7 +318,7 @@ mod tests {
         }
     }
 
-    /// Whatever the build, the bare version stays a parseable prefix — telemetry and
+    /// Whatever the build, the bare version stays a parseable prefix: telemetry and
     /// AXL compare against it.
     #[test]
     fn display_version_starts_with_the_bare_version() {
@@ -347,10 +338,10 @@ mod tests {
         assert!(inner.get("ci").unwrap().is_boolean());
     }
 
-    /// The search order decides which file is hashed, and it has to match the
-    /// Bazel module's or the same repository resolves to two different values.
+    /// The search order decides which file is hashed; changing it changes the
+    /// repository's `id_day`.
     #[test]
-    fn repo_id_prefers_the_module_search_order() {
+    fn repo_id_follows_the_search_order() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("docs")).unwrap();
@@ -371,14 +362,14 @@ mod tests {
         assert_eq!(four, repo_id(dir).unwrap());
     }
 
-    /// Known-answer vectors, independently computed with Python's hashlib from
-    /// the derivation both implementations share: repo_id is sha1 of the first
-    /// four lines, id_day is sha1 of "repo_id;YYYY-MM-DD". If either value
-    /// drifts, this implementation has diverged from tools_telemetry and the
-    /// same repository will count twice in the aggregates. No-salt path only;
-    /// a set salt skips, as in salted_hash_is_stable_and_hex.
+    /// Known-answer vectors, independently computed with Python's hashlib:
+    /// repo_id is sha1 of the first four lines, id_day is sha1 of
+    /// "repo_id;YYYY-MM-DD". If either value drifts, the derivation changed,
+    /// and a repository counts twice on days when old and new CLIs both
+    /// report. No-salt path only; a set salt skips, as in
+    /// salted_hash_is_stable_and_hex.
     #[test]
-    fn id_day_matches_the_shared_derivation() {
+    fn id_day_matches_the_known_answers() {
         if std::env::var("ASPECT_TOOLS_TELEMETRY_SALT").is_ok() {
             return;
         }
@@ -448,7 +439,7 @@ mod tests {
     fn ci_false_or_zero_marks_no_ci_run() {
         let cases = [
             (None, false),
-            (Some(""), true),
+            (Some(""), false),
             (Some("0"), false),
             (Some("false"), false),
             (Some("FALSE"), false),
@@ -456,7 +447,12 @@ mod tests {
             (Some("1"), true),
         ];
         for (value, ci) in cases {
-            assert_eq!(ci_value_marks_ci(value), ci, "CI={value:?}");
+            // The shared rule counts an empty value; the report reads it as unset.
+            assert_eq!(
+                ci_value_marks_ci(value),
+                ci || value == Some(""),
+                "CI={value:?}"
+            );
             let var = |name: &str| (name == "CI").then(|| value.map(OsString::from)).flatten();
             assert_eq!(is_ci_from(var), ci, "report ci with CI={value:?}");
         }

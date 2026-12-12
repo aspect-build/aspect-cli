@@ -1009,73 +1009,83 @@ fn repo_never_names_the_home_directorys_file() {
 
 /// Under a `$HOME` set elsewhere, an account's home (the one
 /// `ASPECT_TEST_ACCOUNT_HOME` adds), with the launcher's `.aspect/version.axl`,
-/// is no repository from a folder under it: no reader reads its
-/// `config.json`, neither `show` nor a run's warnings, `--repo` refuses, and
-/// `show` names no repository file there, with or without one.
+/// is no repository: no reader reads its `config.json`, neither `show` nor a
+/// run's warnings, `--repo` refuses as outside a repository, and `show`
+/// names it, with or without one, from neither the home itself, which is
+/// then the fallback root, nor a folder under it, which is its own.
 #[test]
 fn the_account_homes_file_is_never_the_repositorys() {
     let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
     let home = dir.path().join("home");
     let account = dir.path().join("account");
-    let cwd = account.join("plain/sub");
+    let sub = account.join("plain/sub");
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
     std::fs::create_dir_all(account.join(".aspect")).unwrap();
     std::fs::write(account.join(".aspect/version.axl"), "version(\"1.0.0\")\n").unwrap();
     let theirs = r#"{"settings": {"theme": "mono", "tips": {"silence": ["theirs"]}, "bogus": 1}}"#;
     let file = account.join(".aspect/config.json");
-    std::fs::write(&file, theirs).unwrap();
     let account_var = account.to_str().unwrap();
     let env = [("ASPECT_TEST_ACCOUNT_HOME", account_var)];
     let cache = dir.path().join("cache");
-    let output = run_in(
-        &cwd,
-        &home,
-        &cache,
-        &["settings", "show", "--output=json"],
-        &env,
-    );
-    let err = ok(&output, "settings show");
-    assert!(
-        !err.contains("bogus"),
-        "the account's file is not read:\n{err}"
-    );
-    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(doc["repo_config_path"], Value::Null, "{doc}");
-    for key in ["theme.name", "tips.silence"] {
-        let sources: Vec<&str> = entry(&doc, key)["sources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s["source"].as_str().unwrap())
-            .collect();
-        assert!(!sources.contains(&"repo_config"), "{key}: {sources:?}");
+    let show = |cwd: &Path| {
+        let output = run_in(
+            cwd,
+            &home,
+            &cache,
+            &["settings", "show", "--output=json"],
+            &env,
+        );
+        let err = ok(&output, "settings show");
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (err, doc)
+    };
+    // The folder's own file, where the folder is the root.
+    let named = |cwd: &Path| match cwd == account {
+        true => Value::Null,
+        false => Value::String(
+            std::fs::canonicalize(cwd)
+                .unwrap()
+                .join(".aspect/config.json")
+                .display()
+                .to_string(),
+        ),
+    };
+    for cwd in [&account, &sub] {
+        std::fs::write(&file, theirs).unwrap();
+        let (err, doc) = show(cwd);
+        assert!(
+            !err.contains("bogus"),
+            "{cwd:?}: the account's file is not read:\n{err}"
+        );
+        assert_eq!(doc["repo_config_path"], named(cwd), "{cwd:?}: {doc}");
+        for key in ["theme.name", "tips.silence"] {
+            let sources: Vec<&str> = entry(&doc, key)["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["source"].as_str().unwrap())
+                .collect();
+            assert!(!sources.contains(&"repo_config"), "{key}: {sources:?}");
+        }
+        let output = run_in(cwd, &home, &cache, &["version"], &env);
+        let err = ok(&output, "version");
+        assert!(
+            !err.contains("bogus"),
+            "{cwd:?}: a run reads no repository file:\n{err}"
+        );
+        let output = run_in(cwd, &home, &cache, &["settings", "path", "--repo"], &env);
+        let error = refused(&output, "path --repo");
+        assert!(error.contains("is not inside one"), "{cwd:?}: {error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+        std::fs::remove_file(&file).unwrap();
+        let (_, doc) = show(cwd);
+        assert_eq!(
+            doc["repo_config_path"],
+            named(cwd),
+            "{cwd:?}: the account's home names no file, with none there: {doc}"
+        );
     }
-    let output = run_in(&cwd, &home, &cache, &["version"], &env);
-    let err = ok(&output, "version");
-    assert!(
-        !err.contains("bogus"),
-        "a run reads no repository file:\n{err}"
-    );
-    let output = run_in(&cwd, &home, &cache, &["settings", "path", "--repo"], &env);
-    let error = refused(&output, "path --repo");
-    assert!(error.contains("is the home directory"), "{error}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
-    std::fs::remove_file(&file).unwrap();
-    let output = run_in(
-        &cwd,
-        &home,
-        &cache,
-        &["settings", "show", "--output=json"],
-        &env,
-    );
-    ok(&output, "settings show, no config.json");
-    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        doc["repo_config_path"],
-        Value::Null,
-        "the account's home names no file, with none there: {doc}"
-    );
 }
 
 /// A repository whose `.aspect` is a symbolic link to `~/.aspect` has the

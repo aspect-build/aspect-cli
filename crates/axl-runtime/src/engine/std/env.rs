@@ -262,7 +262,9 @@ pub(crate) fn env_methods(registry: &mut MethodsBuilder) {
     /// config loading.
     ///
     /// Found by walking upwards from the current working directory looking
-    /// for an `.aspect/version.axl` or `MODULE.aspect` marker. Falls back
+    /// for an `.aspect/version.axl` or `MODULE.aspect` marker, passing over
+    /// the home directories (`$HOME`, and the account's home where `$HOME`
+    /// is set elsewhere), whose `.aspect` is a user's own. Falls back
     /// to the deepest Bazel workspace marker (`MODULE.bazel`, `WORKSPACE`,
     /// etc.) so a pure-Bazel monorepo still resolves to a sane project
     /// anchor, and finally to the current working directory if no marker
