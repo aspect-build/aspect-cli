@@ -54,7 +54,16 @@ impl WarmingLayout {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .map(|p| relative(Path::new(p)))
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        // Clearing such a path would wipe the whole storage volume, including
+        // what backs /tmp and the CI workdir, which the archive cannot restore.
+        if let Some(path) = additional.iter().find(|p| storage.starts_with(p)) {
+            return Err(Error::Invalid(format!(
+                "additional path /{} contains the storage path /{}",
+                path.display(),
+                storage.display()
+            )));
+        }
         Ok(Self {
             root: PathBuf::from("/"),
             standard,
@@ -116,6 +125,21 @@ pub(crate) fn relative(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_an_additional_path_containing_the_storage_path() {
+        for paths in ["/mnt", "/mnt/ephemeral", "/opt/x, /mnt/"] {
+            let err = WarmingLayout::new("/mnt/ephemeral", paths).unwrap_err();
+            assert!(
+                err.to_string().contains("contains the storage path"),
+                "{paths}: {err}"
+            );
+        }
+        let layout =
+            WarmingLayout::new("/mnt/ephemeral", "/mnt/ephemeral/caches/pnpm-store, /mnt2")
+                .unwrap();
+        assert_eq!(layout.additional_paths().len(), 2);
+    }
 
     #[test]
     fn parses_paths_like_archive_sh() {
