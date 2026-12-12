@@ -7,6 +7,7 @@ load("//bazel/rust:multi_platform_rust_binaries.bzl", "multi_platform_rust_binar
 DEPS = [
     "//crates/aspect-telemetry",
     "//crates/aspect-theme",
+    "//crates/aspect-warming:aspect-warming-archive",
     "//crates/axl-runtime",
     "@crates//anyhow",
     "@crates//backtrace",

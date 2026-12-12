@@ -1,0 +1,104 @@
+"""Unit tests for warming.axl: which archiver the archive step runs, and the
+pre-warming cleanup of the storage mount.
+
+Run with:
+  aspect dev test-warming
+"""
+
+load("@aspect//warming.axl", "testonly_archiver", "testonly_clean_storage_mount")
+load("./private/lib/output_bases_fixtures.axl", fx = "fixtures")
+
+_EXE = "/opt/aspect/bin/aspect"
+_SCRIPT = "/etc/aspect/workflows/bin/warming_archive"
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _env(vars):
+    """A `std.env` fake answering only `vars`, so the host's own runner
+    environment cannot leak in."""
+    return struct(var = lambda name: vars.get(name), current_exe = lambda: _EXE)
+
+def _test_format_2_with_a_bucket_runs_the_native_archiver(ctx):
+    a = testonly_archiver(_env({
+        "ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVE_FORMAT": "2",
+        "ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL": "s3://warming",
+        "ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER": _SCRIPT,
+    }))
+    _eq("program", a.program, _EXE)
+    _eq("args", a.args, ["__warming_archive"])
+    _eq("native", a.native, True)
+
+def _test_anything_else_runs_the_script(ctx):
+    for vars in [
+        {},
+        {"ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVE_FORMAT": "2"},
+        {"ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVE_FORMAT": "2", "ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL": ""},
+        {"ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVE_FORMAT": "1", "ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL": "gs://warming"},
+        {"ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL": "gs://warming"},
+    ]:
+        a = testonly_archiver(_env(vars))
+        _eq("program for %r" % vars, a.program, _SCRIPT)
+        _eq("args for %r" % vars, a.args, [])
+        _eq("native for %r" % vars, a.native, False)
+
+def _test_the_script_path_comes_from_the_runner(ctx):
+    a = testonly_archiver(_env({"ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER": "/custom/archive"}))
+    _eq("program", a.program, "/custom/archive")
+
+def _test_cleanup_empties_the_bazel_dirs_and_keeps_them(ctx):
+    """Contents go, dot files and Bazel's read-only directories included;
+    the directories themselves, other mount entries and anything a symlink
+    points at stay."""
+    mount = ctx.std.fs.mkdtemp(prefix = "aspect-warming-clean")
+    outside = ctx.std.fs.mkdtemp(prefix = "aspect-warming-outside")
+    ctx.std.fs.write(outside + "/keep", "not ours")
+    for sub in ["bazel", "output", "caches/repository"]:
+        d = mount + "/" + sub
+        ctx.std.fs.create_dir_all(d + "/nested/deeper")
+        ctx.std.fs.write(d + "/nested/deeper/file", "x")
+        ctx.std.fs.write(d + "/.hidden", "x")
+        ctx.std.fs.write(d + "/plain", "x")
+        ctx.std.fs.set_permissions(d + "/nested/deeper", 0o555)
+        ctx.std.fs.set_permissions(d + "/nested", 0o555)
+        fx.symlink(ctx, outside, d + "/link")
+    ctx.std.fs.create_dir_all(mount + "/caches/aspect-cli")
+    ctx.std.fs.write(mount + "/caches/aspect-cli/keep", "x")
+
+    testonly_clean_storage_mount(ctx.std, mount)
+
+    for sub in ["bazel", "output", "caches/repository"]:
+        d = mount + "/" + sub
+        _eq(sub + " kept", ctx.std.fs.is_dir(d), True)
+        _eq(sub + " emptied", [e.path for e in ctx.std.fs.read_dir(d)], [])
+    _eq("other caches kept", ctx.std.fs.exists(mount + "/caches/aspect-cli/keep"), True)
+    _eq("symlink target kept", ctx.std.fs.read_to_string(outside + "/keep"), "not ours")
+
+def _test_cleanup_of_a_fresh_mount_is_a_no_op(ctx):
+    mount = ctx.std.fs.mkdtemp(prefix = "aspect-warming-fresh")
+    testonly_clean_storage_mount(ctx.std, mount)
+    testonly_clean_storage_mount(ctx.std, mount + "/missing")
+    _eq("nothing created", [e.path for e in ctx.std.fs.read_dir(mount)], [])
+
+_UNIT_TESTS = [
+    _test_format_2_with_a_bucket_runs_the_native_archiver,
+    _test_anything_else_runs_the_script,
+    _test_the_script_path_comes_from_the_runner,
+    _test_cleanup_empties_the_bazel_dirs_and_keeps_them,
+    _test_cleanup_of_a_fresh_mount_is_a_no_op,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("warming.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+warming_tests = task(
+    summary = "Run the warming unit tests.",
+    kind = "test-warming",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

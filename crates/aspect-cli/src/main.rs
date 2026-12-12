@@ -9,6 +9,7 @@ mod helpers;
 mod otlp_http;
 mod trace;
 mod trace_buffer;
+mod warming_archive;
 
 /// Use mimalloc rather than the platform allocator.
 ///
@@ -1435,6 +1436,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    // Likewise the warming archiver `aspect ci warming` runs (see
+    // `warming_archive`).
+    if warming_archive::is_invocation() {
+        return warming_archive::run();
     }
 
     let result = exit_after_startup_stop(run());
