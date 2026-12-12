@@ -11,15 +11,17 @@ rust-version.workspace = true
 
 [features]
 # Walking, hashing, slice packing and uploading. The launcher restores only.
-archive = ["dep:blake3"]
+archive = ["dep:base64", "dep:blake3", "dep:md-5"]
 
 [dependencies]
 async-trait = "0.1.89"
+base64 = { version = "0.22.1", optional = true }
 blake3 = { version = "1.8.2", optional = true }
 bytes = "1.10.1"
 flate2 = "1.1.2"
 futures-util = "0.3.31"
 libc = "0.2.175"
+md-5 = { version = "0.10.6", optional = true }
 object_store = { version = "0.13.2", default-features = false, features = ["aws", "gcp"] }
 reqwest = { version = "0.12.22", default-features = false }
 rustix = { version = "1.0.8", features = ["fs"] }

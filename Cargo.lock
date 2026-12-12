@@ -180,6 +180,7 @@ dependencies = [
  "anyhow",
  "aspect-telemetry",
  "aspect-theme",
+ "aspect-warming",
  "async-trait",
  "axl-runtime",
  "backtrace",
@@ -259,11 +260,13 @@ name = "aspect-warming"
 version = "0.0.0-dev"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "blake3",
  "bytes 1.10.1",
  "flate2",
  "futures-util",
  "libc",
+ "md-5",
  "object_store",
  "reqwest",
  "rustix 1.0.8",

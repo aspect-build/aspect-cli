@@ -35,7 +35,11 @@ rust_library(
     crate_name = "aspect_warming",
     proc_macro_deps = ["@crates//async-trait"],
     visibility = ["//crates/aspect-cli:__pkg__"],
-    deps = _DEPS + ["@crates//blake3"],
+    deps = _DEPS + [
+        "@crates//base64",
+        "@crates//blake3",
+        "@crates//md-5",
+    ],
 )
 
 rust_test(

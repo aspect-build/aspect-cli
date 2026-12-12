@@ -10,7 +10,8 @@
 //! 4. Upload the manifest, which lists only duplicates whose source made it
 //!    into a slice.
 //!
-//! Advancing the cache pointer is the caller's job, after this returns.
+//! [`archive`] writes the archive only; [`generation::archive_generation`]
+//! also publishes it and retires the generation it replaces.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -31,6 +32,9 @@ use crate::store::Store;
 use crate::timing::{Clock, Phase};
 use crate::{Error, Result};
 
+pub mod generation;
+pub mod large_files;
+pub mod metrics;
 mod slice;
 mod walk;
 
