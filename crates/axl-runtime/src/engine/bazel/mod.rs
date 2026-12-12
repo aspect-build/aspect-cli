@@ -46,6 +46,7 @@ mod retry;
 mod run;
 mod runner;
 mod stored_events;
+mod stored_execlog;
 mod wrappers;
 
 use wrappers::ExecLogSink;
@@ -2151,6 +2152,156 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     ) -> anyhow::Result<iter::ExecLogIter> {
         exec_log_iterator(kinds, file_paths, true, eval)
     }
+
+    /// Read a compact execution log kept on disk: a
+    /// `--execution_log_compact_file`, such as the `execlog.zstd` the task
+    /// history keeps in each build's folder (`bazel/<n>/` of a run's folder,
+    /// which `ctx.std.history`'s records name). Iterate it for the same
+    /// `ExecLogEntry` values a live build's `iterator()` yields, so code
+    /// written for a build's log reads an earlier one's. `kinds=` filters as
+    /// `iterator()`'s does. Read lazily as iterated, it is one pass: a second
+    /// loop, or one after a `break`, goes on from where the last stopped;
+    /// call `read` again to start over. Once it has ended, `complete` says
+    /// whether the whole log was read, and `error` why reading stopped early
+    /// (a log cut short, or bytes that do not decode), else None. A file that
+    /// cannot be opened, or is not a compact log, is an error.
+    ///
+    /// ```python
+    /// log = bazel.execution_log.read("before.binpb.zst", kinds = ["spawn"])
+    /// for entry in log:
+    ///     print(entry.type.mnemonic, entry.type.target_label)
+    /// if log.error != None:
+    ///     fail("before.binpb.zst: " + log.error)
+    /// ```
+    #[starlark(as_type = stored_execlog::StoredExecLog)]
+    fn read<'v>(
+        #[starlark(require = pos)] path: &str,
+        #[starlark(require = named, default = NoneOr::None)] kinds: NoneOr<
+            UnpackList<values::Value<'v>>,
+        >,
+    ) -> anyhow::Result<stored_execlog::StoredExecLog> {
+        stored_execlog::StoredExecLog::open(std::path::Path::new(path), entry_kinds(kinds)?)
+    }
+
+    /// Compare two compact execution logs, `old` and `new`, read at once,
+    /// and explain every spawn whose action key moved. Returns a dict:
+    ///
+    /// * `summary` - counts: `compared` spawns, of which `unchanged` and
+    ///   `changed`, which is `causes` + `invalidated` + `expected`;
+    ///   `nondeterministic` and `flaky` (among the causes); `runfiles` trees
+    ///   and output directory renames (`configurations`) that moved; `only_old`
+    ///   and `only_new` spawns.
+    /// * `warnings` - what makes the comparison less than it looks, such as a
+    ///   log from a build in a warm output base, which leaves out what Bazel's
+    ///   action cache answered.
+    /// * `causes` - what a change started in, most invalidating first: a
+    ///   spawn, a runfiles tree, or an output directory a configuration change
+    ///   renamed. Each names it (`key`, a spawn's primary output; `mnemonic`,
+    ///   `label`, `kind` (`action`, `test`, `test_xml`, `runfiles`,
+    ///   `configuration`), `as_tool`) and gives its `verdict` (`changed`,
+    ///   `flaky` for a key that held while the exit code moved,
+    ///   `nondeterministic` for one that held while the outputs moved, `added`
+    ///   or `removed` for a spawn only one log has that others read), what
+    ///   moved (`args` with the `prefix` and `suffix` both share, `env` with
+    ///   values as short hashes, `platform`, `attributes`, `inputs` and
+    ///   `outputs` with each path's `old` and `new` contents and the spawn
+    ///   that wrote it, `exit_code`, `action_key`), the renames it moved with
+    ///   (`invalidated_by`), and `invalidates`: the spawns it invalidated,
+    ///   `total` and `by_mnemonic`, and the `runfiles` trees.
+    /// * `invalidated` - what moved only because something it read moved,
+    ///   each with `invalidated_by`.
+    /// * `expected` - test spawns that differ only as a rerun does (verdict
+    ///   `expected`).
+    /// * `only_old`, `only_new` - the spawns one log lacks: `total`,
+    ///   `by_mnemonic`, and `top_level`, those no other of them reads.
+    ///
+    /// Also `old` and `new`: each log's `entries`, `spawns`, `invocation` and
+    /// `error`, the reason a log stopped early (a log cut short is compared
+    /// as far as it goes). Fails for a file that is not a compact log, and
+    /// for two logs written with settings that make every path or digest
+    /// differ.
+    fn diff<'v>(
+        #[starlark(require = pos)] old: &str,
+        #[starlark(require = pos)] new: &str,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let (old_log, new_log, diff) = bazel::execlog::analysis::diff::diff_files(
+            std::path::Path::new(old),
+            std::path::Path::new(new),
+        )?;
+        let mut value = serde_json::to_value(&diff)?;
+        value["old"] = log_facts(&old_log);
+        value["new"] = log_facts(&new_log);
+        Ok(heap.alloc(value))
+    }
+
+    /// Describe the compact execution log at `path`. Returns a dict:
+    /// `entries`, `spawns`, `cache_hits`, `executed` (ran, locally or
+    /// remotely), `failed`, `retried`, `by_runner` (`runner`, `count`,
+    /// `millis`), `by_mnemonic` (`mnemonic`, `count`, `cache_hits`,
+    /// `executed`, `millis`), `not_cacheable`, `not_remote_cacheable` and
+    /// `not_remotable` (by `mnemonic`: `count` and a few `labels`), the
+    /// `slowest` spawns that ran and the `failures`, as `spawns()` rows, and
+    /// `invocation` and `error` as `diff()` gives them.
+    fn summary<'v>(
+        #[starlark(require = pos)] path: &str,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let log = read_log(path)?;
+        let mut value = serde_json::to_value(bazel::execlog::analysis::summary::summarize(&log))?;
+        value["error"] = log.error.clone().into();
+        Ok(heap.alloc(value))
+    }
+
+    /// Every spawn of the compact execution log at `path`, in the order Bazel
+    /// recorded them, as dicts: `key` (its primary output), `mnemonic`,
+    /// `label`, `kind`, `runner`, `cache_hit`, `cacheable`,
+    /// `remote_cacheable`, `remotable`, `exit_code`, `millis`, `attempts`
+    /// and `action_digest`. A retried spawn is one row, its last attempt's, in the place of its first.
+    fn spawns<'v>(
+        #[starlark(require = pos)] path: &str,
+        heap: values::Heap<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let log = read_log(path)?;
+        Ok(heap.alloc(serde_json::to_value(
+            bazel::execlog::analysis::summary::spawns(&log),
+        )?))
+    }
+}
+
+/// Index the compact log at `path`, naming it in the error.
+fn read_log(path: &str) -> anyhow::Result<bazel::execlog::analysis::index::Log> {
+    bazel::execlog::analysis::index::Log::read(std::path::Path::new(path))
+        .map_err(|e| anyhow::anyhow!("{path}: {e}"))
+}
+
+/// What `diff()` says about each of its logs.
+fn log_facts(log: &bazel::execlog::analysis::index::Log) -> serde_json::Value {
+    serde_json::json!({
+        "entries": log.entries,
+        "spawns": log.spawns.len(),
+        "invocation": log.invocation,
+        "error": log.error,
+    })
+}
+
+/// The `ExecLogEntry` kinds a `kinds=` list names, None for every kind.
+fn entry_kinds(
+    kinds: NoneOr<UnpackList<values::Value<'_>>>,
+) -> anyhow::Result<Option<std::collections::HashSet<i32>>> {
+    match kinds {
+        NoneOr::None => Ok(None),
+        NoneOr::Other(list) => {
+            if list.items.is_empty() {
+                anyhow::bail!("kinds=[] is not valid; omit `kinds` to receive every entry kind");
+            }
+            let mut set = std::collections::HashSet::new();
+            for item in &list.items {
+                set.insert(iter::execlog::parse_entry_kind(*item)?);
+            }
+            Ok(Some(set))
+        }
+    }
 }
 
 /// An execution-log handle for `kinds` (every kind when None), its `file`
@@ -2172,19 +2323,7 @@ fn exec_log_iterator<'v>(
         }
         NoneOr::Other(list) => Some(list.items),
     };
-    let kinds = match kinds {
-        NoneOr::None => None,
-        NoneOr::Other(list) => {
-            if list.items.is_empty() {
-                anyhow::bail!("kinds=[] is not valid; omit `kinds` to receive every entry kind");
-            }
-            let mut set = std::collections::HashSet::new();
-            for item in &list.items {
-                set.insert(iter::execlog::parse_entry_kind(*item)?);
-            }
-            Some(set)
-        }
-    };
+    let kinds = entry_kinds(kinds)?;
     // The run's signals travel with the handle, so blocking iteration over it
     // stays a safe point on a cancel (see `ExecLogIter::iter_next`).
     Ok(
@@ -2198,6 +2337,8 @@ fn register_build_types(globals: &mut GlobalsBuilder) {
     const Build: StarlarkValueAsType<build::Build> = StarlarkValueAsType::new();
     const BuildEventIter: StarlarkValueAsType<build::BuildEventIter> = StarlarkValueAsType::new();
     const StoredBuildEvents: StarlarkValueAsType<stored_events::StoredBuildEvents> =
+        StarlarkValueAsType::new();
+    const StoredExecLog: StarlarkValueAsType<stored_execlog::StoredExecLog> =
         StarlarkValueAsType::new();
     const BuildEventSink: StarlarkValueAsType<build::BuildEventSink> = StarlarkValueAsType::new();
     const BuildStatus: StarlarkValueAsType<build::BuildStatus> = StarlarkValueAsType::new();

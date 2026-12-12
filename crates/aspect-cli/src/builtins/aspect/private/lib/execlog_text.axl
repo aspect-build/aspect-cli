@@ -1,0 +1,492 @@
+"""What `aspect execlog` prints, and how it finds the logs it reads.
+
+The analysis itself is the runtime's (`bazel.execution_log.diff`, `summary`
+and `spawns`): this file turns its dicts into lines, so the tasks in
+`execlog.axl` stay a few calls long and the text is testable on its own
+(`aspect dev test-execlog-text`).
+
+A log argument is a file, or a run in the task history: its task ID, or
+enough of its start to name only it, as `aspect history list` shows it,
+with `#<n>` for its `n`th Bazel build (the last that kept a log by default).
+The history keeps the compact logs of each run's newest builds.
+"""
+
+load("./text.axl", "format_int_comma", "pad_left", "pad_right", "pluralize")
+
+# What a long list is cut to in text; `--output=json` lists everything.
+_LIST_LIMIT = 10
+
+# An argument longer than this is shortened when it is only context.
+_ARG_WIDTH = 120
+
+_LOG_FILE = "execlog.zstd"
+
+def resolve_log(std, arg: str) -> struct:
+    """The compact log `arg` names: `struct(path, error)`, one of them "".
+
+    A path that exists is taken as is. Anything else is read as a task run
+    in the history, `<id>` or `<id>#<n>`."""
+    if std.fs.exists(arg):
+        return struct(path = arg, error = "")
+    run, sep, number = arg.partition("#")
+    record = std.history.get(run) if run else None
+    if record == None:
+        return _not_found(arg)
+    if record.get("ambiguous"):
+        return struct(path = "", error = "%s: several task runs start with %s: %s. Give more of the one you mean." % (arg, run, ", ".join(record.get("matches", [])[:5])))
+    if record.get("newer"):
+        return struct(path = "", error = "%s: that run was recorded by a newer aspect (%s); read it with that version." % (arg, record.get("cli_version") or "unknown"))
+    if record.get("unreadable"):
+        return struct(path = "", error = "%s: that run's record in the history does not read." % arg)
+    kept = []
+    for build in record.get("bazel", []):
+        folder = build.get("folder", "")
+        if not _is_build_folder(folder):
+            continue
+        path = record["dir"] + "/" + folder + "/" + _LOG_FILE
+        if std.fs.exists(path):
+            kept.append((build.get("number", 0), path))
+    if sep:
+        if not number.isdigit():
+            return struct(path = "", error = "%s: `#` must be followed by a build number, as `aspect history info %s` lists them." % (arg, run))
+        for n, path in kept:
+            if n == int(number):
+                return struct(path = path, error = "")
+        return struct(path = "", error = "%s: build %s of that run kept no execution log (`aspect history info %s` lists its builds)." % (arg, number, run))
+    if not kept:
+        return struct(path = "", error = "%s: that run kept no execution log: it started no Bazel build, its files were pruned, or its Bazel was older than 7.4." % arg)
+    return struct(path = kept[-1][1], error = "")
+
+def _is_build_folder(folder: str) -> bool:
+    """Whether `folder` is a build's own folder in its run's entry,
+    `bazel/<n>`, so a damaged record cannot point elsewhere."""
+    parts = folder.split("/")
+    return len(parts) == 2 and parts[0] == "bazel" and parts[1].isdigit()
+
+def _not_found(arg: str) -> struct:
+    return struct(path = "", error = "%s: no such file, and no task run in the history has that ID (`aspect history list` lists them)." % arg)
+
+def _count(n: int, noun: str) -> str:
+    return pluralize(n, noun, {"entry": "entries", "output directory": "output directories"}.get(noun))
+
+def _ms(ms: int) -> str:
+    """A spawn's time, to the millisecond under a second, to a tenth under
+    a minute, and to the second beyond."""
+    if ms < 1000:
+        return "%dms" % ms
+    if ms < 60000:
+        return "%d.%ds" % (ms // 1000, ms % 1000 // 100)
+    s = ms // 1000
+    if s < 3600:
+        return "%dm%ss" % (s // 60, ("0" + str(s % 60))[-2:])
+    return "%dh%sm" % (s // 3600, ("0" + str(s // 60 % 60))[-2:])
+
+def _mnemonic(row: dict) -> str:
+    m = row["mnemonic"]
+    return m + " (tool)" if row.get("as_tool") else m
+
+def _counts(by: list, limit: int = 6) -> str:
+    """`594 CppCompile, 14 TestRunner, ...` from a `by_mnemonic` list."""
+    parts = ["%s %s" % (format_int_comma(c["count"]), _mnemonic(c)) for c in by[:limit]]
+    if len(by) > limit:
+        parts.append("%d more kinds" % (len(by) - limit))
+    return ", ".join(parts)
+
+def _short(arg: str) -> str:
+    if len(arg) <= _ARG_WIDTH:
+        return arg
+    return arg[:_ARG_WIDTH - 3] + "..."
+
+def _content(view: dict | None) -> str:
+    if view == None:
+        return ""
+    kind = view["kind"]
+    if kind == "file":
+        digest = view.get("digest")
+        return (digest[:12] if digest else "empty") + " (%s)" % pluralize(view.get("size", 0), "byte")
+    if kind == "symlink":
+        return "-> " + view.get("target", "")
+    return kind.replace("_", " ")
+
+def _path_lines(changes: list, label: str) -> list:
+    if not changes:
+        return []
+    lines = ["  %s: %s" % (label, _tally(changes))]
+    for c in changes[:_LIST_LIMIT]:
+        line = "    " + pad_right(c["change"], 8) + " " + c["path"]
+        if c.get("tool"):
+            line += " (tool)"
+        if _is_tree(c):
+            # Compared as a node of its own.
+            lines.append(line + ": its runfiles tree changed")
+            continue
+        if c["change"] == "changed":
+            line += ": %s -> %s" % (_content(c.get("old")), _content(c.get("new")))
+        if c.get("produced_by"):
+            line += "  [from %s]" % c["produced_by"]
+        elif c.get("renamed_dir"):
+            line += "  [written by Bazel under %s, renamed: the rename alone, or a flag too, moved it]" % c["renamed_dir"]
+        lines.append(line)
+    if len(changes) > _LIST_LIMIT:
+        lines.append("    ... %s more (--output=json lists them)" % format_int_comma(len(changes) - _LIST_LIMIT))
+    return lines
+
+def _is_tree(c: dict) -> bool:
+    """Whether input `c` is a runfiles tree in both logs, which the diff
+    compares as a node of its own; one only one log has is added or
+    removed like any other input."""
+    return (c.get("old") or {}).get("kind") == "runfiles" and (c.get("new") or {}).get("kind") == "runfiles"
+
+def _tally(changes: list) -> str:
+    n = {"added": 0, "removed": 0, "changed": 0}
+    for c in changes:
+        n[c["change"]] += 1
+    return ", ".join(["%d %s" % (n[k], k) for k in ("changed", "added", "removed") if n[k]])
+
+def _args_lines(args: dict) -> list:
+    old, new = args["old"], args["new"]
+    p, s = args["prefix"], args["suffix"]
+    lines = ["  arguments (%d unchanged before, %d after):" % (p, s)]
+    if p:
+        lines.append("      " + _short(old[p - 1]))
+    for a in old[p:len(old) - s]:
+        lines.append("    - " + _short(a))
+    for a in new[p:len(new) - s]:
+        lines.append("    + " + _short(a))
+    if s:
+        lines.append("      " + _short(old[len(old) - s]))
+    return lines
+
+_VERDICT_TITLES = {
+    "changed": "",
+    "nondeterministic": "NONDETERMINISTIC ",
+    "flaky": "FLAKY ",
+    "expected": "",
+    "added": "ONLY IN NEW ",
+    "removed": "ONLY IN OLD ",
+}
+
+def change_lines(c: dict, folded: bool = False) -> list:
+    """One changed spawn, runfiles tree or output directory, as a block of
+    lines."""
+    title = _VERDICT_TITLES[c["verdict"]] + _mnemonic(c)
+    if c.get("kind") == "configuration":
+        a = c["attributes"][0]
+        lines = ["Output directory renamed by a configuration change: %s -> %s" % (a["old"], a["new"])]
+        inv = c.get("invalidates")
+        if inv:
+            lines.append("  " + _invalidated(inv))
+        return lines
+    if c.get("label"):
+        lines = ["%s %s" % (title, c["label"]), "  " + c["key"]]
+    elif c.get("kind") == "runfiles":
+        # No spawn wrote the binary the tree belongs to: its path is all the
+        # log has to name it.
+        lines = ["%s tree %s" % (title, c["key"])]
+    else:
+        lines = ["%s (no target)" % title, "  " + c["key"]]
+    for a in c.get("attributes", []):
+        lines.append("  %s: %s -> %s" % (a["name"], a.get("old", ""), a.get("new", "")))
+    for e in c.get("env", []):
+        lines.append("  env %s: %s" % (e["name"], {
+            "added": "added (%s)" % e.get("new"),
+            "removed": "removed (was %s)" % e.get("old"),
+            "changed": "%s -> %s" % (e.get("old"), e.get("new")),
+        }[e["change"]]))
+    for p in c.get("platform", []):
+        lines.append("  platform %s: %s -> %s" % (p["name"], p.get("old", "(unset)"), p.get("new", "(unset)")))
+    if c.get("args"):
+        lines.extend(_args_lines(c["args"]))
+    lines.extend(_path_lines(c.get("inputs", []), "inputs"))
+    lines.extend(_path_lines(c.get("outputs", []), "outputs"))
+    if c.get("exit_code"):
+        lines.append("  exit code: %d -> %d" % (c["exit_code"]["old"], c["exit_code"]["new"]))
+    if c.get("action_key"):
+        lines.append("  action key: %s -> %s (nothing the log records says why)" % (c["action_key"]["old"][:12], c["action_key"]["new"][:12]))
+    if folded and c.get("invalidated_by"):
+        lines.append("  invalidated by: " + ", ".join(c["invalidated_by"][:3]) + (" and %d more" % (len(c["invalidated_by"]) - 3) if len(c["invalidated_by"]) > 3 else ""))
+    inv = c.get("invalidates")
+    if inv:
+        lines.append("  " + _invalidated(inv))
+    return lines
+
+def _invalidated(inv: dict) -> str:
+    parts = []
+    if inv["total"]:
+        parts.append("%s (%s)" % (_count(inv["total"], "spawn"), _counts(inv["by_mnemonic"])))
+    if inv.get("runfiles"):
+        parts.append(_count(inv["runfiles"], "runfiles tree"))
+    return "invalidated " + " and ".join(parts)
+
+def _signature(c: dict) -> str:
+    """What two causes share when what started in each is the same, whatever
+    their mnemonics: inputs that another change wrote are left out, and an
+    action key that moved with nothing recorded to say why is each one's
+    own."""
+    args = c.get("args")
+    middle = None
+    if args:
+        p, s = args["prefix"], args["suffix"]
+        middle = [args["old"][p:len(args["old"]) - s], args["new"][p:len(args["new"]) - s]]
+    return json.encode([
+        c["verdict"],
+        c.get("action_key"),
+        c.get("attributes", []),
+        c.get("env", []),
+        c.get("platform", []),
+        middle,
+        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", []) if not i.get("produced_by") and not i.get("renamed_dir")],
+        sorted({i["renamed_dir"]: None for i in c.get("inputs", []) if i.get("renamed_dir")}.keys()),
+        [[o["path"], o["change"], o.get("old"), o.get("new")] for o in c.get("outputs", [])],
+        c.get("exit_code"),
+    ])
+
+def _only_renamed(c: dict) -> bool:
+    """Whether all that started in spawn `c` is files Bazel wrote under a
+    renamed output directory, whose contents the log does not record."""
+    if c["kind"] in ("runfiles", "configuration") or c["verdict"] != "changed":
+        return False
+    if c.get("args") or c.get("env") or c.get("platform") or c.get("attributes") or c.get("outputs") or c.get("action_key") or c.get("exit_code"):
+        return False
+    inputs = c.get("inputs", [])
+    return any([i.get("renamed_dir") for i in inputs]) and all([i.get("produced_by") or i.get("renamed_dir") for i in inputs])
+
+def _consumers(invalidated: list) -> dict:
+    """What moved because of each key, from the effects' `invalidated_by`."""
+    by = {}
+    for e in invalidated:
+        for k in e.get("invalidated_by", []):
+            by.setdefault(k, []).append(e)
+    return by
+
+def _invalidated_by_all(group: list, consumers: dict) -> dict | None:
+    """What a group of causes invalidated between them, each spawn or
+    runfiles tree once, as an `invalidates` dict."""
+    seen = {}
+    queue = [c["key"] for c in group]
+    for _ in range(len(consumers) + len(queue) + 1):
+        if not queue:
+            break
+        next = []
+        for k in queue:
+            for e in consumers.get(k, []):
+                if e["key"] not in seen:
+                    seen[e["key"]] = e
+                    next.append(e["key"])
+        queue = next
+    if not seen:
+        return None
+    by = {}
+    runfiles = 0
+    for e in seen.values():
+        if e.get("kind") == "runfiles":
+            runfiles += 1
+            continue
+        k = (e["mnemonic"] + (" (XML)" if e.get("kind") == "test_xml" else ""), bool(e.get("as_tool")))
+        by[k] = by.get(k, 0) + 1
+    rows = sorted([{"mnemonic": k[0], "as_tool": k[1], "count": n} for k, n in by.items()], key = lambda r: (-r["count"], r["mnemonic"]))
+    return {"total": len(seen) - runfiles, "runfiles": runfiles, "by_mnemonic": rows}
+
+def _grouped(causes: list) -> list:
+    """`causes` as `(first, others)`, the spawns that changed the same way
+    as `first` folded into it, in the order of their first."""
+    groups = {}
+    order = []
+    for c in causes:
+        if c["kind"] in ("runfiles", "configuration") or c["verdict"] in ("added", "removed"):
+            order.append(c["key"])
+            groups[c["key"]] = [c]
+            continue
+        sig = _signature(c)
+        if sig not in groups:
+            order.append(sig)
+            groups[sig] = []
+        groups[sig].append(c)
+    return [(groups[k][0], groups[k][1:]) for k in order]
+
+def diff_lines(d: dict, show: str) -> list:
+    """`aspect execlog diff`'s text: a summary, then each cause; with `show`
+    `all` the folded effects, expected differences and one-sided spawns
+    too, with `nondeterministic` only the nondeterministic and flaky
+    spawns."""
+    s = d["summary"]
+    lines = []
+    for side in ("old", "new"):
+        if d[side].get("error"):
+            lines.append("warning: the %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
+    for w in d.get("warnings", []):
+        lines.append("warning: " + w + ".")
+    lines.append("%s in both logs: %s unchanged, %s changed." % (
+        _count(s["compared"], "spawn"),
+        format_int_comma(s["unchanged"]),
+        format_int_comma(s["changed"]),
+    ))
+    if s["changed"]:
+        parts = []
+        if s["causes"]:
+            odd = []
+            if s["nondeterministic"]:
+                odd.append("%s nondeterministic" % format_int_comma(s["nondeterministic"]))
+            if s["flaky"]:
+                odd.append("%s flaky" % format_int_comma(s["flaky"]))
+            maybe = len([c for c in d["causes"] if _only_renamed(c)])
+            if maybe:
+                odd.append("%s perhaps by an output directory's rename alone" % format_int_comma(maybe))
+            parts.append("%s started a change%s" % (format_int_comma(s["causes"]), " (%s)" % ", ".join(odd) if odd else ""))
+        if s["invalidated"]:
+            parts.append("%s only because something they read did" % format_int_comma(s["invalidated"]))
+        if s["expected"]:
+            parts.append("%s only as a rerun of a test does" % format_int_comma(s["expected"]))
+        lines.append("Of those changed: " + "; ".join(parts) + ".")
+    also = []
+    if s.get("configurations"):
+        also.append(_count(s["configurations"], "output directory") + " renamed by a configuration change")
+    if s.get("runfiles"):
+        also.append(_count(s["runfiles"], "runfiles tree") + " with other contents")
+    if also:
+        lines.append("Also: " + "; ".join(also) + ".")
+    for side, name in (("only_old", "old"), ("only_new", "new")):
+        one = d[side]
+        if one["total"]:
+            lines.append("Only in the %s log: %s (%s)." % (name, _count(one["total"], "spawn"), _counts(one["by_mnemonic"])))
+    if show == "nondeterministic":
+        causes = [c for c in d["causes"] if c["verdict"] in ("nondeterministic", "flaky")]
+    else:
+        causes = d["causes"]
+    if show == "all":
+        for c in causes:
+            lines.append("")
+            lines.extend(change_lines(c))
+    else:
+        consumers = _consumers(d["invalidated"])
+        for c, same in _grouped(causes):
+            if same:
+                c = dict(c)
+                c["invalidates"] = _invalidated_by_all([c] + same, consumers)
+            lines.append("")
+            lines.extend(change_lines(c))
+            if same:
+                # Labels, after their mnemonics when the group mixes kinds,
+                # unless two spawns of one target and kind share one.
+                mixed = len({_mnemonic(o): None for o in [c] + same}) > 1
+                labels = [(_mnemonic(o) + " " if mixed else "") + o.get("label", "") if o.get("label") else "" for o in [c] + same]
+                unique = all(labels) and len({k: None for k in labels}) == len(labels)
+                keys = labels[1:] if unique else [o["key"] for o in same]
+                lines.append("  and %s the same way: %s%s" % (
+                    _count(len(same), "more spawn"),
+                    ", ".join(keys[:3]),
+                    ", ... (--show=all lists each)" if len(keys) > 3 else "",
+                ))
+    if show == "all":
+        for title, group in (("Changed only because something they read changed", d["invalidated"]), ("Tests that differ only as a rerun does (their outputs and reports carry timings)", d["expected"])):
+            if group:
+                lines.append("")
+                lines.append(title + ":")
+                for c in group:
+                    lines.append("")
+                    lines.extend(change_lines(c, folded = True))
+        for side, name in (("only_old", "old"), ("only_new", "new")):
+            top = d[side]["top_level"]
+            if top:
+                lines.append("")
+                lines.append("Only in the %s log, and read by nothing else only it has:" % name)
+                for r in top:
+                    lines.append("  %s %s  %s" % (_mnemonic(r), r.get("label") or "(no target)", r["key"]))
+    if not causes and not (show == "all" and (d["invalidated"] or d["expected"])):
+        if show == "nondeterministic":
+            lines.append("No nondeterministic or flaky spawns.")
+        elif not s["changed"] and not s.get("runfiles") and not d["only_old"]["total"] and not d["only_new"]["total"]:
+            lines.append("The two logs record the same spawns, with the same action keys and outputs.")
+    return lines
+
+def fails(d: dict, fail_on: str) -> bool:
+    """Whether `aspect execlog diff --fail-on=<fail_on>` exits 1 for `d`."""
+    s = d["summary"]
+    if fail_on == "changes":
+        return s["causes"] + s["invalidated"] + s["only_old"] + s["only_new"] > 0
+    if fail_on == "nondeterminism":
+        return s["nondeterministic"] + s["flaky"] > 0
+    return False
+
+def _groups(title: str, groups: list) -> list:
+    if not groups:
+        return []
+    lines = ["", title]
+    for g in groups[:_LIST_LIMIT]:
+        lines.append("  %s %s  %s%s" % (pad_right(g["mnemonic"], 28), pad_left(format_int_comma(g["count"]), 8), ", ".join(g["labels"]), ", ..." if g["count"] > len(g["labels"]) else ""))
+    if len(groups) > _LIST_LIMIT:
+        lines.append("  ... %d more mnemonics" % (len(groups) - _LIST_LIMIT))
+    return lines
+
+def _mnemonic_row(name: str, count: str, cached: str, ran: str, time: str) -> str:
+    return "  %s %s %s %s  %s" % (pad_right(name, 28), pad_left(count, 8), pad_left(cached, 8), pad_left(ran, 8), time)
+
+def _percent(part: int, whole: int) -> str:
+    if not whole:
+        return "0%"
+    return "%d%%" % (part * 100 // whole)
+
+def summary_lines(s: dict, path: str) -> list:
+    """`aspect execlog report`'s text for the log at `path`."""
+    lines = []
+    if s.get("error"):
+        lines.append("warning: the log stopped early (%s); this describes what was read." % s["error"])
+    lines.append("%s: %s, %s." % (path, _count(s["spawns"], "spawn"), _count(s["entries"], "entry")))
+    lines.append("  %s from a cache (%s), %s ran, %s failed%s." % (
+        format_int_comma(s["cache_hits"]),
+        _percent(s["cache_hits"], s["spawns"]),
+        format_int_comma(s["executed"]),
+        format_int_comma(s["failed"]),
+        ", %s retried" % format_int_comma(s["retried"]) if s["retried"] else "",
+    ))
+    if s["by_runner"]:
+        lines.append("")
+        lines.append("By runner:")
+        for r in s["by_runner"]:
+            lines.append("  %s %s  %s" % (pad_right(r["runner"], 28), pad_left(format_int_comma(r["count"]), 8), _ms(r["millis"])))
+    if s["by_mnemonic"]:
+        lines.append("")
+        lines.append("By mnemonic, most time first:")
+        lines.append(_mnemonic_row("", "spawns", "cached", "ran", "time"))
+        for m in s["by_mnemonic"][:15]:
+            lines.append(_mnemonic_row(m["mnemonic"], format_int_comma(m["count"]), format_int_comma(m["cache_hits"]), format_int_comma(m["executed"]), _ms(m["millis"])))
+        if len(s["by_mnemonic"]) > 15:
+            lines.append("  ... %d more mnemonics" % (len(s["by_mnemonic"]) - 15))
+    lines.extend(_groups("Never cached (not cacheable):", s["not_cacheable"]))
+    lines.extend(_groups("Cached only locally (not remote-cacheable):", s["not_remote_cacheable"]))
+    lines.extend(_groups("Never run remotely (not remotable):", s["not_remotable"]))
+    if s["slowest"]:
+        lines.append("")
+        lines.append("Slowest that ran:")
+        for r in s["slowest"]:
+            lines.append("  %s  %s %s  %s" % (pad_left(_ms(r["millis"]), 8), r["mnemonic"], r["label"] or "(no target)", r["key"]))
+    if s["failures"]:
+        lines.append("")
+        lines.append("Failed:")
+        for r in s["failures"]:
+            lines.append("  exit %d  %s %s  %s" % (r["exit_code"], r["mnemonic"], r["label"] or "(no target)", r["key"]))
+    return lines
+
+def spawn_lines(rows: list) -> list:
+    """`aspect execlog list`'s text: a line per spawn."""
+    lines = []
+    for r in rows:
+        how = "cached" if r["cache_hit"] else (r["runner"] or "-")
+        flags = "".join([
+            "" if r["cacheable"] else " no-cache",
+            "" if r["remote_cacheable"] else " no-remote-cache",
+            "" if r["remotable"] else " no-remote",
+            " exit=%d" % r["exit_code"] if r["exit_code"] else "",
+            " attempts=%d" % r["attempts"] if r["attempts"] > 1 else "",
+        ])
+        lines.append("%s %s %s  %s  %s%s" % (pad_right(r["mnemonic"], 24), pad_right(how, 20), pad_left(_ms(r["millis"]), 8), r["label"] or "(no target)", r["key"], flags))
+    return lines
+
+execlog_text = struct(
+    resolve_log = resolve_log,
+    diff_lines = diff_lines,
+    change_lines = change_lines,
+    summary_lines = summary_lines,
+    spawn_lines = spawn_lines,
+    fails = fails,
+)
