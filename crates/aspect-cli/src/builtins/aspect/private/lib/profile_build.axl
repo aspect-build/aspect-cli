@@ -31,10 +31,11 @@ source.
   `top_level_targets`  the targets the build was asked for
                      (`TargetConfigured`, without an aspect), the first
                      `MAX_TOP_LEVEL`; `top_level_count` counts them all.
-  `failed_tests`     the labels of the tests a run of which failed or timed
-                     out (`TestResult.status` `FAILED` or `TIMEOUT`): its
-                     time is a failure's or a hang's, not how long it takes
-                     to pass.
+  `failed_tests`     the labels of the tests that, in the end, failed or
+                     timed out (`TestSummary.overall_status`): their time is
+                     a failure's or a hang's, not how long they take to
+                     pass. A flaky test that passed on a retry, or that
+                     failed one of several runs, is not among them.
   `on_ci`            whether the build runs on CI.
 """
 
@@ -142,8 +143,8 @@ def on_event(state: dict, event) -> None:
             state["top_level_count"] += 1
             if len(state["top_level"]) < MAX_TOP_LEVEL:
                 state["top_level"][label] = True
-    elif kind == "test_result":
-        if str(bes_get(event.payload, "status", "") or "").upper() in ("FAILED", "TIMEOUT"):
+    elif kind == "test_summary":
+        if str(bes_get(event.payload, "overall_status", "") or "").lower() in ("failed", "timeout"):
             state["failed_tests"][bes_get(event.id, "label", "") or ""] = True
     elif kind == "build_finished":
         exit_code = bes_get(event.payload, "exit_code")

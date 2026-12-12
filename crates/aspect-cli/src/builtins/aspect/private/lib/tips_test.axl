@@ -116,6 +116,7 @@ load(
     "tips",
     "tips_enabled",
     "unsilence_tip",
+    "warn_hidden_keys",
 )
 
 def _eq(label, got, want):
@@ -1352,13 +1353,17 @@ def _test_profile_rule_checks(ctx):
     r = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", aggregate = {"n": agg.count()})
     _eq("hidden keys", shadowed_keys(r, [{"count": 1, "ok": 2}, {"line": "x", "n": 3}]), ["count", "line", "n"])
     _eq("none hidden", shadowed_keys(r, [{"ok": 1}]), [])
-    _reset(ctx)
-    hiding = tip_rule(id = "hiding", when = on_profile(lambda _c, _s, _b, _t: {"count": 9, "ok": 1}), severity = TIP_INFO, title = "{{ ok }}", body = "")
+    written = []
+    std = struct(io = struct(stderr = struct(color = False, write = lambda text: written.append(text))))
+    hiding = tip_rule(id = "hiding", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "{{ ok }}", body = "")
     warned = {}
-    emit_profile_rule_tips(ctx, hiding, _summary(), _facts(), "1", {}, warned)
-    emit_profile_rule_tips(ctx, hiding, _summary(), _facts(), "2", {}, warned)
-    _eq("warned once per task, however many builds", list(warned.keys()), ["tip rule \"hiding\": its check returns count, which the template's own variable of that name hides; rename it"])
-    _reset(ctx)
+    for _ in range(2):
+        warn_hidden_keys(std, hiding, [{"count": 9, "ok": 1}], warned)
+    _eq("warned once per task, however many builds", written, ["WARNING: tip rule \"hiding\": its check returns count, which the template's own variable of that name hides; rename it\n"])
+    warn_hidden_keys(std, hiding, [{"ok": 1}], warned)
+    warn_hidden_keys(std, hiding, [{"line": 1}], None)
+    warn_hidden_keys(std, hiding, [{"line": 1}], None)
+    _eq("nothing hidden: nothing said; no record: every time", len(written), 3)
 
 def _test_profile_rule_thresholds(_ctx):
     """Overrides replace a rule's thresholds by name; a wrong one is a
@@ -1405,13 +1410,13 @@ def _test_profile_build_facts(_ctx):
         struct(name = "remote cache hit", count = 4),
         struct(name = "linux-sandbox", count = 6),
     ])))
-    timeout = struct(kind = "test_result", id = struct(label = "//t:hang"), payload = struct(status = "TIMEOUT"))
-    passed = struct(kind = "test_result", id = struct(label = "//t:ok"), payload = struct(status = "PASSED"))
     for label, aspect in [("//t:hang", ""), ("//t:ok", ""), ("//t:ok", "//a.bzl%a"), ("//t:lib", "//a.bzl%a"), ("//t:hang", "")]:
         profile_build.on_event(state, struct(kind = "target_configured", id = struct(label = label, aspect = aspect), payload = struct()))
-    profile_build.on_event(state, timeout)
-    profile_build.on_event(state, passed)
-    profile_build.on_event(state, struct(kind = "test_result", id = struct(label = "//t:bad"), payload = struct(status = "FAILED")))
+
+    # A failed run of a test that passed on a retry is no failed test.
+    profile_build.on_event(state, struct(kind = "test_result", id = struct(label = "//t:flaky"), payload = struct(status = "failed")))
+    for label, status in [("//t:hang", "timeout"), ("//t:ok", "passed"), ("//t:bad", "failed"), ("//t:flaky", "flaky")]:
+        profile_build.on_event(state, struct(kind = "test_summary", id = struct(label = label), payload = struct(overall_status = status)))
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
     _eq("tests that failed or timed out", got.failed_tests, ["//t:bad", "//t:hang"])

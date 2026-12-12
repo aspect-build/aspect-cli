@@ -37,6 +37,7 @@ its id.
 """
 
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_FIRST", "TIP_SUGGESTION", "on_profile", "tip_rule")
+load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/profile_compare.axl", "profile_compare")
 load("../private/lib/profile_view.axl", "duration", "target_of")
 load("../private/lib/term_text.axl", "term_text")
@@ -171,6 +172,30 @@ def _in_workspace(a: dict) -> bool:
     user can split: its label starts with `//`."""
     return (a.get("label") or "").startswith("//")
 
+def _merged(spans: list) -> list:
+    """`spans` (`(start, end)` pairs) merged where they overlap, in order."""
+    out = []
+    for start, end in sorted([sp for sp in spans if sp[1] > sp[0]]):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+def _alone_ms(named: list, others: list, w: dict) -> int:
+    """How long, within the window `w`, one of the `named` actions ran with
+    none of the `others` beside it: what splitting the named ones can
+    save, as the others run as long however they are split."""
+    clip = lambda a: (max(a.get("start_ms") or 0, w["start_ms"]), min((a.get("start_ms") or 0) + a["ms"], w["start_ms"] + w["ms"]))
+    mine = _merged([clip(a) for a in named])
+    theirs = _merged([clip(a) for a in others])
+    total = 0
+    for start, end in mine:
+        total += end - start
+        for s2, e2 in theirs:
+            total -= max(0, min(end, e2) - max(start, s2))
+    return total
+
 def _asked_alone(build, held: list) -> bool:
     """Whether the build asked for one target alone and waited on nothing
     but that test's own run: what it was asked to do, not a bottleneck."""
@@ -203,15 +228,14 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         if not held or _asked_alone(build, held):
             continue
 
-        # Splitting what it names saves at most the longest of them, less
-        # the longest action beside them it does not name, which still runs.
-        unnamed = [a.get("overlap_ms") or 0 for a in actions if a not in held]
-        named = max([a.get("overlap_ms") or 0 for a in held])
-        saving = min(int(w["est_gain_pct"] * wall / 100), named - max(unnamed + [0]))
+        # The tip names three at most; splitting them saves the time they
+        # ran with nothing else of the stretch beside them.
+        named = held[:3]
+        saving = min(int(w["est_gain_pct"] * wall / 100), _alone_ms(named, [a for a in actions if a not in named], w))
         if saving < t["min_saving_ms"]:
             continue
         if best == None or saving > best[2]:
-            best = (w, held[:3], saving)
+            best = (w, named, saving)
     if best == None:
         return None
     w, held, saving = best
@@ -246,8 +270,8 @@ _PARALLELISM_BOTTLENECK = tip_rule(
         # under 5%, so a lower value acts as 5.
         "min_gain_pct": 5.0,
         # The least time the split would save: the stretch's estimated gain,
-        # bounded by how long the longest named action held it past the
-        # longest one it does not name.
+        # bounded by how long the named actions ran in it with no other
+        # action of it beside them.
         "min_saving_ms": 30000,
         # The least share of the stretch an action must have run for to be
         # what it waited on, not one that started or ended inside it.
@@ -525,20 +549,16 @@ def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
         "strict_env": version != None and version[0] < 9 and build.options.get("incompatible_strict_action_env") == None,
     }
 
-def flag_value(flags: list, name: str, command: str):
-    """The last value `flags` (a history record's build's, the rc rendered
-    as `--default_override=<n>:<section>=<flag>`) give `--<name>` for
-    `command`, from its own rc section, `build`'s or `common`'s; None when
-    they give none."""
-    value = None
-    for f in flags or []:
-        if f.startswith("--default_override="):
-            section, _, f = f.partition(":")[2].partition("=")
-            if section not in ("common", "build", command):
-                continue
-        if f.startswith("--" + name + "="):
-            value = f.partition("=")[2]
-    return value
+def remote_cache_of(fs, path: str, format: str = "binary"):
+    """The remote cache a build used, from its event stream kept at `path`
+    (a history folder's `build_events.binpb`): its effective options
+    (`OptionsParsed`), the rc and `--config`s expanded, as Bazel applied
+    them. None when the stream is not there or sets none."""
+    if not fs.exists(path):
+        return None
+    for e in bazel.build_events.read(path, kinds = ["options_parsed"], format = format):
+        return profile_build.parse_options(list(getattr(e.payload, "cmd_line", None) or [])).get("remote_cache")
+    return None
 
 def _last_like(ctx):
     """The last comparable build in the task history: how a tip names it,
@@ -549,7 +569,7 @@ def _last_like(ctx):
     return struct(
         against = profile_compare.reference(found.record, found.commit),
         cache_hits = (found.baseline.get("classified") or {}).get("cache_hit"),
-        remote_cache = flag_value(found.build.get("flags"), "remote_cache", found.build.get("command") or ""),
+        remote_cache = remote_cache_of(ctx.std.fs, "%s/%s/build_events.binpb" % (found.record.get("dir") or "", found.build.get("folder") or "")),
     )
 
 def _remote_cache_misses(ctx, summary, build, t):

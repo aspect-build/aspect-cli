@@ -243,11 +243,11 @@ def against_baseline(history) -> struct | None:
     `history` (`ctx.std.history`) keeps both: `struct(delta, record,
     build, baseline, commit)`, `delta` from `compare` (this build less the
     earlier), `record` the earlier run's, `build` its build, `baseline`
-    that build's profile and `commit` this run's. Of runs that started at
-    once, the one whose folder sorts last is the newest. None when this
-    run keeps no
-    record, its build failed or kept no profile, or no earlier run has one
-    to compare."""
+    that build's profile and `commit` this run's. Runs are taken newest
+    start first; of runs that started in the same millisecond, the one
+    whose folder name sorts last, an order the folders' random IDs make
+    arbitrary but fixed. None when this run keeps no record, its build
+    failed or kept no profile, or no earlier run has one to compare."""
     entry = history.entry()
     record = history.get(entry.rpartition("/")[2]) if entry else None
     builds = (record or {}).get("bazel") or []

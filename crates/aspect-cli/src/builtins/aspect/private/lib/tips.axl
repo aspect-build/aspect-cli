@@ -83,7 +83,7 @@ is a `TIP[id]`), with the status surfaces' emoji:
 
 load("@aspect//bazel/trait.axl", "BazelTrait")
 load("./ansi.axl", "ansi")
-load("./environment.axl", "detect_ci", "warn")
+load("./environment.axl", "detect_ci")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_TIPS_SILENCE_URL")
 load("./settings.axl", "settings_command_line")
 load("./shell.axl", "shell_quote")
@@ -431,8 +431,8 @@ TipsTrait = trait(
 #               garbage collection, what `-Xmx` bounds, in MiB; None without
 #               one), `runner_counts` (`{runner: actions}`),
 #               `top_level_targets` and `top_level_count` (what the build
-#               was asked for), `failed_tests` (labels: a run failed or
-#               timed out) and `on_ci`;
+#               was asked for), `failed_tests` (labels: in the end failed
+#               or timed out) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #
@@ -909,13 +909,27 @@ def shadowed_keys(rule: TipRule, found: list) -> list:
                 hidden[k] = True
     return sorted(hidden.keys())
 
+def warn_hidden_keys(std, rule: TipRule, found: list, warned) -> None:
+    """Warn on `std`'s stderr of the keys of `found`, an `on_profile`
+    check's dicts, that `rule`'s template cannot see (`shadowed_keys`):
+    once, where `warned` (a dict of the warnings given) is shared across a
+    task's builds, else every time."""
+    hidden = shadowed_keys(rule, found)
+    if not hidden:
+        return
+    problem = "tip rule %r: its check returns %s, which the template's own variable of that name hides; rename it" % (rule.id, ", ".join(hidden))
+    if warned != None:
+        if problem in warned:
+            return
+        warned[problem] = True
+    std.io.stderr.write(ansi.style("WARNING", ansi.WARNING_LABEL, std.io.stderr.color) + ": " + problem + "\n")
+
 def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thresholds: dict, warned = None):
     """Emit the tips of `rule`, an `on_profile` one, for a build's profile
     `summary` and what its events said (`build`, `profile_build.axl`), with
     `thresholds` (`rule_thresholds`), as a console rule's (`emit_rule_tips`).
-    A check key the template cannot see (`shadowed_keys`) is a warning,
-    once per task where `warned`, a dict of the warnings given, is shared
-    across its builds.
+    A check key the template cannot see is a warning (`warn_hidden_keys`,
+    with `warned`).
     Nothing for a rule that is silenced or `only_if` turns away, for a
     profile not read whole, or for a build that did not complete
     (`COMPLETED_EXIT_CODES`) unless the rule's trigger takes
@@ -934,13 +948,7 @@ def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thres
     if type(found) == "dict":
         found = [found]
     found = [d for d in found if d]
-    hidden = shadowed_keys(rule, found)
-    if hidden:
-        problem = "tip rule %r: its check returns %s, which the template's own variable of that name hides; rename it" % (rule.id, ", ".join(hidden))
-        if warned == None or problem not in warned:
-            if warned != None:
-                warned[problem] = True
-            warn(ctx.std, problem)
+    warn_hidden_keys(ctx.std, rule, found, warned)
     if found:
         _emit_report(ctx, rule, profile_report(rule, found), build, batch)
 

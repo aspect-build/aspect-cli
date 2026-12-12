@@ -476,15 +476,18 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
     let w = &p.low_windows[0];
     assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 1.0));
     assert_eq!(w.est_gain_pct, round3(100.0 * (10.0 - 2.5) / 20.001));
-    let actions: Vec<(&str, u64, u64)> = w
+    let actions: Vec<(&str, i64, u64, u64)> = w
         .actions
         .iter()
-        .map(|a| (a.description.as_str(), a.ms, a.overlap_ms))
+        .map(|a| (a.description.as_str(), a.start_ms, a.ms, a.overlap_ms))
         .collect();
     assert_eq!(
         actions,
-        [("Genrule slow", 9_000, 9_000), ("Genrule edge", 1_500, 500)],
-        "each with how much of the window it ran for"
+        [
+            ("Genrule slow", 2_001, 9_000, 9_000),
+            ("Genrule edge", 1_001, 1_500, 500)
+        ],
+        "each with when it started and how much of the window it ran for"
     );
     assert_eq!(p.utilization, round3(p.mean_actions / 4.0));
 }

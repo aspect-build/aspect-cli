@@ -373,7 +373,8 @@ pub struct LowWindow {
     pub mean_actions: f64,
     /// The share of the wall time the window would save at full capacity.
     pub est_gain_pct: f64,
-    /// The longest actions running during it.
+    /// The actions that ran for most of it, the most first: those that held
+    /// it.
     pub actions: Vec<WindowAction>,
 }
 
@@ -384,6 +385,9 @@ pub struct WindowAction {
     pub mnemonic: Option<String>,
     pub label: Option<String>,
     pub ms: u64,
+    /// When it started, from the summary's origin as the window's
+    /// `start_ms` is: before the window's for one already running.
+    pub start_ms: i64,
     /// How much of the window it ran for.
     pub overlap_ms: u64,
 }
@@ -1961,6 +1965,7 @@ impl Summarizer {
                     mnemonic: self.string(k.mnemonic),
                     label: self.string(k.label),
                     ms: ms(k.dur),
+                    start_ms: since(origin, k.ts),
                     overlap_ms: ms(overlap),
                 })
                 .collect();
