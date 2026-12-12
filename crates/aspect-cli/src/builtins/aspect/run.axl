@@ -5,8 +5,9 @@ Without `--watch`, one target runs as `bazel run` runs it: in the CLI's
 process group, with the CLI's stdin, stdout and stderr. Several targets
 build together in one build and run side by side, and every target under
 `--watch` runs the same way: leading its own process group with stdin on
-`/dev/null`, so that the CLI can stop each one and everything it started. They write to
-the CLI's stdout and stderr, so a program keeps its terminal, colours and all.
+`/dev/null` (a pipe for one that takes ibazel notifications), so that the
+CLI can stop each one and everything it started. They write to the CLI's
+stdout and stderr, so a program keeps its terminal, colours and all.
 Without `--watch` the task ends once every target has exited; the first to
 exit non-zero stops the rest, and its exit code is the task's. Under
 `--watch`, each target has its own change detector and supervisor (see
@@ -52,17 +53,17 @@ def _targets_label(targets: list[str]) -> str:
     return "%s and %d more" % (", ".join(targets[:2]), len(targets) - 2)
 
 def _same_target(targets: list[str], resolved: dict) -> tuple | None:
-    """The first two of `targets` that are one target spelled two ways
-    (`//foo` and `//foo:foo`), which the build resolves to one `Runnable`,
-    or None."""
+    """The first two of `targets` that run one program: one target spelled
+    two ways (`//foo` and `//foo:foo`), or a target and an alias of it, or
+    None."""
     seen = {}
     for target in targets:
         runnable = resolved[target].runnable
         if runnable == None:
             continue
-        if runnable.label in seen:
-            return (seen[runnable.label], target)
-        seen[runnable.label] = target
+        if runnable.path in seen:
+            return (seen[runnable.path], target)
+        seen[runnable.path] = target
     return None
 
 def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags: list, announce_version: bool, announce_command: bool, phase: phases.Phase, label: str, execution_log_path: str | None = None) -> struct:
@@ -70,9 +71,9 @@ def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags
     `rc_flags` hooks' flags) passed per call, and BES drained into `ph.data`.
 
     Returns `struct(status, resolved, execution_outputs, report)`: the
-    build's status, each target's `_resolve` result by target, when
+    build's status; each target's `_resolve` result, by target; when
     `execution_log_path` is set, the paths output by the actions it ran,
-    whether or not the build failed (None without a readable log), and what
+    whether or not the build failed (None without a readable log); and what
     its event stream reported about it (`changedetector.BuildReport`)."""
     bazel_trait = ctx.traits[BazelTrait]
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
@@ -181,7 +182,7 @@ def _watched_target(ctx: TaskContext, ph, ws, target: str, label: str, forward_a
     supervisor = watch_supervisor.new(
         ctx,
         lambda environment, stdin: _spawn_watched(ctx, ph, current[0], target, label, forward_args, spawn_cwd, extra_environment = environment, stdin = stdin),
-        candidate_factory = watch_candidates.new(ctx, lambda: current[0].tags if current[0] != None else [], detector.current_runfiles, sources),
+        candidate_factory = watch_candidates.new(ctx, lambda: current[0].tags if current[0] != None else [], detector.current_runfiles, sources, name = target),
         can_spawn = lambda: current[0] != None,
         name = target,
     )
@@ -288,6 +289,10 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         if cancelled:
             return
         build_status = build_result.status
+        same = _same_target(targets, build_result.resolved) if build_status.success else None
+        if same != None:
+            ctx.std.process.exit(1, "%s and %s are the same target; each target runs once" % same)
+
         # Deliberately no drain: bazel writes its outputs outside the
         # workspace (the ignore list covers the convenience symlinks), so
         # pending events here are the user's own mid-build edits; dropping
@@ -377,18 +382,29 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         tick_ms = _WATCH_TICK_MS,
     )
 
+def _reads_as_argument(ctx: TaskContext, word: str) -> bool:
+    """Whether `word`, given with other targets, reads as an argument for
+    the program rather than a target: it has none of `/`, `:` and `@`, or it
+    is a path (`./x`, `../x`, `/x`), or it names a file from the working
+    directory. A package path such as `foo/bar` is a directory, so it still
+    reads as a target."""
+    if not any([c in word for c in "/:@".elems()]):
+        return True
+    if word.startswith("./") or word.startswith("../") or (word.startswith("/") and not word.startswith("//")):
+        return True
+    return ctx.std.fs.exists(word) and ctx.std.fs.is_file(word)
+
 def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]) -> None:
     """End the task with exit 1 when `targets` names a target twice, or when
     arguments after `--` come with several targets, which would leave which
-    target they are for unsaid. With several targets, each must look like a
-    label (`//`, `:`, `@` or a package path): `bazel run //t a b` passes `a b`
-    to the program, so a bare word here is more likely an argument than a
-    target. Spellings of one target that differ (`//foo` and `//foo:foo`)
-    are caught after the build, by `_same_target`."""
+    target they are for unsaid. With several targets, none may read as a
+    program argument (`_reads_as_argument`): `bazel run //t a b` passes
+    `a b` to the program. Spellings of one target that differ (`//foo` and
+    `//foo:foo`) are caught after the build, by `_same_target`."""
     seen = {}
     for target in targets:
-        if len(targets) > 1 and not any([c in target for c in "/:@".elems()]):
-            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`, or write :%s for the target of that name" % (target, target))
+        if len(targets) > 1 and _reads_as_argument(ctx, target):
+            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`, or write //%s or :%s for a package or target of that name" % (target, target, target))
         if target in seen:
             ctx.std.process.exit(1, "%s is listed twice; each target runs once" % target)
         seen[target] = True
@@ -409,10 +425,13 @@ def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> t
     spawned = []
 
     def stop_running():
-        for _target, child in spawned:
-            if child.try_wait() == None:
-                child.cancellation.cancel()
-                child.wait()
+        # Every child is cancelled before any is waited for, so their grace
+        # periods run at once.
+        running = [child for _target, child in spawned if child.try_wait() == None]
+        for child in running:
+            child.cancellation.cancel()
+        for child in running:
+            child.wait()
 
     # Registered first, so a spawn that fails stops those before it.
     ctx.defer(stop_running)
@@ -580,7 +599,7 @@ run = task(
         ),
         "watch": args.boolean(
             default = False,
-            description = "Stay running after the first build, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rebuilding the targets together after each settled batch of changes. Each target is judged by what the rebuild changed of its own, as below. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` receive ibazel notifications instead, unless they are also tagged for IBP on a platform that supports it; then ibazel notifications are the fallback when the IBP connection fails. Windows does not support IBP: there, targets tagged `ibazel_notify_changes` get ibazel notifications and other targets restart. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A program that has exited runs again only when a rebuild changes what it runs (its runfiles, outputs or launch settings), counting what failed rebuilds before it changed, or cannot tell what changed, so edits to files it does not use, including files it writes, leave it stopped; edit a source file it uses to run it again. A failed rebuild leaves the current process running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
+            description = "Stay running after the first build, watching the workspace and the local repositories its builds have used (`local_path_override` and the like), and rebuilding the targets together after each settled batch of changes. Each target is judged by what the rebuild changed of its own, as below. Targets that connect to the incremental build protocol (IBP) receive changes in place; add the `supports_incremental_build_protocol` target tag to require that connection on supported platforms. Targets tagged `ibazel_notify_changes` receive ibazel notifications instead, unless they are also tagged for IBP on a platform that supports it; then ibazel notifications are the fallback when the IBP connection fails. Windows does not support IBP: there, targets tagged `ibazel_notify_changes` get ibazel notifications and other targets restart. Required connections wait %d milliseconds by default, configurable with `ASPECT_WATCH_CONNECTION_TIMEOUT_MS`. Untagged targets are detected opportunistically, and others restart when their runfiles change. A program that has exited runs again only when a rebuild changes what it runs (its runfiles, outputs or launch settings), counting what failed rebuilds before it changed, or cannot tell what changed, so edits to files it does not use, including files it writes, leave it stopped; edit a source file it uses to run it again. A failed rebuild leaves every running target running. Stop with Ctrl-C. Restart it after editing a Bazel rc file." % incremental_build_protocol_host.DEFAULT_CONNECTION_TIMEOUT_MS,
         ),
     } | bazel_flags.args("the build") | bazel_announce.args("the build") | bes_args(),
     implementation = _run_impl,

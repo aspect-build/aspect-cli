@@ -864,6 +864,24 @@ fn run_refuses_a_bare_word_with_several_targets() {
     assert_eq!(ws.builds(), 0, "{stderr}");
 }
 
+/// With several targets, a path, or a word naming a file from the working
+/// directory, reads as a program argument and is refused before building.
+#[test]
+fn run_refuses_a_path_among_several_targets() {
+    for word in ["../data.txt", "dir/notes.txt"] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        std::fs::create_dir_all(ws.root().join("sub/dir")).expect("sub/dir");
+        ws.write("sub/dir/notes.txt", "notes");
+        let (status, stderr, ws) = ws.start(&["run", "//:t", word]).finish();
+        assert_eq!(status.code(), Some(1), "{word}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{word} is not a target label")),
+            "{word}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 0, "{word}: {stderr}");
+    }
+}
+
 /// When one of several targets does not build, none runs.
 #[test]
 fn run_of_several_targets_where_one_does_not_build_runs_nothing() {
