@@ -297,12 +297,14 @@
       {
         "mnemonic": "FakeCompile",
         "actions": 133,
-        "ms": 199
+        "ms": 199,
+        "run_ms": 10745
       },
       {
         "mnemonic": "FakeArchive",
         "actions": 7,
-        "ms": 10
+        "ms": 10,
+        "run_ms": 666
       }
     ]
   },

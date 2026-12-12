@@ -303,22 +303,26 @@
       {
         "mnemonic": "FakeCompile",
         "actions": 150,
-        "ms": 135
+        "ms": 135,
+        "run_ms": 11237
       },
       {
         "mnemonic": "FakeArchive",
         "actions": 30,
-        "ms": 36
+        "ms": 36,
+        "run_ms": 2464
       },
       {
         "mnemonic": "FakeLink",
         "actions": 10,
-        "ms": 12
+        "ms": 12,
+        "run_ms": 3315
       },
       {
         "mnemonic": "Genrule",
         "actions": 10,
-        "ms": 9
+        "ms": 9,
+        "run_ms": 1236
       }
     ]
   },

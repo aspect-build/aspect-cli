@@ -898,5 +898,59 @@ fn a_window_action_runs_alone_only_where_nothing_is_beside_it() {
         .iter()
         .find(|a| a.description == "TestRunner long")
         .unwrap();
-    assert_eq!(long.alone_ms, long.overlap_ms - 64_000, "{long:?}");
+    assert_eq!(long.alone_ms, Some(long.overlap_ms - 64_000), "{long:?}");
+}
+
+/// Neighbours that overlap each other cover their time once.
+#[test]
+fn overlapping_neighbours_cover_their_time_once() {
+    let spans = [(0, 10, 1, 0), (5, 15, 2, 5), (12, 14, 3, 12), (0, 20, 9, 0)];
+    assert_eq!(alone_us(&spans, (9, 0), 0, 20), 5, "15 of 20 covered");
+}
+
+/// Past a full index, an action the index lacks may run beside a window's:
+/// its time alone there is unknown, not the whole of its overlap.
+#[test]
+fn a_window_past_a_full_index_has_no_time_alone() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 80_000_000),
+        finishing(80_000_000),
+    ];
+    for i in 0..3 {
+        events.push(action(
+            &format!("Genrule early {i}"),
+            "Genrule",
+            0,
+            1_000_000,
+            20 + i,
+        ));
+    }
+    for i in 0..3 {
+        events.push(action(
+            &format!("Genrule long {i}"),
+            "Genrule",
+            2_000_000,
+            70_000_000,
+            30 + i,
+        ));
+    }
+    for i in 0..400 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..72_000_000).contains(&ts) {
+            3.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let bytes = profile(events);
+    let mut s = Summarizer::new(&fixture_options());
+    s.max_indexed = 3;
+    parse(&bytes[..], &mut s).unwrap();
+    let p = s.finish().parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert!(w.actions.iter().all(|a| a.alone_ms.is_none()), "{w:?}");
 }

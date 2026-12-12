@@ -324,6 +324,8 @@ pub struct SandboxMnemonic {
     pub actions: u64,
     /// Their setup, output copies and deletion, added up.
     pub ms: u64,
+    /// Their processes' run time, added up.
+    pub run_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -392,9 +394,10 @@ pub struct WindowAction {
     pub overlap_ms: u64,
     /// How much of the window it ran for with no other action beside it:
     /// what splitting it alone can save. Judged against the first
-    /// [`MAX_INDEXED_ACTIONS`] actions; a window's actions are among the
-    /// [`LONGEST_KEPT`] longest.
-    pub alone_ms: u64,
+    /// [`MAX_INDEXED_ACTIONS`] actions, and None for a window that runs
+    /// past the end of the last of them, where actions it lacks may run; a
+    /// window's actions are among the [`LONGEST_KEPT`] longest.
+    pub alone_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -431,7 +434,8 @@ pub struct Fetch {
     pub name: String,
     pub ms: u64,
     /// Whether it is a WORKSPACE repository, not a Bzlmod one: its download
-    /// was a `//external:` repository function call's (Bazel 7 and 8).
+    /// was a `//external:` repository function call's (Bazel 7 and 8). Only
+    /// `slowest_downloads` says; a fetch (`slowest`) is never marked.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace: bool,
 }
@@ -1110,6 +1114,7 @@ struct Stat {
     /// deletion.
     sandboxed: u64,
     sandbox: i64,
+    sandbox_run: i64,
 }
 
 #[derive(Default)]
@@ -1163,6 +1168,12 @@ struct Summarizer {
     sandbox_actions: u64,
     sandbox_run: i64,
     index: Vec<Indexed>,
+    /// The most actions indexed, [`MAX_INDEXED_ACTIONS`] but in tests; the
+    /// latest end of an indexed action, and that end once the index is
+    /// full, past which an action may run that it lacks.
+    max_indexed: usize,
+    indexed_end: i64,
+    index_full_at: Option<i64>,
     slowest: TopN<Kept>,
     longest: TopN<Kept>,
 
@@ -1269,6 +1280,9 @@ impl Summarizer {
             sandbox_actions: 0,
             sandbox_run: 0,
             index: vec![],
+            max_indexed: MAX_INDEXED_ACTIONS,
+            indexed_end: i64::MIN,
+            index_full_at: None,
             slowest: TopN::new(MAX_SLOWEST),
             longest: TopN::new(LONGEST_KEPT),
             critical: vec![],
@@ -1537,10 +1551,11 @@ impl Summarizer {
             if at(SandboxSetup) > 0 {
                 stat.sandboxed += 1;
                 stat.sandbox += at(SandboxSetup) + at(SandboxCopy) + at(SandboxDelete);
+                stat.sandbox_run += at(Local);
             }
         }
         let key = description_key(name);
-        if self.index.len() < MAX_INDEXED_ACTIONS {
+        if self.index.len() < self.max_indexed {
             self.index.push(Indexed {
                 key,
                 ts,
@@ -1549,6 +1564,10 @@ impl Summarizer {
                 label,
                 breakdown,
             });
+            self.indexed_end = self.indexed_end.max(ts + dur);
+            if self.index.len() == self.max_indexed {
+                self.index_full_at = Some(self.indexed_end);
+            }
         }
         let secrets = &self.secrets;
         let kept = |out: Option<&str>| Kept {
@@ -1813,6 +1832,7 @@ impl Summarizer {
                 mnemonic: self.string(id).unwrap_or_default(),
                 actions: stat.sandboxed,
                 ms: ms(stat.sandbox),
+                run_ms: ms(stat.sandbox_run),
             })
             .collect()
     }
@@ -1968,14 +1988,24 @@ impl Summarizer {
             held.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.dur.cmp(&a.1.dur)));
 
             // Every indexed action running in the window, clipped to it,
-            // for each kept one's time with none beside it.
-            let mut beside: Vec<(i64, i64, u64, i64)> = self
-                .index
-                .iter()
-                .filter(|a| a.dur > 0 && a.ts < w_end && a.ts + a.dur > w_start)
-                .map(|a| (a.ts.max(w_start), (a.ts + a.dur).min(w_end), a.key, a.ts))
-                .collect();
-            beside.sort_unstable();
+            // for each kept one's time with none beside it; unknown where
+            // the window runs past a full index, which may lack some.
+            let in_window = |a: &&Indexed| a.dur > 0 && a.ts < w_end && a.ts + a.dur > w_start;
+            let known = self.index_full_at.is_none_or(|full| w_end <= full);
+            let mut beside: Vec<(i64, i64, u64, i64)> = Vec::with_capacity(if known {
+                self.index.iter().filter(in_window).count()
+            } else {
+                0
+            });
+            if known {
+                beside.extend(
+                    self.index
+                        .iter()
+                        .filter(in_window)
+                        .map(|a| (a.ts.max(w_start), (a.ts + a.dur).min(w_end), a.key, a.ts)),
+                );
+                beside.sort_unstable();
+            }
             w.actions = held
                 .into_iter()
                 .take(MAX_WINDOW_ACTIONS)
@@ -1986,12 +2016,14 @@ impl Summarizer {
                     ms: ms(k.dur),
                     start_ms: since(origin, k.ts),
                     overlap_ms: ms(overlap),
-                    alone_ms: ms(alone_us(
-                        &beside,
-                        (k.key, k.ts),
-                        k.ts.max(w_start),
-                        (k.ts + k.dur).min(w_end),
-                    )),
+                    alone_ms: known.then(|| {
+                        ms(alone_us(
+                            &beside,
+                            (k.key, k.ts),
+                            k.ts.max(w_start),
+                            (k.ts + k.dur).min(w_end),
+                        ))
+                    }),
                 })
                 .collect();
         }

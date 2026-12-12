@@ -275,7 +275,8 @@
       {
         "mnemonic": "FakeCompile",
         "actions": 29,
-        "ms": 42
+        "ms": 42,
+        "run_ms": 1861
       }
     ]
   },
