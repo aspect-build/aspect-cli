@@ -12,7 +12,9 @@
 //! specific to this crate name their subject (`cli_version`), since the table
 //! also carries Bazel and module versions. When adding fields, prefer reusing
 //! the module's names over inventing new ones; Bazel-specific fields are
-//! intentionally omitted because the module already covers those.
+//! intentionally omitted because the module already covers those. `ci` alone
+//! differs on purpose: it is false for `CI=0` and `CI=false`, where the
+//! module's `collectors/ci.bzl:_is_ci` counts any set `CI`.
 //!
 //! The launcher, the CLI and the AXL runtime all depend on this crate, so it
 //! also holds what they share about the build and the environment: the
@@ -442,9 +444,6 @@ mod tests {
         assert_eq!(workspace_root_from(&nested).unwrap(), module_root);
     }
 
-    /// Covers the no-salt path only: mutating env vars in tests is racy under
-    /// the multi-threaded test runner, so a set salt skips the assertions
-    /// instead of being unset.
     #[test]
     fn ci_false_or_zero_marks_no_ci_run() {
         let cases = [
@@ -463,6 +462,9 @@ mod tests {
         }
     }
 
+    /// Covers the no-salt path only: mutating env vars in tests is racy under
+    /// the multi-threaded test runner, so a set salt skips the assertions
+    /// instead of being unset.
     #[test]
     fn salted_hash_is_stable_and_hex() {
         if std::env::var("ASPECT_TOOLS_TELEMETRY_SALT").is_ok() {

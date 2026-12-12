@@ -67,14 +67,24 @@ has() {
     [[ " $* " == *" $needle "* ]]
 }
 
+# on_ci: whether this runs on CI: a CI host's own marker is set, or `CI` is set
+# to anything but empty, `0` or `false` (case ignored), as in the Aspect CLI.
+on_ci() {
+    [ -n "${BUILDKITE+x}${GITHUB_ACTIONS+x}${CIRCLECI+x}${GITLAB_CI+x}" ] && return 0
+    case "${CI:-}" in
+    "" | 0 | [Ff][Aa][Ll][Ss][Ee]) return 1 ;;
+    esac
+    return 0
+}
+
 # trace <suffix> <argv...>: one `[tools/bazel] <argv><suffix>` line on stderr,
-# grey where color renders (a TTY, CI logs, or forced by TRACE), with args
-# quoted so the line can be pasted back into a shell.
+# grey where color renders (a TTY, CI logs (`on_ci`), or forced by TRACE), with
+# args quoted so the line can be pasted back into a shell.
 trace() {
     [[ -n "${ASPECT_WRAPPER_QUIET:-}" ]] && return 0
     local suffix="$1" line="" grey="" reset="" a sq="'\\''"
     shift
-    if [[ -t 2 || -n "${ASPECT_WRAPPER_TRACE:-}" || -n "${CI+x}${BUILDKITE+x}${GITHUB_ACTIONS+x}${CIRCLECI+x}${GITLAB_CI+x}" ]]; then
+    if [[ -t 2 || -n "${ASPECT_WRAPPER_TRACE:-}" ]] || on_ci; then
         grey=$'\033[38;5;244m' reset=$'\033[0m'
     fi
     for a in "$@"; do

@@ -76,12 +76,13 @@ Most commands work in any Bazel workspace with no setup. `lint`, `format`, `gaze
 AXL is a typed Starlark dialect, run by the [Starlark interpreter](https://github.com/meta/starlark-rust) the Buck2 team built. `.aspect/config.axl` sets how the built-in commands behave for your repository:
 
 ```starlark
+load("@aspect//helpers.axl", "ci_var_marks_ci")
 load("@aspect//traits.axl", "BazelTrait")
 
 def config(ctx: ConfigContext):
     # Every built-in Bazel command on CI also passes --config=ci
     # (define build:ci in your .bazelrc).
-    if ctx.std.env.var("CI"):
+    if ci_var_marks_ci(ctx.std.env):
         ctx.traits[BazelTrait].extra_flags.append("--config=ci")
 
     # The linters `aspect lint` runs, the same locally and on CI.

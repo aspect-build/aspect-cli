@@ -582,6 +582,28 @@ case "$(CI=1 raw_trace build //...)" in
 esac
 check "trace: aspect route is grey on CI" "1" "$grey"
 
+# `CI` follows the CLI's rule: unset, empty, `0` and `false` (any case) are
+# not CI; a host marker is CI whatever `CI` says.
+for entry in "unset:0" ":0" "0:0" "false:0" "FALSE:0" "true:1" "1:1"; do
+    value="${entry%:*}"
+    if [[ "$value" == "unset" ]]; then
+        out="$(raw_trace build //...)"
+    else
+        out="$(CI="$value" raw_trace build //...)"
+    fi
+    case "$out" in
+    *"$GREY"*) grey=1 ;;
+    *) grey=0 ;;
+    esac
+    check "trace: CI=$value is grey: ${entry##*:}" "${entry##*:}" "$grey"
+done
+
+case "$(CI=false BUILDKITE=true raw_trace build //...)" in
+*"$GREY"*) grey=1 ;;
+*) grey=0 ;;
+esac
+check "trace: a host marker is grey even with CI=false" "1" "$grey"
+
 case "$(ASPECT_WRAPPER_TRACE=1 raw_trace query 'deps(//foo)')" in
 *"$GREY"*) grey=1 ;;
 *) grey=0 ;;
