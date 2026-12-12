@@ -77,6 +77,7 @@ load("@aspect//private/lib/patch_test.axl", "patch_tests")
 load("@aspect//private/lib/path_glob_test.axl", "path_glob_tests")
 load("@aspect//private/lib/path_utils_test.axl", "path_utils_tests")
 load("@aspect//private/lib/process_info_test.axl", "process_info_tests")
+load("@aspect//private/lib/profile_view_test.axl", "profile_view_tests")
 load("@aspect//private/lib/random_test.axl", "random_tests")
 load("@aspect//private/lib/rate_limit_test.axl", "rate_limit_tests")
 load("@aspect//private/lib/rc_groups_test.axl", "rc_groups_tests")
@@ -616,6 +617,11 @@ def config(ctx: ConfigContext):
     # (scenarios in the test file's module docstring).
     # Run with: aspect dev test-runner-job-history
     ctx.tasks.add(runner_job_history_tests)
+
+    # Profile summaries as text (recap, Metrics pieces, check view, history
+    # line) and the ProfileInsights label flag.
+    # Run with: aspect dev test-profile-view
+    ctx.tasks.add(profile_view_tests)
 
     # Bazel health check ordering: startup_flags must contain --output_base
     # before the check runs (catches the silent "wrong server" bug).

@@ -988,7 +988,7 @@ def _actions_tests(ctx):
 
     # Results on a short terminal, no row of the failures (Targets, Actions
     # and the Failures tab say them); the tests' running and pending stay.
-    short = dict(greg_screen, critical = "Linking //app:bin 4.1s", counts = dict(greg_screen["counts"], test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 1400, tests_failed = 100, tests_flaky = 3, tests_skipped = 12), fails = _failed_records(4))
+    short = dict(greg_screen, counts = dict(greg_screen["counts"], test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 1400, tests_failed = 100, tests_flaky = 3, tests_skipped = 12), fails = _failed_records(4))
     for height in [20, 24, 26, 30]:
         rows = [r.partition("││ ")[2].rstrip(" │\r") for r in _visible(render(short, 80, height)).split("\n") if "││ " in r]
         _eq("no Failed row at %d rows" % height, any([r.startswith("Failed") or r.startswith("✗4 ") for r in rows]), False)

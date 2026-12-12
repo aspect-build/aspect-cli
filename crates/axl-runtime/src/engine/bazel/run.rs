@@ -520,6 +520,7 @@ fn start(
     announce: super::build::AnnounceSpawn,
     cancellation: &CancellationToken,
     spawn: Option<SpawnSpec>,
+    profile: bool,
 ) -> anyhow::Result<Started> {
     let Resolved {
         flags,
@@ -582,6 +583,7 @@ fn start(
         &env.history,
         bazel::bes::sink::keep::Keep::default(),
         false,
+        profile,
     )?;
 
     let recv = ours
@@ -960,6 +962,15 @@ fn runs_methods(registry: &mut MethodsBuilder) {
         wait_cached(runs.build, &runs.status, eval)
     }
 
+    /// The build's profile summary, as `profile()` on `bazel.build.Build`
+    /// gives it: call `wait()` first.
+    fn profile<'v>(
+        this: values::Value<'v>,
+    ) -> anyhow::Result<NoneOr<super::profile::ProfileSummary>> {
+        let runs = this.downcast_ref_err::<Runs<'v>>().into_anyhow_result()?;
+        build_of(runs.build).profile_summary()
+    }
+
     /// `run_output_hooks()` of the build, as on `bazel.build.Build`: for a
     /// task's build loop, so held console lines are answered and frames
     /// drawn while the build runs.
@@ -1186,6 +1197,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             },
             &token,
             Some(spec),
+            false,
         )?;
         let key = started.labels.normalize(&label);
         let runnable = started
@@ -1227,7 +1239,8 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
     ///   Left to the CLI, Bazel's console is shown through the `BazelTrait`
     ///   output stages, as `ctx.bazel.build` shows it.
     /// * `directory`, `build_events`, `execution_log`, `announce_version`,
-    ///   `announce_command` - As on `ctx.bazel.build`.
+    ///   `announce_command`, `profile` - As on `ctx.bazel.build`; the
+    ///   summary is `runs.profile()`.
     /// * `cancellation` - The token the build is bound to;
     ///   `ctx.cancellation.root` unless given.
     ///
@@ -1272,6 +1285,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] cancellation: NoneOr<
             &'v cancellation::Token,
         >,
+        #[starlark(require = named, default = false)] profile: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Runs<'v>> {
         let execution_log = super::partition_execution_log(execution_log)?;
@@ -1312,6 +1326,7 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
             },
             &token,
             None,
+            profile,
         )?;
         Ok(Runs {
             build: eval.heap().alloc(started.build),

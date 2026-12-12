@@ -64,7 +64,7 @@ def attempt_state(now_ms: int) -> dict:
         dropped = 0,
         unseen_errors = 0,
         slowest = {},
-        critical = "",
+        profile = None,
         spawn_slowest = [],
         folded = [],
         fold_src = [],
@@ -90,7 +90,7 @@ def _clear_build(state: dict) -> None:
 
 # What a build has of its own, which the next build (or a retried attempt)
 # starts afresh; the Output and what is open in it are the task's.
-_PER_BUILD = ["fails", "outputs", "selected", "cache", "last_attempts", "spread", "test_counts", "counts", "inv", "slowest", "spawn_slowest", "critical", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "excerpts"]
+_PER_BUILD = ["fails", "outputs", "selected", "cache", "last_attempts", "spread", "test_counts", "counts", "inv", "slowest", "spawn_slowest", "profile", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "excerpts"]
 
 def new_build(state: dict, now_ms: int) -> None:
     """Start the next build (or a retried attempt) in the task's screen: its
@@ -166,11 +166,12 @@ def fold_build(state: dict, now_ms: int) -> None:
 _DROPPED_SUMS = ["targets_failed_own", "targets_blocked", "tests_failed", "tests_failed_to_build"]
 
 # What a folded build keeps for its tabs.
-_BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
+_BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "profile", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]
 
 # What of a build its events told, which Bazel restarting it in place
 # starts over; its console and what came of it (the closing block, the
-# slowest actions, the critical path) are the stream's, as Bazel wrote it.
+# slowest actions) are the stream's, as Bazel wrote it, and its profile the
+# attempt's.
 _PER_ATTEMPT = ["fails", "outputs", "last_attempts", "spread", "test_counts", "counts", "inv", "bazel_uuid", "bep_done_total", "excerpts"]
 
 def _run_event(run: dict, event) -> bool:

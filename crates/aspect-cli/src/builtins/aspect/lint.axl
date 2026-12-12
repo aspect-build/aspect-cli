@@ -27,7 +27,7 @@ Usage:
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
 load("@aspect//bazel/rc.axl", "announce_added_flags", "flags_and_origins", "resolve_rc")
-load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
+load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "dispatch_profile_summary", "exit_code_of")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
@@ -964,6 +964,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         announce_command = announce_command,
         flags = build_flags,
         flag_origins = build_flag_origins,
+        profile = bool(bazel_trait.profile_summary),
         *targets
     )
 
@@ -1089,6 +1090,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     summarize_bes_upload(ctx, bes_sinks)
     data["sink_invocation_id"] = last_sink_invocation_id(build)
 
+    dispatch_profile_summary(ctx, bazel_trait, build)
     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(build_status))
 
     # Final drain: poll until pending downloads land or timeout. --remote_download_regex

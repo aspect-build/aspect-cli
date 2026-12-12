@@ -49,7 +49,7 @@ never copied into a Starlark value here. When no snippet is rendered, the
 surface still shows the failing label + action mnemonics + the CI link.
 """
 
-load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
+load("@aspect//bazel/trait.axl", "BazelTrait", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
 load(
@@ -62,6 +62,7 @@ load(
 )
 load("./lifecycle.axl", "Phases", "phases")
 load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_snippet", "extract_junit_failure", "extract_snippet", "has_snippet")
+load("./profile_view.axl", profile_check_view = "check_view")
 load("./report.axl", "REPORT_ARTIFACT_KIND", "shown_entries")
 load(
     "./repro_commands.axl",
@@ -74,6 +75,7 @@ load(
     "whole_run_commands",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
+load("./template_preset_default.axl", "DEFAULT_TEMPLATES")
 load(
     "./template_preset_full.axl",
     "FULL_TEMPLATES",
@@ -84,6 +86,7 @@ load(
     _SNIPPET_MACRO = "SNIPPET_MACRO",
     _TIPS_BLOCK = "TIPS_BLOCK",
 )
+load("./template_profile.axl", "PROFILE_SECTION_TEMPLATE")
 load("./text.axl", "SUBJECT_TITLE_MAX", "format_int_comma", "join_url", "pluralize", "truncate_for_title")
 load("./tips.axl", "decorate_tip")
 load("./watch.axl", "watch")
@@ -636,6 +639,10 @@ def init_data():
             # Longest action chain (floor on parallelism). From
             # critical_path_duration_millis (Bazel 7+) or critical_path_in_ms (older).
             "critical_path_ms": 0,
+            # The attempt's profile summary (`bazel.profile.Summary.to_dict()`),
+            # once its client exited, when a `profile_summary` hook asked for
+            # it (`_results_new`); None before or without.
+            "profile": None,
 
             # From build_metrics.package_metrics.
             "packages_loaded": 0,
@@ -3985,6 +3992,11 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "workspace_status_rows": build_kv_rows(shown_entries(data["bazel"].get("workspace_status", {}))),
         "build_metadata_rows": build_kv_rows(shown_entries(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
+        # What the build's profile says (`profile_view.check_view`), for a
+        # config's own templates; under a built-in preset's summary the
+        # renderer appends its section (`_with_profile_section`). None
+        # without a summary.
+        "profile": profile_check_view(data["bazel"].get("profile")),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),
 
@@ -4143,6 +4155,39 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
         )
 
     return out
+
+# The built-in presets' summary templates, under which the renderer adds
+# the profile section (`_with_profile_section`).
+_PRESET_SUMMARIES = [FULL_TEMPLATES["summary"], DEFAULT_TEMPLATES["summary"]]
+
+def renders_profile(template: str) -> bool:
+    """Whether the Jinja `template` uses the `profile` variable: names it
+    in a `{{ ... }}` or `{% ... %}`."""
+    for opener, closer in (("{{", "}}"), ("{%", "%}")):
+        for piece in template.split(opener)[1:]:
+            code = piece.partition(closer)[0]
+            at = code.find("profile")
+            for _ in range(len(code)):
+                if at < 0:
+                    break
+                before = code[at - 1] if at > 0 else " "
+                after = code[at + 7] if at + 7 < len(code) else " "
+                if not (before.isalnum() or before in "_.") and not (after.isalnum() or after == "_"):
+                    return True
+                at = code.find("profile", at + 1)
+    return False
+
+def _with_profile_section(ctx, summary: str, details_template: str, profile: dict | None) -> str:
+    """`summary` with the build's profile section after it
+    (`PROFILE_SECTION_TEMPLATE`), collapsed; as it was without a profile,
+    where the details template already uses `profile` (a config's own,
+    `renders_profile`), or where the section does not render."""
+    if not profile or renders_profile(details_template):
+        return summary
+    ok, section = ctx.template.try_jinja2(PROFILE_SECTION_TEMPLATE, data = {"profile": profile})
+    if not ok or not section.strip():
+        return summary
+    return summary.rstrip("\n") + "\n\n" + section.strip() + "\n"
 
 def render_check_output(ctx, data, status, render_ctx, links, templates = None, metadata_keys = None, snippet_options = None, max_snippets = 0):
     """Render {title, summary, text} for a GitHub check run output field.
@@ -4382,6 +4427,11 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
         details_data["cached_tests"] = []
         details_text = _render_details()
 
+    # The profile section goes under a built-in preset's summary; a config's
+    # own template renders `profile` itself if it wants it.
+    if t["summary"] in _PRESET_SUMMARIES:
+        summary_text = _with_profile_section(ctx, summary_text, details_tmpl, details_data["profile"])
+
     if debug_render:
         debug(ctx.std, "[render_check_output]   summary len=" + str(len(summary_text)))
         debug(ctx.std, "[render_check_output]   details len=" + str(len(details_text)))
@@ -4591,10 +4641,21 @@ def _results_new(ctx, command, report_uploader = None):
     report; the task layer supplies it, because `artifacts.axl` imports this
     module and calling it from here would be a cycle. `conclude()` invokes it
     before the terminal dispatch so the rendered body can link the artifact.
+
+    When a `BazelTrait.profile_summary` hook already asks for each build's
+    profile (the `ProfileInsights` feature registers one), the handle keeps
+    each attempt's summary in `data` too (`bazel.profile`), for the check
+    details' profile section. It never asks for one itself.
     """
     ph = phases.new(ctx, init_data())
     ph.open_setup_group()
     data = ph.data
+    bazel_trait = ctx.traits[BazelTrait]
+    if bazel_trait.profile_summary:
+        def _keep_profile(_task_ctx, summary):
+            data["bazel"]["profile"] = summary.to_dict()
+
+        bazel_trait.profile_summary.append(_keep_profile)
     bb_root = usable_bb_clientd_root(ctx.std)
 
     # first: next emit bypasses the surface throttle (priority).

@@ -17,9 +17,10 @@ load them beside the builtin `bazel` global (`bazel.execution_log`, …) without
 an alias.
 
 `BazelTrait`, `ExecLogHook`, `exit_codes`, the retry constants, the
-`dispatch_bazel_*` hook dispatchers and `normalize_label` stay top-level: tasks
-index `ctx.traits[BazelTrait]`, features construct `ExecLogHook`, tasks driving
-their own attempts fire the trait's hooks through `dispatch_bazel_*`, and any AXL
+`dispatch_bazel_*` and `dispatch_profile_summary` hook dispatchers and
+`normalize_label` stay top-level: tasks index `ctx.traits[BazelTrait]`, features
+construct `ExecLogHook`, tasks driving their own attempts fire the trait's hooks
+through the dispatchers, and any AXL
 matching labels against the ones tasks report calls `normalize_label`.
 
 A `load` binds privately, so each re-export is an explicit assignment from a
@@ -40,6 +41,7 @@ load(
     _default_retry = "default_retry",
     _dispatch_bazel_attempt_end = "dispatch_bazel_attempt_end",
     _dispatch_bazel_build_end = "dispatch_bazel_build_end",
+    _dispatch_profile_summary = "dispatch_profile_summary",
     _exit_code_of = "exit_code_of",
     _exit_codes = "exit_codes",
     _may_retry = "may_retry",
@@ -61,6 +63,7 @@ ExecLogHook = _ExecLogHook
 default_retry = _default_retry
 dispatch_bazel_attempt_end = _dispatch_bazel_attempt_end
 dispatch_bazel_build_end = _dispatch_bazel_build_end
+dispatch_profile_summary = _dispatch_profile_summary
 exit_code_of = _exit_code_of
 exit_codes = _exit_codes
 may_retry = _may_retry

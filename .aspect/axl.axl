@@ -54,6 +54,7 @@ load("@aspect//private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
 load("@aspect//private/lib/lifecycle.axl", "ReproFixCommand", "phases")
 load("@aspect//private/lib/lint_results.axl", lint_strategy_label = "strategy_label")
 load("@aspect//private/lib/log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_junit_failure", "extract_snippet")
+load("@aspect//private/lib/profile_compare.axl", "profile_compare")
 load("@aspect//private/lib/prompt.axl", "prompt_choice")
 load("@aspect//private/lib/repro_commands.axl", "build_aspect_command", "dedup_and_attribute", "patch_download_cmd", "task_cli_path")
 load("@aspect//private/lib/result_text.axl", "severity_for_status")
@@ -62,6 +63,68 @@ load("@aspect//private/lib/template_presets.axl", "TemplatePreset", "template_pr
 load("@demo//answer.axl", "ANSWER")
 load("@std//base64.axl", "base64")
 load("./lambda.axl", "lambda_with_global_bind")
+
+def _summary_fixture(ctx, name: str) -> dict:
+    """A golden profile's summary (`crates/bazel/src/profile/testdata`)."""
+    return json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/crates/bazel/src/profile/testdata/" + name + ".summary.json"))
+
+def test_profile_compare(ctx: TaskContext, tc: int) -> int:
+    """`profile_compare.axl`: the deltas of two summaries, the baseline a
+    build is compared with, and the line that says it."""
+    old = _summary_fixture(ctx, "bazel_8_9_labels")
+    new = _summary_fixture(ctx, "bazel_9_3_labels")
+    d = profile_compare.compare(old, new)
+    tc = test_case(tc, d["wall_ms"] == 11086 - 12243, "compare: the wall time, new less old (got %r)" % d["wall_ms"])
+    tc = test_case(tc, d["critical_path_ms"] == 3961 - 3633, "compare: the critical path (got %r)" % d["critical_path_ms"])
+    tc = test_case(tc, [p["name"] for p in d["phases"]][:1] == ["Evaluate target patterns"], "compare: the phase that changed most first (got %r)" % d["phases"][:1])
+    tc = test_case(tc, d["remote"] == None, "compare: no remote time on either side")
+    tc = test_case(tc, d["grew"][0] == {"mnemonic": "FakeCompile", "target": "//:lib_86", "ms": 265} and len(d["grew"]) == 5, "compare: the steps that grew, most first, at most 5, one not in the old path counted whole (got %r)" % d["grew"][:1])
+
+    step = lambda ms, label = "//core:engine", mnemonic = "CppCompile": {"ms": ms, "mnemonic": mnemonic, "label": label, "description": "Compiling x.cc"}
+    a = {"wall_ms": 1000, "critical_path": {"ms": 500, "steps": [step(100), step(50, "//a:b"), step(10, "//gone:x")]}, "gc": {"major_ms": 10, "minor_ms": 5}, "sandbox": {"setup_ms": 1, "copy_ms": 2, "delete_ms": 3}}
+    b = {"wall_ms": 73000, "critical_path": {"ms": 900, "steps": [step(58100), step(20, "//a:b"), step(30, "//new:y", "Genrule"), step(1, "//core:engine")]}, "gc": {"major_ms": 10, "minor_ms": 9}, "sandbox": {"setup_ms": 2, "copy_ms": 2, "delete_ms": 3}}
+    d = profile_compare.compare(a, b)
+    tc = test_case(tc, d["grew"] == [{"mnemonic": "CppCompile", "target": "//core:engine", "ms": 58001}, {"mnemonic": "Genrule", "target": "//new:y", "ms": 30}], "compare: steps matched by mnemonic and target, added up; a new one counts whole (got %r)" % d["grew"])
+    tc = test_case(tc, (d["gc_ms"], d["sandbox_ms"]) == (4, 1), "compare: GC and sandbox time (got %r)" % ((d["gc_ms"], d["sandbox_ms"]),))
+    tc = test_case(tc, profile_compare.compare({}, b)["wall_ms"] == None, "compare: none without both wall times")
+
+    main = {"git": {"commit": "3f2a1c9deadbeef", "branch": "main"}, "task": {"id": "abcdef12-0000"}}
+    tc = test_case(tc, profile_compare.delta_line(d, main) == "1m12s slower than 3f2a1c9 (same command, main): CppCompile //core:engine +58.0s", "delta_line: slower, the step that grew most (got %r)" % profile_compare.delta_line(d, main))
+    faster = profile_compare.compare(b, a)
+    tc = test_case(tc, profile_compare.delta_line(faster, {"task": {"id": "abcdef12-0000"}}) == "1m12s faster than run abcdef12 (same command)", "delta_line: faster, no commit (got %r)" % profile_compare.delta_line(faster, {"task": {"id": "abcdef12-0000"}}))
+    tc = test_case(tc, profile_compare.delta_line(profile_compare.compare(a, a), main) == "as fast as 3f2a1c9 (same command, main)", "delta_line: no change")
+    got = profile_compare.delta_line(d, main, commit = "3f2a1c9deadbeef", build_number = 2)
+    tc = test_case(tc, got == "1m12s slower than run abcdef12 (same command, main, its build 2): CppCompile //core:engine +58.0s", "delta_line: the same commit named by its run, its build in the same parentheses (got %r)" % got)
+
+    build = lambda command, patterns, profile = {"wall_ms": 1, "has_labels": True}, exit_code = 0: {"command": command, "patterns": patterns, "profile": profile, "exit_code": exit_code}
+    records = [
+        {"dir": "/h/now", "workspace": "/ws", "started": "2026-12-11T10:00:00.000Z", "bazel": [build("build", ["//..."])]},
+        {"dir": "/h/4", "workspace": "/ws/e2e", "started": "2026-12-11T09:40:00.000Z", "bazel": [build("build", ["//..."])]},
+        {"dir": "/h/3", "workspace": "/ws", "started": "2026-12-11T09:30:00.000Z", "bazel": [build("build", ["//..."], {"wall_ms": 3, "has_labels": False}), build("build", ["//..."], exit_code = 39)]},
+        {"dir": "/h/2", "workspace": "/ws", "started": "2026-12-11T09:00:00.000Z", "bazel": [build("build", ["//a"]), build("test", ["//..."])]},
+        {"dir": "/h/1", "workspace": "/ws", "started": "2026-12-11T08:00:00.000Z", "bazel": [build("build", ["//..."], {"wall_ms": 7, "has_labels": True}), build("build", ["//..."], {"wall_ms": 8, "has_labels": True}), build("build", ["//..."], None)]},
+    ]
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws", has_labels = True)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/1" and got[1]["profile"]["wall_ms"] == 8, "baseline: the newest other run of the workspace with the command and patterns, its last build that exited 0 with labels and a profile (got %r)" % (got,))
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", has_labels = True)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/4", "baseline: any workspace's without one asked for")
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws", has_labels = False)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/3" and got[1]["profile"]["wall_ms"] == 3, "baseline: one without labels for one without (got %r)" % (got,))
+    got = profile_compare.baseline(records, "build", ["//..."], before = "2026-12-11T10:00:00.000Z", workspace = "/ws", has_labels = True)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/1", "baseline: only runs that started before")
+    tc = test_case(tc, profile_compare.baseline(records, "build", ["//b"]) == None, "baseline: none with other patterns")
+    tc = test_case(tc, profile_compare.task_name({"task": {"group": ["ci"], "kind": "build"}}) == "ci build", "task_name: as typed, group and kind")
+    why = lambda record, has_labels = True: profile_compare.not_comparable(record, "build", ["//..."], has_labels)
+    tc = test_case(tc, why(records[3]) == "different_command", "not_comparable: no build of them (got %r)" % why(records[3]))
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], exit_code = 1)]}) == "not_passed", "not_comparable: a build that failed")
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], None)]}) == "no_profile", "not_comparable: no profile")
+    tc = test_case(tc, why(records[4], has_labels = False) == "labels_differ", "not_comparable: labels")
+    tc = test_case(tc, why(records[4]) == "", "not_comparable: none when it compares")
+    tc = test_case(tc, all([profile_compare.NOT_COMPARED.get(code) for code in ["different_command", "not_passed", "no_profile", "labels_differ"]]), "not_comparable: each code has its text")
+    newest = profile_compare.newest_candidate(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws")
+    tc = test_case(tc, newest != None and newest["dir"] == "/h/3", "newest_candidate: the newest of the workspace with a build of them, comparable or not (got %r)" % (newest,))
+    tc = test_case(tc, profile_compare.newest_candidate(records, "build", ["//b"]) == None, "newest_candidate: none without a build of them")
+    return tc
 
 def test_case(tc, cond, msg) -> int:
     if not cond:
@@ -4490,6 +4553,7 @@ def impl(ctx: TaskContext) -> int:
     tc = test_query_flags(ctx, tc)
     tc = test_cancel_invocation(ctx, tc)
     tc = test_template_rendering(ctx, tc)
+    tc = test_profile_compare(ctx, tc)
     tc = test_github_lib(ctx, tc)
     tc = test_detect_github_repo(ctx, tc)
     tc = test_detect_build_url(ctx, tc)
