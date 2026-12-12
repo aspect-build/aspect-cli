@@ -802,10 +802,15 @@ fn pair_renamed(
     unpaired_old: &[usize],
     unpaired_new: &[usize],
 ) -> (Vec<(usize, usize)>, Renames) {
+    if unpaired_old.is_empty() || unpaired_new.is_empty() {
+        return (Vec::new(), Renames::default());
+    }
+    // Every output directory a log names, by a spawn's key or by any path
+    // it read or wrote: only one the other log lacks can be renamed.
     let dirs = |log: &Log| -> HashSet<String> {
-        log.spawns
-            .iter()
-            .filter_map(|s| config_of(&s.key).map(|(d, _)| d.to_string()))
+        let keys = log.spawns.iter().map(|s| s.key.clone());
+        keys.chain(log.paths())
+            .filter_map(|p| config_of(&p).map(|(d, _)| d.to_string()))
             .collect()
     };
     let (old_dirs, new_dirs) = (dirs(old), dirs(new));
@@ -1344,8 +1349,12 @@ fn renamed(renames: &Renames, path: Str, used: &mut BTreeSet<usize>) -> Str {
 /// Compare the runfiles tree at `path` across the logs, as a node of its
 /// own. None when either log lacks it or nothing in it moved.
 fn compare_runfiles(old: &Log, new: &Log, path: &Str, renames: &Renames) -> Option<Node> {
-    let old_path = renames.back(path).map_or_else(|| path.clone(), Str::from);
-    let (a, b) = (old.runfiles_tree(&old_path)?, new.runfiles_tree(path)?);
+    // A tree keeps its path unless its directory was renamed.
+    let a = renames
+        .back(path)
+        .and_then(|p| old.runfiles_tree(&p))
+        .or_else(|| old.runfiles_tree(path))?;
+    let b = new.runfiles_tree(path)?;
     let (before, after) = (old.runfiles(a), new.runfiles(b));
     let mut changed_paths = (HashSet::new(), HashSet::new());
     let inputs = path_changes(&before, &after, &HashSet::new(), &mut changed_paths);
@@ -2660,5 +2669,45 @@ mod tests {
             .unwrap();
         assert_eq!(link.inputs[0].change, How::Added);
         assert_eq!(link.inputs[0].produced_by, None);
+    }
+
+    /// A tool spawn in an exec directory reading a tree in `k8-fastbuild`,
+    /// and a generator whose directory is `gen_dir` (renamed between logs).
+    fn exec_reads_tree(gen_dir: &str, data: &str) -> Log {
+        log(vec![
+            file(1, "pkg/data.txt", data),
+            set(2, &[1], &[]),
+            runfiles_tree(3, "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles", 2),
+            set(4, &[3], &[]),
+            file(5, "bazel-out/k8-opt-exec-X/bin/pkg/s", "s"),
+            spawn(SpawnSpec {
+                mnemonic: "Tool",
+                inputs: 4,
+                outputs: &[5],
+                ..Default::default()
+            }),
+            file(6, &format!("bazel-out/{gen_dir}/bin/pkg/g"), "g"),
+            spawn(SpawnSpec {
+                mnemonic: "Gen",
+                outputs: &[6],
+                ..Default::default()
+            }),
+        ])
+    }
+
+    #[test]
+    fn a_directory_the_old_log_has_is_no_rename_target() {
+        let d = diff(
+            &exec_reads_tree("k8-fastbuild-ST-1", "d1"),
+            &exec_reads_tree("k8-fastbuild", "d2"),
+        )
+        .unwrap();
+        assert!(
+            d.causes
+                .iter()
+                .chain(&d.invalidated)
+                .any(|c| c.spawn.mnemonic == "Tool"),
+            "the tool spawn whose tree's data moved is dropped"
+        );
     }
 }
