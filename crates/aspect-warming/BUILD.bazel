@@ -1,0 +1,47 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+_DEPS = [
+    "@crates//bytes",
+    "@crates//flate2",
+    "@crates//futures-util",
+    "@crates//libc",
+    "@crates//object_store",
+    "@crates//reqwest",
+    "@crates//rustix",
+    "@crates//serde",
+    "@crates//serde_json",
+    "@crates//sha1",
+    "@crates//sha2",
+    "@crates//tar",
+    "@crates//thiserror",
+    "@crates//tokio",
+    "@crates//zstd",
+]
+
+# Restore only, for the launcher.
+rust_library(
+    name = "aspect-warming",
+    srcs = glob(["src/**/*.rs"]),
+    proc_macro_deps = ["@crates//async-trait"],
+    visibility = ["//crates/aspect-launcher:__pkg__"],
+    deps = _DEPS,
+)
+
+# Archive and restore, for the CLI.
+rust_library(
+    name = "aspect-warming-archive",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["archive"],
+    crate_name = "aspect_warming",
+    proc_macro_deps = ["@crates//async-trait"],
+    visibility = ["//crates/aspect-cli:__pkg__"],
+    deps = _DEPS + ["@crates//blake3"],
+)
+
+rust_test(
+    name = "test",
+    size = "small",
+    crate = ":aspect-warming-archive",
+    crate_features = ["archive"],
+    deps = ["@crates//tempfile"],
+)
