@@ -101,8 +101,9 @@ pub struct Options {
     /// unknown.
     pub jobs: Option<Jobs>,
     /// The cores of the host that ran the build, for
-    /// [`Parallelism::host_cores`]: [`this_host_cores`] for a build of this
-    /// host's; None leaves them out.
+    /// [`Parallelism::host_cores`]: [`this_host_cores`] when the CLI
+    /// summarizes a build it ran, else what the caller of
+    /// `bazel.profile.read` passes; None leaves them out.
     pub host_cores: Option<u32>,
     /// When to stop reading and summarize what was read
     /// ([`Summary::cut`]); None reads to the end.

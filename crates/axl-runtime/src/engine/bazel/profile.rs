@@ -165,7 +165,10 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     /// in the task history. `jobs` is the build's `--jobs`, the capacity
     /// parallelism is measured against: a count, or a value as Bazel takes
     /// it (`"auto"`, `"HOST_CPUS*.5"`), which counts as the host's cores
-    /// (`capacity_from = "host_cores"`); the host's cores when None. A file
+    /// (`capacity_from = "host_cores"`); the host's cores when None.
+    /// `host_cores` is the cores of the host that ran the build, for
+    /// `parallelism.host_cores`, left out when None: the reader cannot tell
+    /// which host a profile came from. A file
     /// over 256 MiB is refused, and a pass past 10 seconds is cut short
     /// (`cut = "deadline"`); a file that ends inside its events, as an
     /// interrupted build's can, is summarized as far as it goes (`cut =
@@ -174,6 +177,7 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     fn read(
         #[starlark(require = pos)] path: &str,
         #[starlark(require = named, default = NoneOr::None)] jobs: NoneOr<Either<i32, String>>,
+        #[starlark(require = named, default = NoneOr::None)] host_cores: NoneOr<i32>,
     ) -> anyhow::Result<ProfileSummary> {
         let jobs = match jobs.into_option() {
             Some(Either::Left(n)) => u32::try_from(n)
@@ -185,7 +189,10 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
         };
         let options = summary::Options {
             jobs,
-            host_cores: Some(summary::this_host_cores()),
+            host_cores: host_cores
+                .into_option()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0),
             ..summary::Options::default()
         };
         let summary = summary::read(std::path::Path::new(path), &options)?;

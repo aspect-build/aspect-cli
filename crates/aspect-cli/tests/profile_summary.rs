@@ -75,7 +75,9 @@ def _impl(ctx):
             "label": s.critical_path.steps[-1].label,
             "once": build.profile().to_dict() == d,
             "round_trip": bazel.profile.Summary.from_dict(d).to_dict() == d,
-            "read": bazel.profile.read(ctx.args.fixture, jobs = 4).to_dict() == d,
+            "read": bazel.profile.read(ctx.args.fixture, jobs = 4, host_cores = d["parallelism"]["host_cores"]).to_dict() == d,
+            "host_cores": d["parallelism"]["host_cores"],
+            "read_host_cores": bazel.profile.read(ctx.args.fixture, jobs = 4).to_dict()["parallelism"].get("host_cores"),
             "bad": str(bad),
         })
     ctx.std.fs.create(ctx.args.report).write(json.encode(report))
@@ -234,6 +236,14 @@ fn a_build_asked_for_its_profile_summarizes_the_one_it_wrote() {
     for key in ["once", "round_trip", "read"] {
         assert_eq!(r[key], true, "{key}: {r}");
     }
+    assert_eq!(
+        (r["host_cores"].as_u64(), r["read_host_cores"].is_null()),
+        (
+            Some(std::thread::available_parallelism().unwrap().get() as u64),
+            true
+        ),
+        "a build the CLI ran has its host's cores; a profile read has none unless the caller passes them"
+    );
     let early = r["early"].as_str().unwrap();
     assert!(early.contains("call wait() first"), "{early}");
     let bad = r["bad"].as_str().unwrap();
