@@ -192,6 +192,8 @@ def _test_the_report_counts_and_names_the_slow_and_the_uncacheable(ctx):
     }
     lines = execlog_text.summary_lines(s, "log.zst")
     _eq("head", lines[0], "log.zst: 4 spawns, 1 entry.")
+    _eq("no warning", execlog_text.summary_warnings(s), [])
+    _eq("cut", execlog_text.summary_warnings(s | {"error": "truncated frame"}), ["the log stopped early (truncated frame); this describes what was read."])
     _has("cache", lines, "3 from a cache (75%), 1 ran, 1 failed.")
     _has("runner time", lines, "1m15s")
     _has("uncacheable", lines, "//pkg:g, ...")
@@ -300,9 +302,15 @@ def _test_a_gained_runfiles_tree_is_an_added_input(ctx):
     _has("added", lines, "    added    out/tool.runfiles")
     _lacks("not compared", lines, "its runfiles tree changed")
 
-def _test_warnings_come_first(ctx):
-    lines = execlog_text.diff_lines(_diff(_counts(only_new = 1), warnings = ["the old log records no spawns"]), "causes")
-    _eq("first", lines[0], "warning: the old log records no spawns.")
+def _test_warnings_are_apart_from_the_text(ctx):
+    d = _diff(_counts(only_new = 1), warnings = ["the old log records no spawns"])
+    d["old"] = {"error": "truncated frame"}
+    _eq("warnings", execlog_text.diff_warnings(d), [
+        "the old log stopped early (truncated frame); it is compared as far as it goes.",
+        "the old log records no spawns.",
+    ])
+    _lacks("not in the text", execlog_text.diff_lines(d, "causes"), "the old log records no spawns.")
+    _eq("none", execlog_text.diff_warnings(_diff(_counts())), [])
 
 _UNIT_TESTS = [
     _test_a_gained_runfiles_tree_is_an_added_input,
@@ -311,7 +319,7 @@ _UNIT_TESTS = [
     _test_a_generated_input_shows_its_contents_and_where_it_came_from,
     _test_a_renamed_output_directory_is_one_cause,
     _test_causes_that_changed_the_same_way_are_one_block,
-    _test_warnings_come_first,
+    _test_warnings_are_apart_from_the_text,
     _test_a_cause_names_what_moved_and_what_it_invalidated,
     _test_show_all_lists_the_folded_effects,
     _test_show_nondeterministic_keeps_only_those,

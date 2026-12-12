@@ -304,18 +304,24 @@ def _grouped(causes: list) -> list:
         groups[sig].append(c)
     return [(groups[k][0], groups[k][1:]) for k in order]
 
+def diff_warnings(d: dict) -> list:
+    """What `aspect execlog diff` warns of before its text: a log that
+    stopped early, then each of the diff's own warnings."""
+    warnings = []
+    for side in ("old", "new"):
+        if d[side].get("error"):
+            warnings.append("the %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
+    for w in d.get("warnings", []):
+        warnings.append(w + ".")
+    return warnings
+
 def diff_lines(d: dict, show: str) -> list:
     """`aspect execlog diff`'s text: a summary, then each cause; with `show`
     `all` the folded effects, expected differences and one-sided spawns
     too, with `nondeterministic` only the nondeterministic and flaky
-    spawns."""
+    spawns. Its warnings are `diff_warnings`."""
     s = d["summary"]
     lines = []
-    for side in ("old", "new"):
-        if d[side].get("error"):
-            lines.append("warning: the %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
-    for w in d.get("warnings", []):
-        lines.append("warning: " + w + ".")
     lines.append("%s in both logs: %s unchanged, %s changed." % (
         _count(s["compared"], "spawn"),
         format_int_comma(s["unchanged"]),
@@ -426,11 +432,17 @@ def _percent(part: int, whole: int) -> str:
         return "0%"
     return "%d%%" % (part * 100 // whole)
 
-def summary_lines(s: dict, path: str) -> list:
-    """`aspect execlog report`'s text for the log at `path`."""
-    lines = []
+def summary_warnings(s: dict) -> list:
+    """What `aspect execlog report` warns of before its text: a log that
+    stopped early."""
     if s.get("error"):
-        lines.append("warning: the log stopped early (%s); this describes what was read." % s["error"])
+        return ["the log stopped early (%s); this describes what was read." % s["error"]]
+    return []
+
+def summary_lines(s: dict, path: str) -> list:
+    """`aspect execlog report`'s text for the log at `path`. Its warnings
+    are `summary_warnings`."""
+    lines = []
     lines.append("%s: %s, %s." % (path, _count(s["spawns"], "spawn"), _count(s["entries"], "entry")))
     lines.append("  %s from a cache (%s), %s ran, %s failed%s." % (
         format_int_comma(s["cache_hits"]),
@@ -484,8 +496,10 @@ def spawn_lines(rows: list) -> list:
 
 execlog_text = struct(
     resolve_log = resolve_log,
+    diff_warnings = diff_warnings,
     diff_lines = diff_lines,
     change_lines = change_lines,
+    summary_warnings = summary_warnings,
     summary_lines = summary_lines,
     spawn_lines = spawn_lines,
     fails = fails,

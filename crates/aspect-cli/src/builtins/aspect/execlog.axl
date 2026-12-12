@@ -30,6 +30,7 @@ load("@aspect//bazel/invocation.axl", "resolve_targets")
 load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_exec_log", "bazel_flags", "bazel_invocation")
 load("@std//time.axl", "sleep")
+load("./private/lib/environment.axl", "error", "info", "warn")
 load("./private/lib/execlog_text.axl", "execlog_text")
 load("./private/lib/exit_status.axl", "exit_code_of")
 load("./private/lib/fs_tree.axl", "remove_tree")
@@ -60,7 +61,7 @@ def _logs(ctx: TaskContext, names: list) -> list | None:
     for name in names:
         found = execlog_text.resolve_log(ctx.std, name)
         if found.error:
-            ctx.std.io.stderr.write("error: " + found.error + "\n")
+            error(ctx.std, found.error)
             failed = True
         paths.append(found.path)
     return None if failed else paths
@@ -71,15 +72,17 @@ def _write(ctx: TaskContext, lines: list) -> None:
 def _show_diff(ctx: TaskContext, old: str, new: str, output: str, show: str, fail_on: str) -> int:
     err, d = catch(bazel.execution_log.diff, old, new)
     if err != None:
-        ctx.std.io.stderr.write("error: %s\n" % err.message)
+        error(ctx.std, err.message)
         return 2
     if output == "json":
         ctx.std.io.stdout.write(json.encode(d, indent = 2) + "\n")
     else:
+        for w in execlog_text.diff_warnings(d):
+            warn(ctx.std, w)
         _write(ctx, execlog_text.diff_lines(d, show))
     if fail_on != "none" and (d["old"].get("error") or d["new"].get("error")):
         # What a cut log lacks would read as changes.
-        ctx.std.io.stderr.write("error: a log stopped early, so `--fail-on` has nothing whole to judge.\n")
+        error(ctx.std, "a log stopped early, so `--fail-on` has nothing whole to judge.")
         return 2
     return 1 if execlog_text.fails(d, fail_on) else 0
 
@@ -95,11 +98,13 @@ def _report_impl(ctx: TaskContext) -> int:
         return 2
     err, s = catch(bazel.execution_log.summary, paths[0])
     if err != None:
-        ctx.std.io.stderr.write("error: %s\n" % err.message)
+        error(ctx.std, err.message)
         return 2
     if ctx.args.output == "json":
         ctx.std.io.stdout.write(json.encode(s, indent = 2) + "\n")
     else:
+        for w in execlog_text.summary_warnings(s):
+            warn(ctx.std, w)
         _write(ctx, execlog_text.summary_lines(s, ctx.args.log[0]))
     return 0
 
@@ -109,7 +114,7 @@ def _list_impl(ctx: TaskContext) -> int:
         return 2
     err, rows = catch(bazel.execution_log.spawns, paths[0])
     if err != None:
-        ctx.std.io.stderr.write("error: %s\n" % err.message)
+        error(ctx.std, err.message)
         return 2
     if ctx.args.output == "json":
         ctx.std.io.stdout.write(json.encode(rows, indent = 2) + "\n")
@@ -143,12 +148,12 @@ def _stop(ctx: TaskContext, rc, base: str) -> None:
 def _remove(ctx: TaskContext, path: str) -> None:
     """Remove `path`, once more after a moment should a Bazel client that
     is going away still be writing to it, and say so when that fails."""
-    error = remove_tree(ctx.std, path)
-    if error and ctx.std.fs.exists(path):
+    failure = remove_tree(ctx.std, path)
+    if failure and ctx.std.fs.exists(path):
         sleep(500)
-        error = remove_tree(ctx.std, path)
-    if error and ctx.std.fs.exists(path):
-        ctx.std.io.stderr.write("warning: could not remove %s: %s\n" % (path, error))
+        failure = remove_tree(ctx.std, path)
+    if failure and ctx.std.fs.exists(path):
+        warn(ctx.std, "could not remove %s: %s" % (path, failure))
 
 def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
     """Build in a fresh output base under `root`: `(exit code, log path)`.
@@ -160,7 +165,7 @@ def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
     ctx.defer(_stop, ctx, rc, base)
     targets, pattern_flags = resolve_targets(ctx, rc, "build")
     flags, origins = flags_and_origins(hook_flags = bazel_rc.hook_flags(ctx, rc, "build"), own_flags = _REPRO_FLAGS + pattern_flags)
-    ctx.std.io.stderr.write("Build %d of 2, in a fresh output base with no cache: %s\n" % (n, " ".join(targets)))
+    info(ctx.std, "Build %d of 2, in a fresh output base with no cache: %s" % (n, " ".join(targets)))
     xl = bazel_exec_log.open(ctx.traits[BazelTrait])
     build = ctx.bazel.build(
         rc = rc,
@@ -192,7 +197,7 @@ def _repro_impl(ctx: TaskContext) -> int:
     kept = {"logs": False}
     ctx.defer(_drop, ctx, root, kept)
     logs = []
-    ctx.std.io.stderr.write("warning: this runs two full builds with no cache, one after the other, each in a fresh output base: every action runs twice, and each output base takes as much disk as a clean build until its build ends and it is removed.\n")
+    info(ctx.std, "This runs two full builds with no cache, one after the other, each in a fresh output base: every action runs twice, and each output base takes as much disk as a clean build until its build ends and it is removed.")
     for n in (1, 2):
         if ctx.cancellation.root.cancelled:
             return ctx.cancellation.exit_code or 130
@@ -203,15 +208,15 @@ def _repro_impl(ctx: TaskContext) -> int:
             # Stopped by Ctrl-C, whatever Bazel exited with on the way out.
             return ctx.cancellation.exit_code or 130
         if code != 0:
-            ctx.std.io.stderr.write("error: build %d failed (Bazel exited %d); nothing to compare.\n" % (n, code))
+            error(ctx.std, "build %d failed (Bazel exited %d); nothing to compare." % (n, code))
             return 2
         logs.append(log)
     kept["logs"] = True
-    ctx.std.io.stderr.write("The two logs are kept: %s and %s\n" % (logs[0], logs[1]))
+    info(ctx.std, "The two logs are kept: %s and %s" % (logs[0], logs[1]))
     for n, log in enumerate(logs):
         hits = _cached(ctx, log)
         if hits:
-            ctx.std.io.stderr.write("warning: a cache answered %d spawns of build %d, so they did not run twice; a flag of your own turned one on.\n" % (hits, n + 1))
+            warn(ctx.std, "a cache answered %d spawns of build %d, so they did not run twice; a flag of your own turned one on." % (hits, n + 1))
     return _show_diff(ctx, logs[0], logs[1], ctx.args.output, ctx.args.show, ctx.args.fail_on)
 
 execlog_diff = task(
