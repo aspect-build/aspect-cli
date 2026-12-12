@@ -394,9 +394,9 @@ pub struct WindowAction {
     pub overlap_ms: u64,
     /// How much of the window it ran for with no other action beside it:
     /// what splitting it alone can save. Judged against the first
-    /// [`MAX_INDEXED_ACTIONS`] actions, and None for a window that runs
-    /// past the end of the last of them, where actions it lacks may run; a
-    /// window's actions are among the [`LONGEST_KEPT`] longest.
+    /// [`MAX_INDEXED_ACTIONS`] actions Bazel wrote, and None for a window
+    /// that ends after the start of any it left out, which may run beside
+    /// it; a window's actions are among the [`LONGEST_KEPT`] longest.
     pub alone_ms: Option<u64>,
 }
 
@@ -964,7 +964,11 @@ fn child_row(cat: &str, name: &str) -> Option<(Category, bool)> {
         "Remote execution setup" => Some((RemoteSetup, false)),
         "remote action execution" => Some((RemoteExecute, false)),
         "local action execution" => Some((Local, false)),
-        "action resource lock" => Some((ResourceWait, false)),
+        // Waiting for the CPU and memory an action reserves; the category
+        // holds other locks too, such as rewinding's.
+        "action resource lock" if name.starts_with("Acquiring resources") => {
+            Some((ResourceWait, false))
+        }
         "action dependency checking" => Some((DependencyCheck, false)),
         _ => None,
     };
@@ -1168,12 +1172,12 @@ struct Summarizer {
     sandbox_actions: u64,
     sandbox_run: i64,
     index: Vec<Indexed>,
-    /// The most actions indexed, [`MAX_INDEXED_ACTIONS`] but in tests; the
-    /// latest end of an indexed action, and that end once the index is
-    /// full, past which an action may run that it lacks.
+    /// The most actions indexed, [`MAX_INDEXED_ACTIONS`] but in tests, and
+    /// the earliest start of an action the full index left out: Bazel
+    /// writes an action when it ends, so one left out may have started
+    /// long before the index filled.
     max_indexed: usize,
-    indexed_end: i64,
-    index_full_at: Option<i64>,
+    unindexed_from: Option<i64>,
     slowest: TopN<Kept>,
     longest: TopN<Kept>,
 
@@ -1281,8 +1285,7 @@ impl Summarizer {
             sandbox_run: 0,
             index: vec![],
             max_indexed: MAX_INDEXED_ACTIONS,
-            indexed_end: i64::MIN,
-            index_full_at: None,
+            unindexed_from: None,
             slowest: TopN::new(MAX_SLOWEST),
             longest: TopN::new(LONGEST_KEPT),
             critical: vec![],
@@ -1492,7 +1495,20 @@ impl Summarizer {
             {
                 continue;
             }
-            out[c.category as usize] += c.end - c.ts;
+            // The `local` strategy waits for resources inside its execution
+            // row, the sandboxed ones before their process: a process's
+            // time is without the wait.
+            let waited: i64 = match c.category {
+                Category::Local => claimed
+                    .iter()
+                    .filter(|o| {
+                        o.category == Category::ResourceWait && o.ts >= c.ts && o.end <= c.end
+                    })
+                    .map(|o| o.end - o.ts)
+                    .sum(),
+                _ => 0,
+            };
+            out[c.category as usize] += (c.end - c.ts - waited).max(0);
         }
         out
     }
@@ -1564,10 +1580,8 @@ impl Summarizer {
                 label,
                 breakdown,
             });
-            self.indexed_end = self.indexed_end.max(ts + dur);
-            if self.index.len() == self.max_indexed {
-                self.index_full_at = Some(self.indexed_end);
-            }
+        } else {
+            self.unindexed_from = Some(self.unindexed_from.map_or(ts, |from| from.min(ts)));
         }
         let secrets = &self.secrets;
         let kept = |out: Option<&str>| Kept {
@@ -1989,9 +2003,9 @@ impl Summarizer {
 
             // Every indexed action running in the window, clipped to it,
             // for each kept one's time with none beside it; unknown where
-            // the window runs past a full index, which may lack some.
+            // the window runs past the start of an action the index lacks.
             let in_window = |a: &&Indexed| a.dur > 0 && a.ts < w_end && a.ts + a.dur > w_start;
-            let known = self.index_full_at.is_none_or(|full| w_end <= full);
+            let known = self.unindexed_from.is_none_or(|from| w_end <= from);
             let mut beside: Vec<(i64, i64, u64, i64)> = Vec::with_capacity(if known {
                 self.index.iter().filter(in_window).count()
             } else {

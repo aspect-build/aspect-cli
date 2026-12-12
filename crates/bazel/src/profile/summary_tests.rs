@@ -954,3 +954,73 @@ fn a_window_past_a_full_index_has_no_time_alone() {
     let w = &p.low_windows[0];
     assert!(w.actions.iter().all(|a| a.alone_ms.is_none()), "{w:?}");
 }
+
+/// The `local` strategy waits for resources inside its execution row: the
+/// process's time leaves the wait out. Only `Acquiring resources` rows are
+/// waits for resources; the category's other locks are not.
+#[test]
+fn a_local_rows_wait_for_resources_is_no_process_time() {
+    let s = summary_of(vec![
+        x(
+            "action resource lock",
+            "Acquiring resources for: Executing genrule //:g",
+            1_000,
+            30_000,
+            7,
+        ),
+        x("local action execution", "Genrule", 0, 50_000, 7),
+        action("Executing genrule //:g", "Genrule", 0, 60_000, 7),
+        x(
+            "action resource lock",
+            "action.enterActionExecution",
+            100_000,
+            9_000,
+            8,
+        ),
+        x("general information", "subprocess.run", 110_000, 5_000, 8),
+        action("Executing genrule //:h", "Genrule", 100_000, 20_000, 8),
+    ]);
+    let t = s.time.unwrap();
+    assert_eq!((t.local_ms, t.resource_wait_ms), (20 + 5, 30));
+}
+
+/// An action Bazel writes late, once the index is full, may have started
+/// early: a window it ran beside has no known time alone.
+#[test]
+fn an_action_left_out_of_the_index_may_have_started_early() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 150_000_000),
+        finishing(150_000_000),
+        action("Genrule A", "Genrule", 0, 60_000_000, 9),
+    ];
+    for i in 0..4 {
+        events.push(action(
+            &format!("Genrule short {i}"),
+            "Genrule",
+            60_000_000,
+            1_000_000,
+            20 + i,
+        ));
+    }
+    events.push(action("Genrule L", "Genrule", 0, 140_000_000, 30));
+    for i in 0..750 {
+        let ts = i * 200_000;
+        let busy = if ts < 140_000_000 { 2.0 } else { 4.0 };
+        events.push(counter(ts, busy));
+    }
+    let bytes = profile(events);
+    let mut s = Summarizer::new(&fixture_options());
+    s.max_indexed = 5;
+    parse(&bytes[..], &mut s).unwrap();
+    let p = s.finish().parallelism.unwrap();
+    let a = p
+        .low_windows
+        .iter()
+        .flat_map(|w| w.actions.iter())
+        .find(|a| a.description == "Genrule A")
+        .unwrap();
+    assert_eq!(a.alone_ms, None, "{p:?}");
+}
