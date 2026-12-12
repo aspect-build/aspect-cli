@@ -3,9 +3,11 @@
 //! string, a `(flag, version)` pair and a `(flag, version, command)` triple,
 //! whether appended to the list, added with `+=` or assigned. An entry whose
 //! version condition or section is malformed ends the task before Bazel runs,
-//! naming the field.
+//! naming the field. A flag a `BazelTrait.rc_flags` hook returns comes after
+//! every other injected flag, in `build`, `run`, `format`, `gazelle` and
+//! delivery's release build alike, so it wins an option they both set.
 //!
-//! Each case runs `aspect build` in a fresh workspace against the `basil` fake;
+//! Each case runs a task in a fresh workspace against the `basil` fake;
 //! `BASIL_ARGV_LOG` records every command line Bazel was given.
 
 mod common;
@@ -36,11 +38,17 @@ fn workspace_with_config(body: &str) -> tempfile::TempDir {
 /// Runs `aspect build //...` in `root` against basil, with no system or home
 /// rc.
 fn aspect_build(root: &Path) -> Output {
+    aspect_task(root, &["build", "//..."])
+}
+
+/// Runs `aspect <args>` in `root` against basil, with no system or home rc.
+/// `args[0]` is the task.
+fn aspect_task(root: &Path, args: &[&str]) -> Output {
     Command::new(aspect_cli())
-        .arg("build")
+        .arg(args[0])
         .arg("--bazel-startup-flag=--nosystem_rc")
         .arg("--bazel-startup-flag=--nohome_rc")
-        .arg("//...")
+        .args(&args[1..])
         .current_dir(root)
         .env_clear()
         .envs(base_env())
@@ -170,4 +178,131 @@ fn an_unknown_section_names_its_field() {
         r#"    ctx.traits[BazelTrait].task_flags.append(lambda c: [("--x=1", "", "tset")])"#,
         "Invalid rc section 'tset' for --x=1 set by a BazelTrait.task_flags hook: ",
     );
+}
+
+/// `config.axl` statements setting `--jobs` twice: `extra_flags` (rank 10) and
+/// `extra_build_flags` (rank 11) to 7 and 8, and an `rc_flags` hook (rank 14)
+/// to 9, as a version-gated pair, with a gated-off pair that must not land.
+const JOBS_FROM_FIELDS_AND_HOOK: &str = r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--jobs=7")
+    t.extra_build_flags.append("--jobs=8")
+    t.rc_flags.append(lambda ctx, rc, command: [("--jobs=9", ">=7.0.0"), ("--jobs=1", "<7.0.0")])"#;
+
+/// The value of the last `--jobs=` in `argv`.
+fn last_jobs(argv: &str) -> Option<&str> {
+    argv.split_whitespace()
+        .filter_map(|a| a.strip_prefix("--jobs="))
+        .next_back()
+}
+
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_build() {
+    let dir = workspace_with_config(JOBS_FROM_FIELDS_AND_HOOK);
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    assert_eq!(
+        last_jobs(&argv),
+        Some("9"),
+        "the hook's --jobs last: {argv}"
+    );
+}
+
+/// A workspace running `body` in its `config` where basil's `runnable`
+/// scenario builds `//:t`, a target that exits 0.
+fn runnable_workspace(body: &str) -> tempfile::TempDir {
+    let dir = workspace_with_config(&format!(
+        "{body}\n    ctx.traits[BazelTrait].extra_flags.append(\"--scenario=runnable\")"
+    ));
+    std::fs::write(dir.path().join("t.sh"), "#!/bin/sh\nexit 0\n").expect("t.sh");
+    std::fs::write(dir.path().join("t.basil.json"), r#"{"executable": "t.sh"}"#)
+        .expect("t.basil.json");
+    dir
+}
+
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_run() {
+    let dir = runnable_workspace(JOBS_FROM_FIELDS_AND_HOOK);
+    let output = aspect_task(dir.path(), &["run", "//:t"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    assert_eq!(
+        last_jobs(&argv),
+        Some("9"),
+        "the hook's --jobs last: {argv}"
+    );
+}
+
+/// `format` and `gazelle` build their binary and then fail against basil,
+/// which writes no runnable output for it; their one build is what counts.
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_format_and_gazelle() {
+    for args in [&["format", "--scope=all"][..], &["gazelle"][..]] {
+        let dir = workspace_with_config(JOBS_FROM_FIELDS_AND_HOOK);
+        let output = aspect_task(dir.path(), args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let argv = build_argv(dir.path());
+        assert_eq!(
+            last_jobs(&argv),
+            Some("9"),
+            "{args:?}: the hook's --jobs last: {argv}\n{stderr}"
+        );
+    }
+}
+
+/// Delivery's release build: with no remote cache, `--mode=always
+/// --dry-run=build --track-state=false` skips phases 1 and 2, so phase 3 is
+/// the one build. The hook reads the release rc, so it sees the
+/// `--release-bazel-flag`s.
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_the_release_build() {
+    let dir = workspace_with_config(
+        r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--jobs=7")
+    t.extra_build_flags.append("--jobs=8")
+    t.rc_flags.append(lambda ctx, rc, command: ["--jobs=9", "--build_metadata=HOOK_SAW_STAMP=%s" % rc.bool_flag("--stamp", command = command)])
+    ctx.tasks["delivery"].args.release_bazel_flags = ["--stamp"]"#,
+    );
+    let output = aspect_task(
+        dir.path(),
+        &[
+            "delivery",
+            "--mode=always",
+            "--dry-run=build",
+            "--track-state=false",
+            "--commit-sha=0000000000000000000000000000000000000000",
+            "//:t",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let argv = build_argv(dir.path());
+    assert_eq!(
+        last_jobs(&argv),
+        Some("9"),
+        "the hook's --jobs last: {argv}\n{stderr}"
+    );
+    assert!(
+        argv.contains("--build_metadata=HOOK_SAW_STAMP=True"),
+        "the hook read the release rc: {argv}\n{stderr}"
+    );
+}
+
+/// A hook's `--remote_download_outputs=minimal` reaches the download floor
+/// `ctx.bazel.run` adds, which raises it to `toplevel` after it.
+#[test]
+fn a_hook_flags_minimal_download_is_raised_in_run() {
+    let dir = runnable_workspace(
+        r#"    ctx.traits[BazelTrait].rc_flags.append(lambda ctx, rc, command: ["--remote_download_outputs=minimal"])"#,
+    );
+    let output = aspect_task(dir.path(), &["run", "//:t"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    let modes: Vec<&str> = argv
+        .split_whitespace()
+        .filter_map(|a| a.strip_prefix("--remote_download_outputs="))
+        .collect();
+    assert_eq!(modes, ["minimal", "toplevel"], "{argv}");
 }
