@@ -1095,8 +1095,9 @@ fn history_methods(registry: &mut MethodsBuilder) {
     /// The record of the run with task ID `id`, in any workspace, or whose
     /// entry's folder is named `id`, or whose ID alone starts with `id`, as
     /// `list` gives it; None when it is not kept. This run's own record has
-    /// its `git` details, which its file gets only as it ends. A record a newer CLI wrote,
-    /// of a schema this one cannot read, is a dict of only `dir`,
+    /// its `git` details as far as they have come, which its file gets only
+    /// as it ends. A record a newer CLI wrote, of a schema this one cannot
+    /// read, is a dict of only `dir`,
     /// `cli_version` (the version that wrote it, "" when unknown) and `newer`
     /// (True); one whose record does not read, or that has none yet, of only
     /// `dir` and `unreadable` (True); and a start of several runs' IDs a dict

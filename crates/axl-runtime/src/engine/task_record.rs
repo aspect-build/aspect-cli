@@ -477,9 +477,10 @@ const KEPT_DESCRIPTION: usize = 120;
 /// rest counted in `steps_omitted`), the [`KEPT_SLOWEST`] slowest actions,
 /// the [`KEPT_MNEMONICS`] mnemonics that took longest and the
 /// [`KEPT_FETCHES`] slowest repository fetches; an action's `description`
-/// cut to [`KEPT_DESCRIPTION`] characters; and none of what reads back as
-/// it is anyway, the summary being `#[serde(default)]`: `null`, an empty
-/// list or object, a breakdown's zero fields, `critical: false`.
+/// cut to [`KEPT_DESCRIPTION`] characters; and none of what the summary,
+/// being `#[serde(default)]`, reads back as its default: `null`, an empty
+/// list or object, a breakdown's zero fields, `critical: false`. A step's
+/// breakdown that was all zero so reads back as none.
 fn compact_profile<S: serde::Serializer>(
     profile: &Option<bazel::profile::summary::Summary>,
     serializer: S,
@@ -999,6 +1000,9 @@ pub struct RecordFile {
     /// The git details, read beside the task (see [`read_git`]): the commit
     /// and branch, then whether the tree was dirty.
     git: Mutex<Option<Receiver<GitPart>>>,
+    /// What [`RecordFile::peek_git`] has taken from `git` so far, which
+    /// [`RecordFile::git_details`] goes on from.
+    git_seen: Mutex<Option<Git>>,
     /// What [`RecordFile::git_details`] read from `git`, kept for every caller after.
     git_read: Mutex<Option<Option<Git>>>,
 }
@@ -1058,6 +1062,7 @@ impl RecordFile {
             started: SystemTime::now(),
             secrets,
             git: Mutex::new(git),
+            git_seen: Mutex::new(None),
             git_read: Mutex::new(None),
         })
     }
@@ -1120,17 +1125,60 @@ impl RecordFile {
         if let Some(git) = read.as_ref() {
             return git.clone();
         }
-        let git = self.git.lock().unwrap().take().and_then(|rx| {
-            let GitPart::Head(mut git) = rx.recv_timeout(GIT_WAIT).ok()? else {
-                return None;
-            };
-            if let Ok(GitPart::Dirty(dirty)) = rx.try_recv() {
-                git.dirty = Some(dirty);
+        let seen = self.git_seen.lock().unwrap().take();
+        let git = match self.git.lock().unwrap().take() {
+            Some(rx) => {
+                let head = match seen {
+                    Some(git) => Some(git),
+                    None => match rx.recv_timeout(GIT_WAIT) {
+                        Ok(GitPart::Head(git)) => Some(git),
+                        _ => None,
+                    },
+                };
+                head.map(|mut git| {
+                    if git.dirty.is_none()
+                        && let Ok(GitPart::Dirty(dirty)) = rx.try_recv()
+                    {
+                        git.dirty = Some(dirty);
+                    }
+                    git
+                })
             }
-            Some(git)
-        });
+            None => seen,
+        };
         *read = Some(git.clone());
         git
+    }
+
+    /// The git details that have come so far, without waiting for the rest
+    /// or fixing them: a later [`git_details`](Self::git_details) (the
+    /// task's end) still takes what comes within its wait, so a reader
+    /// while the task runs (`ctx.std.history.get()` of its own entry) never
+    /// leaves the record without a `git status` that comes late.
+    pub fn peek_git(&self) -> Option<Git> {
+        if let Some(git) = self
+            .git_read
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            return git.clone();
+        }
+        let rx = self.git.lock().unwrap();
+        let mut seen = self.git_seen.lock().unwrap();
+        if let Some(rx) = rx.as_ref() {
+            while let Ok(part) = rx.try_recv() {
+                match part {
+                    GitPart::Head(git) => *seen = Some(git),
+                    GitPart::Dirty(dirty) => {
+                        if let Some(git) = seen.as_mut() {
+                            git.dirty = Some(dirty);
+                        }
+                    }
+                }
+            }
+        }
+        seen.clone()
     }
 
     /// The task's end: how long it ran (`duration`, its closing line's,
@@ -2559,6 +2607,38 @@ mod tests {
         assert_eq!(
             scratch.read_with("repo", &safe),
             [head(&commit, Some("main")), GitPart::Dirty(false)]
+        );
+    }
+
+    /// A look at the git details while the task runs takes what has come and
+    /// fixes nothing: whether the tree was dirty, coming after it, still
+    /// reaches the record at the task's end.
+    #[test]
+    fn a_peek_at_the_git_details_leaves_the_rest_for_the_end() {
+        let git = Git {
+            commit: "abc123".into(),
+            branch: Some("main".into()),
+            dirty: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let record = TaskRecord {
+            schema: SCHEMA,
+            status: "running".into(),
+            ..Default::default()
+        };
+        let file = RecordFile::begin_with(dir.path(), record, Some(rx)).unwrap();
+        assert_eq!(file.peek_git(), None, "nothing yet, and no wait");
+        tx.send(GitPart::Head(git.clone())).unwrap();
+        assert_eq!(file.peek_git(), Some(git.clone()));
+        tx.send(GitPart::Dirty(true)).unwrap();
+        file.end(Duration::ZERO, Some(0), String::new(), String::new(), false);
+        assert_eq!(
+            read(file.path()).unwrap().git,
+            Some(Git {
+                dirty: Some(true),
+                ..git
+            })
         );
     }
 

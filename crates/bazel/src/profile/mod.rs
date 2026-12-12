@@ -30,6 +30,23 @@ pub fn file_name(requested: Option<&Path>) -> &'static str {
     }
 }
 
+/// The actions `flags` let Bazel run at once for `verb`
+/// ([`summary::jobs_capacity`] of the last `--jobs` or `-j`, as the rc
+/// renders a short option too: one override per token); None when neither
+/// is set or the value says no count.
+pub fn jobs(flags: &[String], verb: &str) -> Option<u32> {
+    let flags: Vec<String> = flags
+        .iter()
+        .map(|f| match f.strip_suffix("=-j") {
+            _ if f == "-j" => "--jobs".to_string(),
+            Some(head) if head.starts_with("--default_override=") => format!("{head}=--jobs"),
+            _ => f.clone(),
+        })
+        .collect();
+    crate::rc::last_flag_value(&flags, "--jobs", verb)
+        .and_then(|value| summary::jobs_capacity(&value))
+}
+
 /// The profile path something already asked Bazel for in `flags`, if any. A
 /// relative one is under `workspace`, the root Bazel resolves it against, not
 /// the directory the command runs in; `None` for one when there is no
@@ -76,6 +93,31 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `-j` counts as `--jobs`, typed or from an rc's overrides, the last
+    /// of either winning.
+    #[test]
+    fn the_jobs_are_the_last_of_jobs_and_j() {
+        assert_eq!(jobs(&s(&["--jobs=4"]), "build"), Some(4));
+        assert_eq!(jobs(&s(&["-j", "8"]), "build"), Some(8));
+        assert_eq!(jobs(&s(&["--jobs=4", "-j", "6"]), "build"), Some(6));
+        assert_eq!(jobs(&s(&["-j", "6", "--jobs=4"]), "build"), Some(4));
+        assert_eq!(
+            jobs(
+                &s(&[
+                    "--default_override=0:build=-j",
+                    "--default_override=0:build=3"
+                ]),
+                "build"
+            ),
+            Some(3)
+        );
+        assert_eq!(jobs(&s(&["--keep_going"]), "build"), None);
+    }
 
     fn strings(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|f| f.to_string()).collect()

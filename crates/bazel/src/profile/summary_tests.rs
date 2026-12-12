@@ -543,6 +543,15 @@ fn kept_text_hides_url_logins_and_is_bounded() {
         kept_text(&"é".repeat(MAX_TEXT * 2)).chars().count(),
         MAX_TEXT
     );
+    let split = format!(
+        "{} https://user:hunter2secret@host/x",
+        "a".repeat(MAX_TEXT - 24)
+    );
+    assert!(
+        !kept_text(&split).contains("hunter2"),
+        "a login the cut splits is hidden: {}",
+        kept_text(&split)
+    );
 }
 
 /// A synthetic profile of `actions` actions, generated as it is read, so
@@ -671,6 +680,12 @@ fn a_million_actions_stay_within_the_caps() {
     let cp = summary.critical_path.as_ref().unwrap();
     assert_eq!((cp.steps.len(), cp.steps_omitted), (MAX_STEPS, 150));
     assert!(cp.steps.iter().all(|step| step.mnemonic.is_some()));
+    let kept_end = cp.steps.last().map(|step| step.start_ms + step.ms as i64);
+    assert!(
+        cp.end_ms > kept_end,
+        "the path ends with its last step, past those kept: {:?} against {kept_end:?}",
+        cp.end_ms
+    );
     assert_eq!(summary.slowest.len(), MAX_SLOWEST);
     assert_eq!(summary.mnemonics.len(), MAX_MNEMONICS);
     assert!(serde_json::to_vec(&summary).unwrap().len() < 32 << 10);

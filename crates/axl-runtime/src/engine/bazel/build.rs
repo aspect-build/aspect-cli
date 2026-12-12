@@ -1637,8 +1637,7 @@ impl Build {
                 .is_some_and(|v| !v.is_empty());
         let profile_off = bazel::profile::turned_off(&flags, verb);
         let profile_kept = rc_visible && !profile_unplaced && !profile_off;
-        let profile_jobs = bazel::rc::last_flag_value(&flags, "--jobs", verb)
-            .and_then(|jobs| bazel::profile::summary::jobs_capacity(&jobs));
+        let profile_jobs = bazel::profile::jobs(&flags, verb);
         // Bazel refuses a build naming more than one log format. Beside the
         // caller's binary or JSON one, iterators that only read entries (with
         // no file of the compact log asked for) get none: every handle, a

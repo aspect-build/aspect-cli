@@ -1138,14 +1138,15 @@ fn round3(v: f64) -> f64 {
     (v * 1_000.0).round() / 1_000.0
 }
 
-/// `s`, held to [`MAX_TEXT`] characters, with the credentials of any URL in
-/// it hidden as the history hides them.
+/// `s` with the credentials of any URL in it hidden as the history hides
+/// them, then held to [`MAX_TEXT`] characters: hidden first, so a cut that
+/// splits a URL's login cannot keep its password.
 fn kept_text(s: &str) -> String {
-    let s = match s.char_indices().nth(MAX_TEXT) {
-        Some((i, _)) => &s[..i],
-        None => s,
-    };
-    crate::bes::redact::redact_url_creds(s).into_owned()
+    let s = crate::bes::redact::redact_url_creds(s);
+    match s.char_indices().nth(MAX_TEXT) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.into_owned(),
+    }
 }
 
 /// Whether `name` is a slim profile's merged row: `12x subprocess.run`, or
