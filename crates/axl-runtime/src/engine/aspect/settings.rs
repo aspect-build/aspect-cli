@@ -157,10 +157,11 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The path of the repository's `.aspect/config.json` as the readers
-    /// read it, `None` when there is none (`crate::config_json::repo_path`).
+    /// read it, `None` when there is none
+    /// (`crate::config_json::repo_named_path`).
     #[starlark(attribute)]
     fn repo_read_path<'v>(#[allow(unused)] this: Value<'v>) -> anyhow::Result<NoneOr<String>> {
-        Ok(match crate::config_json::repo_path() {
+        Ok(match crate::config_json::repo_named_path() {
             Some(path) => NoneOr::Other(path.display().to_string()),
             None => NoneOr::None,
         })
