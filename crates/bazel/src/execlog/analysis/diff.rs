@@ -40,7 +40,8 @@
 //!
 //! Runfiles trees are compared once each, as nodes of their own, however
 //! many spawns read them, by their flattened contents; a spawn whose
-//! runfiles tree moved is an effect of that tree.
+//! runfiles tree moved is an effect of that tree. A spawn that gained or
+//! lost a runfiles tree is a cause.
 //!
 //! A compact log records only the spawns Bazel ran or fetched from a cache.
 //! A log from a warm output base leaves out what the action cache answered,
@@ -765,8 +766,13 @@ impl Renames {
     }
 }
 
-/// The renamed directory, of those `configs` names, that `input` is in.
+/// The renamed directory, of those `configs` names, that `input` is in,
+/// when it is in both logs: one only one log has did not move with a
+/// rename.
 fn renamed_dir(renames: &Renames, configs: &[usize], input: &PathChange) -> Option<String> {
+    if input.change != How::Changed {
+        return None;
+    }
     let (dir, _) = config_of(&input.path)?;
     let r = *configs.iter().find(|&&r| renames.dirs[r].1 == dir)?;
     Some(renames.key(r))
@@ -2464,7 +2470,8 @@ mod tests {
         );
     }
 
-    /// reading all of them.
+    /// A generator in `dir` writing `outs` (its key the first), and a
+    /// compile reading all of them.
     fn gen_then_compile(dir: &str, outs: &[&str]) -> Log {
         let mut e = vec![];
         let mut ids = vec![];
@@ -2551,5 +2558,60 @@ mod tests {
     fn a_spawn_gaining_a_runfiles_tree_changed() {
         let d = diff(&tree_added(false, 0), &tree_added(true, 0)).unwrap();
         assert_eq!(d.summary.changed, 1, "{:?}", d.summary);
+    }
+
+    /// A link reading its params file; in `dir`, with `extra` an input
+    /// only it reads: a runfiles tree when `tree`, else a file Bazel wrote.
+    fn link_gains(dir: &str, extra: bool, tree: bool) -> Log {
+        let params = format!("bazel-out/{dir}/bin/pkg/bin-0.params");
+        let mut e = vec![
+            file(1, &params, "p"),
+            file(6, "pkg/data.txt", "d"),
+            set(7, &[6], &[]),
+        ];
+        let extra_path = if tree {
+            format!("bazel-out/{dir}/bin/pkg/tool.runfiles")
+        } else {
+            format!("bazel-out/{dir}/bin/pkg/extra.params")
+        };
+        if tree {
+            e.push(runfiles_tree(8, &extra_path, 7));
+        } else {
+            e.push(file(8, &extra_path, "x"));
+        }
+        e.push(if extra {
+            set(2, &[1, 8], &[])
+        } else {
+            set(2, &[1], &[])
+        });
+        e.push(file(3, &format!("bazel-out/{dir}/bin/pkg/bin"), "bin"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "CppLink",
+            inputs: 2,
+            outputs: &[3],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn an_input_gained_under_a_renamed_directory_did_not_move_with_it() {
+        for tree in [false, true] {
+            let d = diff(
+                &link_gains("k8-fastbuild", false, tree),
+                &link_gains("k8-fastbuild-x", true, tree),
+            )
+            .unwrap();
+            let link = d
+                .causes
+                .iter()
+                .find(|c| c.spawn.mnemonic == "CppLink")
+                .unwrap();
+            let added = link.inputs.iter().find(|i| i.change == How::Added).unwrap();
+            assert_eq!(
+                added.renamed_dir, None,
+                "an added input cannot have moved with a rename (tree={tree})"
+            );
+        }
     }
 }
