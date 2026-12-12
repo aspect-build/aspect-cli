@@ -150,6 +150,22 @@ def baseline(records: list, command: str, patterns: list, exclude: str = "", bef
             return (record, builds[-1])
     return None
 
+def not_comparable(record: dict, command: str, patterns: list, has_labels: bool | None = None) -> str:
+    """Why no build of `record`, a run asked for by name, compares with a
+    build of `command` on `patterns` (`comparable`): it has no build of
+    them, none of those passed, none kept a profile, or each recorded
+    target labels otherwise. "" when one compares."""
+    builds = [b for b in record.get("bazel") or [] if type(b) == "dict" and b.get("command") == command and list(b.get("patterns") or []) == list(patterns)]
+    if not builds:
+        return "it has no build of the same command and patterns"
+    if not [b for b in builds if b.get("exit_code") == 0]:
+        return "its build of the same command and patterns did not pass"
+    if not [b for b in builds if b.get("exit_code") == 0 and type(b.get("profile")) == "dict"]:
+        return "its build of the same command and patterns kept no profile"
+    if not [b for b in builds if comparable(b, command, patterns, has_labels)]:
+        return "it recorded target labels otherwise (`--experimental_profile_include_target_label`)"
+    return ""
+
 def reference(record: dict, commit: str = "") -> str:
     """How a line names the run compared with: its commit, `3f2a1c9`, unless
     that is `commit`, the compared run's own; else `run ` and the start of
@@ -186,6 +202,7 @@ profile_compare = namespace(
     comparable = comparable,
     compare = compare,
     delta_line = delta_line,
+    not_comparable = not_comparable,
     reference = reference,
     task_name = task_name,
 )

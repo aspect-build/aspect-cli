@@ -2559,6 +2559,26 @@ Phases: launch 703ms · init 1.7s · target patterns 274ms · analyze + build 8.
         none = render_check_output(ctx, _make_results_passed(), "passed", _render_ctx(), _links(), templates = t)
         _eq(preset + ": none without a profile", "⏱ Critical path" in none["summary"] + none["text"], False)
 
+def _test_a_configs_own_templates_place_the_profile_themselves(ctx):
+    """The profile section is appended only under a preset's own summary:
+    not under a config's own summary template, and not where a config's own
+    details template already shows the profile."""
+    profile = json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _PROFILE_FIXTURE))
+    data = _make_results_passed()
+    data["bazel"]["profile"] = profile
+    base = template_presets.templates("default")
+
+    def render(layer):
+        t = resolve_templates(layer, "test", base = base, renderer_kind = "bazel_results")
+        out = render_check_output(ctx, data, "passed", _render_ctx(), _links(), templates = t)
+        return out["summary"] + "\n" + out["text"]
+
+    title = "⏱ Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy"
+    _eq("a preset's summary: once", render({}).count(title), 1)
+    _eq("a config's own summary: none appended", render({"summary": "custom summary"}).count(title), 0)
+    shown = render({"bazel_results": {"details": "{% if profile %}⏱ {{ profile.title }}{% endif %}"}})
+    _eq("a config's own details showing it: once", shown.count(title), 1)
+
 # The SHA-256 of every preset string and public fragment, as on main. Live
 # configs `.replace()` fragments of them behind load-time `fail()` guards,
 # so a changed byte is a config-load failure for them: change one only on
@@ -2771,6 +2791,7 @@ _UNIT_TESTS = [
     _test_default_preset_renders_operator_configured_rows,
     _test_presets_render_the_profile_collapsed,
     _test_preset_strings_are_frozen,
+    _test_a_configs_own_templates_place_the_profile_themselves,
 ]
 
 def _unit_test_impl(ctx):

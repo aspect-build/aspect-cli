@@ -38,7 +38,10 @@ Only a build that exited 0 is compared, with one that did. A build so compared
 gets a line under its profile line (`compared: 1m12s slower than 3f2a1c9
 (same command, main, its build 2): CppCompile //core:engine +58s`), and its JSON a
 `compare`: the deltas, with `baseline_id`, the other run's task ID, and
-`baseline_number`, its build's number.
+`baseline_number`, its build's number; or `not_compared`, why it was not
+(`not compared: this build did not pass`, or what keeps a named run's
+build from comparing: a different command or patterns, a build that did
+not pass or kept no profile, labels recorded otherwise).
 `--output=json` prints the records as `task.json` has them, redacted, times
 in UTC, for a script: a build has its `number` and the pid of the Bazel
 server it ran on where one was read before it started (`server_pid`), and
@@ -126,10 +129,12 @@ def _reader(ctx: TaskContext):
 _COMPARE_RUNS = 50
 
 def _comparisons(ctx: TaskContext, record: dict, against: str) -> dict | None:
-    """Each of `record`'s builds that exited 0 with a profile compared with
-    another run's build of the same command and patterns
-    (`profile_compare`), by its index in the record: the deltas with
-    `baseline_id` and `baseline_number`, or None where no run has one.
+    """Each of `record`'s builds with a profile compared with another run's
+    build of the same command and patterns (`profile_compare`), by its
+    index in the record: the deltas with `baseline_id` and
+    `baseline_number`, or why it was not compared (a string): it did not
+    pass, no earlier run has a build to compare, or what keeps the named
+    run's from comparing (`profile_compare.not_comparable`).
     `against` is `--compare`'s: `previous`, the newest earlier run in the
     record's Bazel workspace, of its task as typed, that ended `ok`; else a
     run's ID. None, with the error printed, when that run is not found or is
@@ -154,11 +159,19 @@ def _comparisons(ctx: TaskContext, record: dict, against: str) -> dict | None:
         same = {}
     out = {}
     for n, build in enumerate(record.get("bazel") or []):
-        if type(build) != "dict" or type(build.get("profile")) != "dict" or build.get("exit_code") != 0:
+        if type(build) != "dict" or type(build.get("profile")) != "dict":
             continue
-        got = profile_compare.baseline(candidates, build.get("command") or "", build.get("patterns") or [], exclude = record.get("dir") or "", before = before, has_labels = bool(build["profile"].get("has_labels")), **same)
+        if build.get("exit_code") != 0:
+            out[n] = "not compared: this build did not pass"
+            continue
+        has_labels = bool(build["profile"].get("has_labels"))
+        got = profile_compare.baseline(candidates, build.get("command") or "", build.get("patterns") or [], exclude = record.get("dir") or "", before = before, has_labels = has_labels, **same)
         if got == None:
-            out[n] = None
+            if against == "previous":
+                out[n] = "not compared: no earlier run of this task, command and patterns in this Bazel workspace that passed"
+            else:
+                why = profile_compare.not_comparable(candidates[0], build.get("command") or "", build.get("patterns") or [], has_labels)
+                out[n] = "not compared with %s: %s" % (against, why)
             continue
         other, theirs = got
         number = [build_number(b, i) for i, b in enumerate(other.get("bazel") or []) if b == theirs][-1]
@@ -186,7 +199,7 @@ def _info_impl(ctx: TaskContext) -> int:
         if comparisons:
             builds = [dict(b) for b in record.get("bazel") or []]
             for n, delta in comparisons.items():
-                builds[n]["compare"] = {k: v for k, v in delta.items() if k != "baseline"} if delta else None
+                builds[n]["compare"] = {"not_compared": delta} if type(delta) == "string" else {k: v for k, v in delta.items() if k != "baseline"}
             record = dict(record, bazel = builds)
         out.write(json.encode(record, indent = 2) + "\n")
         return 0
@@ -217,9 +230,9 @@ def _info_impl(ctx: TaskContext) -> int:
         if n not in comparisons:
             return None
         delta = comparisons[n]
-        if delta == None:
-            return "no earlier run to compare with" if ctx.args.compare == "previous" else "no build of the same command and patterns in " + ctx.args.compare
-        return profile_compare.delta_line(delta, delta["baseline"], commit = (record.get("git") or {}).get("commit") or "", build_number = delta["baseline_number"])
+        if type(delta) == "string":
+            return delta
+        return "compared: " + profile_compare.delta_line(delta, delta["baseline"], commit = (record.get("git") or {}).get("commit") or "", build_number = delta["baseline_number"])
 
     for line in show_lines(record, indexed = indexed, builds_kept = ctx.std.history.builds_kept(), compared = compared):
         out.write(line + "\n")

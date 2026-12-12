@@ -1344,6 +1344,10 @@ def _profile_metrics(ctx):
         "garbage collection 7 minor (20ms)",
     ])
 
+    narrow = [_visible(l) for l in metrics_lines(done, 60) if "jobs busy" in _visible(l)]
+    _eq("the sparkline fits the tab", [text_width(l) <= 60 for l in narrow], [True])
+    _eq("in fewer cells", len(narrow[0].split("busy  ")[1]) < 60, True)
+
     no_profile = _screen(ctx, [], ended = True, building = False, inv = {"build_metrics": struct(timing_metrics = struct(critical_path_time = struct(seconds = 2, nanos = 500000000)))})
     lines = [" ".join(_visible(l).split()) for l in metrics_lines(no_profile)]
     _eq("Bazel's own length without a profile", ([l for l in lines if l.startswith("critical path")], "Phases" in lines), (["critical path 2.5s"], False))

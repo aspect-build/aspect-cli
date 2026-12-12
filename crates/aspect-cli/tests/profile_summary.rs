@@ -539,9 +539,48 @@ fn a_build_is_compared_with_the_last_run_of_its_command() {
         said.contains("a run is never compared with itself"),
         "{said}"
     );
+    // A build that failed is not compared, and a run named whose build
+    // failed says so.
+    std::fs::write(root.join("fixture.profile.gz"), FIXTURE).unwrap();
+    let failed = aspect(
+        root,
+        &["build", "//...", "--bazel-flag=--scenario=nonzero_exit"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(failed.status.code(), Some(2));
+    let failed = common::history_entries(&root.join("history"))
+        .iter()
+        .map(|d| id(d))
+        .find(|i| {
+            let out = run(root, &["history", "info", i, "--output=json"]);
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            json["bazel"][0]["exit_code"] == 2
+        })
+        .unwrap();
+    let text = run(root, &["history", "info", &failed, "--compare"]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains("          not compared: this build did not pass"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+    let text = run(
+        root,
+        &["history", "info", &newest, &format!("--compare={failed}")],
+    );
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains(&format!(
+            "          not compared with {failed}: its build of the same command and patterns did not pass"
+        )),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
     let text = run(root, &["history", "info", &first, "--compare"]);
     assert!(
-        String::from_utf8_lossy(&text.stdout).contains("compared: no earlier run to compare with"),
+        String::from_utf8_lossy(&text.stdout).contains(
+            "          not compared: no earlier run of this task, command and patterns in this Bazel workspace that passed"
+        ),
         "{}",
         String::from_utf8_lossy(&text.stdout)
     );
@@ -612,5 +651,94 @@ fn a_build_is_compared_only_with_its_own_task_and_only_when_it_passed() {
         compared_in(&e2e, &["build", "//..."]).len(),
         1,
         "its own run before"
+    );
+}
+
+/// A value the build's flags hide (a `--remote_header`'s) that shows up in
+/// its profile is in neither the task's record nor what the hooks see.
+#[test]
+fn a_flag_hidden_secret_never_reaches_the_record() {
+    let dir = workspace();
+    let root = dir.path();
+    let json = Command::new("gunzip")
+        .arg("-c")
+        .arg(root.join("fixture.profile.gz"))
+        .output()
+        .expect("gunzip");
+    let json = String::from_utf8(json.stdout)
+        .unwrap()
+        .replace("//:link_0", "//:otHdr7654321");
+    std::fs::write(root.join("fixture.profile.gz"), json).unwrap();
+    run(
+        root,
+        &[
+            "build",
+            "//...",
+            "--bazel-flag=--remote_header=x-api-key=otHdr7654321",
+        ],
+    );
+    let entries = common::history_entries(&root.join("history"));
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(entries[0].join("task.json")).unwrap())
+            .unwrap();
+    let profile = record["bazel"][0]["profile"].to_string();
+    assert!(profile.contains("//:<REDACTED>"), "{profile}");
+    assert!(!profile.contains("otHdr7654321"), "{profile}");
+}
+
+/// Two runs at one commit: the console names the earlier by its run, as
+/// the running record has its git details before it ends.
+#[test]
+fn a_baseline_on_this_runs_commit_is_named_by_its_run() {
+    let dir = workspace();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    ]);
+    let lines = |out: std::process::Output| -> Vec<String> {
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|l| {
+                l.starts_with("INFO: ") && (l.contains(" than ") || l.contains("As fast as"))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(lines(run(root, &["build", "//..."])), Vec::<String>::new());
+    let first = common::history_entries(&root.join("history"));
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(first[0].join("task.json")).unwrap())
+            .unwrap();
+    assert!(
+        record["git"]["commit"].is_string(),
+        "the run is in a checkout: {record}"
+    );
+    let short = &record["task"]["id"].as_str().unwrap()[..8];
+    assert_eq!(
+        lines(run(root, &["build", "//..."])),
+        [format!("INFO: As fast as run {short} (same command, main)")]
     );
 }

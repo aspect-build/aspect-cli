@@ -139,11 +139,13 @@ def repositories_text(profile: dict) -> str | None:
 def sandbox_text(profile: dict) -> str | None:
     """`sandbox overhead 47% of process time`: the time setting sandboxes
     up, copying their outputs and deleting them, against the time their
-    processes ran. None without sandboxed actions."""
+    processes ran. None without sandboxed actions, or under half a percent,
+    which `0%` would say nothing of."""
     s = profile.get("sandbox")
     if not s or s.get("overhead_ratio") == None:
         return None
-    return "sandbox overhead %s of process time" % _percent(s["overhead_ratio"], 1)
+    share = _percent(s["overhead_ratio"], 1)
+    return None if share == "0%" else "sandbox overhead %s of process time" % share
 
 def history_line(profile: dict | None) -> str | None:
     """`profile: critical path 7m32s (52%) · 4.9/10 jobs · major GC 0.5s ·
@@ -241,14 +243,27 @@ def step_rows(profile: dict | None, limit: int) -> dict:
     } for ms, i, s in ranked]
     return {"rows": rows, "total": total, "more": total - len(rows)}
 
-def sparkline(profile: dict | None) -> str:
+def sparkline(profile: dict | None, cells: int = 0) -> str:
     """The actions running over the build, one block a sample, as tall as
-    their share of the capacity: `▁▃▇█▇▅▂`. Empty without the counter."""
+    their share of the capacity: `▁▃▇█▇▅▂`; in at most `cells` blocks where
+    given, each the mean of the samples it stands for. Empty without the
+    counter."""
     p = (profile or {}).get("parallelism")
     if not p or not p.get("series") or not p.get("capacity"):
         return ""
+    series = p["series"]
+    if cells > 0 and len(series) > cells:
+        n = len(series)
+        series = [_mean(series[i * n // cells:(i + 1) * n // cells]) for i in range(cells)]
     top = len(_SPARKS) - 1
-    return "".join([_SPARKS[max(0, min(top, int(v / p["capacity"] * top + 0.5)))] for v in p["series"]])
+    return "".join([_SPARKS[max(0, min(top, int(v / p["capacity"] * top + 0.5)))] for v in series])
+
+def _mean(values: list):
+    """The mean of `values`, 0 for none."""
+    total = 0
+    for v in values:
+        total += v
+    return total / len(values) if values else 0
 
 def window_lines(profile: dict | None) -> list:
     """Each stretch the build ran well under its capacity: `low parallelism

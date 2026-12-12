@@ -114,6 +114,12 @@ def test_profile_compare(ctx: TaskContext, tc: int) -> int:
     tc = test_case(tc, got != None and got[0]["dir"] == "/h/1", "baseline: only runs that started before")
     tc = test_case(tc, profile_compare.baseline(records, "build", ["//b"]) == None, "baseline: none with other patterns")
     tc = test_case(tc, profile_compare.task_name({"task": {"group": ["ci"], "kind": "build"}}) == "ci build", "task_name: as typed, group and kind")
+    why = lambda record, has_labels = True: profile_compare.not_comparable(record, "build", ["//..."], has_labels)
+    tc = test_case(tc, why(records[3]) == "it has no build of the same command and patterns", "not_comparable: no build of them (got %r)" % why(records[3]))
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], exit_code = 1)]}) == "its build of the same command and patterns did not pass", "not_comparable: a build that failed")
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], None)]}) == "its build of the same command and patterns kept no profile", "not_comparable: no profile")
+    tc = test_case(tc, why(records[4], has_labels = False).startswith("it recorded target labels otherwise"), "not_comparable: labels")
+    tc = test_case(tc, why(records[4]) == "", "not_comparable: none when it compares")
     return tc
 
 def test_case(tc, cond, msg) -> int:

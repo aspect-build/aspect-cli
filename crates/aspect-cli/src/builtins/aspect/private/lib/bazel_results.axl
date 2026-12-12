@@ -75,6 +75,7 @@ load(
     "whole_run_commands",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status", "verdict_status")
+load("./template_preset_default.axl", "DEFAULT_TEMPLATES")
 load(
     "./template_preset_full.axl",
     "FULL_TEMPLATES",
@@ -4154,11 +4155,17 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
 
     return out
 
-def _with_profile_section(ctx, summary: str, profile: dict | None) -> str:
+# The built-in presets' summary templates, under which the renderer adds
+# the profile section (`_with_profile_section`).
+_PRESET_SUMMARIES = [FULL_TEMPLATES["summary"], DEFAULT_TEMPLATES["summary"]]
+
+def _with_profile_section(ctx, summary: str, details: str, profile: dict | None) -> str:
     """`summary` with the build's profile section after it
-    (`PROFILE_SECTION_TEMPLATE`), collapsed, whatever the preset; as it was
-    without a profile, or where the section does not render."""
-    if not profile:
+    (`PROFILE_SECTION_TEMPLATE`), collapsed; as it was without a profile,
+    where the section does not render, or where `summary` or `details`
+    already shows the profile (its title, as a config's own details
+    template rendering `profile` would show it)."""
+    if not profile or profile["title"] in summary or profile["title"] in details:
         return summary
     ok, section = ctx.template.try_jinja2(PROFILE_SECTION_TEMPLATE, data = {"profile": profile})
     if not ok or not section.strip():
@@ -4264,7 +4271,6 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
 
     details_tmpl = t["details"]
     (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "build/test", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
-    summary_text = _with_profile_section(ctx, summary_text, details_data["profile"])
 
     # Re-render the details body after a trim step, degrading to the fallback on
     # any render error. Trimming mutates details_data, so a template that only
@@ -4403,6 +4409,11 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
         # Last resort.
         details_data["cached_tests"] = []
         details_text = _render_details()
+
+    # The profile section goes under a built-in preset's summary; a config's
+    # own template renders `profile` itself if it wants it.
+    if t["summary"] in _PRESET_SUMMARIES:
+        summary_text = _with_profile_section(ctx, summary_text, details_text, details_data["profile"])
 
     if debug_render:
         debug(ctx.std, "[render_check_output]   summary len=" + str(len(summary_text)))
