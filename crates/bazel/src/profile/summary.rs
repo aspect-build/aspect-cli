@@ -100,6 +100,9 @@ pub struct Options {
     pub deadline: Option<Duration>,
     /// The largest profile file read at all, in bytes on disk.
     pub max_bytes: u64,
+    /// Values every kept string is scrubbed of, before it is cut to its most
+    /// characters, so a cut never keeps part of one: the run's secrets.
+    pub secrets: Vec<String>,
 }
 
 impl Default for Options {
@@ -108,6 +111,7 @@ impl Default for Options {
             jobs: None,
             deadline: Some(DEADLINE),
             max_bytes: MAX_BYTES,
+            secrets: vec![],
         }
     }
 }
@@ -1064,6 +1068,8 @@ fn peak(slot: &mut Option<f64>, v: f64) {
 /// the rows that come last.
 struct Summarizer {
     jobs: Option<u32>,
+    /// [`Options::secrets`].
+    secrets: Vec<String>,
     deadline: Option<Instant>,
     /// Why the pass stopped early, as [`Summary::cut`] says it.
     cut: Option<&'static str>,
@@ -1139,13 +1145,18 @@ fn round3(v: f64) -> f64 {
 }
 
 /// `s` with the credentials of any URL in it hidden as the history hides
-/// them, then held to [`MAX_TEXT`] characters: hidden first, so a cut that
-/// splits a URL's login cannot keep its password.
-fn kept_text(s: &str) -> String {
+/// them and each of `secrets` replaced, then held to [`MAX_TEXT`]
+/// characters: hidden first, so a cut that splits a URL's login or a secret
+/// cannot keep part of it.
+fn kept_text(s: &str, secrets: &[String]) -> String {
     let s = crate::bes::redact::redact_url_creds(s);
+    let s = match crate::bes::redact::redact_bytes(s.as_bytes(), secrets) {
+        Some(out) => String::from_utf8_lossy(&out).into_owned(),
+        None => s.into_owned(),
+    };
     match s.char_indices().nth(MAX_TEXT) {
         Some((i, _)) => s[..i].to_string(),
-        None => s.into_owned(),
+        None => s,
     }
 }
 
@@ -1161,6 +1172,7 @@ impl Summarizer {
     fn new(options: &Options) -> Self {
         Self {
             jobs: options.jobs,
+            secrets: options.secrets.clone(),
             deadline: options.deadline.map(|d| Instant::now() + d),
             cut: None,
             saw_events: false,
@@ -1293,7 +1305,8 @@ impl Summarizer {
                     self.fetches.push((ts, ts + dur));
                 }
                 if self.slowest_fetches.admits(|(min, _)| dur > *min) {
-                    self.slowest_fetches.offer((dur, kept_text(name)));
+                    let kept = kept_text(name, &self.secrets);
+                    self.slowest_fetches.offer((dur, kept));
                 }
                 return;
             }
@@ -1407,14 +1420,15 @@ impl Summarizer {
                 breakdown,
             });
         }
+        let secrets = &self.secrets;
         let kept = |out: Option<&str>| Kept {
             dur,
             ts,
             key,
-            description: kept_text(name),
+            description: kept_text(name, secrets),
             mnemonic,
             label,
-            out: out.map(kept_text),
+            out: out.map(|o| kept_text(o, secrets)),
             breakdown,
         };
         let rank = |min: &Kept| (dur, ts, key) > (min.dur, min.ts, min.key);
@@ -1428,7 +1442,7 @@ impl Summarizer {
 
     fn string(&self, id: u32) -> Option<String> {
         (id != NONE)
-            .then(|| self.strings.get(id).map(kept_text))
+            .then(|| self.strings.get(id).map(|s| kept_text(s, &self.secrets)))
             .flatten()
     }
 
@@ -1628,7 +1642,7 @@ impl Summarizer {
                 joined.push((a.key, a.ts));
             }
             steps.push(Step {
-                description: kept_text(description),
+                description: kept_text(description, &self.secrets),
                 mnemonic: action.and_then(|a| self.string(a.mnemonic)),
                 label: action.and_then(|a| self.string(a.label)),
                 ms: ms(*dur),

@@ -5,9 +5,8 @@ The renderer (`bazel_results.render_check_output`) appends it to the check's
 summary when that is a built-in preset's own, so the presets' strings stay as
 they are (live configs `.replace()` fragments of them behind load-time
 guards). A config's own summary template gets no section appended: it
-renders `profile` itself if it wants it. Where the details already show the
-section (a config's own details template rendering it), it is not appended
-again.
+renders `profile` itself if it wants it. Nor is it appended where the
+details template uses `profile` (`bazel_results.renders_profile`).
 """
 
 PROFILE_SECTION_TEMPLATE = """{% if profile %}<details><summary>⏱ {{ profile.title }}</summary>

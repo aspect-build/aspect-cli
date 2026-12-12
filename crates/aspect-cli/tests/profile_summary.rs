@@ -713,7 +713,8 @@ fn a_build_is_compared_only_with_its_own_task_and_only_when_it_passed() {
 }
 
 /// A value the build's flags hide (a `--remote_header`'s) that shows up in
-/// its profile is in neither the task's record nor what the hooks see.
+/// its profile is in neither the task's record nor what the hooks see, not
+/// even in part where a long description is cut through it.
 #[test]
 fn a_flag_hidden_secret_never_reaches_the_record() {
     let dir = workspace();
@@ -738,7 +739,9 @@ def config(ctx: ConfigContext):
         .expect("gunzip");
     let json = String::from_utf8(json.stdout)
         .unwrap()
-        .replace("//:link_0", "//:otHdr7654321");
+        .replace("//:link_0", "//:otHdr7654321")
+        // A description the summary cuts through the secret at 512 characters.
+        .replace("//:link_1", &format!("//:{}otHdr7654321", "a".repeat(494)));
     std::fs::write(root.join("fixture.profile.gz"), json).unwrap();
     run(
         root,
@@ -754,13 +757,10 @@ def config(ctx: ConfigContext):
             .unwrap();
     let profile = record["bazel"][0]["profile"].to_string();
     assert!(profile.contains("//:<REDACTED>"), "{profile}");
-    assert!(!profile.contains("otHdr7654321"), "{profile}");
+    assert!(!profile.contains("otHdr7"), "{profile}");
     let hooked = std::fs::read_to_string(root.join("report.json")).unwrap();
     assert!(hooked.contains("//:<REDACTED>"), "{hooked}");
-    assert!(
-        !hooked.contains("otHdr7654321"),
-        "the hooks' summary: {hooked}"
-    );
+    assert!(!hooked.contains("otHdr7"), "the hooks' summary: {hooked}");
 }
 
 /// Two runs at one commit: the console names the earlier by its run, as

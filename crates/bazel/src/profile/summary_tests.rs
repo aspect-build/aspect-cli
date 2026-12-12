@@ -535,12 +535,13 @@ fn merged_rows_mark_a_slim_profile() {
 
 #[test]
 fn kept_text_hides_url_logins_and_is_bounded() {
+    let kept_text_ = |s: &str| kept_text(s, &[]);
     assert_eq!(
-        kept_text("fetch https://u:p@host/x?token=t"),
+        kept_text_("fetch https://u:p@host/x?token=t"),
         "fetch https://<REDACTED>@host/x?token=<REDACTED>"
     );
     assert_eq!(
-        kept_text(&"é".repeat(MAX_TEXT * 2)).chars().count(),
+        kept_text_(&"é".repeat(MAX_TEXT * 2)).chars().count(),
         MAX_TEXT
     );
     let split = format!(
@@ -548,9 +549,16 @@ fn kept_text_hides_url_logins_and_is_bounded() {
         "a".repeat(MAX_TEXT - 24)
     );
     assert!(
-        !kept_text(&split).contains("hunter2"),
+        !kept_text_(&split).contains("hunter2"),
         "a login the cut splits is hidden: {}",
-        kept_text(&split)
+        kept_text_(&split)
+    );
+    let secret = "otHdr7654321".to_string();
+    let straddling = format!("{}{secret}", "a".repeat(MAX_TEXT - 6));
+    let kept = kept_text(&straddling, std::slice::from_ref(&secret));
+    assert!(
+        !kept.contains("otHdr7"),
+        "a secret the cut splits is hidden: {kept}"
     );
 }
 

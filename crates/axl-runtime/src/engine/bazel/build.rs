@@ -1936,7 +1936,11 @@ impl Build {
         let profile = match profile_written.or(requested_profile.filter(|_| !profile_off)) {
             Some(path) => BuildProfile::Pending {
                 path,
-                jobs: profile_jobs,
+                options: bazel::profile::summary::Options {
+                    jobs: profile_jobs,
+                    secrets: run_secrets.clone(),
+                    ..Default::default()
+                },
                 background: profile,
                 spawned: std::time::SystemTime::now(),
             },

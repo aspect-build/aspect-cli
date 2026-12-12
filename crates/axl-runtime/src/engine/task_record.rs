@@ -1125,8 +1125,11 @@ impl RecordFile {
         if let Some(git) = read.as_ref() {
             return git.clone();
         }
+        // The channel first, then what a peek took from it: a peek drains
+        // it holding both, so it never splits a message from this read.
+        let rx = self.git.lock().unwrap().take();
         let seen = self.git_seen.lock().unwrap().take();
-        let git = match self.git.lock().unwrap().take() {
+        let git = match rx {
             Some(rx) => {
                 let head = match seen {
                     Some(git) => Some(git),
@@ -2608,6 +2611,52 @@ mod tests {
             scratch.read_with("repo", &safe),
             [head(&commit, Some("main")), GitPart::Dirty(false)]
         );
+    }
+
+    /// A peek racing the end's read never loses the git details: run many
+    /// times, each with peeks on another thread all through the end's read.
+    #[test]
+    fn a_peek_racing_the_end_never_loses_the_git_details() {
+        let git = Git {
+            commit: "abc123".into(),
+            branch: Some("main".into()),
+            dirty: None,
+        };
+        let record = TaskRecord {
+            schema: SCHEMA,
+            status: "running".into(),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..3000 {
+            let (tx, rx) = mpsc::channel();
+            let file =
+                RecordFile::unsaved(&dir.path().join(i.to_string()), record.clone(), Some(rx));
+            let start = Arc::new(std::sync::Barrier::new(3));
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let peek = {
+                let (file, start, done) = (file.clone(), start.clone(), done.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    while !done.load(Ordering::SeqCst) {
+                        file.peek_git();
+                    }
+                })
+            };
+            let send = {
+                let (start, git) = (start.clone(), git.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    tx.send(GitPart::Head(git)).unwrap();
+                })
+            };
+            start.wait();
+            let read = file.git_details();
+            done.store(true, Ordering::SeqCst);
+            peek.join().unwrap();
+            send.join().unwrap();
+            assert_eq!(read, Some(git.clone()), "run {i}");
+        }
     }
 
     /// A look at the git details while the task runs takes what has come and

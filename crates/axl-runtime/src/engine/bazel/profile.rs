@@ -193,12 +193,13 @@ pub(crate) enum BuildProfile {
     /// The build writes no profile the CLI can find: profiling is off, or
     /// left to Bazel's own default path.
     Unplaced,
-    /// Not read yet: where Bazel writes it, the build's `--jobs`, whether
-    /// the read starts when the client exits, and when the client was
-    /// spawned.
+    /// Not read yet: where Bazel writes it, how to read it (the build's
+    /// `--jobs`, the run's secrets every kept string is scrubbed of before it
+    /// is cut), whether the read starts when the client exits, and when the
+    /// client was spawned.
     Pending {
         path: PathBuf,
-        jobs: Option<u32>,
+        options: summary::Options,
         background: bool,
         spawned: SystemTime,
     },
@@ -215,7 +216,7 @@ impl BuildProfile {
     pub(crate) fn reaped(&mut self) {
         let Self::Pending {
             path,
-            jobs,
+            options,
             background,
             spawned,
         } = self
@@ -225,11 +226,12 @@ impl BuildProfile {
         if !std::mem::take(background) {
             return;
         }
-        let (read, jobs, path, spawned) = (path.clone(), *jobs, path.clone(), *spawned);
+        let (read, options, path, spawned) =
+            (path.clone(), options.clone(), path.clone(), *spawned);
         // A thread that cannot be started leaves the read to `summary`.
         if let Ok(handle) = std::thread::Builder::new()
             .name("bazel-profile-summary".into())
-            .spawn(move || summarize(&read, jobs))
+            .spawn(move || summary::read(&read, &options))
         {
             *self = Self::Reading {
                 handle,
@@ -268,11 +270,11 @@ impl BuildProfile {
             }
             Self::Pending {
                 path,
-                jobs,
+                options,
                 spawned,
                 ..
             } => (
-                Some(summarize(&path, jobs)),
+                Some(summary::read(&path, &options)),
                 Some(written_since(&path, spawned)),
             ),
             Self::Reading {
@@ -336,16 +338,6 @@ fn written_since(path: &std::path::Path, spawned: SystemTime) -> bool {
         .is_none_or(|modified| modified >= floor)
 }
 
-fn summarize(path: &std::path::Path, jobs: Option<u32>) -> Result<Summary, summary::Error> {
-    summary::read(
-        path,
-        &summary::Options {
-            jobs,
-            ..summary::Options::default()
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,7 +358,7 @@ mod tests {
     fn pending(path: PathBuf, background: bool) -> BuildProfile {
         BuildProfile::Pending {
             path,
-            jobs: None,
+            options: summary::Options::default(),
             background,
             spawned: SystemTime::UNIX_EPOCH,
         }
@@ -431,7 +423,7 @@ mod tests {
         let path = profile(&dir);
         let at = |spawned: SystemTime| BuildProfile::Pending {
             path: path.clone(),
-            jobs: None,
+            options: summary::Options::default(),
             background: false,
             spawned,
         };
