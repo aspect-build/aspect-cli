@@ -389,6 +389,20 @@ rust_test(
 )
 
 rust_test(
+    name = "credential_helper_test",
+    srcs = ["tests/credential_helper.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/credential_helper.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
+        "@crates//tempfile",
+    ],
+)
+
+rust_test(
     name = "setup_bazelrc_test",
     srcs = ["tests/setup_bazelrc.rs"] + INTEGRATION_TEST_COMMON_SRCS,
     crate_root = "tests/setup_bazelrc.rs",

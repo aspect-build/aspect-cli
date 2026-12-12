@@ -16,9 +16,19 @@
 //! invoke it from anywhere and expects it to be fast, so `main` intercepts it
 //! before the async runtime. `aspect` thus reserves `get` as a top-level command
 //! name; a user task cannot shadow it.
+//!
+//! Bazel kills a helper that has not answered within `--credential_helper_timeout`
+//! (10s by default) and reports only that it timed out, so every step that can
+//! wait (reading the credential store, CI's API token, a renewal) ends by one
+//! deadline measured from the start of the process, a second short of that
+//! timeout, with an error that names the step and a non-zero exit
+//! (`resolve_helper_token`). Bazel runs the helper with its client's
+//! environment, so a user who raises `--credential_helper_timeout` sets
+//! `ASPECT_CREDENTIAL_HELPER_TIMEOUT` to the same whole seconds where `bazel`
+//! runs, and the helper waits that much longer.
 
 use anyhow::Context;
-use axl_runtime::engine::{login_hint, profile_for_uri, resolve_access_token, resolve_profile};
+use axl_runtime::engine::{login_hint, profile_for_uri, resolve_helper_token, resolve_profile};
 
 /// The credential-helper command, as the spec passes it (`argv[1]`). Also the
 /// reserved top-level command name the CLI guards in `cmd`.
@@ -34,7 +44,7 @@ pub fn is_invocation() -> bool {
 /// unresolved token is an error (non-zero exit) so a tool never attaches a
 /// credential a server will reject.
 ///
-/// Runs before the CLI enters its main async runtime. `resolve_access_token` is
+/// Runs before the CLI enters its main async runtime. `resolve_helper_token` is
 /// synchronous but its refresh / token-exchange paths internally call
 /// `Handle::current().block_on(..)` on async HTTP, so it must run on a
 /// `spawn_blocking` worker while the runtime itself drives the reactor via
@@ -72,12 +82,14 @@ pub fn run() -> anyhow::Result<()> {
     // The helper takes no flags, so $ASPECT_AUTH_PROFILE is the only way to point
     // it at an identity other than the default one. Resolve on a blocking worker so
     // the runtime's `block_on` keeps driving the reactor while
-    // `resolve_access_token`'s inner refresh `block_on` runs.
+    // `resolve_helper_token`'s inner refresh `block_on` runs.
     let profile = resolve_profile(None);
     let target = deployment.clone();
+    let started = axl_runtime::startup::process_start();
     let token = runtime
         .block_on(async move {
-            tokio::task::spawn_blocking(move || resolve_access_token(&profile, &target)).await
+            tokio::task::spawn_blocking(move || resolve_helper_token(&profile, &target, started))
+                .await
         })
         .context("running the credential-helper token resolution")?
         .context("resolving the Aspect access token")?
@@ -157,7 +169,7 @@ mod tests {
     fn resolver_arrangement_drives_inner_block_on() {
         use std::time::Duration;
 
-        // Stand-in for resolve_access_token's refresh branch: a sync fn that
+        // Stand-in for resolve_helper_token's refresh branch: a sync fn that
         // block_on's an awaiting (timer-driven) future via the ambient handle.
         fn sync_resolve_like() -> u32 {
             tokio::runtime::Handle::current().block_on(async {

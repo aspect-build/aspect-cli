@@ -37,6 +37,8 @@ hyperlocal = "0.9.1"
 http-body-util = "0.1.3"
 url = "2.5.4"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "tls12"] }
+# Seals the API-token lookups a CI job's processes share (`api_token_cache`).
+ring = "0.17"
 rustls-native-certs = "0.8.1"
 zstd = "0.13.3"
 # Highlights a source file a full-screen feature peeks at; pure-Rust

@@ -401,6 +401,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "reqwest",
+ "ring",
  "rmcp",
  "rustls",
  "rustls-native-certs",

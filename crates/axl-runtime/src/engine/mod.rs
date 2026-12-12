@@ -26,9 +26,9 @@ pub use axl_types::stream::{stderr_is_terminal, stdout_is_terminal};
 
 /// Re-exported for the credential helper: resolve the effective credentials
 /// profile, and resolve the current Aspect access token (JWT) for a profile,
-/// auto-refreshing if needed.
+/// auto-refreshing if needed, by the helper's deadline.
 pub use aspect::auth::{
-    UriProfile, login_hint, profile_for_uri, resolve_access_token, resolve_profile,
+    UriProfile, login_hint, profile_for_uri, resolve_helper_token, resolve_profile,
 };
 
 pub mod error;
