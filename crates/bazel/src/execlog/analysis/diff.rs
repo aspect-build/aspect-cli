@@ -805,12 +805,14 @@ fn pair_renamed(
     if unpaired_old.is_empty() || unpaired_new.is_empty() {
         return (Vec::new(), Renames::default());
     }
-    // Every output directory a log names, by a spawn's key or by any path
-    // it read or wrote: only one the other log lacks can be renamed.
+    // The output directories a log's spawns are keyed in: only one the
+    // other log lacks can be renamed. A path a log merely reads does not
+    // count, as an action no spawn ran (a file write, an action-cache hit)
+    // can have written it under the new name already.
     let dirs = |log: &Log| -> HashSet<String> {
-        let keys = log.spawns.iter().map(|s| s.key.clone());
-        keys.chain(log.paths())
-            .filter_map(|p| config_of(&p).map(|(d, _)| d.to_string()))
+        log.spawns
+            .iter()
+            .filter_map(|s| config_of(&s.key).map(|(d, _)| d.to_string()))
             .collect()
     };
     let (old_dirs, new_dirs) = (dirs(old), dirs(new));
@@ -1349,7 +1351,8 @@ fn renamed(renames: &Renames, path: Str, used: &mut BTreeSet<usize>) -> Str {
 /// Compare the runfiles tree at `path` across the logs, as a node of its
 /// own. None when either log lacks it or nothing in it moved.
 fn compare_runfiles(old: &Log, new: &Log, path: &Str, renames: &Renames) -> Option<Node> {
-    // A tree keeps its path unless its directory was renamed.
+    // Under the old name of a renamed directory, or, when the old log has
+    // a tree of its own under the new name, there.
     let a = renames
         .back(path)
         .and_then(|p| old.runfiles_tree(&p))
@@ -2696,7 +2699,7 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_the_old_log_has_is_no_rename_target() {
+    fn a_tree_under_a_rename_target_the_old_log_has_is_compared_there() {
         let d = diff(
             &exec_reads_tree("k8-fastbuild-ST-1", "d1"),
             &exec_reads_tree("k8-fastbuild", "d2"),
@@ -2708,6 +2711,42 @@ mod tests {
                 .chain(&d.invalidated)
                 .any(|c| c.spawn.mnemonic == "Tool"),
             "the tool spawn whose tree's data moved is dropped"
+        );
+    }
+
+    /// A compile in `dir` reading a header in `k8-opt` that no spawn in the
+    /// log wrote (a non-spawn action's output, or an action-cache hit).
+    fn reads_opt_header(dir: &str) -> Log {
+        let out = format!("bazel-out/{dir}/bin/pkg/a.o");
+        log(vec![
+            file(1, "bazel-out/k8-opt/bin/gen/h.h", "h"),
+            file(2, "pkg/a.c", "c"),
+            set(3, &[1, 2], &[]),
+            file(4, &out, "o"),
+            spawn(SpawnSpec {
+                mnemonic: "CppCompile",
+                inputs: 3,
+                outputs: &[4],
+                ..Default::default()
+            }),
+        ])
+    }
+
+    #[test]
+    fn a_rename_into_a_directory_the_old_log_only_reads_is_found() {
+        let d = diff(
+            &reads_opt_header("k8-fastbuild"),
+            &reads_opt_header("k8-opt"),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                d.summary.compared,
+                d.summary.configurations,
+                d.summary.only_old,
+                d.summary.only_new
+            ),
+            (1, 1, 0, 0)
         );
     }
 }
