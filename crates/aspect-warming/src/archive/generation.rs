@@ -6,7 +6,8 @@
 //! 1. Archive the warming paths under `archives/warming-<version>/`. If that
 //!    fails, mark what was uploaded for deletion (nothing points at it) and
 //!    stop.
-//! 2. Mark the generation `cache-pointer.prev` names for deletion.
+//! 2. Mark the generation `cache-pointer.prev` names for deletion, unless
+//!    `cache-pointer` names it too.
 //! 3. Copy `cache-pointer` to `cache-pointer.prev`, when it exists.
 //! 4. Point `cache-pointer` at the new version.
 //! 5. Upload `large_files_manifest.txt` into the new archive.
@@ -100,8 +101,15 @@ pub async fn advance_pointers<S: LifecycleStore>(
     log: &(dyn Fn(String) + Sync),
 ) -> Result<Rotation> {
     let mut rotation = Rotation::default();
+    let current = store.get(CACHE_POINTER).await?;
+    let current_version = current.as_deref().and_then(parse_version);
     if let Some(previous) = store.get(CACHE_POINTER_PREV).await? {
         match parse_version(&previous) {
+            // A run that failed between steps 3 and 4 leaves both pointers on
+            // one version; retiring it would leave `.prev` naming a marked archive.
+            Some(retired) if current_version.as_ref() == Some(&retired) => log(format!(
+                "{CACHE_POINTER_PREV} names the current archive {retired}; not retiring it"
+            )),
             Some(retired) => {
                 let prefix = archive_prefix(&retired);
                 let marked = mark_prefix(store, &prefix).await?;
@@ -122,8 +130,8 @@ pub async fn advance_pointers<S: LifecycleStore>(
             )),
         }
     }
-    if let Some(current) = store.get(CACHE_POINTER).await? {
-        rotation.outgoing = parse_version(&current);
+    if let Some(current) = current {
+        rotation.outgoing = current_version;
         store.put(CACHE_POINTER_PREV, current).await?;
     }
     store

@@ -288,3 +288,24 @@ async fn a_previous_pointer_without_a_version_retires_nothing() {
     assert!(store.marked.lock().unwrap().is_empty());
     assert_eq!(read(&bucket, CACHE_POINTER_PREV).as_deref(), Some("100\n"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_previous_pointer_naming_the_current_archive_retires_nothing() {
+    let scratch = Scratch::new();
+    let src = scratch.path().join("src");
+    let bucket = scratch.path().join("bucket");
+    build_tree(&src);
+    let store = Arc::new(Faulty::new(&bucket));
+    publish(&store, &src, "100").await.unwrap();
+    store
+        .put(CACHE_POINTER_PREV, Bytes::from_static(b"100\n"))
+        .await
+        .unwrap();
+
+    let generation = publish(&store, &src, "200").await.unwrap();
+    assert_eq!(generation.rotation.retired, None);
+    assert!(store.marked.lock().unwrap().is_empty());
+    assert!(!all_marked(&objects(&bucket, "100")));
+    assert_eq!(read(&bucket, CACHE_POINTER_PREV).as_deref(), Some("100\n"));
+    assert_eq!(read(&bucket, CACHE_POINTER).as_deref(), Some("200\n"));
+}
