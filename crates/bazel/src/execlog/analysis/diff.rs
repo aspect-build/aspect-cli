@@ -1228,23 +1228,36 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
         if old.set_hash(a.input_set) != new.set_hash(b.input_set)
             || old.set_hash(a.tool_set) != new.set_hash(b.tool_set)
         {
+            let inputs = old.inputs(a.input_set);
+            // An input keeps its old name when the spawn also read the path
+            // a rename would give it: the two stay apart, and one the new
+            // build no longer reads is removed.
+            let own: HashSet<Str> = if renames.is_empty() {
+                HashSet::new()
+            } else {
+                inputs.keys().cloned().collect()
+            };
+            let mut to_new = |p: Str| -> Str {
+                match renames.path(&p) {
+                    Some((q, r)) if !own.contains(q.as_str()) => {
+                        used.insert(r);
+                        Str::from(q)
+                    }
+                    _ => p,
+                }
+            };
             let tools: HashSet<Str> = old
                 .tool_paths(a.tool_set)
                 .into_iter()
-                .map(|p| renamed(renames, p, &mut used))
+                .map(&mut to_new)
                 .chain(new.tool_paths(b.tool_set))
                 .collect();
             // Each input in the new log's terms, and the name the old log
-            // read it by, which a rename can have changed.
+            // read it by.
             let mut before: HashMap<Str, Leaf> = HashMap::new();
             let mut old_names: HashMap<Str, Str> = HashMap::new();
-            for (p, l) in old.inputs(a.input_set) {
-                let as_new = renamed(renames, p.clone(), &mut used);
-                // Two old paths on one new name: the one the rename left
-                // alone is the same path in both logs, and wins.
-                if old_names.get(&as_new).is_some_and(|was| *was == as_new) {
-                    continue;
-                }
+            for (p, l) in inputs {
+                let as_new = to_new(p.clone());
                 old_names.insert(as_new.clone(), p);
                 before.insert(as_new, l);
             }
@@ -2913,22 +2926,102 @@ mod tests {
     }
 
     #[test]
-    fn the_path_a_rename_left_alone_wins_over_a_renamed_one() {
+    fn a_renamed_input_the_spawn_also_reads_under_its_new_name_keeps_its_old_one() {
         let mut seen = BTreeSet::new();
         for _ in 0..64 {
             let d = diff(&both_names(true), &both_names(false)).unwrap();
             let tool = d
                 .causes
                 .iter()
-                .chain(&d.invalidated)
-                .find(|c| c.spawn.mnemonic == "Tool");
-            seen.insert((d.summary.runfiles, tool.map(|t| t.invalidated_by.clone())));
+                .find(|c| c.spawn.mnemonic == "Tool")
+                .unwrap();
+            let inputs: Vec<(String, How)> = tool
+                .inputs
+                .iter()
+                .map(|i| (i.path.clone(), i.change))
+                .collect();
+            seen.insert((d.summary.runfiles, format!("{inputs:?}")));
         }
-        // Tool also read a path under the renamed directory.
-        let causes = vec![
-            "bazel-out/k8-fastbuild".to_string(),
-            "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles".to_string(),
-        ];
-        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [(1, Some(causes))]);
+        let seen: Vec<_> = seen.into_iter().collect();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        // The tree under the new name moved (other.txt -> data.txt); the one
+        // under the old name, read no more, is removed.
+        assert_eq!(seen[0].0, 1);
+        assert!(
+            seen[0]
+                .1
+                .contains("k8-fastbuild-ST-1/bin/pkg/tool.runfiles\", Removed"),
+            "{seen:?}"
+        );
+    }
+
+    /// Old, when `old`: Tool reads a tree in `k8-fastbuild-ST-1` holding
+    /// `d0` and one in `k8-fastbuild` holding `d1`; User, keyed in ST-1,
+    /// reads a source. New: Tool reads the `k8-fastbuild` tree alone.
+    fn hidden(old: bool) -> Log {
+        let mut e = vec![];
+        let user_dir = if old {
+            "k8-fastbuild-ST-1"
+        } else {
+            "k8-fastbuild"
+        };
+        e.push(file(20, "pkg/src.txt", "s"));
+        e.push(set(21, &[20], &[]));
+        e.push(file(1, "pkg/data.txt", "d1"));
+        e.push(set(2, &[1], &[]));
+        e.push(runfiles_tree(
+            3,
+            "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles",
+            2,
+        ));
+        let tool_inputs = if old {
+            e.push(file(10, "pkg/data.txt", "d0"));
+            e.push(set(11, &[10], &[]));
+            e.push(runfiles_tree(
+                12,
+                "bazel-out/k8-fastbuild-ST-1/bin/pkg/tool.runfiles",
+                11,
+            ));
+            e.push(set(13, &[12, 3], &[]));
+            13
+        } else {
+            e.push(set(4, &[3], &[]));
+            4
+        };
+        e.push(file(5, "bazel-out/k8-opt-exec-X/bin/pkg/s", "s"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "Tool",
+            inputs: tool_inputs,
+            outputs: &[5],
+            ..Default::default()
+        }));
+        e.push(file(6, &format!("bazel-out/{user_dir}/bin/pkg/u"), "u"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "User",
+            inputs: 21,
+            outputs: &[6],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_tree_read_no_more_under_its_old_name_is_a_removed_input() {
+        let d = diff(&hidden(true), &hidden(false)).unwrap();
+        let tool = d
+            .causes
+            .iter()
+            .find(|c| c.spawn.mnemonic == "Tool")
+            .unwrap();
+        let removed: Vec<&str> = tool
+            .inputs
+            .iter()
+            .filter(|i| i.change == How::Removed)
+            .map(|i| i.path.as_str())
+            .collect();
+        assert_eq!(
+            removed,
+            ["bazel-out/k8-fastbuild-ST-1/bin/pkg/tool.runfiles"]
+        );
     }
 }
