@@ -759,13 +759,11 @@ def _test_rc_with_flags_layers_last(ctx):
     if expanded.index("--from-rc") > expanded.index("--extra"):
         fail("bazel_rc.with_flags — extras must expand after the rc: %r" % expanded)
 
-    # `flags` are labelled as the task's own and `hook_flags` as the
-    # `rc_flags` hooks'. Each requests a config no rc defines, so the
-    # unexpandable configs show each one's label.
-    labelled = bazel_rc.with_flags(ctx, None, flags = ["--config=own"], hook_flags = ["--config=hooked"])
+    # `flags` are labelled as the task's own: the flag requests a config no
+    # rc defines, so the unexpandable config shows its label.
+    labelled = bazel_rc.with_flags(ctx, None, flags = ["--config=own"])
     named = {p.name: (p.requested_by[0].kind, p.requested_by[0].field) for p in labelled.unexpandable_configs(command = "build")}
-    _eq("with_flags labels its flags as the task's and its hook_flags as the hook's", named, {"hooked": ("hook", "BazelTrait.rc_flags"), "own": ("call_flags", None)})
-    _eq("with_flags puts the hook's flags before the task's", list(bazel_rc.with_flags(ctx, None, ["--own"], hook_flags = ["--hooked"]).expand(command = "build")), ["--hooked", "--own"])
+    _eq("with_flags labels its flags as the task's", named, {"own": ("call_flags", None)})
 
 def _test_flags_and_origins(ctx):
     """`flags_and_origins` puts `own_before`, then `hook_flags`, then

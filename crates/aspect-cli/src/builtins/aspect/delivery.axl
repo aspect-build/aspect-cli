@@ -2145,9 +2145,9 @@ def _delivery_impl(ctx):
     planning_error = ""
     selector = None
     if delivery_targets and not skip_delivery_build and not hook_errors:
-        # Flag order (last-wins): the rc set by use_rc, then the per-call extras
-        # (the `rc_flags` hooks' flags, then delivery's own), folded into the
-        # bazelrc `run_all` builds under. `run_all` itself
+        # Flag order (last-wins): the rc set by use_rc, with delivery's own
+        # extras folded in, then the `rc_flags` hooks' flags, which `run_all`
+        # takes per call. `run_all` itself
         # adds what building-to-run needs: the runinfo aspect so each deliverable's
         # `args`/env replay like `bazel run`, and the `--remote_download_outputs=toplevel`
         # floor when the rc resolves to `=minimal`. release_bazel_flags
@@ -2168,7 +2168,7 @@ def _delivery_impl(ctx):
 
         # `--noremote_upload_local_results` keeps release artifacts out of the
         # shared remote cache (delivery-specific).
-        release_rc = bazel_rc.with_flags(ctx, phase3_rc.merge(release_overlay), ["--noremote_upload_local_results"], hook_flags = phase3_hook_flags)
+        release_rc = bazel_rc.with_flags(ctx, phase3_rc.merge(release_overlay), ["--noremote_upload_local_results"])
         if delivery_trait.create_scheduler != None and not dry_run:
             report_progress = _planning_progress(ctx, ph, data, had_failure = failed_count > 0)
             planning_error, selector = delivery_scheduler.create(
@@ -2204,9 +2204,12 @@ def _delivery_impl(ctx):
             phase3_execution_log = [xl.entries] if xl.entries != None else False
         else:
             phase3_execution_log = xl.sinks or False
+        (phase3_flags, phase3_flag_origins) = flags_and_origins(hook_flags = phase3_hook_flags)
         runs = ctx.bazel.run_all(
             delivery_targets,
             rc = release_rc,
+            flags = phase3_flags,
+            flag_origins = phase3_flag_origins,
             build_events = [phase3_events],
             execution_log = phase3_execution_log,
             stdout = None,

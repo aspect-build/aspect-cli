@@ -83,6 +83,7 @@ https://github.com/bazel-contrib/bazel-gazelle#lazy-indexing-in-fix-and-update
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "drain_tick_ms", "finish_runs", "start_bazel")
+load("@aspect//bazel/rc.axl", "flags_and_origins")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep_iter")
 load("./private/lib/artifacts.axl", "artifacts")
@@ -457,7 +458,7 @@ def _gazelle_impl(ctx: TaskContext) -> int | TaskConclusion:
 
     return _emit_final(ph, _run_gazelle(ph, rc, endpoint_auth_flags, announce_version, announce_command))
 
-def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool, announce_command: bool) -> int:
+def _run_gazelle(ph, rc, endpoint_auth_flags: list, announce_version: bool, announce_command: bool) -> int:
     """One gazelle pass: build the target, diff BUILD files, and (unless
     --check-only) apply the patch. Returns the exit code without concluding."""
     ctx = ph.ctx
@@ -484,9 +485,7 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         data["gazelle"]["no_changed_dirs"] = True
         return 0
 
-    # The bazelrc is the build's only input: per-invocation endpoint auth
-    # joins it rather than riding alongside as flags.
-    rc = bazel_rc.with_flags(ctx, rc, hook_flags = endpoint_auth_flags)
+    (hook_flags, hook_flag_origins) = flags_and_origins(hook_flags = endpoint_auth_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))
@@ -525,6 +524,8 @@ def _run_gazelle(ph, rc, endpoint_auth_flags: list[str], announce_version: bool,
         build_events = build_events,
         execution_log = xl.sinks or False,
         rc = rc,
+        flags = hook_flags,
+        flag_origins = hook_flag_origins,
         directory = ctx.std.env.bazel_root_dir(),
         announce_version = announce_version,
         announce_command = announce_command,

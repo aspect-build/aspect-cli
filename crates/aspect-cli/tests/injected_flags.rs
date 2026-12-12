@@ -3,9 +3,11 @@
 //! string, a `(flag, version)` pair and a `(flag, version, command)` triple,
 //! whether appended to the list, added with `+=` or assigned. An entry whose
 //! version condition or section is malformed ends the task before Bazel runs,
-//! naming the field.
+//! naming the field. A flag a `BazelTrait.rc_flags` hook returns comes after
+//! every other injected flag, in `aspect build` and `aspect run` alike, so it
+//! wins an option they both set.
 //!
-//! Each case runs `aspect build` in a fresh workspace against the `basil` fake;
+//! Each case runs a task in a fresh workspace against the `basil` fake;
 //! `BASIL_ARGV_LOG` records every command line Bazel was given.
 
 mod common;
@@ -36,11 +38,17 @@ fn workspace_with_config(body: &str) -> tempfile::TempDir {
 /// Runs `aspect build //...` in `root` against basil, with no system or home
 /// rc.
 fn aspect_build(root: &Path) -> Output {
+    aspect_task(root, "build", "//...")
+}
+
+/// Runs `aspect <task> <target>` in `root` against basil, with no system or
+/// home rc.
+fn aspect_task(root: &Path, task: &str, target: &str) -> Output {
     Command::new(aspect_cli())
-        .arg("build")
+        .arg(task)
         .arg("--bazel-startup-flag=--nosystem_rc")
         .arg("--bazel-startup-flag=--nohome_rc")
-        .arg("//...")
+        .arg(target)
         .current_dir(root)
         .env_clear()
         .envs(base_env())
@@ -169,5 +177,54 @@ fn an_unknown_section_names_its_field() {
     assert_refused(
         r#"    ctx.traits[BazelTrait].task_flags.append(lambda c: [("--x=1", "", "tset")])"#,
         "Invalid rc section 'tset' for --x=1 set by a BazelTrait.task_flags hook: ",
+    );
+}
+
+/// `config.axl` statements setting `--jobs` twice: `extra_flags` (rank 10) and
+/// `extra_build_flags` (rank 11) to 7 and 8, and an `rc_flags` hook (rank 14)
+/// to 9, as a version-gated pair, with a gated-off pair that must not land.
+const JOBS_FROM_FIELDS_AND_HOOK: &str = r#"    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--jobs=7")
+    t.extra_build_flags.append("--jobs=8")
+    t.rc_flags.append(lambda ctx, rc, command: [("--jobs=9", ">=7.0.0"), ("--jobs=1", "<7.0.0")])"#;
+
+/// The value of the last `--jobs=` in `argv`.
+fn last_jobs(argv: &str) -> Option<&str> {
+    argv.split_whitespace()
+        .filter_map(|a| a.strip_prefix("--jobs="))
+        .next_back()
+}
+
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_build() {
+    let dir = workspace_with_config(JOBS_FROM_FIELDS_AND_HOOK);
+    let output = aspect_build(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    assert_eq!(
+        last_jobs(&argv),
+        Some("9"),
+        "the hook's --jobs last: {argv}"
+    );
+}
+
+#[test]
+fn a_hook_flag_wins_over_the_fields_in_run() {
+    // basil's `runnable` scenario builds `//:t` from `t.basil.json`.
+    let dir = workspace_with_config(&format!(
+        "{JOBS_FROM_FIELDS_AND_HOOK}\n    t.extra_flags.append(\"--scenario=runnable\")"
+    ));
+    std::fs::write(dir.path().join("t.sh"), "#!/bin/sh\nexit 0\n").expect("t.sh");
+    std::fs::write(dir.path().join("t.basil.json"), r#"{"executable": "t.sh"}"#)
+        .expect("t.basil.json");
+    let output = aspect_task(dir.path(), "run", "//:t");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let argv = build_argv(dir.path());
+    assert_eq!(
+        last_jobs(&argv),
+        Some("9"),
+        "the hook's --jobs last: {argv}"
     );
 }

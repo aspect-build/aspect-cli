@@ -195,7 +195,7 @@ BazelTrait = trait(
 
     # For flags that depend on the resolved rc rather than the CLI args. `rc` is
     # the builtin Bazelrc (unmodelable here), so it's typed loosely.
-    rc_flags = attr(list[typing.Callable[[TaskContext, typing.Any, str], list[str | (str, str)]]], default = [], description = "Hooks called with (ctx, resolved rc, command) after rc parse; return flags the task adds to its Bazel calls, per call after the rc or merged into it, as the precedence table in `bazel/flags.axl` says: a flag or a `(flag, version_condition)` pair, the shapes a Bazel call's own `flags` take"),
+    rc_flags = attr(list[typing.Callable[[TaskContext, typing.Any, str], list[str | (str, str)]]], default = [], description = "Hooks called with (ctx, resolved rc, command) after rc parse; return flags the task adds to each of its Bazel calls, per call after the whole rc expansion, so they win over every other injected flag (rank 14 of the precedence table in `bazel/flags.axl`): a flag or a `(flag, version_condition)` pair, the shapes a Bazel call's own `flags` take"),
 
     # Lifecycle hooks — lists of callables; callers close over their own state
     build_start = attr(list[typing.Callable[[TaskContext], None]], default = [], description = "Hooks called once before the Bazel invocation starts"),
