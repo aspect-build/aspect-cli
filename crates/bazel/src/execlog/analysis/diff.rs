@@ -374,7 +374,7 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
     for node in nodes.iter_mut() {
         node.change
             .inputs
-            .retain(|i| !is_runfiles(i) || tree_nodes.contains(&i.path));
+            .retain(|i| !is_both_runfiles(i) || tree_nodes.contains(&i.path));
         if node.spawn && !key_moved(node) {
             if let Some(keys) = node.digests.take() {
                 node.change.action_key = Some(keys);
@@ -431,8 +431,14 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
                 Some(input.path.clone())
             } else {
                 producer_of(new, lookup).or_else(|| {
-                    // The old log names it as it was before a rename.
-                    producer_of(old, renames.back(lookup).as_deref().unwrap_or(lookup))
+                    // The old log names it as it was before a rename, and
+                    // its producer, when paired across that rename, by the
+                    // new log's name.
+                    let key = producer_of(old, renames.back(lookup).as_deref().unwrap_or(lookup))?;
+                    if moved.contains_key(&key) {
+                        return Some(key);
+                    }
+                    Some(renames.path(&key).map_or(key, |(p, _)| p))
                 })
             };
             match producer.filter(|p| moved.contains_key(p) && *p != node.change.spawn.key) {
@@ -648,7 +654,7 @@ fn incremental(
     (only_log == 0).then(|| {
         let n = only_other.len();
         format!(
-            "the {name} log lacks {n} spawn{} the {other_name} log records, and records none of its own: if its build ran in a warm output base, Bazel's action cache answered them, and only builds that started from a fresh output base compare in full",
+            "the {name} log lacks {n} spawn{} the {other_name} log records, and records none of its own: its build did not need them, or ran in a warm output base, where Bazel's action cache answered them; only builds that started from a fresh output base compare in full",
             s(n)
         )
     })
@@ -815,23 +821,44 @@ fn pair_renamed(
             .map(|(d, _)| d.to_string())
             .unwrap_or_default()
     };
-    // Spawns that match one to one vote on where each directory went.
-    let mut votes: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for (rest, olds) in &old_by {
-        if let ([i], Some([j])) = (olds.as_slice(), new_by.get(rest).map(Vec::as_slice)) {
-            *votes.entry((dir(old, *i), dir(new, *j))).or_default() += 1;
-        }
-    }
-    // Each old directory goes to one new one and no two to the same, the
-    // best supported first.
-    let mut ranked: Vec<((String, String), usize)> = votes.into_iter().collect();
-    ranked.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+    // Spawns that match one to one vote on where each directory went; each
+    // old directory goes to one new one and no two to the same, the best
+    // supported first. A directory chosen leaves the groups, so a library
+    // built both for the target and as a tool votes for the other one's
+    // rename next.
     let mut chosen: BTreeMap<String, String> = BTreeMap::new();
     let mut taken: HashSet<String> = HashSet::new();
-    for ((a, b), _) in ranked {
-        if !chosen.contains_key(&a) && !taken.contains(&b) {
-            taken.insert(b.clone());
-            chosen.insert(a, b);
+    loop {
+        let mut votes: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for (rest, olds) in &old_by {
+            let Some(news) = new_by.get(rest) else {
+                continue;
+            };
+            let olds: Vec<String> = olds
+                .iter()
+                .map(|&i| dir(old, i))
+                .filter(|a| !chosen.contains_key(a))
+                .collect();
+            let news: Vec<String> = news
+                .iter()
+                .map(|&j| dir(new, j))
+                .filter(|b| !taken.contains(b))
+                .collect();
+            if let ([a], [b]) = (olds.as_slice(), news.as_slice()) {
+                *votes.entry((a.clone(), b.clone())).or_default() += 1;
+            }
+        }
+        let mut ranked: Vec<((String, String), usize)> = votes.into_iter().collect();
+        ranked.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+        let before = chosen.len();
+        for ((a, b), _) in ranked {
+            if !chosen.contains_key(&a) && !taken.contains(&b) {
+                taken.insert(b.clone());
+                chosen.insert(a, b);
+            }
+        }
+        if chosen.len() == before {
+            break;
         }
     }
     // Then a spawn pairs when it is the only one of its directory on each
@@ -862,6 +889,13 @@ fn pair_renamed(
         dirs: chosen.into_iter().collect(),
     };
     (pairs, renames)
+}
+
+/// A runfiles tree in both logs: one only one log has moved the spawn's
+/// key whatever it holds.
+fn is_both_runfiles(input: &PathChange) -> bool {
+    input.old.as_ref().is_some_and(|c| c.kind == "runfiles")
+        && input.new.as_ref().is_some_and(|c| c.kind == "runfiles")
 }
 
 fn is_runfiles(input: &PathChange) -> bool {
@@ -2390,8 +2424,132 @@ mod tests {
         let d = diff(&one(true), &one(false)).unwrap();
         assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
         assert!(d.warnings[0].starts_with(
-            "the new log lacks 1 spawn the old log records, and records none of its own: if"
+            "the new log lacks 1 spawn the old log records, and records none of its own: its build did not need them, or"
         ));
         assert!(diff(&one(false), &one(false)).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn a_tool_directory_whose_spawns_all_share_a_target_spawn_s_path_is_renamed_too() {
+        // No spawn of the exec directory is alone in its group: the library
+        // is built in both directories, and the target has one of its own.
+        let two = |target: &str, exec: &str| {
+            let mut e = vec![file(1, "base/util.c", "src"), set(2, &[1], &[])];
+            let mut outs = vec![
+                format!("bazel-out/{target}/bin/base/util.o"),
+                format!("bazel-out/{exec}/bin/base/util.o"),
+                format!("bazel-out/{target}/bin/only_t.o"),
+            ];
+            for (id, out) in (10..).zip(outs.drain(..)) {
+                e.push(file(id, &out, "obj"));
+                e.push(spawn(SpawnSpec {
+                    mnemonic: "CppCompile",
+                    args: leak(vec!["cc".into(), "-o".into(), out.clone()]),
+                    inputs: 2,
+                    outputs: Box::leak(Box::new([id])),
+                    ..Default::default()
+                }));
+            }
+            log(e)
+        };
+        let d = diff(
+            &two("k8-fastbuild-ST-aaaa", "k8-opt-exec-ST-bbbb"),
+            &two("k8-fastbuild-ST-cccc", "k8-opt-exec-ST-dddd"),
+        )
+        .unwrap();
+        assert_eq!(d.summary.configurations, 2);
+        assert_eq!(
+            (d.summary.compared, d.summary.only_old, d.summary.only_new),
+            (3, 0, 0)
+        );
+    }
+
+    /// reading all of them.
+    fn gen_then_compile(dir: &str, outs: &[&str]) -> Log {
+        let mut e = vec![];
+        let mut ids = vec![];
+        for (id, h) in (1..).zip(outs) {
+            e.push(file(id, &format!("bazel-out/{dir}/bin/pkg/{h}"), h));
+            ids.push(id);
+        }
+        e.push(spawn(SpawnSpec {
+            mnemonic: "Gen",
+            outputs: Box::leak(ids.clone().into_boxed_slice()),
+            ..Default::default()
+        }));
+        e.push(set(100, &ids, &[]));
+        let obj = format!("bazel-out/{dir}/bin/pkg/a.o");
+        e.push(file(101, &obj, "obj"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "CppCompile",
+            args: leak(vec!["cc".into(), "-o".into(), obj.clone()]),
+            inputs: 100,
+            outputs: &[101],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_removed_input_is_traced_to_its_producer_paired_across_a_rename() {
+        let tag = |d: &Diff| {
+            d.causes
+                .iter()
+                .chain(&d.invalidated)
+                .find(|c| c.spawn.mnemonic == "CppCompile")
+                .map(|c| (c.inputs[0].produced_by.clone(), c.invalidated_by.clone()))
+        };
+        let plain = diff(
+            &gen_then_compile("k8-fastbuild", &["a.h", "b.h"]),
+            &gen_then_compile("k8-fastbuild", &["a.h"]),
+        )
+        .unwrap();
+        let renamed = diff(
+            &gen_then_compile("k8-fastbuild", &["a.h", "b.h"]),
+            &gen_then_compile("k8-fastbuild-x", &["a.h"]),
+        )
+        .unwrap();
+        assert_eq!(
+            tag(&plain).unwrap().0.as_deref(),
+            Some("bazel-out/k8-fastbuild/bin/pkg/a.h")
+        );
+        assert_eq!(
+            tag(&renamed).unwrap().0.as_deref(),
+            Some("bazel-out/k8-fastbuild-x/bin/pkg/a.h")
+        );
+    }
+
+    /// A spawn reading `a`, plus a runfiles tree when `tree`, ending `exit`.
+    fn tree_added(tree: bool, exit: i32) -> Log {
+        let mut e = vec![
+            file(1, "pkg/a.txt", "a"),
+            set(2, &[1], &[]),
+            runfiles_tree(3, &format!("{OUT}/pkg/tool.runfiles"), 2),
+        ];
+        e.push(if tree {
+            set(4, &[1, 3], &[])
+        } else {
+            set(4, &[1], &[])
+        });
+        e.push(file(5, &format!("{OUT}/pkg/out"), "o"));
+        e.push(spawn(SpawnSpec {
+            inputs: 4,
+            outputs: &[5],
+            exit_code: exit,
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_spawn_gaining_a_runfiles_tree_keeps_its_exit_code_change() {
+        let d = diff(&tree_added(false, 0), &tree_added(true, 1)).unwrap();
+        assert_eq!(d.summary.changed, 1, "{:?}", d.summary);
+    }
+
+    #[test]
+    fn a_spawn_gaining_a_runfiles_tree_changed() {
+        let d = diff(&tree_added(false, 0), &tree_added(true, 0)).unwrap();
+        assert_eq!(d.summary.changed, 1, "{:?}", d.summary);
     }
 }
