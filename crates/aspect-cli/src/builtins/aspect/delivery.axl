@@ -2155,7 +2155,6 @@ def _delivery_impl(ctx):
         # the rc it reads, so a release that *raises* the floor — e.g. `=all` for a
         # rule set that won't run without dependency outputs materialized — is
         # honoured (the floor is a minimum, not a ceiling).
-        phase3_hook_flags = bazel_rc.hook_flags(ctx, rc, "build")
 
         # Isolate the release build (and the artifacts dispatch reads from it) on
         # its own `-<suffix>` server when the user opted in: it stamps and applies
@@ -2169,6 +2168,10 @@ def _delivery_impl(ctx):
         # `--noremote_upload_local_results` keeps release artifacts out of the
         # shared remote cache (delivery-specific).
         release_rc = bazel_rc.with_flags(ctx, phase3_rc.merge(release_overlay), ["--noremote_upload_local_results"])
+
+        # The hooks read the rc the release build runs under, so endpoint auth
+        # follows a `--config=release` that points the cache elsewhere.
+        phase3_hook_flags = bazel_rc.hook_flags(ctx, release_rc, "build")
         if delivery_trait.create_scheduler != None and not dry_run:
             report_progress = _planning_progress(ctx, ph, data, had_failure = failed_count > 0)
             planning_error, selector = delivery_scheduler.create(

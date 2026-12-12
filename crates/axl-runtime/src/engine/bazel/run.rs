@@ -4,10 +4,11 @@
 //! Both start one `bazel build` and inject only command options: the
 //! `runinfo` aspect (what `bazel run` reads but no provider exposes: the
 //! executable, the expanded `args` attribute, `RunEnvironmentInfo`), its
-//! output group, and `--remote_download_outputs=toplevel` when the rc resolves
-//! to `minimal`, which is the download set Bazel's own RUN mode computes. The
-//! runfiles tree is built from the manifest after the fact ([`super::runfiles`]),
-//! so `--build_runfile_links` is never touched and the analysis cache survives.
+//! output group, and `--remote_download_outputs=toplevel` when the rc and the
+//! call's `flags` resolve to `minimal`, which is the download set Bazel's own
+//! RUN mode computes. The runfiles tree is built from the manifest after the
+//! fact ([`super::runfiles`]), so `--build_runfile_links` is never touched and
+//! the analysis cache survives.
 //!
 //! A tracker thread follows the build's BES stream and settles one slot per
 //! target the moment its default and `aspect_runinfo` output groups, and every
