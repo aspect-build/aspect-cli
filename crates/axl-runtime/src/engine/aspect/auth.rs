@@ -864,7 +864,9 @@ fn auth_client() -> reqwest::Client {
 /// uses what it already has: the discovery fetches, and the organization list.
 /// Each has a working fallback, so a slow answer is worth less than a prompt one:
 /// without a bound, a black-holed host does not fail fast; it stalls on the OS
-/// connect timeout, which is minutes on macOS.
+/// connect timeout, which is minutes on macOS. A refresh gives discovery at
+/// most what its grant leaves spare ([`REFRESH_DEADLINE`]), and none at all
+/// once the credential remembers what discovery found ([`refresh_route`]).
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long one request of a token refresh (the grant, or a tenant switch) may
@@ -899,7 +901,10 @@ const REFRESH_TIMEOUT: Duration = if cfg!(test) {
 ///
 /// Every grant needs [`REFRESH_TIMEOUT`] of it, so the requests before a grant
 /// (discovery, a tenant switch) share the rest: 1s, of which a renewal that
-/// waited for the lock has had some already.
+/// waited for the lock has had some already. That is too little for a slow
+/// issuer's discovery, so a credential remembers the token endpoint discovery
+/// found, at its login or its first refresh that got a document, and its
+/// refreshes send no discovery request ([`CredentialsEntry::issuer_token_endpoint`]).
 ///
 /// Tests use 3.5s: room for a refresh against a loopback issuer on a loaded
 /// machine, with 2.5s for the requests before a grant.
@@ -1802,9 +1807,30 @@ struct CredentialsEntry {
     /// the deployment the credential is filed under advertises now
     /// ([`CredentialsEntry::recorded_token_endpoint`]). Absent for every other
     /// credential, including those written before this field existed, which
-    /// refresh at the discovered endpoint as they always have.
+    /// refresh at the issuer's own endpoint
+    /// ([`CredentialsEntry::issuer_token_endpoint`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth_token_endpoint: Option<String>,
+    /// The token endpoint the issuer's OIDC discovery document (at
+    /// `auth_domain`) named when the login, or a later refresh, read it
+    /// ([`resolve_oidc_endpoints`]), so a refresh posts its grant there without
+    /// asking again. A refresh runs in Bazel's credential helper and gives
+    /// discovery only what its grant leaves spare ([`REFRESH_DEADLINE`]), too
+    /// little for a slow issuer, whose conventional fallback endpoint may not
+    /// exist. Recorded only from a document the issuer served, never from that
+    /// fallback, so it also says `issuer_kind` was read off a discovery response,
+    /// and a refresh of a credential that records it sends no discovery request
+    /// ([`refresh_route`]).
+    ///
+    /// Kept apart from [`CredentialsEntry::auth_token_endpoint`]: that one names
+    /// a deployment's own endpoint in front of the issuer, is checked against the
+    /// deployment on every refresh, and takes precedence over this one. This one
+    /// is the issuer's own, trusted as far as `auth_domain` is, since it is what
+    /// discovery there answered; a login records it afresh with the rest of the
+    /// entry. Absent for a credential whose discovery got no document, which
+    /// discovers on each refresh and records the endpoint once one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer_token_endpoint: Option<String>,
 }
 
 /// What an issuer offers beyond OAuth, as far as the CLI can tell.
@@ -1903,12 +1929,13 @@ impl CredentialsEntry {
             prefer_id_token,
             issuer_kind,
             auth_token_endpoint: None,
+            issuer_token_endpoint: None,
         })
     }
 
     /// This credential re-minted from `token_resp`: the same issuer, client,
-    /// bearer kind and provider, with the rotated refresh token when one came
-    /// back ([`merged_refresh_token`]).
+    /// bearer kind, provider and token endpoints, with the rotated refresh token
+    /// when one came back ([`merged_refresh_token`]).
     fn renewed(&self, token_resp: TokenResponse) -> anyhow::Result<CredentialsEntry> {
         let refresh_token = merged_refresh_token(&self.refresh_token, &token_resp.refresh_token);
         let mut renewed = CredentialsEntry::from_bearer(
@@ -1920,6 +1947,7 @@ impl CredentialsEntry {
             self.issuer_kind,
         )?;
         renewed.auth_token_endpoint = self.auth_token_endpoint.clone();
+        renewed.issuer_token_endpoint = self.issuer_token_endpoint.clone();
         Ok(renewed)
     }
 
@@ -3035,17 +3063,23 @@ struct OidcEndpoints {
     authorize: String,
     token: String,
     issuer_kind: IssuerKind,
+    /// Whether the endpoints came from the issuer's discovery document rather
+    /// than the conventional fallback ([`oidc_endpoints_fallback`]): only then
+    /// is `token` worth remembering
+    /// ([`CredentialsEntry::issuer_token_endpoint`]).
+    discovered: bool,
 }
 
 /// Resolve an issuer's authorize + token endpoints, preferring OIDC discovery
 /// (`{issuer}/.well-known/openid-configuration`) so a self-hosted provider works
 /// without assuming a URL layout, falling back to the conventional
-/// `{issuer}/oauth/{authorize,token}` when no discovery document is served. The
-/// discovery response's headers also identify the provider
+/// `{issuer}/oauth/{authorize,token}` when no usable discovery document is
+/// served or the request fails, which [`OidcEndpoints::discovered`] tells
+/// apart. The discovery response's headers also identify the provider
 /// ([`IssuerKind::from_response_headers`]) whatever its status or body says; a
 /// request that gets no response at all leaves it [`IssuerKind::Oidc`]. Sent
 /// with `client` within `timeout`: [`DISCOVERY_TIMEOUT`], or less for a refresh
-/// that needs the rest of its time for its grant ([`refresh_access_token`]).
+/// that needs the rest of its time for its grant ([`refresh_route`]).
 async fn resolve_oidc_endpoints(
     client: &reqwest::Client,
     issuer: &str,
@@ -3073,11 +3107,14 @@ async fn resolve_oidc_endpoints(
             // both endpoints — never POST the code over http or to a downgraded
             // endpoint. A non-https endpoint falls back to the conventional
             // https-derived one rather than trusting it.
-            if is_https(&d.authorization_endpoint) && is_https(&d.token_endpoint) {
+            if is_https_or_test_loopback(&d.authorization_endpoint)
+                && is_https_or_test_loopback(&d.token_endpoint)
+            {
                 return OidcEndpoints {
                     authorize: d.authorization_endpoint,
                     token: d.token_endpoint,
                     issuer_kind,
+                    discovered: true,
                 };
             }
         }
@@ -3094,6 +3131,20 @@ fn is_https(url: &str) -> bool {
     url[..scheme_end].eq_ignore_ascii_case("https")
 }
 
+/// Whether `url` is the plaintext loopback a test build serves its issuer on,
+/// which a test build takes where an `https` URL is otherwise required.
+fn is_test_loopback(url: &url::Url) -> bool {
+    cfg!(test)
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+}
+
+/// Whether `url` may be an OIDC endpoint the authorization code or a refresh
+/// token is sent to: [`is_https`], or a test's loopback ([`is_test_loopback`]).
+fn is_https_or_test_loopback(url: &str) -> bool {
+    is_https(url) || url::Url::parse(url).is_ok_and(|u| is_test_loopback(&u))
+}
+
 /// The conventional `{issuer}/oauth/{authorize,token}` endpoints, used when the
 /// issuer serves no OIDC discovery document (`issuer` is already trimmed of a
 /// trailing slash by [`resolve_oidc_endpoints`]).
@@ -3102,6 +3153,7 @@ fn oidc_endpoints_fallback(issuer: &str) -> OidcEndpoints {
         authorize: format!("{issuer}/oauth/authorize"),
         token: format!("{issuer}/oauth/token"),
         issuer_kind: IssuerKind::Oidc,
+        discovered: false,
     }
 }
 
@@ -3370,9 +3422,7 @@ fn token_endpoint_host(endpoint: &str) -> Result<String, String> {
         .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "it names no host".to_string())?;
-    let test_loopback =
-        cfg!(test) && url.scheme() == "http" && matches!(host.as_str(), "127.0.0.1" | "localhost");
-    if url.scheme() != "https" && !test_loopback {
+    if url.scheme() != "https" && !is_test_loopback(&url) {
         return Err("it is not https".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -3560,11 +3610,13 @@ impl RefreshFailure {
 /// have moved since login. When the result is for another tenant and the issuer
 /// has the tenant API, the default is set back and the grant re-run
 /// ([`restore_default_tenant`]); otherwise, or when that fails, the credential is
-/// refused ([`RefreshFailure::TenantChanged`]). The issuer is looked at again on
-/// the way ([`resolve_oidc_endpoints`]), so a credential whose login missed the
-/// tenant API is upgraded to it here and persisted that way by the caller. A
-/// credential that records both its token endpoint and the tenant API has
-/// nothing to learn from that, and is refreshed without it.
+/// refused ([`RefreshFailure::TenantChanged`]). The grant goes to the token
+/// endpoint [`refresh_route`] picks, which runs discovery only when the
+/// credential does not record both a token endpoint and its issuer's kind. What
+/// discovery learns, the tenant API a login missed and the issuer's token
+/// endpoint ([`CredentialsEntry::issuer_token_endpoint`]), is recorded on the
+/// returned credential for the caller to persist, so the next refresh need not
+/// ask.
 ///
 /// `owner` is the deployment `entry` is filed under ([`token_endpoint_owner`]),
 /// whose token endpoint a recorded one must be. A credential that cannot be
@@ -3605,25 +3657,20 @@ async fn refresh_access_token(
     time_for_grant(deadline).map_err(out_of_time)?;
     let client = auth_client();
     let spare = time_for_grant(deadline).map_err(out_of_time)?;
-    let (token_url, issuer_kind) = match recorded {
-        Some(token_url) if entry.issuer_kind == IssuerKind::TenantApi => {
-            (token_url.to_owned(), entry.issuer_kind)
-        }
-        _ => {
-            let timeout = spare.min(DISCOVERY_TIMEOUT);
-            let endpoints = resolve_oidc_endpoints(&client, auth_domain, timeout).await;
-            (
-                recorded.map_or(endpoints.token, str::to_owned),
-                entry.issuer_kind.or(endpoints.issuer_kind),
-            )
-        }
-    };
-    let mut refreshed = refresh_with_grant(&client, entry, &token_url, client_id)
+    let route = refresh_route(
+        &client,
+        entry,
+        auth_domain,
+        recorded,
+        spare.min(DISCOVERY_TIMEOUT),
+    )
+    .await;
+    let mut refreshed = refresh_with_grant(&client, entry, &route.token_url, client_id)
         .await
         .map_err(refresh_failure)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
         save_rotated(&refreshed.refresh_token);
-        if issuer_kind != IssuerKind::TenantApi {
+        if route.issuer_kind != IssuerKind::TenantApi {
             return Err(RefreshFailure::TenantChanged {
                 was: entry.tenant_id.clone(),
                 now,
@@ -3634,15 +3681,79 @@ async fn refresh_access_token(
             entry,
             refreshed,
             auth_domain,
-            &token_url,
+            &route.token_url,
             client_id,
             deadline,
             save_rotated,
         )
         .await?;
     }
-    refreshed.issuer_kind = issuer_kind;
+    route.record(&mut refreshed);
     Ok(refreshed)
+}
+
+/// Where a refresh sends its grants, and what it learned about the issuer on
+/// the way ([`refresh_route`]).
+struct RefreshRoute {
+    token_url: String,
+    issuer_kind: IssuerKind,
+    /// The token endpoint discovery found in the issuer's document, when the
+    /// refresh ran discovery and got one.
+    discovered: Option<String>,
+}
+
+impl RefreshRoute {
+    /// Record what the route learned on `refreshed`, the credential the refresh
+    /// minted, for the caller to persist: the issuer's kind, and the token
+    /// endpoint discovery found, so the next refresh skips discovery.
+    fn record(self, refreshed: &mut CredentialsEntry) {
+        refreshed.issuer_kind = self.issuer_kind;
+        if self.discovered.is_some() {
+            refreshed.issuer_token_endpoint = self.discovered;
+        }
+    }
+}
+
+/// The token endpoint a refresh of `entry` sends its grants to, and its
+/// issuer's kind. The endpoint is the one `recorded` names
+/// ([`CredentialsEntry::recorded_token_endpoint`]), else the one the
+/// credential remembers from discovery
+/// ([`CredentialsEntry::issuer_token_endpoint`]), else what discovery at
+/// `auth_domain` finds now within `timeout` ([`resolve_oidc_endpoints`]), which
+/// may be the conventional fallback.
+///
+/// Discovery is skipped when both are known already: the endpoint, and the
+/// kind, which is known once it is the tenant API ([`IssuerKind::or`] keeps
+/// that) or when the credential remembers a discovered endpoint, read off the
+/// same response as its kind. Otherwise it runs, so a credential whose login
+/// missed the tenant API is upgraded to it, and one whose discovery got no
+/// document remembers the endpoint once a document answers.
+async fn refresh_route(
+    client: &reqwest::Client,
+    entry: &CredentialsEntry,
+    auth_domain: &str,
+    recorded: Option<&str>,
+    timeout: Duration,
+) -> RefreshRoute {
+    let remembered = entry
+        .issuer_token_endpoint
+        .as_deref()
+        .filter(|endpoint| is_https_or_test_loopback(endpoint));
+    let kind_known = entry.issuer_kind == IssuerKind::TenantApi || remembered.is_some();
+    if let Some(token_url) = recorded.or(remembered).filter(|_| kind_known) {
+        return RefreshRoute {
+            token_url: token_url.to_owned(),
+            issuer_kind: entry.issuer_kind,
+            discovered: None,
+        };
+    }
+    let endpoints = resolve_oidc_endpoints(client, auth_domain, timeout).await;
+    let discovered = endpoints.discovered.then(|| endpoints.token.clone());
+    RefreshRoute {
+        token_url: recorded.map_or(endpoints.token, str::to_owned),
+        issuer_kind: entry.issuer_kind.or(endpoints.issuer_kind),
+        discovered,
+    }
 }
 
 /// A refresh that ran out of time for `why` ([`RefreshFailure::OutOfTime`]).
@@ -3932,10 +4043,8 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
     moved.then(|| fresh.tenant_id.clone())
 }
 
-/// The standard OAuth refresh grant against `token_url`: the issuer's token
-/// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
-/// login recorded ([`CredentialsEntry::recorded_token_endpoint`]). Sent with
-/// `client` within [`REFRESH_TIMEOUT`].
+/// The standard OAuth refresh grant against `token_url`, the one
+/// [`refresh_route`] picked. Sent with `client` within [`REFRESH_TIMEOUT`].
 async fn refresh_with_grant(
     client: &reqwest::Client,
     entry: &CredentialsEntry,
@@ -4009,8 +4118,10 @@ async fn switch_and_refresh(
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
 /// it the user's default tenant at the issuer and re-running the refresh grant
-/// ([`switch_and_refresh`]). Errors unless the result is for `tenant_id`.
-/// `owner` is as for [`refresh_access_token`].
+/// ([`switch_and_refresh`]) at the token endpoint a refresh would use
+/// ([`refresh_route`]), giving discovery its full [`DISCOVERY_TIMEOUT`] since a
+/// user at a login waits on this, not a credential helper. Errors unless the
+/// result is for `tenant_id`. `owner` is as for [`refresh_access_token`].
 async fn select_tenant(
     entry: &CredentialsEntry,
     tenant_id: &str,
@@ -4024,16 +4135,23 @@ async fn select_tenant(
         .recorded_token_endpoint(owner)
         .map_err(|why| anyhow::anyhow!("the stored session cannot be refreshed: {why}"))?;
     let client = auth_client();
-    let endpoints = resolve_oidc_endpoints(&client, auth_domain, DISCOVERY_TIMEOUT).await;
-    let token_url = recorded.unwrap_or(&endpoints.token);
-    let refreshed =
-        switch_and_refresh(&client, entry, tenant_id, auth_domain, token_url, client_id).await?;
+    let route = refresh_route(&client, entry, auth_domain, recorded, DISCOVERY_TIMEOUT).await;
+    let mut refreshed = switch_and_refresh(
+        &client,
+        entry,
+        tenant_id,
+        auth_domain,
+        &route.token_url,
+        client_id,
+    )
+    .await?;
     if refreshed.tenant_id != tenant_id {
         return Err(anyhow::anyhow!(
             "the issuer minted a token for organization {} instead",
             refreshed.tenant_id
         ));
     }
+    route.record(&mut refreshed);
     Ok(refreshed)
 }
 
@@ -4252,6 +4370,7 @@ pub struct AuthCredentials {
     pub(crate) prefer_id_token: bool,
     pub(crate) issuer_kind: IssuerKind,
     pub(crate) auth_token_endpoint: Option<String>,
+    pub(crate) issuer_token_endpoint: Option<String>,
 }
 
 starlark_simple_value!(AuthCredentials);
@@ -4398,6 +4517,7 @@ impl AuthCredentials {
             prefer_id_token: entry.prefer_id_token,
             issuer_kind: entry.issuer_kind,
             auth_token_endpoint: entry.auth_token_endpoint.clone(),
+            issuer_token_endpoint: entry.issuer_token_endpoint.clone(),
         }
     }
 
@@ -4413,6 +4533,7 @@ impl AuthCredentials {
             prefer_id_token: self.prefer_id_token,
             issuer_kind: self.issuer_kind,
             auth_token_endpoint: self.auth_token_endpoint.clone(),
+            issuer_token_endpoint: self.issuer_token_endpoint.clone(),
         }
     }
 }
@@ -4618,6 +4739,7 @@ impl AuthSessionInner {
         )?;
         // The refresh token goes back to where it came from.
         entry.auth_token_endpoint = self.env.login_token_endpoint().map(str::to_string);
+        entry.issuer_token_endpoint = endpoints.discovered.then_some(endpoints.token);
         Ok(entry)
     }
 }
@@ -5397,6 +5519,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
                 prefer_id_token: false,
                 issuer_kind: IssuerKind::Oidc,
                 auth_token_endpoint: None,
+                issuer_token_endpoint: None,
             };
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
@@ -5858,6 +5981,7 @@ mod tests {
             prefer_id_token: false,
             issuer_kind: IssuerKind::Oidc,
             auth_token_endpoint: None,
+            issuer_token_endpoint: None,
         }
     }
 
@@ -11642,6 +11766,12 @@ mod tests {
                 .unwrap()
                 .contains("auth_token_endpoint")
         );
+        assert_eq!(e.issuer_token_endpoint, None);
+        assert!(
+            !serde_json::to_string(&e)
+                .unwrap()
+                .contains("issuer_token_endpoint")
+        );
     }
 
     /// The gateway's token proxy path in these tests, served by the same mock as
@@ -11806,10 +11936,11 @@ mod tests {
         assert_grants_hit_the_proxy(&received, 2);
     }
 
+    /// The credential records its token endpoint and the tenant API, so no
+    /// discovery request is sent.
     #[test]
     fn selecting_an_organization_refreshes_at_the_recorded_token_endpoint() {
-        let issuer = MockIssuer::start(3, |request| match request.path.as_str() {
-            "/.well-known/openid-configuration" => (404, String::new()),
+        let issuer = MockIssuer::start(2, |request| match request.path.as_str() {
             TENANT_API_SWITCH_PATH => (200, "{}".into()),
             PROXY_TOKEN_PATH => (200, token_body_for("t2")),
             other => panic!("unexpected request to {other}"),
@@ -11827,14 +11958,7 @@ mod tests {
 
         let received = issuer.finish();
         let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "/.well-known/openid-configuration",
-                TENANT_API_SWITCH_PATH,
-                PROXY_TOKEN_PATH
-            ]
-        );
+        assert_eq!(paths, vec![TENANT_API_SWITCH_PATH, PROXY_TOKEN_PATH]);
         assert_grants_hit_the_proxy(&received, 1);
     }
 
@@ -11851,10 +11975,157 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(refreshed.auth_token_endpoint, None);
+        assert_eq!(refreshed.issuer_token_endpoint, None);
         let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
         assert_eq!(
             paths,
             vec!["/.well-known/openid-configuration", "/oauth/token"]
+        );
+    }
+
+    /// A token endpoint off the conventional `/oauth/token`, as Okta's are,
+    /// which only discovery can find.
+    const DISCOVERED_TOKEN_PATH: &str = "/v1/token";
+
+    /// The base URL `request` was sent to, from its `Host` header.
+    fn base_url_of(request: &Received) -> String {
+        let host = request
+            .headers
+            .lines()
+            .find_map(|line| line.strip_prefix("host:"))
+            .expect("the request names its host")
+            .trim();
+        format!("http://{host}")
+    }
+
+    /// An issuer whose discovery document names [`DISCOVERED_TOKEN_PATH`], which
+    /// mints for `tenant` there. Its conventional endpoint is not served.
+    fn respond_with_discovery(request: &Received, tenant: &str) -> (u16, String) {
+        let base = base_url_of(request);
+        match request.path.as_str() {
+            "/.well-known/openid-configuration" => (
+                200,
+                serde_json::json!({
+                    "authorization_endpoint": format!("{base}/v1/authorize"),
+                    "token_endpoint": format!("{base}{DISCOVERED_TOKEN_PATH}"),
+                })
+                .to_string(),
+            ),
+            DISCOVERED_TOKEN_PATH => (200, token_body_for(tenant)),
+            other => panic!("unexpected request to {other}"),
+        }
+    }
+
+    #[test]
+    fn a_login_records_the_token_endpoint_its_discovery_found() {
+        let issuer = MockIssuer::start(2, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let session = pasted_code_session(issuer.url());
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+
+        let credentials = finish_auth_session(&session, Some("auth-code")).unwrap();
+        assert_eq!(
+            credentials.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+        let entry = credentials.to_entry();
+        assert_eq!(entry.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        assert_eq!(entry.auth_token_endpoint, None);
+        let reloaded: CredentialsEntry =
+            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert_eq!(
+            reloaded.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", DISCOVERED_TOKEN_PATH]
+        );
+    }
+
+    #[test]
+    fn a_login_whose_discovery_got_no_document_records_no_token_endpoint() {
+        let issuer = MockIssuer::start(2, |request| respond_to_grant(request, "t1"));
+        let session = pasted_code_session(issuer.url());
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+
+        let credentials = finish_auth_session(&session, Some("auth-code")).unwrap();
+        assert_eq!(credentials.issuer_token_endpoint, None);
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", "/oauth/token"]
+        );
+    }
+
+    #[test]
+    fn a_refresh_goes_to_the_remembered_token_endpoint_without_discovery() {
+        let issuer = MockIssuer::start(1, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.issuer_token_endpoint = Some(discovered.clone());
+
+        let refreshed = current_thread_runtime()
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
+            .unwrap();
+        assert_eq!(refreshed.refresh_token, "rotated");
+        assert_eq!(
+            refreshed.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+
+        let received = issuer.finish();
+        let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, vec![DISCOVERED_TOKEN_PATH]);
+        assert!(received[0].body.contains("grant_type=refresh_token"));
+    }
+
+    /// A credential stored without the issuer's token endpoint discovers it on
+    /// its next refresh, which stores it, so the refresh after that sends no
+    /// discovery request.
+    #[test]
+    fn a_refresh_remembers_the_token_endpoint_it_discovered() {
+        let issuer = MockIssuer::start(3, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let dir = tempfile::tempdir().unwrap();
+        let older = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", older)]);
+
+        let renewed = renew_stored(&store, "default", "acme", |e, deadline, save| {
+            current_thread_runtime().block_on(refresh_access_token(e, None, deadline, save))
+        })
+        .unwrap()
+        .expect("the credential is still stored")
+        .unwrap();
+        assert_eq!(renewed.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.issuer_token_endpoint.as_deref(), Some(&*discovered));
+
+        current_thread_runtime()
+            .block_on(refresh_access_token(
+                &kept,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
+            .unwrap();
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                DISCOVERED_TOKEN_PATH,
+                DISCOVERED_TOKEN_PATH
+            ]
         );
     }
 
