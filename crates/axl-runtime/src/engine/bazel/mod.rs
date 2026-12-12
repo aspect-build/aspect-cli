@@ -2186,23 +2186,32 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// Compare two compact execution logs, `old` and `new`, read at once,
     /// and explain every spawn whose action key moved. Returns a dict:
     ///
-    /// * `summary` - counts: `compared`, `unchanged`, `changed`, `causes`,
-    ///   `invalidated`, `nondeterministic`, `flaky`, `expected`, `only_old`,
-    ///   `only_new`.
-    /// * `causes` - the spawns whose change started in themselves, most
-    ///   invalidating first. Each names the spawn (`key`, its primary output;
-    ///   `mnemonic`, `label`, `kind`, `as_tool`) and its `verdict`
-    ///   (`changed`, `nondeterministic` for a key that held while the outputs
-    ///   moved, `flaky` for one whose exit code alone moved, `added` or
-    ///   `removed` for a spawn only one log has that others read), what
+    /// * `summary` - counts: `compared` spawns, of which `unchanged` and
+    ///   `changed`, which is `causes` + `invalidated` + `expected`;
+    ///   `nondeterministic` and `flaky` (among the causes); `runfiles` trees
+    ///   and output directory renames (`configurations`) that moved; `only_old`
+    ///   and `only_new` spawns.
+    /// * `warnings` - what makes the comparison less than it looks, such as a
+    ///   log from a build in a warm output base, which leaves out what Bazel's
+    ///   action cache answered.
+    /// * `causes` - what a change started in, most invalidating first: a
+    ///   spawn, a runfiles tree, or an output directory a configuration change
+    ///   renamed. Each names it (`key`, a spawn's primary output; `mnemonic`,
+    ///   `label`, `kind` (`action`, `test`, `test_xml`, `runfiles`,
+    ///   `configuration`), `as_tool`) and gives its `verdict` (`changed`,
+    ///   `flaky` for a key that held while the exit code moved,
+    ///   `nondeterministic` for one that held while the outputs moved, `added`
+    ///   or `removed` for a spawn only one log has that others read), what
     ///   moved (`args` with the `prefix` and `suffix` both share, `env` with
     ///   values as short hashes, `platform`, `attributes`, `inputs` and
     ///   `outputs` with each path's `old` and `new` contents and the spawn
-    ///   that wrote it, `exit_code`, `action_key`), and `invalidates`: the
-    ///   spawns it invalidated, `total` and `by_mnemonic`.
-    /// * `invalidated` - the spawns that moved only because something they
-    ///   read moved, each with `invalidated_by`.
-    /// * `expected` - test spawns whose outputs alone moved.
+    ///   that wrote it, `exit_code`, `action_key`), the renames it moved with
+    ///   (`invalidated_by`), and `invalidates`: the spawns it invalidated,
+    ///   `total` and `by_mnemonic`, and the `runfiles` trees.
+    /// * `invalidated` - what moved only because something it read moved,
+    ///   each with `invalidated_by`.
+    /// * `expected` - test spawns that differ only as a rerun does (verdict
+    ///   `expected`).
     /// * `only_old`, `only_new` - the spawns one log lacks: `total`,
     ///   `by_mnemonic`, and `top_level`, those no other of them reads.
     ///
@@ -2248,7 +2257,7 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// recorded them, as dicts: `key` (its primary output), `mnemonic`,
     /// `label`, `kind`, `runner`, `cache_hit`, `cacheable`,
     /// `remote_cacheable`, `remotable`, `exit_code`, `millis`, `attempts`
-    /// and `action_digest`. A retried spawn is one row, its last attempt's.
+    /// and `action_digest`. A retried spawn is one row, its last attempt's, in the place of its first.
     fn spawns<'v>(
         #[starlark(require = pos)] path: &str,
         heap: values::Heap<'v>,

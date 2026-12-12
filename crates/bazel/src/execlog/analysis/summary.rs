@@ -106,7 +106,8 @@ fn row(s: &Spawn) -> SpawnRow {
     }
 }
 
-/// Every spawn of `log`, in the order Bazel ran them.
+/// Every spawn of `log`, in the order Bazel recorded them; a retried spawn
+/// keeps the place of its first attempt.
 pub fn spawns(log: &Log) -> Vec<SpawnRow> {
     log.spawns.iter().map(row).collect()
 }
