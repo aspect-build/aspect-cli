@@ -16,6 +16,9 @@ source.
                      the rc files' included), `{name: value}`, the last of a
                      repeated one: `--name=value` as `value`, `--name` as
                      `"true"`, `--noname` as `"false"`.
+  `option_values`    `{name: [value, ...]}`: every value an option took, in
+                     order, for one Bazel takes more than once
+                     (`--local_resources=cpu=8 --local_resources=memory=16384`).
   `remote_download_outputs`  `all`, `toplevel` or `minimal` as the options
                      set it, its `--remote_download_*` shorthands included;
                      None when they leave it to Bazel's default.
@@ -45,6 +48,9 @@ source.
   `sharded_tests`    `{label: shards}` of the tests that ran in more than one
                      shard (`TestSummary.shard_count`).
   `on_ci`            whether the build runs on CI.
+  `run_id`           the ID of the task run the build is of, its history
+                     entry's; empty when unknown. Set by whoever reads the
+                     build's events (`state["run_id"]`).
 """
 
 load("./bazel_results.axl", "bes_get")
@@ -61,6 +67,7 @@ def new(on_ci: bool = False) -> dict:
         "exit_code": None,
         "command": "",
         "options": {},
+        "option_values": {},
         "startup_options": [],
         "heap_peak_mb": None,
         "runner_counts": {},
@@ -71,7 +78,17 @@ def new(on_ci: bool = False) -> dict:
         "top_level": {},
         "top_level_count": 0,
         "on_ci": on_ci,
+        "run_id": "",
     }
+
+def option_values(args: list) -> dict:
+    """`{name: [value, ...]}` of command options as `parse_options` reads
+    them, every value of a repeated one kept, in order."""
+    out = {}
+    for a in args:
+        for name, value in parse_options([a]).items():
+            out.setdefault(name, []).append(value)
+    return out
 
 def parse_options(args: list) -> dict:
     """`{name: value}` of command options as Bazel's canonical command line
@@ -126,10 +143,12 @@ def remote_download_outputs(options: dict):
     return None
 
 def reset(state: dict) -> None:
-    """`state` as `new` makes it, on CI as it was."""
+    """`state` as `new` makes it, on CI and of the run it was."""
     on_ci = state["on_ci"]
+    run_id = state["run_id"]
     state.clear()
     state.update(new(on_ci))
+    state["run_id"] = run_id
 
 def on_event(state: dict, event) -> None:
     """Take one of the build's events into `state` (`new`)."""
@@ -138,7 +157,9 @@ def on_event(state: dict, event) -> None:
         reset(state)
         state["command"] = bes_get(event.payload, "command", "") or ""
     elif kind == "options_parsed":
-        state["options"] = parse_options(list(bes_get(event.payload, "cmd_line", None) or []))
+        cmd_line = list(bes_get(event.payload, "cmd_line", None) or [])
+        state["options"] = parse_options(cmd_line)
+        state["option_values"] = option_values(cmd_line)
         state["startup_options"] = list(bes_get(event.payload, "startup_options", None) or [])
     elif kind == "build_metrics":
         peak = bes_get(bes_get(event.payload, "memory_metrics"), "peak_post_gc_tenured_space_heap_size", 0) or 0
@@ -183,6 +204,7 @@ def facts(state: dict) -> struct:
         exit_code = state["exit_code"],
         command = state["command"],
         options = dict(options),
+        option_values = {k: list(v) for k, v in state["option_values"].items()},
         remote_download_outputs = remote_download_outputs(options),
         heap_max_mb = heap_max_mb(state["startup_options"]),
         heap_peak_mb = state["heap_peak_mb"],
@@ -194,6 +216,7 @@ def facts(state: dict) -> struct:
         top_level_targets = list(state["top_level"].keys()),
         top_level_count = state["top_level_count"],
         on_ci = state["on_ci"],
+        run_id = state["run_id"],
     )
 
 profile_build = namespace(
@@ -202,6 +225,7 @@ profile_build = namespace(
     heap_max_mb = heap_max_mb,
     new = new,
     on_event = on_event,
+    option_values = option_values,
     parse_options = parse_options,
     remote_download_outputs = remote_download_outputs,
     reset = reset,

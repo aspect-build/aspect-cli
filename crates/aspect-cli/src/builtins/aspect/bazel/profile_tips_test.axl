@@ -8,7 +8,7 @@ Run with:
 """
 
 load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
-load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "compare_command", "remote_cache_misses", "remote_cache_of", "slower_than_usual")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_KNOBS", "PROFILE_TIP_RULES", "compare_command", "remote_cache_misses", "remote_cache_of", "slower_than_usual")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST")
 load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/tips.axl", "all_tip_rules", "emit_profile_rule_tips", "rule_thresholds", "tips")
@@ -151,11 +151,13 @@ def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, failed = [], flaky = [], exclusive = [], sharded = {}, asked = [], asked_count = None):
+def _facts(exit_code = 0, on_ci = False, options = {}, option_values = None, startup_options = [], heap_peak_mb = None, runner_counts = {}, failed = [], flaky = [], exclusive = [], sharded = {}, asked = [], asked_count = None, run_id = ""):
     """A build's facts as `profile_build` gives them, `asked` its top-level
-    targets, of `asked_count` in all (by default, those)."""
+    targets, of `asked_count` in all (by default, those), `option_values`
+    every value of its options (by default, `options`' one each)."""
     state = profile_build.new(on_ci = on_ci)
-    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), failed_tests = {label: True for label in failed}, flaky_tests = {label: True for label in flaky}, exclusive_tests = {label: True for label in exclusive}, sharded_tests = dict(sharded), top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
+    values = option_values if option_values != None else {k: [v] for k, v in options.items()}
+    state.update(exit_code = exit_code, options = dict(options), option_values = values, run_id = run_id, startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), failed_tests = {label: True for label in failed}, flaky_tests = {label: True for label in flaky}, exclusive_tests = {label: True for label in exclusive}, sharded_tests = dict(sharded), top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
     return profile_build.facts(state)
 
 def _fired(ctx, id: str, d: dict, build = None) -> list:
@@ -193,6 +195,8 @@ def _test_rules_are_well_formed(_ctx):
             fail("%s has no thresholds" % r.id)
         if "\u2014" in r.title + r.body:
             fail("%s: an em dash" % r.id)
+        if r.id not in PROFILE_TIP_KNOBS:
+            fail("%s: no knobs declared" % r.id)
 
 def _par(capacity, busy, points = 60, mean = None, capacity_from = "host_cores", windows = []):
     """A parallelism section of `points` samples, `busy` of them with every
@@ -211,12 +215,28 @@ def _test_critical_path_not_dominant(ctx):
     _eq("half the samples saturated: fires", len(_fired(ctx, "critical-path-not-dominant", cp(44000, busy = 30))), 1)
     _eq("a critical path of 0 ms: no estimate to give", _fired(ctx, "critical-path-not-dominant", cp(0)), [])
     _eq("no execution phase: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(40000), phases = [])), [])
-    _eq("an execution phase past the build's time: the best case is still the critical path", _fired(ctx, "critical-path-not-dominant", cp(50000, execution = 70000)), [])
+    _eq("an execution phase past the build's time: judged against the build's", _fired(ctx, "critical-path-not-dominant", cp(50000, execution = 70000)), [])
     _eq("no more jobs would help: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(44000), parallelism = _par(8, 40, mean = 3.0))), [])
     remote = dict(cp(44000), time = {"remote_execute_ms": 5}, parallelism = _par(200, 40, mean = 190.0, capacity_from = "jobs"))
-    _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 258."), True)
+    _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 260."), True)
     jobs = dict(cp(44000), parallelism = _par(4, 40, mean = 4.0, capacity_from = "jobs"))
     _eq("a --jobs of the user's", _fired(ctx, "critical-path-not-dominant", jobs)[0][1].endswith("Raise `--jobs` from 4 toward 6, as far as the machine's cores allow."), True)
+
+    # The jobs that run the execution phase's work in its critical path,
+    # over the window the jobs were counted in: under Skymeld, from the
+    # first action, not the merged phase's start.
+    est = lambda d: _fired(ctx, "critical-path-not-dominant", d)[0][1].rpartition("% of its ")[2]
+    _eq("without Skymeld", est(dict(cp(40000), parallelism = dict(_par(8, 40, mean = 6.5), execution_ms = 60000))), "1m00s of execution, while its critical path, the least the build could take with unlimited jobs, took 40.0s (67% of it). Run it on about 10 cores rather than 8, or with remote execution.")
+    skymeld = dict(cp(40000), wall_ms = 91000, phases = [{"name": "Load, analyze dependencies and build artifacts", "ms": 90000}], parallelism = dict(_par(8, 40, mean = 6.5), execution_ms = 60000))
+    _eq("under Skymeld", est(skymeld), "1m00s of execution, while its critical path, the least the build could take with unlimited jobs, took 40.0s (67% of it). Run it on about 10 cores rather than 8, or with remote execution.")
+
+    # Jobs waiting for CPU and memory are taken, not running: past
+    # `resource-wait`'s share the machine held the build back, and under it
+    # the waiting jobs are left out of the estimate.
+    waits = lambda wait: dict(cp(40000), time = {"resource_wait_ms": wait, "local_ms": 300000})
+    _eq("jobs waited for resources: silent", _fired(ctx, "critical-path-not-dominant", waits(30000)), [])
+    _eq("a few waited: left out of the estimate", _fired(ctx, "critical-path-not-dominant", waits(29999))[0][1].endswith("Run it on about 9 cores rather than 8, or with remote execution."), True)
+    _eq("none waited: all count", _fired(ctx, "critical-path-not-dominant", waits(0))[0][1].endswith("Run it on about 10 cores rather than 8, or with remote execution."), True)
 
     # A real `--jobs=auto` build of independent actions on 16 cores.
     satauto = {
@@ -293,6 +313,11 @@ def _test_parallelism_bottleneck(ctx):
     ]}
     once = _fired(ctx, "parallelism-bottleneck", run(w = shards))[0][1]
     _eq("two shards of one test: named once, by its longest, in the singular", once.startswith("From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s). Shard that test"), True)
+    built = {"start_ms": 74000, "ms": 32000, "mean_actions": 1.0, "est_gain_pct": 60.0, "actions": [
+        _act("TestRunner", "//a:t", 90000, 16000, alone = 16000),
+        _act("GoCompilePkg", "//a:t", 74000, 16000, alone = 15000),
+    ]}
+    _eq("a test's compile and run: both named", [b.partition(". ")[0] for _, b in _fired(ctx, "parallelism-bottleneck", run(w = built))], ["From 1m14s to 1m40s it waited on TestRunner //a:t (16.0s), GoCompilePkg //a:t (16.0s)"])
     _eq("its time alone unknown: silent", _fired(ctx, "parallelism-bottleneck", run(w = dict(window(40.0), actions = [dict(a, alone_ms = None) for a in window(40.0)["actions"]]))), [])
     sharded = _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(sharded = {"//a:t": 4}))[0][1]
     _eq("a test already sharded: more shards, or balanced ones", sharded, "From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s) (4 shards). Give the sharded test more shards, or balance the work between them. That saves up to 30.5s, 31% of the build.")
@@ -358,6 +383,8 @@ def _test_sandbox_overhead(ctx):
     _eq("more than the processes: times", _fired(ctx, "sandbox-overhead", sb([javac(ms = 92000, run = 10000)]))[0][0], "Sandboxing took 9.2 times as long as the actions' own processes")
     _eq("tests nearly all of it: silent", _fired(ctx, "sandbox-overhead", sb([dict(test, ms = 59000), {"mnemonic": "Genrule", "actions": 1, "ms": 1000, "run_ms": 1000}])), [])
     _eq("tests alone costly: silent", _fired(ctx, "sandbox-overhead", sb([dict(test, ms = 200000)])), [])
+    remote = dict(sb([test, javac(), cc]), time = {"remote_execute_ms": 5})
+    _eq("under remote execution: silent, as the local ones belong remote", _fired(ctx, "sandbox-overhead", remote), [])
 
 def _sum_ms(by: list, key = "ms") -> int:
     total = 0
@@ -386,13 +413,14 @@ def _test_local_actions_under_rbe(ctx):
         {"mnemonic": "TestRunner", "label": "//t:remote", "ms": 90000, "breakdown": {"remote_execute_ms": 90000}},
         {"mnemonic": "Genrule", "label": "//gen:x", "ms": 9000, "breakdown": {"local_ms": 5000, "resource_wait_ms": 4000}},
         {"mnemonic": "Genrule", "label": "//gen:y", "ms": 9000, "breakdown": {"local_ms": 4999}},
+        {"mnemonic": "Genrule", "label": "//gen:z", "ms": 8000, "breakdown": {"local_ms": 8000}},
     ]
     rbe = lambda local = 30000, remote = 9: {"wall_ms": 100000, "time": {"remote_execute_ms": remote, "local_ms": local}, "slowest": slowest}
-    counts = _facts(runner_counts = {"remote": 900, "remote cache hit": 50, "linux-sandbox": 12, "worker": 3, "internal": 40})
+    counts = _facts(runner_counts = {"remote": 900, "remote cache hit": 50, "disk cache hit": 70, "linux-sandbox": 12, "worker": 3, "internal": 40})
     got = _edges(ctx, "local-actions-under-rbe", rbe(), [rbe(local = 29999), rbe(remote = 0)], build = counts)
     _eq("its text: every local action counted, examples by their local run time", got[0], (
         "15 actions ran on this machine in a remote build",
-        "They ran for 30.0s, added up across actions; the longest: Genrule //gen:x (5.0s). Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local.",
+        "They ran for 30.0s, added up across actions; the longest: Genrule //gen:z (8.0s), Genrule //gen:x (5.0s). Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local.",
     ))
     _eq("none among the slowest: still said, from the counts", _fired(ctx, "local-actions-under-rbe", dict(rbe(), slowest = slowest[:1]), counts)[0][0], "15 actions ran on this machine in a remote build")
 
@@ -468,10 +496,22 @@ def _test_resource_wait(ctx):
         "That is 10% as long as their 5m00s of run time. A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.",
     ))
     _eq("more than the run time: times", _fired(ctx, "resource-wait", w(99000, 30000))[0][1].startswith("That is 3.3 times as long as their 30.0s of run time."), True)
-    jobs = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"jobs": "64"}))[0][1]
-    _eq("a --jobs of the user's: expected with a remote cache, else lower it", jobs.endswith("`--jobs=64` starts more actions than the machine has room for, and the rest wait: expected when the extra jobs serve remote cache lookups, else lower `--jobs`."), True)
-    sized = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"jobs": "64", "local_resources": "cpu=4"}))[0][1]
+
+    # `--jobs` judged against the cores of the host that ran the build.
+    on = lambda cores, **kw: dict(w(30000, 300000), parallelism = {"capacity": 64, "capacity_from": "jobs", "host_cores": cores}, **kw)
+    jobs = _facts(options = {"jobs": "64"})
+    _eq("a --jobs past the cores: expected with a remote cache, else lower it", _fired(ctx, "resource-wait", on(16), jobs)[0][1].endswith("`--jobs=64` starts more actions than this machine's 16 cores have room for, and the rest wait: expected when the extra jobs serve remote cache lookups, else lower `--jobs`."), True)
+    remote = on(16, time = {"resource_wait_ms": 30000, "local_ms": 300000, "remote_execute_ms": 5})
+    _eq("past the cores under remote execution: expected there", _fired(ctx, "resource-wait", remote, jobs)[0][1].endswith("`--jobs=64`, past this machine's 16 cores, is expected with remote execution, but the actions it keeps local wait for room: run them remotely, or reserve less for them (`resource_set`)."), True)
+    reserve = "A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need."
+    _eq("a --jobs within the cores: the reservations", _fired(ctx, "resource-wait", on(64), jobs)[0][1].endswith(reserve), True)
+    _eq("cores unknown: the reservations", _fired(ctx, "resource-wait", on(None), jobs)[0][1].endswith(reserve), True)
+    _eq("a --jobs of the host's cores: the reservations", _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "HOST_CPUS*2"}))[0][1].endswith(reserve), True)
+    sized = _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "64", "local_resources": "cpu=4"}))[0][1]
     _eq("the build sizes the machine: check that size", sized.endswith("The build sizes the machine with `--local_resources=cpu=4`: check that matches it, as a smaller size holds actions back."), True)
+    _eq("a repeated option's every value, in order", profile_build.option_values(["//a", "--jobs=8", "--local_resources=cpu=4", "--nokeep_going", "--local_resources=memory=16384"]), {"jobs": ["8"], "local_resources": ["cpu=4", "memory=16384"], "keep_going": ["false"]})
+    both = _facts(options = {"local_resources": "memory=16384"}, option_values = {"local_resources": ["cpu=4", "memory=16384"]})
+    _eq("every value of a repeated flag", _fired(ctx, "resource-wait", w(30000, 300000), both)[0][1].endswith("The build sizes the machine with `--local_resources=cpu=4` and `--local_resources=memory=16384`: check that matches it, as a smaller size holds actions back."), True)
     old = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"local_cpu_resources": "4", "local_ram_resources": "8192"}))[0][1]
     _eq("the older flags, as the build spells them", "`--local_cpu_resources=4` and `--local_ram_resources=8192`" in old, True)
 
@@ -481,6 +521,11 @@ def _test_unusual_phase(ctx):
     _eq("its title", got[0][0], "The launch phase took 5.0s of the build's 4m10s")
     _eq("a tip per phase", [t for t, _ in _fired(ctx, "unusual-phase", p(100000, 6000, init = 9000))], ["The launch phase took 6.0s of the build's 1m40s", "The init phase took 9.0s of the build's 1m40s"])
     _eq("the build phase is no unusual one", _fired(ctx, "unusual-phase", p(30000, 1)), [])
+    kept = profile_build.new()
+    kept["run_id"] = "0123abcdef"
+    profile_build.reset(kept)
+    _eq("a build's run kept across a fresh start", profile_build.facts(kept).run_id, "0123abcdef")
+    _eq("the build's own run named, as a replay knows it", "`aspect history info 0123abcd` names" in _fired(ctx, "unusual-phase", p(100000, 1, init = 9000), _facts(run_id = "0123abcdef"))[0][1], True)
 
 def _test_slower_than_usual(_ctx):
     t = _RULES["slower-than-usual"].thresholds
@@ -522,12 +567,12 @@ _UNGATED = {
     "bazel_7_7_disk_cache": ["unusual-phase"],
     "bazel_7_7_labels": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_7_7_nolabels": ["critical-path-not-dominant"],
-    "bazel_7_7_remote_cache": ["unusual-phase"],
+    "bazel_7_7_remote_cache": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_7_7_slim": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_8_9_disk_cache": ["unusual-phase"],
-    "bazel_8_9_labels": ["unusual-phase"],
+    "bazel_8_9_labels": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_8_9_nolabels": ["critical-path-not-dominant"],
-    "bazel_8_9_remote_cache": ["unusual-phase"],
+    "bazel_8_9_remote_cache": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_8_9_slim": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_9_3_disk_cache": ["unusual-phase"],
     "bazel_9_3_labels": ["critical-path-not-dominant", "unusual-phase"],
@@ -554,6 +599,67 @@ def _test_real_profiles(ctx):
     _eq("the large build, failed", _fires_on(ctx, _LARGE, _facts(exit_code = 1)), [])
     _eq("the large build, cut", _fires_on(ctx, dict(_LARGE, complete = False, cut = "truncated"), _facts(exit_code = 3)), [])
 
+def _knobs_turned(ctx, d: dict, build) -> list:
+    """`(rule id, knob, direction)` of every tip each rule gives the
+    summary `d` of a build with the facts `build`, from the rule's declared
+    knobs."""
+    summary = bazel.profile.Summary.from_dict(dict({"complete": True}, **d))
+    out = []
+    for r in PROFILE_TIP_RULES:
+        found = r.when.check(ctx, summary, build, r.thresholds)
+        for v in ([found] if type(found) == "dict" else found or []):
+            for knob, way in PROFILE_TIP_KNOBS[r.id](v).items():
+                out.append((r.id, knob, way))
+    return out
+
+def _test_no_tips_contradict(ctx):
+    """On builds made to trip several rules at once, no two tips turn one
+    knob opposite ways: `--jobs` up and down, `--strategy` local and
+    remote. Each case names the rules that advise on it, so a rule that
+    stops firing, or starts, is seen."""
+    saturated = lambda jobs, cores, **kw: dict({
+        "wall_ms": 300000,
+        "phases": [{"name": "Build artifacts", "ms": 290000}],
+        "critical_path": {"ms": 60000, "share_of_execution": 0.2},
+        "parallelism": dict(_par(jobs, 60, mean = float(jobs), capacity_from = "jobs"), host_cores = cores, execution_ms = 290000),
+    }, **kw)
+    sandboxed = {"actions": 400, "setup_ms": 200000, "run_ms": 100000, "mnemonics": [{"mnemonic": "Javac", "actions": 400, "ms": 200000, "run_ms": 100000}]}
+    cases = [
+        (
+            "saturated, its jobs waiting for resources",
+            saturated(64, 16, time = {"resource_wait_ms": 900000, "local_ms": 4000000}),
+            _facts(options = {"jobs": "64"}, runner_counts = {"linux-sandbox": 5000}),
+            ["resource-wait"],
+        ),
+        (
+            "remote execution, local actions sandboxed",
+            saturated(200, 16, time = {"remote_execute_ms": 4000000, "local_ms": 300000}, sandbox = sandboxed),
+            _facts(options = {"jobs": "200"}, runner_counts = {"remote": 5000, "linux-sandbox": 400}),
+            ["critical-path-not-dominant", "local-actions-under-rbe"],
+        ),
+        (
+            "local strategy, rules reserving more than they use",
+            saturated(16, 16, time = {"resource_wait_ms": 900000, "local_ms": 4000000}),
+            _facts(options = {"spawn_strategy": "local"}, runner_counts = {"local": 5000}),
+            ["resource-wait"],
+        ),
+        (
+            "a high --jobs with a remote cache",
+            saturated(200, 16, time = {"resource_wait_ms": 900000, "local_ms": 4000000, "cache_check_ms": 100000}),
+            _facts(on_ci = True, options = {"jobs": "200", "remote_cache": "grpcs://cache"}, runner_counts = {"remote cache hit": 4000, "linux-sandbox": 1000}),
+            ["resource-wait"],
+        ),
+    ]
+    for name, d, build, want in cases:
+        turned = _knobs_turned(ctx, d, build)
+        ways = {}
+        for rule, knob, way in turned:
+            ways.setdefault(knob, {})[way] = rule
+        for knob, by in ways.items():
+            if len(by) > 1:
+                fail("%s: %s turned %s" % (name, knob, ", ".join(["%s by %s" % (w, r) for w, r in sorted(by.items())])))
+        _eq(name + ": the rules that advise on it", sorted({rule: True for rule, _, _ in turned}.keys()), want)
+
 _TESTS = [
     _test_rules_are_well_formed,
     _test_critical_path_not_dominant,
@@ -570,6 +676,7 @@ _TESTS = [
     _test_unusual_phase,
     _test_slower_than_usual,
     _test_real_profiles,
+    _test_no_tips_contradict,
 ]
 
 def _test_impl(ctx: TaskContext) -> int:

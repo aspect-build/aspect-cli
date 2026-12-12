@@ -36,17 +36,17 @@ _LONG_MS = 60000
 # The tasks whose builds `ProfileInsights` checks.
 _TASKS = ["build", "test"]
 
-def _task_kind(fs, folder: str) -> str:
-    """The kind of the task whose history entry holds the build folder
-    `folder` (`<entry>/bazel/<n>`), from the entry's `task.json`; empty
-    when it does not say."""
+def _task(fs, folder: str) -> dict:
+    """The `task` of the history entry that holds the build folder `folder`
+    (`<entry>/bazel/<n>`), from the entry's `task.json`, with its `kind` and
+    `id`; empty when it does not say."""
     entry = folder.rpartition("/bazel/")[0]
     if not entry or not fs.exists(entry + "/task.json"):
-        return ""
+        return {}
     err, record = catch(lambda: json.decode(fs.read_to_string(entry + "/task.json")))
     if err != None or type(record) != "dict":
-        return ""
-    return (record.get("task") or {}).get("kind") or ""
+        return {}
+    return record.get("task") or {}
 
 def _profiles(fs, root: str) -> list:
     """The folders under `root` that hold a `command.profile.gz`."""
@@ -72,11 +72,13 @@ def _impl(ctx: TaskContext) -> int:
     if not fs.exists(ctx.args.dir[0]) or not fs.is_dir(ctx.args.dir[0]):
         fail("profile-tips-replay: %s is no directory" % ctx.args.dir[0])
     for d in _profiles(fs, ctx.args.dir[0]):
-        if _task_kind(fs, d) not in _TASKS:
+        task = _task(fs, d)
+        if task.get("kind") not in _TASKS:
             counts["other tasks"] += 1
             continue
         counts["profiles"] += 1
         state = profile_build.new(on_ci = ctx.args.ci)
+        state["run_id"] = task.get("id") or ""
         if fs.exists(d + "/build_events.binpb"):
             for e in bazel.build_events.read(d + "/build_events.binpb"):
                 profile_build.on_event(state, e)
