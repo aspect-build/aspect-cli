@@ -121,6 +121,21 @@ _SUMMARY = """{{ status_icon }} **{{ status_label }}**{% if verdict_counts %} ·
 > {{ tip.silence_hint }}{% endif %}
 {% endfor %}"""
 
+# The build's profile, collapsed: the critical path's longest steps, then
+# its phases and where action time went.
+_PROFILE = """{% if profile %}<details><summary>⏱ {{ profile.title }}</summary>
+
+{% if profile.steps %}| Step | Mnemonic | Target | Time |
+|---|---|---|---|
+{% for s in profile.steps %}| {{ s.n }} | {{ s.mnemonic }} | `{{ s.target }}` | {{ s.time }} |
+{% endfor %}{% if profile.more %}
+… {{ profile.more }} more step{% if profile.more != 1 %}s{% endif %} on the critical path
+{% endif %}
+{% endif %}{% if profile.phases %}Phases: {{ profile.phases }}{% endif %}{% if profile.phases and profile.action_time %} · {% endif %}{% if profile.action_time %}Action time: {{ profile.action_time }}{% endif %}
+</details>
+
+{% endif %}"""
+
 # build / test. Failures only — the labels of targets that succeeded are in the
 # report, and nobody reads the names of tests that passed. One cache sentence,
 # counts with the denominator named, and only on a clean run: beside a failure
@@ -154,7 +169,7 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 
 {% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
 
-{% endif %}{% endif %}{% endif %}{% endif %}{% endif %}""" + _DOWNLOAD + _FOOTER
+{% endif %}{% endif %}{% endif %}{% endif %}{% endif %}""" + _PROFILE + _DOWNLOAD + _FOOTER
 
 # lint. Errors expanded — they are the failures. Warnings and infos share one
 # disclosure: at `hold-the-line` they are not blocking, so the count belongs in

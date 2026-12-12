@@ -600,6 +600,7 @@ data = {
   │   "wall_time_ms":            0,       "cpu_time_ms":            0  │
   │   "analysis_phase_time_ms":  0,       "execution_phase_time_ms":0  │
   │   "critical_path_ms":        0,                                    │
+  │   "profile":                 None,  # profile summary, to_dict()   │
   │                                                                    │
   │   # Build setup                                                    │
   │   "packages_loaded":         0,                                    │

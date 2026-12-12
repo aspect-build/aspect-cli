@@ -15,6 +15,8 @@
 //!   user set that flag either way.
 //! * The `ProfileInsights` recap line follows the build's counts in the
 //!   `full` and `emoji` layouts and is hidden in the others.
+//! * A Buildkite annotation of `aspect build` carries the profile's
+//!   collapsed section.
 
 #![cfg(unix)]
 
@@ -331,5 +333,54 @@ fn the_recap_follows_the_counts_in_full_and_emoji_only() {
                 "{preset}: the recap follows the counts:\n{stderr}"
             );
         }
+    }
+}
+
+/// Appends each `annotate` body to `$AGENT_LOG`, separated by a marker line.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1" = "annotate" ]; then
+  cat >> "$AGENT_LOG"
+  echo "--- end annotate ---" >> "$AGENT_LOG"
+fi
+exit 0
+"#;
+
+#[test]
+fn the_buildkite_annotation_carries_the_profile_section() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workspace();
+    let root = dir.path();
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let agent = bin.join("buildkite-agent");
+    std::fs::write(&agent, FAKE_AGENT).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = root.join("annotate.log");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = aspect(root, &["build", "//...", "--bazel-flag=--jobs=4"])
+        .env("PATH", path)
+        .env("AGENT_LOG", &log)
+        .env("BUILDKITE", "true")
+        .env("DO_NOT_TRACK", "1")
+        .output()
+        .expect("running aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let bodies = std::fs::read_to_string(&log).unwrap_or_default();
+    let last = bodies
+        .split("--- end annotate ---\n")
+        .filter(|b| !b.is_empty())
+        .last()
+        .unwrap_or_else(|| panic!("no annotation:\n{stderr}"));
+    for want in [
+        "<details><summary>⏱ Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy</summary>",
+        "| 3 | FakeLink | `//:link_0` | 395ms |",
+        "Phases: launch 703ms · init 1.7s",
+    ] {
+        assert!(last.contains(want), "{want:?} not in:\n{last}");
     }
 }

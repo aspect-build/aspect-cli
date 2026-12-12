@@ -507,9 +507,26 @@ SHARED_DETAILS_BODY_TEMPLATE = SNIPPET_MACRO + """{% if artifacts_browse_url or 
 {%- endif %}<sub>🚀 Powered by [Aspect CLI](https://github.com/aspect-build/aspect-cli){% if cli_version %} (v{{ cli_version }}){% endif %} &nbsp;|&nbsp; [Aspect Build](https://aspect.build/) · [X](https://twitter.com/aspect_build) · [LinkedIn](https://www.linkedin.com/company/aspect-dev/) · [YouTube](http://www.youtube.com/@aspectbuild)</sub>
 """
 
+# The build's profile, collapsed: the critical path's longest steps, each
+# numbered by its place in the chain, then its phases and where action time
+# went (`profile`, `profile_view.check_view`'s).
+_PROFILE_SECTION = """{% if profile %}
+<details><summary>⏱ {{ profile.title }}</summary>
+
+{% if profile.steps %}| Step | Mnemonic | Target | Time |
+|---|---|---|---|
+{% for s in profile.steps %}| {{ s.n }} | {{ s.mnemonic }} | `{{ s.target }}` | {{ s.time }} |
+{% endfor %}{% if profile.more %}
+… {{ profile.more }} more step{% if profile.more != 1 %}s{% endif %} on the critical path
+{% endif %}
+{% endif %}{% if profile.phases %}Phases: {{ profile.phases }}{% endif %}{% if profile.phases and profile.action_time %} · {% endif %}{% if profile.action_time %}Action time: {{ profile.action_time }}{% endif %}
+</details>
+
+{% endif %}"""
+
 # Build/test detail template: aborted prelude, hoisted Bazel targets as the
-# primary slot, then SHARED (which skips its own Bazel targets via
-# include_bazel_targets=False).
+# primary slot, the profile, then SHARED (which skips its own Bazel targets
+# via include_bazel_targets=False).
 # SNIPPET_MACRO is prepended so `failure_snippets(...)` is in scope for the
 # hoisted BAZEL_TARGETS_TEMPLATE, which precedes SHARED. (SHARED prepends its
 # own copy too; the redefinition is harmless, see the note there.)
@@ -518,7 +535,7 @@ _BAZEL_DETAILS = SNIPPET_MACRO + """
 > ⚠️ **Build aborted**{% if abort_reason %} (`{{ abort_reason }}`){% endif %}{% if abort_description %}: {{ abort_description }}{% endif %}
 
 {% endif %}
-""" + BAZEL_TARGETS_TEMPLATE + SHARED_DETAILS_BODY_TEMPLATE
+""" + BAZEL_TARGETS_TEMPLATE + _PROFILE_SECTION + SHARED_DETAILS_BODY_TEMPLATE
 
 # lint: the failure notices, findings grouped by severity, auto fixes and
 # the linters that ran.

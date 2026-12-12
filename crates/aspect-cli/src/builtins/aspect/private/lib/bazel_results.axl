@@ -49,7 +49,7 @@ never copied into a Starlark value here. When no snippet is rendered, the
 surface still shows the failing label + action mnemonics + the CI link.
 """
 
-load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
+load("@aspect//bazel/trait.axl", "BazelTrait", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
 load(
@@ -62,6 +62,7 @@ load(
 )
 load("./lifecycle.axl", "Phases", "phases")
 load("./log_snippet.axl", "SnippetOptions", "code_fence_for", "extract_action_snippet", "extract_junit_failure", "extract_snippet", "has_snippet")
+load("./profile_view.axl", profile_check_view = "check_view")
 load("./report.axl", "REPORT_ARTIFACT_KIND", "shown_entries")
 load(
     "./repro_commands.axl",
@@ -636,6 +637,10 @@ def init_data():
             # Longest action chain (floor on parallelism). From
             # critical_path_duration_millis (Bazel 7+) or critical_path_in_ms (older).
             "critical_path_ms": 0,
+            # The attempt's profile summary (`bazel.profile.Summary.to_dict()`),
+            # once its client exited, when a `profile_summary` hook asked for
+            # it (`_results_new`); None before or without.
+            "profile": None,
 
             # From build_metrics.package_metrics.
             "packages_loaded": 0,
@@ -3985,6 +3990,9 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "workspace_status_rows": build_kv_rows(shown_entries(data["bazel"].get("workspace_status", {}))),
         "build_metadata_rows": build_kv_rows(shown_entries(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
+        # The collapsed profile section (`profile_view.check_view`); None
+        # without a summary (template skips it).
+        "profile": profile_check_view(data["bazel"].get("profile")),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),
 
@@ -4262,6 +4270,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     # go next, before the failure/target lists themselves:
     #   0a. snippets in secondary buckets  0b. all snippets
     #   1. Build Metadata  2. Workspace Status  3. Invocation  4. Performance
+    #   and the profile section
     #   5. parsed-options lists  6. halve built_targets  7. halve passed_tests
     #   8. drop cached_tests (last resort)
     # Shed the heavy log body but keep each failure's one-line header (the macro
@@ -4320,6 +4329,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
             debug(ctx.std, "[render_check_output]   still OVER (" + str(len(details_text)) +
                            "), dropping Performance")
         details_data["invocation_stats"] = None
+        details_data["profile"] = None
         details_text = _render_details()
 
     if len(details_text) > _DETAILS_LIMIT:
@@ -4591,10 +4601,21 @@ def _results_new(ctx, command, report_uploader = None):
     report; the task layer supplies it, because `artifacts.axl` imports this
     module and calling it from here would be a cycle. `conclude()` invokes it
     before the terminal dispatch so the rendered body can link the artifact.
+
+    When a `BazelTrait.profile_summary` hook already asks for each build's
+    profile (the `ProfileInsights` feature registers one), the handle keeps
+    each attempt's summary in `data` too (`bazel.profile`), for the check
+    details' profile section. It never asks for one itself.
     """
     ph = phases.new(ctx, init_data())
     ph.open_setup_group()
     data = ph.data
+    bazel_trait = ctx.traits[BazelTrait]
+    if bazel_trait.profile_summary:
+        def _keep_profile(_task_ctx, summary):
+            data["bazel"]["profile"] = summary.to_dict()
+
+        bazel_trait.profile_summary.append(_keep_profile)
     bb_root = usable_bb_clientd_root(ctx.std)
 
     # first: next emit bypasses the surface throttle (priority).
