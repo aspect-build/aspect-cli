@@ -1396,7 +1396,9 @@ def _test_profile_rule_thresholds(_ctx):
     err, _ = catch(lambda: all_tip_rules([rule], [theirs, tip_rule(id = "q", when = on_console_line("y"), severity = TIP_INFO, title = "again", body = "", replaces = True)]))
     _eq("replaces a repository's own rule: fails, only a built-in one is replaced", "no built-in rule has that id" in str(err), True)
     err, _ = catch(lambda: all_tip_rules([rule], [tip_rule(id = "r", when = on_console_line("x"), severity = TIP_INFO, title = "dup", body = "")]))
-    _eq("used twice without replaces: fails", "is used twice" in str(err), True)
+    _eq("a built-in id without replaces: fails, saying how to fix it", "is a built-in rule's" in str(err) and "rename your rule" in str(err) and "`replaces = True`" in str(err), True)
+    err, _ = catch(lambda: all_tip_rules([], [theirs, tip_rule(id = "q", when = on_console_line("y"), severity = TIP_INFO, title = "dup", body = "")]))
+    _eq("two of a repository's own: fails", "is used twice" in str(err) and "rename one" in str(err), True)
 
 def _test_profile_build_facts(_ctx):
     """What a check's `build` says, from the build's own events: a retry's
@@ -1410,8 +1412,8 @@ def _test_profile_build_facts(_ctx):
         struct(name = "remote cache hit", count = 4),
         struct(name = "linux-sandbox", count = 6),
     ])))
-    for label, aspect in [("//t:hang", ""), ("//t:ok", ""), ("//t:ok", "//a.bzl%a"), ("//t:lib", "//a.bzl%a"), ("//t:hang", "")]:
-        profile_build.on_event(state, struct(kind = "target_configured", id = struct(label = label, aspect = aspect), payload = struct()))
+    for label, aspect, tags in [("//t:hang", "", ["exclusive"]), ("//t:ok", "", ["exclusive-if-local", "small"]), ("//t:ok", "//a.bzl%a", []), ("//t:lib", "//a.bzl%a", ["exclusive"]), ("//t:hang", "", [])]:
+        profile_build.on_event(state, struct(kind = "target_configured", id = struct(label = label, aspect = aspect), payload = struct(tag = tags)))
 
     # A failed run of a test that passed on a retry is no failed test.
     profile_build.on_event(state, struct(kind = "test_result", id = struct(label = "//t:flaky"), payload = struct(status = "failed")))
@@ -1420,6 +1422,8 @@ def _test_profile_build_facts(_ctx):
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
     _eq("tests that failed or timed out", got.failed_tests, ["//t:bad", "//t:hang"])
+    _eq("tests that passed on a retry", got.flaky_tests, ["//t:flaky"])
+    _eq("targets tagged to run alone, not an aspect's", got.exclusive_tests, ["//t:hang", "//t:ok"])
     _eq("the targets asked for, not an aspect's", (got.top_level_targets, got.top_level_count), (["//t:hang", "//t:ok"], 2))
     _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
         3,

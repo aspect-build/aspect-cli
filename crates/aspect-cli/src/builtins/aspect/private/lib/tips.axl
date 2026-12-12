@@ -432,7 +432,8 @@ TipsTrait = trait(
 #               one), `runner_counts` (`{runner: actions}`),
 #               `top_level_targets` and `top_level_count` (what the build
 #               was asked for), `failed_tests` (labels: in the end failed
-#               or timed out) and `on_ci`;
+#               or timed out), `flaky_tests` (passed on a retry),
+#               `exclusive_tests` (tagged to run alone) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #
@@ -650,7 +651,9 @@ def all_tip_rules(builtin: list, user: list) -> list:
             out[seen[r.id]] = r
             continue
         if r.id in seen:
-            fail("tip rule id %r is used twice: %r and %r" % (r.id, out[seen[r.id]].title, r.title))
+            if seen[r.id] < len(builtin):
+                fail("tip rule id %r is a built-in rule's (%r): rename your rule %r, or give it `replaces = True` to take the built-in's place" % (r.id, out[seen[r.id]].title, r.title))
+            fail("tip rule id %r is used twice: %r and %r; rename one" % (r.id, out[seen[r.id]].title, r.title))
         seen[r.id] = len(out)
         out.append(r)
     return out

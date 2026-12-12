@@ -172,29 +172,16 @@ def _in_workspace(a: dict) -> bool:
     user can split: its label starts with `//`."""
     return (a.get("label") or "").startswith("//")
 
-def _merged(spans: list) -> list:
-    """`spans` (`(start, end)` pairs) merged where they overlap, in order."""
-    out = []
-    for start, end in sorted([sp for sp in spans if sp[1] > sp[0]]):
-        if out and start <= out[-1][1]:
-            out[-1] = (out[-1][0], max(out[-1][1], end))
-        else:
-            out.append((start, end))
-    return out
-
-def _alone_ms(named: list, others: list, w: dict) -> int:
-    """How long, within the window `w`, one of the `named` actions ran with
-    none of the `others` beside it: what splitting the named ones can
-    save, as the others run as long however they are split."""
-    clip = lambda a: (max(a.get("start_ms") or 0, w["start_ms"]), min((a.get("start_ms") or 0) + a["ms"], w["start_ms"] + w["ms"]))
-    mine = _merged([clip(a) for a in named])
-    theirs = _merged([clip(a) for a in others])
-    total = 0
-    for start, end in mine:
-        total += end - start
-        for s2, e2 in theirs:
-            total -= max(0, min(end, e2) - max(start, s2))
-    return total
+def _shardable(build, label) -> bool:
+    """Whether sharding the test `label` could shorten the build: it
+    passed on its first attempt (not failed, hung or flaky: their time is
+    not a pass's), and Bazel runs it beside other work, not alone as an
+    `exclusive` (or, the build not executing remotely, an
+    `exclusive-if-local`) one, or every test under
+    `--test_strategy=exclusive`, whose shards run one after another."""
+    if label in build.failed_tests or label in build.flaky_tests or label in build.exclusive_tests:
+        return False
+    return build.options.get("test_strategy") != "exclusive"
 
 def _asked_alone(build, held: list) -> bool:
     """Whether the build asked for one target alone and waited on nothing
@@ -216,22 +203,22 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
             continue
 
         # What the stretch waited on: actions running for most of it, of
-        # the main repository, splittable, and neither failed nor hung (its
-        # time is not how long it takes to pass).
+        # the main repository, splittable, and, for a test, one whose time
+        # is how long it takes to pass and that its shards can run at once.
         actions = w.get("actions") or []
         held = [
             a
             for a in actions
             if _in_workspace(a) and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and
-               a.get("label") not in build.failed_tests and a.get("mnemonic") not in t["unsplittable_mnemonics"]
+               a.get("mnemonic") not in t["unsplittable_mnemonics"] and not (a.get("mnemonic") == "TestRunner" and not _shardable(build, a.get("label")))
         ]
         if not held or _asked_alone(build, held):
             continue
 
-        # The tip names three at most; splitting them saves the time they
-        # ran with nothing else of the stretch beside them.
+        # The tip names three at most; splitting them saves the time each
+        # ran with no other action beside it.
         named = held[:3]
-        saving = min(int(w["est_gain_pct"] * wall / 100), _alone_ms(named, [a for a in actions if a not in named], w))
+        saving = min(int(w["est_gain_pct"] * wall / 100), _sum([a.get("alone_ms") or 0 for a in named]))
         if saving < t["min_saving_ms"]:
             continue
         if best == None or saving > best[2]:
@@ -271,7 +258,8 @@ _PARALLELISM_BOTTLENECK = tip_rule(
         "min_gain_pct": 5.0,
         # The least time the split would save: the stretch's estimated gain,
         # bounded by how long the named actions ran in it with no other
-        # action of it beside them.
+        # action beside them (`alone_ms`, against every action the summary
+        # indexes, its first million).
         "min_saving_ms": 30000,
         # The least share of the stretch an action must have run for to be
         # what it waited on, not one that started or ended inside it.
@@ -279,8 +267,9 @@ _PARALLELISM_BOTTLENECK = tip_rule(
         # The mnemonics of actions no split of their target divides: a
         # foreign build system's run, rules_foreign_cc's (`"Cc" +
         # configure_name.capitalize() + "MakeRule"`, and its bootstrapped
-        # tools'), and a Rust crate's build script, rules_rust's. An
-        # override adds to these.
+        # tools'); a Rust crate's build script, rules_rust's; and a link,
+        # rules_cc's and rules_go's, which waits for everything it links
+        # however it is split. An override adds to these.
         "unsplittable_mnemonics": [
             "CcConfigureMakeRule",
             "CcCmakeMakeRule",
@@ -293,6 +282,9 @@ _PARALLELISM_BOTTLENECK = tip_rule(
             "BootstrapNinjaBuild",
             "BootstrapPkgConfig",
             "CargoBuildScriptRun",
+            "CppLink",
+            "ObjcLink",
+            "GoLink",
         ],
     },
     surfaces = TASK_SCREENS,
@@ -366,13 +358,16 @@ def _sandbox_overhead(_ctx, summary, _build, t):
     ratio = sb["overhead_ratio"]
     costliest = (sb.get("mnemonics") or [])[:3]
     trusted = [m["mnemonic"] for m in costliest if m["mnemonic"] not in _KEEP_SANDBOXED]
+    if not trusted:
+        # A test's sandbox stays, and a test runs in no persistent worker.
+        return None
     return {
         "overhead": duration(overhead),
         "ratio": ("%s as long as" % _pct(ratio)) if ratio < 1 else ("%s times as long as" % _tenths(ratio)),
         "run": duration(sb.get("run_ms") or 0),
         "actions": term_text.thousands(sb.get("actions") or 0),
         "mnemonics": ["%s (%s, %s actions)" % (m["mnemonic"], duration(m["ms"]), term_text.thousands(m["actions"])) for m in costliest],
-        "top": trusted[0] if trusted else "",
+        "top": trusted[0],
     }
 
 _SANDBOX_OVERHEAD = tip_rule(
@@ -383,7 +378,7 @@ _SANDBOX_OVERHEAD = tip_rule(
     body = (
         "Setting up and removing the sandboxes of {{ actions }} actions took {{ overhead }}, against {{ run }} in their processes, both added up across actions" +
         "{% if mnemonics %}; most went to {{ mnemonics | join(', ') }}{% endif %}. " +
-        "{% if top %}Run a mnemonic you trust without the sandbox (`--strategy={{ top }}=local`), or{% else %}Run them{% endif %} in persistent workers where their rules support them."
+        "Run a mnemonic you trust without the sandbox (`--strategy={{ top }}=local`), or in persistent workers where its rules support them."
     ),
     thresholds = {
         # The least share of the actions' process time spent on their
@@ -531,7 +526,10 @@ def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
         return None
     if hits == 0:
         found = baseline()
-        if found == None or found.cache_hits != 0 or found.remote_cache != build.options.get("remote_cache"):
+
+        # Unknown on either side is no proof of the same cache.
+        mine = build.options.get("remote_cache")
+        if found == None or found.cache_hits != 0 or not mine or found.remote_cache != mine:
             return None
         return {
             "empty": True,
@@ -628,12 +626,25 @@ def _slow_repository_fetch(_ctx, summary, build, t):
     if download < t["min_download_ms"] and (download < t["min_share_download_ms"] or download < t["min_share"] * wall):
         return None
     mirrored = build.options.get("downloader_config") or build.options.get("experimental_downloader_config")
+    slowest = (r.get("slowest_downloads") or [])[:3]
+
+    # Each fix the build does not have: `bazel vendor` takes Bzlmod
+    # repositories alone, not WORKSPACE ones.
+    ways = []
+    if not build.options.get("repository_cache"):
+        ways.append("keep `--repository_cache` on a disk that persists between CI jobs, so each is downloaded once")
+    if slowest and not [f for f in slowest if f.get("workspace")]:
+        ways.append("vendor them with `bazel vendor`")
+    if not mirrored:
+        ways.append("download from a nearby mirror with `%s`" % _mirror_flag(s))
+    if not ways:
+        return None
+    advice = "; ".join(ways[:-1]) + ("; or " if len(ways) > 1 else "") + ways[-1]
     return {
+        "advice": advice[0].upper() + advice[1:] + ".",
         "download": duration(download),
         "share": _pct(download / wall),
-        "slowest": ["%s (%s)" % (f["name"], duration(f["ms"])) for f in (r.get("slowest_downloads") or [])[:3]],
-        "cache": not build.options.get("repository_cache"),
-        "mirror": "" if mirrored else _mirror_flag(s),
+        "slowest": ["%s (%s)" % (f["name"], duration(f["ms"])) for f in slowest],
     }
 
 _SLOW_REPOSITORY_FETCH = tip_rule(
@@ -643,8 +654,7 @@ _SLOW_REPOSITORY_FETCH = tip_rule(
     title = "Downloading external repositories took {{ download }}",
     body = (
         "That is {{ share }} of the build{% if slowest %}; the slowest: {{ slowest | join(', ') }}{% endif %}. " +
-        "{% if cache %}Keep `--repository_cache` on a disk that persists between CI jobs, so each is downloaded once; {% endif %}" +
-        "{% if cache %}v{% else %}V{% endif %}endor them with `bazel vendor`{% if mirror %}, or download from a nearby mirror with `{{ mirror }}`{% endif %}."
+        "{{ advice }}"
     ),
     thresholds = {
         # Only on CI, which pays for every download on every fresh runner;

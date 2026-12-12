@@ -34,8 +34,13 @@ source.
   `failed_tests`     the labels of the tests that, in the end, failed or
                      timed out (`TestSummary.overall_status`): their time is
                      a failure's or a hang's, not how long they take to
-                     pass. A flaky test that passed on a retry, or that
-                     failed one of several runs, is not among them.
+                     pass.
+  `flaky_tests`      those that passed only on a retry (`flaky`): their
+                     time holds the failed attempts too.
+  `exclusive_tests`  the top-level targets tagged `exclusive` or
+                     `exclusive-if-local` (`TargetConfigured.tag`), which
+                     Bazel runs one at a time, their shards too, the first
+                     `MAX_TOP_LEVEL`.
   `on_ci`            whether the build runs on CI.
 """
 
@@ -54,6 +59,8 @@ def new(on_ci: bool = False) -> dict:
         "heap_peak_mb": None,
         "runner_counts": {},
         "failed_tests": {},
+        "flaky_tests": {},
+        "exclusive_tests": {},
         "top_level": {},
         "top_level_count": 0,
         "on_ci": on_ci,
@@ -143,9 +150,16 @@ def on_event(state: dict, event) -> None:
             state["top_level_count"] += 1
             if len(state["top_level"]) < MAX_TOP_LEVEL:
                 state["top_level"][label] = True
+                tags = list(bes_get(event.payload, "tag", None) or [])
+                if "exclusive" in tags or "exclusive-if-local" in tags:
+                    state["exclusive_tests"][label] = True
     elif kind == "test_summary":
-        if str(bes_get(event.payload, "overall_status", "") or "").lower() in ("failed", "timeout"):
-            state["failed_tests"][bes_get(event.id, "label", "") or ""] = True
+        status = str(bes_get(event.payload, "overall_status", "") or "").lower()
+        label = bes_get(event.id, "label", "") or ""
+        if status in ("failed", "timeout"):
+            state["failed_tests"][label] = True
+        elif status == "flaky":
+            state["flaky_tests"][label] = True
     elif kind == "build_finished":
         exit_code = bes_get(event.payload, "exit_code")
         if exit_code != None:
@@ -163,6 +177,8 @@ def facts(state: dict) -> struct:
         heap_peak_mb = state["heap_peak_mb"],
         runner_counts = dict(state["runner_counts"]),
         failed_tests = sorted(state["failed_tests"].keys()),
+        flaky_tests = sorted(state["flaky_tests"].keys()),
+        exclusive_tests = sorted(state["exclusive_tests"].keys()),
         top_level_targets = list(state["top_level"].keys()),
         top_level_count = state["top_level_count"],
         on_ci = state["on_ci"],

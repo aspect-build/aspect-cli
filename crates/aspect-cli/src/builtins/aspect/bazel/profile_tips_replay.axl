@@ -69,6 +69,8 @@ def _impl(ctx: TaskContext) -> int:
     fired = {r.id: 0 for r in rules}
     fired_long = {r.id: 0 for r in rules}
     counts = {"profiles": 0, "other tasks": 0, "unreadable": 0, "no events": 0, "not whole": 0, "long": 0}
+    if not fs.is_dir(ctx.args.dir[0]):
+        fail("profile-tips-replay: %s is no directory" % ctx.args.dir[0])
     for d in _profiles(fs, ctx.args.dir[0]):
         if _task_kind(fs, d) not in _TASKS:
             counts["other tasks"] += 1
