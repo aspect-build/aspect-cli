@@ -850,6 +850,78 @@ fn run_refuses_a_target_listed_twice() {
     assert_eq!(ws.builds(), 0, "{stderr}");
 }
 
+/// With several targets, a word that is not a label is refused before
+/// building: `bazel run //:t a` would pass `a` to the program.
+#[test]
+fn run_refuses_a_bare_word_with_several_targets() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "hello"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("hello is not a target label; pass arguments to the program after `--`"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// When one of several targets does not build, none runs.
+#[test]
+fn run_of_several_targets_where_one_does_not_build_runs_nothing() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    std::fs::remove_file(ws.root().join("u.sh")).expect("removing u.sh");
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("missing input file 'u.sh'"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Progress lines name up to three targets, then how many more.
+#[test]
+fn run_names_the_first_two_of_four_targets_and_how_many_more() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    for name in ["v", "w"] {
+        ws.write(&format!("{name}.sh"), RECORDING_U);
+        ws.write(
+            &format!("{name}.basil.json"),
+            &format!(r#"{{"executable": "{name}.sh", "data": ["other.txt"]}}"#),
+        );
+    }
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u", "//:v", "//:w"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Ran //:t, //:u and 2 more"), "{stderr}");
+    let runs = ws.runs();
+    let mut ran = names(&runs);
+    ran.sort();
+    assert_eq!(ran, ["t", "u", "v", "w"], "{runs:#?}");
+}
+
+/// Under `--watch`, a target that exits non-zero leaves the others running,
+/// and Ctrl-C stops them.
+#[test]
+fn run_watch_keeps_the_other_targets_running_when_one_exits() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}{WAIT_FOR_U}exit 3\n"))
+        .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"));
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    let runs = session.wait_for_runs(2);
+    session.cli.wait_until("//:t's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 3")
+    });
+    let u = runs
+        .iter()
+        .find(|run| run["name"] == "u")
+        .expect("u ran")
+        .clone();
+    assert!(
+        is_running(&u["pid"]),
+        "//:u still runs: {}",
+        session.cli.stderr
+    );
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
 /// Under `--watch`, one rebuild covers every target, and each runs again
 /// only when the rebuild changed what it runs.
 #[test]

@@ -34,7 +34,7 @@ def _restart_outcome(result: struct) -> struct:
         return watch_result.outcome(watch_result.RESTART)
     return watch_result.outcome(watch_result.KEEP, status = "unchanged")
 
-def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None, can_spawn = None) -> struct:
+def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, on_fatal = None, can_spawn = None, name = "") -> struct:
     """Own a watched child and delegate build results to its update mode.
 
     A candidate may activate immediately after spawn or connect later. Once
@@ -46,6 +46,9 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     For optional candidates, attachment, negotiation, initialization, or
     explicit fallback permanently selects process restarts, while an update
     failure retries with a fresh child.
+
+    `name`, the watched target, starts each warning and the fatal error, so
+    that a watch of several targets says which one they are about.
 
     `can_spawn` says whether `spawn` has something to run; it is False after a
     failed build. A switch to process restarts or to a fallback noticed then
@@ -73,6 +76,10 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     child that never started (no runnable, a failed spawn) starts on the
     next successful build.
     """
+
+    def say(message):
+        warn(ctx.std, name + ": " + message if name else message)
+
     state = {
         "child": None,
         # A child that exited on its own: what it left in its process group
@@ -158,12 +165,12 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             state["fallback_next"] = fallback()
             using = state["fallback_next"].name
             if can_spawn == None or can_spawn():
-                warn(ctx.std, "%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
+                say("%s %s failed; using %s for the rest of the watch: %s" % (candidate.name, phase, using, detail))
             else:
-                warn(ctx.std, "%s %s failed; using %s when the target next starts: %s" % (candidate.name, phase, using, detail))
+                say("%s %s failed; using %s when the target next starts: %s" % (candidate.name, phase, using, detail))
             restart_or_defer(detail)
             return
-        message = "target requires %s, but %s failed: %s" % (candidate.name, phase, detail)
+        message = "%s requires %s, but %s failed: %s" % (name or "target", candidate.name, phase, detail)
         stop()
         if on_fatal != None:
             on_fatal(message)
@@ -199,7 +206,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             state["pending_started_at"] = None
             if err != None:
                 candidate.close()
-                warn(ctx.std, "%s negotiation failed; falling back to process restarts: %s" % (candidate.name, err))
+                say("%s negotiation failed; falling back to process restarts: %s" % (candidate.name, err))
                 restart_without_protocol(err)
                 return
 
@@ -209,7 +216,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
                 if candidate.connection_required:
                     fail_required_candidate(candidate, "initialization", init_err)
                     return
-                warn(ctx.std, "%s initialization failed; falling back to process restarts: %s" % (candidate.name, init_err))
+                say("%s initialization failed; falling back to process restarts: %s" % (candidate.name, init_err))
                 restart_without_protocol(init_err)
             return
         state["pending"] = remaining
@@ -252,7 +259,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         for candidate in candidates:
             attach_err = candidate.attach(child)
             if attach_err != None:
-                warn(ctx.std, "%s attachment failed; falling back to process restarts: %s" % (candidate.name, attach_err))
+                say("%s attachment failed; falling back to process restarts: %s" % (candidate.name, attach_err))
                 restart_without_protocol(attach_err)
                 return
         poll_candidates()
@@ -264,7 +271,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             return
         err = protocol.build_started()
         if err != None:
-            warn(ctx.std, "%s build-start notification failed; restarting after the next successful build: %s" % (protocol.name, err))
+            say("%s build-start notification failed; restarting after the next successful build: %s" % (protocol.name, err))
             state["deferred_restart"] = True
             close_protocol(str(err))
 
@@ -302,17 +309,17 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
             if protocol.connection_required:
                 fail_required_candidate(protocol, "update", description)
                 return None
-            warn(ctx.std, "%s requested process-restart fallback: %s" % (protocol.name, description))
+            say("%s requested process-restart fallback: %s" % (protocol.name, description))
             restart_without_protocol(description)
             return None
         if not result.success:
             state["deferred_restart"] = True
             if outcome.error != None:
-                warn(ctx.std, "%s failed; restarting after the next successful build: %s" % (protocol.name, outcome.error))
+                say("%s failed; restarting after the next successful build: %s" % (protocol.name, outcome.error))
                 close_protocol(str(outcome.error))
             return None
         if outcome.error != None:
-            warn(ctx.std, "%s failed; restarting the process: %s" % (protocol.name, outcome.error))
+            say("%s failed; restarting the process: %s" % (protocol.name, outcome.error))
 
         restart()
         return None

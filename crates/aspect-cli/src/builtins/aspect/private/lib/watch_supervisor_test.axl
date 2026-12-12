@@ -104,7 +104,7 @@ def _candidate(connect_results, initialize_results = None, build_results = None,
         try_connect = try_connect,
     )
 
-def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None, can_spawn = None):
+def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None, can_spawn = None, name = ""):
     groups = [list(group) for group in candidate_groups]
     factory_calls = []
 
@@ -120,6 +120,8 @@ def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = 
         kwargs["on_fatal"] = on_fatal
     if can_spawn != None:
         kwargs["can_spawn"] = can_spawn
+    if name:
+        kwargs["name"] = name
     supervisor = watch_supervisor.new(ctx, spawner.spawn, candidate_factory = candidate_factory, **kwargs)
     return supervisor, spawner, factory_calls
 
@@ -171,6 +173,15 @@ def _test_required_negotiation_failure_fails_watch(ctx):
 
     _eq("required negotiation reported", "negotiation failed: bad negotiation" in failures[0], True)
     _eq("failed watch stops child", spawner.children[0].state["kill_count"], 1)
+
+def _test_fatal_error_names_the_target(ctx):
+    failures = []
+    candidate = _candidate([(True, "bad negotiation")], connection_required = True)
+    supervisor, _, _ = _supervisor(ctx, [[candidate]], on_fatal = lambda message: failures.append(message), name = "//:t")
+
+    supervisor.restart()
+
+    _eq("the target named", failures[0].startswith("//:t requires "), True)
 
 def _test_required_candidate_with_fallback_switches_strategy(ctx):
     for phase, required_kwargs, poll_at in [
@@ -1003,6 +1014,7 @@ _UNIT_TESTS = [
     _test_child_exit_closes_pending_listener,
     _test_cancelled_run_closes_protocol_and_stops_child,
     _test_run_supervises_several_children,
+    _test_fatal_error_names_the_target,
     _test_child_exit_closes_active_protocol,
     _test_negotiation_failure_disables_protocol,
     _test_initialization_failure_disables_protocol,

@@ -1,10 +1,11 @@
 """A default 'run' task that builds targets with `bazel build` and runs the
 resulting binaries.
 
-One target runs as `bazel run` runs it: in the CLI's process group, with the
-CLI's stdin, stdout and stderr. Several targets build in one build and run
-side by side, each leading its own process group with stdin on `/dev/null`,
-so that the CLI can stop each one and everything it started. They write to
+Without `--watch`, one target runs as `bazel run` runs it: in the CLI's
+process group, with the CLI's stdin, stdout and stderr. Several targets
+build together in one build and run side by side, and every target under
+`--watch` runs the same way: leading its own process group with stdin on
+`/dev/null`, so that the CLI can stop each one and everything it started. They write to
 the CLI's stdout and stderr, so a program keeps its terminal, colours and all.
 Without `--watch` the task ends once every target has exited; the first to
 exit non-zero stops the rest, and its exit code is the task's. Under
@@ -43,12 +44,26 @@ def _resolve(runs, target: str) -> struct:
     err, runnable = runs.get(target).catch(*_RUN_ERRORS).block()
     return struct(runnable = runnable, error = err)
 
-def _describe(targets: list[str]) -> str:
+def _targets_label(targets: list[str]) -> str:
     """How progress lines name `targets`: each of up to three, or the first
     two and how many more."""
     if len(targets) <= 3:
         return ", ".join(targets)
     return "%s and %d more" % (", ".join(targets[:2]), len(targets) - 2)
+
+def _same_target(targets: list[str], resolved: dict) -> tuple | None:
+    """The first two of `targets` that are one target spelled two ways
+    (`//foo` and `//foo:foo`), which the build resolves to one `Runnable`,
+    or None."""
+    seen = {}
+    for target in targets:
+        runnable = resolved[target].runnable
+        if runnable == None:
+            continue
+        if runnable.label in seen:
+            return (seen[runnable.label], target)
+        seen[runnable.label] = target
+    return None
 
 def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags: list, announce_version: bool, announce_command: bool, phase: phases.Phase, label: str, execution_log_path: str | None = None) -> struct:
     """One build of `targets` for running under `rc`, with `hook_flags` (the
@@ -138,7 +153,8 @@ def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags
 def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
     """Spawn the watched `target` from its `Runnable`, as
     `watch_supervisor.watched_command` sets it up; None when the last build
-    left none. `label` names every target of the watch."""
+    left none. `label` names every target of the watch, for the progress
+    line; the stream line names `target` alone."""
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % target)
         return None
@@ -146,7 +162,7 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forw
         "running",
         phases.ProgressStyles(
             body = "Running %s (watching for changes)..." % label,
-            stream = "Running %s" % label,
+            stream = "Running %s" % target,
         ),
         kind = "bazel_results",
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
@@ -167,6 +183,7 @@ def _watched_target(ctx: TaskContext, ph, ws, target: str, label: str, forward_a
         lambda environment, stdin: _spawn_watched(ctx, ph, current[0], target, label, forward_args, spawn_cwd, extra_environment = environment, stdin = stdin),
         candidate_factory = watch_candidates.new(ctx, lambda: current[0].tags if current[0] != None else [], detector.current_runfiles, sources),
         can_spawn = lambda: current[0] != None,
+        name = target,
     )
     return struct(
         current = current,
@@ -184,7 +201,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     the root, so they are already stopping; the loop waits for the targets
     and returns 0."""
     ws = watch.new(ctx, rc = rc, local_repositories = True)
-    label = _describe(targets)
+    label = _targets_label(targets)
     watched = [_watched_target(ctx, ph, ws, target, label, forward_args, spawn_cwd) for target in targets]
 
     # The build's execution log is read once and handed to every detector.
@@ -204,7 +221,10 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         phases.Phase(name = "build", description = "Build run target", emoji = "🔨", expanded = True),
         "Building %s" % label,
     )
-    failed = False
+    same = _same_target(targets, build_result.resolved)
+    if same != None:
+        ctx.std.process.exit(1, "%s and %s are the same target; each target runs once" % same)
+    unrunnable = []
     for w in watched:
         resolved = build_result.resolved[w.target]
         w.current[0] = resolved.runnable
@@ -214,12 +234,18 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         else:
             if build_result.status.success:
                 error(ctx.std, str(resolved.error))
+                unrunnable.append(w.target)
             w.detector.record_build_failure(report = build_result.report)
-            failed = True
-    if failed:
+    if not build_result.status.success:
         ph.update(
             "running",
             phases.ProgressStyles(body = "Build failed; watching %s for changes..." % ws.root),
+            kind = "bazel_results",
+        )
+    elif unrunnable:
+        ph.update(
+            "running",
+            phases.ProgressStyles(body = "%s: nothing to run; watching %s for changes..." % (", ".join(unrunnable), ws.root)),
             kind = "bazel_results",
         )
 
@@ -274,7 +300,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         # failed build too; the `sources` scope covers the workspace only.
         changed_paths, removed_changed_paths = watch.changed_paths(batch)
 
-        failed = False
+        unrunnable = []
         statuses = []
         for index in range(len(watched)):
             w = watched[index]
@@ -296,6 +322,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
             if not build_status.success or resolved.runnable == None:
                 if build_status.success:
                     error(ctx.std, str(resolved.error))
+                    unrunnable.append(w.target)
                 w.detector.record_build_failure(
                     changed_paths,
                     removed_changed_paths,
@@ -305,7 +332,6 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
                     report = build_result.report,
                 )
                 w.supervisor.build_finished(watch_result.result(False, sources = source_changes))
-                failed = True
                 continue
 
             detected = w.detector.changes(
@@ -327,7 +353,9 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
             if result != None:
                 statuses.append("%s %s" % (w.target, result))
 
-        if failed:
+        if unrunnable:
+            statuses.append("%s: nothing to run" % ", ".join(unrunnable))
+        if not build_status.success:
             ph.update(
                 "running",
                 phases.ProgressStyles(body = "Build failed; watching for changes..."),
@@ -352,9 +380,15 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
 def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]) -> None:
     """End the task with exit 1 when `targets` names a target twice, or when
     arguments after `--` come with several targets, which would leave which
-    target they are for unsaid."""
+    target they are for unsaid. With several targets, each must look like a
+    label (`//`, `:`, `@` or a package path): `bazel run //t a b` passes `a b`
+    to the program, so a bare word here is more likely an argument than a
+    target. Spellings of one target that differ (`//foo` and `//foo:foo`)
+    are caught after the build, by `_same_target`."""
     seen = {}
     for target in targets:
+        if len(targets) > 1 and not any([c in target for c in "/:@".elems()]):
+            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`, or write :%s for the target of that name" % (target, target))
         if target in seen:
             ctx.std.process.exit(1, "%s is listed twice; each target runs once" % target)
         seen[target] = True
@@ -365,13 +399,14 @@ def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> t
     """Run each `(target, runnable)` of `runnables` side by side, each set up
     as `watch_supervisor.watched_command` sets up a watched target, until
     every one has exited. The first to exit non-zero stops the rest, as
-    cancellation does. Ctrl-C stops them all: each is bound to the task's
-    cancellation. One still running when the task ends otherwise is stopped
-    too; what one that exited left running in its process group keeps
-    running, as `bazel run` leaves it.
+    cancellation does; of several seen exiting in one poll, the first listed
+    counts. Ctrl-C stops them all, and what an exited one left in its process
+    group: each is bound to the task's cancellation. One still running when
+    the task ends otherwise is stopped too; what one that exited left running
+    in its process group keeps running then, as `bazel run` leaves it.
 
     Returns `(target, code)` for the first to exit non-zero, or `(None, 0)`."""
-    spawned = [(target, watch_supervisor.watched_command(runnable.command(cwd = spawn_cwd)).spawn()) for target, runnable in runnables]
+    spawned = []
 
     def stop_running():
         for _target, child in spawned:
@@ -379,7 +414,10 @@ def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> t
                 child.cancellation.cancel()
                 child.wait()
 
+    # Registered first, so a spawn that fails stops those before it.
     ctx.defer(stop_running)
+    for target, runnable in runnables:
+        spawned.append((target, watch_supervisor.watched_command(runnable.command(cwd = spawn_cwd)).spawn()))
     running = spawned
     first_failure = None
     for _tick in sleep_iter(_WATCH_TICK_MS):
@@ -407,7 +445,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     targets = list(ctx.args.target)
     forward_args = list(ctx.args.run_args)
     _check_targets(ctx, targets, forward_args)
-    label = _describe(targets)
+    label = _targets_label(targets)
 
     # Resolve --run-in up front: a bad value (typo, `git-root` outside
     # a git repo) must fail before phases.setup opens status surfaces
@@ -479,6 +517,9 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
         text = conclusion(verdict, data, cancelled = ctx.cancellation.root.cancelled)
         return _conclude(verdict, code, text)
 
+    same = _same_target(targets, build_result.resolved)
+    if same != None:
+        return _conclude("failed", 1, "%s and %s are the same target; each target runs once" % same)
     for target in targets:
         resolved = build_result.resolved[target]
         if resolved.runnable == None:
@@ -520,7 +561,7 @@ run = task(
         "target": args.positional(
             minimum = 1,
             maximum = 512,
-            description = "Bazel targets to build and run. One target runs as `bazel run` runs it, with the terminal's stdin. Several build in one build and run side by side, writing to the terminal, with stdin on `/dev/null`; without `--watch` the task ends once every target has exited, and the first to exit non-zero stops the rest and sets the exit code.",
+            description = "Bazel targets to build and run. Without `--watch`, one target runs as `bazel run` runs it, with the terminal's stdin. Several targets build together in one build and run side by side, writing to the terminal, with stdin on `/dev/null`; without `--watch` the task ends once every target has exited, and the first to exit non-zero stops the rest and sets the exit code.",
         ),
         "run_args": args.trailing_var_args(
             description = "Arguments forwarded to the target binary, with a single target only. Separate from `aspect run`'s own flags with `--`, e.g. `aspect run //foo:bar -- --binary-arg value`.",
