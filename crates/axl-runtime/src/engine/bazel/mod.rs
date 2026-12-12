@@ -1565,7 +1565,8 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   will keep crashing every bazel command on the same output
     ///   base — the caller should mark it unhealthy.
     ///
-    /// Reads `--output_base=` from `ctx.bazel.startup_flags`. When
+    /// Reads the last `--output_base` (`=<path>` or a separate value) from
+    /// the active rc's startup flags, as Bazel takes it. When
     /// `--output_base` is not present (e.g. local dev), returns `"clean"`
     /// — there's no way to know which output_base to inspect, and the
     /// failure mode is a Workflows-runner-only concern in practice.
