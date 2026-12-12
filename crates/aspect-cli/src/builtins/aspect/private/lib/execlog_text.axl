@@ -238,6 +238,16 @@ def _signature(c: dict) -> str:
         c.get("exit_code"),
     ])
 
+def _only_renamed(c: dict) -> bool:
+    """Whether all that started in spawn `c` is files Bazel wrote under a
+    renamed output directory, whose contents the log does not record."""
+    if c["kind"] in ("runfiles", "configuration") or c["verdict"] != "changed":
+        return False
+    if c.get("args") or c.get("env") or c.get("platform") or c.get("attributes") or c.get("outputs") or c.get("action_key") or c.get("exit_code"):
+        return False
+    inputs = c.get("inputs", [])
+    return any([i.get("renamed_dir") for i in inputs]) and all([i.get("produced_by") or i.get("renamed_dir") for i in inputs])
+
 def _consumers(invalidated: list) -> dict:
     """What moved because of each key, from the effects' `invalidated_by`."""
     by = {}
@@ -269,7 +279,7 @@ def _invalidated_by_all(group: list, consumers: dict) -> dict | None:
         if e.get("kind") == "runfiles":
             runfiles += 1
             continue
-        k = (e["mnemonic"], bool(e.get("as_tool")))
+        k = (e["mnemonic"] + (" (XML)" if e.get("kind") == "test_xml" else ""), bool(e.get("as_tool")))
         by[k] = by.get(k, 0) + 1
     rows = sorted([{"mnemonic": k[0], "as_tool": k[1], "count": n} for k, n in by.items()], key = lambda r: (-r["count"], r["mnemonic"]))
     return {"total": len(seen) - runfiles, "runfiles": runfiles, "by_mnemonic": rows}
@@ -316,6 +326,9 @@ def diff_lines(d: dict, show: str) -> list:
                 odd.append("%s nondeterministic" % format_int_comma(s["nondeterministic"]))
             if s["flaky"]:
                 odd.append("%s flaky" % format_int_comma(s["flaky"]))
+            maybe = len([c for c in d["causes"] if _only_renamed(c)])
+            if maybe:
+                odd.append("%s perhaps by an output directory's rename alone" % format_int_comma(maybe))
             parts.append("%s started a change%s" % (format_int_comma(s["causes"]), " (%s)" % ", ".join(odd) if odd else ""))
         if s["invalidated"]:
             parts.append("%s only because something they read did" % format_int_comma(s["invalidated"]))
@@ -350,8 +363,10 @@ def diff_lines(d: dict, show: str) -> list:
             lines.append("")
             lines.extend(change_lines(c))
             if same:
-                # Labels, unless two spawns of one target share one.
-                labels = [o.get("label") for o in [c] + same]
+                # Labels, after their mnemonics when the group mixes kinds,
+                # unless two spawns of one target and kind share one.
+                mixed = len({_mnemonic(o): None for o in [c] + same}) > 1
+                labels = [(_mnemonic(o) + " " if mixed else "") + o.get("label", "") if o.get("label") else "" for o in [c] + same]
                 unique = all(labels) and len({k: None for k in labels}) == len(labels)
                 keys = labels[1:] if unique else [o["key"] for o in same]
                 lines.append("  and %s the same way: %s%s" % (
