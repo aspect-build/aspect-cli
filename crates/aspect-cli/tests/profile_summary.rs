@@ -17,6 +17,9 @@
 //!   `full` and `emoji` layouts and is hidden in the others.
 //! * A Buildkite annotation of `aspect build` carries the profile's
 //!   collapsed section.
+//! * A build is compared with the newest earlier run of the same task, Bazel
+//!   command and patterns that ended ok: after the recap, and by `aspect
+//!   history info --compare`, bare or naming the run.
 //! * With an OTLP exporter, the summary becomes a `critical_path` span with a
 //!   `step` per step and the profile metrics, seen through the console
 //!   exporters beside it; `--telemetry:profile=off` turns them off.
@@ -439,4 +442,91 @@ fn the_profile_becomes_spans_and_metrics_unless_turned_off() {
             );
         }
     }
+}
+
+/// The same build from Bazel 8.9.0, 1157 ms slower in all than [`FIXTURE`].
+const OLDER_FIXTURE: &[u8] =
+    include_bytes!("../../bazel/src/profile/testdata/bazel_8_9_labels.profile.gz");
+
+#[test]
+fn a_build_is_compared_with_the_last_run_of_its_command() {
+    let dir = workspace();
+    let root = dir.path();
+    let recap = |args: &[&str]| -> Vec<String> {
+        let out = run(root, args);
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|l| {
+                l.starts_with("INFO: ") && (l.contains(" than ") || l.contains("As fast as"))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    std::fs::write(root.join("fixture.profile.gz"), OLDER_FIXTURE).unwrap();
+    assert_eq!(
+        recap(&["build", "//..."]),
+        Vec::<String>::new(),
+        "nothing to compare with yet"
+    );
+    std::fs::write(root.join("fixture.profile.gz"), FIXTURE).unwrap();
+    assert_eq!(
+        recap(&["build", "//pkg/..."]),
+        Vec::<String>::new(),
+        "other patterns"
+    );
+
+    let entries = common::history_entries(&root.join("history"));
+    let id = |dir: &Path| -> String {
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("task.json")).unwrap()).unwrap();
+        record["task"]["id"].as_str().unwrap().to_owned()
+    };
+    let first = entries.iter().map(|d| id(d)).find(|i| {
+        let out = run(root, &["history", "info", i, "--output=json"]);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        json["bazel"][0]["patterns"] == serde_json::json!(["//..."])
+    });
+    let first = first.unwrap();
+    let short = &first[..8];
+    let lines = recap(&["build", "//..."]);
+    assert_eq!(
+        lines,
+        [format!("INFO: 1.1s faster than run {short} (same command)")],
+    );
+
+    let newest = common::history_entries(&root.join("history"))
+        .iter()
+        .map(|d| id(d))
+        .find(|i| {
+            *i != first && {
+                let out = run(root, &["history", "info", i, "--output=json"]);
+                let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                json["bazel"][0]["patterns"] == serde_json::json!(["//..."])
+            }
+        })
+        .unwrap();
+    for compare in ["--compare", &format!("--compare={first}")] {
+        let text = run(root, &["history", "info", &newest, compare]);
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.contains(&format!(
+                "          compared: 1.1s faster than run {short} (same command) (its build 1)"
+            )),
+            "{compare}: {text}"
+        );
+        let json = run(
+            root,
+            &["history", "info", &newest, compare, "--output=json"],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let delta = &json["bazel"][0]["compare"];
+        assert_eq!(delta["baseline_id"], first.as_str(), "{compare}: {json}");
+        assert_eq!(delta["wall_ms"], -1157, "{compare}: {delta}");
+    }
+    let text = run(root, &["history", "info", &first, "--compare"]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("compared: no earlier run to compare with"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
 }

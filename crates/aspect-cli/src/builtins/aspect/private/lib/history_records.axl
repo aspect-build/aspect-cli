@@ -275,7 +275,7 @@ def _label(text: str, width: int) -> str:
     """`text` padded to `width` columns, a space after it at least."""
     return text + " " * max(1, width - len(text))
 
-def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None) -> list:
+def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None, compared = None) -> list:
     """One run, whole, from its row (`history_query.row`) and its builds'
     record, its times local (`when`, `offset` as there), its builds' counts
     in all where it ran more than one, each line safe to draw
@@ -291,7 +291,9 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
     lines up after the widest number, each with what its profile said under
-    it (`profile_view.history_line`) when the record keeps that. A run that
+    it (`profile_view.history_line`) when the record keeps that, and how it
+    compared with another run's where `compared` (given a build, a line or
+    None) says (`compared: 1m12s slower than ...`). A run that
     found no tests
     (`history_query.found_no_tests`), which its outcome says
     (`no tests · exit 4`), leaves its conclusion, which says it again, off
@@ -352,6 +354,9 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         profile = profile_history_line(build.get("profile"))
         if profile:
             lines.append(indent + profile)
+        against = compared(build) if compared != None else None
+        if against:
+            lines.append(indent + "compared: " + against)
         summary = build.get("summary")
         if not summary:
             continue

@@ -1,0 +1,166 @@
+"""Two builds' profile summaries compared: how much slower or faster the
+newer one was, and where. Pure, over the dicts the task history keeps
+(`bazel[].profile`), so `aspect tests axl` covers it.
+
+- `compare(old, new)` gives the deltas, new less old: the wall time, the
+  critical path, each phase, each mnemonic's total, remote and sandbox time,
+  garbage collection, and the critical-path steps that grew most.
+- `baseline(records, command, patterns, ...)` picks what a build is compared
+  with: from records of one workspace and task that ended `ok`, newest first
+  (`ctx.std.history.list(kind = ..., outcome = "ok")`), the newest one's
+  last build of the same Bazel command and target patterns with a profile.
+- `delta_line(delta, record)` is how the console and `aspect history info
+  --compare` say it: `1m12s slower than 3f2a1c9 (same command, main):
+  CppCompile //core:engine +58s`.
+
+A step is matched by its mnemonic and what it built (`profile_view.target_of`:
+its label, else its description), its times added up where several steps
+share both. A record keeps only the critical path's longest steps, so a step
+in one and not the other counts as all its time.
+"""
+
+load("./profile_view.axl", "duration", "target_of")
+
+# The steps that grew most, kept in a comparison.
+_GREW_KEPT = 5
+
+def _sub(new, old):
+    """`new - old`, None unless both are numbers."""
+    if type(new) not in ("int", "float") or type(old) not in ("int", "float"):
+        return None
+    return new - old
+
+def _get(d, *keys):
+    """`d[keys[0]][keys[1]]...`, None where any is missing."""
+    for k in keys:
+        if type(d) != "dict":
+            return None
+        d = d.get(k)
+    return d
+
+def _by(items, key: str, value: str) -> dict:
+    """`{item[key]: item[value]}`, the values of one key added up."""
+    out = {}
+    for item in items or []:
+        if type(item) == "dict" and item.get(key) != None:
+            out[item[key]] = out.get(item[key], 0) + (item.get(value) or 0)
+    return out
+
+def _deltas(old: dict, new: dict, name: str) -> list:
+    """`[{name, ms}]`, new less old for each key in either, a key missing
+    from one side counted as 0, those that changed, the most first."""
+    keys = sorted({k: True for k in old.keys() + new.keys()}.keys())
+    out = [{name: k, "ms": new.get(k, 0) - old.get(k, 0)} for k in keys]
+    return sorted([d for d in out if d["ms"]], key = lambda d: -abs(d["ms"]))
+
+def _steps(profile) -> dict:
+    """The critical path's steps by `(mnemonic, target)`, their times added
+    up."""
+    out = {}
+    for s in _get(profile, "critical_path", "steps") or []:
+        key = (s.get("mnemonic") or "", target_of(s))
+        out[key] = out.get(key, 0) + (s.get("ms") or 0)
+    return out
+
+def _sandbox_ms(profile):
+    """Sandbox setup, output copies and deletion, added up; None without
+    sandboxed actions."""
+    s = profile.get("sandbox")
+    if not s:
+        return None
+    return (s.get("setup_ms") or 0) + (s.get("copy_ms") or 0) + (s.get("delete_ms") or 0)
+
+def _gc_ms(profile):
+    """Major and minor collections' pauses, added up; None without GC rows."""
+    gc = profile.get("gc")
+    if not gc:
+        return None
+    return (gc.get("major_ms") or 0) + (gc.get("minor_ms") or 0)
+
+def compare(old: dict, new: dict) -> dict:
+    """What changed from the summary `old` to `new`, each new less old:
+    `wall_ms` and `critical_path_ms` (None unless both have one), `phases`
+    (`[{name, ms}]`, by Bazel's phase name), `mnemonics` (`[{mnemonic,
+    ms}]`, each one's thread time), `remote` (`{check_ms, download_ms,
+    upload_ms, queue_ms, execute_ms}`, None unless both used a remote
+    cache or executor), `sandbox_ms`, `gc_ms`, and `grew`: the critical-path
+    steps that grew most, `[{mnemonic, target, ms}]`, the most first, at
+    most `_GREW_KEPT`. Lists keep only what changed, the most first."""
+    old = old or {}
+    new = new or {}
+    remote = None
+    if old.get("remote") and new.get("remote"):
+        remote = {k: (new["remote"].get(k) or 0) - (old["remote"].get(k) or 0) for k in ("check_ms", "download_ms", "upload_ms", "queue_ms", "execute_ms")}
+    before = _steps(old)
+    after = _steps(new)
+    grew = sorted([
+        {"mnemonic": k[0], "target": k[1], "ms": after[k] - before.get(k, 0)}
+        for k in after.keys()
+        if after[k] > before.get(k, 0)
+    ], key = lambda g: (-g["ms"], g["mnemonic"], g["target"]))
+    return {
+        "wall_ms": _sub(new.get("wall_ms"), old.get("wall_ms")),
+        "critical_path_ms": _sub(_get(new, "critical_path", "ms"), _get(old, "critical_path", "ms")),
+        "phases": _deltas(_by(old.get("phases"), "name", "ms"), _by(new.get("phases"), "name", "ms"), "name"),
+        "mnemonics": _deltas(_by(old.get("mnemonics"), "mnemonic", "ms"), _by(new.get("mnemonics"), "mnemonic", "ms"), "mnemonic"),
+        "remote": remote,
+        "sandbox_ms": _sub(_sandbox_ms(new), _sandbox_ms(old)),
+        "gc_ms": _sub(_gc_ms(new), _gc_ms(old)),
+        "grew": grew[:_GREW_KEPT],
+    }
+
+def comparable(build, command: str, patterns: list) -> bool:
+    """Whether `build`, a record's, ran `command` on `patterns` and kept a
+    profile."""
+    return type(build) == "dict" and build.get("command") == command and list(build.get("patterns") or []) == list(patterns) and type(build.get("profile")) == "dict"
+
+def baseline(records: list, command: str, patterns: list, exclude: str = "", before: str = "") -> tuple | None:
+    """`(record, build)`: the newest of `records` (newest first) other than
+    the one whose folder is `exclude`, started before `before` where given
+    (records' `started`, UTC, which sort as text), with a build that
+    `comparable` holds, and its last such build. None when no record has
+    one."""
+    for record in records:
+        if type(record) != "dict" or (exclude and record.get("dir") == exclude):
+            continue
+        if before and (record.get("started") or "") >= before:
+            continue
+        builds = [b for b in record.get("bazel") or [] if comparable(b, command, patterns)]
+        if builds:
+            return (record, builds[-1])
+    return None
+
+def reference(record: dict) -> str:
+    """How a line names the run compared with: its commit, `3f2a1c9`, else
+    `run ` and the start of its task ID."""
+    commit = _get(record, "git", "commit")
+    if commit:
+        return commit[:7]
+    return "run " + (_get(record, "task", "id") or "")[:8]
+
+def delta_line(delta: dict, record: dict) -> str | None:
+    """`1m12s slower than 3f2a1c9 (same command, main): CppCompile
+    //core:engine +58s`: the wall time's change against the run `record`,
+    named by `reference` and its branch where it has one, and, when slower,
+    the critical-path step that grew most. None without both wall times."""
+    ms = delta.get("wall_ms")
+    if ms == None:
+        return None
+    branch = _get(record, "git", "branch")
+    against = "%s (same command%s)" % (reference(record), ", " + branch if branch else "")
+    if ms == 0:
+        return "As fast as " + against
+    line = "%s %s than %s" % (duration(abs(ms)), "slower" if ms > 0 else "faster", against)
+    grew = delta.get("grew") or []
+    if ms > 0 and grew:
+        top = grew[0]
+        line += ": %s%s +%s" % ((top["mnemonic"] + " ") if top["mnemonic"] else "", top["target"], duration(top["ms"]))
+    return line
+
+profile_compare = namespace(
+    baseline = baseline,
+    comparable = comparable,
+    compare = compare,
+    delta_line = delta_line,
+    reference = reference,
+)
