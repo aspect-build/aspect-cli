@@ -454,11 +454,38 @@ def _test_cancelled_run_closes_protocol_and_stops_child(ctx):
     supervisor.restart()
     ws = struct(cancellation = struct(cancelled = True), try_pop = lambda: None)
 
-    _eq("run returns 0", supervisor.run(ws, lambda batch: fail("no batch expected")), 0)
+    _eq("run returns 0", watch_supervisor.run(ws, [supervisor], lambda batch: fail("no batch expected")), 0)
     _eq("protocol notified", candidate.state["exit_descriptions"], ["watch process stopped"])
     _eq("protocol closed", candidate.state["close_count"], 1)
     _eq("child process group stopped", spawner.children[0].state["kill_count"], 1)
     _eq("stopped child reaped", spawner.children[0].state["wait_count"], 1)
+
+def _test_run_supervises_several_children(ctx):
+    """One loop polls every supervisor's child, names an exit by the
+    supervisor's index, and stops every child when the watch ends."""
+    first, first_spawner, _ = _supervisor(ctx, [[]])
+    second, second_spawner, _ = _supervisor(ctx, [[]])
+    first.restart()
+    second.restart()
+    second_spawner.children[0].state["status"] = struct(code = 3)
+    token = ctx.cancellation.root.child()
+    batches = [struct()]
+    ws = struct(cancellation = token, try_pop = lambda: batches.pop(0) if batches else None)
+    exits = []
+    stops = []
+
+    _eq("run returns 0", watch_supervisor.run(
+        ws,
+        [first, second],
+        lambda batch: token.cancel(),
+        on_exit = lambda index, status: exits.append((index, status.code)),
+        on_stop = lambda: stops.append(True),
+        tick_ms = 1,
+    ), 0)
+    _eq("the exit is named by its supervisor", exits, [(1, 3)])
+    _eq("on_stop heard once", stops, [True])
+    _eq("the running child is stopped", first_spawner.children[0].state["kill_count"], 1)
+    _eq("the exited child's group is stopped too", second_spawner.children[0].state["kill_count"], 1)
 
 def _test_child_exit_closes_active_protocol(ctx):
     candidate = _candidate([(True, None)])
@@ -753,7 +780,7 @@ def _test_an_exited_childs_group_runs_until_the_restart_or_the_end(ctx):
     _eq("second job outlives its child", _running(ctx, second_job), True)
     ws = struct(cancellation = struct(cancelled = True), try_pop = lambda: None)
     started = monotonic()
-    supervisor.run(ws, lambda batch: fail("no batch expected"))
+    watch_supervisor.run(ws, [supervisor], lambda batch: fail("no batch expected"))
     _outlasts_sigint("the watch's end", started)
     _eq("second job gone at the watch's end", _gone(ctx, second_job), True)
 
@@ -975,6 +1002,7 @@ _UNIT_TESTS = [
     _test_build_start_failure_retries_protocol,
     _test_child_exit_closes_pending_listener,
     _test_cancelled_run_closes_protocol_and_stops_child,
+    _test_run_supervises_several_children,
     _test_child_exit_closes_active_protocol,
     _test_negotiation_failure_disables_protocol,
     _test_initialization_failure_disables_protocol,
