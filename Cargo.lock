@@ -219,11 +219,14 @@ name = "aspect-launcher"
 version = "0.0.0-dev"
 dependencies = [
  "aspect-telemetry",
+ "aspect-warming",
  "clap",
  "dirs",
  "fork",
  "futures-util",
+ "libc",
  "miette 7.6.0",
+ "regex",
  "reqwest",
  "rustix 1.0.8",
  "serde",

@@ -1,10 +1,12 @@
 mod cache;
 mod config;
 mod warming;
+mod warming_restore;
 
 use std::collections::HashMap;
 use std::env;
 use std::env::var;
+use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
@@ -986,6 +988,12 @@ fn detach_stdio() {
 }
 
 fn main() -> Result<ExitCode> {
+    // Ahead of the warming wait, which would deadlock on this very restore.
+    let args: Vec<OsString> = env::args_os().collect();
+    if warming_restore::is_invocation(&args) {
+        return Ok(warming_restore::run(&args[2..]));
+    }
+
     let cmd = Command::new("aspect")
         .disable_help_flag(true)
         .arg(

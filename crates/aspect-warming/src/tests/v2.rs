@@ -78,6 +78,7 @@ async fn round_trip(clone_mode: CloneMode) {
         .await
         .unwrap();
     assert_eq!(restored.format, 2);
+    assert_eq!(restored.counts.slices, manifest.slices.len() as u64);
     assert_eq!(restored.counts.duplicates, 6);
     assert_eq!(restored.counts.reflinked + restored.counts.copied, 6);
     if clone_mode == CloneMode::Copy {

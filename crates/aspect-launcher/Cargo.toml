@@ -16,10 +16,12 @@ path = "src/main.rs"
 
 [dependencies]
 aspect-telemetry = {path = "../aspect-telemetry" }
+aspect-warming = { path = "../aspect-warming" }
 clap = "4.5.41"
 dirs = "6.0.0"
 fork = "0.2.0"
 futures-util = { version = "0.3.31", features = ["tokio-io"] }
+libc = "0.2.175"
 miette = { version = "7.6.0", features = ["fancy"] }
 reqwest = { version = "0.12.22", default-features = false, features = ["http2", "charset", "system-proxy", "rustls-tls", "stream", "json"] }
 rustix = { version = "1.0.8", features = ["stdio"] }
@@ -30,4 +32,5 @@ tempfile = "3.20.0"
 tokio = { version = "1.45.1", features = ["fs", "macros", "rt", "rt-multi-thread"] }
 
 [dev-dependencies]
+regex = "1.11.3"
 serde_json = "1.0"
