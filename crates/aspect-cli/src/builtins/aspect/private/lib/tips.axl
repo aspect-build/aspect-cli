@@ -429,7 +429,8 @@ TipsTrait = trait(
 #               `remote_download_outputs`, `heap_max_mb` (`-Xmx`, None when
 #               not set), `heap_peak_mb` (the post-GC peak, None without
 #               one), `runner_counts` (`{runner: actions}`),
-#               `timed_out_tests` (labels) and `on_ci`;
+#               `top_level_targets` and `top_level_count` (what the build
+#               was asked for), `timed_out_tests` (labels) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #
@@ -449,8 +450,9 @@ TipsTrait = trait(
 # runs it for a failed build's complete profile too. A silenced rule's check
 # never runs.
 #
-# Thresholds are the rule's named numbers (`tip_rule(thresholds = {...})`).
-# A repository changes one without touching the rule:
+# Thresholds are the rule's named numbers, bools or lists of names
+# (`tip_rule(thresholds = {...})`). A repository changes one without touching
+# the rule; an override of a list adds its names to the rule's:
 #
 #     ctx.traits[TipsTrait].thresholds["sandbox-overhead"] = {"min_overhead_ratio": 0.4}
 #
@@ -584,8 +586,9 @@ def tip_rule(
     if when.kind == "profile" and when.check == None:
         fail("tip rule %r: on_profile needs a check" % id)
     for name, v in thresholds.items():
-        if type(name) != "string" or type(v) not in ("int", "float", "bool"):
-            fail("tip rule %r: threshold %r must be a name and a number or a bool, got %r" % (id, name, v))
+        names = type(v) == "list" and not [x for x in v if type(x) != "string"]
+        if type(name) != "string" or not (type(v) in ("int", "float", "bool") or names):
+            fail("tip rule %r: threshold %r must be a name and a number, a bool or a list of strings, got %r" % (id, name, v))
     if severity not in _SEVERITY_ORDER:
         fail("tip rule %r: unknown severity %r%s" % (id, severity, did_you_mean_then(severity, _SEVERITY_ORDER.keys(), "; ", "valid: " + ", ".join(_SEVERITY_ORDER.keys()))))
     for s in surfaces or []:
@@ -791,10 +794,10 @@ def _emit_report(ctx, rule: TipRule, report: dict, build, batch: str):
 
 def rule_thresholds(rule: TipRule, overrides: dict) -> tuple:
     """`(thresholds, problems)`: `rule`'s thresholds with
-    `overrides[rule.id]` (`TipsTrait.thresholds`) over them, and what is
-    wrong with those overrides: a name the rule has no threshold of, or a
-    value of another type (an int for a float is fine). A wrong one is left
-    out."""
+    `overrides[rule.id]` (`TipsTrait.thresholds`) over them, a list's names
+    added to the rule's own, and what is wrong with those overrides: a name
+    the rule has no threshold of, or a value of another type (an int for a
+    float is fine). A wrong one is left out."""
     out = dict(rule.thresholds)
     problems = []
     mine = overrides.get(rule.id)
@@ -807,8 +810,10 @@ def rule_thresholds(rule: TipRule, overrides: dict) -> tuple:
         if name not in out:
             problems.append("TipsTrait.thresholds[%r]: %r is not a threshold of the rule%s" % (rule.id, name, did_you_mean_then(name, out.keys(), "; ", "it has: " + (", ".join(sorted(out.keys())) or "none"))))
         elif type(v) != type(out[name]) and not (type(v) in numbers and type(out[name]) in numbers):
-            want = "True or False" if type(out[name]) == "bool" else "a number"
+            want = {"bool": "True or False", "list": "a list of names"}.get(type(out[name]), "a number")
             problems.append("TipsTrait.thresholds[%r][%r] must be %s, like %r; got %r" % (rule.id, name, want, out[name], v))
+        elif type(v) == "list":
+            out[name] = out[name] + [x for x in v if x not in out[name]]
         else:
             out[name] = v
     return out, problems

@@ -1366,10 +1366,13 @@ def _test_profile_rule_thresholds(_ctx):
         'TipsTrait.thresholds["r"]["ms"] must be a number, like 1000; got "slow"',
     ])
     _eq("a bool", rule_thresholds(rule, {"r": {"ci_only": 0}})[1], ['TipsTrait.thresholds["r"]["ci_only"] must be True or False, like True; got 0'])
+    names = tip_rule(id = "n", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", thresholds = {"skip": ["A", "B"]})
+    _eq("a list override adds its names", rule_thresholds(names, {"n": {"skip": ["B", "C"]}}), ({"skip": ["A", "B", "C"]}, []))
+    _eq("a list for a list only", rule_thresholds(names, {"n": {"skip": "C"}})[1], ['TipsTrait.thresholds["n"]["skip"] must be a list of names, like ["A", "B"]; got "C"'])
     _eq("an unknown rule", threshold_problems([rule], {"q": {}}), ['TipsTrait.thresholds names no tip rule "q"'])
     _eq("not a dict", threshold_problems([rule], []), ["TipsTrait.thresholds must be a dict of rule ids to dicts, got []"])
     bad, _ = catch(lambda: tip_rule(id = "b", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", thresholds = {"x": "1"}))
-    _eq("a threshold that is no number", "must be a name and a number or a bool" in str(bad), True)
+    _eq("a threshold that is no number", "must be a name and a number, a bool or a list of strings" in str(bad), True)
 
     mine = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "mine", body = "", replaces = True)
     _eq("replaces: in the built-in one's place", [r.title for r in all_tip_rules([rule, tip_rule(id = "s", when = on_console_line("x"), severity = TIP_INFO, title = "s", body = "")], [mine])], ["mine", "s"])
@@ -1397,11 +1400,14 @@ def _test_profile_build_facts(_ctx):
     ])))
     timeout = struct(kind = "test_result", id = struct(label = "//t:hang"), payload = struct(status = "TIMEOUT"))
     passed = struct(kind = "test_result", id = struct(label = "//t:ok"), payload = struct(status = "PASSED"))
+    for label, aspect in [("//t:hang", ""), ("//t:ok", ""), ("//t:ok", "//a.bzl%a"), ("//t:lib", "//a.bzl%a"), ("//t:hang", "")]:
+        profile_build.on_event(state, struct(kind = "target_configured", id = struct(label = label, aspect = aspect), payload = struct()))
     profile_build.on_event(state, timeout)
     profile_build.on_event(state, passed)
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
     _eq("tests that timed out", got.timed_out_tests, ["//t:hang"])
+    _eq("the targets asked for, not an aspect's", (got.top_level_targets, got.top_level_count), (["//t:hang", "//t:ok"], 2))
     _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
         3,
         "test",

@@ -178,12 +178,19 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
             continue
 
         # The actions the stretch waited on: those running for most of it.
-        # A test that timed out hung; no shard of it would end sooner.
+        # A test that timed out hung; no shard of it would end sooner. A
+        # foreign build system's run is one action no target split divides.
         held = [
             a
             for a in w.get("actions") or []
-            if _in_workspace(a) and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and a.get("label") not in build.timed_out_tests
+            if _in_workspace(a) and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and
+               a.get("label") not in build.timed_out_tests and a.get("mnemonic") not in t["foreign_build_mnemonics"]
         ]
+
+        # A build asked for nothing but what it waited on did what was asked.
+        asked = build.top_level_targets
+        if asked and build.top_level_count == len(asked) and not [x for x in asked if x not in [a.get("label") for a in held]]:
+            continue
         if held and (best == None or w["est_gain_pct"] > best[0]["est_gain_pct"]):
             best = (w, held[:3], saving)
     if best == None:
@@ -224,6 +231,22 @@ _PARALLELISM_BOTTLENECK = tip_rule(
         # The least share of the stretch an action must have run for to be
         # what it waited on, not one that started or ended inside it.
         "min_overlap_share": 0.5,
+        # The mnemonics of actions that run a foreign build system, which
+        # no split of their target divides: rules_foreign_cc's
+        # (`"Cc" + configure_name.capitalize() + "MakeRule"`, and its
+        # bootstrapped tools'). An override adds to these.
+        "foreign_build_mnemonics": [
+            "CcConfigureMakeRule",
+            "CcCmakeMakeRule",
+            "CcMakeMakeRule",
+            "CcMesonMakeRule",
+            "CcNinjaMakeRule",
+            "CcBoostbuildMakeRule",
+            "CcMsbuildMakeRule",
+            "BootstrapGNUMake",
+            "BootstrapNinjaBuild",
+            "BootstrapPkgConfig",
+        ],
     },
     surfaces = TASK_SCREENS,
     show = TIP_SHOW_FIRST,

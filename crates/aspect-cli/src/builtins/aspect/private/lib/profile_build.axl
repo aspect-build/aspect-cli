@@ -28,6 +28,9 @@ source.
                      outside the heap too), None without one.
   `runner_counts`    `{runner: actions}` from `BuildMetrics`, its `total`
                      left out.
+  `top_level_targets`  the targets the build was asked for
+                     (`TargetConfigured`, without an aspect), the first
+                     `MAX_TOP_LEVEL`; `top_level_count` counts them all.
   `timed_out_tests`  the labels of the tests a run of which timed out
                      (`TestResult.status` `TIMEOUT`): a hang, not a test
                      too long to run whole.
@@ -35,6 +38,9 @@ source.
 """
 
 load("./bazel_results.axl", "bes_get")
+
+# The most top-level targets kept by label.
+MAX_TOP_LEVEL = 1000
 
 def new(on_ci: bool = False) -> dict:
     """A build's facts before its first event."""
@@ -46,6 +52,8 @@ def new(on_ci: bool = False) -> dict:
         "heap_peak_mb": None,
         "runner_counts": {},
         "timed_out_tests": {},
+        "top_level": {},
+        "top_level_count": 0,
         "on_ci": on_ci,
     }
 
@@ -127,6 +135,12 @@ def on_event(state: dict, event) -> None:
             if name and name != "total" and n > 0:
                 counts[name] = counts.get(name, 0) + n
         state["runner_counts"] = counts
+    elif kind == "target_configured":
+        label = bes_get(event.id, "label", "") or ""
+        if label and not bes_get(event.id, "aspect", "") and label not in state["top_level"]:
+            state["top_level_count"] += 1
+            if len(state["top_level"]) < MAX_TOP_LEVEL:
+                state["top_level"][label] = True
     elif kind == "test_result":
         if str(bes_get(event.payload, "status", "") or "").upper() == "TIMEOUT":
             state["timed_out_tests"][bes_get(event.id, "label", "") or ""] = True
@@ -147,6 +161,8 @@ def facts(state: dict) -> struct:
         heap_peak_mb = state["heap_peak_mb"],
         runner_counts = dict(state["runner_counts"]),
         timed_out_tests = sorted(state["timed_out_tests"].keys()),
+        top_level_targets = list(state["top_level"].keys()),
+        top_level_count = state["top_level_count"],
         on_ci = state["on_ci"],
     )
 
