@@ -5,8 +5,9 @@
 //! entirely.
 //!
 //! The ingest side groups reports by their field names (`os`, `arch`, `ci`,
-//! `runner`, `counter`, `id_day`), so a rename or a change to how `id_day` is
-//! derived splits one repository's reports in two. Fields specific to the CLI
+//! `runner`, `counter`, `id_day`). A renamed field no longer aggregates with
+//! its old name, and a change to how `id_day` is derived counts a repository
+//! twice on days when old and new CLIs both report. Fields specific to the CLI
 //! name their subject (`cli_version`).
 //!
 //! The launcher, the CLI and the AXL runtime all depend on this crate, so it
@@ -129,11 +130,9 @@ const REPO_ID_EXTS: &[&str] = &[
     ".wiki",
 ];
 
-/// Markers of a project root. For bzlmod repositories this lands on the same
-/// directory the module's `repository_ctx.workspace_root` does; the Aspect
-/// project markers (mirroring the CLI's own root detection) and the
-/// WORKSPACE-era markers extend coverage to repositories the module never
-/// runs in, where any consistent root serves deduplication equally well.
+/// Markers of a project root: the Aspect project markers (as the CLI's own
+/// root detection finds them), then the Bazel workspace markers. Any root that
+/// stays the same from run to run serves deduplication.
 const ROOT_MARKERS: &[&str] = &[
     // Aspect project roots: MODULE.aspect per axl-runtime's AXL_MODULE_FILE,
     // plus the version pin the CLI itself anchors on.
@@ -339,10 +338,10 @@ mod tests {
         assert!(inner.get("ci").unwrap().is_boolean());
     }
 
-    /// The search order decides which file is hashed, and it has to match the
-    /// Bazel module's or the same repository resolves to two different values.
+    /// The search order decides which file is hashed; changing it changes the
+    /// repository's `id_day`.
     #[test]
-    fn repo_id_prefers_the_module_search_order() {
+    fn repo_id_follows_the_search_order() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("docs")).unwrap();
@@ -365,9 +364,9 @@ mod tests {
 
     /// Known-answer vectors, independently computed with Python's hashlib:
     /// repo_id is sha1 of the first four lines, id_day is sha1 of
-    /// "repo_id;YYYY-MM-DD". If either value drifts, the derivation changed and
-    /// a repository's reports from before and after the change no longer
-    /// group together. No-salt path only; a set salt skips, as in
+    /// "repo_id;YYYY-MM-DD". If either value drifts, the derivation changed,
+    /// and a repository counts twice on days when old and new CLIs both
+    /// report. No-salt path only; a set salt skips, as in
     /// salted_hash_is_stable_and_hex.
     #[test]
     fn id_day_matches_the_known_answers() {
