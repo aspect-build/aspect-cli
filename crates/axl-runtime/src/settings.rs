@@ -581,7 +581,7 @@ pub(crate) fn repo_write_path() -> Result<PathBuf, String> {
 /// The `.aspect/config.json` under `root`, found from `cwd`, for `--repo` to
 /// write, else why not: `root` is one of `homes`, whose
 /// `.aspect/config.json` is a user's own.
-fn repo_write_file(
+pub(crate) fn repo_write_file(
     cwd: &Path,
     root: &Path,
     homes: &crate::project_root::Homes,
@@ -2060,7 +2060,7 @@ mod tests {
         for d in [&env, &account, &repo] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let homes = crate::project_root::Homes::of(Some(&env), Some(&account));
+        let homes = crate::project_root::Homes::of(Some(&env), &[&account]);
         let cwd = account.join("plain");
         for home in [&env, &account] {
             let err = repo_write_file(&cwd, home, &homes).unwrap_err();

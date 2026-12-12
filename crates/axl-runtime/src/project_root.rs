@@ -89,67 +89,70 @@ pub fn is_env_home(dir: &Path) -> bool {
 }
 
 /// The home directories: `$HOME`, and the account's own from the password
-/// database, which differs when `$HOME` is set elsewhere. Each is matched as
-/// given or with its symbolic links resolved ([`HomeDir`]). A home's
-/// `.aspect/config.json` is a user's own file, never a repository's,
-/// whatever root is found there.
+/// database, which differs when `$HOME` is set elsewhere, with any folder a
+/// test adds ([`account_homes`]). Each is matched as given or with its
+/// symbolic links resolved ([`HomeDir`]). A home's `.aspect/config.json` is a
+/// user's own, never a repository's, whatever root is found there.
 #[derive(Clone)]
 pub struct Homes {
     env: HomeDir,
-    account: HomeDir,
+    accounts: Vec<HomeDir>,
 }
 
 impl Homes {
-    /// The process's: `$HOME` as it is now, and the account's home
-    /// ([`process_account_home`]), looked up once a process, as the first
-    /// lookup can wait on a directory service for milliseconds. Where the
-    /// lookup fails (no entry for the user), only `$HOME` is a home.
+    /// The process's: `$HOME` as it is now, and the account homes
+    /// ([`account_homes`]), looked up once a process, as the first lookup
+    /// can wait on a directory service for milliseconds. Where the lookup
+    /// fails (no entry for the user), only `$HOME` and a test's folder are
+    /// homes.
     pub fn of_process() -> Homes {
-        static ACCOUNT: std::sync::OnceLock<HomeDir> = std::sync::OnceLock::new();
+        static ACCOUNTS: std::sync::OnceLock<Vec<HomeDir>> = std::sync::OnceLock::new();
         Homes {
             env: HomeDir::of(dirs::home_dir().as_deref()),
-            account: ACCOUNT
-                .get_or_init(|| HomeDir::of(process_account_home().as_deref()))
+            accounts: ACCOUNTS
+                .get_or_init(|| {
+                    account_homes(account_home(), std::env::var_os("ASPECT_TEST_ACCOUNT_HOME"))
+                        .iter()
+                        .map(|home| HomeDir::of(Some(home)))
+                        .collect()
+                })
                 .clone(),
         }
     }
 
-    /// `env` as `$HOME` and `account` as the account's home.
-    pub fn of(env: Option<&Path>, account: Option<&Path>) -> Homes {
+    /// `env` as `$HOME` and each of `accounts` as an account's home.
+    pub fn of(env: Option<&Path>, accounts: &[&Path]) -> Homes {
         Homes {
             env: HomeDir::of(env),
-            account: HomeDir::of(account),
+            accounts: accounts
+                .iter()
+                .map(|home| HomeDir::of(Some(home)))
+                .collect(),
         }
     }
 
-    /// Whether `dir` is either home.
+    /// Whether `dir` is any home.
     pub fn is(&self, dir: &Path) -> bool {
-        self.env.is(dir) || self.account.is(dir)
+        self.env.is(dir) || self.is_account(dir)
     }
 
-    /// Whether `dir` is the account's home.
+    /// Whether `dir` is an account's home.
     pub fn is_account(&self, dir: &Path) -> bool {
-        self.account.is(dir)
+        self.accounts.iter().any(|home| home.is(dir))
     }
 }
 
-/// Whether `root` holds a repository marker outside `.aspect`:
-/// `MODULE.aspect` or a Bazel workspace file. A home holds at most the
-/// launcher's `.aspect/version.axl`, so a root without one may be a home.
-pub fn has_marker_outside_dot_aspect(root: &Path) -> bool {
-    exists(&root.join(AXL_MODULE_FILE))
-        || BAZEL_BOUNDARY_FILES
-            .iter()
-            .any(|marker| not_a_dir(&root.join(marker)))
-}
-
-/// The process's account home: `ASPECT_TEST_ACCOUNT_HOME` when set, for
-/// tests to stand a folder of their own in for it, else [`account_home`].
-fn process_account_home() -> Option<PathBuf> {
-    std::env::var_os("ASPECT_TEST_ACCOUNT_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(account_home)
+/// The account homes: `real`, the password database's, and `test`, the
+/// `ASPECT_TEST_ACCOUNT_HOME` folder a test adds to it, when set. The
+/// test's folder never stands in for the real home, whose
+/// `.aspect/config.json` stays a user's own with it set.
+pub(crate) fn account_homes(
+    real: Option<PathBuf>,
+    test: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    real.into_iter()
+        .chain(test.filter(|home| !home.is_empty()).map(PathBuf::from))
+        .collect()
 }
 
 /// The current user's home directory from the password database, whatever
@@ -394,12 +397,26 @@ mod tests {
         let (_tmp, root) = setup(&[]);
         let env = subdir(&root, "scratch");
         let account = subdir(&root, "account");
-        let homes = Homes::of(Some(&env), Some(&account));
+        let homes = Homes::of(Some(&env), &[&account]);
         assert!(homes.is(&env));
         assert!(homes.is(&account), "the account's home under another $HOME");
         assert!(!homes.is(&account.join("plain")));
         assert!(!homes.is(&root));
-        assert!(!Homes::of(None, None).is(&env));
+        assert!(!Homes::of(None, &[]).is(&env));
+    }
+
+    /// A test's folder is an account home besides the real one, never in
+    /// its place; an empty one is none.
+    #[test]
+    fn a_test_account_home_adds_to_the_real_one() {
+        let (real, test) = (PathBuf::from("/real"), PathBuf::from("/test"));
+        assert_eq!(
+            account_homes(Some(real.clone()), Some(test.clone().into())),
+            [real.clone(), test.clone()]
+        );
+        assert_eq!(account_homes(None, Some(test.clone().into())), [test]);
+        assert_eq!(account_homes(Some(real.clone()), Some("".into())), [real]);
+        assert_eq!(account_homes(None, None), Vec::<PathBuf>::new());
     }
 
     /// The process's account home is the password database's. Skipped
@@ -410,7 +427,7 @@ mod tests {
             return;
         };
         assert!(account.is_absolute(), "{account:?}");
-        assert!(Homes::of_process().account.is(&account));
+        assert!(Homes::of_process().is_account(&account));
     }
 
     /// Pure-Bazel monorepo → both roots resolve to the Bazel marker.

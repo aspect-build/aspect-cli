@@ -1007,8 +1007,8 @@ fn repo_never_names_the_home_directorys_file() {
     }
 }
 
-/// Under a `$HOME` set elsewhere, the account's home (stood in for by
-/// `ASPECT_TEST_ACCOUNT_HOME`), with the launcher's `.aspect/version.axl`,
+/// Under a `$HOME` set elsewhere, an account's home (the one
+/// `ASPECT_TEST_ACCOUNT_HOME` adds), with the launcher's `.aspect/version.axl`,
 /// is no repository from a folder under it: no reader reads its
 /// `config.json`, neither `show` nor a run's warnings, and `--repo` refuses.
 #[test]

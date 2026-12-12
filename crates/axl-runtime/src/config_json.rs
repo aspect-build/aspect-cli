@@ -104,11 +104,11 @@ pub(crate) fn repo_path() -> Option<PathBuf> {
 /// directory or holding a Bazel workspace file; its `.aspect` folder is the
 /// one of `user`, the user's file, through a symbolic link (a repository's
 /// `.aspect` linked to `~/.aspect`), whether or not the file exists yet; or
-/// the root is the account's home under a `$HOME` set elsewhere
-/// (`is_account_home`). Looking the account's home up can take
-/// milliseconds, so it is asked only of a root with no repository marker
-/// outside `.aspect` ([`crate::project_root::has_marker_outside_dot_aspect`]),
-/// as a home has none.
+/// the root is an account's home under a `$HOME` set elsewhere
+/// (`is_account_home`), whatever markers it holds. Looking the account's
+/// home up can take milliseconds, so it is asked only where the file
+/// exists (or whether it does is unknown): a missing one has nothing to
+/// read.
 fn repo_path_in(
     root: &Path,
     user: Option<&Path>,
@@ -129,7 +129,7 @@ fn repo_path_in(
     {
         return None;
     }
-    if !crate::project_root::has_marker_outside_dot_aspect(root) && is_account_home(root) {
+    if path.try_exists().unwrap_or(true) && is_account_home(root) {
         return None;
     }
     Some(path)
@@ -968,34 +968,33 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// No repository file under either home or through a link to the
-    /// user's `.aspect`; one under a repository. The account's home is
-    /// asked only of a root with no marker outside `.aspect`.
+    /// No repository file under any home or through a link to the user's
+    /// `.aspect`; one under a repository. The account homes are the real
+    /// one, faked here with a Bazel marker, and a test's beside it, and
+    /// `--repo` refuses both. They are asked only of a root whose
+    /// `.aspect/config.json` exists.
     #[test]
     fn the_repository_file_is_never_a_homes() {
         let dir = tempfile::tempdir().unwrap();
         let at = |rel: &str| {
             let path = dir.path().join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
+            std::fs::write(&path, "{}").unwrap();
             path.parent().unwrap().to_path_buf()
         };
-        let env = at("scratch/.aspect/version.axl")
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let root_of = |rel: &str| at(rel).parent().unwrap().to_path_buf();
+        let env = root_of("scratch/.aspect/version.axl");
         let user = env.join(".aspect/config.json");
-        let account = at("account/.aspect/version.axl")
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let pinned = at("pinned/.aspect/version.axl")
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let real = at("real/MODULE.bazel");
+        at("real/.aspect/config.json");
+        let test = root_of("test/.aspect/config.json");
+        let pinned = root_of("pinned/.aspect/version.axl");
         let aspect = at("aspect/MODULE.aspect");
         let bazel = at("bazel/MODULE.bazel");
-        let homes = crate::project_root::Homes::of(Some(&env), Some(&account));
+        let accounts =
+            crate::project_root::account_homes(Some(real.clone()), Some(test.clone().into()));
+        let accounts: Vec<&Path> = accounts.iter().map(PathBuf::as_path).collect();
+        let homes = crate::project_root::Homes::of(Some(&env), &accounts);
         let is_env = |d: &Path| d == env;
         let asked = Cell::new(0);
         let is_account = |d: &Path| {
@@ -1004,14 +1003,25 @@ mod tests {
         };
         let path = |root: &Path| repo_path_in(root, Some(&user), &is_env, &is_account);
         assert_eq!(path(&env), None, "$HOME");
-        assert_eq!(path(&account), None, "the account's home");
-        assert_eq!(asked.get(), 1);
-        assert_eq!(path(&pinned), Some(pinned.join(".aspect/config.json")));
-        assert_eq!(asked.get(), 2, "a root with only .aspect may be a home");
-        for root in [&aspect, &bazel] {
+        assert_eq!(
+            path(&real),
+            None,
+            "the real account's home, a Bazel marker in it"
+        );
+        assert_eq!(path(&test), None, "a test's account home");
+        assert_eq!(asked.get(), 2);
+        for root in [&real, &test] {
+            let err =
+                crate::settings::repo_write_file(&root.join("plain"), root, &homes).unwrap_err();
+            assert!(err.contains("is the home directory"), "{err}");
+        }
+        for root in [&pinned, &aspect, &bazel] {
             assert_eq!(path(root), Some(root.join(".aspect/config.json")));
         }
-        assert_eq!(asked.get(), 2, "a marked root is no home: not asked");
+        assert_eq!(asked.get(), 2, "no config.json, nothing to read: not asked");
+        at("pinned/.aspect/config.json");
+        assert_eq!(path(&pinned), Some(pinned.join(".aspect/config.json")));
+        assert_eq!(asked.get(), 3, "a config.json to read: asked");
         #[cfg(unix)]
         {
             let linked = at("linked/MODULE.aspect");
