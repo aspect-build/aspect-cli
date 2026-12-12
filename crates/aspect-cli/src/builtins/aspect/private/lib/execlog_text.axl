@@ -214,7 +214,8 @@ def _invalidated(inv: dict) -> str:
     return "invalidated " + " and ".join(parts)
 
 def _signature(c: dict) -> str:
-    """What two causes share when they changed the same way, wherever."""
+    """What two causes share when what started in each is the same: inputs
+    that another change wrote are left out."""
     args = c.get("args")
     middle = None
     if args:
@@ -227,7 +228,7 @@ def _signature(c: dict) -> str:
         c.get("env", []),
         c.get("platform", []),
         middle,
-        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", [])],
+        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", []) if not i.get("produced_by")],
         [[o["path"], o["change"], o.get("old"), o.get("new")] for o in c.get("outputs", [])],
         c.get("exit_code"),
     ])
@@ -304,7 +305,10 @@ def diff_lines(d: dict, show: str) -> list:
             lines.append("")
             lines.extend(change_lines(c))
             if same:
-                keys = [o["key"] for o in same]
+                # Labels, unless two spawns of one target share one.
+                keys = [o.get("label") for o in same]
+                if not all(keys) or len({k: None for k in keys}) < len(keys):
+                    keys = [o["key"] for o in same]
                 lines.append("  and %s the same way: %s%s" % (
                     _count(len(same), "more spawn"),
                     ", ".join(keys[:3]),
