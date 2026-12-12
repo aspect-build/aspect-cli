@@ -19,9 +19,13 @@ def _child():
 
     def cancel():
         state["kill_count"] += 1
+        if "on_cancel" in state:
+            state["on_cancel"]()
 
     def wait():
         state["wait_count"] += 1
+        if "on_wait" in state:
+            state["on_wait"]()
         return state["status"]
 
     return struct(
@@ -104,7 +108,7 @@ def _candidate(connect_results, initialize_results = None, build_results = None,
         try_connect = try_connect,
     )
 
-def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None, can_spawn = None):
+def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = None, can_spawn = None, name = ""):
     groups = [list(group) for group in candidate_groups]
     factory_calls = []
 
@@ -120,6 +124,8 @@ def _supervisor(ctx, candidate_groups, spawner = None, clock = None, on_fatal = 
         kwargs["on_fatal"] = on_fatal
     if can_spawn != None:
         kwargs["can_spawn"] = can_spawn
+    if name:
+        kwargs["name"] = name
     supervisor = watch_supervisor.new(ctx, spawner.spawn, candidate_factory = candidate_factory, **kwargs)
     return supervisor, spawner, factory_calls
 
@@ -171,6 +177,44 @@ def _test_required_negotiation_failure_fails_watch(ctx):
 
     _eq("required negotiation reported", "negotiation failed: bad negotiation" in failures[0], True)
     _eq("failed watch stops child", spawner.children[0].state["kill_count"], 1)
+
+def _test_cancel_does_not_wait(ctx):
+    """`cancel` starts the child's stop without waiting for it, so several
+    supervisors' children can be stopped at once."""
+    supervisor, spawner, _ = _supervisor(ctx, [[]])
+    supervisor.restart()
+    supervisor.cancel()
+    _eq("cancelled", spawner.children[0].state["kill_count"], 1)
+    _eq("not waited for", spawner.children[0].state["wait_count"], 0)
+
+def _test_cancel_all_then_stop_cancels_before_waiting(ctx):
+    """The pattern `aspect run --watch` ends on: cancel every supervisor,
+    then stop each. Every child is cancelled before any is waited for, so
+    their grace periods run at once."""
+    first, first_spawner, _ = _supervisor(ctx, [[]])
+    second, second_spawner, _ = _supervisor(ctx, [[]])
+    first.restart()
+    second.restart()
+    order = []
+    for spawner, name in [(first_spawner, "first"), (second_spawner, "second")]:
+        child = spawner.children[0]
+        child.state["on_cancel"] = lambda name = name: order.append("cancel " + name)
+        child.state["on_wait"] = lambda name = name: order.append("wait " + name)
+    for supervisor in [first, second]:
+        supervisor.cancel()
+    for supervisor in [first, second]:
+        supervisor.stop()
+    _eq("both cancelled before the first wait", order[:2], ["cancel first", "cancel second"])
+    _eq("waited for both", [e for e in order if e.startswith("wait")], ["wait first", "wait second"])
+
+def _test_fatal_error_names_the_target(ctx):
+    failures = []
+    candidate = _candidate([(True, "bad negotiation")], connection_required = True)
+    supervisor, _, _ = _supervisor(ctx, [[candidate]], on_fatal = lambda message: failures.append(message), name = "//:t")
+
+    supervisor.restart()
+
+    _eq("the target named", failures[0].startswith("//:t requires "), True)
 
 def _test_required_candidate_with_fallback_switches_strategy(ctx):
     for phase, required_kwargs, poll_at in [
@@ -454,11 +498,38 @@ def _test_cancelled_run_closes_protocol_and_stops_child(ctx):
     supervisor.restart()
     ws = struct(cancellation = struct(cancelled = True), try_pop = lambda: None)
 
-    _eq("run returns 0", supervisor.run(ws, lambda batch: fail("no batch expected")), 0)
+    _eq("run returns 0", watch_supervisor.run(ws, [supervisor], lambda batch: fail("no batch expected")), 0)
     _eq("protocol notified", candidate.state["exit_descriptions"], ["watch process stopped"])
     _eq("protocol closed", candidate.state["close_count"], 1)
     _eq("child process group stopped", spawner.children[0].state["kill_count"], 1)
     _eq("stopped child reaped", spawner.children[0].state["wait_count"], 1)
+
+def _test_run_supervises_several_children(ctx):
+    """One loop polls every supervisor's child, names an exit by the
+    supervisor's index, and stops every child when the watch ends."""
+    first, first_spawner, _ = _supervisor(ctx, [[]])
+    second, second_spawner, _ = _supervisor(ctx, [[]])
+    first.restart()
+    second.restart()
+    second_spawner.children[0].state["status"] = struct(code = 3)
+    token = ctx.cancellation.root.child()
+    batches = [struct()]
+    ws = struct(cancellation = token, try_pop = lambda: batches.pop(0) if batches else None)
+    exits = []
+    stops = []
+
+    _eq("run returns 0", watch_supervisor.run(
+        ws,
+        [first, second],
+        lambda batch: token.cancel(),
+        on_exit = lambda index, status: exits.append((index, status.code)),
+        on_stop = lambda: stops.append(True),
+        tick_ms = 1,
+    ), 0)
+    _eq("the exit is named by its supervisor", exits, [(1, 3)])
+    _eq("on_stop heard once", stops, [True])
+    _eq("the running child is stopped", first_spawner.children[0].state["kill_count"], 1)
+    _eq("the exited child's group is stopped too", second_spawner.children[0].state["kill_count"], 1)
 
 def _test_child_exit_closes_active_protocol(ctx):
     candidate = _candidate([(True, None)])
@@ -753,7 +824,7 @@ def _test_an_exited_childs_group_runs_until_the_restart_or_the_end(ctx):
     _eq("second job outlives its child", _running(ctx, second_job), True)
     ws = struct(cancellation = struct(cancelled = True), try_pop = lambda: None)
     started = monotonic()
-    supervisor.run(ws, lambda batch: fail("no batch expected"))
+    watch_supervisor.run(ws, [supervisor], lambda batch: fail("no batch expected"))
     _outlasts_sigint("the watch's end", started)
     _eq("second job gone at the watch's end", _gone(ctx, second_job), True)
 
@@ -975,6 +1046,10 @@ _UNIT_TESTS = [
     _test_build_start_failure_retries_protocol,
     _test_child_exit_closes_pending_listener,
     _test_cancelled_run_closes_protocol_and_stops_child,
+    _test_run_supervises_several_children,
+    _test_fatal_error_names_the_target,
+    _test_cancel_does_not_wait,
+    _test_cancel_all_then_stop_cancels_before_waiting,
     _test_child_exit_closes_active_protocol,
     _test_negotiation_failure_disables_protocol,
     _test_initialization_failure_disables_protocol,
