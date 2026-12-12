@@ -219,8 +219,8 @@ delivery. `plan` is a `DeliveryPlan`:
 - `selected`: the targets this run will deliver, including forced ones.
 - `release_rc`: the `bazel.Bazelrc` the release build runs under (read-only).
   The build also gets the `BazelTrait.rc_flags` hooks' flags, such as the
-  deployment's remote cache and BES auth headers, passed per call rather than
-  through this rc. A factory that runs its own Bazel call under `release_rc`
+  deployment's cache and BES auth (its credential-helper flag), passed per call
+  rather than through this rc. A factory that runs its own Bazel call under `release_rc`
   passes them as that call's `flags`:
   `flags = bazel_rc.hook_flags(ctx, plan.release_rc, "build")`.
 - `report_progress(message)`: show progress on the status surface while the
