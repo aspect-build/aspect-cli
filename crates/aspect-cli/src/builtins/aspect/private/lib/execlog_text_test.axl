@@ -250,9 +250,14 @@ def _test_causes_that_changed_the_same_way_are_one_block(ctx):
     def compile(key):
         return _change(key, args = {"old": ["cc", "-c", key], "new": ["cc", "-c", "-DX", key], "prefix": 2, "suffix": 1})
 
-    d = _diff(_counts(compared = 5, changed = 5, causes = 5), causes = [compile("out/%d.o" % i) for i in range(5)])
+    causes = [compile("out/%d.o" % i) for i in range(5)]
+    causes[4]["inputs"] = [{"path": "out/gen.h", "change": "changed", "produced_by": "out/gen.h"}]
+    d = _diff(_counts(compared = 5, changed = 5, causes = 5), causes = causes)
     lines = execlog_text.diff_lines(d, "causes")
     _has("grouped", lines, "and 4 more spawns the same way: out/1.o, out/2.o, out/3.o, ... (--show=all lists each)")
+    for i, c in enumerate(causes[:2]):
+        c["label"] = "//pkg:t%d" % i
+    _has("by label", execlog_text.diff_lines(_diff(_counts(), causes = causes[:2]), "causes"), "and 1 more spawn the same way: //pkg:t1")
     _eq("one block", len([line for line in lines if line.startswith("CppCompile")]), 1)
     _eq("each under all", len([line for line in execlog_text.diff_lines(d, "all") if line.startswith("CppCompile")]), 5)
 
