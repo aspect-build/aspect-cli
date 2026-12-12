@@ -206,8 +206,9 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     watched = [_watched_target(ctx, ph, ws, target, label, forward_args, spawn_cwd) for target in targets]
 
     # Registered after the supervisors' own stops, so it runs before them
-    # (defers run last first): however the watch ends, every child is
-    # cancelled before any is waited for.
+    # (defers run last first): a watch that ends without stopping its
+    # supervisors itself, on a refusal or an error, cancels every child
+    # before any is waited for.
     ctx.defer(lambda: [w.supervisor.cancel() for w in watched])
 
     # The build's execution log is read once and handed to every detector.
@@ -410,10 +411,16 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     `a b` to the program. Spellings of one target that differ (`//foo` and
     `//foo:foo`) are caught after the build, by `_same_target`."""
     seen = {}
+    words = [t for t in targets if len(targets) > 1 and _reads_as_argument(ctx, t)]
+    if words:
+        labels = [t for t in targets if t not in words]
+        if len(labels) == 1:
+            advice = "pass arguments to the program after `--`"
+        else:
+            advice = "arguments need a single target, so give each target its arguments in its rule's `args`"
+        hint = "" if "/" in words[0] else "; if it is a target, write its full label (`//package:name`)"
+        ctx.std.process.exit(1, "%s is not a target label; %s%s" % (words[0], advice, hint))
     for target in targets:
-        if len(targets) > 1 and _reads_as_argument(ctx, target):
-            hint = "" if "/" in target else "; if it is a target, write its full label (`//package:name`)"
-            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`%s" % (target, hint))
         if target in seen:
             ctx.std.process.exit(1, "%s is listed twice; each target runs once" % target)
         seen[target] = True

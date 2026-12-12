@@ -864,6 +864,22 @@ fn run_refuses_a_bare_word_with_several_targets() {
     assert_eq!(ws.builds(), 0, "{stderr}");
 }
 
+/// With two real targets, the advice is the rule's `args`: after `--`,
+/// arguments need a single target.
+#[test]
+fn run_refuses_a_bare_word_with_two_targets_pointing_at_args() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u", "hello"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hello is not a target label; arguments need a single target, so give each target its arguments in its rule's `args`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
 /// With several targets, a path, or a word naming a file from the working
 /// directory, reads as a program argument and is refused before building.
 #[test]
