@@ -11,7 +11,7 @@ Two task implementations live here:
 
 load("@aspect//bazel/trait.axl", "exit_codes")
 load("@std//hash.axl", "sha256")
-load("./bazel_results.axl", "BAZEL_TARGETS_TEMPLATE", "DETAILS_TEMPLATE", "FIX_COMMANDS_BLOCK", "MAX_TEST_TARGETS", "REPRO_COMMANDS_BLOCK", "RESULTS_KINDS", "SHARED_DETAILS_BODY_TEMPLATE", "SNIPPET_MACRO", "STATUS_ICONS", "STATUS_LABELS", "SUMMARY_TEMPLATE", "TIPS_BLOCK", "TITLE_TEMPLATE", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("./bazel_results.axl", "BAZEL_TARGETS_TEMPLATE", "DETAILS_TEMPLATE", "FIX_COMMANDS_BLOCK", "MAX_TEST_TARGETS", "REPRO_COMMANDS_BLOCK", "RESULTS_KINDS", "SHARED_DETAILS_BODY_TEMPLATE", "SNIPPET_MACRO", "STATUS_ICONS", "STATUS_LABELS", "SUMMARY_TEMPLATE", "TIPS_BLOCK", "TITLE_TEMPLATE", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "renders_profile", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -2578,6 +2578,9 @@ def _test_a_configs_own_templates_place_the_profile_themselves(ctx):
     _eq("a config's own summary: none appended", render({"summary": "custom summary"}).count(title), 0)
     shown = render({"bazel_results": {"details": "{% if profile %}⏱ {{ profile.title }}{% endif %}"}})
     _eq("a config's own details showing it: once", shown.count(title), 1)
+    steps = render({"bazel_results": {"details": "{% for s in profile.steps %}{{ s.target }}{% endfor %}"}})
+    _eq("a config's own details using profile without its title: none appended", title in steps, False)
+    _eq("a template naming no profile", [renders_profile(t) for t in ["{{ profiles }}", "--profile=x", "{{ x.profile }}", "{{profile}}", "{% if profile.steps %}"]], [False, False, False, True, True])
 
 # The SHA-256 of every preset string and public fragment, as on main. Live
 # configs `.replace()` fragments of them behind load-time `fail()` guards,

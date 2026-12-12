@@ -150,21 +150,57 @@ def baseline(records: list, command: str, patterns: list, exclude: str = "", bef
             return (record, builds[-1])
     return None
 
+# The earlier runs of a task looked through for one to compare a build with,
+# the newest first: by the console after a build and by `aspect history info
+# --compare`.
+LOOKBACK_RUNS = 50
+
+# Why a build is not compared, by the code `aspect history info --compare
+# --output=json` gives (`not_compared`), as its text says it.
+NOT_COMPARED = {
+    "this_build_not_passed": "this build did not pass",
+    "this_build_no_profile": "this build kept no profile",
+    "no_earlier_run": "no earlier run of this task, command and patterns in this Bazel workspace passed (among its newest %d that passed)" % LOOKBACK_RUNS,
+    "different_command": "it has no build of the same command and patterns",
+    "not_passed": "its build of the same command and patterns did not pass",
+    "no_profile": "its build of the same command and patterns kept no profile",
+    "labels_differ": "it recorded target labels otherwise (`--experimental_profile_include_target_label`)",
+}
+
 def not_comparable(record: dict, command: str, patterns: list, has_labels: bool | None = None) -> str:
-    """Why no build of `record`, a run asked for by name, compares with a
-    build of `command` on `patterns` (`comparable`): it has no build of
-    them, none of those passed, none kept a profile, or each recorded
-    target labels otherwise. "" when one compares."""
+    """Why no build of `record` compares with a build of `command` on
+    `patterns` (`comparable`), as a code of `NOT_COMPARED`: it has no build
+    of them (`different_command`), none of those passed (`not_passed`), none
+    kept a profile (`no_profile`), or each recorded target labels otherwise
+    (`labels_differ`). "" when one compares."""
     builds = [b for b in record.get("bazel") or [] if type(b) == "dict" and b.get("command") == command and list(b.get("patterns") or []) == list(patterns)]
     if not builds:
-        return "it has no build of the same command and patterns"
-    if not [b for b in builds if b.get("exit_code") == 0]:
-        return "its build of the same command and patterns did not pass"
-    if not [b for b in builds if b.get("exit_code") == 0 and type(b.get("profile")) == "dict"]:
-        return "its build of the same command and patterns kept no profile"
+        return "different_command"
+    passed = [b for b in builds if b.get("exit_code") == 0]
+    if not passed:
+        return "not_passed"
+    if not [b for b in passed if type(b.get("profile")) == "dict"]:
+        return "no_profile"
     if not [b for b in builds if comparable(b, command, patterns, has_labels)]:
-        return "it recorded target labels otherwise (`--experimental_profile_include_target_label`)"
+        return "labels_differ"
     return ""
+
+def newest_candidate(records: list, command: str, patterns: list, exclude: str = "", before: str = "", workspace: str | None = None) -> dict | None:
+    """The newest of `records` that `baseline` would look at for a build of
+    `command` on `patterns` (other than `exclude`, started before `before`,
+    of `workspace`) with a build of them, comparable or not: whose reason
+    `not_comparable` gives when `baseline` finds none. None when no record
+    has a build of them."""
+    for record in records:
+        if type(record) != "dict" or (exclude and record.get("dir") == exclude):
+            continue
+        if before and (record.get("started") or "") >= before:
+            continue
+        if workspace != None and record.get("workspace") != workspace:
+            continue
+        if not_comparable(record, command, patterns) != "different_command":
+            return record
+    return None
 
 def reference(record: dict, commit: str = "") -> str:
     """How a line names the run compared with: its commit, `3f2a1c9`, unless
@@ -202,6 +238,9 @@ profile_compare = namespace(
     comparable = comparable,
     compare = compare,
     delta_line = delta_line,
+    LOOKBACK_RUNS = LOOKBACK_RUNS,
+    NOT_COMPARED = NOT_COMPARED,
+    newest_candidate = newest_candidate,
     not_comparable = not_comparable,
     reference = reference,
     task_name = task_name,

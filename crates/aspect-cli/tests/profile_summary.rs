@@ -20,6 +20,9 @@
 //! * A build is compared with the newest earlier run of the same task, Bazel
 //!   command and patterns that ended ok: after the recap, and by `aspect
 //!   history info --compare`, bare or naming the run.
+//! * A value the build's flags hide is scrubbed from its summary before any
+//!   reader: the hooks and the task's record.
+//! * Two runs on one commit: the console names the earlier by its run.
 //! * With an OTLP exporter, the summary becomes a `critical_path` span with a
 //!   `step` per step and the profile metrics, seen through the console
 //!   exporters beside it; `--telemetry:profile=off` turns them off.
@@ -304,6 +307,46 @@ fn turned_off_the_feature_adds_no_flag_and_keeps_no_summary() {
     let (text, json) = history_info(root);
     assert!(!text.contains("profile:"), "{text}");
     assert!(json["bazel"][0].get("profile").is_none(), "{json}");
+    let id = json["task"]["id"].as_str().unwrap();
+    let compared = run(root, &["history", "info", id, "--compare"]);
+    assert!(
+        String::from_utf8_lossy(&compared.stdout)
+            .contains("          not compared: this build kept no profile"),
+        "{}",
+        String::from_utf8_lossy(&compared.stdout)
+    );
+
+    // The next run, with the feature, has only that earlier one to compare
+    // with, and says why it does not.
+    run(root, &["build", "//..."]);
+    let newest = common::history_entries(&root.join("history"))
+        .iter()
+        .map(|d| {
+            let record: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(d.join("task.json")).unwrap())
+                    .unwrap();
+            record["task"]["id"].as_str().unwrap().to_owned()
+        })
+        .find(|i| i != id)
+        .unwrap();
+    let compared = run(root, &["history", "info", &newest, "--compare"]);
+    assert!(
+        String::from_utf8_lossy(&compared.stdout).contains(&format!(
+            "          not compared with {}, the newest earlier run with them: its build of the same command and patterns kept no profile",
+            &id[..8]
+        )),
+        "{}",
+        String::from_utf8_lossy(&compared.stdout)
+    );
+    let json = run(
+        root,
+        &["history", "info", &newest, "--compare", "--output=json"],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(
+        json["bazel"][0]["compare"],
+        serde_json::json!({"not_compared": "no_profile", "run": id})
+    );
 }
 
 #[test]
@@ -576,10 +619,25 @@ fn a_build_is_compared_with_the_last_run_of_its_command() {
         "{}",
         String::from_utf8_lossy(&text.stdout)
     );
+    let json = run(
+        root,
+        &[
+            "history",
+            "info",
+            &newest,
+            &format!("--compare={failed}"),
+            "--output=json",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(
+        json["bazel"][0]["compare"],
+        serde_json::json!({"not_compared": "not_passed", "run": failed.as_str()})
+    );
     let text = run(root, &["history", "info", &first, "--compare"]);
     assert!(
         String::from_utf8_lossy(&text.stdout).contains(
-            "          not compared: no earlier run of this task, command and patterns in this Bazel workspace that passed"
+            "          not compared: no earlier run of this task, command and patterns in this Bazel workspace passed (among its newest 50 that passed)"
         ),
         "{}",
         String::from_utf8_lossy(&text.stdout)
@@ -659,6 +717,19 @@ fn a_build_is_compared_only_with_its_own_task_and_only_when_it_passed() {
 #[test]
 fn a_flag_hidden_secret_never_reaches_the_record() {
     let dir = workspace();
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        r#"
+load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    def _on_profile(task_ctx, s):
+        ctx.std.fs.create(ctx.std.env.var("HOOK_REPORT")).write(json.encode(s.to_dict()))
+
+    ctx.traits[BazelTrait].profile_summary.append(_on_profile)
+"#,
+    )
+    .unwrap();
     let root = dir.path();
     let json = Command::new("gunzip")
         .arg("-c")
@@ -684,6 +755,12 @@ fn a_flag_hidden_secret_never_reaches_the_record() {
     let profile = record["bazel"][0]["profile"].to_string();
     assert!(profile.contains("//:<REDACTED>"), "{profile}");
     assert!(!profile.contains("otHdr7654321"), "{profile}");
+    let hooked = std::fs::read_to_string(root.join("report.json")).unwrap();
+    assert!(hooked.contains("//:<REDACTED>"), "{hooked}");
+    assert!(
+        !hooked.contains("otHdr7654321"),
+        "the hooks' summary: {hooked}"
+    );
 }
 
 /// Two runs at one commit: the console names the earlier by its run, as

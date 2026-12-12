@@ -3993,8 +3993,9 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "build_metadata_rows": build_kv_rows(shown_entries(data["bazel"].get("metadata", {}))),
         "invocation_stats": _build_invocation_stats(data),
         # What the build's profile says (`profile_view.check_view`), for a
-        # config's own details; the renderer appends its section to the
-        # summary. None without a summary.
+        # config's own templates; under a built-in preset's summary the
+        # renderer appends its section (`_with_profile_section`). None
+        # without a summary.
         "profile": profile_check_view(data["bazel"].get("profile")),
         # Empty on the single-attempt path (template hides "🔁 Retry attempts").
         "retry_attempt_rows": _build_retry_attempt_rows(data, links),
@@ -4159,13 +4160,29 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
 # the profile section (`_with_profile_section`).
 _PRESET_SUMMARIES = [FULL_TEMPLATES["summary"], DEFAULT_TEMPLATES["summary"]]
 
-def _with_profile_section(ctx, summary: str, details: str, profile: dict | None) -> str:
+def renders_profile(template: str) -> bool:
+    """Whether the Jinja `template` uses the `profile` variable: names it
+    in a `{{ ... }}` or `{% ... %}`."""
+    for opener, closer in (("{{", "}}"), ("{%", "%}")):
+        for piece in template.split(opener)[1:]:
+            code = piece.partition(closer)[0]
+            at = code.find("profile")
+            for _ in range(len(code)):
+                if at < 0:
+                    break
+                before = code[at - 1] if at > 0 else " "
+                after = code[at + 7] if at + 7 < len(code) else " "
+                if not (before.isalnum() or before in "_.") and not (after.isalnum() or after == "_"):
+                    return True
+                at = code.find("profile", at + 1)
+    return False
+
+def _with_profile_section(ctx, summary: str, details_template: str, profile: dict | None) -> str:
     """`summary` with the build's profile section after it
     (`PROFILE_SECTION_TEMPLATE`), collapsed; as it was without a profile,
-    where the section does not render, or where `summary` or `details`
-    already shows the profile (its title, as a config's own details
-    template rendering `profile` would show it)."""
-    if not profile or profile["title"] in summary or profile["title"] in details:
+    where the details template already uses `profile` (a config's own,
+    `renders_profile`), or where the section does not render."""
+    if not profile or renders_profile(details_template):
         return summary
     ok, section = ctx.template.try_jinja2(PROFILE_SECTION_TEMPLATE, data = {"profile": profile})
     if not ok or not section.strip():
@@ -4413,7 +4430,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     # The profile section goes under a built-in preset's summary; a config's
     # own template renders `profile` itself if it wants it.
     if t["summary"] in _PRESET_SUMMARIES:
-        summary_text = _with_profile_section(ctx, summary_text, details_text, details_data["profile"])
+        summary_text = _with_profile_section(ctx, summary_text, details_tmpl, details_data["profile"])
 
     if debug_render:
         debug(ctx.std, "[render_check_output]   summary len=" + str(len(summary_text)))

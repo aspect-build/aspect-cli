@@ -294,12 +294,10 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     it (`profile_view.history_line`) when the record keeps that, and how it
     compared with another run's where `compared` (given a build, a line or
     None) says (`compared: 1m12s slower than ...`, `not compared: ...`). A
-    run that
-    found no tests
-    (`history_query.found_no_tests`), which its outcome says
-    (`no tests · exit 4`), leaves its conclusion, which says it again, off
-    its Started line; each build reads its exit as the outcome does
-    (`history_query.bazel_exit_text`)."""
+    run that found no tests (`history_query.found_no_tests`), which its
+    outcome says (`no tests · exit 4`), leaves its conclusion, which says it
+    again, off its Started line; each build reads its exit as the outcome
+    does (`history_query.bazel_exit_text`)."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),

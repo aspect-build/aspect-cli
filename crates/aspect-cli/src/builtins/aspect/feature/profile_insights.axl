@@ -56,9 +56,6 @@ _COMMANDS = ["build", "test"]
 
 _LABEL_FLAG = "--experimental_profile_include_target_label"
 
-# The earlier runs of the task looked through for one to compare with.
-_BASELINE_RUNS = 20
-
 def comparison_line(history) -> str | None:
     """How the running task's newest build compares with the newest earlier
     run of the same task (as typed) in the same Bazel workspace that ended
@@ -74,7 +71,7 @@ def comparison_line(history) -> str | None:
     build = builds[-1]
     task = profile_compare.task_name(record)
     found = profile_compare.baseline(
-        history.list(tasks = [task], outcome = "ok", limit = _BASELINE_RUNS),
+        history.list(tasks = [task], outcome = "ok", limit = profile_compare.LOOKBACK_RUNS),
         build.get("command") or "",
         build.get("patterns") or [],
         exclude = record.get("dir") or "",

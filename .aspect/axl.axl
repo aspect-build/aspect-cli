@@ -115,11 +115,15 @@ def test_profile_compare(ctx: TaskContext, tc: int) -> int:
     tc = test_case(tc, profile_compare.baseline(records, "build", ["//b"]) == None, "baseline: none with other patterns")
     tc = test_case(tc, profile_compare.task_name({"task": {"group": ["ci"], "kind": "build"}}) == "ci build", "task_name: as typed, group and kind")
     why = lambda record, has_labels = True: profile_compare.not_comparable(record, "build", ["//..."], has_labels)
-    tc = test_case(tc, why(records[3]) == "it has no build of the same command and patterns", "not_comparable: no build of them (got %r)" % why(records[3]))
-    tc = test_case(tc, why({"bazel": [build("build", ["//..."], exit_code = 1)]}) == "its build of the same command and patterns did not pass", "not_comparable: a build that failed")
-    tc = test_case(tc, why({"bazel": [build("build", ["//..."], None)]}) == "its build of the same command and patterns kept no profile", "not_comparable: no profile")
-    tc = test_case(tc, why(records[4], has_labels = False).startswith("it recorded target labels otherwise"), "not_comparable: labels")
+    tc = test_case(tc, why(records[3]) == "different_command", "not_comparable: no build of them (got %r)" % why(records[3]))
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], exit_code = 1)]}) == "not_passed", "not_comparable: a build that failed")
+    tc = test_case(tc, why({"bazel": [build("build", ["//..."], None)]}) == "no_profile", "not_comparable: no profile")
+    tc = test_case(tc, why(records[4], has_labels = False) == "labels_differ", "not_comparable: labels")
     tc = test_case(tc, why(records[4]) == "", "not_comparable: none when it compares")
+    tc = test_case(tc, all([profile_compare.NOT_COMPARED.get(code) for code in ["different_command", "not_passed", "no_profile", "labels_differ"]]), "not_comparable: each code has its text")
+    newest = profile_compare.newest_candidate(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws")
+    tc = test_case(tc, newest != None and newest["dir"] == "/h/3", "newest_candidate: the newest of the workspace with a build of them, comparable or not (got %r)" % (newest,))
+    tc = test_case(tc, profile_compare.newest_candidate(records, "build", ["//b"]) == None, "newest_candidate: none without a build of them")
     return tc
 
 def test_case(tc, cond, msg) -> int:
