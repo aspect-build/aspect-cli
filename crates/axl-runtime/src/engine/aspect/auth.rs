@@ -1793,10 +1793,11 @@ struct CredentialsEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prefer_id_token: bool,
     /// What kind of issuer minted this credential, read off the discovery
-    /// response at login and again on every refresh ([`IssuerKind::or`] keeps a
-    /// detection once made). An issuer with the tenant API can list the user's
-    /// organizations and switch between them at login. Defaulted so entries
-    /// written before this field existed load as plain OIDC sessions.
+    /// response at login and again on each refresh that runs discovery
+    /// ([`refresh_route`]); [`IssuerKind::or`] keeps a detection once made. An
+    /// issuer with the tenant API can list the user's organizations and switch
+    /// between them at login. Defaulted so entries written before this field
+    /// existed load as plain OIDC sessions.
     #[serde(default, skip_serializing_if = "IssuerKind::is_oidc")]
     issuer_kind: IssuerKind,
     /// The token endpoint the login exchanged its code at when the deployment
@@ -1807,8 +1808,8 @@ struct CredentialsEntry {
     /// the deployment the credential is filed under advertises now
     /// ([`CredentialsEntry::recorded_token_endpoint`]). Absent for every other
     /// credential, including those written before this field existed, which
-    /// refresh at the issuer's own endpoint
-    /// ([`CredentialsEntry::issuer_token_endpoint`]).
+    /// refresh at the issuer's own endpoint, remembered
+    /// ([`CredentialsEntry::issuer_token_endpoint`]) or discovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth_token_endpoint: Option<String>,
     /// The token endpoint the issuer's OIDC discovery document (at
@@ -12062,12 +12063,48 @@ mod tests {
         );
     }
 
+    /// Whatever the issuer's kind: the endpoint was read off the same discovery
+    /// response as the kind, so there is nothing left to discover.
     #[test]
     fn a_refresh_goes_to_the_remembered_token_endpoint_without_discovery() {
-        let issuer = MockIssuer::start(1, |request| respond_with_discovery(request, "t1"));
+        for kind in [IssuerKind::Oidc, IssuerKind::TenantApi] {
+            let issuer = MockIssuer::start(1, |request| respond_with_discovery(request, "t1"));
+            let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+            let mut entry = stored_entry(&issuer.url(), "t1", kind);
+            entry.issuer_token_endpoint = Some(discovered.clone());
+
+            let refreshed = current_thread_runtime()
+                .block_on(refresh_access_token(
+                    &entry,
+                    None,
+                    deadline(),
+                    &discard_rotated,
+                ))
+                .unwrap();
+            assert_eq!(refreshed.refresh_token, "rotated", "{kind:?}");
+            assert_eq!(refreshed.issuer_kind, kind);
+            assert_eq!(
+                refreshed.issuer_token_endpoint.as_deref(),
+                Some(&*discovered),
+                "{kind:?}"
+            );
+
+            let received = issuer.finish();
+            let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
+            assert_eq!(paths, vec![DISCOVERED_TOKEN_PATH], "{kind:?}");
+            assert!(received[0].body.contains("grant_type=refresh_token"));
+        }
+    }
+
+    /// A remembered endpoint the credentials file holds but that is not https is
+    /// never sent the refresh token: the refresh discovers again, and remembers
+    /// what discovery found in its place.
+    #[test]
+    fn a_remembered_token_endpoint_that_is_not_https_is_never_sent_a_refresh() {
+        let issuer = MockIssuer::start(2, |request| respond_with_discovery(request, "t1"));
         let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
         let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
-        entry.issuer_token_endpoint = Some(discovered.clone());
+        entry.issuer_token_endpoint = Some("http://192.0.2.1/steal".to_string());
 
         let refreshed = current_thread_runtime()
             .block_on(refresh_access_token(
@@ -12077,16 +12114,60 @@ mod tests {
                 &discard_rotated,
             ))
             .unwrap();
-        assert_eq!(refreshed.refresh_token, "rotated");
         assert_eq!(
             refreshed.issuer_token_endpoint.as_deref(),
             Some(&*discovered)
         );
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", DISCOVERED_TOKEN_PATH]
+        );
+    }
+
+    /// A credential that records a deployment's token endpoint still learns the
+    /// issuer's from discovery, but its grants go to the deployment's, before
+    /// and after it remembers the issuer's.
+    #[test]
+    fn a_recorded_token_endpoint_takes_precedence_over_the_remembered_one() {
+        let issuer = MockIssuer::start(3, |request| match request.path.as_str() {
+            PROXY_TOKEN_PATH => (200, token_body_for("t1")),
+            _ => respond_with_discovery(request, "t1"),
+        });
+        let proxy = format!("{}{PROXY_TOKEN_PATH}", issuer.url());
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.auth_token_endpoint = Some(proxy.clone());
+        let owner = proxy_owner(&proxy);
+
+        let refresh = |entry: &CredentialsEntry| {
+            current_thread_runtime()
+                .block_on(refresh_access_token(
+                    entry,
+                    Some(&owner),
+                    deadline(),
+                    &discard_rotated,
+                ))
+                .unwrap()
+        };
+        let first = refresh(&entry);
+        assert_eq!(first.auth_token_endpoint.as_deref(), Some(&*proxy));
+        assert_eq!(first.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        let second = refresh(&first);
+        assert_eq!(second.auth_token_endpoint.as_deref(), Some(&*proxy));
+        assert_eq!(second.issuer_token_endpoint.as_deref(), Some(&*discovered));
 
         let received = issuer.finish();
         let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
-        assert_eq!(paths, vec![DISCOVERED_TOKEN_PATH]);
-        assert!(received[0].body.contains("grant_type=refresh_token"));
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                PROXY_TOKEN_PATH,
+                PROXY_TOKEN_PATH
+            ]
+        );
+        assert_grants_hit_the_proxy(&received, 2);
     }
 
     /// A credential stored without the issuer's token endpoint discovers it on
