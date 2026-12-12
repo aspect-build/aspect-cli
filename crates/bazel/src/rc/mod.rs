@@ -614,16 +614,19 @@ impl Bazelrc {
         self.startup_flags_where(|o| o.version_condition.is_none())
     }
 
-    /// The caller's startup flags, the rc files' `startup` entries `keep`
-    /// accepts, and `--ignore_all_rc_files`.
+    /// The rc files' `startup` entries `keep` accepts, the caller's startup
+    /// flags, and `--ignore_all_rc_files`. Bazel reads the rc files' entries
+    /// before its command line and the last value of a flag wins, so the
+    /// caller's come after: a task's `--output_base` beats an rc's, as on
+    /// `bazel --output_base=... build`.
     fn startup_flags_where(&self, keep: impl Fn(&RcOption) -> bool) -> Vec<String> {
-        let mut startup = self.startup_flags.clone();
-        startup.extend(
-            self.raw_options("startup")
-                .iter()
-                .filter(|o| keep(o))
-                .map(|o| o.value.clone()),
-        );
+        let mut startup: Vec<String> = self
+            .raw_options("startup")
+            .iter()
+            .filter(|o| keep(o))
+            .map(|o| o.value.clone())
+            .collect();
+        startup.extend(self.startup_flags.iter().cloned());
         startup.push("--ignore_all_rc_files".to_string());
         startup
     }
@@ -1150,8 +1153,8 @@ impl Bazelrc {
     /// options — rc-file ones rendered as `--default_override=0:<section>=…`
     /// tokens, caller-supplied ones literal (`common`-scoped caller flags ride
     /// the override transport too — see [`partition_expand_all`]);
-    /// `startup_flags` are the user startup flags plus the rc-file `startup`
-    /// section plus `--ignore_all_rc_files` (the on-disk rc is already absorbed).
+    /// `startup_flags` are the rc-file `startup` section, then the user startup
+    /// flags, then `--ignore_all_rc_files` (the on-disk rc is already absorbed).
     pub fn resolve_for_command(&self, command: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
         let opts = self.applicable_options(command, None)?;
         Ok((self.invocation_startup_flags(), self.command_flags(&opts)))
@@ -1239,8 +1242,8 @@ impl Bazelrc {
     }
 
     /// The startup flags Bazel runs with when this bazelrc is in effect:
-    /// the user startup flags, the rc-file `startup` section, and
-    /// `--ignore_all_rc_files` (the on-disk rc is already absorbed). Command-
+    /// the rc-file `startup` section, the user startup flags, which win over
+    /// it, and `--ignore_all_rc_files` (the on-disk rc is already absorbed). Command-
     /// independent; the single source for build/test/query/info/health_check.
     pub fn invocation_startup_flags(&self) -> Vec<String> {
         // Gate the rc-file `startup` section by version like command options: a
@@ -2251,8 +2254,9 @@ fn runcommand_methods(registry: &mut starlark::environment::MethodsBuilder) {
             .collect())
     }
 
-    /// The startup flags Bazel runs with under this bazelrc: the user
-    /// startup flags + the rc-file `startup` section + `--ignore_all_rc_files`.
+    /// The startup flags Bazel runs with under this bazelrc: the rc-file
+    /// `startup` section, then the user startup flags, which win over it, then
+    /// `--ignore_all_rc_files`.
     fn startup_flags<'v>(
         this: &Bazelrc,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -3095,8 +3099,8 @@ mod runcommand_tests {
         assert_eq!(
             rc.ungated_startup_flags(),
             [
-                "--output_base=/ob",
                 "--host_jvm_args=-Dall=1",
+                "--output_base=/ob",
                 "--ignore_all_rc_files"
             ]
         );
@@ -3187,6 +3191,41 @@ mod tests {
 
     fn make_workspace() -> TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    /// A caller's startup flag comes after the rc's `startup` entries, so
+    /// it wins as it does on Bazel's own command line, and the output base
+    /// read back off the flags is the one Bazel uses.
+    #[test]
+    fn a_callers_startup_flag_wins_over_the_rcs() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "startup --output_base=/from-rc\nstartup --host_jvm_args=-Drc=1\n",
+        )
+        .unwrap();
+        let mut caller: Vec<&str> = ISOLATE.to_vec();
+        caller.push("--output_base=/from-task");
+        let rc = Bazelrc::new(root, &caller, &[]).unwrap();
+        let startup = rc.invocation_startup_flags();
+        let at = |f: &str| startup.iter().position(|s| s == f).unwrap();
+        assert!(
+            at("--output_base=/from-rc") < at("--output_base=/from-task"),
+            "{startup:?}"
+        );
+        assert!(
+            at("--host_jvm_args=-Drc=1") < at("--output_base=/from-task"),
+            "{startup:?}"
+        );
+        assert_eq!(
+            startup.last().map(String::as_str),
+            Some("--ignore_all_rc_files")
+        );
+        assert_eq!(
+            crate::server::sandbox::output_base_from_flags(&startup),
+            Some(std::path::PathBuf::from("/from-task"))
+        );
     }
 
     fn flags(strs: &[&str]) -> Vec<RcOption> {
