@@ -48,7 +48,7 @@ pub fn is_invocation() -> bool {
 /// synchronous but its refresh / token-exchange paths internally call
 /// `Handle::current().block_on(..)` on async HTTP, so it must run on a
 /// `spawn_blocking` worker while the runtime itself drives the reactor via
-/// `block_on` — the same arrangement `main` uses. (Merely `enter()`ing a
+/// `block_on`, the same arrangement `main` uses. (Merely `enter()`ing a
 /// current-thread runtime registers a handle but never pumps the IO driver, so
 /// the inner `block_on` on the refresh path would hang.)
 pub fn run() -> anyhow::Result<()> {

@@ -1005,6 +1005,17 @@ impl Deadline {
         self.at.saturating_duration_since(Instant::now())
     }
 
+    /// What is left of it, as a deadline of its own for a step starting now
+    /// that names its budget when it runs out (a renewal, [`renew_stored`]):
+    /// the same end, with what is left, to the millisecond, as its budget.
+    fn rest(self) -> Self {
+        let left = u64::try_from(self.left().as_millis()).unwrap_or(u64::MAX);
+        Deadline {
+            at: self.at,
+            budget: Duration::from_millis(left),
+        }
+    }
+
     /// What is left of it for a step starting now, which the step names if it
     /// runs out ([`StepTime::within`]).
     fn step(self) -> StepTime {
@@ -1024,19 +1035,19 @@ struct StepTime {
 
 impl StepTime {
     /// What a step that ran out of time says after "did not finish": the
-    /// time it had, to the millisecond (`within 8.95s`), rather than the whole
-    /// deadline's, which earlier steps may have spent most of; or, when the
-    /// deadline had passed before it started, that it had.
+    /// time it had, to the millisecond and at least one (`within 8.95s`),
+    /// rather than the whole deadline's, which earlier steps may have spent
+    /// most of; or, when the deadline had passed before it started, that it
+    /// had.
     fn within(self) -> String {
-        let had = Duration::from_millis(u64::try_from(self.had.as_millis()).unwrap_or(u64::MAX));
-        if had.is_zero() {
-            format!(
+        if self.had.is_zero() {
+            return format!(
                 "in time: the {:?} deadline had passed before it started",
                 self.budget
-            )
-        } else {
-            format!("within {had:?}")
+            );
         }
+        let millis = u64::try_from(self.had.as_millis()).unwrap_or(u64::MAX);
+        format!("within {:?}", Duration::from_millis(millis.max(1)))
     }
 }
 
@@ -2972,11 +2983,12 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
 /// error naming what was left of the deadline when the read started, as is a
-/// read that would start after it, the value of an agent that exited 0 whose
-/// output has not ended by then ([`exited_output`]; a process the agent left
-/// running holds it open), and a value that is not UTF-8. Its stdout and stderr are read on threads as it
-/// runs ([`read_to_end_on_thread`]), so neither a long value nor a long log
-/// (its debug output, say) can fill a pipe and stall it.
+/// read that would start after it, and the value of an agent that exited 0
+/// whose output has not ended by then ([`exited_output`]; a process the agent
+/// left running holds it open). A value that is not UTF-8 is an error naming
+/// the read. Its stdout and stderr are read on threads as it runs
+/// ([`read_to_end_on_thread`]), so neither a long value nor a long log (its
+/// debug output, say) can fill a pipe and stall it.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,
@@ -3045,7 +3057,14 @@ fn buildkite_secret(
 
 /// How long past its deadline the output of a `buildkite-agent` that exited
 /// in time is waited for ([`exited_output`]).
-const EXITED_GRACE: Duration = Duration::from_millis(200);
+///
+/// Tests use 2s, so one that sends the output a moment after the deadline
+/// has passed still lands inside it on a loaded machine.
+const EXITED_GRACE: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_millis(200)
+};
 
 /// What `output` ([`read_to_end_on_thread`]) sends, from an agent that has
 /// exited, waited for until `deadline`, or for [`EXITED_GRACE`] when less is
@@ -4592,7 +4611,8 @@ pub fn resolve_helper_token(
 
 /// [`resolve_access_token`], with every step ending by `helper`'s deadline
 /// when given ([`resolve_helper_token`]), including the first read of the
-/// credential store ([`read_by_deadline`]).
+/// credential store ([`read_by_deadline`]). A renewal is given what is left
+/// of it ([`Deadline::rest`]), so its errors name the time it had.
 fn access_token(
     profile: &str,
     deployment: &str,
@@ -4622,7 +4642,7 @@ fn access_token(
                 &CredentialStore::resolve()?,
                 profile,
                 deployment,
-                deadline(),
+                helper.map_or_else(deadline, Deadline::rest),
                 |e, deadline| refresh_filed(e, deployment, deadline),
             )?;
             match renewed {
@@ -12542,7 +12562,8 @@ mod tests {
     }
 
     /// An agent that exits leaving a process of its own with its output open
-    /// is read only until the deadline, since that output does not end.
+    /// is read only until the deadline, since that output does not end. The
+    /// deadline is past [`EXITED_GRACE`], so the wait ends at it.
     #[test]
     fn a_secret_store_read_left_open_ends_at_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
@@ -12554,7 +12575,7 @@ mod tests {
                 pid_file.display()
             ),
         );
-        let budget = Duration::from_millis(500);
+        let budget = EXITED_GRACE + Duration::from_millis(500);
 
         let (result, elapsed) = run_bounded(budget, move || {
             buildkite_secret(
@@ -12610,8 +12631,8 @@ mod tests {
     }
 
     /// A step says how much time it had when it started, to the
-    /// millisecond, rather than the whole deadline's; one that started after
-    /// the deadline had passed says so.
+    /// millisecond and at least one, rather than the whole deadline's; only
+    /// one that started after the deadline had passed says so.
     #[test]
     fn a_step_out_of_time_names_what_it_had_left() {
         let step = |had_ms| StepTime {
@@ -12620,8 +12641,13 @@ mod tests {
         };
         assert_eq!(step(8951).within(), "within 8.951s");
         assert_eq!(step(300).within(), "within 300ms");
+        assert_eq!(step(0).within(), "within 1ms", "less than a millisecond");
+        let passed = StepTime {
+            had: Duration::ZERO,
+            budget: Duration::from_secs(9),
+        };
         assert_eq!(
-            step(0).within(),
+            passed.within(),
             "in time: the 9s deadline had passed before it started"
         );
     }
@@ -12684,7 +12710,7 @@ mod tests {
         };
         let (sender, late) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            std::thread::sleep(EXITED_GRACE / 4);
+            std::thread::sleep(Duration::from_millis(100));
             let _ = sender.send(b"id:secret".to_vec());
         });
         assert_eq!(

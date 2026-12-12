@@ -19,9 +19,12 @@
 //! file on the job's filesystem survives between steps and is torn down with the
 //! job; persistence only needs to span steps within one job. (The
 //! `$ASPECT_API_TOKEN` env var, and the Buildkite secret store, are a separate
-//! path that never writes here: their exchanged token is kept in an encrypted
-//! per-user cache under the temp dir, `api_token_cache`, which the job's
-//! processes share.)
+//! path that never writes here: their exchanged token is held in the process's
+//! memory, and shared with the job's other processes through an encrypted
+//! per-user cache under the temp dir, `api_token_cache`, when that cache's
+//! directory passes its checks and the source can scope and seal the token:
+//! for the env var always, and for the secret store only in a job with a
+//! `BUILDKITE_JOB_ID` and a non-empty `BUILDKITE_AGENT_ACCESS_TOKEN`.)
 //!
 //! Backend selection (`CredentialStore::resolve`): `$ASPECT_CREDENTIALS_FILE`
 //! forces the file backend at that path; otherwise the keyring is used when its

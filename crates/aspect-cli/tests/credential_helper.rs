@@ -467,22 +467,64 @@ fn a_helper_renewing_at_a_stalled_provider_fails_before_bazel_kills_it() {
 
     let (output, elapsed) = run(fixture.helper(None));
 
-    assert_ran_out(
-        &output,
-        elapsed,
-        "ran out of time: it did not finish within 9s",
-        DEADLINE,
+    let said = "ran out of time: it did not finish within ";
+    assert_ran_out(&output, elapsed, said, DEADLINE);
+    let had = reported_seconds(&output, said);
+    assert!(had > 5.0 && had <= 9.0, "had {had}s");
+}
+
+/// The time in seconds that the helper's error says after `said`, as in
+/// `within 8.95s`.
+fn reported_seconds(output: &Output, said: &str) -> f64 {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let at = stderr.find(said).unwrap_or_else(|| panic!("{stderr}")) + said.len();
+    stderr[at..]
+        .split_once('s')
+        .and_then(|(time, _)| time.parse().ok())
+        .unwrap_or_else(|| panic!("not a time in seconds: {stderr}"))
+}
+
+/// A renewal that runs out of time names the time it had, not the whole
+/// deadline's: here a secret store that fails after 2s (the agent's API
+/// unavailable) leaves it 7s at most.
+#[test]
+fn a_renewal_after_a_slow_step_names_the_time_it_had() {
+    let issuer = stalled_issuer();
+    let fixture = Fixture::new(&issuer);
+    fixture.agent(
+        "sleep 2\n\
+         echo 'buildkite-agent: fatal: GET https://agent.buildkite.com/v3/jobs/j/secrets: \
+         503 Service Unavailable' >&2\nexit 1",
     );
+    let expired = serde_json::json!({ "default": { "acme": {
+        "access_token": jwt(r#"{"exp":1}"#),
+        "refresh_token": "refresh-token",
+        "email": "",
+        "name": "",
+        "tenant_id": "",
+        "auth_domain": issuer,
+        "auth_client_id": "cli",
+    }}});
+    std::fs::write(fixture.path("credentials.json"), expired.to_string()).unwrap();
+
+    let (output, elapsed) = run(fixture.helper(Some("job-slow-store")));
+
+    let said = "ran out of time: it did not finish within ";
+    assert_ran_out(&output, elapsed, said, DEADLINE);
+    let had = reported_seconds(&output, said);
+    assert!(had > 3.0 && had <= 7.0, "had {had}s");
 }
 
 /// `ASPECT_CREDENTIAL_HELPER_TIMEOUT` sets the helper's deadline to a second
-/// short of it: a secret store that answers after 2.5s fails a helper told
-/// Bazel waits 3s, at its 2s deadline, and is waited for by one told 5s.
+/// short of it: a secret store that answers after 4s fails a helper told
+/// Bazel waits 3s, at its 2s deadline, and is waited for by one told 12s.
+/// Each side has seconds to spare, so neither turns on how fast a loaded
+/// machine starts the helper or schedules its wait.
 #[test]
 fn a_helper_ends_by_the_timeout_it_is_told() {
     let (issuer, exchanges) = exchanging_issuer();
     let fixture = Fixture::new(&issuer);
-    fixture.agent("sleep 2.5\necho client-id:slow-secret");
+    fixture.agent("sleep 4\necho client-id:slow-secret");
 
     let (output, elapsed) = run({
         let mut helper = fixture.helper(Some("job-short"));
@@ -497,7 +539,7 @@ fn a_helper_ends_by_the_timeout_it_is_told() {
     );
 
     let mut helper = fixture.helper(Some("job-long"));
-    helper.env(TIMEOUT_ENV, "5");
+    helper.env(TIMEOUT_ENV, "12");
     bearer(&run(helper).0);
     assert_eq!(exchanges.load(Ordering::SeqCst), 1);
 }

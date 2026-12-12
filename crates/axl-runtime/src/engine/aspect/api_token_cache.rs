@@ -125,9 +125,9 @@ fn expiry(path: &Path) -> Option<u64> {
 }
 
 /// This user's directory for shared lookups under the temp dir, made if
-/// missing. Checked each time it is asked for, once per lookup that memory
-/// cannot answer, so a long-lived process never goes on using one that has
-/// since been removed, and perhaps made again by another user. `None`
+/// missing. Checked each time it is asked for, once per shareable lookup that
+/// memory cannot answer, so a long-lived process never goes on using one that
+/// has since been removed, and perhaps made again by another user. `None`
 /// (traced) when it cannot be made, when it or the temp dir fails
 /// [`private_dir`]'s checks, or off Unix.
 pub(super) fn dir() -> Option<PathBuf> {
