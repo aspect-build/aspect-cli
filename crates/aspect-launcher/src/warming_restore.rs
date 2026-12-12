@@ -605,7 +605,12 @@ mod tests {
     #[test]
     fn unusable_additional_paths_start_the_runner_cold() {
         let dir = tempfile::tempdir().unwrap();
-        for paths in ["/opt/cache,/", "/home/runner/../cache"] {
+        let containing_storage = format!("/opt/cache,{}", dir.path().display());
+        for paths in [
+            "/opt/cache,/",
+            "/home/runner/../cache",
+            containing_storage.as_str(),
+        ] {
             let mut args = args_in(dir.path(), &[]);
             args.retain(|a| !a.to_string_lossy().starts_with("--additional-paths="));
             args.push(format!("--additional-paths={paths}").into());
