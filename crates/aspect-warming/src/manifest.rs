@@ -74,14 +74,20 @@ pub struct Totals {
     pub skipped_unreadable: u64,
     /// Sockets, FIFOs and device nodes.
     pub skipped_special: u64,
-    /// Files whose size changed between the walk and the read.
+    /// Files that shrank between the walk and the read. A file that grew is
+    /// archived at its walk-time size and not counted.
     pub changed_while_reading: u64,
 }
 
 impl Manifest {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let json = serde_json::to_vec(self).map_err(|e| Error::Invalid(e.to_string()))?;
-        zstd::encode_all(json.as_slice(), 10).map_err(|e| Error::Invalid(e.to_string()))
+        let invalid = |e: std::io::Error| Error::Invalid(e.to_string());
+        // The frame checksum is the manifest's only integrity check.
+        let mut encoder = zstd::Encoder::new(Vec::new(), 10).map_err(invalid)?;
+        encoder.include_checksum(true).map_err(invalid)?;
+        std::io::Write::write_all(&mut encoder, &json).map_err(invalid)?;
+        encoder.finish().map_err(invalid)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -266,5 +272,25 @@ mod tests {
         };
         let err = Manifest::decode(&manifest.encode().unwrap()).unwrap_err();
         assert!(err.to_string().contains("format 3"), "{err}");
+    }
+
+    #[test]
+    fn encodes_a_checksummed_frame() {
+        let manifest = Manifest {
+            format: FORMAT,
+            image_id: Some("ami-1".into()),
+            paths: vec![],
+            directories: vec![],
+            duplicates: vec![],
+            slices: vec![],
+            totals: Totals::default(),
+        };
+        let bytes = manifest.encode().unwrap();
+        // Frame_Header_Descriptor follows the 4-byte magic; bit 2 is Content_Checksum_flag.
+        assert_ne!(bytes[4] & 0b100, 0);
+        assert_eq!(
+            Manifest::decode(&bytes).unwrap().image_id.as_deref(),
+            Some("ami-1")
+        );
     }
 }

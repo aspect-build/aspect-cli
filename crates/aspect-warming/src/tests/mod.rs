@@ -359,6 +359,19 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// This snapshot as a restore that hands `layout`'s standard paths to the
+    /// runner user leaves it: those files lose setuid and setgid.
+    pub(crate) fn owned_by_runner(mut self, layout: &WarmingLayout) -> Self {
+        for (path, node) in &mut self.nodes {
+            if let Node::File { mode, .. } = node
+                && layout.standard_paths().iter().any(|r| path.starts_with(r))
+            {
+                *mode &= !0o6000;
+            }
+        }
+        self
+    }
+
     /// Every entry under `root` except `skip`, keyed by relative path.
     pub(crate) fn of(root: &Path, skip: &[&str]) -> Self {
         let mut snapshot = Snapshot {

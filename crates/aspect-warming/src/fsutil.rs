@@ -5,7 +5,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use rustix::fs::{AtFlags, CWD, Timespec, Timestamps};
@@ -68,17 +68,56 @@ pub(crate) fn hard_link(existing: &Path, path: &Path) -> io::Result<()> {
 fn retry_creation<T>(path: &Path, mut create: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     match create() {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            remove_any(path)?;
+            replace(path)?;
             create()
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
+                create_parents(parent)?;
             }
             create()
         }
         result => result,
     }
+}
+
+/// Removes what is at `path` so an entry can take its place. As GNU tar does,
+/// a directory is removed only when empty.
+fn replace(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Creates `dir` and its missing ancestors, owned as their nearest existing
+/// ancestor is, so one missing from the archive's directory list still ends
+/// up owned as its neighbours are.
+pub(crate) fn create_parents(dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut existing = Some(dir);
+    let owner = loop {
+        let Some(candidate) = existing else {
+            return Err(io::Error::new(ErrorKind::NotFound, "no existing ancestor"));
+        };
+        match fs::metadata(candidate) {
+            Ok(metadata) => break (metadata.uid(), metadata.gid()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                missing.push(candidate);
+                existing = candidate.parent();
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    for dir in missing.into_iter().rev() {
+        match DirBuilder::new().mode(0o755).create(dir) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        std::os::unix::fs::lchown(dir, Some(owner.0), Some(owner.1))?;
+    }
+    Ok(())
 }
 
 /// Removes a file, symlink or directory tree; a missing path is not an error.
@@ -186,4 +225,55 @@ pub(crate) fn clone_or_copy(
         )));
     }
     Ok(CopyMethod::Copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_missing_parents_as_their_ancestor_is_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/file");
+        create_file(&path).unwrap();
+        let ancestor = fs::metadata(dir.path()).unwrap();
+        for created in [dir.path().join("a"), dir.path().join("a/b")] {
+            let metadata = fs::metadata(&created).unwrap();
+            assert_eq!(
+                (metadata.uid(), metadata.gid()),
+                (ancestor.uid(), ancestor.gid())
+            );
+            assert_eq!(metadata.mode() & 0o7777, 0o755, "{}", created.display());
+        }
+    }
+
+    #[test]
+    fn replaces_a_file_or_empty_directory_but_not_a_populated_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"old").unwrap();
+        symlink(Path::new("target"), &file).unwrap();
+        assert!(
+            fs::symlink_metadata(&file)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        symlink(Path::new("target"), &empty).unwrap();
+        assert!(
+            fs::symlink_metadata(&empty)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let full = dir.path().join("full");
+        fs::create_dir(&full).unwrap();
+        fs::write(full.join("keep"), b"keep").unwrap();
+        assert!(symlink(Path::new("target"), &full).is_err());
+        assert_eq!(fs::read(full.join("keep")).unwrap(), b"keep");
+    }
 }

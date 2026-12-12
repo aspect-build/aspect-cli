@@ -85,7 +85,7 @@ async fn round_trip(clone_mode: CloneMode) {
     }
     assert_eq!(restored.slices.bytes, report.slices.bytes);
 
-    let expected = Snapshot::of(&env.src, &unreadable_skips());
+    let expected = Snapshot::of(&env.src, &unreadable_skips()).owned_by_runner(&restore_layout);
     let actual = Snapshot::of(&env.dst, &[]);
     assert_eq!(
         expected.nodes.keys().collect::<Vec<_>>(),

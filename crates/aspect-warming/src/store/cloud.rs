@@ -6,13 +6,14 @@
 //! on GCP [`GceMetadataToken`] reads the VM's service account token. Requests
 //! follow `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment.
 
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use object_store::aws::AmazonS3Builder;
 use object_store::buffered::BufWriter;
 use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
@@ -25,9 +26,13 @@ use tokio::sync::{Mutex, mpsc};
 use super::{ByteStream, ObjectInfo, Store};
 use crate::{Error, Result};
 
-/// Bounds a stalled transfer. object_store's 30 second default covers a whole
-/// request, which a multi-gigabyte slice download outlasts.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Bounds a request that returns no response, and each step of an upload.
+/// object_store's own timeout covers a whole request including its body,
+/// which a multi-gigabyte slice outlasts, so it is disabled.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Bounds the wait for each chunk of a download, so a stalled connection
+/// fails however long the whole slice takes.
+const STALL_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Clone, Debug)]
 pub struct CloudStore {
@@ -45,7 +50,7 @@ impl CloudStore {
         if bucket.is_empty() {
             return Err(invalid());
         }
-        let options = ClientOptions::new().with_timeout(REQUEST_TIMEOUT);
+        let options = ClientOptions::new().with_timeout_disabled();
         let inner: Arc<dyn ObjectStore> = match scheme {
             "s3" => {
                 let region = match region {
@@ -91,39 +96,44 @@ impl CloudStore {
 
 impl Store for CloudStore {
     async fn get(&self, key: &str) -> Result<Option<Bytes>> {
-        match self.inner.get(&self.path(key)).await {
-            Ok(result) => Ok(Some(
-                result.bytes().await.map_err(|e| Error::storage(key, e))?,
-            )),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(e) => Err(Error::storage(key, e)),
-        }
+        bounded(key, REQUEST_TIMEOUT, async {
+            match self.inner.get(&self.path(key)).await {
+                Ok(result) => Ok(Some(
+                    result.bytes().await.map_err(|e| Error::storage(key, e))?,
+                )),
+                Err(object_store::Error::NotFound { .. }) => Ok(None),
+                Err(e) => Err(Error::storage(key, e)),
+            }
+        })
+        .await
     }
 
     async fn get_stream(&self, key: &str) -> Result<ByteStream> {
-        let result = match self.inner.get(&self.path(key)).await {
-            Ok(result) => result,
-            Err(object_store::Error::NotFound { .. }) => {
-                return Err(Error::NotFound {
+        let request = async {
+            self.inner.get(&self.path(key)).await.map_err(|e| match e {
+                object_store::Error::NotFound { .. } => Error::NotFound {
                     key: key.to_string(),
-                });
-            }
-            Err(e) => return Err(Error::storage(key, e)),
+                },
+                e => Error::storage(key, e),
+            })
         };
-        let key = key.to_string();
-        Ok(Box::pin(result.into_stream().map(move |chunk| {
-            chunk.map_err(|e| Error::storage(&key, e))
-        })))
+        let result = match bounded(key, REQUEST_TIMEOUT, request).await {
+            Ok(result) => result,
+            Err(e) => return Err(e),
+        };
+        Ok(stall_bounded(key, STALL_TIMEOUT, result.into_stream()))
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<ObjectInfo>> {
         let full = self.path(prefix);
-        let objects: Vec<_> = self
-            .inner
-            .list(Some(&full))
-            .try_collect()
-            .await
-            .map_err(|e| Error::storage(prefix, e))?;
+        let objects: Vec<_> = bounded(prefix, REQUEST_TIMEOUT, async {
+            self.inner
+                .list(Some(&full))
+                .try_collect()
+                .await
+                .map_err(|e| Error::storage(prefix, e))
+        })
+        .await?;
         let mut out: Vec<ObjectInfo> = objects
             .into_iter()
             .filter_map(|meta| {
@@ -143,11 +153,14 @@ impl Store for CloudStore {
     }
 
     async fn put(&self, key: &str, data: Bytes) -> Result<()> {
-        self.inner
-            .put(&self.path(key), data.into())
-            .await
-            .map(|_| ())
-            .map_err(|e| Error::storage(key, e))
+        bounded(key, REQUEST_TIMEOUT, async {
+            self.inner
+                .put(&self.path(key), data.into())
+                .await
+                .map(|_| ())
+                .map_err(|e| Error::storage(key, e))
+        })
+        .await
     }
 
     async fn put_stream(
@@ -158,7 +171,15 @@ impl Store for CloudStore {
         let mut writer = BufWriter::new(Arc::clone(&self.inner), self.path(key));
         while let Some(chunk) = chunks.recv().await {
             let written = match chunk {
-                Ok(chunk) => writer.write_all(&chunk).await,
+                Ok(chunk) => {
+                    match tokio::time::timeout(REQUEST_TIMEOUT, writer.write_all(&chunk)).await {
+                        Ok(written) => written,
+                        Err(_) => Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            stalled(REQUEST_TIMEOUT),
+                        )),
+                    }
+                }
                 Err(e) => Err(e),
             };
             if let Err(e) = written {
@@ -166,8 +187,48 @@ impl Store for CloudStore {
                 return Err(Error::storage(key, e));
             }
         }
-        writer.shutdown().await.map_err(|e| Error::storage(key, e))
+        bounded(key, REQUEST_TIMEOUT, async {
+            writer.shutdown().await.map_err(|e| Error::storage(key, e))
+        })
+        .await
     }
+}
+
+fn stalled(limit: Duration) -> String {
+    format!("no progress for {} seconds", limit.as_secs())
+}
+
+/// `request`, failing if it has not finished within `limit`.
+async fn bounded<T>(
+    key: &str,
+    limit: Duration,
+    request: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(limit, request)
+        .await
+        .unwrap_or_else(|_| Err(Error::storage(key, stalled(limit))))
+}
+
+/// `chunks`, ending with an error when one takes longer than `limit` to
+/// arrive. Time the consumer spends between chunks does not count.
+fn stall_bounded<E: std::fmt::Display>(
+    key: &str,
+    limit: Duration,
+    chunks: impl Stream<Item = std::result::Result<Bytes, E>> + Send + Unpin + 'static,
+) -> ByteStream {
+    let key = key.to_string();
+    Box::pin(futures_util::stream::unfold(Some(chunks), move |state| {
+        let key = key.clone();
+        async move {
+            let mut chunks = state?;
+            match tokio::time::timeout(limit, chunks.next()).await {
+                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(chunks))),
+                Ok(Some(Err(e))) => Some((Err(Error::storage(&key, e)), None)),
+                Ok(None) => None,
+                Err(_) => Some((Err(Error::storage(&key, stalled(limit))), None)),
+            }
+        }
+    }))
 }
 
 /// The GCE metadata server's token for the VM's default service account.
@@ -259,6 +320,30 @@ impl CredentialProvider for GceMetadataToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_download_slower_in_total_than_the_limit_completes() {
+        let chunks = futures_util::stream::iter(0..5).then(|i| async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok::<_, io::Error>(Bytes::from(vec![i]))
+        });
+        let got: Vec<Bytes> = stall_bounded("k", Duration::from_millis(150), Box::pin(chunks))
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_download_fails() {
+        let chunks = futures_util::stream::iter([Ok::<_, io::Error>(Bytes::from_static(b"a"))])
+            .chain(futures_util::stream::pending());
+        let mut stream = stall_bounded("k", Duration::from_millis(50), Box::pin(chunks));
+        assert!(stream.next().await.unwrap().is_ok());
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("no progress"), "{error}");
+        assert!(stream.next().await.is_none());
+    }
 
     #[tokio::test]
     async fn parses_bucket_urls_without_network() {

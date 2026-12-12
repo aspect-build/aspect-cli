@@ -72,8 +72,12 @@ impl Owner {
         }
     }
 
+    pub(crate) fn covers(&self, rel: &Path) -> bool {
+        self.roots.iter().any(|root| rel.starts_with(root))
+    }
+
     pub(crate) fn apply(&self, rel: &Path, abs: &Path) -> io::Result<()> {
-        if self.roots.iter().any(|root| rel.starts_with(root)) {
+        if self.covers(rel) {
             self.chown.lchown(abs, self.uid, self.gid)
         } else {
             Ok(())
@@ -765,9 +769,12 @@ fn create_duplicate(ctx: &Context, duplicate: &Duplicate, mode: CloneMode) -> Re
     let dst = fsutil::create_file(&path).map_err(Error::fs("create", &path))?;
     let method = fsutil::clone_or_copy(&src, &dst, duplicate.size, mode)
         .map_err(Error::fs("clone", &path))?;
-    ctx.extractor().chown(&rel, &path)?;
-    dst.set_permissions(Permissions::from_mode(duplicate.mode & 0o7777))
-        .map_err(Error::fs("chmod", &path))?;
+    let extractor = ctx.extractor();
+    extractor.chown(&rel, &path)?;
+    dst.set_permissions(Permissions::from_mode(
+        extractor.file_mode(&rel, duplicate.mode & 0o7777),
+    ))
+    .map_err(Error::fs("chmod", &path))?;
     fsutil::set_file_mtime(&dst, duplicate.mtime).map_err(Error::fs("set mtime", &path))?;
     for link in &duplicate.links {
         let link = ctx.root.join(relative(link.as_path())?);
