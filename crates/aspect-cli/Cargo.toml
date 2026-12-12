@@ -24,6 +24,7 @@ bazel = []
 [dependencies]
 aspect-telemetry = { path = "../aspect-telemetry" }
 aspect-theme = { path = "../aspect-theme" }
+aspect-warming = { path = "../aspect-warming", features = ["archive"] }
 axl-runtime = { path = "../axl-runtime" }
 clap = {version= "4.5.40", features = ["string"]}
 anyhow = "1"

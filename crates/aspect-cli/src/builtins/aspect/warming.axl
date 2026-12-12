@@ -4,10 +4,12 @@ Runs the health checks, cleans the prior Bazel state under the runner's storage
 mount (`ASPECT_WORKFLOWS_RUNNER_STORAGE_PATH`), then runs `bazel build --nobuild`
 against the given targets so the repository, output, and bazel caches under that
 mount are populated and ready for the warming archive. On an Aspect Workflows
-runner it then runs the warming archiver
+runner it then runs the warming archiver to upload the populated caches to the
+warming bucket, so a CI workflow only needs to call `aspect ci warming`. The
+archiver is the CLI's own (`aspect __warming_archive`, see `_archiver`) when
+the runner asks for archive format 2, else the runner's script
 (`ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER`, defaulting to
-`/etc/aspect/workflows/bin/warming_archive`) to upload the populated caches to
-the warming bucket — so a CI workflow only needs to call `aspect ci warming`.
+`/etc/aspect/workflows/bin/warming_archive`).
 
 Like every other task that calls Bazel, it resolves its flags through
 `phases.setup` (which folds in the Workflows runner metadata — the per-runner
@@ -33,6 +35,7 @@ load("@std//time.axl", "sleep_iter")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/environment.axl", "error", "warn")
+load("./private/lib/fs_tree.axl", "remove_tree")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/warming_results.axl", warming_conclusion = "conclusion", warming_init_data = "init_data")
 
@@ -41,6 +44,9 @@ ASPECT_CLI_RELEASES_URL = "https://github.com/aspect-build/aspect-cli/releases"
 # Path to the warming-archive uploader, overridable by the runner via
 # ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER; falls back to its default location.
 _DEFAULT_WARMING_ARCHIVER = "/etc/aspect/workflows/bin/warming_archive"
+
+# The CLI's hidden native archiver command (crates/aspect-cli/src/warming_archive.rs).
+_NATIVE_ARCHIVER_COMMAND = "__warming_archive"
 
 _KIND = "warming_results"
 
@@ -81,21 +87,36 @@ def _emit_final(ph, exit_code):
         exit_code = exit_code,
     )
 
-def _clean_storage_mount(ctx, mount: str):
-    """Remove prior Bazel state under the runner storage `mount`. Match
-    rosetta's pre-warming cleanup. Best-effort throughout: bazel may have left
-    output dirs read-only, so chmod first; spawn errors are tolerated since the
-    dirs/server may not exist yet on a fresh runner."""
+def _clean_storage_mount(std, mount: str):
+    """Remove prior Bazel state under the runner storage `mount`, matching
+    rosetta's pre-warming cleanup. Best-effort throughout, since the dirs may
+    not exist yet on a fresh runner.
+
+    Only the directories' *contents* go, dot files included: the runner
+    bootstrap creates (and owns) the storage-mount subdirs, so removing one
+    itself fails with "Permission denied". `remove_tree` handles the read-only
+    directories Bazel leaves behind and never follows a symlink out."""
     for sub in ["bazel", "output", "caches/repository"]:
         d = mount + "/" + sub
-        ctx.std.process.command("find").args([d, "-type", "d", "-exec", "chmod", "u+w", "{}", "+"]).spawn().wait()
+        _err, entries = catch(std.fs.try_read_dir, d)
+        for entry in entries or []:
+            path = d + "/" + entry.path
+            if entry.is_dir:
+                remove_tree(std, path)
+            else:
+                catch(std.fs.remove_file, path)
 
-        # Remove the directories' *contents*, not the directories themselves:
-        # the storage-mount subdirs are created (and owned) by the runner
-        # bootstrap, so `rm -rf <dir>` fails with "Permission denied" on the
-        # mount entry while `rm -rf <dir>/*` clears what we actually need to.
-        # Use a shell so the glob expands.
-        ctx.std.process.command("sh").args(["-c", "rm -rf -- '%s'/* '%s'/.[!.]* 2>/dev/null || true" % (d, d)]).spawn().wait()
+def _archiver(env) -> struct:
+    """The archive step's program and arguments: the CLI's own native
+    archiver when the runner asks for archive format 2 and names a warming
+    bucket, else the runner's archiver script."""
+    if env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVE_FORMAT") == "2" and env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL"):
+        return struct(program = env.current_exe(), args = [_NATIVE_ARCHIVER_COMMAND], native = True)
+    return struct(
+        program = env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER") or _DEFAULT_WARMING_ARCHIVER,
+        args = [],
+        native = False,
+    )
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
     bazel_trait = ctx.traits[BazelTrait]
@@ -132,7 +153,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     if mount:
         print("Cleaning prior Bazel state under " + mount + "...")
         ctx.bazel.shutdown()
-        _clean_storage_mount(ctx, mount)
+        _clean_storage_mount(ctx.std, mount)
         data["warming"]["cleaned"] = True
 
     # Populate phase: `bazel build --nobuild`. The local iterator drains BES
@@ -253,18 +274,18 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         phase = phases.Phase(name = "archive", description = "Upload warming archive", emoji = "📦", expanded = True),
     )
 
-    archiver = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER") or _DEFAULT_WARMING_ARCHIVER
-    data["warming"]["archiver_path"] = archiver
+    archiver = _archiver(ctx.std.env)
+    data["warming"]["archiver_path"] = archiver.program
     data["warming"]["archive_attempted"] = True
-    if not ctx.std.fs.exists(archiver):
-        msg = "the warming archiver was not found at %s. Upgrade to the latest aspect-cli to enable warming: %s" % (archiver, ASPECT_CLI_RELEASES_URL)
+    if not archiver.native and not ctx.std.fs.exists(archiver.program):
+        msg = "the warming archiver was not found at %s. Upgrade to the latest aspect-cli to enable warming: %s" % (archiver.program, ASPECT_CLI_RELEASES_URL)
         error(ctx.std, "Cannot upload the warming archive: " + msg)
         data["warming"]["archive_error"] = msg
         return _emit_final(ph, 1)
 
     # Its stdout and stderr are passed on through the CLI as they come, so
     # the user sees its progress in real time, and copied to the task's output.
-    archive = ctx.std.process.command(archiver).spawn().wait()
+    archive = ctx.std.process.command(archiver.program).args(archiver.args).spawn().wait()
     if not archive.success:
         code = exit_code_of(archive)
         data["warming"]["archive_error"] = "the warming archiver exited with code %d" % code
@@ -288,3 +309,6 @@ warming = task(
         ),
     } | bazel_flags.args("the warming build") | bazel_announce.args("the warming build") | bes_args(),
 )
+
+testonly_archiver = _archiver
+testonly_clean_storage_mount = _clean_storage_mount
