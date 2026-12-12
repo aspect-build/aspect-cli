@@ -306,6 +306,8 @@ pub struct Log {
     pub symlinks: Map<Str, Str>,
     /// The target of each symlink action, by its output path.
     pub symlink_labels: Map<Str, Str>,
+    /// How many spawns with no output each `label!mnemonic` has had.
+    unnamed: Map<String, usize>,
     /// Runfiles tree id by tree path.
     runfiles_trees: Map<Str, u32>,
     /// Why reading stopped early, if it did.
@@ -327,9 +329,9 @@ pub fn in_exec_config(path: &str) -> bool {
 }
 
 impl Log {
-    /// Read and index the compact log at `path`. Fails only if it cannot be
-    /// opened; a log cut short is indexed as far as it goes, with
-    /// [`Log::error`] set.
+    /// Read and index the compact log at `path`. Fails when it cannot be
+    /// opened, is empty or is not zstd; a log cut short, or damaged past its
+    /// start, is indexed as far as it goes, with [`Log::error`] set.
     ///
     /// Decoding runs on a thread of its own, handing entries over in batches,
     /// so decompressing and decoding one entry overlaps indexing the last.
@@ -389,6 +391,7 @@ impl Log {
             producers: Map::default(),
             symlinks: Map::default(),
             symlink_labels: Map::default(),
+            unnamed: Map::default(),
             runfiles_trees: Map::default(),
             error: None,
             entries: 0,
@@ -639,12 +642,13 @@ impl Log {
         let key = match key {
             Some(k) => self.intern(k),
             None => {
+                // Numbered in the order Bazel finished them, which can
+                // differ between two builds: such spawns pair by that order.
                 let base = format!("{label}!{mnemonic}");
-                let mut n = 1;
-                while self.by_key.contains_key(format!("{base}#{n}").as_str()) {
-                    n += 1;
-                }
-                self.intern(format!("{base}#{n}"))
+                let n = self.unnamed.entry(base.clone()).or_insert(0);
+                *n += 1;
+                let key = format!("{base}#{n}");
+                self.intern(key)
             }
         };
         let digest = self.digest(spawn.digest);
@@ -846,7 +850,7 @@ impl Log {
         } else {
             inv.workspace_runfiles_directory.as_str()
         };
-        self.symlink_entries(tree.symlinks, &format!("{main}/"), &mut out);
+        self.symlink_entries(tree.symlinks, Some(main), &mut out);
         for (exec, l) in self.inputs(tree.input_set) {
             let rel = runfiles_path(&exec, main, inv.sibling_repository_layout);
             if tree.legacy_external_runfiles
@@ -869,16 +873,19 @@ impl Log {
             );
         }
         for f in tree.empty_files.iter() {
-            out.insert(Arc::from(format!("{main}/{f}")), leaf(Content::File(None)));
+            out.insert(Arc::from(under_tree(main, f)), leaf(Content::File(None)));
         }
-        self.symlink_entries(tree.root_symlinks, "", &mut out);
+        self.symlink_entries(tree.root_symlinks, None, &mut out);
         if let Some(d) = &tree.repo_mapping {
             out.insert(Arc::from("_repo_mapping"), leaf(Content::File(d.clone())));
         }
         out
     }
 
-    fn symlink_entries(&self, id: u32, prefix: &str, out: &mut HashMap<Str, Leaf>) {
+    /// The entries of symlink set `id` into `out`: under the workspace's
+    /// directory `main` (or another repository's for a `../repo/` entry),
+    /// or, with `main` None, at the tree's root.
+    fn symlink_entries(&self, id: u32, main: Option<&str>, out: &mut HashMap<Str, Leaf>) {
         if id == 0 {
             return;
         }
@@ -907,8 +914,12 @@ impl Log {
                         .as_deref()
                         .and_then(|t| path.strip_prefix(t))
                         .unwrap_or("");
+                    let at = match main {
+                        Some(main) => under_tree(main, rel),
+                        None => rel.to_string(),
+                    };
                     out.insert(
-                        Arc::from(format!("{prefix}{rel}{suffix}")),
+                        Arc::from(format!("{at}{suffix}")),
                         Leaf {
                             content: l.content,
                             source: Some(l.source.unwrap_or(path)),
@@ -917,6 +928,15 @@ impl Log {
                 }
             }
         }
+    }
+
+    /// Every path the log names: the files, directories and symlinks its
+    /// spawns read or wrote.
+    pub fn paths(&self) -> HashSet<Str> {
+        self.nodes
+            .keys()
+            .filter_map(|&id| self.node_path(id))
+            .collect()
     }
 
     fn node_path(&self, id: u32) -> Option<Str> {
@@ -1040,13 +1060,12 @@ fn spawn_kind(mnemonic: &str, args: &[Str], outputs: &[(Str, Content)]) -> Spawn
 /// main repository's, with the output tree's `bazel-out/<config>/bin/`
 /// prefix dropped.
 pub fn runfiles_path(exec: &str, main: &str, sibling_repository_layout: bool) -> String {
+    // `bazel-out/<config>/<root>/` goes, whatever the root (`bin`,
+    // `genfiles`, `testlogs`).
     let rest = match exec.strip_prefix("bazel-out/") {
-        Some(out) => match out.split_once('/') {
-            Some((_, after_config)) => after_config
-                .strip_prefix("bin/")
-                .or_else(|| after_config.strip_prefix("genfiles/"))
-                .unwrap_or(after_config),
-            None => out,
+        Some(out) => match out.splitn(3, '/').collect::<Vec<_>>()[..] {
+            [_, _, after_root] => after_root,
+            _ => out,
         },
         None => exec,
     };
@@ -1057,6 +1076,16 @@ pub fn runfiles_path(exec: &str, main: &str, sibling_repository_layout: bool) ->
         return sibling.to_string();
     }
     format!("{main}/{rest}")
+}
+
+/// Where a runfiles entry named `rel` relative to the workspace's
+/// directory `main` goes in the tree: `../repo/x` names another
+/// repository's `repo/x`.
+fn under_tree(main: &str, rel: &str) -> String {
+    match rel.strip_prefix("../") {
+        Some(other) => other.to_string(),
+        None => format!("{main}/{rel}"),
+    }
 }
 
 #[cfg(test)]
@@ -1352,6 +1381,55 @@ mod tests {
             "r/gen"
         );
         assert_eq!(runfiles_path("../r/f", "_main", true), "r/f");
+        assert_eq!(
+            runfiles_path("bazel-out/k8-fastbuild/testlogs/pkg/t/out", "_main", false),
+            "_main/pkg/t/out"
+        );
+    }
+
+    #[test]
+    fn a_runfiles_tree_is_laid_out_as_bazel_lays_it_out() {
+        let log = Log::from_entries([
+            invocation(),
+            file(1, "pkg/data.txt", "d"),
+            file(2, "bazel-out/k8-fastbuild/bin/external/r+/gen.py", "g"),
+            set(3, &[1, 2], &[]),
+            file(4, "pkg/alias_target.txt", "s"),
+            entry(
+                5,
+                exec_log_entry::Type::SymlinkEntrySet(exec_log_entry::SymlinkEntrySet {
+                    direct_entries: [
+                        ("pkg/alias".to_string(), 4),
+                        ("../other+/link".to_string(), 4),
+                    ]
+                    .into(),
+                    transitive_set_ids: vec![],
+                }),
+            ),
+            entry(
+                6,
+                exec_log_entry::Type::RunfilesTree(exec_log_entry::RunfilesTree {
+                    path: "bazel-out/k8-fastbuild/bin/pkg/t.runfiles".into(),
+                    input_set_id: 3,
+                    symlinks_id: 5,
+                    empty_files: vec!["pkg/__init__.py".into(), "../pip+/__init__.py".into()],
+                    ..Default::default()
+                }),
+            ),
+        ]);
+        let mut paths: Vec<String> = log.runfiles(6).into_keys().map(|k| k.to_string()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "_main/pkg/__init__.py",
+                "_main/pkg/alias",
+                "_main/pkg/data.txt",
+                "other+/link",
+                "pip+/__init__.py",
+                "r+/gen.py",
+            ]
+        );
     }
 
     #[test]

@@ -8,8 +8,7 @@ and `spawns`): this file turns its dicts into lines, so the tasks in
 A log argument is a file, or a run in the task history: its task ID, or
 enough of its start to name only it, as `aspect history list` shows it,
 with `#<n>` for its `n`th Bazel build (the last that kept a log by default).
-The history keeps every build's compact log already, so two `aspect build`
-runs can be compared with no setup.
+The history keeps the compact logs of each run's newest builds.
 """
 
 load("./text.axl", "format_int_comma", "pad_left", "pad_right", "pluralize")
@@ -42,7 +41,7 @@ def resolve_log(std, arg: str) -> struct:
     kept = []
     for build in record.get("bazel", []):
         folder = build.get("folder", "")
-        if not folder:
+        if not _is_build_folder(folder):
             continue
         path = record["dir"] + "/" + folder + "/" + _LOG_FILE
         if std.fs.exists(path):
@@ -58,11 +57,17 @@ def resolve_log(std, arg: str) -> struct:
         return struct(path = "", error = "%s: that run kept no execution log: it started no Bazel build, its files were pruned, or its Bazel was older than 7.4." % arg)
     return struct(path = kept[-1][1], error = "")
 
+def _is_build_folder(folder: str) -> bool:
+    """Whether `folder` is a build's own folder in its run's entry,
+    `bazel/<n>`, so a damaged record cannot point elsewhere."""
+    parts = folder.split("/")
+    return len(parts) == 2 and parts[0] == "bazel" and parts[1].isdigit()
+
 def _not_found(arg: str) -> struct:
     return struct(path = "", error = "%s: no such file, and no task run in the history has that ID (`aspect history list` lists them)." % arg)
 
 def _count(n: int, noun: str) -> str:
-    return pluralize(n, noun, "entries" if noun == "entry" else None)
+    return pluralize(n, noun, {"entry": "entries", "output directory": "output directories"}.get(noun))
 
 def _ms(ms: int) -> str:
     """A spawn's time, to the millisecond under a second, to a tenth under
@@ -111,8 +116,8 @@ def _path_lines(changes: list, label: str) -> list:
         line = "    " + pad_right(c["change"], 8) + " " + c["path"]
         if c.get("tool"):
             line += " (tool)"
-        if c.get("produced_by") == c["path"]:
-            # A runfiles tree, compared as a node of its own.
+        if _is_tree(c):
+            # Compared as a node of its own.
             lines.append(line + ": its runfiles tree changed")
             continue
         if c["change"] == "changed":
@@ -123,6 +128,9 @@ def _path_lines(changes: list, label: str) -> list:
     if len(changes) > _LIST_LIMIT:
         lines.append("    ... %s more (--output=json lists them)" % format_int_comma(len(changes) - _LIST_LIMIT))
     return lines
+
+def _is_tree(c: dict) -> bool:
+    return (c.get("old") or {}).get("kind") == "runfiles" or (c.get("new") or {}).get("kind") == "runfiles"
 
 def _tally(changes: list) -> str:
     n = {"added": 0, "removed": 0, "changed": 0}
@@ -148,13 +156,22 @@ _VERDICT_TITLES = {
     "changed": "",
     "nondeterministic": "NONDETERMINISTIC ",
     "flaky": "FLAKY ",
+    "expected": "",
     "added": "ONLY IN NEW ",
     "removed": "ONLY IN OLD ",
 }
 
 def change_lines(c: dict, folded: bool = False) -> list:
-    """One changed spawn, as a block of lines."""
+    """One changed spawn, runfiles tree or output directory, as a block of
+    lines."""
     title = _VERDICT_TITLES[c["verdict"]] + _mnemonic(c)
+    if c.get("kind") == "configuration":
+        a = c["attributes"][0]
+        lines = ["Output directory renamed by a configuration change: %s -> %s" % (a["old"], a["new"])]
+        inv = c.get("invalidates")
+        if inv:
+            lines.append("  " + _invalidated(inv))
+        return lines
     if c.get("label"):
         lines = ["%s %s" % (title, c["label"]), "  " + c["key"]]
     elif c.get("kind") == "runfiles":
@@ -185,8 +202,52 @@ def change_lines(c: dict, folded: bool = False) -> list:
         lines.append("  invalidated by: " + ", ".join(c["invalidated_by"][:3]) + (" and %d more" % (len(c["invalidated_by"]) - 3) if len(c["invalidated_by"]) > 3 else ""))
     inv = c.get("invalidates")
     if inv:
-        lines.append("  invalidated %s: %s" % (_count(inv["total"], "spawn"), _counts(inv["by_mnemonic"])))
+        lines.append("  " + _invalidated(inv))
     return lines
+
+def _invalidated(inv: dict) -> str:
+    parts = []
+    if inv["total"]:
+        parts.append("%s (%s)" % (_count(inv["total"], "spawn"), _counts(inv["by_mnemonic"])))
+    if inv.get("runfiles"):
+        parts.append(_count(inv["runfiles"], "runfiles tree"))
+    return "invalidated " + " and ".join(parts)
+
+def _signature(c: dict) -> str:
+    """What two causes share when they changed the same way, wherever."""
+    args = c.get("args")
+    middle = None
+    if args:
+        p, s = args["prefix"], args["suffix"]
+        middle = [args["old"][p:len(args["old"]) - s], args["new"][p:len(args["new"]) - s]]
+    return json.encode([
+        c["mnemonic"],
+        c["verdict"],
+        c.get("attributes", []),
+        c.get("env", []),
+        c.get("platform", []),
+        middle,
+        [[i["path"], i["change"], i.get("old"), i.get("new")] for i in c.get("inputs", [])],
+        [[o["path"], o["change"], o.get("old"), o.get("new")] for o in c.get("outputs", [])],
+        c.get("exit_code"),
+    ])
+
+def _grouped(causes: list) -> list:
+    """`causes` as `(first, others)`, the spawns that changed the same way
+    as `first` folded into it, in the order of their first."""
+    groups = {}
+    order = []
+    for c in causes:
+        if c["kind"] in ("runfiles", "configuration") or c["verdict"] in ("added", "removed"):
+            order.append(c["key"])
+            groups[c["key"]] = [c]
+            continue
+        sig = _signature(c)
+        if sig not in groups:
+            order.append(sig)
+            groups[sig] = []
+        groups[sig].append(c)
+    return [(groups[k][0], groups[k][1:]) for k in order]
 
 def diff_lines(d: dict, show: str) -> list:
     """`aspect execlog diff`'s text: a summary, then each cause; with `show`
@@ -198,22 +259,34 @@ def diff_lines(d: dict, show: str) -> list:
     for side in ("old", "new"):
         if d[side].get("error"):
             lines.append("warning: the %s log stopped early (%s); it is compared as far as it goes." % (side, d[side]["error"]))
+    for w in d.get("warnings", []):
+        lines.append("warning: " + w + ".")
     lines.append("%s in both logs: %s unchanged, %s changed." % (
         _count(s["compared"], "spawn"),
         format_int_comma(s["unchanged"]),
         format_int_comma(s["changed"]),
     ))
     if s["changed"]:
-        parts = ["%s that started a change" % _count(len([c for c in d["causes"] if c["verdict"] not in ("added", "removed")]), "cause")]
+        parts = []
+        if s["causes"]:
+            odd = []
+            if s["nondeterministic"]:
+                odd.append("%s nondeterministic" % format_int_comma(s["nondeterministic"]))
+            if s["flaky"]:
+                odd.append("%s flaky" % format_int_comma(s["flaky"]))
+            parts.append("%s started a change%s" % (format_int_comma(s["causes"]), " (%s)" % ", ".join(odd) if odd else ""))
         if s["invalidated"]:
             parts.append("%s only because something they read did" % format_int_comma(s["invalidated"]))
-        if s["nondeterministic"]:
-            parts.append("%s nondeterministic" % format_int_comma(s["nondeterministic"]))
-        if s["flaky"]:
-            parts.append("%s flaky" % format_int_comma(s["flaky"]))
         if s["expected"]:
-            parts.append("%s whose report alone changed" % pluralize(s["expected"], "test spawn"))
+            parts.append("%s only as a rerun of a test does" % format_int_comma(s["expected"]))
         lines.append("Of those changed: " + "; ".join(parts) + ".")
+    also = []
+    if s.get("configurations"):
+        also.append(_count(s["configurations"], "output directory") + " renamed by a configuration change")
+    if s.get("runfiles"):
+        also.append(_count(s["runfiles"], "runfiles tree") + " with other contents")
+    if also:
+        lines.append("Also: " + "; ".join(also) + ".")
     for side, name in (("only_old", "old"), ("only_new", "new")):
         one = d[side]
         if one["total"]:
@@ -222,11 +295,23 @@ def diff_lines(d: dict, show: str) -> list:
         causes = [c for c in d["causes"] if c["verdict"] in ("nondeterministic", "flaky")]
     else:
         causes = d["causes"]
-    for c in causes:
-        lines.append("")
-        lines.extend(change_lines(c))
     if show == "all":
-        for title, group in (("Changed only because something they read changed", d["invalidated"]), ("Test reports that alone changed (expected: they carry timings)", d["expected"])):
+        for c in causes:
+            lines.append("")
+            lines.extend(change_lines(c))
+    else:
+        for c, same in _grouped(causes):
+            lines.append("")
+            lines.extend(change_lines(c))
+            if same:
+                keys = [o["key"] for o in same]
+                lines.append("  and %s the same way: %s%s" % (
+                    _count(len(same), "more spawn"),
+                    ", ".join(keys[:3]),
+                    ", ... (--show=all lists each)" if len(keys) > 3 else "",
+                ))
+    if show == "all":
+        for title, group in (("Changed only because something they read changed", d["invalidated"]), ("Tests that differ only as a rerun does (their outputs and reports carry timings)", d["expected"])):
             if group:
                 lines.append("")
                 lines.append(title + ":")
@@ -243,7 +328,7 @@ def diff_lines(d: dict, show: str) -> list:
     if not causes and not (show == "all" and (d["invalidated"] or d["expected"])):
         if show == "nondeterministic":
             lines.append("No nondeterministic or flaky spawns.")
-        elif not s["changed"] and not d["only_old"]["total"] and not d["only_new"]["total"]:
+        elif not s["changed"] and not s.get("runfiles") and not d["only_old"]["total"] and not d["only_new"]["total"]:
             lines.append("The two logs record the same spawns, with the same action keys and outputs.")
     return lines
 
@@ -251,9 +336,9 @@ def fails(d: dict, fail_on: str) -> bool:
     """Whether `aspect execlog diff --fail-on=<fail_on>` exits 1 for `d`."""
     s = d["summary"]
     if fail_on == "changes":
-        return s["changed"] > s["expected"] or s["only_old"] > 0 or s["only_new"] > 0
+        return s["causes"] + s["invalidated"] + s["only_old"] + s["only_new"] > 0
     if fail_on == "nondeterminism":
-        return s["nondeterministic"] > 0 or s["flaky"] > 0
+        return s["nondeterministic"] + s["flaky"] > 0
     return False
 
 def _groups(title: str, groups: list) -> list:
