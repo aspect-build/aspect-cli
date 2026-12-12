@@ -1,0 +1,285 @@
+"""Unit tests for runset declarations (`runset.axl`), their start order
+(`runset_start.axl`) and the parts of `readiness.axl` that need no server."""
+
+load("@aspect//runset.axl", "RunTrait", "command_ready", "http_ready", "is_runset_name", "run_command", "run_target", "runset", "tcp_ready")
+load("./readiness.axl", "readiness")
+load("./runset_start.axl", "runset_start")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _fails(label, fn, want):
+    err, _ = catch(fn)
+    if err == None:
+        fail("%s: no error, want one containing %r" % (label, want))
+    if want not in err.message:
+        fail("%s: got %r, want one containing %r" % (label, err.message, want))
+
+def _clock():
+    """A clock the test moves by hand: `now()` and `tick(seconds)`."""
+    now = [0.0]
+
+    def tick(seconds):
+        now[0] += seconds
+
+    return struct(now = lambda: now[0], tick = tick)
+
+def _checks(results):
+    """A `check` for `advance` answering from `results`, by member name, each
+    a list of `(ok, detail)` taken in order; records the members it checked."""
+    calls = []
+
+    def check(member):
+        calls.append(member.name)
+        return results[member.name].pop(0)
+
+    return struct(check = check, calls = calls)
+
+def _kinds(events):
+    return [(e.kind, e.member) for e in events]
+
+def _no_checks(member):
+    fail("unexpected check of %s" % member.name)
+
+def _test_declarations(_ctx):
+    dev = runset(
+        run_command("db", ["docker", "run", "postgres"], ready = tcp_ready(5432)),
+        run_target("//api:migrate", after = ["db"], once = True),
+        run_target("//api:server", name = "api", args = ["--port=8081"], env = {"A": "1"}, after = ["//api:migrate"], ready = http_ready("http://localhost:8081/healthz")),
+    )
+    _eq("member names", [m.name for m in dev.members], ["db", "//api:migrate", "api"])
+    _eq("a target member's label", dev.members[2].target, "//api:server")
+    _eq("its args", dev.members[2].args, ["--port=8081"])
+    _eq("its env", dev.members[2].env, {"A": "1"})
+    _eq("a command member has no target", dev.members[0].target, "")
+    _eq("the tcp check's defaults", (dev.members[0].ready.host, dev.members[0].ready.interval_ms, dev.members[0].ready.timeout_ms), ("localhost", 200, 60000))
+    _eq("a check command", command_ready(["true"]).command, ["true"])
+
+def _test_declaration_errors(_ctx):
+    _fails("no members", lambda: runset(), "no members")
+    _fails("duplicate names", lambda: runset(run_target("//a"), run_target("//a")), "two members are named //a")
+    _fails("an unknown after", lambda: runset(run_target("//a", after = ["db"])), "//a waits for db, which is not a member")
+    _fails("a cycle", lambda: runset(run_target("//a", after = ["//b"]), run_target("//b", after = ["//a"]), run_target("//c")), "//a, //b wait for one another in a cycle")
+    _fails("waiting on itself", lambda: run_target("//a", after = ["//a"]), "lists itself")
+    _fails("once with ready", lambda: run_target("//a", once = True, ready = tcp_ready(1)), "takes no `ready` check")
+    _fails("an empty command", lambda: run_command("x", []), "the command is empty")
+    _fails("a bad port", lambda: tcp_ready(70000), "is not a TCP port")
+    _fails("an https url", lambda: http_ready("https://x"), "is not an http:// URL")
+    _fails("an url without a host", lambda: http_ready("http://"), "is not an http:// URL with a host")
+    _fails("an interval past the timeout", lambda: tcp_ready(1, interval_ms = 2000, timeout_ms = 1000), "interval_ms (2000) is longer than timeout_ms (1000)")
+    _fails("a zero interval", lambda: tcp_ready(1, interval_ms = 0), "must be positive")
+    _fails("an empty check command", lambda: command_ready([]), "the command is empty")
+
+def _test_runset_names(_ctx):
+    _eq("a word", is_runset_name("dev-stack_2"), True)
+    _eq("empty", is_runset_name(""), False)
+    _eq("a label", is_runset_name("//dev"), False)
+    _eq("a relative label", is_runset_name(":dev"), False)
+    _eq("a path", is_runset_name("app/dev"), False)
+
+def _test_trait_default(ctx):
+    _eq("no runsets by default", ctx.traits[RunTrait].runsets, {})
+
+def _test_starts_in_order(_ctx):
+    """A member starts once everything it lists is ready: one without a
+    check at once, a `once` member when it exits 0, a checked one when its
+    check passes."""
+    clock = _clock()
+    start = runset_start.new(runset(
+        run_command("db", ["db"], ready = tcp_ready(5432)),
+        run_target("//m", after = ["db"], once = True),
+        run_target("//api", after = ["//m"]),
+        run_target("//web", after = ["//api"]),
+        run_command("tail", ["tail"]),
+    ).members, clock.now)
+    checks = _checks({"db": [(False, "refused"), (True, "")]})
+
+    _eq("the free members start", _kinds(start.advance(checks.check)), [("start", "db"), ("start", "tail")])
+    start.started("db")
+    start.started("tail")
+    _eq("db's check fails quietly within expected_start_ms", _kinds(start.advance(checks.check)), [("waiting", "db")])
+    _eq("not checked again before the interval", _kinds(start.advance(checks.check)), [])
+    clock.tick(0.2)
+    _eq("db is ready and the migration starts", _kinds(start.advance(checks.check)), [("ready", "db"), ("start", "//m")])
+    _eq("db checked twice", checks.calls, ["db", "db"])
+    start.started("//m")
+    _eq("nothing while the migration runs", _kinds(start.advance(_no_checks)), [])
+    _eq("its exit 0 makes it ready", _kinds(start.exited("//m", 0)), [("ready", "//m")])
+    _eq("then the api starts", _kinds(start.advance(_no_checks)), [("start", "//api")])
+    start.started("//api")
+    _eq("the api, unchecked, is ready at once and the web starts", _kinds(start.advance(_no_checks)), [("start", "//web")])
+    start.started("//web")
+    _eq("nothing is left to start", _kinds(start.advance(_no_checks)), [])
+
+def _test_expected_start_quiets_failed_checks(_ctx):
+    clock = _clock()
+    start = runset_start.new([run_command("db", ["db"], ready = tcp_ready(1, expected_start_ms = 1000))], clock.now)
+    start.advance(_no_checks)
+    start.started("db")
+    checks = _checks({"db": [(False, "refused"), (False, "refused")]})
+    _eq("quiet before expected_start_ms", _kinds(start.advance(checks.check)), [])
+    clock.tick(1.0)
+    _eq("reported after it", [(e.kind, e.detail) for e in start.advance(checks.check)], [("waiting", "refused")])
+
+def _test_waiting_is_reported_once_per_reason(_ctx):
+    clock = _clock()
+    start = runset_start.new([run_command("db", ["db"], ready = tcp_ready(1, expected_start_ms = 0))], clock.now)
+    start.advance(_no_checks)
+    start.started("db")
+    checks = _checks({"db": [(False, "refused"), (False, "refused"), (False, "reset"), (False, "reset")]})
+    details = []
+    for _ in range(4):
+        clock.tick(0.2)
+        details.extend([e.detail for e in start.advance(checks.check) if e.kind == "waiting"])
+    _eq("one line per reason", details, ["refused", "reset"])
+
+def _test_check_times_out(_ctx):
+    clock = _clock()
+    start = runset_start.new([
+        run_command("db", ["db"], ready = tcp_ready(1, timeout_ms = 1000)),
+        run_target("//api", after = ["db"]),
+    ], clock.now)
+    start.advance(_no_checks)
+    start.started("db")
+    clock.tick(1.0)
+    events = start.advance(_checks({"db": [(False, "refused")]}).check)
+    _eq("the timeout fails db", [(e.kind, e.member, e.detail) for e in events], [("failed", "db", "not ready after 1000ms: refused")])
+    _eq("and holds the api back", start.released("//api"), False)
+
+def _test_watch_keeps_checking_after_a_timeout(_ctx):
+    """Under --watch a timed-out check is reported once and keeps running,
+    so a member that is slow to start still releases what waits for it."""
+    clock = _clock()
+    start = runset_start.new([
+        run_command("db", ["db"], ready = tcp_ready(1, timeout_ms = 1000)),
+        run_target("//api", after = ["db"]),
+    ], clock.now, watching = True)
+    start.advance(_no_checks)
+    start.started("db")
+    clock.tick(1.0)
+    checks = _checks({"db": [(False, "refused"), (False, "refused"), (True, "")]})
+    _eq("the timeout is reported", [(e.kind, e.detail) for e in start.advance(checks.check)], [("waiting", "not ready after 1000ms, still checking: refused")])
+    clock.tick(0.2)
+    _eq("once", _kinds(start.advance(checks.check)), [])
+    clock.tick(0.2)
+    _eq("then db is ready and the api starts", _kinds(start.advance(checks.check)), [("ready", "db"), ("start", "//api")])
+
+def _test_exits_before_ready(_ctx):
+    clock = _clock()
+    start = runset_start.new([
+        run_command("db", ["db"], ready = tcp_ready(1)),
+        run_target("//m", once = True),
+        run_target("//api"),
+    ], clock.now)
+    start.advance(_no_checks)
+    for name in ["db", "//m", "//api"]:
+        start.started(name)
+    _eq("a checked member that exits 0 first failed", [(e.kind, e.detail, e.code) for e in start.exited("db", 0)], [("failed", "exited with code 0 before it was ready", 0)])
+    _eq("a once member that exits non-zero failed", [(e.kind, e.detail, e.code) for e in start.exited("//m", 2)], [("failed", "exited with code 2", 2)])
+    _eq("an exit after ready says nothing", start.exited("//api", 1), [])
+
+def _test_restart_checks_again_until_ready(_ctx):
+    """Under --watch a member that failed starts again and is checked again;
+    one already ready stays ready."""
+    clock = _clock()
+    start = runset_start.new([
+        run_target("//api", ready = tcp_ready(1)),
+        run_target("//web", after = ["//api"]),
+    ], clock.now)
+    start.advance(_no_checks)
+    start.started("//api")
+    start.exited("//api", 1)
+    _eq("the failed member holds the web back", start.released("//web"), False)
+    start.started("//api")
+    _eq("its restart is checked and releases the web", _kinds(start.advance(_checks({"//api": [(True, "")]}).check)), [("ready", "//api"), ("start", "//web")])
+    start.started("//api")
+    _eq("a restart once ready is not checked", _kinds(start.advance(_no_checks)), [])
+    _eq("and its exit says nothing", start.exited("//api", 1), [])
+
+def _test_http_target(_ctx):
+    _eq("host, port and path", readiness.http_target("http://localhost:8081/healthz?x=1"), ("localhost:8081", "localhost:8081", "/healthz?x=1"))
+    _eq("the default port and path", readiness.http_target("http://example.test"), ("example.test:80", "example.test", "/"))
+    _eq("an IPv6 host", readiness.http_target("http://[::1]:9000/up"), ("[::1]:9000", "[::1]:9000", "/up"))
+    _eq("an IPv6 host on port 80", readiness.http_target("http://[::1]/"), ("[::1]:80", "[::1]", "/"))
+    _eq("a query without a path", readiness.http_target("http://h:8080?x=1"), ("h:8080", "h:8080", "/?x=1"))
+    _eq("userinfo and a fragment", readiness.http_target("http://u:p@h/a#frag"), ("h:80", "h", "/a"))
+    _eq("no host", readiness.http_target("http://"), None)
+    _eq("an empty port", readiness.http_target("http://h:/"), None)
+    _eq("a port that is not a number", readiness.http_target("http://h:x/"), None)
+    _eq("port 0", readiness.http_target("http://h:0/"), None)
+    _eq("a port past 65535", readiness.http_target("http://h:65536/"), None)
+
+def _test_status_code(_ctx):
+    _eq("200", readiness.status_code(bytes("HTTP/1.1 200 OK\r\n")), 200)
+    _eq("503", readiness.status_code(bytes("HTTP/1.0 503 Service Unavailable")), 503)
+    _eq("not HTTP", readiness.status_code(bytes("SSH-2.0-OpenSSH")), None)
+    _eq("too short", readiness.status_code(bytes("HTTP/1.1 2")), None)
+
+def _test_command_check(ctx):
+    _eq("a command that exits 0", readiness.probe(ctx, command_ready(["true"]), "/"), (True, ""))
+    ok, detail = readiness.probe(ctx, command_ready(["false"]), "/")
+    _eq("a command that exits 1", (ok, detail), (False, "`false` exited with code 1"))
+    ok, detail = readiness.probe(ctx, command_ready(["sleep", "5"], interval_ms = 100, timeout_ms = 100), "/")
+    _eq("a command that runs too long", (ok, detail), (False, "`sleep 5` ran longer than 100ms"))
+
+def _test_program(ctx):
+    _eq("a name on PATH", readiness.program(ctx.std, "sh", "/") != None, True)
+    _eq("a name not on PATH", readiness.program(ctx.std, "no-such-program-for-aspect-run", "/"), None)
+    _eq("a path relative to the root", readiness.program(ctx.std, "bin/sh", "/"), "/bin/sh")
+    _eq("a missing absolute path", readiness.program(ctx.std, "/no/such/program", "/"), None)
+    _eq("a directory", readiness.program(ctx.std, "/bin", "/"), None)
+    plain = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/plain"
+    ctx.std.fs.write(plain, "not a program")
+    _eq("a file without the execute bit", readiness.program(ctx.std, plain, "/"), None)
+    ok, detail = readiness.probe(ctx, command_ready(["no-such-program-for-aspect-run"]), "/")
+    _eq("a check whose program is missing", (ok, detail), (False, "`no-such-program-for-aspect-run` is not an executable on PATH"))
+    bad = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/bad.sh"
+    ctx.std.fs.write(bad, "#!/no/such/interpreter\n")
+    ctx.std.process.command("chmod").args(["+x", bad]).spawn().wait()
+    ok, detail = readiness.probe(ctx, command_ready([bad]), "/")
+    _eq("a check that cannot start fails", ok, False)
+    _eq("and says why", detail.startswith("`%s` could not start: " % bad), True)
+    _eq("with a hint", detail.endswith("; if it is a script, check its `#!` line"), True)
+    _eq("naming the OS error alone", detail.count(bad), 1)
+
+def _test_tcp_check(ctx):
+    listener = ctx.std.net.tcp.listen("127.0.0.1:0")
+    port = int(listener.local_addr().rpartition(":")[2])
+    _eq("a listening port", readiness.probe(ctx, tcp_ready(port, host = "127.0.0.1"), "/"), (True, ""))
+    listener.close()
+    ok, _ = readiness.probe(ctx, tcp_ready(port, host = "127.0.0.1"), "/")
+    _eq("a closed port", ok, False)
+
+_UNIT_TESTS = [
+    _test_declarations,
+    _test_declaration_errors,
+    _test_runset_names,
+    _test_trait_default,
+    _test_starts_in_order,
+    _test_expected_start_quiets_failed_checks,
+    _test_waiting_is_reported_once_per_reason,
+    _test_check_times_out,
+    _test_watch_keeps_checking_after_a_timeout,
+    _test_exits_before_ready,
+    _test_restart_checks_again_until_ready,
+    _test_http_target,
+    _test_status_code,
+    _test_command_check,
+    _test_program,
+    _test_tcp_check,
+]
+
+def _test_impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("runset_test.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+runset_tests = task(
+    summary = "Run the runset AXL unit tests.",
+    kind = "test-runset",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

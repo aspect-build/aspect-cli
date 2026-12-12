@@ -506,7 +506,8 @@ def _test_cancelled_run_closes_protocol_and_stops_child(ctx):
 
 def _test_run_supervises_several_children(ctx):
     """One loop polls every supervisor's child, names an exit by the
-    supervisor's index, and stops every child when the watch ends."""
+    supervisor's index, ticks after the polls, and stops every child when
+    the watch ends."""
     first, first_spawner, _ = _supervisor(ctx, [[]])
     second, second_spawner, _ = _supervisor(ctx, [[]])
     first.restart()
@@ -517,6 +518,7 @@ def _test_run_supervises_several_children(ctx):
     ws = struct(cancellation = token, try_pop = lambda: batches.pop(0) if batches else None)
     exits = []
     stops = []
+    ticks = []
 
     _eq("run returns 0", watch_supervisor.run(
         ws,
@@ -524,9 +526,11 @@ def _test_run_supervises_several_children(ctx):
         lambda batch: token.cancel(),
         on_exit = lambda index, status: exits.append((index, status.code)),
         on_stop = lambda: stops.append(True),
+        on_tick = lambda: ticks.append(len(exits)),
         tick_ms = 1,
     ), 0)
     _eq("the exit is named by its supervisor", exits, [(1, 3)])
+    _eq("one tick, after the polls, before the cancelled one", ticks, [1])
     _eq("on_stop heard once", stops, [True])
     _eq("the running child is stopped", first_spawner.children[0].state["kill_count"], 1)
     _eq("the exited child's group is stopped too", second_spawner.children[0].state["kill_count"], 1)

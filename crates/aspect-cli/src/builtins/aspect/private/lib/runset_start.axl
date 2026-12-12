@@ -1,0 +1,122 @@
+"""The start order of a runset's members: which member may start, and when
+each is ready (see `@aspect//runset.axl`).
+
+The scheduler starts nothing itself. The caller starts the members it hands
+back, says when each started and exited, and runs `advance` every tick with
+a function that runs a member's `ready` check. That keeps it the same with
+and without `--watch`, and testable with a fake clock and fake checks."""
+
+_WAITING = "waiting"
+_RELEASED = "released"
+_STARTING = "starting"
+_READY = "ready"
+_FAILED = "failed"
+
+StartEvent = record(
+    # `start`: the member may start now. `ready`: it became ready.
+    # `waiting`: a `ready` check failed once `expected_start_ms` had passed,
+    # for a reason other than the last one reported, or, under `--watch`,
+    # timed out, with `detail` saying how. `failed`: it can no longer become
+    # ready, with `detail` saying why and `code` its exit code when it
+    # exited.
+    kind = field(str),
+    member = field(str),
+    detail = field(str, default = ""),
+    code = field(int | None, default = None),
+)
+
+def _new(members: list, clock, watching = False) -> struct:
+    """A scheduler for `members` (`RunsetMember`s, their `after` lists
+    already checked by `runset()`), timed by `clock`, which returns seconds.
+
+    A member is released once every member its `after` lists is ready, and
+    is starting from its `started` call. It is ready at once if it has no
+    `ready` check and is not `once`; a `once` member when it exits 0; another
+    when its `ready` check passes. It fails when it exits before it is ready
+    (a `once` member with a code other than 0), or when its check has not
+    passed `timeout_ms` after it started. With `watching` (under `--watch`)
+    a timeout is reported once, as a `waiting` event, and the member stays
+    starting, its check still running, since nothing would restart a member
+    a rebuild leaves alone. A member that starts again (under `--watch`,
+    after a rebuild) is checked again unless it is already ready; once
+    ready, a member stays ready, so that what waited for it keeps
+    running."""
+    by_name = {m.name: m for m in members}
+    state = {
+        m.name: {"phase": _WAITING, "started_at": 0.0, "next_check": 0.0, "timed_out": False, "reported": None}
+        for m in members
+    }
+
+    def started(name: str) -> None:
+        s = state[name]
+        if s["phase"] == _READY:
+            return
+        m = by_name[name]
+        s["started_at"] = clock()
+        s["next_check"] = s["started_at"]
+        s["timed_out"] = False
+        s["reported"] = None
+        s["phase"] = _READY if m.ready == None and not m.once else _STARTING
+
+    def exited(name: str, code: int) -> list:
+        """Note that `name` exited with `code`; the events that follows."""
+        s = state[name]
+        if s["phase"] != _STARTING:
+            return []
+        if by_name[name].once and code == 0:
+            s["phase"] = _READY
+            return [StartEvent(kind = "ready", member = name)]
+        s["phase"] = _FAILED
+        detail = "exited with code %d" % code if by_name[name].once else "exited with code %d before it was ready" % code
+        return [StartEvent(kind = "failed", member = name, detail = detail, code = code)]
+
+    def advance(check) -> list:
+        """Run the `ready` checks that are due through `check(member)`, which
+        returns `(ok, detail)`, and release the members whose `after`
+        members are all ready. Returns what happened, in order."""
+        events = []
+        now = clock()
+        for m in members:
+            s = state[m.name]
+            if s["phase"] != _STARTING or m.ready == None or now < s["next_check"]:
+                continue
+            ok, detail = check(m)
+            now = clock()
+            s["next_check"] = now + m.ready.interval_ms / 1000.0
+            elapsed_ms = (now - s["started_at"]) * 1000
+            if ok:
+                s["phase"] = _READY
+                events.append(StartEvent(kind = "ready", member = m.name))
+            elif elapsed_ms >= m.ready.timeout_ms and watching:
+                if not s["timed_out"]:
+                    s["timed_out"] = True
+                    events.append(StartEvent(kind = "waiting", member = m.name, detail = "not ready after %dms, still checking: %s" % (m.ready.timeout_ms, detail)))
+            elif elapsed_ms >= m.ready.timeout_ms:
+                s["phase"] = _FAILED
+                events.append(StartEvent(kind = "failed", member = m.name, detail = "not ready after %dms: %s" % (m.ready.timeout_ms, detail)))
+            elif elapsed_ms >= m.ready.expected_start_ms and detail != s["reported"]:
+                # Once per reason, so that a check five times a second does
+                # not print a line each time where output is not a terminal.
+                s["reported"] = detail
+                events.append(StartEvent(kind = "waiting", member = m.name, detail = detail))
+        for m in members:
+            s = state[m.name]
+            if s["phase"] == _WAITING and all([state[name]["phase"] == _READY for name in m.after]):
+                s["phase"] = _RELEASED
+                events.append(StartEvent(kind = "start", member = m.name))
+        return events
+
+    def released(name: str) -> bool:
+        """Whether `name` may start: it was handed back by `advance` once."""
+        return state[name]["phase"] != _WAITING
+
+    return struct(
+        advance = advance,
+        exited = exited,
+        released = released,
+        started = started,
+    )
+
+runset_start = namespace(
+    new = _new,
+)

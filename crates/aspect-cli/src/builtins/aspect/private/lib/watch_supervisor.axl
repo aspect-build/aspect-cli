@@ -344,11 +344,12 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
         stop = stop,
     )
 
-def _run(ws, supervisors: list, on_batch, on_exit = None, on_stop = None, tick_ms = 100) -> int:
+def _run(ws, supervisors: list, on_batch, on_exit = None, on_stop = None, on_tick = None, tick_ms = 100) -> int:
     """Poll each of `supervisors`' children and hand each settled batch from
     `ws` to `on_batch` until `ws.cancellation` is cancelled, then stop every
     child and return 0. `on_exit(index, status)` hears of a child that exited
-    on its own, by its supervisor's index in `supervisors`."""
+    on its own, by its supervisor's index in `supervisors`; `on_tick()` runs
+    every tick, after the polls and before the batch."""
     for _tick in sleep_iter(tick_ms):
         if ws.cancellation.cancelled:
             if on_stop != None:
@@ -360,6 +361,8 @@ def _run(ws, supervisors: list, on_batch, on_exit = None, on_stop = None, tick_m
             status = supervisors[index].poll()
             if status != None and on_exit != None:
                 on_exit(index, status)
+        if on_tick != None:
+            on_tick()
         batch = ws.try_pop()
         if batch != None:
             on_batch(batch)

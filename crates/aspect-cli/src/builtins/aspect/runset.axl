@@ -1,0 +1,178 @@
+"""Runsets: named sets of Bazel targets and commands that `aspect run <name>`
+starts together, in the order their `after` lists give, each waiting until
+what it lists is ready.
+
+Declare them in `config.axl` on `RunTrait`:
+
+    load("@aspect//runset.axl", "RunTrait", "http_ready", "run_command", "run_target", "runset", "tcp_ready")
+
+    def config(ctx: ConfigContext):
+        ctx.traits[RunTrait].runsets["dev"] = runset(
+            run_command("db", ["docker", "run", "--rm", "-p", "5432:5432", "postgres:17"], ready = tcp_ready(5432)),
+            run_target("//api:migrate", after = ["db"], once = True),
+            run_target("//api:server", args = ["--port=8081"], after = ["//api:migrate"], ready = http_ready("http://localhost:8081/healthz")),
+            run_target("//web:dev", after = ["//api:server"]),
+        )
+
+`aspect run dev` then builds every target member in one build and starts
+the members: those with nothing in `after` at once, the others as soon as
+every member they list is ready. A member is ready once it has started,
+once its `ready` check passes when it has one, or, for a `once` member,
+once it has exited 0. Members run side by side, each leading its own process
+group with stdin on `/dev/null`, writing to the terminal. Without `--watch`
+the run ends once every member has exited; the first to exit non-zero, to
+exit before it is ready, or whose `ready` check times out stops the rest.
+Under `--watch` the target members rebuild together and each restarts only
+when a rebuild changed what it runs, as `aspect run //a //b --watch` does. A
+member that has been ready is not waited for again when it restarts, and
+the members that listed it keep running. A `ready` check that times out is
+reported and keeps running while its member does; a member that exits
+before it is ready is checked again when a rebuild restarts it. Command
+members start once and run until the watch ends.
+
+A runset's name is what `aspect run` takes in place of a target, so it is a
+single word: letters, digits, `-` and `_`. A relative target with the same
+name stays reachable as `:<name>`.
+"""
+
+load("./private/lib/readiness.axl", "readiness")
+
+ReadyCheck = record(
+    # "tcp", "http" or "command".
+    kind = field(str),
+    host = field(str, default = ""),
+    port = field(int, default = 0),
+    url = field(str, default = ""),
+    command = field(list[str], default = []),
+    interval_ms = field(int, default = 200),
+    timeout_ms = field(int, default = 60000),
+    expected_start_ms = field(int, default = 0),
+)
+
+RunsetMember = record(
+    name = field(str),
+    target = field(str, default = ""),
+    command = field(list[str], default = []),
+    args = field(list[str], default = []),
+    env = field(dict[str, str], default = {}),
+    after = field(list[str], default = []),
+    ready = field(ReadyCheck | None, default = None),
+    once = field(bool, default = False),
+)
+
+Runset = record(
+    members = field(list[RunsetMember]),
+)
+
+# A trait field rather than a task argument: a runset is a structure of
+# records, which command-line arguments cannot carry, and `aspect run` reads
+# it when it starts, as `BazelTrait`'s flags are read.
+RunTrait = trait(
+    runsets = attr(dict[str, Runset], default = {}, description = "The runsets `aspect run <name>` starts, by name: a single word of letters, digits, `-` and `_`. Build each with `runset(...)` from `@aspect//runset.axl`"),
+)
+
+def _timing(what: str, interval_ms: int, timeout_ms: int, expected_start_ms: int) -> None:
+    if interval_ms <= 0 or timeout_ms <= 0 or expected_start_ms < 0:
+        fail("%s: interval_ms and timeout_ms must be positive, and expected_start_ms not negative" % what)
+    if interval_ms > timeout_ms:
+        fail("%s: interval_ms (%d) is longer than timeout_ms (%d)" % (what, interval_ms, timeout_ms))
+
+def tcp_ready(port: int, host: str = "localhost", interval_ms: int = 200, timeout_ms: int = 60000, expected_start_ms: int = 0) -> ReadyCheck:
+    """Ready once a TCP connection to `host:port` succeeds.
+
+    Every check, here and in `http_ready` and `command_ready`, runs each
+    `interval_ms` from the member's start, gives up after `timeout_ms`, and
+    reports a failed check only once `expected_start_ms` have passed, so a
+    member that takes a while to start does not fill the console."""
+    if port <= 0 or port > 65535:
+        fail("tcp_ready: port %d is not a TCP port" % port)
+    _timing("tcp_ready", interval_ms, timeout_ms, expected_start_ms)
+    return ReadyCheck(kind = "tcp", host = host, port = port, interval_ms = interval_ms, timeout_ms = timeout_ms, expected_start_ms = expected_start_ms)
+
+def http_ready(url: str, interval_ms: int = 200, timeout_ms: int = 60000, expected_start_ms: int = 0) -> ReadyCheck:
+    """Ready once a GET of `url`, an `http://` URL, answers 200, as
+    rules_itest's `http_health_check_address` does."""
+    if not url.startswith("http://") or readiness.http_target(url) == None:
+        fail("http_ready: %r is not an http:// URL with a host" % url)
+    _timing("http_ready", interval_ms, timeout_ms, expected_start_ms)
+    return ReadyCheck(kind = "http", url = url, interval_ms = interval_ms, timeout_ms = timeout_ms, expected_start_ms = expected_start_ms)
+
+def command_ready(command: list[str], interval_ms: int = 200, timeout_ms: int = 60000, expected_start_ms: int = 0) -> ReadyCheck:
+    """Ready once `command`, run from the workspace root, exits 0. Its first
+    word is a path, relative to the workspace root unless absolute, or a
+    name looked up on `PATH`. Each run gets at most `timeout_ms`. A
+    command that cannot start (a bad `#!` line) fails that run of the
+    check, as a non-zero exit does."""
+    if not command:
+        fail("command_ready: the command is empty")
+    _timing("command_ready", interval_ms, timeout_ms, expected_start_ms)
+    return ReadyCheck(kind = "command", command = list(command), interval_ms = interval_ms, timeout_ms = timeout_ms, expected_start_ms = expected_start_ms)
+
+def _member(what: str, name: str, after: list[str], ready: ReadyCheck | None, once: bool) -> None:
+    if not name:
+        fail("%s: the name is empty" % what)
+    if once and ready != None:
+        fail("%s %s: a `once` member is ready when it exits 0, so it takes no `ready` check" % (what, name))
+    if name in after:
+        fail("%s %s lists itself in `after`" % (what, name))
+
+def run_target(label: str, name: str = "", args: list[str] = [], env: dict[str, str] = {}, after: list[str] = [], ready: ReadyCheck | None = None, once: bool = False) -> RunsetMember:
+    """A Bazel target, built with the runset's other targets and run as
+    `aspect run` runs one: its rule's `args` ahead of `args`, its rule's
+    environment with `env` over it. `name`, the label unless given, is what
+    other members' `after` lists name it by. With `once`, the target runs to
+    completion, as a migration does: it is ready when it exits 0."""
+    if not label:
+        fail("run_target: the label is empty")
+    name = name or label
+    _member("run_target", name, after, ready, once)
+    return RunsetMember(name = name, target = label, args = list(args), env = dict(env), after = list(after), ready = ready, once = once)
+
+def run_command(name: str, command: list[str], env: dict[str, str] = {}, after: list[str] = [], ready: ReadyCheck | None = None, once: bool = False) -> RunsetMember:
+    """A command outside Bazel, such as `docker`, run from the workspace root
+    with `env` over the CLI's environment. Its first word is a path,
+    relative to the workspace root unless absolute, or a name looked up on
+    `PATH`; `aspect run` refuses a runset whose command it cannot find or
+    cannot execute. It is not rebuilt or restarted under `--watch`. A
+    container should run attached and with `--rm`, so that stopping the
+    runset stops and removes it. With `once`, the command runs to
+    completion: it is ready when it exits 0."""
+    if not command:
+        fail("run_command %s: the command is empty" % name)
+    _member("run_command", name, after, ready, once)
+    return RunsetMember(name = name, command = list(command), env = dict(env), after = list(after), ready = ready, once = once)
+
+def runset(*members) -> Runset:
+    """A runset of `members` (see `run_target` and `run_command`). The names
+    must be unique, and every name in an `after` list must be a member's,
+    without a cycle."""
+    if not members:
+        fail("runset: no members")
+    names = {}
+    for m in members:
+        if m.name in names:
+            fail("runset: two members are named %s; give one a `name`" % m.name)
+        names[m.name] = m
+    for m in members:
+        for name in m.after:
+            if name not in names:
+                fail("runset: %s waits for %s, which is not a member" % (m.name, name))
+
+    # Each pass marks the members whose `after` members are all marked; a
+    # pass that marks none leaves only members on a cycle.
+    ordered = {}
+    for _ in range(len(members)):
+        for m in members:
+            if m.name not in ordered and all([name in ordered for name in m.after]):
+                ordered[m.name] = True
+    cycle = [m.name for m in members if m.name not in ordered]
+    if cycle:
+        fail("runset: %s wait for one another in a cycle" % ", ".join(cycle))
+    return Runset(members = list(members))
+
+_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+
+def is_runset_name(name: str) -> bool:
+    """Whether `name` has the form of a runset name: a single word of
+    letters, digits, `-` and `_`."""
+    return name != "" and all([c in _NAME_CHARS for c in name.elems()])
