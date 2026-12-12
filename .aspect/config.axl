@@ -16,7 +16,7 @@ load("@aspect//feature/failure_replay_test.axl", "failure_replay_tests")
 load("@aspect//feature/github_status_checks.axl", "GithubStatusChecks")
 load("@aspect//format.axl", "format")
 load("@aspect//gc_test.axl", "gc_tests")
-load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "render_bes_url")
+load("@aspect//helpers.axl", "aspect_web_ui_url", "ci_var_marks_ci", "detect_build_url", "detect_ci_host", "render_bes_url")
 load("@aspect//history_test.axl", "history_tests")
 load("@aspect//output_bases_test.axl", "output_bases_tests")
 load("@aspect//private/feature/buildkite_annotations_test.axl", "bk_annotation_snapshot_tests", "bk_annotation_template_tests")
@@ -858,7 +858,7 @@ def config(ctx: ConfigContext):
     # On CI, run with `--config=ci` (see .bazelrc) — notably `--keep_going`, so a
     # failed build action surfaces every failing target/test in one run instead
     # of aborting the test phase before any test executes.
-    if bool(ctx.std.env.var("CI")):
+    if ci_var_marks_ci(ctx.std.env):
         ctx.traits[BazelTrait].extra_flags.extend([
             "--config=ci",
         ])

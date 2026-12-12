@@ -102,10 +102,10 @@ When the wrapper forwards **straight to bazel** (e.g. `bazel info`, `bazel query
 
 Env vars:
 
-- `ASPECT_WRAPPER_TRACE=1` — print the trace on every exec, including bazel forwarding. Also forces the line on even when stderr is not a TTY (useful for piping debug output to a file).
+- `ASPECT_WRAPPER_TRACE=1` — print the trace on every exec, including bazel forwarding. Also makes the line grey when stderr is not a TTY.
 - `ASPECT_WRAPPER_QUIET=1` — suppress the trace entirely. Wins over `TRACE`.
 
-The trace is silent under non-TTY stderr by default, so CI logs and command-substitution captures aren't polluted.
+A route through `aspect` traces whether or not stderr is a TTY; only `ASPECT_WRAPPER_QUIET` silences it. The line is grey on a TTY, with `ASPECT_WRAPPER_TRACE`, and on CI: when `BUILDKITE`, `GITHUB_ACTIONS`, `CIRCLECI` or `GITLAB_CI` is set, or `CI` is set to anything but empty, `0` or `false` (case ignored). Elsewhere, such as a command-substitution capture, it is plain text.
 
 ## Skip mode — total bypass
 

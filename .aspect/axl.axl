@@ -42,7 +42,7 @@ load("@aspect//private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "SURFACE_S
 load("@aspect//private/lib/ci.axl", "detect_build_url")
 load("@aspect//private/lib/delivery_results.axl", delivery_add_result = "add_result", delivery_init_data = "init_data")
 load("@aspect//private/lib/delivery_scheduler.axl", "delivery_scheduler")
-load("@aspect//private/lib/environment.axl", "detect_ci", "parse_git_url_name", "sanitize_filename")
+load("@aspect//private/lib/environment.axl", "ci_var_marks_ci", "detect_ci", "parse_git_url_name", "sanitize_filename")
 load(
     "@aspect//private/lib/gazelle_results.axl",
     "dedupe_subtrees",
@@ -4448,7 +4448,7 @@ def impl(ctx: TaskContext) -> int:
         print("aspect-launcher not detected")
 
     # Test aspect_cli_version (on CI only)
-    if ctx.std.env.var("CI"):
+    if ci_var_marks_ci(ctx.std.env):
         print("CI environment detected")
         tc = test_case(tc, ctx.std.env.aspect_cli_version() == "0.0.0-dev", "aspect-cli version should be 0.0.0-dev")
         tc = test_case(tc, ctx.std.env.var("ASPECT_LAUNCHER") == "true", "ASPECT_LAUNCHER should be true")

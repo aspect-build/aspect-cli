@@ -14,7 +14,8 @@ use std::process::Command as UnixCommand;
 use std::process::ExitCode;
 
 use aspect_telemetry::{
-    BZLARCH, GOOS, LLVM_TRIPLE, cargo_pkg_short_version, do_not_track, send_telemetry,
+    BZLARCH, GOOS, LLVM_TRIPLE, cargo_pkg_short_version, ci_value_marks_ci, do_not_track,
+    send_telemetry,
 };
 use clap::{Arg, Command, arg};
 use fork::{Fork, fork};
@@ -296,6 +297,15 @@ fn remove_stale_downloads(
     }
 }
 
+/// Whether download progress redraws one line in place with `\r`, given
+/// whether stderr is a terminal and the value of `CI`. Only a terminal redraws:
+/// in a CI log, a pipe or an agent capturing stderr every update would
+/// accumulate, so those get a throttled line per update. `CI` follows
+/// [`ci_value_marks_ci`], with an empty value read as unset.
+fn redraws_in_place(stderr_is_terminal: bool, ci: Option<std::ffi::OsString>) -> bool {
+    stderr_is_terminal && !ci_value_marks_ci(ci.filter(|v| !v.is_empty()))
+}
+
 /// The body of [`save_response`]: make `tmp_file` executable, write
 /// `response` to it, and check its length.
 async fn stream_into_file(
@@ -318,11 +328,7 @@ async fn stream_into_file(
 
     let mut downloaded: u64 = 0;
 
-    // `\r` line resets only redraw in place on a terminal. Anywhere else — a CI
-    // log, a pipe, an AI agent capturing stderr — every chunk accumulates instead,
-    // so fall back to a throttled line-per-update.
-    let is_ci = var("CI").map(|v| !v.is_empty()).unwrap_or(false);
-    let redraw_in_place = io::stderr().is_terminal() && !is_ci;
+    let redraw_in_place = redraws_in_place(io::stderr().is_terminal(), env::var_os("CI"));
     let download_start = std::time::Instant::now();
     let mut last_progress = download_start;
 
@@ -1319,6 +1325,24 @@ fn launch() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_redraws_in_place_on_a_terminal_off_ci() {
+        let cases = [
+            (None, true),
+            (Some(""), true),
+            (Some("0"), true),
+            (Some("false"), true),
+            (Some("FALSE"), true),
+            (Some("true"), false),
+            (Some("1"), false),
+        ];
+        for (value, redraws) in cases {
+            let ci = || value.map(std::ffi::OsString::from);
+            assert_eq!(redraws_in_place(true, ci()), redraws, "CI={value:?}");
+            assert!(!redraws_in_place(false, ci()), "no terminal, CI={value:?}");
+        }
+    }
 
     #[test]
     fn an_error_prints_once_prefixed_with_its_causes() {

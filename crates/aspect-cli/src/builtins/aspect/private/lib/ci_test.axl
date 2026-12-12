@@ -5,7 +5,7 @@ variables alone, without an authenticated API call:
 
   - `detect_ci_host` — per-host detection + precedence order, and the
                        `None` result off a recognized host.
-  - `ci_var_set` / `detect_ci`: the generic `CI` variable: `true` or
+  - `ci_var_marks_ci` / `detect_ci`: the generic `CI` variable: `true` or
                        `1` is CI, empty, `false` or `0` is not.
   - `ci_identity` — per-host run id / attempt resolution (the CircleCI
                        workflow id, not `GITHUB_RUN_ID`), host-prefixed
@@ -33,7 +33,7 @@ Run with:
 """
 
 load("./ci.axl", "ci_identity", "detect_artifacts_browse_url", "detect_build_url", "detect_buildkite_build_url", "detect_ci_host", "detect_repository", "repository_from_git_url", "resolve_build_url")
-load("./environment.axl", "ci_var_set", "detect_ci")
+load("./environment.axl", "ci_var_marks_ci", "detect_ci")
 load("./github.axl", "github_actions_run_url")
 
 # Every CI-host marker + the per-job cache, snapshotted/restored around
@@ -130,7 +130,7 @@ def _test_generic_ci_var(ctx):
         _clear_env(ctx)
         if value != None:
             ctx.std.env.set_var("CI", value)
-        _eq("ci_var_set - CI=%r" % value, ci_var_set(ctx.std.env), on_ci)
+        _eq("ci_var_marks_ci - CI=%r" % value, ci_var_marks_ci(ctx.std.env), on_ci)
         _eq("detect_ci - CI=%r" % value, detect_ci(ctx.std.env), "unknown" if on_ci else None)
 
     # A host marker decides whatever `CI` says.

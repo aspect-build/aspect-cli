@@ -93,7 +93,7 @@ load(
 )
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_identity", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_marks_ci", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "detect_commit_sha", "detect_github_repo", "github")
 load(
     "../private/lib/lifecycle.axl",
@@ -238,7 +238,7 @@ def _github_status_checks(ctx: FeatureContext):
     # `<tmpdir>/checkrun/<pid>.url`, keyed by the task-scoped pid.
 
     mode = ctx.args.mode
-    is_ci = ci_var_set(ctx.std.env)
+    is_ci = ci_var_marks_ci(ctx.std.env)
 
     if mode == "ci-only" and not is_ci:
         return

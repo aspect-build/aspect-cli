@@ -6,7 +6,7 @@
 //! [`renders_ansi`], and the console's Buildkite log sections and GitHub
 //! Actions log groups ask [`buildkite_from`] and [`github_actions_from`].
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Environment variables whose presence marks a recognized CI host.
@@ -36,16 +36,9 @@ pub(crate) fn is_ci_from(var: impl Fn(&str) -> Option<OsString>) -> bool {
     })
 }
 
-/// Whether a value of the generic `CI` variable marks a CI run: set, and not
-/// `false` or `0` (case ignored). The one rule for `CI` in every crate on this
-/// one. An empty value counts here; a caller that ignores empty variables
-/// filters them out first.
-pub fn ci_value_marks_ci(value: Option<impl AsRef<OsStr>>) -> bool {
-    value.is_some_and(|v| {
-        let v = v.as_ref();
-        !(v.eq_ignore_ascii_case("false") || v == "0")
-    })
-}
+/// The one rule for the generic `CI` variable, shared with the launcher and
+/// telemetry.
+pub use aspect_telemetry::ci_value_marks_ci;
 
 /// CI hosts whose log viewer renders ANSI color although the job writes to a
 /// pipe. Narrower than [`CI_MARKERS`]: a host that sets only `CI` may show the
