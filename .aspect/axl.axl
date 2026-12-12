@@ -92,19 +92,28 @@ def test_profile_compare(ctx: TaskContext, tc: int) -> int:
     tc = test_case(tc, profile_compare.delta_line(d, main) == "1m12s slower than 3f2a1c9 (same command, main): CppCompile //core:engine +58.0s", "delta_line: slower, the step that grew most (got %r)" % profile_compare.delta_line(d, main))
     faster = profile_compare.compare(b, a)
     tc = test_case(tc, profile_compare.delta_line(faster, {"task": {"id": "abcdef12-0000"}}) == "1m12s faster than run abcdef12 (same command)", "delta_line: faster, no commit (got %r)" % profile_compare.delta_line(faster, {"task": {"id": "abcdef12-0000"}}))
-    tc = test_case(tc, profile_compare.delta_line(profile_compare.compare(a, a), main) == "As fast as 3f2a1c9 (same command, main)", "delta_line: no change")
+    tc = test_case(tc, profile_compare.delta_line(profile_compare.compare(a, a), main) == "as fast as 3f2a1c9 (same command, main)", "delta_line: no change")
+    got = profile_compare.delta_line(d, main, commit = "3f2a1c9deadbeef", build_number = 2)
+    tc = test_case(tc, got == "1m12s slower than run abcdef12 (same command, main, its build 2): CppCompile //core:engine +58.0s", "delta_line: the same commit named by its run, its build in the same parentheses (got %r)" % got)
 
-    build = lambda command, patterns, profile = {"wall_ms": 1}: {"command": command, "patterns": patterns, "profile": profile}
+    build = lambda command, patterns, profile = {"wall_ms": 1, "has_labels": True}, exit_code = 0: {"command": command, "patterns": patterns, "profile": profile, "exit_code": exit_code}
     records = [
-        {"dir": "/h/now", "started": "2026-12-11T10:00:00.000Z", "bazel": [build("build", ["//..."])]},
-        {"dir": "/h/2", "started": "2026-12-11T09:00:00.000Z", "bazel": [build("build", ["//a"]), build("test", ["//..."])]},
-        {"dir": "/h/1", "started": "2026-12-11T08:00:00.000Z", "bazel": [build("build", ["//..."], {"wall_ms": 7}), build("build", ["//..."], {"wall_ms": 8}), build("build", ["//..."], None)]},
+        {"dir": "/h/now", "workspace": "/ws", "started": "2026-12-11T10:00:00.000Z", "bazel": [build("build", ["//..."])]},
+        {"dir": "/h/4", "workspace": "/ws/e2e", "started": "2026-12-11T09:40:00.000Z", "bazel": [build("build", ["//..."])]},
+        {"dir": "/h/3", "workspace": "/ws", "started": "2026-12-11T09:30:00.000Z", "bazel": [build("build", ["//..."], {"wall_ms": 3, "has_labels": False}), build("build", ["//..."], exit_code = 39)]},
+        {"dir": "/h/2", "workspace": "/ws", "started": "2026-12-11T09:00:00.000Z", "bazel": [build("build", ["//a"]), build("test", ["//..."])]},
+        {"dir": "/h/1", "workspace": "/ws", "started": "2026-12-11T08:00:00.000Z", "bazel": [build("build", ["//..."], {"wall_ms": 7, "has_labels": True}), build("build", ["//..."], {"wall_ms": 8, "has_labels": True}), build("build", ["//..."], None)]},
     ]
-    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now")
-    tc = test_case(tc, got != None and got[0]["dir"] == "/h/1" and got[1]["profile"]["wall_ms"] == 8, "baseline: the newest other run with the command and patterns, its last build with a profile (got %r)" % (got,))
-    got = profile_compare.baseline(records, "build", ["//..."], before = "2026-12-11T10:00:00.000Z")
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws", has_labels = True)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/1" and got[1]["profile"]["wall_ms"] == 8, "baseline: the newest other run of the workspace with the command and patterns, its last build that exited 0 with labels and a profile (got %r)" % (got,))
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", has_labels = True)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/4", "baseline: any workspace's without one asked for")
+    got = profile_compare.baseline(records, "build", ["//..."], exclude = "/h/now", workspace = "/ws", has_labels = False)
+    tc = test_case(tc, got != None and got[0]["dir"] == "/h/3" and got[1]["profile"]["wall_ms"] == 3, "baseline: one without labels for one without (got %r)" % (got,))
+    got = profile_compare.baseline(records, "build", ["//..."], before = "2026-12-11T10:00:00.000Z", workspace = "/ws", has_labels = True)
     tc = test_case(tc, got != None and got[0]["dir"] == "/h/1", "baseline: only runs that started before")
     tc = test_case(tc, profile_compare.baseline(records, "build", ["//b"]) == None, "baseline: none with other patterns")
+    tc = test_case(tc, profile_compare.task_name({"task": {"group": ["ci"], "kind": "build"}}) == "ci build", "task_name: as typed, group and kind")
     return tc
 
 def test_case(tc, cond, msg) -> int:

@@ -462,21 +462,23 @@ impl TaskRecord {
     }
 }
 
-/// `profile` with each of `secrets` ([`scrub`]) replaced in every string it
-/// holds: its descriptions, labels, outputs and repository names.
 /// What a record keeps of a profile summary's lists, the longest first:
 /// what the surfaces that read a record show.
 const KEPT_STEPS: usize = 15;
 const KEPT_SLOWEST: usize = 10;
 const KEPT_MNEMONICS: usize = 10;
 const KEPT_FETCHES: usize = 5;
+/// The most characters of an action's description a record keeps: enough
+/// to name the file it works on (`Compiling foo/a.cc`).
+const KEPT_DESCRIPTION: usize = 120;
 
 /// A profile summary as a record keeps it, small however large the build:
 /// the critical path's [`KEPT_STEPS`] longest steps in their order (the
 /// rest counted in `steps_omitted`), the [`KEPT_SLOWEST`] slowest actions,
 /// the [`KEPT_MNEMONICS`] mnemonics that took longest and the
-/// [`KEPT_FETCHES`] slowest repository fetches; an action's `description` only where it has no `label` to name
-/// it; and none of what reads back as it is anyway (the summary is
+/// [`KEPT_FETCHES`] slowest repository fetches; an action's `description`
+/// cut to [`KEPT_DESCRIPTION`] characters; and none of what reads back as
+/// it is anyway (the summary is
 /// `#[serde(default)]`): `null`, an empty list or object, a breakdown's
 /// zero fields, `critical: false`.
 fn compact_profile<S: serde::Serializer>(
@@ -488,8 +490,10 @@ fn compact_profile<S: serde::Serializer>(
         match v {
             Value::Array(items) => items.iter_mut().for_each(|v| prune(v, false)),
             Value::Object(map) => {
-                if map.get("label").is_some_and(Value::is_string) {
-                    map.remove("description");
+                if let Some(Value::String(d)) = map.get_mut("description")
+                    && d.chars().count() > KEPT_DESCRIPTION
+                {
+                    *d = d.chars().take(KEPT_DESCRIPTION - 1).chain(['…']).collect();
                 }
                 map.iter_mut()
                     .for_each(|(key, v)| prune(v, key == "breakdown"));
@@ -529,10 +533,13 @@ fn compact_profile<S: serde::Serializer>(
     serde::Serialize::serialize(&json, serializer)
 }
 
-pub(crate) fn scrub_profile(
+/// `profile` with each of `secrets` ([`scrub`]) replaced in every string it
+/// holds: its descriptions, labels, outputs and repository names. None when
+/// it does not read back once scrubbed, so nothing unscrubbed is kept.
+fn scrub_profile(
     profile: &bazel::profile::summary::Summary,
     secrets: &[String],
-) -> bazel::profile::summary::Summary {
+) -> Option<bazel::profile::summary::Summary> {
     fn walk(v: &mut serde_json::Value, secrets: &[String]) {
         match v {
             serde_json::Value::String(s) => {
@@ -544,13 +551,11 @@ pub(crate) fn scrub_profile(
         }
     }
     if !secrets.iter().any(|s| scrubs(s)) {
-        return profile.clone();
+        return Some(profile.clone());
     }
-    let Ok(mut json) = serde_json::to_value(profile) else {
-        return profile.clone();
-    };
+    let mut json = serde_json::to_value(profile).ok()?;
     walk(&mut json, secrets);
-    serde_json::from_value(json).unwrap_or_else(|_| profile.clone())
+    serde_json::from_value(json).ok()
 }
 
 /// The shortest secret value scrubbed wherever it appears ([`scrub`]):
@@ -1500,7 +1505,7 @@ impl BazelSlot {
         self.file.update(|r| {
             let secrets = r.secret_values();
             if let Some(b) = r.bazel.iter_mut().find(|b| b.number == self.number) {
-                b.profile = Some(scrub_profile(profile, &secrets));
+                b.profile = scrub_profile(profile, &secrets);
             }
         });
     }
@@ -1688,25 +1693,32 @@ mod tests {
             }),
             ..Default::default()
         };
-        let kept = scrub_profile(&profile, &["hunter22".into()]);
+        let kept = scrub_profile(&profile, &["hunter22".into()]).unwrap();
         let json = serde_json::to_string(&kept).unwrap();
         assert!(!json.contains("hunter22"), "{json}");
         assert_eq!(
             kept.critical_path.unwrap().steps[0].label.as_deref(),
             Some("//a:<REDACTED>")
         );
-        assert_eq!(scrub_profile(&profile, &[]), profile, "nothing to scrub");
+        assert_eq!(
+            scrub_profile(&profile, &[]),
+            Some(profile),
+            "nothing to scrub"
+        );
     }
 
     /// A record keeps a profile summary small: the longest steps in their
-    /// order, the rest counted; a description only where no label names the
-    /// action; no empty value or zero breakdown field. It reads back as the
-    /// summary it kept.
+    /// order, the rest counted; each description cut short; no empty value
+    /// or zero breakdown field. It reads back as the summary it kept.
     #[test]
     fn a_kept_profile_is_compact_and_reads_back() {
         use bazel::profile::summary::{Breakdown, CriticalPath, Step, Summary};
         let step = |i: u64| Step {
-            description: format!("Compiling {i}.c"),
+            description: if i == 49 {
+                format!("Compiling {}.c", "x".repeat(200))
+            } else {
+                format!("Compiling {i}.c")
+            },
             mnemonic: Some("CppCompile".into()),
             label: i.is_multiple_of(2).then(|| format!("//a:{i}")),
             ms: i,
@@ -1735,12 +1747,21 @@ mod tests {
         let kept: Vec<u64> = steps.iter().map(|s| s["ms"].as_u64().unwrap()).collect();
         assert_eq!(kept, (35..50).collect::<Vec<_>>(), "the longest, in order");
         assert_eq!(cp["steps_omitted"], 3 + 35);
-        assert_eq!(steps[0]["description"], "Compiling 35.c", "no label: kept");
-        assert!(steps[1].get("description").is_none(), "{}", steps[1]);
+        assert_eq!(steps[0]["description"], "Compiling 35.c");
+        assert_eq!(
+            steps[1]["description"], "Compiling 36.c",
+            "kept beside a label"
+        );
         assert_eq!(steps[0]["breakdown"], serde_json::json!({"local_ms": 35}));
         for empty in ["slowest", "mnemonics", "phases", "time", "bazel_version"] {
             assert!(json["profile"].get(empty).is_none(), "{empty}: {json}");
         }
+        let long = steps[14]["description"].as_str().unwrap();
+        assert_eq!(
+            (long.chars().count(), long.ends_with('…')),
+            (KEPT_DESCRIPTION, true),
+            "cut short"
+        );
         let back: BazelRecord = serde_json::from_value(json).unwrap();
         let back = back.profile.unwrap().critical_path.unwrap();
         assert_eq!(back.steps.len(), 15);

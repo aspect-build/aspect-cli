@@ -15,6 +15,7 @@ def _eq(label, got, want):
 
 # The silo build's summary, as `to_dict()` gives it, cut to what the line reads.
 _SILO = {
+    "actions": 30403,
     "wall_ms": 872919,
     "critical_path": {"ms": 451708, "steps": []},
     "parallelism": {"mean_actions": 10.251, "capacity": 16},
@@ -54,7 +55,9 @@ def _test_recap_line(ctx):
     _eq("Bazel 7", recap_line(_fixture(ctx, "bazel_7_7_nolabels")), "Critical path 3.6s of 7.3s (49%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time")
     _eq("from a disk cache: no counter, no sandbox", recap_line(_fixture(ctx, "bazel_8_9_disk_cache")), "Critical path 21ms of 180ms (12%)")
     _eq("the silo build", recap_line(dict(_SILO, sandbox = {"overhead_ratio": 0.469})), "Critical path 7m31s of 14m32s (52%) · 10.3 of 16 jobs busy · sandbox overhead 47% of process time")
-    _eq("no critical path: the rest capitalized", recap_line({"parallelism": {"mean_actions": 4.9, "capacity": 10}}), "4.9 of 10 jobs busy")
+    _eq("no critical path: the rest capitalized", recap_line({"actions": 9, "parallelism": {"mean_actions": 4.9, "capacity": 10}}), "4.9 of 10 jobs busy")
+    _eq("no action ran: no jobs clause, then no line", recap_line({"actions": None, "parallelism": {"mean_actions": 0.0, "capacity": 16}}), None)
+    _eq("none on average: no jobs clause", recap_line({"actions": 3, "wall_ms": 2000, "critical_path": {"ms": 100}, "parallelism": {"mean_actions": 0.02, "capacity": 16}}), "Critical path 100ms of 2.0s (5%)")
     _eq("nothing to say", recap_line({"wall_ms": 5}), None)
     _eq("no summary", recap_line(None), None)
 

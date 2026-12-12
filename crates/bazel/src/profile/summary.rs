@@ -140,6 +140,10 @@ pub struct Summary {
     /// The build's id, which is its build event stream's
     /// `BuildStarted.uuid`.
     pub build_id: Option<String>,
+    /// When the summary's times start (`Launch Blaze`, or the profile's
+    /// origin without it), in milliseconds since the Unix epoch, by the
+    /// profile's own clock. None when the profile does not say.
+    pub start_epoch_ms: Option<i64>,
     /// Whether the profile was read to its end and Bazel finished it
     /// (`Finishing` is in it).
     pub complete: bool,
@@ -765,6 +769,23 @@ impl<R: Read> Scanner<R> {
 struct OtherData {
     bazel_version: Option<String>,
     build_id: Option<String>,
+    /// When the profile's origin was, in milliseconds since the Unix epoch
+    /// (Bazel 8 and later).
+    profile_start_ts: Option<i64>,
+    /// The same as RFC 3339, to the microsecond (Bazel 7 has no
+    /// `profile_start_ts`, and its `profile_finish_ts` is to the second).
+    date: Option<String>,
+}
+
+impl OtherData {
+    /// The profile's origin in milliseconds since the Unix epoch, as Bazel
+    /// wrote it: `profile_start_ts`, else `date`.
+    fn origin_epoch_ms(&self) -> Option<i64> {
+        self.profile_start_ts.or_else(|| {
+            let date = chrono::DateTime::parse_from_rfc3339(self.date.as_deref()?).ok()?;
+            Some(date.timestamp_millis())
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1500,6 +1521,10 @@ impl Summarizer {
                 .as_deref()
                 .map(|v| v.strip_prefix("release ").unwrap_or(v).to_string()),
             build_id: self.other.build_id.clone(),
+            start_epoch_ms: self
+                .other
+                .origin_epoch_ms()
+                .map(|epoch| epoch + origin.div_euclid(1_000)),
             complete: self.cut.is_none() && self.finishing.is_some(),
             cut: self.cut.map(str::to_string),
             slimmed: self.slimmed,

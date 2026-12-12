@@ -82,17 +82,26 @@ def critical_path_text(profile: dict) -> str | None:
         text += " (%s)" % _percent(cp["ms"], wall)
     return text
 
+def _busy(profile: dict):
+    """The profile's parallelism, where actions ran: None without the
+    `action count` counter, or when no action ran (a build that failed in
+    loading), whose `0.0 of 16 jobs busy` says nothing."""
+    p = profile.get("parallelism")
+    if not p or not profile.get("actions") or _tenths(p["mean_actions"]) == "0.0":
+        return None
+    return p
+
 def jobs_text(profile: dict) -> str | None:
     """`4.9/10 jobs`: the actions running on average over the execution
-    phase, against the capacity. None without the `action count` counter."""
-    p = profile.get("parallelism")
+    phase, against the capacity. None where no action ran (`_busy`)."""
+    p = _busy(profile)
     if not p:
         return None
     return "%s/%d jobs" % (_tenths(p["mean_actions"]), p["capacity"])
 
 def jobs_words(profile: dict) -> str | None:
     """`4.9 of 10 jobs busy`, `jobs_text` in words."""
-    p = profile.get("parallelism")
+    p = _busy(profile)
     if not p:
         return None
     return "%s of %d jobs busy" % (_tenths(p["mean_actions"]), p["capacity"])
@@ -186,8 +195,9 @@ def critical_path_row(profile: dict | None) -> tuple | None:
     return (duration(cp["ms"]), (_percent(share, 1) + " of execution") if share != None else "")
 
 def phase_rows(profile: dict | None) -> list:
-    """Each phase that lasted, in order: `{name, ms, time, share}`, its short
-    name, its length and its share of the wall time (0 without one)."""
+    """Each phase whose length the profile gives, in order, one that took
+    no time too: `{name, ms, time, share}`, its short name, its length and
+    its share of the wall time (0 without one)."""
     profile = profile or {}
     wall = profile.get("wall_ms") or 0
     out = []

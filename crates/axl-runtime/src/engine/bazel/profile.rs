@@ -279,7 +279,7 @@ impl BuildProfile {
             } => (
                 Some(handle.join().unwrap_or_else(|_| {
                     Err(summary::Error::Io(
-                        PathBuf::new(),
+                        path.clone(),
                         std::io::Error::other("the profile summary panicked"),
                     ))
                 })),

@@ -4,30 +4,35 @@
 //! | Instrument | Type | Unit | Attributes |
 //! |---|---|---|---|
 //! | `bazel.critical_path.duration` | histogram | `s` | `command`, `success` |
-//! | `bazel.profile.phase.duration` | histogram | `s` | `phase` |
-//! | `bazel.gc.pause.duration` | histogram | `s` | `kind` (`major`, `minor`) |
-//! | `bazel.action.time` | counter | `s` | `category` |
-//! | `bazel.jobs.utilization` | gauge | `1` | none |
+//! | `bazel.profile.phase.duration` | histogram | `s` | `command`, `phase` |
+//! | `bazel.gc.pause.duration` | histogram | `s` | `command`, `kind` (`major`, `minor`) |
+//! | `bazel.action.time` | counter | `s` | `command`, `category` |
+//! | `bazel.jobs.utilization` | histogram | `1` | `command` |
 //!
 //! No metric attribute carries a target label, so the number of series stays
 //! bounded however large the build. `bazel.action.time` adds up thread time
 //! per category, so it can pass the build's wall time; its categories are
-//! [`ACTION_TIME`]'s. A GC pause is the build's total of that kind.
+//! [`ACTION_TIME`]'s. A GC pause is the build's total of that kind. Each
+//! build is one point of each histogram, so the builds of one task all
+//! count.
 //!
-//! The spans carry labels, as the build event stream's do. The summary is
-//! read once the client exits, after the build's span has ended, so a
-//! [`Recorder`] made while the build's span is current keeps its context and
-//! the time the client was spawned: the `critical_path` span is that span's
-//! child, and the profile's times are counted from the spawn, as `Launch
-//! Blaze` starts when the client does. It spans its steps, each a `step`
-//! span carrying `label`, `mnemonic`, `description` and its breakdown's
-//! non-zero `*_ms`.
+//! The spans carry labels, as the build event stream's do, scrubbed of the
+//! run's secrets as those are. The summary is read once the client exits,
+//! after the build's span has ended, so a [`Recorder`] made while the
+//! build's span is current keeps its context: the `critical_path` span is
+//! that span's child. Times are placed by the profile's own clock
+//! (`Summary::start_epoch_ms`), else from when the recorder was made, at the
+//! client's spawn. `critical_path` reaches from its first step's start to
+//! its last step's end, the waits between steps included; its `ms` is the
+//! critical path's length, its steps' added up. Each step is a `step` span
+//! carrying `label`, `mnemonic`, `description` and its breakdown's non-zero
+//! `*_ms`.
 
 use std::time::{Duration, SystemTime};
 
 use opentelemetry::{
     Context, KeyValue, global,
-    metrics::{Counter, Gauge, Histogram, Meter},
+    metrics::{Counter, Histogram, Meter},
     trace::{Span as _, TraceContextExt as _, Tracer},
 };
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
@@ -42,6 +47,9 @@ const TELEMETRY_SCOPE: &str = "aspect-cli.profile";
 const DURATION_BOUNDARIES: &[f64] = &[
     0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 3600.0,
 ];
+
+/// Bucket boundaries for `bazel.jobs.utilization`, a share of the capacity.
+const UTILIZATION_BOUNDARIES: &[f64] = &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 
 /// Reads one category's thread time from a summary's `time`.
 type Category = fn(&super::summary::ActionTime) -> u64;
@@ -83,7 +91,7 @@ pub(crate) struct ProfileInstruments {
     phase: Histogram<f64>,
     gc: Histogram<f64>,
     action_time: Counter<f64>,
-    utilization: Gauge<f64>,
+    utilization: Histogram<f64>,
 }
 
 impl ProfileInstruments {
@@ -112,8 +120,9 @@ impl ProfileInstruments {
                 .with_description("Thread time inside actions, by category")
                 .build(),
             utilization: meter
-                .f64_gauge("bazel.jobs.utilization")
+                .f64_histogram("bazel.jobs.utilization")
                 .with_unit("1")
+                .with_boundaries(UTILIZATION_BOUNDARIES.to_vec())
                 .with_description(
                     "The jobs busy on average over a build's execution, against its capacity",
                 )
@@ -124,20 +133,21 @@ impl ProfileInstruments {
     /// Record `summary`'s metrics, for a build of `command` that ended as
     /// `success` says.
     pub(crate) fn record(&self, summary: &Summary, command: &str, success: bool) {
+        let command = KeyValue::new("command", command.to_owned());
         if let Some(cp) = &summary.critical_path {
             self.critical_path.record(
                 seconds(cp.ms),
-                &[
-                    KeyValue::new("command", command.to_owned()),
-                    KeyValue::new("success", success),
-                ],
+                &[command.clone(), KeyValue::new("success", success)],
             );
         }
         for phase in &summary.phases {
             if let Some(ms) = phase.ms {
                 self.phase.record(
                     seconds(ms),
-                    &[KeyValue::new("phase", phase_name(&phase.name).to_owned())],
+                    &[
+                        command.clone(),
+                        KeyValue::new("phase", phase_name(&phase.name).to_owned()),
+                    ],
                 );
             }
         }
@@ -147,7 +157,8 @@ impl ProfileInstruments {
                 ("minor", gc.minor_count, gc.minor_ms),
             ] {
                 if count > 0 {
-                    self.gc.record(seconds(ms), &[KeyValue::new("kind", kind)]);
+                    self.gc
+                        .record(seconds(ms), &[command.clone(), KeyValue::new("kind", kind)]);
                 }
             }
         }
@@ -155,13 +166,15 @@ impl ProfileInstruments {
             for (category, read) in ACTION_TIME {
                 let ms = read(time);
                 if ms > 0 {
-                    self.action_time
-                        .add(seconds(ms), &[KeyValue::new("category", *category)]);
+                    self.action_time.add(
+                        seconds(ms),
+                        &[command.clone(), KeyValue::new("category", *category)],
+                    );
                 }
             }
         }
         if let Some(p) = &summary.parallelism {
-            self.utilization.record(p.utilization, &[]);
+            self.utilization.record(p.utilization, &[command]);
         }
     }
 }
@@ -173,34 +186,74 @@ pub struct Recorder {
     parent: Context,
     spawned: SystemTime,
     command: String,
+    secrets: Vec<String>,
 }
 
 impl Recorder {
     /// A recorder of the build of `command` whose span is current, its
-    /// client spawned now.
-    pub fn new(command: &str) -> Self {
+    /// client spawned now; what it exports is scrubbed of `secrets`, the
+    /// run's.
+    pub fn new(command: &str, secrets: Vec<String>) -> Self {
         Self {
             parent: tracing::Span::current().context(),
             spawned: SystemTime::now(),
             command: command.to_owned(),
+            secrets,
         }
     }
 
-    /// Export `summary`: its metrics, and its critical path as spans, for a
-    /// build that ended as `success` says.
+    /// Export `summary`, scrubbed of the run's secrets: its metrics, and its
+    /// critical path as spans, for a build that ended as `success` says.
+    /// Nothing when it does not read back once scrubbed.
     pub fn record(&self, summary: &Summary, success: bool) {
-        ProfileInstruments::new(&global::meter(TELEMETRY_SCOPE)).record(
+        self.record_to(
             summary,
-            &self.command,
             success,
-        );
-        export_critical_path(
-            summary,
+            &global::meter(TELEMETRY_SCOPE),
             &global::tracer(TELEMETRY_SCOPE),
-            &self.parent,
-            self.spawned,
         );
     }
+
+    fn record_to<T: Tracer>(&self, summary: &Summary, success: bool, meter: &Meter, tracer: &T)
+    where
+        T::Span: Send + Sync + 'static,
+    {
+        let Some(summary) = scrubbed(summary, &self.secrets) else {
+            return;
+        };
+        ProfileInstruments::new(meter).record(&summary, &self.command, success);
+        let origin = summary
+            .start_epoch_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .map_or(self.spawned, |ms| {
+                SystemTime::UNIX_EPOCH + Duration::from_millis(ms)
+            });
+        export_critical_path(&summary, tracer, &self.parent, origin);
+    }
+}
+
+/// `summary` with each of `secrets` replaced in every string it holds
+/// (`crate::bes::redact::redact_bytes`, as the build event stream's spans
+/// are scrubbed); None when it does not read back so.
+fn scrubbed(summary: &Summary, secrets: &[String]) -> Option<Summary> {
+    fn walk(v: &mut serde_json::Value, secrets: &[String]) {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(out) = crate::bes::redact::redact_bytes(s.as_bytes(), secrets) {
+                    *s = String::from_utf8_lossy(&out).into_owned();
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, secrets)),
+            serde_json::Value::Object(map) => map.values_mut().for_each(|v| walk(v, secrets)),
+            _ => {}
+        }
+    }
+    if secrets.iter().all(String::is_empty) {
+        return Some(summary.clone());
+    }
+    let mut json = serde_json::to_value(summary).ok()?;
+    walk(&mut json, secrets);
+    serde_json::from_value(json).ok()
 }
 
 /// When a summary's `start_ms` falls, counted from `origin`.
@@ -325,15 +378,31 @@ mod tests {
         assert_eq!(
             named("bazel.gc.pause.duration"),
             [
-                point("bazel.gc.pause.duration", &["kind=major"], 0.3),
-                point("bazel.gc.pause.duration", &["kind=minor"], 0.02),
+                point(
+                    "bazel.gc.pause.duration",
+                    &["command=build", "kind=major"],
+                    0.3
+                ),
+                point(
+                    "bazel.gc.pause.duration",
+                    &["command=build", "kind=minor"],
+                    0.02
+                ),
             ]
         );
         assert_eq!(
             named("bazel.action.time"),
             [
-                point("bazel.action.time", &["category=local"], 19.155),
-                point("bazel.action.time", &["category=sandbox_setup"], 0.163),
+                point(
+                    "bazel.action.time",
+                    &["category=local", "command=build"],
+                    19.155
+                ),
+                point(
+                    "bazel.action.time",
+                    &["category=sandbox_setup", "command=build"],
+                    0.163
+                ),
             ],
             "the categories with time, none without"
         );
@@ -344,16 +413,17 @@ mod tests {
         assert_eq!(
             phases,
             [
-                "phase=analyze + build",
-                "phase=finish",
-                "phase=init",
-                "phase=launch",
-                "phase=target patterns"
+                "command=build,phase=analyze + build",
+                "command=build,phase=finish",
+                "command=build,phase=init",
+                "command=build,phase=launch",
+                "command=build,phase=target patterns"
             ]
         );
         assert_eq!(
             named("bazel.jobs.utilization"),
-            [point("bazel.jobs.utilization", &[], 0.628)]
+            [point("bazel.jobs.utilization", &["command=build"], 0.628)],
+            "a histogram: each build of a task counts"
         );
         for p in &points {
             assert!(
@@ -429,6 +499,69 @@ mod tests {
         assert_eq!(attribute("mnemonic").as_deref(), Some("FakeCompile"));
         assert_eq!(attribute("local_ms").as_deref(), Some("255"));
         assert_eq!(attribute("queue_ms"), None, "zero breakdowns are left out");
+    }
+
+    /// A recorder made inside the build's span parents the critical path to
+    /// it, once that span has ended; places its steps by the profile's own
+    /// clock, else from when it was made; and exports no secret of the run.
+    #[test]
+    fn a_recorder_parents_places_and_scrubs_the_critical_path() {
+        use crate::otel::test_support::provider;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        for clock in [true, false] {
+            let exporter = InMemorySpanExporter::default();
+            let tracer_provider = SdkTracerProvider::builder()
+                .with_simple_exporter(exporter.clone())
+                .build();
+            let subscriber = tracing_subscriber::registry()
+                .with(tracing_opentelemetry::layer().with_tracer(tracer_provider.tracer("layer")));
+            let (recorder, made) = tracing::subscriber::with_default(subscriber, || {
+                let _build = tracing::info_span!("ctx.bazel.build").entered();
+                let made = SystemTime::now();
+                (Recorder::new("build", vec!["hunter22".into()]), made)
+            });
+            let mut summary = fixture();
+            if !clock {
+                summary.start_epoch_ms = None;
+            }
+            let cp = summary.critical_path.as_mut().unwrap();
+            cp.steps.truncate(1);
+            cp.steps[0].label = Some("//secret:hunter22".into());
+            let (meter_provider, _) = provider();
+            recorder.record_to(
+                &summary,
+                true,
+                &opentelemetry::metrics::MeterProvider::meter(&meter_provider, "test"),
+                &tracer_provider.tracer("test"),
+            );
+
+            let spans = exporter.get_finished_spans().unwrap();
+            let names: Vec<&str> = spans.iter().map(|s| s.name.as_ref()).collect();
+            assert_eq!(names, ["ctx.bazel.build", "step", "critical_path"]);
+            let (build, step, path) = (&spans[0], &spans[1], &spans[2]);
+            assert_eq!(path.parent_span_id, build.span_context.span_id());
+            assert_eq!(step.parent_span_id, path.span_context.span_id());
+            let first = &summary.critical_path.as_ref().unwrap().steps[0];
+            let origin = if clock {
+                SystemTime::UNIX_EPOCH
+                    + Duration::from_millis(summary.start_epoch_ms.unwrap() as u64)
+            } else {
+                recorder.spawned
+            };
+            assert!(!clock || recorder.spawned >= made, "made at the spawn");
+            assert_eq!(step.start_time, at(origin, first.start_ms), "clock {clock}");
+            let label = step
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == "label")
+                .map(|kv| kv.value.to_string());
+            assert_eq!(label.as_deref(), Some("//secret:<REDACTED>"));
+            assert!(
+                !format!("{spans:?}").contains("hunter22"),
+                "no secret exported"
+            );
+        }
     }
 
     #[test]

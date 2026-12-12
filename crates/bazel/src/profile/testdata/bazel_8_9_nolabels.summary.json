@@ -1,6 +1,7 @@
 {
   "bazel_version": "8.9.0",
   "build_id": "2ac12a35-2426-42cb-94c0-68e3c3321625",
+  "start_epoch_ms": 1797041951916,
   "complete": true,
   "cut": null,
   "slimmed": false,

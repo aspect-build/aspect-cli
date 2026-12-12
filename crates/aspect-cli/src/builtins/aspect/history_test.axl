@@ -111,6 +111,7 @@ def _test_show_lines(_ctx):
                 },
             },
             {"command": "test", "patterns": [], "ended": "y", "profile": {
+                "actions": 30403,
                 "wall_ms": 872919,
                 "critical_path": {"ms": 451708},
                 "parallelism": {"mean_actions": 10.251, "capacity": 16},

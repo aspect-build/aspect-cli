@@ -14,10 +14,13 @@ feeds the surfaces, each drawing the summary through
       INFO: Critical path 7m32s of 14m33s (52%) · 4.9 of 10 jobs busy · sandbox overhead 47% of process time
       INFO: 1m12s slower than 3f2a1c9 (same command, main): CppCompile //core:engine +58s
 
-  The second line compares the build with the newest earlier run in the
-  same workspace, of the same task, that ended `ok`, and has a build of the
-  same Bazel command and target patterns (`private/lib/profile_compare.axl`),
-  both as the task history keeps them; it is left out when there is none.
+  The second line compares a build that exited 0 with the newest earlier
+  run in the same Bazel workspace, of the same task as typed, that ended
+  `ok` and has a build of the same Bazel command and target patterns that
+  exited 0, its profile with labels as this one's has them
+  (`private/lib/profile_compare.axl`), both as the task history keeps them;
+  it is left out when there is none. The jobs clause is left out where no
+  action ran, and the line itself where nothing is left to say.
 
 - the TUI's Metrics tab, through a `profile` message on the bridge of a task
   the TUI runs (`private/feature/bridge.axl`).
@@ -56,27 +59,33 @@ _LABEL_FLAG = "--experimental_profile_include_target_label"
 # The earlier runs of the task looked through for one to compare with.
 _BASELINE_RUNS = 20
 
-def comparison_line(history, kind: str) -> str | None:
+def comparison_line(history) -> str | None:
     """How the running task's newest build compares with the newest earlier
-    run of task `kind` in this workspace that ended `ok` and has a build of
-    the same command and patterns (`profile_compare.baseline`), as
-    `history` (`ctx.std.history`) keeps both; None when this run keeps no
-    record, its build no profile, or no earlier run has one to compare."""
+    run of the same task (as typed) in the same Bazel workspace that ended
+    `ok` and has a build of the same command and patterns
+    (`profile_compare.baseline`), as `history` (`ctx.std.history`) keeps
+    both; None when this run keeps no record, its build failed or kept no
+    profile, or no earlier run has one to compare."""
     entry = history.entry()
     record = history.get(entry.rpartition("/")[2]) if entry else None
     builds = (record or {}).get("bazel") or []
-    if not builds or type(builds[-1].get("profile")) != "dict":
+    if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
         return None
     build = builds[-1]
+    task = profile_compare.task_name(record)
     found = profile_compare.baseline(
-        history.list(kind = kind, outcome = "ok", limit = _BASELINE_RUNS),
+        history.list(tasks = [task], outcome = "ok", limit = _BASELINE_RUNS),
         build.get("command") or "",
         build.get("patterns") or [],
         exclude = record.get("dir") or "",
+        workspace = record.get("workspace"),
+        has_labels = bool(build["profile"].get("has_labels")),
     )
     if found == None:
         return None
-    return profile_compare.delta_line(profile_compare.compare(found[1]["profile"], build["profile"]), found[0])
+    commit = (record.get("git") or {}).get("commit") or ""
+    line = profile_compare.delta_line(profile_compare.compare(found[1]["profile"], build["profile"]), found[0], commit = commit)
+    return line[0].upper() + line[1:] if line else None
 
 def label_flags(rc, command: str) -> list[str]:
     """The flag that puts target labels in the profile, for `command` under
@@ -100,7 +109,7 @@ def _profile_insights_impl(ctx: FeatureContext):
         if line:
             detail(task_ctx.std, line)
             if task_ctx.std.io.verbose:
-                compared = comparison_line(task_ctx.std.history, task_ctx.task.kind)
+                compared = comparison_line(task_ctx.std.history)
                 if compared:
                     detail(task_ctx.std, compared)
 

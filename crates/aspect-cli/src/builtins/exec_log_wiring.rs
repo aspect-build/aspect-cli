@@ -404,11 +404,8 @@ fn every_spawn_site_opens_a_handle_or_is_recorded() {
     }
 }
 
-/// Every table row still describes a file that exists.
-///
-/// A row for a renamed or deleted file is an exemption nothing enforces and a
-/// reason nobody can check, and it would silently excuse a *new* file that
-/// happened to take the old path.
+/// Every spawn that opens an execution log handle also dispatches its
+/// profile summary to the `profile_summary` hooks, and asks for one.
 #[test]
 fn every_hooked_spawn_dispatches_its_profile_summary() {
     let count = |source: &str, needle: &str| {
@@ -438,6 +435,11 @@ fn every_hooked_spawn_dispatches_its_profile_summary() {
     assert!(checked >= 8, "only {checked} files spawn hooked builds");
 }
 
+/// Every table row still describes a file that exists.
+///
+/// A row for a renamed or deleted file is an exemption nothing enforces and a
+/// reason nobody can check, and it would silently excuse a *new* file that
+/// happened to take the old path.
 #[test]
 fn every_recorded_deviation_matches_a_real_file() {
     let paths: Vec<String> = sources().into_iter().map(|(path, _)| path).collect();

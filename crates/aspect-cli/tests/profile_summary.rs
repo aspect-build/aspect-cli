@@ -428,8 +428,12 @@ fn the_profile_becomes_spans_and_metrics_unless_turned_off() {
             exported.contains(
                 "metric bazel.critical_path.duration count=1 sum=3.961 command=build success=true",
             ),
-            exported.contains("metric bazel.jobs.utilization 0.628"),
-            exported.contains("metric bazel.action.time 19.155 category=local"),
+            exported.contains("metric bazel.jobs.utilization count=1 sum=0.628 command=build"),
+            exported.lines().any(|l| {
+                l.starts_with("metric bazel.action.time 19.155 ")
+                    && l.contains("category=local")
+                    && l.contains("command=build")
+            }),
         ];
         assert_eq!(shown, [on; 4], "{policy}: {exported}");
         assert_eq!(steps, if on { 12 } else { 0 }, "{policy}: {exported}");
@@ -510,7 +514,7 @@ fn a_build_is_compared_with_the_last_run_of_its_command() {
         let text = String::from_utf8_lossy(&text.stdout);
         assert!(
             text.contains(&format!(
-                "          compared: 1.1s faster than run {short} (same command) (its build 1)"
+                "          compared: 1.1s faster than run {short} (same command, its build 1)"
             )),
             "{compare}: {text}"
         );
@@ -523,10 +527,90 @@ fn a_build_is_compared_with_the_last_run_of_its_command() {
         assert_eq!(delta["baseline_id"], first.as_str(), "{compare}: {json}");
         assert_eq!(delta["wall_ms"], -1157, "{compare}: {delta}");
     }
+    let own = aspect(
+        root,
+        &["history", "info", &newest, &format!("--compare={newest}")],
+    )
+    .output()
+    .unwrap();
+    let said = String::from_utf8_lossy(&own.stderr);
+    assert_eq!(own.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("a run is never compared with itself"),
+        "{said}"
+    );
     let text = run(root, &["history", "info", &first, "--compare"]);
     assert!(
         String::from_utf8_lossy(&text.stdout).contains("compared: no earlier run to compare with"),
         "{}",
         String::from_utf8_lossy(&text.stdout)
+    );
+}
+
+/// A task of another group (`aspect fixture build`) that builds the same
+/// patterns, for the recap to leave alone.
+const GROUP_TASK: &str = r#"
+def _impl(ctx):
+    rc = ctx.bazel.parse_rc(startup_flags = ["--ignore_all_rc_files"], flags = [])
+    build = ctx.bazel.build("//...", rc = rc, build_events = True, profile = True, flags = ["--jobs=4"], stderr = None)
+    if not build.wait().success:
+        return 1
+    build.profile()
+    return 0
+
+fixture_build = task(kind = "build", group = ["fixture"], summary = "x", implementation = _impl)
+"#;
+
+/// The recap compares a build only with a run of the same task as typed,
+/// never of another group's task of the same kind, nor one in another Bazel
+/// workspace the history files with it (a sub-workspace's), and only a
+/// build that exited 0.
+#[test]
+fn a_build_is_compared_only_with_its_own_task_and_only_when_it_passed() {
+    let dir = workspace();
+    let root = dir.path();
+    std::fs::write(root.join(".aspect/group_task.axl"), GROUP_TASK).unwrap();
+    let e2e = root.join("e2e");
+    std::fs::create_dir(&e2e).unwrap();
+    std::fs::write(e2e.join("MODULE.bazel"), "").unwrap();
+    let compared_in = |cwd: &Path, args: &[&str]| -> Vec<String> {
+        let out = aspect(root, args)
+            .current_dir(cwd)
+            .output()
+            .expect("running aspect");
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|l| {
+                l.starts_with("INFO: ") && (l.contains(" than ") || l.contains("As fast as"))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let compared = |args: &[&str]| compared_in(root, args);
+    run(root, &["fixture", "build"]);
+    assert_eq!(
+        compared(&["build", "//..."]),
+        Vec::<String>::new(),
+        "another group's task"
+    );
+    assert_eq!(
+        compared(&["build", "//...", "--bazel-flag=--scenario=nonzero_exit"]),
+        Vec::<String>::new(),
+        "a build that failed"
+    );
+    assert_eq!(
+        compared(&["build", "//..."]).len(),
+        1,
+        "the passing run before"
+    );
+    assert_eq!(
+        compared_in(&e2e, &["build", "//..."]),
+        Vec::<String>::new(),
+        "a sub-workspace's"
+    );
+    assert_eq!(
+        compared_in(&e2e, &["build", "//..."]).len(),
+        1,
+        "its own run before"
     );
 }

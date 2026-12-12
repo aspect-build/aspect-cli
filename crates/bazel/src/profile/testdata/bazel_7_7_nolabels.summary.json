@@ -1,6 +1,7 @@
 {
   "bazel_version": "7.7.1",
   "build_id": "ffa5e453-3ab7-40bd-8e05-5cb1dd0650bc",
+  "start_epoch_ms": 1797041908757,
   "complete": true,
   "cut": null,
   "slimmed": false,

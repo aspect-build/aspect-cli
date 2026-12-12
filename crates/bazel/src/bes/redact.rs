@@ -1745,7 +1745,7 @@ pub fn redaction_ranges(hay: &[u8], secrets: &[String]) -> Vec<std::ops::Range<u
 
 /// `hay` with each of [`redaction_ranges`] replaced by [`REDACTED`]; None
 /// where there is none.
-fn redact_bytes(hay: &[u8], secrets: &[String]) -> Option<Vec<u8>> {
+pub(crate) fn redact_bytes(hay: &[u8], secrets: &[String]) -> Option<Vec<u8>> {
     let ranges = redaction_ranges(hay, secrets);
     if ranges.is_empty() {
         return None;

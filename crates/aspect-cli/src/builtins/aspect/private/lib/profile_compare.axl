@@ -6,11 +6,13 @@ newer one was, and where. Pure, over the dicts the task history keeps
   critical path, each phase, each mnemonic's total, remote and sandbox time,
   garbage collection, and the critical-path steps that grew most.
 - `baseline(records, command, patterns, ...)` picks what a build is compared
-  with: from records of one workspace and task that ended `ok`, newest first
-  (`ctx.std.history.list(kind = ..., outcome = "ok")`), the newest one's
-  last build of the same Bazel command and target patterns with a profile.
-- `delta_line(delta, record)` is how the console and `aspect history info
-  --compare` say it: `1m12s slower than 3f2a1c9 (same command, main):
+  with: from records that ended `ok`, newest first
+  of the same task as typed (`ctx.std.history.list(tasks = [task_name(r)],
+  outcome = "ok")`), the newest one of the same Bazel workspace whose last
+  build of the same Bazel command and target patterns exited 0 and kept a
+  profile with labels as this one's has them.
+- `delta_line(delta, record, ...)` is how the console and `aspect history
+  info --compare` say it: `1m12s slower than 3f2a1c9 (same command, main):
   CppCompile //core:engine +58s`.
 
 A step is matched by its mnemonic and what it built (`profile_view.target_of`:
@@ -109,47 +111,69 @@ def compare(old: dict, new: dict) -> dict:
         "grew": grew[:_GREW_KEPT],
     }
 
-def comparable(build, command: str, patterns: list) -> bool:
-    """Whether `build`, a record's, ran `command` on `patterns` and kept a
-    profile."""
-    return type(build) == "dict" and build.get("command") == command and list(build.get("patterns") or []) == list(patterns) and type(build.get("profile")) == "dict"
+def task_name(record: dict) -> str:
+    """A record's task as typed after `aspect`: its group and kind (`ci
+    build`), so `aspect ci build` is not `aspect build`."""
+    task = record.get("task") or {}
+    return " ".join(list(task.get("group") or []) + [task.get("kind") or ""])
 
-def baseline(records: list, command: str, patterns: list, exclude: str = "", before: str = "") -> tuple | None:
-    """`(record, build)`: the newest of `records` (newest first) other than
-    the one whose folder is `exclude`, started before `before` where given
-    (records' `started`, UTC, which sort as text), with a build that
-    `comparable` holds, and its last such build. None when no record has
-    one."""
+def comparable(build, command: str, patterns: list, has_labels: bool | None = None) -> bool:
+    """Whether `build`, a record's, ran `command` on `patterns`, exited 0
+    and kept a profile, whose actions carry labels as `has_labels` says
+    where given: a step named by its label in one profile and by its
+    description in the other would read as one gone and one new."""
+    if type(build) != "dict" or type(build.get("profile")) != "dict":
+        return False
+    if build.get("command") != command or list(build.get("patterns") or []) != list(patterns):
+        return False
+    if build.get("exit_code") != 0:
+        return False
+    return has_labels == None or bool(build["profile"].get("has_labels")) == has_labels
+
+def baseline(records: list, command: str, patterns: list, exclude: str = "", before: str = "", workspace: str | None = None, has_labels: bool | None = None) -> tuple | None:
+    """`(record, build)`: the newest of `records` (newest first, one task's:
+    `ctx.std.history.list(tasks = [task_name(record)])`) other than the one
+    whose folder is `exclude`, started before `before` where given
+    (records' `started`, UTC, which sort as text), of the Bazel workspace
+    `workspace` where given (the history's list of a workspace holds its
+    sub-workspaces' runs too), with a build that `comparable` holds, and its
+    last such build. None when no record has one."""
     for record in records:
         if type(record) != "dict" or (exclude and record.get("dir") == exclude):
             continue
         if before and (record.get("started") or "") >= before:
             continue
-        builds = [b for b in record.get("bazel") or [] if comparable(b, command, patterns)]
+        if workspace != None and record.get("workspace") != workspace:
+            continue
+        builds = [b for b in record.get("bazel") or [] if comparable(b, command, patterns, has_labels)]
         if builds:
             return (record, builds[-1])
     return None
 
-def reference(record: dict) -> str:
-    """How a line names the run compared with: its commit, `3f2a1c9`, else
-    `run ` and the start of its task ID."""
-    commit = _get(record, "git", "commit")
-    if commit:
-        return commit[:7]
+def reference(record: dict, commit: str = "") -> str:
+    """How a line names the run compared with: its commit, `3f2a1c9`, unless
+    that is `commit`, the compared run's own; else `run ` and the start of
+    its task ID."""
+    theirs = _get(record, "git", "commit")
+    if theirs and theirs != commit:
+        return theirs[:7]
     return "run " + (_get(record, "task", "id") or "")[:8]
 
-def delta_line(delta: dict, record: dict) -> str | None:
+def delta_line(delta: dict, record: dict, commit: str = "", build_number: int | None = None) -> str | None:
     """`1m12s slower than 3f2a1c9 (same command, main): CppCompile
-    //core:engine +58s`: the wall time's change against the run `record`,
-    named by `reference` and its branch where it has one, and, when slower,
-    the critical-path step that grew most. None without both wall times."""
+    //core:engine +58s`, or `as fast as ...`: the wall time's change against
+    the run `record`, named by `reference` (`commit` the compared run's),
+    with its branch where it has one and its build's number where given
+    (`, its build 2`), and, when slower, the critical-path step that grew
+    most. None without both wall times."""
     ms = delta.get("wall_ms")
     if ms == None:
         return None
     branch = _get(record, "git", "branch")
-    against = "%s (same command%s)" % (reference(record), ", " + branch if branch else "")
+    notes = ["same command"] + ([branch] if branch else []) + (["its build %d" % build_number] if build_number != None else [])
+    against = "%s (%s)" % (reference(record, commit), ", ".join(notes))
     if ms == 0:
-        return "As fast as " + against
+        return "as fast as " + against
     line = "%s %s than %s" % (duration(abs(ms)), "slower" if ms > 0 else "faster", against)
     grew = delta.get("grew") or []
     if ms > 0 and grew:
@@ -163,4 +187,5 @@ profile_compare = namespace(
     compare = compare,
     delta_line = delta_line,
     reference = reference,
+    task_name = task_name,
 )
