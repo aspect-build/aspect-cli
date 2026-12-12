@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub mod analysis;
+pub mod compact;
 pub mod feed;
 pub mod sink;
 mod spawn_metrics;
