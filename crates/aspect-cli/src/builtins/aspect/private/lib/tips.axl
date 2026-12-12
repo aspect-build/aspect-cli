@@ -371,25 +371,32 @@ _TipsTrait = trait(
 #
 # Each hook is `(ctx: TaskContext, info: TipInfo) -> TipSuggestion`, run on
 # every `add_tip` by `apply_tip_suggestion_hooks`, in any task. `rules` apply
-# to every Bazel build's console, in any task.
+# to every Bazel build's console, in any task, and to the profile of every
+# build `ProfileInsights` summarizes.
 TipsTrait = trait(
     tip_suggestion = attr(list[typing.Callable[[TaskContext, TipInfo], TipSuggestion]], default = []),
     # Rules of a repository's own: `tip_rule(...)` values, appended from
     # config.axl or a feature. They join the built-in rules; an id used twice
-    # fails. See "Tip rules" below.
+    # fails, unless the second says `replaces = True`. See "Tip rules" below.
     rules = attr(list, default = []),
+    # Threshold overrides, by rule id: `{"sandbox-overhead":
+    # {"min_overhead_ratio": 0.4}}`, each name one of the rule's own
+    # `thresholds`. See "Tip rules" below.
+    thresholds = attr(dict, default = {}),
 )
 
 # ── Tip rules ────────────────────────────────────────────────────────
 #
 # A tip rule pairs a tip with the condition that emits it. The tip is an
 # ordinary `add_tip` one (id, severity, title, body, surfaces, show); `when`
-# says what fires it. One kind of condition exists:
+# says what fires it. Two kinds of condition exist:
 #
 #   on_console_line(pattern)  a line of Bazel's console matches `pattern`
 #                             (a regex, escape sequences stripped), an
 #                             action's or a test's output included; never
 #                             a row of Bazel's progress UI.
+#   on_profile(check)         `check` finds something in a build's profile
+#                             summary (see "Profile rules" below).
 #
 # The build/test handles aggregate each console rule's matches over every
 # line of each Bazel invocation (`bazel.output.aggregate`), then emit the
@@ -407,15 +414,68 @@ TipsTrait = trait(
 #
 # Silencing (`--tips:silence=<id>`), `--tips:surfaces` and `tip_suggestion`
 # hooks apply as for any tip.
+#
+# ## Profile rules
+#
+# `on_profile(check)` rules run once per build whose profile the
+# `ProfileInsights` feature summarizes (its `BazelTrait.profile_summary`
+# hook, in `build` and `test`), right after the build's recap line
+# (`emit_profile_rule_tips`). `check(ctx, summary, build, thresholds)` gets:
+#
+#   summary     the build's `bazel.profile.Summary`;
+#   build       what the build's own events say, beside its profile
+#               (`private/lib/profile_build.axl`): `exit_code`, `command`,
+#               `options` (the effective command options, `{name: value}`),
+#               `remote_download_outputs`, `heap_max_mb` (`-Xmx`, None when
+#               not set), `heap_peak_mb` (the post-GC peak, None without
+#               one), `runner_counts` (`{runner: actions}`) and `on_ci`;
+#   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
+#               over them.
+#
+# It returns None, a dict or a list of dicts, each the Jinja2 variables of
+# one tip, as a console rule's match gives its named captures: `group_by`
+# names keys of them, `aggregate` aggregates keys of them, and `only_if`,
+# `emit`, `show`, `max_shown` and `combine_across_tasks` work as for a
+# console rule. `line` is empty.
+#
+# A rule runs only for a build that completed (`exit_code` 0, 3 or 4: tests
+# that failed or none found still built everything; a build whose events
+# gave none is not known to have) and whose profile was read whole
+# (`summary.complete`, no `cut`): a failed build's or a cut profile's
+# numbers would mislead. `on_profile(check, failed_builds = True)`
+# runs it for a failed build's complete profile too. A silenced rule's check
+# never runs.
+#
+# Thresholds are the rule's named numbers (`tip_rule(thresholds = {...})`).
+# A repository changes one without touching the rule:
+#
+#     ctx.traits[TipsTrait].thresholds["sandbox-overhead"] = {"min_overhead_ratio": 0.4}
+#
+# and replaces a built-in rule whole with one of the same id that says
+# `replaces = True`. An override naming no rule or no threshold of it, or of
+# another type, is a warning, and the rule keeps its own value.
 
 TipTrigger = record(
     kind = field(str),
     pattern = field(str, default = ""),
+    check = field(typing.Callable | None, default = None),
+    failed_builds = field(bool, default = False),
 )
 
 def on_console_line(pattern: str) -> TipTrigger:
     """Fire when a line of Bazel's console matches `pattern`."""
     return TipTrigger(kind = "console_line", pattern = pattern)
+
+def on_profile(check: typing.Callable, failed_builds: bool = False) -> TipTrigger:
+    """Fire when `check(ctx, summary, build, thresholds)` finds something in
+    a build's profile summary: it returns a dict of a tip's Jinja2
+    variables, a list of them, or None. Only for a build that completed,
+    unless `failed_builds`. See "Profile rules" in this file."""
+    return TipTrigger(kind = "profile", check = check, failed_builds = failed_builds)
+
+# Bazel's exit codes of a build that ran to its end: success, tests that
+# failed, and no tests found.
+COMPLETED_EXIT_CODES = [0, 3, 4]
 
 # How a rule aggregates one capture across a group's matches; made with
 # `agg.*`. `capture` is a named group of the rule's pattern, or `line`.
@@ -487,6 +547,11 @@ TipRule = record(
     emit = field(typing.Callable | None, default = None),
     only_if = field(typing.Callable | None, default = None),
     combine_across_tasks = field(bool, default = False),
+    # The named numbers an `on_profile` check compares with; see "Profile
+    # rules".
+    thresholds = field(dict, default = {}),
+    # Whether the rule takes the place of the built-in rule of its id.
+    replaces = field(bool, default = False),
 )
 
 def tip_rule(
@@ -503,11 +568,21 @@ def tip_rule(
         max_shown: int = TIP_MAX_SHOWN,
         emit = None,
         only_if = None,
-        combine_across_tasks: bool = False) -> TipRule:
+        combine_across_tasks: bool = False,
+        thresholds: dict = {},
+        replaces: bool = False) -> TipRule:
     """A tip and the condition that emits it. `title` and `body` are Jinja2
     templates over `line`, `count`, `truncated`, the pattern's named groups
-    (the group's first match's, or under `TIP_SHOW_EACH` each match's own)
-    and the `aggregate` values. See "Tip rules" in this file."""
+    (or an `on_profile` check's keys: the group's first match's, or under
+    `TIP_SHOW_EACH` each match's own) and the `aggregate` values.
+    `thresholds` names the numbers an `on_profile` check compares with, and
+    `replaces` puts the rule in place of the built-in rule of its id. See
+    "Tip rules" in this file."""
+    if when.kind == "profile" and when.check == None:
+        fail("tip rule %r: on_profile needs a check" % id)
+    for name, v in thresholds.items():
+        if type(name) != "string" or type(v) not in ("int", "float", "bool"):
+            fail("tip rule %r: threshold %r must be a name and a number or a bool, got %r" % (id, name, v))
     if severity not in _SEVERITY_ORDER:
         fail("tip rule %r: unknown severity %r%s" % (id, severity, did_you_mean_then(severity, _SEVERITY_ORDER.keys(), "; ", "valid: " + ", ".join(_SEVERITY_ORDER.keys()))))
     for s in surfaces or []:
@@ -539,18 +614,36 @@ def tip_rule(
         emit = emit,
         only_if = only_if,
         combine_across_tasks = combine_across_tasks,
+        thresholds = dict(thresholds),
+        replaces = replaces,
     )
 
 def all_tip_rules(builtin: list, user: list) -> list:
-    """`builtin` then `user` rules, failing on an id used twice."""
+    """`builtin` then `user` rules, failing on an id used twice. A user rule
+    with `replaces` takes the place of the built-in rule of its id, and
+    fails when there is none."""
+    out = list(builtin)
     seen = {}
     for r in builtin + user:
         if not hasattr(r, "when") or not hasattr(r, "id"):
             fail("TipsTrait.rules takes tip_rule(...) values, got %r" % (r,))
+    for i, r in enumerate(builtin):
+        seen[r.id] = i
+    replaced = {}
+    for r in user:
+        if r.replaces:
+            if r.id not in seen or seen[r.id] >= len(builtin):
+                fail("tip rule %r says replaces = True, but no built-in rule has that id" % r.id)
+            if r.id in replaced:
+                fail("tip rule id %r is replaced twice: %r and %r" % (r.id, replaced[r.id].title, r.title))
+            replaced[r.id] = r
+            out[seen[r.id]] = r
+            continue
         if r.id in seen:
-            fail("tip rule id %r is used twice: %r and %r" % (r.id, seen[r.id].title, r.title))
-        seen[r.id] = r
-    return builtin + user
+            fail("tip rule id %r is used twice: %r and %r" % (r.id, out[seen[r.id]].title, r.title))
+        seen[r.id] = len(out)
+        out.append(r)
+    return out
 
 # Most matches a `TIP_SHOW_EACH` rule with `max_shown = 0` keeps lines of.
 _EACH_SAMPLES_UNLIMITED = 10000
@@ -606,6 +699,11 @@ def emit_rule_tips(ctx, rule: TipRule, report: dict, build, batch: str):
         return
     if rule.only_if != None and not rule.only_if(ctx, build):
         return
+    _emit_report(ctx, rule, report, build, batch)
+
+def _emit_report(ctx, rule: TipRule, report: dict, build, batch: str):
+    """`emit_rule_tips` once `report` counted something and `only_if` let
+    it through."""
     groups = report.get("groups") or []
     dropped_groups = report.get("dropped_groups") or 0
     common = dict(
@@ -685,6 +783,144 @@ def emit_rule_tips(ctx, rule: TipRule, report: dict, build, batch: str):
             unshown_tips = dropped_groups if i == len(groups) - 1 else 0,
             **common
         )
+
+def rule_thresholds(rule: TipRule, overrides: dict) -> tuple:
+    """`(thresholds, problems)`: `rule`'s thresholds with
+    `overrides[rule.id]` (`TipsTrait.thresholds`) over them, and what is
+    wrong with those overrides: a name the rule has no threshold of, or a
+    value of another type (an int for a float is fine). A wrong one is left
+    out."""
+    out = dict(rule.thresholds)
+    problems = []
+    mine = overrides.get(rule.id)
+    if mine == None:
+        return out, problems
+    if type(mine) != "dict":
+        return out, ["TipsTrait.thresholds[%r] must be a dict of threshold names to values, got %r" % (rule.id, mine)]
+    numbers = ("int", "float")
+    for name, v in mine.items():
+        if name not in out:
+            problems.append("TipsTrait.thresholds[%r]: %r is not a threshold of the rule%s" % (rule.id, name, did_you_mean_then(name, out.keys(), "; ", "it has: " + (", ".join(sorted(out.keys())) or "none"))))
+        elif type(v) != type(out[name]) and not (type(v) in numbers and type(out[name]) in numbers):
+            want = "True or False" if type(out[name]) == "bool" else "a number"
+            problems.append("TipsTrait.thresholds[%r][%r] must be %s, like %r; got %r" % (rule.id, name, want, out[name], v))
+        else:
+            out[name] = v
+    return out, problems
+
+def threshold_problems(rules: list, overrides) -> list:
+    """What is wrong with `overrides` (`TipsTrait.thresholds`) against
+    `rules`: an id no rule has, and each rule's own (`rule_thresholds`)."""
+    if type(overrides) != "dict":
+        return ["TipsTrait.thresholds must be a dict of rule ids to dicts, got %r" % (overrides,)]
+    ids = [r.id for r in rules]
+    problems = []
+    for id in overrides:
+        if id not in ids:
+            problems.append("TipsTrait.thresholds names no tip rule %r%s" % (id, did_you_mean_then(id, ids, "", "")))
+    for r in rules:
+        problems += rule_thresholds(r, overrides)[1]
+    return problems
+
+def _aggregate_values(a: TipAggregation, values: list) -> tuple:
+    """`(value, truncated)`: aggregation `a` over `values`, the capture's
+    value in each of a group's matches, as the console's `aggregate` stage
+    gives it."""
+    if a.kind == "count":
+        return len(values), False
+    if a.kind == "first":
+        return (values[0] if values else None), False
+    if a.kind == "last":
+        return (values[-1] if values else None), False
+    if a.kind == "all":
+        return values[:a.max], len(values) > a.max
+    distinct = []
+    counts = {}
+    for v in values:
+        if v not in counts:
+            distinct.append(v)
+            counts[v] = 0
+        counts[v] += 1
+    if a.kind == "count_distinct":
+        return len(distinct), False
+    if a.kind == "unique":
+        return distinct[:a.max], len(distinct) > a.max
+    kept = distinct[:a.max]
+    items = sorted([(v, counts[v]) for v in kept], key = lambda kv: -kv[1])
+    return {v: n for v, n in items}, len(distinct) > a.max
+
+def profile_report(rule: TipRule, found: list) -> dict:
+    """What an `on_profile` check `found`, each dict a match, as the report
+    of a console rule's `aggregate` stage (`emit_rule_tips`): grouped by
+    `group_by` (each key a string, as a capture is), aggregated, and, under
+    `TIP_SHOW_EACH`, the first `max_shown` kept as samples."""
+    groups = []
+    index = {}
+    members = []
+    samples = []
+    keep = (rule.max_shown or _EACH_SAMPLES_UNLIMITED) if rule.show == TIP_SHOW_EACH else 0
+    for seq, d in enumerate(found):
+        key = {g: str(d.get(g, "")) for g in rule.group_by}
+        k = _group_key(rule, key)
+        if k not in index:
+            index[k] = len(groups)
+            groups.append({"key": key, "line": "", "captures": d, "count": 0})
+            members.append([])
+        g = index[k]
+        groups[g]["count"] += 1
+        members[g].append(d)
+        match = {"group": g, "seq": seq, "line": "", "captures": d}
+        groups[g]["last"] = match
+        if len(samples) < keep:
+            samples.append(match)
+    for g, group in enumerate(groups):
+        values = {}
+        truncated = []
+        for name, a in rule.aggregate.items():
+            got = [d.get(a.capture) for d in members[g] if d.get(a.capture) != None]
+            values[name], cut = _aggregate_values(a, got)
+            if cut:
+                truncated.append(name)
+        group["values"] = values
+        group["truncated"] = truncated
+    return {"id": rule.id, "count": len(found), "groups": groups, "samples": samples, "dropped_groups": 0}
+
+def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thresholds: dict):
+    """Emit the tips of `rule`, an `on_profile` one, for a build's profile
+    `summary` and what its events said (`build`, `profile_build.axl`), with
+    `thresholds` (`rule_thresholds`), as a console rule's (`emit_rule_tips`).
+    Nothing for a rule that is silenced or `only_if` turns away, for a
+    profile not read whole, or for a build that did not complete
+    (`COMPLETED_EXIT_CODES`) unless the rule's trigger takes
+    `failed_builds`."""
+    if rule.id in silenced_tips(ctx):
+        return
+    if not summary.complete or summary.cut != None:
+        return
+    if not rule.when.failed_builds and build.exit_code not in COMPLETED_EXIT_CODES:
+        return
+    if rule.only_if != None and not rule.only_if(ctx, build):
+        return
+    found = rule.when.check(ctx, summary, build, thresholds)
+    if found == None:
+        return
+    if type(found) == "dict":
+        found = [found]
+    found = [d for d in found if d]
+    if found:
+        _emit_report(ctx, rule, profile_report(rule, found), build, batch)
+
+def emit_profile_tips(ctx, rules: list, summary, build, overrides: dict, batch: str) -> None:
+    """Emit the tips of every `on_profile` rule in `rules` for a build's
+    profile `summary` and its events' facts (`build`), each with its
+    thresholds as `overrides` (`TipsTrait.thresholds`) change them.
+    `batch`, unique among the task's builds, names the build. Nothing, no
+    check run, when the `Tips` feature is off."""
+    if not tips_enabled(ctx):
+        return
+    for rule in rules:
+        if rule.when.kind == "profile":
+            emit_profile_rule_tips(ctx, rule, summary, build, batch, rule_thresholds(rule, overrides)[0])
 
 # ── Built-in tips ────────────────────────────────────────────────────
 #

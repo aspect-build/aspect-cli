@@ -44,7 +44,7 @@ then plain lines, without the status line, whatever the view.
 ## Tips
 
 Besides those stages, an `aggregate` stage per tip rule matches it over the
-whole console (`./console_tips.axl` and `TipsTrait.rules`, `tip_stages`), and
+whole console (`./tip_rules.axl`'s console rules, `tip_stages`), and
 the feature's `BazelTrait.output_end` hook emits the tips of each rule that
 matched once the console ends (`emit_tips`). Both read the rules as each
 build starts and ends, through `output_start` and `output_end`, so rules a
@@ -66,9 +66,8 @@ A `ctx.bazel.run` or `ctx.bazel.run_all` handle has the same
 once per drain tick and end it with `finish_runs` (`bazel/invocation.axl`).
 """
 
-load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
 load("../private/lib/text.axl", "did_you_mean_then")
-load("../private/lib/tips.axl", "RULE_VARS", "all_tip_rules", "emit_rule_tips", "rule_aggregation")
+load("../private/lib/tips.axl", "RULE_VARS", "emit_rule_tips", "rule_aggregation")
 
 # The default stages, by the names `disable` takes.
 STAGE_NAMES = ["relativize_paths", "collapse_similar", "recap_errors", "collapse_repeats"]
@@ -77,10 +76,6 @@ VIEWS = ["human", "agent"]
 
 # What a tip rule's `aggregate` id starts with, to tell it from a caller's own.
 TIP_ID_PREFIX = "tip:"
-
-def console_tip_rules(user: list) -> list:
-    """The built-in console tip rules, then `user`'s; an id used twice fails."""
-    return all_tip_rules(CONSOLE_TIP_RULES, user)
 
 def _rule_problem(r) -> str | None:
     """Why rule `r` cannot be matched: its pattern does not compile, names a
@@ -260,7 +255,6 @@ def processor_for(trait, stdout_is_tty: bool, stderr_is_tty: bool, extra = [], c
 
 bazel_console = struct(
     emit_tips = emit_tips,
-    tip_rules = console_tip_rules,
     tip_stages = tip_stages,
     processor_for = processor_for,
     start_stages = start_stages,

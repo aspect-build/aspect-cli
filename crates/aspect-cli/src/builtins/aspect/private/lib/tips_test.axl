@@ -32,6 +32,13 @@ Covers the tip framework primitives directly:
   - `merge_aggregate(s)` and the once-per-batch merge of `aggregates`.
   - `emit_rule_tips` — a rule's tips from an aggregate report: per
                        group, per match, `only_if`, `emit`.
+  - `on_profile` rules - `emit_profile_rule_tips`: a check's dicts as a
+                       rule's matches (grouped, aggregated, merged across
+                       builds), the gates on a failed build and an
+                       incomplete profile, silencing before the check runs,
+                       threshold overrides and their problems, `replaces`;
+                       and the build's facts (`profile_build.axl`) from its
+                       events.
   - `_State.auto_print` — gates the terminal; tests pin it `False` via
                            `tips._reset_for_test`.
 
@@ -42,6 +49,7 @@ Run with:
 """
 
 load("./ansi.axl", "ansi")
+load("./profile_build.axl", "profile_build")
 load("./settings.axl", "setting_in", "settings_command_line")
 load(
     "./tips.axl",
@@ -71,14 +79,19 @@ load(
     "TipsTrait",
     "add_tip",
     "agg",
+    "all_tip_rules",
     "blockquote_body",
     "checked_silence",
     "collect_tips_sorted",
     "decorate_tip",
+    "emit_profile_rule_tips",
+    "emit_profile_tips",
     "emit_rule_tips",
     "merge_aggregate",
     "merge_aggregates",
     "on_console_line",
+    "on_profile",
+    "rule_thresholds",
     "severity_emoji",
     "severity_label",
     "severity_rank",
@@ -92,6 +105,7 @@ load(
     "terminal_more_line",
     "terminal_now_line",
     "terminal_tip_lines",
+    "threshold_problems",
     "tip_add_aspect_api_token",
     "tip_add_id_token_permission",
     "tip_replace",
@@ -1250,6 +1264,147 @@ def _test_rule_tips_from_a_report(ctx):
     _eq("no matches: nothing more", len(tips._inspect_for_test(ctx)), 1)
     _reset(ctx)
 
+def _summary(**fields):
+    """A profile summary read whole, with `fields`."""
+    return bazel.profile.Summary.from_dict(dict({"complete": True, "wall_ms": 1000}, **fields))
+
+def _facts(exit_code = 0, **fields):
+    """A build's facts (`profile_build.facts`) with `exit_code` and `fields`
+    set on its state."""
+    state = profile_build.new()
+    state["exit_code"] = exit_code
+    state.update(fields)
+    return profile_build.facts(state)
+
+def _test_profile_rules(ctx):
+    """An `on_profile` rule's check runs once per build, its dicts emitted as
+    a console rule's matches; it stays quiet for a failed build, a profile
+    not read whole and a silenced id, and its thresholds take overrides."""
+    _reset(ctx)
+    calls = []
+
+    def check(_ctx, summary, build, t):
+        calls.append(t)
+        if summary.wall_ms < t["min_ms"]:
+            return None
+        return [{"phase": "launch", "ms": 5}, {"phase": "finish", "ms": 7}, {"phase": "launch", "ms": 9}]
+
+    rule = tip_rule(
+        id = "phases",
+        when = on_profile(check),
+        severity = TIP_SUGGESTION,
+        title = "{{ phase }} x{{ count }}",
+        body = "{{ times | join(',') }}",
+        group_by = ["phase"],
+        aggregate = {"times": agg.all("ms")},
+        show = TIP_SHOW_END,
+        thresholds = {"min_ms": 500},
+    )
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "1", {"min_ms": 500})
+    got = [(t["key"], t["title"], t["body"]) for t in tips._inspect_for_test(ctx)]
+    _eq("a tip per group, aggregated", got, [("launch", "launch x2", "5,9"), ("finish", "finish x1", "7")])
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "2", {"min_ms": 500})
+    _eq("a second build merges", tips._inspect_for_test(ctx)[0]["title"], "launch x4")
+    _eq("the check gets the thresholds", calls[0], {"min_ms": 500})
+
+    _reset(ctx)
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "1", {"min_ms": 5000})
+    _eq("under the threshold: nothing", tips._inspect_for_test(ctx), [])
+    n = len(calls)
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(exit_code = 1), "1", {"min_ms": 0})
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(exit_code = None), "1", {"min_ms": 0})
+    emit_profile_rule_tips(ctx, rule, _summary(complete = False), _facts(), "1", {"min_ms": 0})
+    emit_profile_rule_tips(ctx, rule, _summary(cut = "deadline"), _facts(), "1", {"min_ms": 0})
+    _eq("a failed build, no exit code, a profile not read whole: no check", (len(calls), tips._inspect_for_test(ctx)), (n, []))
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(exit_code = 3), "1", {"min_ms": 0})
+    _eq("tests that failed: the build completed", len(tips._inspect_for_test(ctx)), 2)
+
+    _reset(ctx)
+    failing = tip_rule(id = "f", when = on_profile(lambda _c, _s, _b, _t: {"x": "y"}, failed_builds = True), severity = TIP_INFO, title = "{{ x }}", body = "")
+    emit_profile_rule_tips(ctx, failing, _summary(), _facts(exit_code = 1), "1", {})
+    _eq("failed_builds: a failed build's profile too", [t["title"] for t in tips._inspect_for_test(ctx)], ["y"])
+    emit_profile_rule_tips(ctx, failing, _summary(complete = False), _facts(exit_code = 1), "2", {})
+    _eq("but never a profile not read whole", len(tips._inspect_for_test(ctx)), 1)
+
+    _reset(ctx)
+    tips._set_silenced_for_test(ctx, ["phases"])
+    n = len(calls)
+    emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "1", {"min_ms": 0})
+    _eq("silenced: the check never runs", (len(calls), tips._inspect_for_test(ctx)), (n, []))
+
+    _reset(ctx)
+    guarded = tip_rule(id = "g", when = on_profile(check), severity = TIP_INFO, title = "t", body = "", only_if = lambda _ctx, build: build.on_ci)
+    emit_profile_rule_tips(ctx, guarded, _summary(), _facts(), "1", {"min_ms": 0})
+    _eq("only_if takes the build's facts", tips._inspect_for_test(ctx), [])
+    one = tip_rule(id = "one", when = on_profile(lambda _c, s, _b, _t: {"wall": s.wall_ms}), severity = TIP_INFO, title = "{{ wall }}", body = "")
+    emit_profile_tips(ctx, [rule, one, tip_rule(id = "c", when = on_console_line("x"), severity = TIP_INFO, title = "c", body = "")], _summary(), _facts(), {"phases": {"min_ms": 99999}}, "1")
+    _eq("emit_profile_tips: the profile rules, overrides applied", [t["title"] for t in tips._inspect_for_test(ctx)], ["1000"])
+    _reset(ctx)
+
+def _test_profile_rule_thresholds(_ctx):
+    """Overrides replace a rule's thresholds by name; a wrong one is a
+    problem and leaves the rule's own value."""
+    rule = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", thresholds = {"ratio": 0.25, "ms": 1000, "ci_only": True})
+    _eq("none: its own", rule_thresholds(rule, {}), ({"ratio": 0.25, "ms": 1000, "ci_only": True}, []))
+    _eq("an int for a float", rule_thresholds(rule, {"r": {"ratio": 1}})[0]["ratio"], 1)
+    got, problems = rule_thresholds(rule, {"r": {"ratoi": 0.5, "ms": "slow", "ci_only": False}})
+    _eq("a bad name and type are left out", got, {"ratio": 0.25, "ms": 1000, "ci_only": False})
+    _eq("and said", problems, [
+        'TipsTrait.thresholds["r"]: "ratoi" is not a threshold of the rule; did you mean "ratio"? It has: ci_only, ms, ratio',
+        'TipsTrait.thresholds["r"]["ms"] must be a number, like 1000; got "slow"',
+    ])
+    _eq("a bool", rule_thresholds(rule, {"r": {"ci_only": 0}})[1], ['TipsTrait.thresholds["r"]["ci_only"] must be True or False, like True; got 0'])
+    _eq("an unknown rule", threshold_problems([rule], {"q": {}}), ['TipsTrait.thresholds names no tip rule "q"'])
+    _eq("not a dict", threshold_problems([rule], []), ["TipsTrait.thresholds must be a dict of rule ids to dicts, got []"])
+    bad, _ = catch(lambda: tip_rule(id = "b", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", thresholds = {"x": "1"}))
+    _eq("a threshold that is no number", "must be a name and a number or a bool" in str(bad), True)
+
+    mine = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "mine", body = "", replaces = True)
+    _eq("replaces: in the built-in one's place", [r.title for r in all_tip_rules([rule, tip_rule(id = "s", when = on_console_line("x"), severity = TIP_INFO, title = "s", body = "")], [mine])], ["mine", "s"])
+    err, _ = catch(lambda: all_tip_rules([], [mine]))
+    _eq("replaces no built-in rule: fails", "no built-in rule has that id" in str(err), True)
+    err, _ = catch(lambda: all_tip_rules([rule], [mine, mine]))
+    _eq("replaced twice: fails", "is replaced twice" in str(err), True)
+    err, _ = catch(lambda: all_tip_rules([rule], [tip_rule(id = "r", when = on_console_line("x"), severity = TIP_INFO, title = "dup", body = "")]))
+    _eq("used twice without replaces: fails", "is used twice" in str(err), True)
+
+def _test_profile_build_facts(_ctx):
+    """What a check's `build` says, from the build's own events: a retry's
+    events start over."""
+    ev = lambda kind, **payload: struct(kind = kind, payload = struct(**payload))
+    state = profile_build.new(on_ci = True)
+    profile_build.on_event(state, ev("build_started", command = "test"))
+    profile_build.on_event(state, ev("options_parsed", cmd_line = ["--remote_download_outputs=all", "--jobs=8", "--nocache_test_results", "--keep_going", "//...", "--"], startup_options = ["--host_jvm_args=-Xmx8g", "--host_jvm_args=-Xss4m"]))
+    profile_build.on_event(state, ev("build_metrics", memory_metrics = struct(peak_post_gc_heap_size = 6 * 1024 * 1024 * 1024), action_summary = struct(runner_count = [
+        struct(name = "total", count = 10),
+        struct(name = "remote cache hit", count = 4),
+        struct(name = "linux-sandbox", count = 6),
+    ])))
+    profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
+    got = profile_build.facts(state)
+    _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
+        3,
+        "test",
+        {"remote_download_outputs": "all", "jobs": "8", "cache_test_results": "false", "keep_going": "true"},
+        "all",
+        8192.0,
+        6144.0,
+        {"remote cache hit": 4, "linux-sandbox": 6},
+        True,
+    ))
+    profile_build.on_event(state, ev("build_started", command = "build"))
+    again = profile_build.facts(state)
+    _eq("a retry starts over, still on CI", (again.exit_code, again.command, again.options, again.on_ci), (None, "build", {}, True))
+    profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 0)))
+    _eq("success", profile_build.facts(state).exit_code, 0)
+    profile_build.reset(state)
+    _eq("reset once used: no exit code, still on CI", (profile_build.facts(state).exit_code, profile_build.facts(state).on_ci), (None, True))
+    _eq("a shorthand", profile_build.remote_download_outputs({"remote_download_minimal": "true"}), "minimal")
+    _eq("the explicit flag wins", profile_build.remote_download_outputs({"remote_download_minimal": "true", "remote_download_outputs": "toplevel"}), "toplevel")
+    _eq("left to Bazel", profile_build.remote_download_outputs({}), None)
+    _eq("-Xmx in MiB, the last", profile_build.heap_max_mb(["--host_jvm_args=-Xmx512m", "--host_jvm_args=-Xmx2g"]), 2048.0)
+    _eq("no -Xmx", profile_build.heap_max_mb(["--host_jvm_args=-Xss4m"]), None)
+
 def _test_impl(ctx):
     _test_add_tip_basic(ctx)
     _test_add_tip_dedup(ctx)
@@ -1300,7 +1455,10 @@ def _test_impl(ctx):
     _test_aggregates_merge_once_per_batch(ctx)
     _test_rule_tips_from_a_report(ctx)
     _test_an_undone_silence_gives_the_tip_back(ctx)
-    print("tips.axl: OK (45 sections)")
+    _test_profile_rules(ctx)
+    _test_profile_rule_thresholds(ctx)
+    _test_profile_build_facts(ctx)
+    print("tips.axl: OK (48 sections)")
     return 0
 
 tips_tests = task(

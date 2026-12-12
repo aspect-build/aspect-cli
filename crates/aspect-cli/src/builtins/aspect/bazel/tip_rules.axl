@@ -1,0 +1,15 @@
+"""Every tip rule a task's builds are checked with: the built-in ones on Bazel's
+console (`./console_tips.axl`), then a repository's own (`TipsTrait.rules`). The `Console` feature matches the
+console rules, and `ProfileInsights` checks the profile rules; each takes the
+rules of its own trigger kind from the one list, so ids are unique across
+both kinds and a repository's rule may replace a built-in one of either.
+"""
+
+load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
+load("../private/lib/tips.axl", "all_tip_rules")
+
+def tip_rules(user: list) -> list:
+    """The built-in rules, then `user`'s (`all_tip_rules`): an id used twice
+    fails, and a rule with `replaces` takes the place of the built-in one of
+    its id."""
+    return all_tip_rules(CONSOLE_TIP_RULES, user)
