@@ -54,6 +54,9 @@ pub const MAX_WINDOWS: usize = 5;
 pub const MAX_WINDOW_ACTIONS: usize = 5;
 /// Slowest repository fetches kept.
 pub const MAX_REPOSITORIES: usize = 10;
+/// Repositories whose download time is tracked; past this, a new one's is
+/// left out.
+const MAX_REPOSITORY_DOWNLOADS: usize = 10_000;
 /// Points in the downsampled `action count` series.
 pub const SERIES_POINTS: usize = 60;
 /// Actions the critical path is joined against; past this many, a step keeps
@@ -96,7 +99,7 @@ pub const DEADLINE: Duration = Duration::from_secs(10);
 pub struct Options {
     /// The build's `--jobs`, the parallelism capacity; the host's cores when
     /// unknown.
-    pub jobs: Option<u32>,
+    pub jobs: Option<Jobs>,
     /// When to stop reading and summarize what was read
     /// ([`Summary::cut`]); None reads to the end.
     pub deadline: Option<Duration>,
@@ -346,7 +349,9 @@ pub struct Memory {
 pub struct Parallelism {
     /// The actions Bazel could run at once.
     pub capacity: u32,
-    /// Where [`capacity`](Self::capacity) came from: `jobs` or `host_cores`.
+    /// Where [`capacity`](Self::capacity) came from: `jobs`, a `--jobs` count
+    /// the user chose, or `host_cores`, the host's (`--jobs=auto`,
+    /// `HOST_CPUS`, or no `--jobs` the CLI could read).
     pub capacity_from: String,
     /// The mean of the `action count` counter over the execution phase.
     pub mean_actions: f64,
@@ -379,6 +384,8 @@ pub struct WindowAction {
     pub mnemonic: Option<String>,
     pub label: Option<String>,
     pub ms: u64,
+    /// How much of the window it ran for.
+    pub overlap_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -400,6 +407,13 @@ pub struct Repositories {
     /// Wall time while any fetch ran.
     pub wall_ms: u64,
     pub slowest: Vec<Fetch>,
+    /// Wall time while any download a repository rule asked for ran
+    /// (`download`, `download_and_extract`): what a repository cache, a
+    /// vendored copy or a mirror can save, unlike the rest of a fetch.
+    pub download_ms: u64,
+    /// The repositories whose downloads took longest, the first
+    /// [`MAX_REPOSITORIES`], named as their fetches are (`@@rules_java+`).
+    pub slowest_downloads: Vec<Fetch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -452,19 +466,43 @@ impl Summary {
     }
 }
 
+/// How many actions Bazel may run at once, and whether that is the host's
+/// cores (`--jobs=auto`, `HOST_CPUS`, an expression of it) rather than a
+/// count the user chose: a parallelism tip says "more cores" for the one
+/// and "a larger `--jobs`" for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jobs {
+    pub count: u32,
+    pub from_host: bool,
+}
+
+impl Jobs {
+    /// A count the user chose.
+    pub fn count(count: u32) -> Self {
+        Self {
+            count,
+            from_host: false,
+        }
+    }
+}
+
 /// The actions a `--jobs` value lets Bazel run at once: a count, or
 /// `auto` or `HOST_CPUS`, the host's cores, optionally scaled as Bazel's
 /// resource expressions are (`HOST_CPUS*0.5`, `HOST_CPUS-1`), at least 1.
 /// None for what it cannot tell, `HOST_RAM` among them: a memory size is no
 /// count of jobs.
-pub fn jobs_capacity(value: &str) -> Option<u32> {
+pub fn jobs_capacity(value: &str) -> Option<Jobs> {
     let value = value.trim();
     if let Ok(n) = value.parse::<u32>() {
-        return (n > 0).then_some(n);
+        return (n > 0).then_some(Jobs::count(n));
     }
     let cores = || std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+    let host = |count: u32| Jobs {
+        count,
+        from_host: true,
+    };
     let rest = match value {
-        "auto" | "HOST_CPUS" => return Some(cores() as u32),
+        "auto" | "HOST_CPUS" => return Some(host(cores() as u32)),
         _ => value.strip_prefix("HOST_CPUS")?,
     };
     let (op, by) = rest.split_at_checked(1)?;
@@ -474,7 +512,7 @@ pub fn jobs_capacity(value: &str) -> Option<u32> {
         "-" => cores() - by,
         _ => return None,
     };
-    Some(jobs.floor().max(1.0) as u32)
+    Some(host(jobs.floor().max(1.0) as u32))
 }
 
 /// Summarize the profile at `path`. A file over `options.max_bytes`, or one
@@ -1087,7 +1125,7 @@ fn peak(slot: &mut Option<f64>, v: f64) {
 /// The fold over the event stream; [`Summarizer::finish`] does what needs
 /// the rows that come last.
 struct Summarizer {
-    jobs: Option<u32>,
+    jobs: Option<Jobs>,
     /// [`Options::secrets`].
     secrets: Vec<String>,
     deadline: Option<Instant>,
@@ -1135,6 +1173,12 @@ struct Summarizer {
     fetch_total: i64,
     fetch_count: u64,
     slowest_fetches: TopN<(i64, String)>,
+    /// Repository downloads: every one's span (for their wall time), those
+    /// not yet claimed by the repository function call around them on their
+    /// thread, and each repository's claimed time.
+    downloads: Vec<(i64, i64)>,
+    pending_downloads: HashMap<i64, Vec<(i64, i64)>>,
+    repository_downloads: HashMap<String, i64>,
 }
 
 fn description_key(description: &str) -> u64 {
@@ -1229,6 +1273,9 @@ impl Summarizer {
             fetch_total: 0,
             fetch_count: 0,
             slowest_fetches: TopN::new(MAX_REPOSITORIES),
+            downloads: vec![],
+            pending_downloads: HashMap::new(),
+            repository_downloads: HashMap::new(),
         }
     }
 
@@ -1316,6 +1363,47 @@ impl Summarizer {
                 let stat = &mut self.gc[slot];
                 stat.count += 1;
                 stat.total += dur;
+                return;
+            }
+            "Starlark builtin function call"
+                if name == "download" || name == "download_and_extract" =>
+            {
+                if self.downloads.len() < MAX_ROWS {
+                    self.downloads.push((ts, ts + dur));
+                }
+                if let Some(tid) = e.tid {
+                    let pending = self.pending_downloads.entry(tid).or_default();
+                    if pending.len() < MAX_PENDING {
+                        pending.push((ts, ts + dur));
+                    }
+                }
+                return;
+            }
+            // A repository rule's call, around its downloads on its thread
+            // (they complete first); a `local:` one is a command it ran.
+            "Starlark repository function call" => {
+                let Some(pending) = e.tid.and_then(|tid| self.pending_downloads.get_mut(&tid))
+                else {
+                    return;
+                };
+                let end = ts + dur;
+                let mut claimed = 0;
+                pending.retain(|(s, f)| {
+                    let inside = *s >= ts - JOIN_TOLERANCE_US && *f <= end + JOIN_TOLERANCE_US;
+                    if inside {
+                        claimed += f - s;
+                    }
+                    !inside
+                });
+                if claimed > 0
+                    && (self.repository_downloads.len() < MAX_REPOSITORY_DOWNLOADS
+                        || self.repository_downloads.contains_key(name))
+                {
+                    *self
+                        .repository_downloads
+                        .entry(name.to_string())
+                        .or_default() += claimed;
+                }
                 return;
             }
             "Fetching repository" => {
@@ -1777,8 +1865,11 @@ impl Summarizer {
             return None;
         }
         self.action_samples.sort_by_key(|(ts, _)| *ts);
-        let (capacity, capacity_from) = match self.jobs.filter(|j| *j > 0) {
-            Some(jobs) => (jobs, "jobs"),
+        let (capacity, capacity_from) = match self.jobs.filter(|j| j.count > 0) {
+            Some(jobs) => (
+                jobs.count,
+                if jobs.from_host { "host_cores" } else { "jobs" },
+            ),
             None => (
                 std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
                 "host_cores",
@@ -1858,6 +1949,7 @@ impl Summarizer {
                     mnemonic: self.string(k.mnemonic),
                     label: self.string(k.label),
                     ms: ms(k.dur),
+                    overlap_ms: ms((k.ts + k.dur).min(w_end) - k.ts.max(w_start)),
                 })
                 .collect();
         }
@@ -1877,23 +1969,22 @@ impl Summarizer {
         if self.fetch_count == 0 {
             return None;
         }
-        self.fetches.sort_unstable();
-        let mut wall = 0;
-        let mut current: Option<(i64, i64)> = None;
-        for &(start, end) in &self.fetches {
-            match &mut current {
-                Some((_, e)) if start <= *e => *e = (*e).max(end),
-                _ => {
-                    if let Some((s, e)) = current {
-                        wall += e - s;
-                    }
-                    current = Some((start, end));
-                }
-            }
-        }
-        if let Some((s, e)) = current {
-            wall += e - s;
-        }
+        let wall = union_us(&mut self.fetches);
+        let download = union_us(&mut self.downloads);
+        let mut by: Vec<(i64, String)> = self
+            .repository_downloads
+            .drain()
+            .map(|(name, us)| (us, name))
+            .collect();
+        by.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let slowest_downloads = by
+            .into_iter()
+            .take(MAX_REPOSITORIES)
+            .map(|(us, name)| Fetch {
+                name: kept_text(&repository_name(&name), &self.secrets),
+                ms: ms(us),
+            })
+            .collect();
         let slowest = std::mem::replace(&mut self.slowest_fetches, TopN::new(0))
             .into_sorted()
             .into_iter()
@@ -1904,8 +1995,43 @@ impl Summarizer {
             thread_ms: ms(self.fetch_total),
             wall_ms: ms(wall),
             slowest,
+            download_ms: ms(download),
+            slowest_downloads,
         })
     }
+}
+
+/// A repository function call's name (`//:rules_java+` in Bazel 7 and 8,
+/// `platforms` in 9) as the fetches name the repository: `@@rules_java+`.
+fn repository_name(call: &str) -> String {
+    let name = call.strip_prefix("//:").unwrap_or(call);
+    if name.starts_with('@') {
+        name.to_string()
+    } else {
+        format!("@@{name}")
+    }
+}
+
+/// The time any of `spans` covers, each counted once where they overlap.
+fn union_us(spans: &mut [(i64, i64)]) -> i64 {
+    spans.sort_unstable();
+    let mut total = 0;
+    let mut current: Option<(i64, i64)> = None;
+    for &(start, end) in spans.iter() {
+        match &mut current {
+            Some((_, e)) if start <= *e => *e = (*e).max(end),
+            _ => {
+                if let Some((s, e)) = current {
+                    total += e - s;
+                }
+                current = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = current {
+        total += e - s;
+    }
+    total
 }
 
 /// The counter's sampling period: the median gap between samples, 200 ms

@@ -452,7 +452,9 @@
         "name": "@@rules_python++internal_deps+rules_python_internal",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

@@ -409,6 +409,21 @@
         "name": "@@bazel_features++version_extension+bazel_features_globals",
         "ms": 6
       }
+    ],
+    "download_ms": 613,
+    "slowest_downloads": [
+      {
+        "name": "@@protobuf+",
+        "ms": 613
+      },
+      {
+        "name": "@@rules_python+",
+        "ms": 248
+      },
+      {
+        "name": "@@rules_cc+",
+        "ms": 51
+      }
     ]
   },
   "slowest": [

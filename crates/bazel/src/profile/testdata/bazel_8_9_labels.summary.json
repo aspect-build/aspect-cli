@@ -452,6 +452,41 @@
         "name": "@@bazel_tools",
         "ms": 5
       }
+    ],
+    "download_ms": 1561,
+    "slowest_downloads": [
+      {
+        "name": "@@protobuf+",
+        "ms": 1440
+      },
+      {
+        "name": "@@rules_shell+",
+        "ms": 950
+      },
+      {
+        "name": "@@rules_python+",
+        "ms": 936
+      },
+      {
+        "name": "@@rules_cc+",
+        "ms": 534
+      },
+      {
+        "name": "@@rules_java+",
+        "ms": 511
+      },
+      {
+        "name": "@@bazel_skylib+",
+        "ms": 419
+      },
+      {
+        "name": "@@bazel_features+",
+        "ms": 385
+      },
+      {
+        "name": "@@platforms",
+        "ms": 121
+      }
     ]
   },
   "slowest": [

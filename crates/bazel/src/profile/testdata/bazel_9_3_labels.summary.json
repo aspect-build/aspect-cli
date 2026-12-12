@@ -448,6 +448,13 @@
         "name": "@@platforms",
         "ms": 0
       }
+    ],
+    "download_ms": 437,
+    "slowest_downloads": [
+      {
+        "name": "@@platforms",
+        "ms": 437
+      }
     ]
   },
   "slowest": [

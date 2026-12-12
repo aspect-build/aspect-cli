@@ -37,7 +37,7 @@ const FIXTURES: &[(&str, &[u8], &str)] = fixtures![
 /// built with, and no deadline, so a slow machine cannot cut it.
 fn fixture_options() -> Options {
     Options {
-        jobs: Some(4),
+        jobs: Some(Jobs::count(4)),
         deadline: None,
         ..Options::default()
     }
@@ -459,6 +459,7 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
         marker(COMPLETE_PHASE, 20_000_000),
         finishing(20_000_000),
         action("Genrule slow", "Genrule", 2_000_000, 9_000_000, 9),
+        action("Genrule edge", "Genrule", 1_000_000, 1_500_000, 8),
     ];
     // Full for 2 s, one action for 10 s, full again.
     for i in 0..100 {
@@ -475,7 +476,16 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
     let w = &p.low_windows[0];
     assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 1.0));
     assert_eq!(w.est_gain_pct, round3(100.0 * (10.0 - 2.5) / 20.001));
-    assert_eq!(w.actions[0].description, "Genrule slow");
+    let actions: Vec<(&str, u64, u64)> = w
+        .actions
+        .iter()
+        .map(|a| (a.description.as_str(), a.ms, a.overlap_ms))
+        .collect();
+    assert_eq!(
+        actions,
+        [("Genrule slow", 9_000, 9_000), ("Genrule edge", 1_500, 500)],
+        "each with how much of the window it ran for"
+    );
     assert_eq!(p.utilization, round3(p.mean_actions / 4.0));
 }
 
@@ -507,17 +517,43 @@ fn an_empty_action_count_sample_is_none_running() {
     assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 0.0));
 }
 
+/// A capacity from the host's cores (`--jobs=auto`, `HOST_CPUS`) says so,
+/// as one the user chose says `jobs`.
+#[test]
+fn a_host_derived_jobs_value_is_the_host_cores() {
+    let (_, profile, _) = FIXTURES[0];
+    let bytes = gunzip(profile);
+    for (jobs, from) in [
+        (Jobs::count(4), "jobs"),
+        (jobs_capacity("HOST_CPUS*.5").unwrap(), "host_cores"),
+    ] {
+        let options = Options {
+            jobs: Some(jobs),
+            ..fixture_options()
+        };
+        let p = summarize(&bytes, &options).unwrap().parallelism.unwrap();
+        assert_eq!((p.capacity, p.capacity_from.as_str()), (jobs.count, from));
+    }
+}
+
 #[test]
 fn a_jobs_value_reads_as_bazel_reads_it() {
     let cores = std::thread::available_parallelism().unwrap().get() as u32;
-    assert_eq!(jobs_capacity("8"), Some(8));
-    assert_eq!(jobs_capacity("auto"), Some(cores));
-    assert_eq!(jobs_capacity("HOST_CPUS"), Some(cores));
-    assert_eq!(jobs_capacity("HOST_CPUS*2"), Some(cores * 2));
-    assert_eq!(jobs_capacity("HOST_CPUS*.5"), Some((cores / 2).max(1)));
+    let host = |count| Jobs {
+        count,
+        from_host: true,
+    };
+    assert_eq!(jobs_capacity("8"), Some(Jobs::count(8)));
+    assert_eq!(jobs_capacity("auto"), Some(host(cores)));
+    assert_eq!(jobs_capacity("HOST_CPUS"), Some(host(cores)));
+    assert_eq!(jobs_capacity("HOST_CPUS*2"), Some(host(cores * 2)));
+    assert_eq!(
+        jobs_capacity("HOST_CPUS*.5"),
+        Some(host((cores / 2).max(1)))
+    );
     assert_eq!(
         jobs_capacity(&format!("HOST_CPUS-{}", cores + 5)),
-        Some(1),
+        Some(host(1)),
         "at least one"
     );
     for unknown in ["0", "HOST_RAM*.5", "HOST_CPUS/2", "HOST_CPUS*x", "lots"] {
@@ -668,7 +704,7 @@ impl Read for Synthetic {
 fn a_million_actions_stay_within_the_caps() {
     let actions = 1_000_000;
     let mut s = Summarizer::new(&Options {
-        jobs: Some(8),
+        jobs: Some(Jobs::count(8)),
         deadline: None,
         ..Options::default()
     });
@@ -733,4 +769,37 @@ fn a_scrubbed_summary_holds_no_secret_value() {
         Some(profile.clone()),
         "nothing to scrub"
     );
+}
+
+/// A repository's downloads count for the repository function call around
+/// them on their thread, named as its fetch is; a `local:` call (a command
+/// the rule ran) and a call on another thread claim none, and the download
+/// wall time counts overlapping downloads once.
+#[test]
+fn downloads_count_for_the_repository_call_around_them() {
+    let fetch = "Fetching repository";
+    let call = "Starlark repository function call";
+    let builtin = "Starlark builtin function call";
+    let events = vec![
+        x(builtin, "download_and_extract", 1_000, 4_000_000, 7),
+        x(builtin, "download", 5_000_000, 1_000_000, 7),
+        x(call, "local: /usr/bin/true", 6_100_000, 10, 7),
+        x(call, "//:rules_java+", 0, 7_000_000, 7),
+        x(builtin, "download", 2_000_000, 2_000_000, 8),
+        x(call, "platforms", 0, 9_000_000, 9),
+        x(call, "platforms", 0, 5_000_000, 8),
+        x(fetch, "@@rules_java+", 0, 7_000_000, 1),
+        x(builtin, "execute", 0, 9_000_000, 10),
+    ];
+    let r = summarize(&profile(events), &Options::default())
+        .unwrap()
+        .repositories
+        .unwrap();
+    let got: Vec<(&str, u64)> = r
+        .slowest_downloads
+        .iter()
+        .map(|f| (f.name.as_str(), f.ms))
+        .collect();
+    assert_eq!(got, [("@@rules_java+", 5_000), ("@@platforms", 2_000)]);
+    assert_eq!(r.download_ms, 5_000, "{r:?}");
 }

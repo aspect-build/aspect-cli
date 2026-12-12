@@ -432,7 +432,9 @@
         "name": "@@platforms+host_platform+host_platform",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

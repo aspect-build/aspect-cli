@@ -452,6 +452,13 @@
         "name": "@@bazel_tools",
         "ms": 0
       }
+    ],
+    "download_ms": 420,
+    "slowest_downloads": [
+      {
+        "name": "@@platforms",
+        "ms": 420
+      }
     ]
   },
   "slowest": [

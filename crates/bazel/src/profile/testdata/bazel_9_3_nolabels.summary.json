@@ -448,7 +448,9 @@
         "name": "@@platforms",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

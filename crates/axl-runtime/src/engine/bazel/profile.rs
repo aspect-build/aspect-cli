@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 use allocative::Allocative;
 use derive_more::Display;
+use either::Either;
 use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, MethodsStatic};
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
@@ -162,7 +163,9 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     /// Summarize the Bazel JSON trace profile at `path` (gzipped or not):
     /// any profile, such as an artifact or a build's `command.profile.gz`
     /// in the task history. `jobs` is the build's `--jobs`, the capacity
-    /// parallelism is measured against; the host's cores when None. A file
+    /// parallelism is measured against: a count, or a value as Bazel takes
+    /// it (`"auto"`, `"HOST_CPUS*.5"`), which counts as the host's cores
+    /// (`capacity_from = "host_cores"`); the host's cores when None. A file
     /// over 256 MiB is refused, and a pass past 10 seconds is cut short
     /// (`cut = "deadline"`); a file that ends inside its events, as an
     /// interrupted build's can, is summarized as far as it goes (`cut =
@@ -170,10 +173,18 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     /// before its events.
     fn read(
         #[starlark(require = pos)] path: &str,
-        #[starlark(require = named, default = NoneOr::None)] jobs: NoneOr<i32>,
+        #[starlark(require = named, default = NoneOr::None)] jobs: NoneOr<Either<i32, String>>,
     ) -> anyhow::Result<ProfileSummary> {
+        let jobs = match jobs.into_option() {
+            Some(Either::Left(n)) => u32::try_from(n)
+                .ok()
+                .filter(|n| *n > 0)
+                .map(summary::Jobs::count),
+            Some(Either::Right(value)) => summary::jobs_capacity(&value),
+            None => None,
+        };
         let options = summary::Options {
-            jobs: jobs.into_option().and_then(|j| u32::try_from(j).ok()),
+            jobs,
             ..summary::Options::default()
         };
         let summary = summary::read(std::path::Path::new(path), &options)?;
