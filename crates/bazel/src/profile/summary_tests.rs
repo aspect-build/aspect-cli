@@ -1,0 +1,560 @@
+use super::*;
+use serde_json::{Value, json};
+
+/// The golden profiles: real ones from each Bazel release `regenerate.sh`
+/// lists, in each of its variants, beside the summary each must give.
+macro_rules! fixtures {
+    ($($name:literal),* $(,)?) => {
+        &[$(
+            (
+                $name,
+                include_bytes!(concat!("testdata/", $name, ".profile.gz")) as &[u8],
+                include_str!(concat!("testdata/", $name, ".summary.json")),
+            ),
+        )*]
+    };
+}
+
+const FIXTURES: &[(&str, &[u8], &str)] = fixtures![
+    "bazel_7_7_labels",
+    "bazel_7_7_nolabels",
+    "bazel_7_7_disk_cache",
+    "bazel_7_7_slim",
+    "bazel_8_9_labels",
+    "bazel_8_9_nolabels",
+    "bazel_8_9_disk_cache",
+    "bazel_8_9_slim",
+    "bazel_9_3_labels",
+    "bazel_9_3_nolabels",
+    "bazel_9_3_disk_cache",
+    "bazel_9_3_slim",
+];
+
+/// The options every fixture is summarized with: the `--jobs=4` it was
+/// built with, and no deadline, so a slow machine cannot cut it.
+fn fixture_options() -> Options {
+    Options {
+        jobs: Some(4),
+        deadline: None,
+        ..Options::default()
+    }
+}
+
+fn summarize(bytes: &[u8], options: &Options) -> Result<Summary, Error> {
+    from_reader(bytes, Path::new("test.profile"), options)
+}
+
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .unwrap();
+    out
+}
+
+/// Each golden profile gives its expected summary. Run with
+/// `UPDATE_PROFILE_SNAPSHOTS=1` under cargo to rewrite them after
+/// `regenerate.sh`.
+#[test]
+fn every_golden_profile_matches_its_snapshot() {
+    let update = std::env::var_os("UPDATE_PROFILE_SNAPSHOTS").is_some();
+    let mut stale = vec![];
+    for (name, profile, expected) in FIXTURES {
+        let summary = summarize(profile, &fixture_options()).unwrap();
+        let got = serde_json::to_string_pretty(&summary).unwrap() + "\n";
+        if update {
+            let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join("src/profile/testdata")
+                .join(format!("{name}.summary.json"));
+            std::fs::write(path, &got).unwrap();
+        } else if got != *expected {
+            stale.push(format!("{name}:\n{got}"));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "summaries differ from their snapshots (UPDATE_PROFILE_SNAPSHOTS=1 rewrites them):\n{}",
+        stale.join("\n")
+    );
+}
+
+/// What each fixture is for holds in its summary, so a regenerated fixture
+/// that stops exercising its variant fails here, not silently in a
+/// rewritten snapshot.
+#[test]
+fn every_golden_profile_shows_its_variant() {
+    for (name, profile, _) in FIXTURES {
+        let s = summarize(profile, &fixture_options()).unwrap();
+        let version = &name["bazel_".len().."bazel_7_7".len()].replace('_', ".");
+        assert!(
+            s.bazel_version
+                .as_deref()
+                .unwrap()
+                .starts_with(version.as_str()),
+            "{name}: {:?}",
+            s.bazel_version
+        );
+        assert!(s.complete, "{name}");
+        assert!(s.build_id.is_some(), "{name}");
+        assert_eq!(s.skymeld, Some(true), "{name}");
+        let cached = name.ends_with("disk_cache");
+        assert!(s.wall_ms.is_some(), "{name}");
+        assert_eq!(s.phases[0].name, LAUNCH, "{name}");
+
+        let cp = s.critical_path.as_ref().unwrap();
+        assert!(
+            cached || cp.ms > 3_000,
+            "{name}: the chain of ten 0.3 s links"
+        );
+        let links = cp
+            .steps
+            .iter()
+            .filter(|step| step.mnemonic.as_deref() == Some("FakeLink"))
+            .count();
+        assert_eq!(links, 10, "{name}: every link is joined to its action");
+        // A build of cache hits can end before the counter's first sample.
+        if let Some(p) = s.parallelism.as_ref() {
+            assert_eq!((p.capacity, p.capacity_from.as_str()), (4, "jobs"));
+            assert_eq!(p.series.len(), SERIES_POINTS);
+        } else {
+            assert!(cached, "{name}");
+        }
+        assert!(s.mnemonics.iter().any(|m| m.mnemonic == "FakeCompile"));
+        assert!(s.slowest.iter().any(|a| a.critical), "{name}");
+
+        let labelled = !name.ends_with("nolabels");
+        assert_eq!(s.has_labels, labelled, "{name}");
+        assert_eq!(
+            cp.steps.iter().any(|step| step.label.is_some()),
+            labelled,
+            "{name}"
+        );
+        if cached {
+            let c = s.classified.as_ref().unwrap();
+            assert!(c.cache_hit >= 200, "{name}: {c:?}");
+            assert!(s.remote.as_ref().unwrap().check_ms > 0, "{name}");
+            assert!(s.sandbox.is_none(), "{name}: nothing ran");
+        } else {
+            // A slim profile merges most short actions away.
+            let sandboxed = if name.ends_with("slim") { 10 } else { 200 };
+            let sandbox = s.sandbox.as_ref().unwrap();
+            assert!(sandbox.actions >= sandboxed, "{name}: {sandbox:?}");
+            assert!(sandbox.overhead_ratio.is_some(), "{name}");
+            assert!(s.remote.is_none(), "{name}");
+        }
+        assert_eq!(s.slimmed, name.ends_with("slim"), "{name}");
+    }
+}
+
+#[test]
+fn a_plain_json_profile_reads_as_its_gzipped_one_does() {
+    let (_, profile, _) = FIXTURES[0];
+    assert_eq!(
+        summarize(&gunzip(profile), &fixture_options()).unwrap(),
+        summarize(profile, &fixture_options()).unwrap(),
+    );
+}
+
+#[test]
+fn a_summary_round_trips_through_json() {
+    let (_, profile, _) = FIXTURES[0];
+    let s = summarize(profile, &fixture_options()).unwrap();
+    let back: Summary = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+    let partial: Summary = serde_json::from_value(json!({"wall_ms": 5})).unwrap();
+    assert_eq!(
+        partial.wall_ms,
+        Some(5),
+        "fields left out take their defaults"
+    );
+}
+
+#[test]
+fn a_truncated_profile_is_an_error_saying_so() {
+    let (_, profile, _) = FIXTURES[0];
+    let err = summarize(&profile[..profile.len() / 2], &fixture_options()).unwrap_err();
+    assert!(matches!(err, Error::Truncated(..)), "{err}");
+    assert!(err.to_string().contains("cut short"), "{err}");
+
+    let json = gunzip(profile);
+    let err = summarize(&json[..json.len() / 2], &fixture_options()).unwrap_err();
+    assert!(matches!(err, Error::Truncated(..)), "{err}");
+}
+
+#[test]
+fn input_that_is_not_a_profile_is_an_error_naming_it() {
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"\x00\x01\x02 not a profile",
+            "neither gzip nor a JSON object",
+        ),
+        (b"", "empty"),
+        (b"[1, 2]", "neither gzip nor a JSON object"),
+        (b"{\"otherData\": {}}", "no traceEvents"),
+        (
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xff\xff\xff\xff garbage",
+            "the gzip stream is corrupt",
+        ),
+    ];
+    for (bytes, says) in cases {
+        let err = summarize(bytes, &fixture_options()).unwrap_err();
+        assert!(matches!(err, Error::NotAProfile(..)), "{bytes:?}: {err}");
+        let message = err.to_string();
+        assert!(message.contains("test.profile"), "{message}");
+        assert!(message.contains(says), "{bytes:?}: {message}");
+    }
+    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, b"plain text").unwrap();
+    let err = summarize(&gz.finish().unwrap(), &fixture_options()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("its gzip content is not a JSON object"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_too_large_or_not_regular_is_refused_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = read(dir.path(), &Options::default()).unwrap_err();
+    assert!(matches!(err, Error::NotRegular(_)), "{err}");
+
+    let path = dir.path().join("p.gz");
+    std::fs::write(&path, FIXTURES[0].1).unwrap();
+    let small = Options {
+        max_bytes: 100,
+        ..fixture_options()
+    };
+    let err = read(&path, &small).unwrap_err();
+    assert!(matches!(err, Error::TooLarge { .. }), "{err}");
+    assert!(err.to_string().contains("over the 100-byte limit"), "{err}");
+    assert!(read(&path, &fixture_options()).is_ok());
+}
+
+#[test]
+fn a_pass_past_its_deadline_is_cut_and_says_so() {
+    let (_, profile, _) = FIXTURES[0];
+    let options = Options {
+        deadline: Some(Duration::ZERO),
+        ..fixture_options()
+    };
+    let s = summarize(profile, &options).unwrap();
+    assert_eq!(s.cut.as_deref(), Some("deadline"));
+    assert!(!s.complete);
+    assert!(
+        s.critical_path.is_none(),
+        "the critical path comes last, after the cut"
+    );
+}
+
+/// A profile of the given events, in the order given.
+fn profile(events: Vec<Value>) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "otherData": {"bazel_version": "release 9.3.3", "build_id": "b", "output_base": "/ob"},
+        "traceEvents": events,
+    }))
+    .unwrap()
+}
+
+fn x(cat: &str, name: &str, ts: i64, dur: i64, tid: i64) -> Value {
+    json!({"cat": cat, "name": name, "ph": "X", "ts": ts, "dur": dur, "pid": 1, "tid": tid})
+}
+
+fn action(name: &str, mnemonic: &str, ts: i64, dur: i64, tid: i64) -> Value {
+    let mut a = x("action processing", name, ts, dur, tid);
+    a["args"] = json!({"mnemonic": mnemonic});
+    a
+}
+
+fn marker(name: &str, ts: i64) -> Value {
+    json!({"cat": "build phase marker", "name": name, "ph": "i", "ts": ts, "pid": 1, "tid": 1})
+}
+
+fn finishing(ts: i64) -> Value {
+    json!({"cat": "general information", "name": "Finishing", "ph": "i", "ts": ts, "pid": 1, "tid": 1})
+}
+
+fn critical(name: &str, ts: i64, dur: i64) -> Value {
+    json!({"cat": "critical path component", "name": format!("action '{name}'"), "ph": "X",
+           "ts": ts, "dur": dur, "pid": 1, "tid": 0, "args": {"tid": 1}})
+}
+
+fn counter(ts: i64, actions: f64) -> Value {
+    json!({"name": "action count", "ph": "C", "ts": ts, "pid": 1, "tid": 1, "args": {"action": actions}})
+}
+
+fn summary_of(events: Vec<Value>) -> Summary {
+    summarize(&profile(events), &fixture_options()).unwrap()
+}
+
+#[test]
+fn an_inner_row_counts_only_outside_its_outer_one() {
+    let s = summary_of(vec![
+        x("remote output download", "download outputs", 100, 50_000, 7),
+        x("general information", "Remote.download", 1_000, 40_000, 7),
+        x("general information", "Remote.download", 60_000, 10_000, 7),
+        x(
+            "general information",
+            "sandbox.createFileSystem",
+            80_000,
+            5_000,
+            7,
+        ),
+        x("general information", "subprocess.run", 85_000, 10_000, 7),
+        action("Compiling a", "CppCompile", 0, 100_000, 7),
+    ]);
+    let t = s.time.unwrap();
+    assert_eq!(t.download, 60, "50 ms outer + 10 ms inner outside it");
+    assert_eq!((t.sandbox_setup, t.local), (5, 10));
+    assert_eq!(s.classified.unwrap().local, 1);
+    let sandbox = s.sandbox.unwrap();
+    assert_eq!((sandbox.actions, sandbox.run_ms), (1, 10));
+    assert_eq!(sandbox.overhead_ratio, Some(0.5));
+}
+
+#[test]
+fn overlapping_actions_on_one_thread_each_claim_their_own_children() {
+    // Async execution: B starts inside A's span and ends first; A's child
+    // arrives before B and must still be A's.
+    let s = summary_of(vec![
+        x("general information", "subprocess.run", 0, 10_000, 3),
+        x("general information", "subprocess.run", 30_000, 5_000, 3),
+        action("B", "Genrule", 25_000, 15_000, 3),
+        action("A", "Genrule", 0, 100_000, 3),
+    ]);
+    let slowest = s.slowest;
+    assert_eq!(slowest[0].description, "A");
+    assert_eq!(slowest[0].breakdown.local_ms, 10);
+    assert_eq!(slowest[1].breakdown.local_ms, 5);
+}
+
+#[test]
+fn a_critical_step_joins_the_action_with_its_description_and_start() {
+    let s = summary_of(vec![
+        marker("Initialize command", 0),
+        marker(SKYMELD_PHASE, 1_000),
+        action("Linking x", "CppLink", 10_000, 5_000, 4),
+        x("general information", "subprocess.run", 50_000, 8_000, 5),
+        action("Linking x", "CppLink", 50_000, 9_000, 5),
+        action("Compiling y", "CppCompile", 40_000, 9_000, 6),
+        marker(COMPLETE_PHASE, 100_000),
+        finishing(101_000),
+        // Bazel 7 starts a step before its action: the wait for it counts.
+        critical("Compiling y", 30_000, 20_000),
+        critical("Linking x", 50_200, 9_000),
+    ]);
+    let cp = s.critical_path.unwrap();
+    assert_eq!(cp.ms, 29);
+    assert_eq!(cp.steps[0].mnemonic.as_deref(), Some("CppCompile"));
+    let link = &cp.steps[1];
+    assert_eq!(link.mnemonic.as_deref(), Some("CppLink"));
+    assert_eq!(
+        link.breakdown.unwrap().local_ms,
+        8,
+        "the second Linking x, not the first"
+    );
+    assert_eq!(cp.share_of_execution, Some(round3(29.0 / 90.0)));
+    let critical: Vec<&str> = s
+        .slowest
+        .iter()
+        .filter(|a| a.critical)
+        .map(|a| a.description.as_str())
+        .collect();
+    assert_eq!(critical.len(), 2, "{critical:?}");
+}
+
+#[test]
+fn absent_events_leave_their_fields_none() {
+    let s = summary_of(vec![marker("Initialize command", 0)]);
+    assert!(!s.complete, "no Finishing");
+    assert_eq!(s.wall_ms, None);
+    assert_eq!(s.actions, None);
+    assert!(s.critical_path.is_none() && s.time.is_none() && s.classified.is_none());
+    assert!(s.remote.is_none() && s.sandbox.is_none() && s.gc.is_none());
+    assert!(s.memory.is_none() && s.parallelism.is_none() && s.cpu.is_none());
+    assert!(s.repositories.is_none());
+    assert_eq!(
+        s.phases[0].ms, None,
+        "the last phase of an unfinished profile"
+    );
+}
+
+#[test]
+fn a_long_stretch_under_capacity_is_a_low_window() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 20_000_000),
+        finishing(20_000_000),
+        action("Genrule slow", "Genrule", 2_000_000, 9_000_000, 9),
+    ];
+    // Full for 2 s, one action for 10 s, full again.
+    for i in 0..100 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..12_000_000).contains(&ts) {
+            1.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    assert_eq!(p.low_windows.len(), 1, "{p:?}");
+    let w = &p.low_windows[0];
+    assert_eq!((w.start_ms, w.ms, w.mean), (2_001, 10_000, 1.0));
+    assert_eq!(w.est_gain_pct, round3(100.0 * (10.0 - 2.5) / 20.001));
+    assert_eq!(w.actions[0].description, "Genrule slow");
+    assert_eq!(p.utilization, round3(p.mean_actions / 4.0));
+}
+
+#[test]
+fn merged_rows_mark_a_slim_profile() {
+    assert!(merged_row("12x subprocess.run"));
+    assert!(merged_row("merged 3 events"));
+    assert!(!merged_row("x86 compile"));
+    assert!(!merged_row("12 things"));
+}
+
+#[test]
+fn kept_text_hides_url_logins_and_is_bounded() {
+    assert_eq!(
+        kept_text("fetch https://u:p@host/x?token=t"),
+        "fetch https://<REDACTED>@host/x?token=<REDACTED>"
+    );
+    assert_eq!(
+        kept_text(&"é".repeat(MAX_TEXT * 2)).chars().count(),
+        MAX_TEXT
+    );
+}
+
+/// A synthetic profile of `actions` actions, generated as it is read, so
+/// neither the test nor the parser holds it whole.
+struct Synthetic {
+    actions: u64,
+    next: u64,
+    buf: Vec<u8>,
+    at: usize,
+    done: bool,
+}
+
+impl Synthetic {
+    fn new(actions: u64) -> Self {
+        let mut buf = vec![];
+        buf.extend_from_slice(
+            br#"{"otherData":{"bazel_version":"release 9.3.3","build_id":"stress"},"traceEvents":["#,
+        );
+        buf.extend_from_slice(
+            br#"{"cat":"build phase marker","name":"Launch Blaze","ph":"X","ts":-1000,"dur":1000,"pid":1,"tid":1},"#,
+        );
+        buf.extend_from_slice(
+            br#"{"cat":"build phase marker","name":"Load, analyze dependencies and build artifacts","ph":"i","ts":0,"pid":1,"tid":1}"#,
+        );
+        Self {
+            actions,
+            next: 0,
+            buf,
+            at: 0,
+            done: false,
+        }
+    }
+
+    fn refill(&mut self) {
+        use std::io::Write;
+        self.buf.clear();
+        self.at = 0;
+        let end = (self.next + 1_000).min(self.actions);
+        while self.next < end {
+            let i = self.next;
+            let (tid, ts) = (1_000 + i % 64, i as i64 * 100);
+            if i.is_multiple_of(8) {
+                write!(
+                    self.buf,
+                    r#",{{"cat":"general information","name":"subprocess.run","ph":"X","ts":{ts},"dur":50,"pid":1,"tid":{tid}}}"#
+                )
+                .unwrap();
+            }
+            write!(
+                self.buf,
+                r#",{{"cat":"action processing","name":"Compiling src/f{i}.c","ph":"X","ts":{ts},"dur":{dur},"pid":1,"tid":{tid},"out":"bazel-out/f{i}.o","args":{{"mnemonic":"M{m}","target":"//pkg{t}:t"}}}}"#,
+                dur = 60 + i % 1_000,
+                m = i % 40,
+                t = i % 10_000,
+            )
+            .unwrap();
+            if i.is_multiple_of(1_000) {
+                write!(
+                    self.buf,
+                    r#",{{"name":"action count","ph":"C","ts":{ts},"pid":1,"tid":1,"args":{{"action":3.0}}}}"#
+                )
+                .unwrap();
+            }
+            self.next += 1;
+        }
+        if self.next == self.actions && !self.done {
+            let end = self.actions as i64 * 100 + 10_000;
+            for step in 0..200 {
+                let i = step * (self.actions / 200).max(1);
+                write!(
+                    self.buf,
+                    r#",{{"cat":"critical path component","name":"action 'Compiling src/f{i}.c'","ph":"X","ts":{},"dur":60,"pid":1,"tid":0}}"#,
+                    i as i64 * 100,
+                )
+                .unwrap();
+            }
+            write!(
+                self.buf,
+                r#",{{"cat":"general information","name":"Finishing","ph":"i","ts":{end},"pid":1,"tid":1}}]}}"#
+            )
+            .unwrap();
+            self.done = true;
+        }
+    }
+}
+
+impl Read for Synthetic {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.buf.len() {
+            if self.done {
+                return Ok(0);
+            }
+            self.refill();
+        }
+        let n = out.len().min(self.buf.len() - self.at);
+        out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// A million actions summarize without a panic, and everything the pass
+/// holds stays within its caps: the action index, the pending children,
+/// the interned strings and the kept actions.
+#[test]
+fn a_million_actions_stay_within_the_caps() {
+    let actions = 1_000_000;
+    let mut s = Summarizer::new(&Options {
+        jobs: Some(8),
+        deadline: None,
+        ..Options::default()
+    });
+    parse(Synthetic::new(actions), &mut s).unwrap();
+    assert_eq!(s.actions, actions);
+    assert!(s.index.len() <= MAX_INDEXED_ACTIONS);
+    assert!(s.pending.values().all(|p| p.len() <= MAX_PENDING));
+    assert_eq!(
+        s.strings.names.len(),
+        40 + 10_000,
+        "mnemonics and labels, each once"
+    );
+    assert!(s.longest.heap.len() <= LONGEST_KEPT);
+    assert_eq!(std::mem::size_of::<Indexed>(), 64);
+    let summary = s.finish();
+    assert!(summary.complete);
+    let cp = summary.critical_path.as_ref().unwrap();
+    assert_eq!((cp.steps.len(), cp.steps_omitted), (MAX_STEPS, 150));
+    assert!(cp.steps.iter().all(|step| step.mnemonic.is_some()));
+    assert_eq!(summary.slowest.len(), MAX_SLOWEST);
+    assert_eq!(summary.mnemonics.len(), MAX_MNEMONICS);
+    assert!(serde_json::to_vec(&summary).unwrap().len() < 32 << 10);
+}

@@ -33,6 +33,7 @@ rust_library(
         "@crates//anyhow",
         "@crates//chrono",
         "@crates//fibre",
+        "@crates//flate2",
         "@crates//futures",
         "@crates//http",
         "@crates//indexmap",

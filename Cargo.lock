@@ -557,6 +557,7 @@ dependencies = [
  "bazel",
  "chrono",
  "fibre",
+ "flate2",
  "futures 0.3.31",
  "http",
  "indexmap",
