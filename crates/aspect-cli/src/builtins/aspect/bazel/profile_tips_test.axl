@@ -287,6 +287,12 @@ def _test_parallelism_bottleneck(ctx):
         ("every test exclusive", _facts(options = {"test_strategy": "exclusive"})),
     ]:
         _eq("a test " + why + ": silent", _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), facts), [])
+    shards = {"start_ms": 74000, "ms": 32000, "mean_actions": 2.0, "est_gain_pct": 60.0, "actions": [
+        _act("TestRunner", "//a:t", 74000, 32000, alone = 31000),
+        _act("TestRunner", "//a:t", 74000, 30000, alone = 0),
+    ]}
+    once = _fired(ctx, "parallelism-bottleneck", run(w = shards))[0][1]
+    _eq("two shards of one test: named once, by its longest, in the singular", once.startswith("From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s). Shard that test"), True)
     _eq("its time alone unknown: silent", _fired(ctx, "parallelism-bottleneck", run(w = dict(window(40.0), actions = [dict(a, alone_ms = None) for a in window(40.0)["actions"]]))), [])
     sharded = _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(sharded = {"//a:t": 4}))[0][1]
     _eq("a test already sharded: more shards, or balanced ones", sharded, "From 1m14s to 1m40s it waited on TestRunner //a:t (32.0s) (4 shards). Give the sharded test more shards, or balance the work between them. That saves up to 30.5s, 31% of the build.")
@@ -360,10 +366,13 @@ def _sum_ms(by: list, key = "ms") -> int:
     return total
 
 def _test_remote_download_heavy(ctx):
-    dl = lambda ms, rest: {"wall_ms": 100000, "time": {"download_ms": ms, "remote_execute_ms": rest}}
+    dl = lambda ms, rest, wall = 100000: {"wall_ms": wall, "time": {"download_ms": ms, "remote_execute_ms": rest}}
     every = _facts(options = {"remote_download_outputs": "all"})
-    got = _edges(ctx, "remote-download-heavy", dl(60000, 140000), [dl(59999, 100000), dl(60000, 140001)], build = every)
-    _eq("its title", got[0][0], "Downloading every remote output took 1m00s, 30% of action time")
+    got = _edges(ctx, "remote-download-heavy", dl(60000, 140000), [dl(59999, 100000), dl(60000, 140001), dl(60000, 140000, wall = 59999)], build = every)
+    _eq("its text", got[0], (
+        "Downloading every remote output took 1m00s, 30% of action time",
+        "Both are added up across actions. The build runs with `--remote_download_outputs=all`, which downloads every action's outputs, the intermediate ones too. If most of these are not the outputs of the targets you asked for, `--remote_download_toplevel` downloads only those, and `--remote_download_minimal` none but what local actions need.",
+    ))
     _eq("downloads left to Bazel's default: silent", _fired(ctx, "remote-download-heavy", dl(60000, 0), _facts()), [])
     _eq("toplevel: silent", _fired(ctx, "remote-download-heavy", dl(60000, 0), _facts(options = {"remote_download_toplevel": "true"})), [])
 
@@ -373,9 +382,19 @@ def _test_remote_queuing(ctx):
     _eq("its title", got[0][0], "Critical-path actions waited 10.0s for a remote executor")
 
 def _test_local_actions_under_rbe(ctx):
-    rbe = lambda ms, remote = 9, ran_remote = 0: {"wall_ms": 100000, "time": {"remote_execute_ms": remote}, "slowest": [{"mnemonic": "Genrule", "label": "//gen:x", "ms": ms, "breakdown": {"local_ms": ms, "remote_execute_ms": ran_remote}}]}
-    got = _edges(ctx, "local-actions-under-rbe", rbe(5000), [rbe(4999), rbe(5000, remote = 0), rbe(5000, ran_remote = 3)])
-    _eq("its text", got[0], ("1 long action ran on this machine in a remote build", "Genrule //gen:x (5.0s). Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local."))
+    slowest = [
+        {"mnemonic": "TestRunner", "label": "//t:remote", "ms": 90000, "breakdown": {"remote_execute_ms": 90000}},
+        {"mnemonic": "Genrule", "label": "//gen:x", "ms": 9000, "breakdown": {"local_ms": 5000, "resource_wait_ms": 4000}},
+        {"mnemonic": "Genrule", "label": "//gen:y", "ms": 9000, "breakdown": {"local_ms": 4999}},
+    ]
+    rbe = lambda local = 30000, remote = 9: {"wall_ms": 100000, "time": {"remote_execute_ms": remote, "local_ms": local}, "slowest": slowest}
+    counts = _facts(runner_counts = {"remote": 900, "remote cache hit": 50, "linux-sandbox": 12, "worker": 3, "internal": 40})
+    got = _edges(ctx, "local-actions-under-rbe", rbe(), [rbe(local = 29999), rbe(remote = 0)], build = counts)
+    _eq("its text: every local action counted, examples by their local run time", got[0], (
+        "15 actions ran on this machine in a remote build",
+        "They ran for 30.0s, added up across actions; the longest: Genrule //gen:x (5.0s). Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local.",
+    ))
+    _eq("none among the slowest: still said, from the counts", _fired(ctx, "local-actions-under-rbe", dict(rbe(), slowest = slowest[:1]), counts)[0][0], "15 actions ran on this machine in a remote build")
 
 def _test_remote_cache_misses(ctx):
     slow = [
@@ -442,9 +461,19 @@ def _test_slow_repository_fetch(ctx):
     _eq("nothing left to suggest: silent", _fired(ctx, "slow-repository-fetch", ws, ci(repository_cache = "/c", downloader_config = "d.cfg")), [])
 
 def _test_resource_wait(ctx):
-    w = lambda wait, local: {"wall_ms": 100000, "time": {"resource_wait_ms": wait, "local_ms": local}}
-    got = _edges(ctx, "resource-wait", w(30000, 300000), [w(29999, 200000), w(30000, 300010)])
-    _eq("its title", got[0][0], "Local actions waited 30.0s for CPU and memory")
+    w = lambda wait, local, wall = 100000: {"wall_ms": wall, "time": {"resource_wait_ms": wait, "local_ms": local}}
+    got = _edges(ctx, "resource-wait", w(30000, 300000), [w(29999, 200000), w(30000, 300010), w(30000, 300000, wall = 59999)])
+    _eq("its text: the wait added up; no flag of the build's: the reservations", got[0], (
+        "Local actions waited 30.0s for CPU and memory, added up across actions",
+        "That is 10% as long as their 5m00s of run time. A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.",
+    ))
+    _eq("more than the run time: times", _fired(ctx, "resource-wait", w(99000, 30000))[0][1].startswith("That is 3.3 times as long as their 30.0s of run time."), True)
+    jobs = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"jobs": "64"}))[0][1]
+    _eq("a --jobs of the user's: expected with a remote cache, else lower it", jobs.endswith("`--jobs=64` starts more actions than the machine has room for, and the rest wait: expected when the extra jobs serve remote cache lookups, else lower `--jobs`."), True)
+    sized = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"jobs": "64", "local_resources": "cpu=4"}))[0][1]
+    _eq("the build sizes the machine: check that size", sized.endswith("The build sizes the machine with `--local_resources=cpu=4`: check that matches it, as a smaller size holds actions back."), True)
+    old = _fired(ctx, "resource-wait", w(30000, 300000), _facts(options = {"local_cpu_resources": "4", "local_ram_resources": "8192"}))[0][1]
+    _eq("the older flags, as the build spells them", "`--local_cpu_resources=4` and `--local_ram_resources=8192`" in old, True)
 
 def _test_unusual_phase(ctx):
     p = lambda wall, launch, init = 1: {"wall_ms": wall, "phases": [{"name": "Launch Blaze", "ms": launch}, {"name": "Initialize command", "ms": init}, {"name": "Build artifacts", "ms": wall}]}

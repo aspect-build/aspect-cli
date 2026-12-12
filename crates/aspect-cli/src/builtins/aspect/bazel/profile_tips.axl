@@ -215,6 +215,16 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         if not held or _asked_alone(build, held):
             continue
 
+        # A test's shards are one test: named once, by its longest (the
+        # actions come the longest in the stretch first).
+        labels = {}
+        once = []
+        for a in held:
+            if a.get("label") not in labels:
+                labels[a.get("label")] = True
+                once.append(a)
+        held = once
+
         # The tip names three at most; splitting them saves the time each
         # ran with no other action beside it, less what its pieces still
         # take on the build's jobs: a `1 / capacity` share at best.
@@ -351,6 +361,10 @@ _HEAP_PRESSURE = tip_rule(
 # keeps it from reading what it did not declare.
 _KEEP_SANDBOXED = ["TestRunner"]
 
+def _as_long(ratio) -> str:
+    """`48% as long as`, or past all of it, `9.2 times as long as`."""
+    return ("%s as long as" % _pct(ratio)) if ratio < 1 else ("%s times as long as" % _tenths(ratio))
+
 def _plural(n: int, word: str) -> str:
     """`1 action`, `1,944 actions`."""
     return "%s %s%s" % (term_text.thousands(n), word, "" if n == 1 else "s")
@@ -375,7 +389,7 @@ def _sandbox_overhead(_ctx, summary, _build, t):
     costliest = others[:3]
     return {
         "overhead": duration(overhead),
-        "ratio": ("%s as long as" % _pct(ratio)) if ratio < 1 else ("%s times as long as" % _tenths(ratio)),
+        "ratio": _as_long(ratio),
         "run": duration(run),
         "actions": _plural((sb.get("actions") or 0) - _sum([m["actions"] for m in tests]), "action"),
         "tests": bool(tests),
@@ -416,7 +430,7 @@ def _remote_download_heavy(_ctx, summary, build, t):
     s = summary.to_dict()
     download = (s.get("time") or {}).get("download_ms") or 0
     total = _action_ms(s)
-    if download < t["min_download_ms"] or not total or download < t["min_download_share"] * total:
+    if (s.get("wall_ms") or 0) < t["min_wall_ms"] or download < t["min_download_ms"] or not total or download < t["min_download_share"] * total:
         return None
     return {"download": duration(download), "share": _pct(download / total)}
 
@@ -425,12 +439,17 @@ _REMOTE_DOWNLOAD_HEAVY = tip_rule(
     when = on_profile(_remote_download_heavy),
     severity = TIP_SUGGESTION,
     title = "Downloading every remote output took {{ download }}, {{ share }} of action time",
-    body = "The build runs with `--remote_download_outputs=all`, which downloads every action's outputs, the intermediate ones too. Unless something reads those on this machine, `--remote_download_toplevel` downloads only the outputs of the targets you asked for, and `--remote_download_minimal` none.",
+    body = (
+        "Both are added up across actions. The build runs with `--remote_download_outputs=all`, which downloads every action's outputs, the intermediate ones too. " +
+        "If most of these are not the outputs of the targets you asked for, `--remote_download_toplevel` downloads only those, and `--remote_download_minimal` none but what local actions need."
+    ),
     thresholds = {
         # The least share of action time spent downloading outputs.
         "min_download_share": 0.30,
-        # The least time spent downloading them.
+        # The least time spent downloading them, added up across actions.
         "min_download_ms": 60000,
+        # The shortest build judged.
+        "min_wall_ms": 60000,
     },
     surfaces = TASK_SCREENS,
     show = TIP_SHOW_FIRST,
@@ -471,27 +490,47 @@ _REMOTE_QUEUING = tip_rule(
 
 # ── local-actions-under-rbe ──────────────────────────────────────────
 
-def _local_actions_under_rbe(_ctx, summary, _build, t):
+def _local_runner(name: str) -> bool:
+    """Whether a runner of the build's runner counts ran its actions on
+    this machine: neither remotely, from a cache, nor internally."""
+    return name != "internal" and "remote" not in name and not name.endswith("cache hit")
+
+def _local_actions_under_rbe(_ctx, summary, build, t):
     s = summary.to_dict()
-    if not (s.get("time") or {}).get("remote_execute_ms"):
+    time = s.get("time") or {}
+    if not time.get("remote_execute_ms") or (time.get("local_ms") or 0) < t["min_local_ms"]:
         return None
-    local = [
+
+    # How many ran here, from the build's runner counts, which count every
+    # action; examples from the slowest the summary keeps, by their local
+    # run time alone.
+    n = _sum([c for name, c in (build.runner_counts or {}).items() if _local_runner(name)])
+    examples = [
         a
         for a in s.get("slowest") or []
-        if (a.get("breakdown") or {}).get("local_ms") and not (a.get("breakdown") or {}).get("remote_execute_ms") and a["ms"] >= t["min_action_ms"]
+        if not (a.get("breakdown") or {}).get("remote_execute_ms") and ((a.get("breakdown") or {}).get("local_ms") or 0) >= t["min_action_ms"]
     ]
-    if not local:
+    if not n and not examples:
         return None
-    return {"n": len(local), "actions": [_action(a) for a in local[:5]]}
+    return {
+        "n": _plural(n, "action") if n else "",
+        "local": duration(time["local_ms"]),
+        "actions": [_action(a, a["breakdown"]["local_ms"]) for a in examples[:5]],
+    }
 
 _LOCAL_ACTIONS_UNDER_RBE = tip_rule(
     id = "local-actions-under-rbe",
     when = on_profile(_local_actions_under_rbe),
     severity = TIP_SUGGESTION,
-    title = "{{ n }} long {% if n == 1 %}action{% else %}actions{% endif %} ran on this machine in a remote build",
-    body = "{{ actions | join(', ') }}. Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local.",
+    title = "{% if n %}{{ n }}{% else %}Actions{% endif %} ran on this machine in a remote build",
+    body = (
+        "They ran for {{ local }}, added up across actions{% if actions %}; the longest: {{ actions | join(', ') }}{% endif %}. " +
+        "Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local."
+    ),
     thresholds = {
-        # The shortest local action named.
+        # The least time actions ran on this machine, added up.
+        "min_local_ms": 30000,
+        # The shortest local run time of an action named.
         "min_action_ms": 5000,
     },
     surfaces = TASK_SCREENS,
@@ -688,25 +727,43 @@ _SLOW_REPOSITORY_FETCH = tip_rule(
 
 # ── resource-wait ────────────────────────────────────────────────────
 
-def _resource_wait(_ctx, summary, _build, t):
-    time = summary.to_dict().get("time") or {}
+# The flags that size the machine for Bazel: from 7.1 one, before it two.
+_RESOURCE_FLAGS = ["local_resources", "local_cpu_resources", "local_ram_resources"]
+
+def _resource_wait(_ctx, summary, build, t):
+    s = summary.to_dict()
+    time = s.get("time") or {}
     wait = time.get("resource_wait_ms") or 0
     local = time.get("local_ms") or 0
-    if not local or wait < t["min_wait_ms"] or wait < t["min_wait_share"] * local:
+    if (s.get("wall_ms") or 0) < t["min_wall_ms"] or not local or wait < t["min_wait_ms"] or wait < t["min_wait_share"] * local:
         return None
-    return {"wait": duration(wait), "local": duration(local), "share": _pct(wait / local)}
+    sized = [f for f in _RESOURCE_FLAGS if build.options.get(f)]
+    return {
+        "wait": duration(wait),
+        "local": duration(local),
+        "share": _as_long(wait / local),
+        "sized": ["`--%s=%s`" % (f, build.options[f]) for f in sized],
+        "jobs": build.options.get("jobs") or "",
+    }
 
 _RESOURCE_WAIT = tip_rule(
     id = "resource-wait",
     when = on_profile(_resource_wait),
     severity = TIP_SUGGESTION,
-    title = "Local actions waited {{ wait }} for CPU and memory",
-    body = "That is {{ share }} of their {{ local }} of run time, spent waiting for what Bazel reserves for each action. If the machine has room, tell Bazel its real size with `--local_resources=cpu=<n>` and `--local_resources=memory=<MB>`; if it has not, give the heavy rules a `resource_set` so the light ones are not held back.",
+    title = "Local actions waited {{ wait }} for CPU and memory, added up across actions",
+    body = (
+        "That is {{ share }} their {{ local }} of run time. " +
+        "{% if sized %}The build sizes the machine with {{ sized | join(' and ') }}: check that matches it, as a smaller size holds actions back." +
+        "{% elif jobs %}`--jobs={{ jobs }}` starts more actions than the machine has room for, and the rest wait: expected when the extra jobs serve remote cache lookups, else lower `--jobs`." +
+        "{% else %}A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.{% endif %}"
+    ),
     thresholds = {
         # The least share of local run time spent waiting.
         "min_wait_share": 0.10,
-        # The least time spent waiting.
+        # The least time spent waiting, added up across actions.
         "min_wait_ms": 30000,
+        # The shortest build judged.
+        "min_wall_ms": 60000,
     },
     surfaces = TASK_SCREENS,
     show = TIP_SHOW_FIRST,
