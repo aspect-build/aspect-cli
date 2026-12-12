@@ -276,3 +276,23 @@ fn clearing_keeps_an_additional_directory_and_empties_it() {
     assert!(extra.is_dir());
     assert_eq!(fs::read_dir(&extra).unwrap().count(), 0);
 }
+
+#[test]
+fn clearing_removes_an_additional_symlink_or_file_without_following_it() {
+    let scratch = Scratch::new();
+    let target = scratch.path().join("shared");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("keep"), b"x").unwrap();
+    let layout = WarmingLayout::new("/mnt/ephemeral", "/opt/link, /opt/file")
+        .unwrap()
+        .with_root(scratch.path());
+    let opt = scratch.path().join("opt");
+    fs::create_dir_all(&opt).unwrap();
+    std::os::unix::fs::symlink(&target, opt.join("link")).unwrap();
+    fs::write(opt.join("file"), b"x").unwrap();
+
+    crate::restore::clear_warming_paths(&layout).unwrap();
+    assert!(fs::symlink_metadata(opt.join("link")).is_err());
+    assert!(fs::symlink_metadata(opt.join("file")).is_err());
+    assert!(target.join("keep").exists());
+}

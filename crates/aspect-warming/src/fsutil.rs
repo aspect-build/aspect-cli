@@ -144,7 +144,11 @@ pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
     for entry in fs::read_dir(path)? {
         remove_any(&entry?.path())?;
     }
-    fs::remove_dir(path)
+    match fs::remove_dir(path) {
+        // A mount point inside the tree stays, emptied, as `rm -rf` leaves it.
+        Err(e) if e.kind() == ErrorKind::ResourceBusy => Ok(()),
+        result => result,
+    }
 }
 
 /// Removes everything inside a directory, including dot files, and keeps the

@@ -284,8 +284,9 @@ pub async fn restore_version<S: Store>(
     Ok(report)
 }
 
-/// Removes the contents of the standard warming paths and the additional
-/// paths themselves, as a restore starts from empty paths.
+/// Empties the standard warming paths and the additional paths that are
+/// directories, and removes additional paths that are anything else, such as
+/// a symlink, without following it. A restore starts from empty paths.
 pub fn clear_warming_paths(layout: &WarmingLayout) -> Result<()> {
     for path in layout.standard_paths() {
         let abs = layout.root().join(path);
