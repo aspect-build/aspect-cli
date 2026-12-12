@@ -2108,12 +2108,12 @@ impl Drop for RenewalLock {
 /// `deadline`: `None` when another renewal of it held the lock until then.
 /// Polls, since neither the set nor `flock` takes a timeout.
 ///
-/// Its file, `.<store>.renewal-<hash>.lock` beside the store
+/// Its file, `.<store>.renewal-<hash>.lock` beside the store's lock anchor
 /// ([`renewal_lock_anchor`]), is empty and is never deleted, so one stays for
-/// every `(profile, deployment)` ever renewed. Deleting it is not safe: a
-/// process that holds or waits on the lock keeps the unlinked file, and the
-/// next one creates and locks a new file under the same name, so two renewals
-/// of one credential run at once.
+/// every `(profile, deployment)` whose credential was ever locked. Deleting it
+/// is not safe: a process holding the lock keeps it on the unlinked file, and
+/// the next caller creates and locks a new file under the same name, so two
+/// renewals of one credential run at once.
 fn lock_renewal_by(
     store: &CredentialStore,
     profile: &str,
@@ -3726,8 +3726,8 @@ fn refresh_filed(
 /// What the refresh got is written back only over the credential it refreshed,
 /// that is while the store holds the refresh token this renewal last sent or
 /// saved: one replaced meanwhile (a login) is newer, and is kept, and used when
-/// current; one that is not is refreshed in its turn, rather than answered with
-/// a credential minted from the one it replaced. A refused grant is checked
+/// current; one that has expired too is refreshed in its turn, rather than
+/// answered with a credential minted from the one it replaced. A refused grant is checked
 /// against the store once more before it counts: a writer that takes no lock
 /// (an older CLI) may have spent the token, and stored its successor, first. A
 /// successor still current is used; one that has expired too is refreshed. At
