@@ -871,9 +871,10 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 /// take. A refresh runs under the credential's renewal lock ([`renew_stored`]),
 /// so an unbounded request at a provider that stopped answering would hold
 /// every other caller renewing that credential for the OS connect timeout,
-/// minutes on macOS. The refresh as a whole is bounded by [`REFRESH_DEADLINE`];
-/// this bound keeps one stalled request from taking all of it when the others
-/// were quick.
+/// minutes on macOS. The refresh as a whole is bounded by its renewal's
+/// deadline ([`REFRESH_DEADLINE`], or what the credential helper has left of
+/// its own, [`credential_helper_deadline`]); this bound keeps one stalled
+/// request from taking all of it when the others were quick.
 ///
 /// Tests use 1s, so one against a stalled provider waits out its requests
 /// quickly.
@@ -3969,13 +3970,14 @@ enum RefreshFailure {
     /// the network put it, which the message shows beside the login that fixes
     /// it.
     Failed(String),
-    /// The renewal ran out of time, for the reason it carries: its
-    /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
-    /// credential, before a grant could be sent with [`MIN_GRANT_TIME`] left, or
-    /// during its requests, or its first grant timed out on its own. The stored
-    /// credential is kept, so the message asks for another try before a login; a
-    /// grant given up on may still have spent its refresh token, which that try
-    /// reports.
+    /// The renewal ran out of time, for the reason it carries: its deadline
+    /// ([`REFRESH_DEADLINE`], or what the credential helper had left of its
+    /// own, [`credential_helper_deadline`]) ran out waiting for another caller's
+    /// renewal of the credential, before a grant could be sent with
+    /// [`MIN_GRANT_TIME`] left, or during its requests, or its first grant timed
+    /// out on its own. The stored credential is kept, so the message asks for
+    /// another try before a login; a grant given up on may still have spent its
+    /// refresh token, which that try reports.
     OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
