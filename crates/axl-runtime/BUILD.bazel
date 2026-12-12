@@ -57,6 +57,7 @@ rust_library(
         "@crates//regex",
         "@crates//regex-syntax",
         "@crates//reqwest",
+        "@crates//ring",
         "@crates//rmcp",
         "@crates//rustls",
         "@crates//rustls-native-certs",

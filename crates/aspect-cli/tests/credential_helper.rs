@@ -3,9 +3,10 @@
 //!
 //! Every helper of a CI job shares one lookup of its API token: the Buildkite
 //! secret store is read, and the token exchanged, once. And a helper ends with
-//! an error that names the step that ran out, short of Bazel's default
-//! `--credential_helper_timeout` of 10s, whichever step stalls: the secret
-//! store, the credential store, or a renewal at a provider that stopped
+//! an error that names the step that ran out, at its deadline a second short of
+//! Bazel's `--credential_helper_timeout` (10s by default, or what
+//! `ASPECT_CREDENTIAL_HELPER_TIMEOUT` says it is), whichever step stalls: the
+//! secret store, the credential store, or a renewal at a provider that stopped
 //! answering.
 //!
 //! Each runs against a deployment `acme` of its own, whose issuer is a
@@ -27,14 +28,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::base_env;
 
-/// Bazel's default `--credential_helper_timeout`, which every helper must end
-/// within.
-const BAZEL_LIMIT: Duration = Duration::from_secs(10);
+/// The helper's deadline under Bazel's default `--credential_helper_timeout`
+/// of 10s, from the start of its process.
+const DEADLINE: Duration = Duration::from_secs(9);
 
-/// What a test waits for a helper beyond [`BAZEL_LIMIT`] before killing it
-/// and failing, so a helper that misses its deadline fails the test rather
-/// than hanging it.
-const SLACK: Duration = Duration::from_secs(10);
+/// What a helper that ran out of time may take beyond its deadline, measured
+/// from its spawn: starting the process, writing the request, and the test's
+/// polling for its exit, on a loaded machine.
+const OVERRUN: Duration = Duration::from_secs(3);
+
+/// The longest a test waits for a helper before killing it and failing, so a
+/// helper that misses its deadline fails the test rather than hanging it.
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// The variable that tells the helper Bazel's `--credential_helper_timeout`.
+const TIMEOUT_ENV: &str = "ASPECT_CREDENTIAL_HELPER_TIMEOUT";
 
 /// The request Bazel sends for the deployment's cache.
 const REQUEST: &[u8] = br#"{"uri":"https://cache.acme.test/"}"#;
@@ -160,9 +168,9 @@ fn start(mut cmd: Command) -> Child {
 }
 
 /// Wait for `child`, killing it and failing the test if it is still running
-/// after [`BAZEL_LIMIT`] plus [`SLACK`]. Returns its output and how long it ran.
+/// after [`LIMIT`]. Returns its output and how long it ran.
 fn finish(mut child: Child, started: Instant) -> (Output, Duration) {
-    let limit = BAZEL_LIMIT + SLACK;
+    let limit = LIMIT;
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait for aspect get") {
             break status;
@@ -204,13 +212,17 @@ fn run(cmd: Command) -> (Output, Duration) {
     finish(start(cmd), started)
 }
 
-/// Assert the helper failed, as Bazel sees it, before Bazel would have killed
-/// it, with an error containing `says`.
-fn assert_ran_out(output: &Output, elapsed: Duration, says: &str) {
+/// Assert the helper failed, as Bazel sees it, with an error containing
+/// `says`, at its `deadline`: not before, since its deadline counts from its
+/// own start, after its spawn, and not long after ([`OVERRUN`]).
+fn assert_ran_out(output: &Output, elapsed: Duration, says: &str, deadline: Duration) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "the helper succeeded:\n{stderr}");
     assert!(stderr.contains(says), "{stderr}");
-    assert!(elapsed < BAZEL_LIMIT, "took {elapsed:?}:\n{stderr}");
+    assert!(
+        elapsed >= deadline && elapsed < deadline + OVERRUN,
+        "took {elapsed:?}:\n{stderr}"
+    );
 }
 
 /// A JWT with the payload `claims`; only its payload is read.
@@ -402,7 +414,8 @@ fn a_helper_whose_secret_store_read_hangs_fails_before_bazel_kills_it() {
     assert_ran_out(
         &output,
         elapsed,
-        "reading ASPECT_API_TOKEN_ACME from the Buildkite secret store did not finish within 9s",
+        "reading ASPECT_API_TOKEN_ACME from the Buildkite secret store did not finish within ",
+        DEADLINE,
     );
     let pid: i32 = std::fs::read_to_string(&pid_file)
         .expect("the agent ran")
@@ -430,7 +443,8 @@ fn a_helper_whose_credential_store_read_blocks_fails_before_bazel_kills_it() {
     assert_ran_out(
         &output,
         elapsed,
-        "reading the stored credential did not finish within 9s",
+        "reading the stored credential did not finish within ",
+        DEADLINE,
     );
 }
 
@@ -457,5 +471,54 @@ fn a_helper_renewing_at_a_stalled_provider_fails_before_bazel_kills_it() {
         &output,
         elapsed,
         "ran out of time: it did not finish within 9s",
+        DEADLINE,
+    );
+}
+
+/// `ASPECT_CREDENTIAL_HELPER_TIMEOUT` sets the helper's deadline to a second
+/// short of it: a secret store that answers after 2.5s fails a helper told
+/// Bazel waits 3s, at its 2s deadline, and is waited for by one told 5s.
+#[test]
+fn a_helper_ends_by_the_timeout_it_is_told() {
+    let (issuer, exchanges) = exchanging_issuer();
+    let fixture = Fixture::new(&issuer);
+    fixture.agent("sleep 2.5\necho client-id:slow-secret");
+
+    let (output, elapsed) = run({
+        let mut helper = fixture.helper(Some("job-short"));
+        helper.env(TIMEOUT_ENV, "3");
+        helper
+    });
+    assert_ran_out(
+        &output,
+        elapsed,
+        "reading ASPECT_API_TOKEN_ACME from the Buildkite secret store did not finish within ",
+        Duration::from_secs(2),
+    );
+
+    let mut helper = fixture.helper(Some("job-long"));
+    helper.env(TIMEOUT_ENV, "5");
+    bearer(&run(helper).0);
+    assert_eq!(exchanges.load(Ordering::SeqCst), 1);
+}
+
+/// A value of `ASPECT_CREDENTIAL_HELPER_TIMEOUT` that is not whole seconds
+/// fails the helper with an error naming the variable.
+#[test]
+fn a_helper_told_an_invalid_timeout_fails_naming_it() {
+    let fixture = Fixture::new("http://127.0.0.1:9");
+    let mut helper = fixture.helper(None);
+    helper.env(TIMEOUT_ENV, "30s");
+
+    let (output, _) = run(helper);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the helper succeeded:\n{stderr}");
+    assert!(
+        stderr.contains(
+            "ASPECT_CREDENTIAL_HELPER_TIMEOUT=\"30s\": expected Bazel's \
+             --credential_helper_timeout in whole seconds"
+        ),
+        "{stderr}"
     );
 }

@@ -20,8 +20,12 @@
 //! Bazel kills a helper that has not answered within `--credential_helper_timeout`
 //! (10s by default) and reports only that it timed out, so every step that can
 //! wait (reading the credential store, CI's API token, a renewal) ends by one
-//! deadline measured from the start of the process, with an error that names
-//! the step and a non-zero exit (`resolve_helper_token`).
+//! deadline measured from the start of the process, a second short of that
+//! timeout, with an error that names the step and a non-zero exit
+//! (`resolve_helper_token`). Bazel runs the helper with its client's
+//! environment, so a user who raises `--credential_helper_timeout` sets
+//! `ASPECT_CREDENTIAL_HELPER_TIMEOUT` to the same whole seconds where `bazel`
+//! runs, and the helper waits that much longer.
 
 use anyhow::Context;
 use axl_runtime::engine::{login_hint, profile_for_uri, resolve_helper_token, resolve_profile};
