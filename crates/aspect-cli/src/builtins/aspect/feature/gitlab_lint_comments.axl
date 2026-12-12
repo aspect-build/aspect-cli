@@ -488,7 +488,7 @@ def _gitlab_lint_impl(ctx: FeatureContext):
             _reason = auth_reason,
         )
         if not token:
-            _LOG.warn(ctx.std, "Authentication failed for %s — %s" % (mr["project_path"], auth_reason.get("reason", "unknown")))
+            _LOG.warn(ctx.std, "Authentication failed for %s: %s" % (mr["project_path"], auth_reason.get("reason", "unknown")))
             return False
 
         # One call gets both the `diff_refs` SHA triple (for positions) and the
@@ -499,7 +499,7 @@ def _gitlab_lint_impl(ctx: FeatureContext):
             return False
         diff_refs = (mr_res["merge_request"] or {}).get("diff_refs")
         if not diff_refs:
-            _LOG.warn(ctx.std, "MR %d has no diff_refs — cannot anchor discussions" % mr["mr_iid"])
+            _LOG.warn(ctx.std, "MR %d has no diff_refs; cannot anchor discussions" % mr["mr_iid"])
             return False
 
         # Per-file line classification (added vs context, with the new→old line

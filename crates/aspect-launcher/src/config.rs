@@ -431,10 +431,7 @@ fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
     let ast =
         AstModule::parse("version.axl", content.to_owned(), &Dialect::Standard).map_err(|e| {
             let e = e.to_string();
-            miette!(
-                "failed to parse version.axl: {}",
-                e.trim_start_matches("error: ")
-            )
+            miette!("{}", e.trim_start_matches("error: "))
         })?;
 
     let root = ast.statement();
@@ -546,10 +543,7 @@ mod tests {
     #[test]
     fn a_parse_error_has_no_inner_error_prefix() {
         let err = parse_version_axl("version(").unwrap_err().to_string();
-        assert!(
-            err.starts_with("failed to parse version.axl: Parse error:"),
-            "{err}"
-        );
+        assert!(err.starts_with("Parse error:"), "{err}");
     }
 
     #[test]
