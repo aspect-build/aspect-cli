@@ -2928,7 +2928,7 @@ fn lookup_api_token<'a>(
 
 /// Exchange `var`'s API token `token` at `env`'s issuer ([`exchange_api_token`]),
 /// failing with an error that says what it had left of `deadline` when it
-/// does not finish by then. Nothing is sent once the deadline has passed.
+/// does not finish by then.
 fn exchange_by(
     var: &str,
     token: &str,
@@ -2938,11 +2938,8 @@ fn exchange_by(
     let (client_id, secret, shape) =
         api_token_pair(token).map_err(|e| anyhow::anyhow!("{var}: {e}"))?;
     let step = deadline.step();
-    let out_of_time = || anyhow::anyhow!("API token exchange did not finish {}", step.within());
-    if step.had.is_zero() {
-        return Err(out_of_time());
-    }
     let exchange = exchange_api_token(client_id, secret, shape, env);
+    let out_of_time = || anyhow::anyhow!("API token exchange did not finish {}", step.within());
     block_on(async { tokio::time::timeout_at(deadline.at.into(), exchange).await })
         .unwrap_or_else(|_| Err(out_of_time()))
 }
@@ -12631,8 +12628,9 @@ mod tests {
         );
     }
 
-    /// A lookup that starts after its deadline has passed reads no secret
-    /// store and sends no exchange, and says the deadline had passed.
+    /// A lookup that starts after its deadline has passed runs no secret
+    /// store read and gets no exchange answered, and says the deadline had
+    /// passed.
     #[test]
     fn a_lookup_after_its_deadline_starts_no_step() {
         let dir = tempfile::tempdir().unwrap();
