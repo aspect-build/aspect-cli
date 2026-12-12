@@ -256,6 +256,11 @@ pub struct PathChange {
     /// The spawn, or runfiles tree, that wrote the moved input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub produced_by: Option<String>,
+    /// For a file no spawn wrote (Bazel wrote it itself, as a parameter file
+    /// or module map), the output directory rename (its key) it moved under:
+    /// it may have moved with the rename alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renamed_dir: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -370,13 +375,16 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
         node.change
             .inputs
             .retain(|i| !is_runfiles(i) || tree_nodes.contains(&i.path));
-        if node.spawn && !has_change(node) {
-            match node.digests.take() {
-                Some(keys) => {
-                    node.change.action_key = Some(keys);
-                    node.local = true;
-                }
-                None => node.gone = true,
+        if node.spawn && !key_moved(node) {
+            if let Some(keys) = node.digests.take() {
+                node.change.action_key = Some(keys);
+                node.local = true;
+            } else if let Some((verdict, outputs)) = node.rerun.take() {
+                node.change.verdict = verdict;
+                node.change.outputs = outputs;
+                node.local = true;
+            } else {
+                node.gone = true;
             }
         }
     }
@@ -422,17 +430,24 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
             let producer = if is_runfiles(input) {
                 Some(input.path.clone())
             } else {
-                producer_of(new, lookup).or_else(|| producer_of(old, lookup))
+                producer_of(new, lookup).or_else(|| {
+                    // The old log names it as it was before a rename.
+                    producer_of(old, renames.back(lookup).as_deref().unwrap_or(lookup))
+                })
             };
-            let producer = producer
-                .filter(|p| moved.contains_key(p) && *p != node.change.spawn.key)
-                .or_else(|| written_for(&renames, &node.configs, input));
-            match producer {
+            match producer.filter(|p| moved.contains_key(p) && *p != node.change.spawn.key) {
                 Some(p) => {
                     input.produced_by = Some(p.clone());
                     causes.push(p);
                 }
-                None => node.local = true,
+                None => {
+                    // The log records no contents for a file Bazel wrote
+                    // itself (a parameter file, a module map): in a renamed
+                    // directory it may have moved with the rename alone, or
+                    // with a flag too, so the spawn stays a cause.
+                    input.renamed_dir = renamed_dir(&renames, &node.configs, input);
+                    node.local = true;
+                }
             }
         }
         if let Some(test) = test_of_xml(&node.change) {
@@ -560,8 +575,22 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
     counts.only_old = only_old.len();
     counts.only_new = only_new.len();
     let mut warnings = Vec::new();
-    warnings.extend(incremental(old, new, &only_new, "old", "new"));
-    warnings.extend(incremental(new, old, &only_old, "new", "old"));
+    warnings.extend(incremental(
+        old,
+        new,
+        &only_new,
+        only_old.len(),
+        "old",
+        "new",
+    ));
+    warnings.extend(incremental(
+        new,
+        old,
+        &only_old,
+        only_new.len(),
+        "new",
+        "old",
+    ));
     Ok(Diff {
         summary: counts,
         warnings,
@@ -576,14 +605,21 @@ pub fn diff(old: &Log, new: &Log) -> anyhow::Result<Diff> {
 /// Whether `log`, named `name`, lacks spawns a build from a fresh output
 /// base would have recorded: it records none while `other` does, or it
 /// read outputs of spawns only `other` (named `other_name`) records, which
-/// Bazel's action cache answered.
+/// Bazel's action cache answered. When it only lacks spawns, and has none
+/// of its own, that may be why: a log cannot tell a spawn the action cache
+/// answered from one its build did not need.
 fn incremental(
     log: &Log,
     other: &Log,
     only_other: &[usize],
+    only_log: usize,
     name: &str,
     other_name: &str,
 ) -> Option<String> {
+    // A log cut short lacks spawns for that reason, which the caller says.
+    if log.error.is_some() || other.error.is_some() {
+        return None;
+    }
     if log.spawns.is_empty() && !other.spawns.is_empty() {
         return Some(format!(
             "the {name} log records no spawns: its build ran nothing, so Bazel's action cache answered every action; compare builds that started from a fresh output base"
@@ -599,13 +635,21 @@ fn incremental(
             other.spawns[j]
                 .outputs
                 .iter()
-                .any(|(p, _)| read.contains(&**p))
+                .any(|(p, _)| read.contains(&**p) && !log.producers.contains_key(&**p))
         })
         .count();
-    (missing > 0).then(|| {
-        format!(
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    if missing > 0 {
+        return Some(format!(
             "the {name} log reads the outputs of {missing} spawn{} it does not record, which the {other_name} log lists as its own: its build ran in a warm output base, where Bazel's action cache answered them; compare builds that started from a fresh output base",
-            if missing == 1 { "" } else { "s" }
+            s(missing)
+        ));
+    }
+    (only_log == 0).then(|| {
+        let n = only_other.len();
+        format!(
+            "the {name} log lacks {n} spawn{} the {other_name} log records, and records none of its own: if its build ran in a warm output base, Bazel's action cache answered them, and only builds that started from a fresh output base compare in full",
+            s(n)
         )
     })
 }
@@ -709,30 +753,17 @@ impl Renames {
             sources: HashMap::new(),
             configs: Vec::new(),
             digests: None,
+            rerun: None,
             gone: false,
         }
     }
 }
 
-/// The rename (its key) a file no spawn wrote moved with: Bazel wrote it
-/// itself (a parameter file, a module map) in a directory that `configs`
-/// renamed, and its size moved by a multiple of how much that directory's
-/// name grew, as it does when the file only names paths under it.
-fn written_for(renames: &Renames, configs: &[usize], input: &PathChange) -> Option<String> {
+/// The renamed directory, of those `configs` names, that `input` is in.
+fn renamed_dir(renames: &Renames, configs: &[usize], input: &PathChange) -> Option<String> {
     let (dir, _) = config_of(&input.path)?;
     let r = *configs.iter().find(|&&r| renames.dirs[r].1 == dir)?;
-    let size =
-        |v: &Option<ContentView>| v.as_ref().filter(|c| c.kind == "file").and_then(|c| c.size);
-    let (old, new) = (size(&input.old)?, size(&input.new)?);
-    let (old_dir, new_dir) = &renames.dirs[r];
-    let grew = new_dir.len() as i64 - old_dir.len() as i64;
-    let moved = new - old;
-    let fits = if grew == 0 {
-        moved == 0
-    } else {
-        moved % grew == 0 && moved / grew > 0
-    };
-    fits.then(|| renames.key(r))
+    Some(renames.key(r))
 }
 
 fn is_name_char(c: char) -> bool {
@@ -779,38 +810,57 @@ fn pair_renamed(
     // Only a directory one log lacks can have been renamed.
     let old_by = index(old, unpaired_old, &new_dirs);
     let new_by = index(new, unpaired_new, &old_dirs);
+    let dir = |log: &Log, s: usize| {
+        config_of(&log.spawns[s].key)
+            .map(|(d, _)| d.to_string())
+            .unwrap_or_default()
+    };
+    // Spawns that match one to one vote on where each directory went.
     let mut votes: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut candidates = Vec::new();
     for (rest, olds) in &old_by {
         if let ([i], Some([j])) = (olds.as_slice(), new_by.get(rest).map(Vec::as_slice)) {
-            let a = config_of(&old.spawns[*i].key)
-                .map(|(d, _)| d.to_string())
-                .unwrap_or_default();
-            let b = config_of(&new.spawns[*j].key)
-                .map(|(d, _)| d.to_string())
-                .unwrap_or_default();
-            *votes.entry((a.clone(), b.clone())).or_default() += 1;
-            candidates.push((*i, *j, a, b));
+            *votes.entry((dir(old, *i), dir(new, *j))).or_default() += 1;
         }
     }
-    let mut chosen: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    for ((a, b), n) in votes {
-        let best = chosen.entry(a).or_insert((b.clone(), 0));
-        if n > best.1 {
-            *best = (b, n);
+    // Each old directory goes to one new one and no two to the same, the
+    // best supported first.
+    let mut ranked: Vec<((String, String), usize)> = votes.into_iter().collect();
+    ranked.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+    let mut chosen: BTreeMap<String, String> = BTreeMap::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    for ((a, b), _) in ranked {
+        if !chosen.contains_key(&a) && !taken.contains(&b) {
+            taken.insert(b.clone());
+            chosen.insert(a, b);
+        }
+    }
+    // Then a spawn pairs when it is the only one of its directory on each
+    // side, which also pairs a library built both for the target and as a
+    // tool when both directories were renamed.
+    let mut pairs = Vec::new();
+    for (rest, olds) in &old_by {
+        let Some(news) = new_by.get(rest) else {
+            continue;
+        };
+        for &i in olds {
+            let a = dir(old, i);
+            let Some(b) = chosen.get(&a) else {
+                continue;
+            };
+            let js: Vec<usize> = news
+                .iter()
+                .copied()
+                .filter(|&j| dir(new, j) == *b)
+                .collect();
+            let alone = olds.iter().filter(|&&k| dir(old, k) == a).count() == 1;
+            if let ([j], true) = (js.as_slice(), alone) {
+                pairs.push((i, *j));
+            }
         }
     }
     let renames = Renames {
-        dirs: chosen
-            .iter()
-            .map(|(a, (b, _))| (a.clone(), b.clone()))
-            .collect(),
+        dirs: chosen.into_iter().collect(),
     };
-    let pairs = candidates
-        .into_iter()
-        .filter(|(_, _, a, b)| chosen.get(a).is_some_and(|(c, _)| c == b))
-        .map(|(i, j, _, _)| (i, j))
-        .collect();
     (pairs, renames)
 }
 
@@ -819,8 +869,9 @@ fn is_runfiles(input: &PathChange) -> bool {
         || input.new.as_ref().is_some_and(|c| c.kind == "runfiles")
 }
 
-/// Whether a spawn's node still records anything that moved.
-fn has_change(node: &Node) -> bool {
+/// Whether a spawn's node still records a reason its action key moved, or
+/// a verdict of its own.
+fn key_moved(node: &Node) -> bool {
     let c = &node.change;
     c.verdict != Verdict::Changed
         || c.args.is_some()
@@ -829,9 +880,28 @@ fn has_change(node: &Node) -> bool {
         || !c.attributes.is_empty()
         || !c.inputs.is_empty()
         || !c.outputs.is_empty()
-        || c.exit_code.is_some()
         || c.action_key.is_some()
         || !node.configs.is_empty()
+}
+
+/// What moved between two runs of the same action: a flaky one's exit code
+/// (with any outputs that moved), or a nondeterministic one's outputs.
+fn rerun(
+    old_exit: i32,
+    new_exit: i32,
+    outputs: Vec<PathChange>,
+) -> Option<(Verdict, Vec<PathChange>)> {
+    if old_exit != new_exit {
+        let moved = outputs
+            .into_iter()
+            .filter(|o| o.change == How::Changed)
+            .collect();
+        Some((Verdict::Flaky, moved))
+    } else if outputs.iter().any(|o| o.change == How::Changed) {
+        Some((Verdict::Nondeterministic, outputs))
+    } else {
+        None
+    }
 }
 
 enum Origin {
@@ -857,6 +927,9 @@ struct Node {
     configs: Vec<usize>,
     /// Its action digests, when both logs record them and they differ.
     digests: Option<Pair<String>>,
+    /// What moved between the two runs, for a spawn whose key moved only by
+    /// runfiles trees: its verdict should the trees turn out the same.
+    rerun: Option<(Verdict, Vec<PathChange>)>,
     /// Whether nothing is left to report of it.
     gone: bool,
 }
@@ -1137,6 +1210,17 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
         || change.args.is_some()
         || declared_moved;
     let moved_dirs = !used.is_empty();
+    let only_trees = change.args.is_none()
+        && change.env.is_empty()
+        && change.platform.is_empty()
+        && change.attributes.is_empty()
+        && !declared_moved
+        && !moved_dirs
+        && !change.inputs.is_empty()
+        && change
+            .inputs
+            .iter()
+            .all(|i| moved_trees.iter().any(|t| **t == *i.path));
 
     if !key_moved
         && !moved_dirs
@@ -1149,20 +1233,18 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
         });
         local = true;
     }
+    // Kept for a spawn whose key moved only by runfiles trees, which may
+    // turn out to hold the same files.
+    let mut later = None;
     if !key_moved && !moved_dirs && change.action_key.is_none() {
         // The same action, run twice: how it ended, or what it wrote, moved.
-        if a.exit_code != b.exit_code {
-            change.verdict = Verdict::Flaky;
-            change.outputs = outputs
-                .into_iter()
-                .filter(|o| o.change == How::Changed)
-                .collect();
-            local = true;
-        } else if outputs.iter().any(|o| o.change == How::Changed) {
-            change.verdict = Verdict::Nondeterministic;
-            change.outputs = outputs;
+        if let Some((verdict, moved)) = rerun(a.exit_code, b.exit_code, outputs) {
+            change.verdict = verdict;
+            change.outputs = moved;
             local = true;
         }
+    } else if only_trees {
+        later = rerun(a.exit_code, b.exit_code, outputs);
     } else if declared_moved {
         change.outputs = outputs
             .into_iter()
@@ -1192,6 +1274,7 @@ fn compare(old: &Log, new: &Log, i: usize, j: usize, renames: &Renames) -> Optio
         moved_trees,
         sources: HashMap::new(),
         configs: used.into_iter().collect(),
+        rerun: later,
         digests: digests.filter(|(x, y)| x != y).map(|(x, y)| Pair {
             old: x.hash.to_string(),
             new: y.hash.to_string(),
@@ -1255,6 +1338,7 @@ fn compare_runfiles(old: &Log, new: &Log, path: &Str, renames: &Renames) -> Opti
         sources,
         configs: Vec::new(),
         digests: None,
+        rerun: None,
         gone: false,
     })
 }
@@ -1363,6 +1447,7 @@ fn path_changes(
                     new: other.map(|m| ContentView::of(&m.content)),
                     tool: tools.contains(path),
                     produced_by: None,
+                    renamed_dir: None,
                 });
             }
         }
@@ -1377,6 +1462,7 @@ fn path_changes(
                 new: Some(ContentView::of(&m.content)),
                 tool: tools.contains(path),
                 produced_by: None,
+                renamed_dir: None,
             });
         }
     }
@@ -2053,7 +2139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_bazel_wrote_naming_the_renamed_directory_moved_with_it() {
+    fn a_file_bazel_wrote_in_a_renamed_directory_keeps_its_reader_a_cause() {
         let linked = |dir: &str, params_size: usize| {
             let params = format!("bazel-out/{dir}/bin/pkg/bin-0.params");
             let bin = format!("bazel-out/{dir}/bin/pkg/bin");
@@ -2069,11 +2155,243 @@ mod tests {
                 }),
             ])
         };
-        // Two paths in the file, each two characters longer.
+        // Whether it moved with the rename alone, or with a flag too, the
+        // log cannot tell: its contents are not recorded.
         let d = diff(&linked("k8-fastbuild", 100), &linked("k8-fastbuild-x", 104)).unwrap();
-        assert_eq!((d.summary.causes, d.summary.invalidated), (0, 1));
-        // A size the rename cannot account for is a change of its own.
-        let d = diff(&linked("k8-fastbuild", 100), &linked("k8-fastbuild-x", 103)).unwrap();
         assert_eq!((d.summary.causes, d.summary.invalidated), (1, 0));
+        let link = d
+            .causes
+            .iter()
+            .find(|c| c.spawn.mnemonic == "CppLink")
+            .unwrap();
+        assert_eq!(
+            link.inputs[0].renamed_dir.as_deref(),
+            Some("bazel-out/k8-fastbuild-x")
+        );
+        assert_eq!(link.invalidated_by, ["bazel-out/k8-fastbuild-x"]);
+    }
+
+    fn leak(v: Vec<String>) -> &'static [&'static str] {
+        let v: Vec<&'static str> = v
+            .into_iter()
+            .map(|s| &*Box::leak(s.into_boxed_str()))
+            .collect();
+        Box::leak(v.into_boxed_slice())
+    }
+
+    /// The same library compiled for the target and as a tool, plus one
+    /// spawn of each configuration's own.
+    fn two_configs(target: &str, exec: &str) -> Log {
+        let mut e = vec![file(1, "base/util.c", "src"), set(2, &[1], &[])];
+        let mut id = 10;
+        for dir in [target, exec] {
+            for name in [
+                "base/_objs/util/util.o",
+                &format!("only_{}.o", if dir == target { "t" } else { "e" }),
+            ] {
+                let out = format!("bazel-out/{dir}/bin/{name}");
+                e.push(file(id, &out, "obj"));
+                e.push(spawn(SpawnSpec {
+                    mnemonic: "CppCompile",
+                    args: leak(vec![
+                        "cc".into(),
+                        "-o".into(),
+                        out.clone(),
+                        "base/util.c".into(),
+                    ]),
+                    inputs: 2,
+                    outputs: Box::leak(Box::new([id])),
+                    ..Default::default()
+                }));
+                id += 1;
+            }
+        }
+        log(e)
+    }
+
+    #[test]
+    fn a_library_built_for_target_and_tool_pairs_when_both_configs_rename() {
+        let d = diff(
+            &two_configs("k8-fastbuild", "k8-opt-exec-ST-aaaa"),
+            &two_configs("k8-fastbuild-ST-bbbb", "k8-opt-exec-ST-cccc"),
+        )
+        .unwrap();
+        assert_eq!(d.summary.configurations, 2);
+        assert_eq!(
+            (d.summary.compared, d.summary.only_old, d.summary.only_new),
+            (4, 0, 0)
+        );
+    }
+
+    /// A tool run from its runfiles tree, which writes `out`; the tree's
+    /// input set is nested or flat; a reader of `out`.
+    fn tool_run(nested: bool, out: &str) -> Log {
+        let mut e = vec![file(1, "pkg/a.txt", "a"), file(2, "pkg/b.txt", "b")];
+        if nested {
+            e.push(set(3, &[1], &[]));
+            e.push(set(4, &[2], &[3]));
+        } else {
+            e.push(set(4, &[1, 2], &[]));
+        }
+        e.push(runfiles_tree(
+            5,
+            "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles",
+            4,
+        ));
+        e.push(set(6, &[5], &[]));
+        e.push(file(7, "bazel-out/k8-fastbuild/bin/pkg/gen.out", out));
+        e.push(spawn(SpawnSpec {
+            inputs: 6,
+            outputs: &[7],
+            ..Default::default()
+        }));
+        e.push(set(8, &[7], &[]));
+        e.push(file(9, "bazel-out/k8-fastbuild/bin/pkg/read.out", out));
+        e.push(spawn(SpawnSpec {
+            inputs: 8,
+            outputs: &[9],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_nondeterministic_spawn_reading_a_reshaped_runfiles_tree_is_reported() {
+        let d = diff(&tool_run(false, "o1"), &tool_run(true, "o2")).unwrap();
+        let causes: Vec<_> = d
+            .causes
+            .iter()
+            .map(|c| (c.spawn.key.clone(), c.verdict))
+            .collect();
+        assert_eq!(d.summary.nondeterministic, 1, "causes: {causes:?}");
+    }
+
+    /// A generator that writes `outs`, in that order.
+    fn gen_outs(outs: &[&str]) -> Log {
+        let mut e = Vec::new();
+        let mut ids = Vec::new();
+        for (n, o) in outs.iter().enumerate() {
+            e.push(file(
+                n as u32 + 1,
+                &format!("bazel-out/k8-fastbuild/bin/pkg/{o}"),
+                o,
+            ));
+            ids.push(n as u32 + 1);
+        }
+        e.push(spawn(SpawnSpec {
+            mnemonic: "Gen",
+            outputs: Box::leak(ids.into_boxed_slice()),
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn a_spawn_whose_first_output_changed_is_no_warm_output_base() {
+        // Two clean builds; the generator gained an output listed first.
+        let d = diff(
+            &gen_outs(&["a.h", "a.c"]),
+            &gen_outs(&["a.pb", "a.h", "a.c"]),
+        )
+        .unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    }
+
+    /// A compile in `dir` reading `hdrs` generated by one generator each.
+    fn removed_gen(dir: &str, hdrs: &[&str]) -> Log {
+        let mut e = vec![];
+        let mut ins = vec![];
+        for (id, h) in (1..).zip(hdrs) {
+            let p = format!("bazel-out/{dir}/bin/pkg/{h}");
+            e.push(file(id, &p, h));
+            e.push(spawn(SpawnSpec {
+                mnemonic: "Gen",
+                label: Box::leak(format!("//pkg:{h}").into_boxed_str()),
+                outputs: Box::leak(Box::new([id])),
+                ..Default::default()
+            }));
+            ins.push(id);
+        }
+        e.push(set(100, &ins, &[]));
+        let obj = format!("bazel-out/{dir}/bin/pkg/a.o");
+        e.push(file(101, &obj, "obj"));
+        e.push(spawn(SpawnSpec {
+            mnemonic: "CppCompile",
+            args: leak(vec!["cc".into(), "-o".into(), obj.clone()]),
+            inputs: 100,
+            outputs: &[101],
+            ..Default::default()
+        }));
+        log(e)
+    }
+
+    #[test]
+    fn an_input_a_removed_spawn_wrote_in_a_renamed_directory_is_traced_to_it() {
+        // Plain: the removed generator is the cause.
+        let d = diff(
+            &removed_gen("k8-fastbuild", &["a.h", "b.h"]),
+            &removed_gen("k8-fastbuild", &["a.h"]),
+        )
+        .unwrap();
+        let plain: Vec<_> = d
+            .causes
+            .iter()
+            .map(|c| (c.spawn.key.clone(), c.verdict))
+            .collect();
+        // Renamed: the same, plus the rename.
+        let d = diff(
+            &removed_gen("k8-fastbuild", &["a.h", "b.h"]),
+            &removed_gen("k8-fastbuild-x", &["a.h"]),
+        )
+        .unwrap();
+        let renamed: Vec<_> = d
+            .causes
+            .iter()
+            .map(|c| {
+                (
+                    c.spawn.key.clone(),
+                    c.verdict,
+                    c.invalidates.as_ref().map(|i| i.total),
+                )
+            })
+            .collect();
+        let compile = d
+            .causes
+            .iter()
+            .chain(&d.invalidated)
+            .find(|c| c.spawn.mnemonic == "CppCompile")
+            .unwrap();
+        assert_eq!(
+            compile.inputs[0].produced_by.as_deref(),
+            Some("bazel-out/k8-fastbuild/bin/pkg/b.h"),
+            "plain {plain:?} renamed {renamed:?}"
+        );
+    }
+
+    #[test]
+    fn a_log_that_only_lacks_spawns_may_be_from_a_warm_output_base() {
+        let one = |extra: bool| {
+            let mut e = vec![
+                file(1, &format!("{OUT}/pkg/a"), "a"),
+                spawn(SpawnSpec {
+                    outputs: &[1],
+                    ..Default::default()
+                }),
+            ];
+            if extra {
+                e.push(file(2, &format!("{OUT}/pkg/b"), "b"));
+                e.push(spawn(SpawnSpec {
+                    outputs: &[2],
+                    ..Default::default()
+                }));
+            }
+            log(e)
+        };
+        let d = diff(&one(true), &one(false)).unwrap();
+        assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
+        assert!(d.warnings[0].starts_with(
+            "the new log lacks 1 spawn the old log records, and records none of its own: if"
+        ));
+        assert!(diff(&one(false), &one(false)).unwrap().warnings.is_empty());
     }
 }

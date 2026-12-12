@@ -261,11 +261,45 @@ def _test_causes_that_changed_the_same_way_are_one_block(ctx):
     _eq("one block", len([line for line in lines if line.startswith("CppCompile")]), 1)
     _eq("each under all", len([line for line in execlog_text.diff_lines(d, "all") if line.startswith("CppCompile")]), 5)
 
+def _test_a_group_counts_what_all_of_it_invalidated(ctx):
+    def compile(key, mnemonic):
+        return _change(key, mnemonic = mnemonic, args = {"old": ["cc", key], "new": ["cc", "-O1", key], "prefix": 1, "suffix": 1}, invalidates = {"total": 1, "runfiles": 0, "by_mnemonic": [{"mnemonic": "CppLink", "as_tool": False, "count": 1}]})
+
+    a, b = compile("out/a.o", "CppCompile"), compile("out/b.o", "ObjcCompile")
+    b["label"] = "//pkg:b"
+    links = [
+        _change("out/app", mnemonic = "CppLink", invalidated_by = ["out/a.o", "out/b.o"]),
+        _change("out/gen", mnemonic = "CppLink", invalidated_by = ["out/b.o"]),
+        _change("out/test.log", mnemonic = "TestRunner", invalidated_by = ["out/gen"]),
+    ]
+    d = _diff(_counts(compared = 5, changed = 5, causes = 2, invalidated = 3), causes = [a, b], invalidated = links)
+    lines = execlog_text.diff_lines(d, "causes")
+    _has("union", lines, "  invalidated 3 spawns (2 CppLink, 1 TestRunner)")
+    _has("by label", lines, "  and 1 more spawn the same way: //pkg:b")
+    _eq("one block", len([line for line in lines if line.startswith("CppCompile") or line.startswith("ObjcCompile")]), 1)
+
+def _test_files_bazel_wrote_under_a_rename_say_so_and_group(ctx):
+    def link(key, size):
+        return _change(key, mnemonic = "CppLink", inputs = [{
+            "path": key + "-0.params",
+            "change": "changed",
+            "old": {"kind": "file", "digest": "1111111111111111", "size": 10},
+            "new": {"kind": "file", "digest": "2222222222222222", "size": size},
+            "renamed_dir": "bazel-out/k8-x",
+        }])
+
+    d = _diff(_counts(compared = 2, changed = 2, causes = 2), causes = [link("bazel-out/k8-x/bin/a", 12), link("bazel-out/k8-x/bin/b", 16)])
+    lines = execlog_text.diff_lines(d, "causes")
+    _has("label", lines, "[written by Bazel under bazel-out/k8-x, renamed: the rename alone, or a flag too, moved it]")
+    _has("grouped", lines, "  and 1 more spawn the same way: bazel-out/k8-x/bin/b")
+
 def _test_warnings_come_first(ctx):
     lines = execlog_text.diff_lines(_diff(_counts(only_new = 1), warnings = ["the old log records no spawns"]), "causes")
     _eq("first", lines[0], "warning: the old log records no spawns.")
 
 _UNIT_TESTS = [
+    _test_files_bazel_wrote_under_a_rename_say_so_and_group,
+    _test_a_group_counts_what_all_of_it_invalidated,
     _test_a_generated_input_shows_its_contents_and_where_it_came_from,
     _test_a_renamed_output_directory_is_one_cause,
     _test_causes_that_changed_the_same_way_are_one_block,
