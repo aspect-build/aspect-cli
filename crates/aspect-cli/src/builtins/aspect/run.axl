@@ -1,30 +1,37 @@
 """A default 'run' task that builds targets with `bazel build` and runs the
-resulting binaries.
+resulting binaries, or starts a runset declared in config.axl (see
+`runset.axl`).
 
 Without `--watch`, one target runs as `bazel run` runs it: in the CLI's
-process group, with the CLI's stdin, stdout and stderr. Several targets
-build together in one build and run side by side, and every target under
-`--watch` runs the same way: leading its own process group with stdin on
-`/dev/null` (a pipe for one that takes ibazel notifications), so that the
-CLI can stop each one and everything it started. They write to the CLI's
-stdout and stderr, so a program keeps its terminal, colours and all.
-Without `--watch` the task ends once every target has exited; the first to
-exit non-zero stops the rest, and its exit code is the task's. Under
-`--watch`, each target has its own change detector and supervisor (see
-`watch_supervisor.axl`), so a rebuild restarts or updates only the targets
-whose runfiles, outputs or launch settings it changed."""
+process group, with the CLI's stdin, stdout and stderr. Several targets, or a
+runset's members, build together in one build and run side by side, and
+every target under `--watch` runs the same way: leading its own process
+group with stdin on `/dev/null` (a pipe for one that takes ibazel
+notifications), so that the CLI can stop each one and everything it
+started. They write to the CLI's stdout and stderr, so a program keeps its
+terminal, colours and all. A runset's members start in the order their
+`after` lists give (`runset_start.axl`), each once what it lists is ready.
+Without `--watch` the task ends once every member has exited; the first to
+exit non-zero, or to fail its `ready` check, stops the rest, and its exit
+code is the task's. Under `--watch`, each target member has its own change
+detector and supervisor (see `watch_supervisor.axl`), so a rebuild restarts
+or updates only the members whose runfiles, outputs or launch settings it
+changed."""
 
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled", "drain_tick_ms", "finish_runs", "start_bazel")
 load("@aspect//bazel/rc.axl", "flags_and_origins")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
-load("@std//time.axl", "sleep_iter")
+load("@aspect//runset.axl", "RunTrait", "RunsetMember", "is_runset_name")
+load("@std//time.axl", "monotonic", "sleep_iter")
 load("./private/lib/bazel_results.axl", "actions_run", "bes_get", "conclusion", "init_data", "process_event", "usable_bb_clientd_root")
 load("./private/lib/changedetector.axl", "changedetector")
 load("./private/lib/environment.axl", "error")
 load("./private/lib/incremental_build_protocol_host.axl", "incremental_build_protocol_host")
 load("./private/lib/lifecycle.axl", "phases")
+load("./private/lib/readiness.axl", "readiness")
 load("./private/lib/runnable.axl", "RUN_IN_DESCRIPTION", "resolve_run_in")
+load("./private/lib/runset_start.axl", "runset_start")
 load("./private/lib/source_tracker.axl", "source_tracker")
 load("./private/lib/watch.axl", "watch")
 load("./private/lib/watch_candidates.axl", "watch_candidates")
@@ -151,59 +158,129 @@ def _build_once(ctx: TaskContext, ph: struct, targets: list[str], rc, hook_flags
         resolved = {target: _resolve(runs, target) for target in targets},
     )
 
-def _spawn_watched(ctx: TaskContext, ph, runnable, target: str, label: str, forward_args: list[str], spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
-    """Spawn the watched `target` from its `Runnable`, as
+def _progress(ph, text: str) -> None:
+    """Show `text` as the run's progress line."""
+    ph.update("running", phases.ProgressStyles(body = text, stream = text), kind = "bazel_results")
+
+def _build_targets(members: list) -> list[str]:
+    """The targets of `members`, each once, in member order."""
+    targets = []
+    for member in members:
+        if member.target and member.target not in targets:
+            targets.append(member.target)
+    return targets
+
+def _spawn_command(ctx: TaskContext, member, root: str, stdin = None) -> std.process.Child:
+    """Spawn the command member `member` from `root`, set up as
+    `watch_supervisor.watched_command` sets up a watched target."""
+    command = ctx.std.process.command(readiness.program(ctx.std, member.command[0], root)).args(member.command[1:]).current_dir(root)
+    for key, value in member.env.items():
+        command = command.env(key, value)
+    return watch_supervisor.watched_command(command, stdin).spawn()
+
+def _enter_run_phase(ph, label: str) -> None:
+    """Mark the watch's run phase as begun, naming the whole run."""
+    ph.update(
+        "running",
+        phases.ProgressStyles(
+            body = "Running %s (watching for changes)..." % label,
+            stream = "Running %s" % label,
+        ),
+        kind = "bazel_results",
+        phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
+    )
+
+def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
+    """Spawn the watched target member `member` from its `Runnable`, as
     `watch_supervisor.watched_command` sets it up; None when the last build
-    left none. `label` names every target of the watch, for the progress
-    line; the stream line names `target` alone."""
+    left none. `label` names the whole run, for the progress line; the
+    stream line names `member` alone."""
     if runnable == None:
-        error(ctx.std, "Failed to determine the run entrypoint for %s." % target)
+        error(ctx.std, "Failed to determine the run entrypoint for %s." % member.target)
         return None
     ph.update(
         "running",
         phases.ProgressStyles(
             body = "Running %s (watching for changes)..." % label,
-            stream = "Running %s" % target,
+            stream = "Running %s" % member.name,
         ),
         kind = "bazel_results",
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
-    command = runnable.command(args = forward_args, env = extra_environment, cwd = spawn_cwd)
+    environment = dict(member.env)
+    environment.update(extra_environment)
+    command = runnable.command(args = member.args, env = environment, cwd = spawn_cwd)
     return watch_supervisor.watched_command(command, stdin).spawn()
 
-def _watched_target(ctx: TaskContext, ph, ws, target: str, label: str, forward_args: list[str], spawn_cwd: str | None) -> struct:
-    """One target of a watch: its change detector, the source tracker its
-    protocol candidates mirror the workspace into, its supervisor, and
+def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str | None, start) -> struct:
+    """One target member of a watch: its change detector, the source tracker
+    its protocol candidates mirror the workspace into, its supervisor, and
     `current`, boxed, the target as the last successful build left it (None
-    after a failed one)."""
-    detector = changedetector.new(ctx, target, ws.root)
+    after a failed one). The supervisor starts it only once `start`, the
+    run's `runset_start` scheduler, has released it, and tells `start` each
+    time it does."""
+    detector = changedetector.new(ctx, member.target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     current = [None]
+
+    def spawn(environment, stdin):
+        if not start.released(member.name):
+            return None
+        child = _spawn_watched(ctx, ph, current[0], member, label, spawn_cwd, extra_environment = environment, stdin = stdin)
+        if child != None:
+            start.started(member.name)
+        return child
+
     supervisor = watch_supervisor.new(
         ctx,
-        lambda environment, stdin: _spawn_watched(ctx, ph, current[0], target, label, forward_args, spawn_cwd, extra_environment = environment, stdin = stdin),
-        candidate_factory = watch_candidates.new(ctx, lambda: current[0].tags if current[0] != None else [], detector.current_runfiles, sources, name = target),
+        spawn,
+        candidate_factory = watch_candidates.new(ctx, lambda: current[0].tags if current[0] != None else [], detector.current_runfiles, sources, name = member.name),
         can_spawn = lambda: current[0] != None,
-        name = target,
+        name = member.name,
     )
     return struct(
         current = current,
         detector = detector,
+        member = member,
         sources = sources,
         supervisor = supervisor,
-        target = target,
     )
 
-def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str], spawn_cwd: str | None, rc, hook_flags: list, announce_version: bool, announce_command: bool):
-    """Rebuild `targets` together on workspace changes, incrementally
-    updating protocol-aware targets and restarting other targets, each judged
-    by what the rebuild changed of its own. Runs until Ctrl-C, the session's
-    normal ending: the watched targets and any rebuild in flight are bound to
-    the root, so they are already stopping; the loop waits for the targets
-    and returns 0."""
+def _stop_children(children) -> None:
+    """Stop each of `children` (`std.process.Child`) still running, and wait
+    for it. Every one is cancelled before any is waited for, so their grace
+    periods run at once."""
+    running = [child for child in children if child.try_wait() == None]
+    for child in running:
+        child.cancellation.cancel()
+    for child in running:
+        child.wait()
+
+def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str | None, rc, hook_flags: list, announce_version: bool, announce_command: bool, distinct_targets: bool):
+    """Start `members` in the order their `after` lists give, and rebuild
+    their targets together on workspace changes, incrementally updating
+    protocol-aware target members and restarting others, each judged by
+    what the rebuild changed of its own. Command members start once. Runs
+    until Ctrl-C, the session's normal ending: the members and any rebuild
+    in flight are bound to the root, so they are already stopping; the loop
+    waits for the members and returns 0. With `distinct_targets`, two
+    spellings of one target end the task once the first build shows it."""
     ws = watch.new(ctx, rc = rc, local_repositories = True)
-    label = _targets_label(targets)
-    watched = [_watched_target(ctx, ph, ws, target, label, forward_args, spawn_cwd) for target in targets]
+    targets = _build_targets(members)
+    by_name = {m.name: m for m in members}
+    start = runset_start.new(members, monotonic, watching = True)
+    watched = [_watched_target(ctx, ph, ws, m, label, spawn_cwd, start) for m in members if m.target]
+    watched_by_name = {w.member.name: w for w in watched}
+    root = ctx.std.env.bazel_root_dir()
+
+    # Command members, by name, once started, and those that exited.
+    commands = {}
+    exited_commands = {}
+
+    def stop_commands():
+        _stop_children(commands.values())
+
+    ctx.defer(stop_commands)
 
     # Registered after the supervisors' own stops, so it runs before them
     # (defers run last first): a watch that ends without stopping its
@@ -212,62 +289,97 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     ctx.defer(lambda: [w.supervisor.cancel() for w in watched])
 
     # The build's execution log is read once and handed to every detector.
-    execution_log_path = watched[0].detector.execution_log_path
+    execution_log_path = watched[0].detector.execution_log_path if watched else None
 
-    for w in watched:
-        w.detector.begin_build()
-        w.supervisor.build_started()
-    build_result = _build_once(
-        ctx,
-        ph,
-        targets,
-        rc,
-        hook_flags,
-        announce_version,
-        announce_command,
-        phases.Phase(name = "build", description = "Build run target", emoji = "🔨", expanded = True),
-        "Building %s" % label,
-    )
-    same = _same_target(targets, build_result.resolved)
-    if same != None:
-        ctx.std.process.exit(1, "%s and %s are the same target; each target runs once" % same)
-    unrunnable = []
-    for w in watched:
-        resolved = build_result.resolved[w.target]
-        w.current[0] = resolved.runnable
-        if build_result.status.success and resolved.runnable != None:
-            w.detector.capture_baseline(resolved.runnable, report = build_result.report)
+    if targets:
+        for w in watched:
+            w.detector.begin_build()
+            w.supervisor.build_started()
+        build_result = _build_once(
+            ctx,
+            ph,
+            targets,
+            rc,
+            hook_flags,
+            announce_version,
+            announce_command,
+            phases.Phase(name = "build", description = "Build run target", emoji = "🔨", expanded = True),
+            "Building %s" % label,
+        )
+        same = _same_target(targets, build_result.resolved) if distinct_targets else None
+        if same != None:
+            ctx.std.process.exit(1, "%s and %s are the same target; each target runs once" % same)
+        unrunnable = []
+        for w in watched:
+            resolved = build_result.resolved[w.member.target]
+            w.current[0] = resolved.runnable
+            if build_result.status.success and resolved.runnable != None:
+                w.detector.capture_baseline(resolved.runnable, report = build_result.report)
+            else:
+                if build_result.status.success:
+                    error(ctx.std, str(resolved.error))
+                    unrunnable.append(w.member.name)
+                w.detector.record_build_failure(report = build_result.report)
+        if not build_result.status.success:
+            _progress(ph, "Build failed; watching %s for changes..." % ws.root)
+        elif unrunnable:
+            _progress(ph, "%s: nothing to run; watching %s for changes..." % (", ".join(unrunnable), ws.root))
+
+    def begin(name):
+        """Start the member `name`, which `start` has released. A target
+        member the last build left nothing to run for starts after the next
+        successful build instead."""
+        w = watched_by_name.get(name)
+        if w == None:
+            _enter_run_phase(ph, label)
+            commands[name] = _spawn_command(ctx, by_name[name], root)
+            start.started(name)
+        elif w.current[0] != None:
             w.supervisor.restart()
-        else:
-            if build_result.status.success:
-                error(ctx.std, str(resolved.error))
-                unrunnable.append(w.target)
-            w.detector.record_build_failure(report = build_result.report)
-    if not build_result.status.success:
-        ph.update(
-            "running",
-            phases.ProgressStyles(body = "Build failed; watching %s for changes..." % ws.root),
-            kind = "bazel_results",
-        )
-    elif unrunnable:
-        ph.update(
-            "running",
-            phases.ProgressStyles(body = "%s: nothing to run; watching %s for changes..." % (", ".join(unrunnable), ws.root)),
-            kind = "bazel_results",
-        )
+
+    def handle(events):
+        # Once Ctrl-C has stopped the members, their checks and exits say
+        # nothing about them.
+        if ctx.cancellation.root.cancelled:
+            return
+        for event in events:
+            if event.kind == "start":
+                begin(event.member)
+            elif event.kind == "ready":
+                _progress(ph, "%s is ready; watching for changes..." % event.member)
+            elif event.kind == "waiting":
+                _progress(ph, "Waiting for %s: %s" % (event.member, event.detail))
+            elif event.member in watched_by_name:
+                error(ctx.std, "%s %s; what waits for it starts once a rebuild restarts it and it is ready." % (event.member, event.detail))
+            else:
+                error(ctx.std, "%s %s; a command is not restarted under --watch, so what waits for it starts only when `aspect run` is run again." % (event.member, event.detail))
+
+    def exited(name, code):
+        message = "%s exited with code %d" % (name, code)
+        _progress(ph, message + "; watching for changes...")
+        handle(start.exited(name, code))
 
     def on_exit(index, child_status):
-        message = "%s exited with code %d" % (watched[index].target, exit_code_of(child_status))
-        ph.update(
-            "running",
-            phases.ProgressStyles(body = message + "; watching for changes...", stream = message),
-            kind = "bazel_results",
-        )
+        exited(watched[index].member.name, exit_code_of(child_status))
+
+    def on_tick():
+        for name, child in list(commands.items()):
+            if name in exited_commands:
+                continue
+            status = child.try_wait()
+            if status != None:
+                exited_commands[name] = True
+                exited(name, exit_code_of(status))
+        if not ctx.cancellation.root.cancelled:
+            handle(start.advance(lambda m: readiness.probe(ctx, m.ready, root)))
 
     # Boxed so on_batch can mutate it; each rebuild needs a distinct phase name.
     cycle = [0]
 
     def on_batch(batch):
+        # Command members are not rebuilt.
+        if not targets:
+            return
         cycle[0] += 1
         for w in watched:
             w.detector.begin_build()
@@ -295,7 +407,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         if cancelled:
             return
         build_status = build_result.status
-        same = _same_target(targets, build_result.resolved) if build_status.success else None
+        same = _same_target(targets, build_result.resolved) if distinct_targets and build_status.success else None
         if same != None:
             ctx.std.process.exit(1, "%s and %s are the same target; each target runs once" % same)
 
@@ -315,7 +427,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
         statuses = []
         for index in range(len(watched)):
             w = watched[index]
-            resolved = build_result.resolved[w.target]
+            resolved = build_result.resolved[w.member.target]
             w.current[0] = resolved.runnable
 
             # The child may have exited or a protocol client may have
@@ -333,7 +445,7 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
             if not build_status.success or resolved.runnable == None:
                 if build_status.success:
                     error(ctx.std, str(resolved.error))
-                    unrunnable.append(w.target)
+                    unrunnable.append(w.member.name)
                 w.detector.record_build_failure(
                     changed_paths,
                     removed_changed_paths,
@@ -361,30 +473,27 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
                 runfiles = detected.runfiles,
                 sources = source_changes,
             ))
-            if result != None:
-                statuses.append("%s %s" % (w.target, result))
+            if result != None and start.released(w.member.name):
+                statuses.append("%s %s" % (w.member.name, result))
 
         if unrunnable:
             statuses.append("%s: nothing to run" % ", ".join(unrunnable))
         if not build_status.success:
-            ph.update(
-                "running",
-                phases.ProgressStyles(body = "Build failed; watching for changes..."),
-                kind = "bazel_results",
-            )
+            _progress(ph, "Build failed; watching for changes...")
         elif statuses:
-            ph.update(
-                "running",
-                phases.ProgressStyles(body = "%s; watching for changes..." % "; ".join(statuses)),
-                kind = "bazel_results",
-            )
+            _progress(ph, "%s; watching for changes..." % "; ".join(statuses))
+
+    def on_stop():
+        _progress(ph, "Stopping %s..." % label)
+        stop_commands()
 
     return watch_supervisor.run(
         ws,
         [w.supervisor for w in watched],
         on_batch,
         on_exit = on_exit,
-        on_stop = lambda: ph.update("running", phases.ProgressStyles(body = "Stopping %s..." % label), kind = "bazel_results"),
+        on_stop = on_stop,
+        on_tick = on_tick,
         tick_ms = _WATCH_TICK_MS,
     )
 
@@ -430,51 +539,119 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     if len(targets) > 1 and forward_args:
         ctx.std.process.exit(1, "arguments after `--` need a single target, not %d; give each target its arguments in its rule's `args` instead" % len(targets))
 
-def _run_together(ctx: TaskContext, runnables: list, spawn_cwd: str | None) -> tuple:
-    """Run each `(target, runnable)` of `runnables` side by side, each set up
-    as `watch_supervisor.watched_command` sets up a watched target, until
-    every one has exited. The first to exit non-zero stops the rest, as
-    cancellation does; of several seen exiting in one poll, the first listed
-    counts. Ctrl-C stops them all, and what an exited one left in its process
-    group: each is bound to the task's cancellation. One still running when
-    the task ends otherwise is stopped too; what one that exited left running
-    in its process group keeps running then, as `bazel run` leaves it.
+def _plan(ctx: TaskContext, targets: list[str], forward_args: list[str]) -> struct:
+    """What `aspect run` was asked to run: `struct(members, label, single,
+    runset)`, the `RunsetMember`s to start, how progress lines name them,
+    whether it is one target run as `bazel run` runs it, and whether they
+    come from a runset, whose members may run one target twice. A runset
+    named by the only positional argument wins over a relative target of
+    the same name. Ends the task with exit 1 on a request it cannot run: a
+    runset with other targets or with arguments after `--`, a runset whose
+    command cannot be found, or targets `_check_targets` refuses."""
+    runsets = ctx.traits[RunTrait].runsets
+    for name in runsets:
+        if not is_runset_name(name):
+            ctx.std.process.exit(1, "the runset name %r is not a single word of letters, digits, `-` and `_`" % name)
+    named = [target for target in targets if target in runsets]
+    if not named:
+        _check_targets(ctx, targets, forward_args)
+        return struct(
+            members = [RunsetMember(name = target, target = target, args = forward_args) for target in targets],
+            label = _targets_label(targets),
+            single = len(targets) == 1,
+            runset = False,
+        )
+    name = named[0]
+    if len(targets) > 1:
+        ctx.std.process.exit(1, "%s is a runset, which runs on its own; add the other targets to it, or write :%s for the target named %s" % (name, name, name))
+    if forward_args:
+        ctx.std.process.exit(1, "arguments after `--` do not reach a runset's members; give a member its arguments in `run_target(args = [...])`")
+    root = ctx.std.env.bazel_root_dir()
+    for member in runsets[name].members:
+        for command in [member.command, member.ready.command if member.ready != None else []]:
+            if command and readiness.program(ctx.std, command[0], root) == None:
+                ctx.std.process.exit(1, "runset %s, member %s: %s" % (name, member.name, readiness.not_found(command[0])))
+    return struct(members = runsets[name].members, label = "runset " + name, single = False, runset = True)
 
-    Returns `(target, code)` for the first to exit non-zero, or `(None, 0)`."""
-    spawned = []
+def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd: str | None) -> struct | None:
+    """Start `members` in the order their `after` lists give, side by side,
+    each set up as `watch_supervisor.watched_command` sets up a watched
+    target, until every one has exited. `resolved` is the build's `_resolve`
+    result by target. The first member to exit non-zero, to exit before it
+    was ready, or whose `ready` check times out stops the rest, as
+    cancellation does; of several seen exiting in one poll, the first
+    started counts. Ctrl-C stops them all, and what an exited one left in
+    its process group: each is bound to the task's cancellation. One still
+    running when the task ends otherwise is stopped too; what one that
+    exited left running in its process group keeps running then, as
+    `bazel run` leaves it.
+
+    Returns `struct(code, text)` for the first failure, or for Ctrl-C, None
+    when every member exited 0."""
+    by_name = {m.name: m for m in members}
+    start = runset_start.new(members, monotonic)
+    root = ctx.std.env.bazel_root_dir()
+    children = {}
+    codes = {}
+    failure = [None]
 
     def stop_running():
-        # Every child is cancelled before any is waited for, so their grace
-        # periods run at once.
-        running = [child for _target, child in spawned if child.try_wait() == None]
-        for child in running:
-            child.cancellation.cancel()
-        for child in running:
-            child.wait()
+        _stop_children(children.values())
 
-    # Registered first, so a spawn that fails stops those before it.
     ctx.defer(stop_running)
-    for target, runnable in runnables:
-        spawned.append((target, watch_supervisor.watched_command(runnable.command(cwd = spawn_cwd)).spawn()))
-    running = spawned
-    first_failure = None
+
+    def fail_with(code, text):
+        if failure[0] == None:
+            failure[0] = struct(code = code, text = text)
+
+    def begin(name):
+        member = by_name[name]
+        if member.target:
+            command = resolved[member.target].runnable.command(args = member.args, env = member.env, cwd = spawn_cwd)
+            children[name] = watch_supervisor.watched_command(command).spawn()
+        else:
+            children[name] = _spawn_command(ctx, member, root)
+        start.started(name)
+
+    def handle(events):
+        # Once Ctrl-C has stopped the members, their checks and exits say
+        # nothing about them.
+        if ctx.cancellation.root.cancelled:
+            return
+        for event in events:
+            if event.kind == "start":
+                if failure[0] == None:
+                    begin(event.member)
+            elif event.kind == "ready":
+                _progress(ph, "%s is ready" % event.member)
+            elif event.kind == "waiting":
+                _progress(ph, "Waiting for %s: %s" % (event.member, event.detail))
+            else:
+                fail_with(event.code or 1, "%s %s" % (event.member, event.detail))
+
     for _tick in sleep_iter(_WATCH_TICK_MS):
-        still_running = []
-        for target, child in running:
+        for name, child in list(children.items()):
+            if name in codes:
+                continue
             status = child.try_wait()
             if status == None:
-                still_running.append((target, child))
                 continue
             code = exit_code_of(status)
-            if code != 0 and first_failure == None:
-                first_failure = (target, code)
-        if first_failure != None:
-            for _target, child in still_running:
+            codes[name] = code
+            handle(start.exited(name, code))
+            if code != 0:
+                fail_with(code, "%s exited %d" % (name, code))
+        if failure[0] == None and not ctx.cancellation.root.cancelled:
+            handle(start.advance(lambda m: readiness.probe(ctx, m.ready, root)))
+        running = [child for name, child in children.items() if name not in codes]
+        if failure[0] != None:
+            for child in running:
                 child.cancellation.cancel()
-        running = still_running
         if not running:
             break
-    return first_failure if first_failure != None else (None, 0)
+    if ctx.cancellation.root.cancelled:
+        return struct(code = failure[0].code if failure[0] != None else 130, text = "Cancelled")
+    return failure[0]
 
 def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
     if ctx.args.watch:
@@ -482,8 +659,8 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
 
     targets = list(ctx.args.target)
     forward_args = list(ctx.args.run_args)
-    _check_targets(ctx, targets, forward_args)
-    label = _targets_label(targets)
+    plan = _plan(ctx, targets, forward_args)
+    label = plan.label
 
     # Resolve --run-in up front: a bad value (typo, `git-root` outside
     # a git repo) must fail before phases.setup opens status surfaces
@@ -524,45 +701,49 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
 
     # The watch loop never concludes: it runs until Ctrl-C ends the process.
     if ctx.args.watch:
-        return _watch_loop(ctx, ph, targets, forward_args, spawn_cwd, rc, hook_flags, announce_version, announce_command)
+        return _watch_loop(ctx, ph, plan.members, label, spawn_cwd, rc, hook_flags, announce_version, announce_command, distinct_targets = not plan.runset)
 
     # Build for running: the runtime captures what `bazel run` would set up
     # (executable, `args` attribute, `RunEnvironmentInfo`) and materializes the
-    # runfiles tree from the manifest, without touching any build option.
-    build_result = _build_once(
-        ctx,
-        ph,
-        targets,
-        rc,
-        hook_flags,
-        announce_version,
-        announce_command,
-        phases.Phase(name = "build", description = "Build run target", emoji = "🔨", expanded = True),
-        "Building %s" % label,
-    )
-    build_status = build_result.status
+    # runfiles tree from the manifest, without touching any build option. A
+    # runset of commands alone builds nothing.
+    build_targets = _build_targets(plan.members)
+    resolved = {}
+    if build_targets:
+        build_result = _build_once(
+            ctx,
+            ph,
+            build_targets,
+            rc,
+            hook_flags,
+            announce_version,
+            announce_command,
+            phases.Phase(name = "build", description = "Build run target", emoji = "🔨", expanded = True),
+            "Building %s" % label,
+        )
+        build_status = build_result.status
 
-    if not build_status.success:
-        # `run` has no `_pick_status`; it renders through `bazel_results`,
-        # whose title comes from `compute_invocation_state` and reads
-        # "Invocation disconnected" as soon as the flag is set; a failed
-        # build whose stream never reached its BuildFinished reads as its
-        # exit code names it (`_EXIT_CODE_LABELS`), else "Invocation
-        # disconnected".
-        verdict = "aborted" if data["bazel"]["aborted"] else "failed"
-        code = exit_code_of(build_status)
-        data["bazel_exit_code"] = code
-        text = conclusion(verdict, data, cancelled = ctx.cancellation.root.cancelled)
-        return _conclude(verdict, code, text)
+        if not build_status.success:
+            # `run` has no `_pick_status`; it renders through `bazel_results`,
+            # whose title comes from `compute_invocation_state` and reads
+            # "Invocation disconnected" as soon as the flag is set; a failed
+            # build whose stream never reached its BuildFinished reads as its
+            # exit code names it (`_EXIT_CODE_LABELS`), else "Invocation
+            # disconnected".
+            verdict = "aborted" if data["bazel"]["aborted"] else "failed"
+            code = exit_code_of(build_status)
+            data["bazel_exit_code"] = code
+            text = conclusion(verdict, data, cancelled = ctx.cancellation.root.cancelled)
+            return _conclude(verdict, code, text)
 
-    same = _same_target(targets, build_result.resolved)
-    if same != None:
-        return _conclude("failed", 1, "%s and %s are the same target; each target runs once" % same)
-    for target in targets:
-        resolved = build_result.resolved[target]
-        if resolved.runnable == None:
-            error(ctx.std, str(resolved.error))
-            return _conclude("failed", 1, "Could not determine the run entrypoint for %s" % target)
+        same = _same_target(build_targets, build_result.resolved) if not plan.runset else None
+        if same != None:
+            return _conclude("failed", 1, "%s and %s are the same target; each target runs once" % same)
+        for target in build_targets:
+            if build_result.resolved[target].runnable == None:
+                error(ctx.std, str(build_result.resolved[target].error))
+                return _conclude("failed", 1, "Could not determine the run entrypoint for %s" % target)
+        resolved = build_result.resolved
 
     ph.update(
         "running",
@@ -574,32 +755,32 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
         phase = phases.Phase(name = "run", description = "Run target", emoji = "🚀", expanded = True),
     )
 
-    if len(targets) == 1:
+    if plan.single:
         # The user's own program, run as Bazel would: the CLI's stdin, stdout
         # and stderr as they are, not piped.
-        runnable = build_result.resolved[targets[0]].runnable
+        runnable = resolved[targets[0]].runnable
         code = exit_code_of(runnable.command(args = forward_args, cwd = spawn_cwd).stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait())
-        failed_target = targets[0] if code != 0 else None
+        failure = struct(code = code, text = "%s exited %d" % (targets[0], code)) if code != 0 else None
     else:
-        failed_target, code = _run_together(ctx, [(target, build_result.resolved[target].runnable) for target in targets], spawn_cwd)
-    if code == 0:
-        return _conclude("passed", code, "Ran %s" % label)
+        failure = _run_members(ctx, ph, plan.members, resolved, spawn_cwd)
+    if failure == None:
+        return _conclude("passed", 0, "Ran %s" % label)
 
     # The build succeeded and the program failed. Record that so the renderer
     # reports a run failure rather than falling back to "Failed to build",
     # which is what a failed status with no failure buckets otherwise means.
-    data["run"] = {"exit_code": code}
-    return _conclude("failed", code, "%s exited %d" % (failed_target, code))
+    data["run"] = {"exit_code": failure.code}
+    return _conclude("failed", failure.code, failure.text)
 
 run = task(
     show_task_options = True,
-    summary = "Build targets with bazel and run the resulting binaries.",
+    summary = "Build targets with bazel and run the resulting binaries, or start a runset.",
     category = "build",
     args = {
         "target": args.positional(
             minimum = 1,
             maximum = 512,
-            description = "Bazel targets to build and run. Without `--watch`, one target runs as `bazel run` runs it, with the terminal's stdin. Several targets build together in one build and run side by side, writing to the terminal, with stdin on `/dev/null`; without `--watch` the task ends once every target has exited, and the first to exit non-zero stops the rest and sets the exit code.",
+            description = "Bazel targets to build and run. Without `--watch`, one target runs as `bazel run` runs it, with the terminal's stdin. Several targets build together in one build and run side by side, writing to the terminal, with stdin on `/dev/null`; without `--watch` the task ends once every target has exited, and the first to exit non-zero stops the rest and sets the exit code. Instead of targets, give the name of a runset declared in config.axl (`ctx.traits[RunTrait].runsets`, see `@aspect//runset.axl`) to start its members in order, each once what it waits for is ready; write `:name` for a target the runset's name would shadow.",
         ),
         "run_args": args.trailing_var_args(
             description = "Arguments forwarded to the target binary, with a single target only. Separate from `aspect run`'s own flags with `--`, e.g. `aspect run //foo:bar -- --binary-arg value`.",

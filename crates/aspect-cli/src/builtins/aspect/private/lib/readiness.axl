@@ -1,0 +1,142 @@
+"""A runset member's `ready` check, run once (see `@aspect//runset.axl`).
+
+Every check is bounded, since the start order waits on it: a connection or
+read gets at most `_PROBE_MS`, and a command at most its check's
+`timeout_ms`."""
+
+load("@std//time.axl", "sleep")
+
+_PROBE_MS = 1000
+
+# How often a check command is polled for its exit.
+_COMMAND_POLL_MS = 20
+
+def _http_target(url: str) -> tuple | None:
+    """`(address, host, target)` of an `http://` URL: the `host:port` to
+    connect to, port 80 unless given; the `Host` header, which keeps a port
+    the URL gives; and the request target, its path and query. Userinfo and
+    a fragment are dropped, and an IPv6 host keeps its brackets. None when
+    the URL names no host, or a port that is not a number."""
+    rest = url[len("http://"):] if url.startswith("http://") else url
+    end = len(rest)
+    for c in "/?#".elems():
+        i = rest.find(c)
+        if i >= 0 and i < end:
+            end = i
+    authority = rest[:end].rpartition("@")[2]
+    tail = rest[end:].partition("#")[0]
+    target = tail if tail.startswith("/") else "/" + tail
+    if authority.startswith("["):
+        close = authority.find("]")
+        if close < 2:
+            return None
+        hostname, port = authority[:close + 1], authority[close + 1:]
+    else:
+        colon = authority.find(":")
+        hostname, port = (authority, "") if colon < 0 else (authority[:colon], authority[colon:])
+    if not hostname or (port and not port[1:].isdigit()):
+        return None
+    return hostname + (port or ":80"), authority, target
+
+def _status_code(reply) -> int | None:
+    """The status code of an HTTP response's first bytes, None when they are
+    not one."""
+    if len(reply) < 12 or reply[:5] != bytes("HTTP/") or reply[8] != 32:
+        return None
+    code = 0
+    for i in range(9, 12):
+        digit = reply[i] - 48
+        if digit < 0 or digit > 9:
+            return None
+        code = code * 10 + digit
+    return code
+
+def _tcp(ctx: TaskContext, check) -> tuple:
+    err, stream = ctx.std.net.tcp.try_connect("%s:%d" % (check.host, check.port), timeout_ms = _PROBE_MS)
+    if err != None:
+        return False, "%s:%d: %s" % (check.host, check.port, err.kind)
+    stream.close()
+    return True, ""
+
+def _http(ctx: TaskContext, check) -> tuple:
+    address, host, target = _http_target(check.url)
+
+    def get():
+        stream = ctx.std.net.tcp.connect(address, timeout_ms = _PROBE_MS)
+        stream.set_read_timeout(_PROBE_MS)
+        stream.set_write_timeout(_PROBE_MS)
+        stream.write_all("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % (target, host))
+
+        # The status line may arrive in pieces.
+        reply = stream.read(64)
+        for _ in range(8):
+            if len(reply) >= 12:
+                break
+            more = stream.read(64)
+            if len(more) == 0:
+                break
+            reply = reply + more
+        stream.close()
+        return reply
+
+    err, reply = catch(get, types = [std.io.Error])
+    if err != None:
+        return False, "%s: %s" % (check.url, err.kind)
+    code = _status_code(reply)
+    if code == 200:
+        return True, ""
+    return False, "%s answered %s" % (check.url, code if code != None else "something other than HTTP")
+
+def _program(std, word: str, root: str) -> str | None:
+    """The executable a command's first word names: a path, relative to
+    `root` unless absolute, or else a name looked up on `PATH`. None when
+    that is not an executable file."""
+    if "/" not in word:
+        return std.process.which(word)
+    return std.process.which(word if word.startswith("/") else root.rstrip("/") + "/" + word)
+
+def _not_found(word: str) -> str:
+    """Why `_program` found nothing for `word`."""
+    if "/" not in word:
+        return "`%s` is not an executable on PATH" % word
+    return "`%s` is not an executable file (a relative path starts at the workspace root)" % word
+
+def _command(ctx: TaskContext, check, cwd: str) -> tuple:
+    program = _program(ctx.std, check.command[0], cwd)
+    if program == None:
+        return False, _not_found(check.command[0])
+
+    # In its own process group, so that stopping it on a timeout stops what
+    # it started too.
+    child = ctx.std.process.command(program).args(check.command[1:]).current_dir(cwd).process_group(0).stdin("null").stdout("null").stderr("null").spawn()
+    for _ in range(check.timeout_ms // _COMMAND_POLL_MS + 1):
+        if ctx.cancellation.root.cancelled:
+            break
+        status = child.try_wait()
+        if status != None:
+            if status.code == 0:
+                return True, ""
+            return False, "`%s` exited with code %s" % (" ".join(check.command), status.code)
+        sleep(_COMMAND_POLL_MS)
+    child.cancellation.cancel()
+    child.wait()
+    if ctx.cancellation.root.cancelled:
+        return False, "cancelled"
+    return False, "`%s` ran longer than %dms" % (" ".join(check.command), check.timeout_ms)
+
+def _probe(ctx: TaskContext, check, cwd: str) -> tuple:
+    """Run `check` (a `ReadyCheck`) once, a command from `cwd`. Returns
+    `(ok, detail)`, `detail` saying why it did not pass."""
+    if check.kind == "tcp":
+        return _tcp(ctx, check)
+    if check.kind == "http":
+        return _http(ctx, check)
+    return _command(ctx, check, cwd)
+
+readiness = namespace(
+    http_target = _http_target,
+    not_found = _not_found,
+    probe = _probe,
+    program = _program,
+    status_code = _status_code,
+)

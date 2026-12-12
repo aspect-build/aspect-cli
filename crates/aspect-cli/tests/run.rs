@@ -7,7 +7,9 @@
 //! what it runs, counting what changed during failed rebuilds before it; one
 //! still running is kept through a rebuild that changed nothing it runs.
 //! Several targets build in one build and run side by side; under `--watch`
-//! each is judged by what a rebuild changed of its own.
+//! each is judged by what a rebuild changed of its own. A runset declared in
+//! config.axl starts its members, targets and commands, in the order their
+//! `after` lists give, each once what it waits for is ready.
 //!
 //! Each case runs the task in a fresh workspace against basil's `runnable`
 //! scenario, which builds `//:t` from `t.basil.json`, and `//:u` from
@@ -56,6 +58,27 @@ const U_STARTED: &str = ": > \"$RUN_LOG.u\"\n";
 /// `t.basil.json` for `RECORDING_TARGET`.
 const RULE: &str = r#"{"executable": "t.sh", "data": ["data.txt"], "args": ["--from-rule"], "env": {"RULE_ENV": "set"}}"#;
 
+/// The workspace's config.axl, its `config` ending with `extra`, indented
+/// for it, such as runset declarations.
+fn config(extra: &str) -> String {
+    format!(
+        r#"load("@aspect//runset.axl", "RunTrait", "command_ready", "http_ready", "run_command", "run_target", "runset", "tcp_ready")
+load("@aspect//traits.axl", "BazelTrait", "Phases")
+
+def _progress(ctx, update):
+    if update.kind == "bazel_results" and update.progress.body:
+        print("progress=%s" % update.progress.body)
+
+def config(ctx: ConfigContext):
+    ctx.traits[Phases].task_update.append(_progress)
+    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--scenario=runnable")
+    t.build_end.append(lambda ctx, code: print("build_end=%d" % code))
+{extra}
+"#
+    )
+}
+
 /// A workspace whose `//:t` runs `script`, with the state basil and the CLI
 /// keep beside it.
 struct Workspace {
@@ -72,21 +95,7 @@ impl Workspace {
         std::fs::create_dir_all(this.state().join("tmp")).expect("state");
         this.write("MODULE.bazel", "");
         this.write("MODULE.aspect", "");
-        this.write(
-            ".aspect/config.axl",
-            r#"load("@aspect//traits.axl", "BazelTrait", "Phases")
-
-def _progress(ctx, update):
-    if update.kind == "bazel_results" and update.progress.body:
-        print("progress=%s" % update.progress.body)
-
-def config(ctx: ConfigContext):
-    ctx.traits[Phases].task_update.append(_progress)
-    t = ctx.traits[BazelTrait]
-    t.extra_flags.append("--scenario=runnable")
-    t.build_end.append(lambda ctx, code: print("build_end=%d" % code))
-"#,
-        );
+        this.write(".aspect/config.axl", &config(""));
         this.write("t.sh", script);
         this.write("t.basil.json", RULE);
         this.write("data.txt", "data 1");
@@ -101,6 +110,17 @@ def config(ctx: ConfigContext):
             "u.basil.json",
             r#"{"executable": "u.sh", "data": ["other.txt"]}"#,
         );
+        self
+    }
+
+    /// Declare runsets: `declarations` are statements of `config`, such as
+    /// `ctx.traits[RunTrait].runsets["dev"] = runset(...)`, one per line.
+    fn with_runsets(self, declarations: &str) -> Self {
+        let indented: String = declarations
+            .lines()
+            .map(|line| format!("    {line}\n"))
+            .collect();
+        self.write(".aspect/config.axl", &config(&indented));
         self
     }
 
@@ -1022,4 +1042,288 @@ fn run_watch_reruns_only_the_target_whose_runfiles_changed() {
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.builds(), 3, "{stderr}");
     assert_eq!(ws.runs().len(), 4, "{stderr}");
+}
+
+/// A runset starts each member once what its `after` lists is ready: a
+/// `once` command when it exits 0, a target when its `ready` check passes.
+/// Each target member runs with its own `args` after the rule's and its
+/// `env` over the rule's.
+#[test]
+fn run_starts_a_runset_in_order() {
+    // //:u stays up until //:t has started, so it cannot exit before its
+    // check passes however slow the machine.
+    let t_started = ": > \"$RUN_LOG.t\"\n";
+    let wait_for_t =
+        "i=0\nwhile [ ! -e \"$RUN_LOG.t\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n";
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}{t_started}"))
+        .with_u(&format!("{RECORDING_U}{U_STARTED}{wait_for_t}"))
+        .with_runsets(
+            r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("prep", ["sh", "-c", "echo prep > \"$RUN_LOG.prep\""], once = True),
+    run_target("//:u", after = ["prep"], ready = command_ready(["sh", "-c", "test -e \"$RUN_LOG.u\""])),
+    run_target("//:t", after = ["//:u"], args = ["--from-set"], env = {"RULE_ENV": "from-set"}),
+)"#,
+        );
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Ran runset dev"), "{stderr}");
+    assert!(stderr.contains("progress=//:u is ready"), "{stderr}");
+    assert_eq!(ws.builds(), 1, "{stderr}");
+    let prep = std::fs::read_to_string(ws.state().join("runs.log.prep")).expect("prep ran");
+    assert_eq!(prep.trim(), "prep");
+    let runs = ws.runs();
+    assert_eq!(names(&runs), ["u", "t"], "{runs:#?}");
+    assert_eq!(runs[1]["args"], "[--from-rule][--from-set]");
+    assert_eq!(runs[1]["rule_env"], "from-set");
+}
+
+/// A member whose `ready` check has not passed by its timeout stops the
+/// runset; what waits for it never starts.
+#[test]
+fn run_stops_a_runset_whose_member_is_not_ready_in_time() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["sh", "-c", "echo $$ > \"$RUN_LOG.db\"; exec sleep 60"], ready = tcp_ready(1, host = "127.0.0.1", timeout_ms = 500)),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    let started = std::time::Instant::now();
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("db not ready after 500ms"), "{stderr}");
+    // Well before db's own 60 seconds end: the timeout stopped it.
+    assert!(started.elapsed().as_secs() < 55, "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+    let db = std::fs::read_to_string(ws.state().join("runs.log.db")).expect("db ran");
+    assert!(!is_running(db.trim()), "db was stopped: {stderr}");
+}
+
+/// A `once` member that exits non-zero stops the runset with its code.
+#[test]
+fn run_stops_a_runset_when_a_once_member_fails() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("migrate", ["sh", "-c", "exit 4"], once = True),
+    run_target("//:t", after = ["migrate"]),
+)"#,
+    );
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("migrate exited with code 4"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// A runset runs on its own and takes no arguments after `--`; both are
+/// refused before building.
+#[test]
+fn run_refuses_a_runset_with_targets_or_arguments() {
+    let declare = r#"ctx.traits[RunTrait].runsets["dev"] = runset(run_target("//:t"))"#;
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(declare);
+    let (status, stderr, ws) = ws.start(&["run", "dev", "//:t"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("dev is a runset, which runs on its own"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(declare);
+    let (status, stderr, ws) = ws.start(&["run", "dev", "--", "a"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("arguments after `--` do not reach a runset's members"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// A runset's name must be a single word, so it never reads as a label.
+#[test]
+fn run_refuses_a_runset_name_that_is_not_a_word() {
+    let ws = Workspace::new(RECORDING_TARGET)
+        .with_runsets(r#"ctx.traits[RunTrait].runsets["//dev"] = runset(run_target("//:t"))"#);
+    let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("the runset name \"//dev\" is not a single word"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// `http_ready` waits for a 200 from a server the runset starts.
+#[test]
+fn run_waits_for_an_http_member_to_answer() {
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: no python3 on PATH");
+        return;
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a free port")
+        .port();
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(&format!(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("web", ["sh", "-c", "echo $$ > \"$RUN_LOG.web\"; exec python3 -m http.server {port} --bind 127.0.0.1"], ready = http_ready("http://127.0.0.1:{port}/")),
+    run_target("//:t", after = ["web"]),
+)"#
+    ));
+    let mut session = ws.start(&["run", "dev"]);
+    session.wait_for_runs(1);
+    assert!(
+        session.cli.stderr.contains("progress=web is ready"),
+        "{}",
+        session.cli.stderr
+    );
+    let (_status, stderr, ws) = session.interrupt();
+    let web = std::fs::read_to_string(ws.state().join("runs.log.web")).expect("web ran");
+    assert!(!is_running(web.trim()), "web was stopped: {stderr}");
+}
+
+/// Under `--watch`, members start in order, a rebuild restarts only the
+/// member whose runfiles changed, and Ctrl-C stops the command members too.
+#[test]
+fn run_watch_starts_a_runset_in_order_and_reruns_one_member() {
+    let ws = Workspace::new(RECORDING_TARGET)
+        .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"))
+        .with_runsets(
+            r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("side", ["sh", "-c", "echo $$ > \"$RUN_LOG.side\"; exec sleep 120"]),
+    run_target("//:u", ready = command_ready(["sh", "-c", "test -e \"$RUN_LOG.u\""])),
+    run_target("//:t", after = ["//:u", "side"]),
+)"#,
+        );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    let runs = session.wait_for_runs(2);
+    assert_eq!(names(&runs), ["u", "t"], "{runs:#?}");
+    session.cli.wait_until("//:t's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+    });
+
+    session.ws.write("data.txt", "data 2");
+    let runs = session.wait_for_runs(3);
+    assert_eq!(runs[2]["name"], "t", "{runs:#?}");
+    assert_eq!(runs[2]["data"], "data 2");
+    assert!(
+        is_running(&runs[0]["pid"]),
+        "//:u still runs: {}",
+        session.cli.stderr
+    );
+
+    let side = std::fs::read_to_string(session.ws.state().join("runs.log.side")).expect("side ran");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 3, "{stderr}");
+    assert!(!is_running(&runs[0]["pid"]), "//:u was stopped: {stderr}");
+    assert!(!is_running(side.trim()), "side was stopped: {stderr}");
+}
+
+/// A command member, or a `ready` command, that cannot be found is refused
+/// before building.
+#[test]
+fn run_refuses_a_runset_whose_command_is_missing() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["no-such-program-for-aspect-run", "serve"]),
+    run_target("//:t", ready = command_ready(["tools/check.sh"])),
+)"#,
+    );
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "runset dev, member db: `no-such-program-for-aspect-run` is not an executable on PATH"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(run_target("//:t", ready = command_ready(["tools/check.sh"])))"#,
+    );
+    let (status, stderr, _ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("runset dev, member //:t: `tools/check.sh` is not an executable file (a relative path starts at the workspace root)"),
+        "{stderr}"
+    );
+}
+
+/// A member with a `ready` check that exits 0 before the check passes
+/// stops the runset with exit 1.
+#[test]
+fn run_stops_a_runset_whose_member_exits_before_it_is_ready() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["true"], ready = tcp_ready(1, host = "127.0.0.1")),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("db exited with code 0 before it was ready"),
+        "{stderr}"
+    );
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Under `--watch`, a member whose check times out is still checked, and
+/// what waits for it starts only once the check passes: a rebuild in the
+/// meantime does not start it.
+#[test]
+fn run_watch_holds_a_member_until_what_it_waits_for_is_ready() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("db", ["sh", "-c", "echo $$ > \"$RUN_LOG.db\"; exec sleep 120"], ready = command_ready(["sh", "-c", "test -e \"$RUN_LOG.go\""], timeout_ms = 500)),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.cli.wait_until("db's timeout", |stderr| {
+        stderr.contains("progress=Waiting for db: not ready after 500ms, still checking")
+    });
+
+    session.ws.write("data.txt", "data 2");
+    let state = session.ws.state();
+    session.cli.wait_until("the rebuild", |stderr| {
+        stderr.matches("build_end=0").count() >= 2
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    assert!(
+        runs(&state).is_empty(),
+        "//:t held back: {}",
+        session.cli.stderr
+    );
+
+    std::fs::write(state.join("runs.log.go"), "").expect("go");
+    let ran = session.wait_for_runs(1);
+    assert_eq!(ran[0]["data"], "data 2", "{ran:#?}");
+    let db = std::fs::read_to_string(state.join("runs.log.db")).expect("db ran");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
+    assert!(!is_running(db.trim()), "db was stopped: {stderr}");
+}
+
+/// A command member that exists but is not executable is refused before
+/// building, not left to fail its spawn.
+#[test]
+fn run_refuses_a_runset_whose_command_is_not_executable() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(run_command("db", ["tools/notexec.sh"]))"#,
+    );
+    std::fs::create_dir_all(ws.root().join("tools")).expect("tools");
+    ws.write("tools/notexec.sh", "#!/bin/sh\n");
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("`tools/notexec.sh` is not an executable file"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
 }
