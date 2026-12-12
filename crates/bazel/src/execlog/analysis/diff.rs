@@ -2924,10 +2924,11 @@ mod tests {
                 .find(|c| c.spawn.mnemonic == "Tool");
             seen.insert((d.summary.runfiles, tool.map(|t| t.invalidated_by.clone())));
         }
-        let tree = "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles".to_string();
-        assert_eq!(
-            seen.into_iter().collect::<Vec<_>>(),
-            [(1, Some(vec![tree]))]
-        );
+        // Tool also read a path under the renamed directory.
+        let causes = vec![
+            "bazel-out/k8-fastbuild".to_string(),
+            "bazel-out/k8-fastbuild/bin/pkg/tool.runfiles".to_string(),
+        ];
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [(1, Some(causes))]);
     }
 }
