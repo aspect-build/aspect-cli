@@ -413,8 +413,11 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     seen = {}
     words = [t for t in targets if len(targets) > 1 and _reads_as_argument(ctx, t)]
     if words:
-        labels = [t for t in targets if t not in words]
-        if len(labels) == 1:
+        # Distinct, so that a label listed twice counts once; with none at
+        # all, the first word is likely the target and the rest its
+        # arguments, as `bazel run a b` reads them.
+        labels = {t: True for t in targets if t not in words}
+        if len(labels) <= 1:
             advice = "pass arguments to the program after `--`"
         else:
             advice = "arguments need a single target, so give each target its arguments in its rule's `args`"

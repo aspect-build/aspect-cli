@@ -864,6 +864,25 @@ fn run_refuses_a_bare_word_with_several_targets() {
     assert_eq!(ws.builds(), 0, "{stderr}");
 }
 
+/// With at most one distinct label, a stray word gets the `--` advice:
+/// `aspect run a b` and `aspect run //:t //:t hello` name one target.
+#[test]
+fn run_refuses_a_stray_word_with_one_distinct_label_pointing_at_dashes() {
+    for args in [
+        &["run", "a", "b"][..],
+        &["run", "//:t", "//:t", "hello"][..],
+    ] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        let (status, stderr, ws) = ws.start(args).finish();
+        assert_eq!(status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("is not a target label; pass arguments to the program after `--`"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 0, "{args:?}: {stderr}");
+    }
+}
+
 /// With two real targets, the advice is the rule's `args`: after `--`,
 /// arguments need a single target.
 #[test]
