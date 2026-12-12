@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use aspect_home::Homes;
 use miette::{Result, WrapErr, miette};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use starlark_syntax::syntax::ast::{ArgumentP, AstExpr, AstLiteral, CallArgsP, Expr, Stmt};
@@ -33,28 +34,33 @@ const BAZEL_BOUNDARY_FILES: &[&str] = &[
 ];
 
 /// Walk ancestors of `start` and return the deepest one containing any of
-/// `markers`, skipping any ancestor that is `except`, as given or with its
-/// symbolic links resolved: an ancestor walked up from the current directory
-/// spells it physically, while `$HOME` may go through a link. A Bazel
-/// boundary file counts only if it is not a directory; see
+/// `markers`, skipping any ancestor that is one of `homes`
+/// ([`aspect_home::find_ancestor_past`], which asks of a marked ancestor
+/// only, so a repository found before any home pays no account lookup). A
+/// Bazel boundary file counts only if it is not a directory; see
 /// [`BAZEL_BOUNDARY_FILES`].
 ///
-/// `except` guards against the user-level `~/.aspect/version.axl` being mistaken
-/// for a project boundary: it shares the [`AXL_VERSION_AXL_REL`] path with a
+/// `homes` guards against a home's `.aspect/version.axl` (`$HOME`'s, or the
+/// account's home under a `$HOME` set elsewhere) being mistaken for a
+/// project boundary: it shares the [`AXL_VERSION_AXL_REL`] path with a
 /// project marker but must only supply config, never define the root. The
-/// CLI's `axl_runtime::project_root` excepts it the same way, and the two
-/// must agree.
-fn find_ancestor_with_any(
-    start: &Path,
-    markers: &[&str],
-    except: Option<&Path>,
-) -> Option<PathBuf> {
-    let resolved = except.and_then(|e| std::fs::canonicalize(e).ok());
-    start
-        .ancestors()
-        .filter(|dir| except != Some(*dir) && resolved.as_deref() != Some(*dir))
-        .find(|dir| markers.iter().any(|m| marks(&dir.join(m), m)))
-        .map(Path::to_path_buf)
+/// CLI's `axl_runtime::project_root` excepts the same homes, through the
+/// same crate.
+fn find_ancestor_with_any(start: &Path, markers: &[&str], homes: &Homes) -> Option<PathBuf> {
+    aspect_home::find_ancestor_past(
+        start,
+        |dir| markers.iter().any(|m| marks(&dir.join(m), m)),
+        |dir| homes.is(dir),
+    )
+}
+
+/// The project root for `start`: the deepest ancestor with an Aspect
+/// boundary file that is none of `homes`, else the deepest with a Bazel
+/// one, else `start` itself.
+fn find_root(start: &Path, homes: &Homes) -> PathBuf {
+    find_ancestor_with_any(start, ASPECT_BOUNDARY_FILES, homes)
+        .or_else(|| find_ancestor_with_any(start, BAZEL_BOUNDARY_FILES, &Homes::none()))
+        .unwrap_or_else(|| start.to_path_buf())
 }
 
 /// Whether `path`, the marker `name` under a directory, marks it.
@@ -1065,14 +1071,9 @@ version(
         ));
     }
 
-    /// Resolve the project root from `start`, replicating `autoconf`'s
-    /// two-pass walk without touching the process cwd or filesystem read of
-    /// `.aspect/version.axl`. `home` is excluded from the Aspect pass, mirroring
-    /// how `autoconf` keeps `~/.aspect/version.axl` out of root discovery.
+    /// [`find_root`] with `home`, if any, as `$HOME`.
     fn resolve_root(start: &Path, home: Option<&Path>) -> PathBuf {
-        find_ancestor_with_any(start, ASPECT_BOUNDARY_FILES, home)
-            .or_else(|| find_ancestor_with_any(start, BAZEL_BOUNDARY_FILES, None))
-            .unwrap_or_else(|| start.to_path_buf())
+        find_root(start, &Homes::of(home, &[]))
     }
 
     /// Aspect markers anywhere in the ancestor chain take precedence over a
@@ -1214,6 +1215,40 @@ version(
         );
     }
 
+    /// Under a `$HOME` set elsewhere, the account's home is no root either,
+    /// and its `.aspect/version.axl` is not the pin: a folder under it is its
+    /// own root, and `$HOME`'s version.axl, else the default, is the pin.
+    #[test]
+    fn the_account_homes_version_axl_is_no_pin() {
+        let account = tempfile::tempdir().unwrap();
+        let account = std::fs::canonicalize(account.path()).unwrap();
+        write_version_axl(&account, "9.9.9");
+        let cwd = account.join("plain/sub");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let homes = Homes::of(Some(scratch.path()), &[&account]);
+        let (root, config) = autoconf_in(&cwd, &homes, Some(scratch.path())).unwrap();
+        assert_eq!(root, cwd);
+        assert_eq!(
+            config.aspect_cli.version(),
+            default_config().aspect_cli.version()
+        );
+        write_version_axl(scratch.path(), "1.2.3");
+        let (_, config) = autoconf_in(&cwd, &homes, Some(scratch.path())).unwrap();
+        assert_eq!(config.aspect_cli.version(), Some("1.2.3"));
+        let (root, config) = autoconf_in(
+            &cwd,
+            &Homes::of(Some(scratch.path()), &[]),
+            Some(scratch.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            (root, config.aspect_cli.version()),
+            (account, Some("9.9.9")),
+            "a marker anywhere else counts"
+        );
+    }
+
     /// A missing home directory is tolerated and yields the default config.
     #[test]
     fn config_defaults_when_home_unknown() {
@@ -1232,8 +1267,10 @@ version(
 /// Two-pass walk over the ancestors of the current working directory, deepest
 /// to shallowest:
 /// 1. Returns the first ancestor containing any [`ASPECT_BOUNDARY_FILES`] entry
-///    (`MODULE.aspect` or `.aspect/version.axl`), excluding the home directory
-///    so the user-level `~/.aspect/version.axl` never acts as a project root.
+///    (`MODULE.aspect` or `.aspect/version.axl`), excluding the home
+///    directories (`$HOME`, and the account's home under a `$HOME` set
+///    elsewhere) so a user-level `.aspect/version.axl` never acts as a
+///    project root.
 /// 2. If none found, returns the first ancestor containing any [`BAZEL_BOUNDARY_FILES`] entry.
 /// 3. If still none found, the current working directory is used.
 ///
@@ -1258,13 +1295,22 @@ pub fn autoconf() -> Result<(PathBuf, AspectLauncherConfig)> {
     let current_dir =
         current_dir().map_err(|e| miette!("failed to get current directory: {}", e))?;
 
-    let home_dir = dirs::home_dir();
+    autoconf_in(
+        &current_dir,
+        &Homes::of_process(),
+        dirs::home_dir().as_deref(),
+    )
+}
 
-    let root_dir = find_ancestor_with_any(&current_dir, ASPECT_BOUNDARY_FILES, home_dir.as_deref())
-        .or_else(|| find_ancestor_with_any(&current_dir, BAZEL_BOUNDARY_FILES, None))
-        .unwrap_or(current_dir);
-
-    let config = resolve_config(&root_dir, home_dir.as_deref())?;
+/// [`autoconf`] from `start`, with `homes` the home directories root finding
+/// passes over and `home_dir` the one config falls back to.
+fn autoconf_in(
+    start: &Path,
+    homes: &Homes,
+    home_dir: Option<&Path>,
+) -> Result<(PathBuf, AspectLauncherConfig)> {
+    let root_dir = find_root(start, homes);
+    let config = resolve_config(&root_dir, home_dir)?;
     Ok((root_dir, config))
 }
 

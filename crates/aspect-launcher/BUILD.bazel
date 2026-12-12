@@ -10,6 +10,7 @@ rust_binary(
     version_key = "STABLE_MONOREPO_VERSION",
     visibility = ["//:__pkg__"],
     deps = [
+        "//crates/aspect-home",
         "//crates/aspect-telemetry",
         "@crates//clap",
         "@crates//dirs",
