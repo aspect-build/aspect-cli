@@ -436,7 +436,9 @@ TipsTrait = trait(
 # one tip, as a console rule's match gives its named captures: `group_by`
 # names keys of them, `aggregate` aggregates keys of them, and `only_if`,
 # `emit`, `show`, `max_shown` and `combine_across_tasks` work as for a
-# console rule. `line` is empty.
+# console rule, but for what `only_if` and `emit` take as `build`: the
+# build's facts above, not the Bazel handle a console rule's get. `line` is
+# empty.
 #
 # A rule runs only for a build that completed (`exit_code` 0, 3 or 4: tests
 # that failed or none found still built everything; a build whose events
@@ -823,11 +825,9 @@ def threshold_problems(rules: list, overrides) -> list:
     return problems
 
 def _aggregate_values(a: TipAggregation, values: list) -> tuple:
-    """`(value, truncated)`: aggregation `a` over `values`, the capture's
-    value in each of a group's matches, as the console's `aggregate` stage
-    gives it."""
-    if a.kind == "count":
-        return len(values), False
+    """`(value, truncated)`: aggregation `a`, of a kind with a capture, over
+    `values`, the capture's value in each of a group's matches, as the
+    console's `aggregate` stage gives it."""
     if a.kind == "first":
         return (values[0] if values else None), False
     if a.kind == "last":
@@ -877,8 +877,11 @@ def profile_report(rule: TipRule, found: list) -> dict:
         values = {}
         truncated = []
         for name, a in rule.aggregate.items():
-            got = [d.get(a.capture) for d in members[g] if d.get(a.capture) != None]
-            values[name], cut = _aggregate_values(a, got)
+            if a.kind == "count":
+                values[name], cut = len(members[g]), False
+            else:
+                got = [d.get(a.capture) for d in members[g] if d.get(a.capture) != None]
+                values[name], cut = _aggregate_values(a, got)
             if cut:
                 truncated.append(name)
         group["values"] = values

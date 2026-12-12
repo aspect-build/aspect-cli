@@ -1293,18 +1293,18 @@ def _test_profile_rules(ctx):
         id = "phases",
         when = on_profile(check),
         severity = TIP_SUGGESTION,
-        title = "{{ phase }} x{{ count }}",
+        title = "{{ phase }} x{{ count }}={{ n }}",
         body = "{{ times | join(',') }}",
         group_by = ["phase"],
-        aggregate = {"times": agg.all("ms")},
+        aggregate = {"times": agg.all("ms"), "n": agg.count()},
         show = TIP_SHOW_END,
         thresholds = {"min_ms": 500},
     )
     emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "1", {"min_ms": 500})
     got = [(t["key"], t["title"], t["body"]) for t in tips._inspect_for_test(ctx)]
-    _eq("a tip per group, aggregated", got, [("launch", "launch x2", "5,9"), ("finish", "finish x1", "7")])
+    _eq("a tip per group, aggregated, agg.count() too", got, [("launch", "launch x2=2", "5,9"), ("finish", "finish x1=1", "7")])
     emit_profile_rule_tips(ctx, rule, _summary(), _facts(), "2", {"min_ms": 500})
-    _eq("a second build merges", tips._inspect_for_test(ctx)[0]["title"], "launch x4")
+    _eq("a second build merges", tips._inspect_for_test(ctx)[0]["title"], "launch x4=4")
     _eq("the check gets the thresholds", calls[0], {"min_ms": 500})
 
     _reset(ctx)
@@ -1365,6 +1365,9 @@ def _test_profile_rule_thresholds(_ctx):
     _eq("replaces no built-in rule: fails", "no built-in rule has that id" in str(err), True)
     err, _ = catch(lambda: all_tip_rules([rule], [mine, mine]))
     _eq("replaced twice: fails", "is replaced twice" in str(err), True)
+    theirs = tip_rule(id = "q", when = on_console_line("x"), severity = TIP_INFO, title = "theirs", body = "")
+    err, _ = catch(lambda: all_tip_rules([rule], [theirs, tip_rule(id = "q", when = on_console_line("y"), severity = TIP_INFO, title = "again", body = "", replaces = True)]))
+    _eq("replaces a repository's own rule: fails, only a built-in one is replaced", "no built-in rule has that id" in str(err), True)
     err, _ = catch(lambda: all_tip_rules([rule], [tip_rule(id = "r", when = on_console_line("x"), severity = TIP_INFO, title = "dup", body = "")]))
     _eq("used twice without replaces: fails", "is used twice" in str(err), True)
 
