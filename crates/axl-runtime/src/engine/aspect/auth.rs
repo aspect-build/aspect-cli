@@ -927,7 +927,7 @@ const API_TOKEN_EXCHANGE_TIMEOUT: Duration = REFRESH_TIMEOUT;
 /// when Bazel's `--credential_helper_timeout` is its default of 10s. Every
 /// step that can wait shares it, each given only what is left: the first read
 /// of the credential store, the lookup of CI's API token (waiting for another
-/// helper's exchange of it, `buildkite-agent secret get`, the exchange), and
+/// process's lookup of it, `buildkite-agent secret get`, the exchange), and
 /// the renewal of a stored credential. Bazel kills a helper after
 /// `--credential_helper_timeout` and reports only that it timed out; ending
 /// [`CREDENTIAL_HELPER_MARGIN`] short of that leaves time to load the binary
@@ -2871,7 +2871,7 @@ fn lookup_api_token(
                 let seal = super::api_token_cache::Seal::new(secret.as_bytes());
                 super::api_token_cache::lock(&dir, key, seal, deadline.at).map_err(|_| {
                     anyhow::anyhow!(
-                        "{var}: another process's exchange of it did not finish {}",
+                        "{var}: another process's lookup of it did not finish {}",
                         step.within()
                     )
                 })?
@@ -2972,9 +2972,9 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
 /// error naming what was left of the deadline when the read started, as is a
-/// read that would start after it, output that has not ended by then
-/// ([`exited_output`]; a process the agent left running holds it open), and a
-/// value that is not UTF-8. Its stdout and stderr are read on threads as it
+/// read that would start after it, the value of an agent that exited 0 whose
+/// output has not ended by then ([`exited_output`]; a process the agent left
+/// running holds it open), and a value that is not UTF-8. Its stdout and stderr are read on threads as it
 /// runs ([`read_to_end_on_thread`]), so neither a long value nor a long log
 /// (its debug output, say) can fill a pipe and stall it.
 fn buildkite_secret(
@@ -12445,16 +12445,15 @@ mod tests {
         assert!(elapsed >= budget, "took {elapsed:?}");
     }
 
-    /// A lookup waiting for another process's exchange of the same token
-    /// gives up at its deadline, and says how long it waited: what was left
-    /// of the deadline when the wait started, not the whole of it.
+    /// A lookup waiting for another process's lookup of the same key gives
+    /// up at its deadline, and says how long it waited: what was left of the
+    /// deadline when the wait started, not the whole of it. It names the
+    /// other process's lookup, not its exchange: for a secret-store source
+    /// that process may still be reading the store.
     #[test]
-    fn a_lookup_waits_for_another_exchange_only_until_its_deadline() {
+    fn a_lookup_waits_for_another_processs_lookup_only_until_its_deadline() {
         let dir = tempfile::tempdir().unwrap();
-        let source = ApiTokenSource::Env {
-            token: "client-id:held".to_string(),
-            job: None,
-        };
+        let source = buildkite_source(Some("job-held"));
         let _held = shared_lookup(dir.path(), &source, UNREACHABLE);
         let (budget, spent) = (Duration::from_millis(600), Duration::from_millis(300));
         let cache = dir.path().to_path_buf();
@@ -12473,7 +12472,7 @@ mod tests {
         });
 
         let error = result.unwrap_err().to_string();
-        let step = "ASPECT_API_TOKEN: another process's exchange of it";
+        let step = "ASPECT_API_TOKEN: another process's lookup of it";
         let had = reported_time(&error, step);
         assert!(!had.is_zero() && had <= budget - spent, "{error}");
         assert!(elapsed >= budget, "took {elapsed:?}");

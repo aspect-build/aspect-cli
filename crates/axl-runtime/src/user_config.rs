@@ -122,9 +122,9 @@ fn target(path: &Path) -> PathBuf {
     path
 }
 
-/// The lock file of the config at `path`: `.<name>.lock` beside it, as
-/// named rather than as resolved, so a config linked into a dotfiles
-/// checkout leaves nothing there.
+/// The lock file of the file at `path`: `.<name>.lock` beside it, as named
+/// rather than as resolved, so a config linked into a dotfiles checkout
+/// leaves nothing there.
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.lock"))
