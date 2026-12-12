@@ -8,7 +8,7 @@ Run with:
 """
 
 load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
-load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "slower_than_usual")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "remote_cache_misses", "slower_than_usual")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST")
 load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/tips.axl", "all_tip_rules", "emit_profile_rule_tips", "tips")
@@ -91,66 +91,69 @@ _LARGE = json.decode((
     ",15.867,15.856,15.876,15.88,15.905,15.951,15.966,15.965,15.976,15.974,6.535,3.957,2.248,1.35,1.0,1.0" +
     ",1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.989],\"low_windows\":[{\"start_ms\":5" +
     "38825,\"ms\":334200,\"mean_actions\":1.422,\"est_gain_pct\":33.5,\"actions\":[{\"mnemonic\":\"TestRunner\",\"labe" +
-    "l\":\"//pkg0:target\",\"ms\":300126},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext1//:target\",\"ms\":23902},{\"mnemo" +
-    "nic\":\"CppCompile\",\"label\":\"@@ext2//:target\",\"ms\":14844},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg3:tar" +
-    "get\",\"ms\":14394},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg4:target\",\"ms\":8247}]}]},\"repositories\":{\"fetched" +
-    "\":3460,\"thread_ms\":48171,\"wall_ms\":14685,\"slowest\":[{\"name\":\"@@repo0\",\"ms\":11458},{\"name\":\"@@repo1\"," +
-    "\"ms\":3313},{\"name\":\"@@repo2\",\"ms\":3262}]},\"mnemonics\":[{\"mnemonic\":\"CppCompile\",\"count\":18603,\"ms\":5" +
-    "149880,\"max_ms\":14844},{\"mnemonic\":\"Rustc\",\"count\":2106,\"ms\":2125758,\"max_ms\":90855},{\"mnemonic\":\"Te" +
-    "stRunner\",\"count\":22,\"ms\":1115520,\"max_ms\":300380},{\"mnemonic\":\"CargoBuildScriptRun\",\"count\":214,\"ms" +
-    "\":152558,\"max_ms\":8221},{\"mnemonic\":\"GoStdlib\",\"count\":5,\"ms\":117218,\"max_ms\":25574}],\"slowest\":[{\"m" +
-    "nemonic\":\"TestRunner\",\"label\":\"//pkg0:target\",\"ms\":300380,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\"" +
-    ":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":300311,\"sandbox_ms\":32},\"critical\"" +
-    ":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg1:target\",\"ms\":300253,\"breakdown\":{\"queue_ms\":0,\"cach" +
-    "e_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":300211,\"sandbox_ms\":27}" +
-    ",\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg2:target\",\"ms\":300126,\"breakdown\":{\"queue_" +
-    "ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":300101,\"sand" +
-    "box_ms\":15},\"critical\":true},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext3//:target\",\"ms\":90855,\"breakdown\":{\"" +
-    "queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":90491," +
-    "\"sandbox_ms\":144},\"critical\":true},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg4:target\",\"ms\":56540,\"brea" +
+    "l\":\"//pkg0:target\",\"ms\":300126,\"overlap_ms\":300126},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext1//:target\"" +
+    ",\"ms\":23902,\"overlap_ms\":1527},{\"mnemonic\":\"CppCompile\",\"label\":\"@@ext2//:target\",\"ms\":14844,\"overla" +
+    "p_ms\":6565},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg3:target\",\"ms\":14394,\"overlap_ms\":14394},{\"mnemon" +
+    "ic\":\"Rustc\",\"label\":\"//pkg4:target\",\"ms\":8247,\"overlap_ms\":8247}]}]},\"repositories\":{\"fetched\":3460," +
+    "\"thread_ms\":48171,\"wall_ms\":14685,\"download_ms\":5114,\"slowest\":[{\"name\":\"@@repo0\",\"ms\":11458},{\"name" +
+    "\":\"@@repo1\",\"ms\":3313},{\"name\":\"@@repo2\",\"ms\":3262}],\"slowest_downloads\":[{\"name\":\"@@download0\",\"ms\"" +
+    ":3311},{\"name\":\"@@download1\",\"ms\":3258},{\"name\":\"@@download2\",\"ms\":2709}]},\"mnemonics\":[{\"mnemonic\":" +
+    "\"CppCompile\",\"count\":18603,\"ms\":5149880,\"max_ms\":14844},{\"mnemonic\":\"Rustc\",\"count\":2106,\"ms\":212575" +
+    "8,\"max_ms\":90855},{\"mnemonic\":\"TestRunner\",\"count\":22,\"ms\":1115520,\"max_ms\":300380},{\"mnemonic\":\"Car" +
+    "goBuildScriptRun\",\"count\":214,\"ms\":152558,\"max_ms\":8221},{\"mnemonic\":\"GoStdlib\",\"count\":5,\"ms\":11721" +
+    "8,\"max_ms\":25574}],\"slowest\":[{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg0:target\",\"ms\":300380,\"breakdow" +
+    "n\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":3" +
+    "00311,\"sandbox_ms\":32},\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg1:target\",\"ms\":30025" +
+    "3,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"" +
+    "local_ms\":300211,\"sandbox_ms\":27},\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg2:target\"" +
+    ",\"ms\":300126,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote_exec" +
+    "ute_ms\":0,\"local_ms\":300101,\"sandbox_ms\":15},\"critical\":true},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext3//:" +
+    "target\",\"ms\":90855,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remot" +
+    "e_execute_ms\":0,\"local_ms\":90491,\"sandbox_ms\":144},\"critical\":true},{\"mnemonic\":\"TestRunner\",\"label\"" +
+    ":\"//pkg4:target\",\"ms\":56540,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\"" +
+    ":0,\"remote_execute_ms\":0,\"local_ms\":56492,\"sandbox_ms\":19},\"critical\":false},{\"mnemonic\":\"Rustc\",\"la" +
+    "bel\":\"@@ext5//:target\",\"ms\":46009,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"uplo" +
+    "ad_ms\":0,\"remote_execute_ms\":0,\"local_ms\":45018,\"sandbox_ms\":864},\"critical\":false},{\"mnemonic\":\"Rus" +
+    "tc\",\"label\":\"@@ext6//:target\",\"ms\":42047,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":" +
+    "0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":41321,\"sandbox_ms\":463},\"critical\":false},{\"mnemoni" +
+    "c\":\"TestRunner\",\"label\":\"//pkg7:target\",\"ms\":40137,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"dow" +
+    "nload_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":40086,\"sandbox_ms\":24},\"critical\":false}," +
+    "{\"mnemonic\":\"Rustc\",\"label\":\"@@ext8//:target\",\"ms\":36188,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":" +
+    "1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":35194,\"sandbox_ms\":839},\"critical\":" +
+    "false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext9//:target\",\"ms\":35886,\"breakdown\":{\"queue_ms\":0,\"cache_che" +
+    "ck_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":34742,\"sandbox_ms\":970},\"cri" +
+    "tical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"//pkg10:target\",\"ms\":31713,\"breakdown\":{\"queue_ms\":0,\"cac" +
+    "he_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":31553,\"sandbox_ms\":99}" +
+    ",\"critical\":true},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext11//:target\",\"ms\":26535,\"breakdown\":{\"queue_ms\":" +
+    "0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25788,\"sandbox_m" +
+    "s\":574},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext12//:target\",\"ms\":26402,\"breakdown\":{\"qu" +
+    "eue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25892,\"s" +
+    "andbox_ms\":398},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext13//:target\",\"ms\":25574,\"brea" +
     "kdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_m" +
-    "s\":56492,\"sandbox_ms\":19},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext5//:target\",\"ms\":46009" +
-    ",\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"l" +
-    "ocal_ms\":45018,\"sandbox_ms\":864},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext6//:target\",\"ms" +
-    "\":42047,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_m" +
-    "s\":0,\"local_ms\":41321,\"sandbox_ms\":463},\"critical\":false},{\"mnemonic\":\"TestRunner\",\"label\":\"//pkg7:t" +
-    "arget\",\"ms\":40137,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":2,\"download_ms\":0,\"upload_ms\":0,\"remote" +
-    "_execute_ms\":0,\"local_ms\":40086,\"sandbox_ms\":24},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ex" +
-    "t8//:target\",\"ms\":36188,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"" +
-    "remote_execute_ms\":0,\"local_ms\":35194,\"sandbox_ms\":839},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label" +
-    "\":\"@@ext9//:target\",\"ms\":35886,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_" +
-    "ms\":0,\"remote_execute_ms\":0,\"local_ms\":34742,\"sandbox_ms\":970},\"critical\":false},{\"mnemonic\":\"Rustc\"" +
-    ",\"label\":\"//pkg10:target\",\"ms\":31713,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"u" +
-    "pload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":31553,\"sandbox_ms\":99},\"critical\":true},{\"mnemonic\":\"Ru" +
-    "stc\",\"label\":\"@@ext11//:target\",\"ms\":26535,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms" +
-    "\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25788,\"sandbox_ms\":574},\"critical\":false},{\"mnemo" +
-    "nic\":\"Rustc\",\"label\":\"@@ext12//:target\",\"ms\":26402,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"dow" +
-    "nload_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":25892,\"sandbox_ms\":398},\"critical\":false}" +
-    ",{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext13//:target\",\"ms\":25574,\"breakdown\":{\"queue_ms\":0,\"cache_check" +
-    "_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":23781,\"sandbox_ms\":1620},\"crit" +
-    "ical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext14//:target\",\"ms\":24805,\"breakdown\":{\"queue_ms\":0," +
-    "\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":23435,\"sandbox_ms\"" +
-    ":1231},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext15//:target\",\"ms\":23902,\"breakdown\":{\"" +
-    "queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":22356," +
-    "\"sandbox_ms\":1308},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext16//:target\",\"ms\":22902,\"b" +
-    "reakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"loca" +
-    "l_ms\":21863,\"sandbox_ms\":748},\"critical\":false},{\"mnemonic\":\"Rustc\",\"label\":\"@@ext17//:target\",\"ms\":" +
-    "22618,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\"" +
-    ":0,\"local_ms\":22195,\"sandbox_ms\":301},\"critical\":false},{\"mnemonic\":\"GoToolchainBinaryBuild\",\"label\"" +
-    ":\"@@ext18//:target\",\"ms\":21240,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_" +
-    "ms\":0,\"remote_execute_ms\":0,\"local_ms\":18305,\"sandbox_ms\":2806},\"critical\":false},{\"mnemonic\":\"GoStd" +
-    "lib\",\"label\":\"@@ext19//:target\",\"ms\":20035,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms" +
-    "\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":19277,\"sandbox_ms\":620},\"critical\":false}]}"
+    "s\":23781,\"sandbox_ms\":1620},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext14//:target\",\"ms\"" +
+    ":24805,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms" +
+    "\":0,\"local_ms\":23435,\"sandbox_ms\":1231},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext15//:" +
+    "target\",\"ms\":23902,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":3,\"download_ms\":0,\"upload_ms\":0,\"remot" +
+    "e_execute_ms\":0,\"local_ms\":22356,\"sandbox_ms\":1308},\"critical\":false},{\"mnemonic\":\"GoStdlib\",\"label\"" +
+    ":\"@@ext16//:target\",\"ms\":22902,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_" +
+    "ms\":0,\"remote_execute_ms\":0,\"local_ms\":21863,\"sandbox_ms\":748},\"critical\":false},{\"mnemonic\":\"Rustc\"" +
+    ",\"label\":\"@@ext17//:target\",\"ms\":22618,\"breakdown\":{\"queue_ms\":0,\"cache_check_ms\":1,\"download_ms\":0," +
+    "\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":22195,\"sandbox_ms\":301},\"critical\":false},{\"mnemonic\"" +
+    ":\"GoToolchainBinaryBuild\",\"label\":\"@@ext18//:target\",\"ms\":21240,\"breakdown\":{\"queue_ms\":0,\"cache_che" +
+    "ck_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":18305,\"sandbox_ms\":2806},\"cr" +
+    "itical\":false},{\"mnemonic\":\"GoStdlib\",\"label\":\"@@ext19//:target\",\"ms\":20035,\"breakdown\":{\"queue_ms\":" +
+    "0,\"cache_check_ms\":0,\"download_ms\":0,\"upload_ms\":0,\"remote_execute_ms\":0,\"local_ms\":19277,\"sandbox_m" +
+    "s\":620},\"critical\":false}]}"
 ))
 
 def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}):
+def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, timed_out = []):
     """A build's facts as `profile_build` gives them."""
     state = profile_build.new(on_ci = on_ci)
-    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts))
+    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), timed_out_tests = {label: True for label in timed_out})
     return profile_build.facts(state)
 
 def _fired(ctx, id: str, d: dict, build = None) -> list:
@@ -200,9 +203,10 @@ def _test_critical_path_not_dominant(ctx):
     got = _edges(ctx, "critical-path-not-dominant", cp(44400, 0.74), [cp(44399, 0.74), cp(45000, 0.75), cp(44400, 0.74, busy = 29)])
     _eq("its text: the cores from the mean", got, [(
         "The build waited for free jobs, not for its dependencies",
-        "Every one of its 8 jobs was taken for 67% of its 1m00s of execution, and its critical path took 44.4s (74% of it), so with more jobs at once it could take about 45.4s rather than 1m01s. Run it on about 9 cores rather than 8, or with remote execution.",
+        "At least 90% of its 8 jobs were busy for 67% of its 1m00s of execution, and its critical path took 44.4s (74% of it), so with more jobs at once it could take about 45.4s rather than 1m01s. Run it on about 9 cores rather than 8, or with remote execution.",
     )])
     _eq("half the samples saturated: fires", len(_fired(ctx, "critical-path-not-dominant", cp(44400, 0.74, busy = 30))), 1)
+    _eq("a critical path of 0 ms: silent", _fired(ctx, "critical-path-not-dominant", cp(0, 0.74)), [])
     _eq("no more jobs would help: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(44400, 0.74), parallelism = _par(8, 40, mean = 3.0))), [])
     remote = dict(cp(44400, 0.74), time = {"remote_execute_ms": 5}, parallelism = _par(200, 40, mean = 190.0, capacity_from = "jobs"))
     _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 256."), True)
@@ -210,39 +214,41 @@ def _test_critical_path_not_dominant(ctx):
     _eq("a --jobs of the user's", _fired(ctx, "critical-path-not-dominant", jobs)[0][1].endswith("Raise `--jobs` from 4 toward 6, as far as the machine's cores allow."), True)
 
 def _test_parallelism_bottleneck(ctx):
-    window = lambda gain, label = "//a:t", ms = 10000: {"start_ms": 52000, "ms": ms, "mean_actions": 1.0, "est_gain_pct": gain, "actions": [{"mnemonic": "GoStdlib", "label": "@@rules_go+//:stdlib", "ms": 9500}, {"mnemonic": "TestRunner", "label": label, "ms": 9000}]}
-    run = lambda wall = 60000, gain = 5.0, share = 0.89, busy = 29, ran = 100, remote = 0, w = None: {
+    edge = {"mnemonic": "Genrule", "label": "//gen:edge", "ms": 30000, "overlap_ms": 1000}
+    window = lambda gain, label = "//a:t", mnemonic = "TestRunner", overlap = 15000: {"start_ms": 74000, "ms": 30000, "mean_actions": 1.0, "est_gain_pct": gain, "actions": [
+        {"mnemonic": "GoStdlib", "label": "@@rules_go+//:stdlib", "ms": 29000, "overlap_ms": 29000},
+        {"mnemonic": mnemonic, "label": label, "ms": 29000, "overlap_ms": overlap},
+        edge,
+    ]}
+    run = lambda wall = 100000, gain = 30.0, remote = 0, w = None: {
         "wall_ms": wall,
-        "critical_path": {"ms": 1000, "share_of_execution": share},
-        "classified": {"local": ran},
+        "critical_path": {"ms": 99000, "share_of_execution": 0.99},
         "time": {"remote_execute_ms": remote},
-        "parallelism": _par(8, busy, windows = [w or window(gain)]),
+        "parallelism": _par(8, 0, windows = [w or window(gain)]),
     }
     got = _edges(ctx, "parallelism-bottleneck", run(), [
-        run(wall = 59999),
-        run(gain = 4.99),
-        run(share = 0.9),
-        run(busy = 30),
-        run(ran = 99),
+        run(wall = 59999, gain = 60.0),
+        run(gain = 29.99),
+        run(wall = 1000000, gain = 4.99),
         run(remote = 5),
-        run(w = window(5.0, label = "@@rules_x+//:t")),
+        run(w = window(30.0, label = "@@rules_x+//:t")),
+        run(w = window(30.0, overlap = 14999)),
     ])
-    _eq("its text: the main repository's targets only, ending with the build", got, [(
-        "For 10.0s the build ran 1.0 of 8 jobs at once",
-        "From 52.0s to 1m00s it waited on TestRunner //a:t (9.0s). Split them into smaller targets so more can run at once, or shard a long test with `shard_count`. At best that saves 5% of the build.",
+    _eq("its text: a test on the critical path, the build's end, never an edge action", got, [(
+        "For 30.0s the build ran 1.0 of 8 jobs at once",
+        "From 1m14s to 1m40s it waited on TestRunner //a:t (29.0s). Shard that test with `shard_count`, or split it into smaller tests. At best that saves 30.0s, 30% of the build.",
     )])
+    _eq("a test that timed out: a hang, nothing to shard", _fired(ctx, "parallelism-bottleneck", run(), _facts(exit_code = 3, timed_out = ["//a:t"])), [])
+    other = _fired(ctx, "parallelism-bottleneck", run(w = window(30.0, label = "//:slow", mnemonic = "Genrule")))
+    _eq("anything else: split the target", other[0][1], "From 1m14s to 1m40s it waited on Genrule //:slow (29.0s). Split that target into smaller ones, so more can run at once. At best that saves 30.0s, 30% of the build.")
 
-def _test_saturation_picks_one_of_two(ctx):
-    """A build either waited for jobs or ran few: never both tips."""
-    for busy in range(0, 61, 5):
-        d = {
-            "wall_ms": 100000,
-            "critical_path": {"ms": 40000, "share_of_execution": 0.5},
-            "classified": {"local": 500},
-            "parallelism": _par(8, busy, mean = 8.0, windows = [{"start_ms": 0, "ms": 20000, "mean_actions": 1.0, "est_gain_pct": 15.0, "actions": [{"mnemonic": "Javac", "label": "//a:b", "ms": 19000}]}]),
-        }
-        both = len(_fired(ctx, "critical-path-not-dominant", d)) + len(_fired(ctx, "parallelism-bottleneck", d))
-        _eq("%d of 60 samples busy: one tip" % busy, both, 1)
+def _test_both_tips_on_their_own_conditions(ctx):
+    """A build that waited for jobs, then for one long test, gets both
+    tips: more jobs for the one, sharding for the other."""
+    _eq("the large build", [t for t, _ in _fired(ctx, "critical-path-not-dominant", _LARGE) + _fired(ctx, "parallelism-bottleneck", _LARGE)], [
+        "The build waited for free jobs, not for its dependencies",
+        "For 5m34s the build ran 1.4 of 16 jobs at once",
+    ])
 
 def _test_heap_pressure(ctx):
     gc = lambda share, ms: {"wall_ms": 100000, "gc": {"major_count": 3, "major_ms": ms, "major_share": share}}
@@ -252,18 +258,20 @@ def _test_heap_pressure(ctx):
         "That is 5% of the build's 1m40s, with Bazel's work stopped. Give the server more memory with the `--host_jvm_args=-Xmx<size>` startup flag in `.bazelrc`. To see which rules fill it, follow https://bazel.build/rules/performance#memory-profiling; `--heap_dump_on_oom` keeps a heap dump should it run out.",
     ))
     full = lambda peak: _facts(startup_options = ["--host_jvm_args=-Xmx1g"], heap_peak_mb = peak)
-    _eq("a heap near -Xmx", _fired(ctx, "heap-pressure", gc(0, 0), full(870.4))[0][0], "Bazel's heap peaked at 870 MB of 1.0 GB")
+    _eq("a heap near -Xmx", _fired(ctx, "heap-pressure", gc(0, 0), full(870.4))[0][0], "Bazel's heap peaked at 870 MiB of 1.0 GiB")
+    _eq("out of memory: the console's server-crash tip says it", _fired(ctx, "heap-pressure", gc(0.5, 50000), _facts(exit_code = 33)), [])
     _eq("a heap under its share", _fired(ctx, "heap-pressure", gc(0, 0), full(870.3)), [])
     _eq("no -Xmx set: no share to judge", _fired(ctx, "heap-pressure", gc(0, 0), _facts(heap_peak_mb = 99999.0)), [])
 
 def _test_sandbox_overhead(ctx):
     by = [{"mnemonic": "TestRunner", "actions": 30, "ms": 40000}, {"mnemonic": "Javac", "actions": 10, "ms": 15000}, {"mnemonic": "CppCompile", "actions": 10, "ms": 5000}]
-    sb = lambda setup, run, by = by: {"wall_ms": 100000, "sandbox": {"actions": 50, "setup_ms": setup, "run_ms": run, "overhead_ratio": setup / run, "mnemonics": by}, "mnemonics": [{"mnemonic": "CppCompile", "count": 40, "ms": 999999}]}
-    got = _edges(ctx, "sandbox-overhead", sb(60000, 240000), [sb(59999, 200000), sb(60000, 240100)])
+    sb = lambda setup, run, by = by, wall = 100000: {"wall_ms": wall, "sandbox": {"actions": 50, "setup_ms": setup, "run_ms": run, "overhead_ratio": setup / run, "mnemonics": by}, "mnemonics": [{"mnemonic": "CppCompile", "count": 40, "ms": 999999}]}
+    got = _edges(ctx, "sandbox-overhead", sb(60000, 240000), [sb(59999, 200000), sb(60000, 240100), sb(60000, 240000, wall = 59999)])
     _eq("its text: ranked by sandbox time, never a test unsandboxed", got, [(
         "Sandboxing took 25% as long as the actions' own processes",
         "Setting up and removing the sandboxes of 50 actions took 1m00s, against 4m00s in their processes, both added up across actions; most went to TestRunner (40.0s, 30 actions), Javac (15.0s, 10 actions), CppCompile (5.0s, 10 actions). Run a mnemonic you trust without the sandbox (`--strategy=Javac=local`), or in persistent workers where their rules support them.",
     )])
+    _eq("more than the processes: times", _fired(ctx, "sandbox-overhead", sb(92000, 10000))[0][0], "Sandboxing took 9.2 times as long as the actions' own processes")
     tests = _fired(ctx, "sandbox-overhead", sb(60000, 240000, by = by[:1]))[0][1]
     _eq("tests alone: no strategy", (tests.endswith("Run them in persistent workers where their rules support them."), "--strategy" in tests), (True, False))
 
@@ -292,16 +300,16 @@ def _test_remote_cache_misses(ctx):
         {"mnemonic": "Javac", "label": "//hit:x", "ms": 99000, "breakdown": {"cache_check_ms": 10, "download_ms": 98990}},
     ]
     s = {"bazel_version": "8.4.2", "wall_ms": 100000, "time": {"cache_check_ms": 50}, "slowest": slow}
-    ci = lambda hits, missed, options = {"remote_cache": "grpcs://cache"}: _facts(on_ci = True, options = options, runner_counts = {"remote cache hit": hits, "linux-sandbox": missed, "internal": 500})
+    ci = lambda hits, missed, options = {"remote_cache": "grpcs://cache"}, runner = "remote cache hit": _facts(on_ci = True, options = options, runner_counts = {runner: hits, "linux-sandbox": missed, "internal": 500})
     got = _edges(ctx, "remote-cache-misses", s, [], build = ci(49, 51))
     _eq("its text: one miss per target, no cache hit among them", got[0], (
         "Only 49% of actions came from the cache",
-        "49 of 100 actions were cache hits; the longest that missed: CppCompile //a:b (8.5s). When the cache has other builds' results, something in these actions' keys differs between runs: an environment variable (`--incompatible_strict_action_env` keeps them out), an absolute path or a stamp. `aspect cache diff` lists the targets that miss, and comparing two runs' execution logs shows why: https://bazel.build/remote/cache-remote.",
+        "49 of 100 actions were cache hits; the longest that missed: CppCompile //a:b (8.5s). When the cache has other builds' results, something in these actions' keys differs between runs: an environment variable (`--incompatible_strict_action_env` keeps them out), an absolute path or a stamp. Comparing two runs' execution logs shows which inputs differ: https://bazel.build/remote/cache-remote.",
     ))
+    _eq("a disk cache's hits count too", _fired(ctx, "remote-cache-misses", s, ci(50, 50, runner = "disk cache hit")), [])
     for i, build in enumerate([
         ci(50, 50),
         ci(40, 59),
-        ci(0, 200),
         ci(1, 199, options = {"disk_cache": "/tmp/c"}),
         _facts(options = {"remote_cache": "grpcs://cache"}, runner_counts = {"remote cache hit": 1, "linux-sandbox": 99}),
     ]):
@@ -311,19 +319,27 @@ def _test_remote_cache_misses(ctx):
     _eq("remote execution, Bazel 9: strict env is the default", "incompatible_strict_action_env" in nine[0][1], False)
     _eq("set either way: not suggested", "incompatible_strict_action_env" in _fired(ctx, "remote-cache-misses", s, ci(1, 199, options = {"remote_cache": "x", "incompatible_strict_action_env": "false"}))[0][1], False)
 
+    t = _RULES["remote-cache-misses"].thresholds
+    last = lambda hits: lambda: struct(against = "3f2a1c9", cache_hits = hits)
+    cold = ci(0, 200, options = {"remote_cache": "grpcs://cache", "remote_upload_local_results": "false"})
+    _eq("no hit, nor on the last build like it: nothing is stored", remote_cache_misses(s, cold, t, last(0)), {"empty": True, "actions": "200", "against": "3f2a1c9", "uploads_off": True})
+    _eq("no hit, the last one hit: a cold cache", remote_cache_misses(s, cold, t, last(12)), None)
+    _eq("no hit, no build before it: a first build", remote_cache_misses(s, cold, t, lambda: None), None)
+    _eq("no hit in this task's own history: silent", _fired(ctx, "remote-cache-misses", s, cold), [])
+
 def _test_slow_repository_fetch(ctx):
-    r = lambda fetch, wall = 100000, version = "8.2.1": {"bazel_version": version, "wall_ms": wall, "repositories": {"fetched": 12, "wall_ms": fetch, "slowest": [{"name": "@@rules_go+", "ms": 9000}]}}
+    r = lambda download, wall = 200000, version = "8.2.1": {"bazel_version": version, "wall_ms": wall, "repositories": {"fetched": 12, "wall_ms": 99000, "download_ms": download, "slowest": [{"name": "@@local_config_xcode", "ms": 99000}], "slowest_downloads": [{"name": "@@rules_go+", "ms": 9000}]}}
     ci = lambda **options: _facts(on_ci = True, options = options)
-    got = _edges(ctx, "slow-repository-fetch", r(30000, wall = 200000), [r(29999, wall = 200000)], build = ci())
-    _eq("its text", got[0], (
-        "Fetching 12 external repositories took 30.0s",
-        "That is 15% of the build; the slowest: @@rules_go+ (9.0s). Keep `--repository_cache` on a disk that persists between CI jobs, so downloads are fetched once; vendor them with `bazel vendor`, or fetch from a nearby mirror with `--downloader_config`.",
+    got = _edges(ctx, "slow-repository-fetch", r(30000), [r(29999)], build = ci())
+    _eq("its text: downloads alone, never a repository that only ran a tool", got[0], (
+        "Downloading external repositories took 30.0s",
+        "That is 15% of the build; the slowest: @@rules_go+ (9.0s). Keep `--repository_cache` on a disk that persists between CI jobs, so each is downloaded once; vendor them with `bazel vendor`, or download from a nearby mirror with `--downloader_config`.",
     ))
-    _edges(ctx, "slow-repository-fetch", r(10000, wall = 50000), [r(9999, wall = 40000), r(10000, wall = 50001)], build = ci())
+    _edges(ctx, "slow-repository-fetch", r(10000, wall = 50000), [r(9999, wall = 40000), r(10000, wall = 50001), r(0, wall = 50000)], build = ci())
     _eq("off CI: silent", _fired(ctx, "slow-repository-fetch", r(60000)), [])
     _eq("before 8.2: the experimental flag", "`--experimental_downloader_config`" in _fired(ctx, "slow-repository-fetch", r(30000, version = "8.1.1"), ci())[0][1], True)
     both = _fired(ctx, "slow-repository-fetch", r(30000), ci(repository_cache = "/c", downloader_config = "d.cfg"))[0][1]
-    _eq("flags the build sets: not suggested", both, "That is 30% of the build; the slowest: @@rules_go+ (9.0s). Vendor them with `bazel vendor`.")
+    _eq("flags the build sets: not suggested", both, "That is 15% of the build; the slowest: @@rules_go+ (9.0s). Vendor them with `bazel vendor`.")
 
 def _test_resource_wait(ctx):
     w = lambda wait, local: {"wall_ms": 100000, "time": {"resource_wait_ms": wait, "local_ms": local}}
@@ -366,7 +382,7 @@ def _fires_on(ctx, d: dict, build, thresholds = {}) -> list:
 # The size gates, opened.
 _NO_GATES = {
     "critical-path-not-dominant": {"min_execution_ms": 0, "min_saturated_share": 0.0},
-    "parallelism-bottleneck": {"min_wall_ms": 0, "min_executed_actions": 0},
+    "parallelism-bottleneck": {"min_wall_ms": 0, "min_saving_ms": 0},
     "unusual-phase": {"min_wall_ms": 0, "min_phase_ms": 0},
 }
 
@@ -393,7 +409,7 @@ _UNGATED = {
 def _test_real_profiles(ctx):
     """No rule fires on a golden fixture, on CI or off it, a failed build's
     or not, its runners as its profile classified its actions; the large
-    build gets the two its numbers call for."""
+    build gets the three its numbers call for."""
     root = ctx.std.env.aspect_root_dir() + "/" + _FIXTURES
     for name in _FIXTURE_NAMES:
         d = json.decode(ctx.std.fs.read_to_string(root + name + ".summary.json"))
@@ -404,7 +420,7 @@ def _test_real_profiles(ctx):
                 build = _facts(exit_code = exit_code, on_ci = on_ci, runner_counts = runners)
                 _eq("%s (on CI: %s, exit %d): quiet" % (name, on_ci, exit_code), _fires_on(ctx, d, build), [])
         _eq(name + ": without its size gates", _fires_on(ctx, d, _facts(), _NO_GATES), _UNGATED[name])
-    _eq("the large build", _fires_on(ctx, _LARGE, _facts(exit_code = 3)), ["critical-path-not-dominant", "sandbox-overhead"])
+    _eq("the large build", _fires_on(ctx, _LARGE, _facts(exit_code = 3)), ["critical-path-not-dominant", "parallelism-bottleneck", "sandbox-overhead"])
     _eq("the large build, failed", _fires_on(ctx, _LARGE, _facts(exit_code = 1)), [])
     _eq("the large build, cut", _fires_on(ctx, dict(_LARGE, complete = False, cut = "truncated"), _facts(exit_code = 3)), [])
 
@@ -412,7 +428,7 @@ _TESTS = [
     _test_rules_are_well_formed,
     _test_critical_path_not_dominant,
     _test_parallelism_bottleneck,
-    _test_saturation_picks_one_of_two,
+    _test_both_tips_on_their_own_conditions,
     _test_heap_pressure,
     _test_sandbox_overhead,
     _test_remote_download_heavy,

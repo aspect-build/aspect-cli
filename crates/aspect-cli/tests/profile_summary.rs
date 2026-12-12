@@ -877,19 +877,19 @@ fn a_profile_tip_follows_the_recap_unless_silenced() {
     assert!(!stderr.contains("unusual-phase"), "silenced:\n{stderr}");
 }
 
-/// A `config.axl` opening the `slow-repository-fetch` rule's size gates, so
-/// the small fixture's fetches fire it where the rule runs: on CI.
+/// A `config.axl` opening the `slow-repository-fetch` rule's size gate, so
+/// the small fixture's download fires it where the rule runs: on CI.
 const CI_RULE_CONFIG: &str = r#"
 load("@aspect//tips.axl", "TipsTrait")
 
 def config(ctx: ConfigContext):
-    ctx.traits[TipsTrait].thresholds["slow-repository-fetch"] = {"min_fetch_wall_ms": 0}
+    ctx.traits[TipsTrait].thresholds["slow-repository-fetch"] = {"min_download_ms": 0}
 "#;
 
 #[test]
 fn a_ci_only_profile_tip_fires_on_ci_alone() {
     const HEAD: &str =
-        "TIP[slow-repository-fetch] suggestion: Fetching 9 external repositories took 465ms";
+        "TIP[slow-repository-fetch] suggestion: Downloading external repositories took 437ms";
     let build = [
         "build",
         "//...",
