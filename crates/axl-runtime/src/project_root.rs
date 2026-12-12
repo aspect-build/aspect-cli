@@ -100,16 +100,16 @@ pub struct Homes {
 }
 
 impl Homes {
-    /// The process's: `$HOME` as it is now, and the account's home, looked
-    /// up once a process, as the first lookup can wait on a directory
-    /// service for milliseconds. Where the lookup fails (no entry for the
-    /// user), only `$HOME` is a home.
+    /// The process's: `$HOME` as it is now, and the account's home
+    /// ([`process_account_home`]), looked up once a process, as the first
+    /// lookup can wait on a directory service for milliseconds. Where the
+    /// lookup fails (no entry for the user), only `$HOME` is a home.
     pub fn of_process() -> Homes {
         static ACCOUNT: std::sync::OnceLock<HomeDir> = std::sync::OnceLock::new();
         Homes {
             env: HomeDir::of(dirs::home_dir().as_deref()),
             account: ACCOUNT
-                .get_or_init(|| HomeDir::of(account_home().as_deref()))
+                .get_or_init(|| HomeDir::of(process_account_home().as_deref()))
                 .clone(),
         }
     }
@@ -126,6 +126,30 @@ impl Homes {
     pub fn is(&self, dir: &Path) -> bool {
         self.env.is(dir) || self.account.is(dir)
     }
+
+    /// Whether `dir` is the account's home.
+    pub fn is_account(&self, dir: &Path) -> bool {
+        self.account.is(dir)
+    }
+}
+
+/// Whether `root` holds a repository marker outside `.aspect`:
+/// `MODULE.aspect` or a Bazel workspace file. A home holds at most the
+/// launcher's `.aspect/version.axl`, so a root without one may be a home.
+pub fn has_marker_outside_dot_aspect(root: &Path) -> bool {
+    exists(&root.join(AXL_MODULE_FILE))
+        || BAZEL_BOUNDARY_FILES
+            .iter()
+            .any(|marker| not_a_dir(&root.join(marker)))
+}
+
+/// The process's account home: `ASPECT_TEST_ACCOUNT_HOME` when set, for
+/// tests to stand a folder of their own in for it, else [`account_home`].
+fn process_account_home() -> Option<PathBuf> {
+    std::env::var_os("ASPECT_TEST_ACCOUNT_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(account_home)
 }
 
 /// The current user's home directory from the password database, whatever
