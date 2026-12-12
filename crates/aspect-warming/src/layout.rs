@@ -24,8 +24,8 @@ pub fn parse_version(bytes: &[u8]) -> Option<String> {
 ///
 /// The standard paths sit under the runner storage path; their contents are
 /// cleared before a restore and they are owned by the runner user. Additional
-/// paths are customer-configured, removed whole before a restore, and keep the
-/// restoring user's ownership.
+/// paths are customer-configured, emptied (a directory) or removed (anything
+/// else) before a restore, and keep the restoring user's ownership.
 #[derive(Clone, Debug)]
 pub struct WarmingLayout {
     root: PathBuf,
