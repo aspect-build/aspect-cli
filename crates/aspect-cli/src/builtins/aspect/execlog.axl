@@ -132,16 +132,6 @@ _REPRO_FLAGS = [
 # Bazel's exit code for a build it was asked to stop.
 _INTERRUPTED = 8
 
-def _output_base(startup: list) -> str:
-    """The `--output_base` a server started with `startup` uses: the last."""
-    base = ""
-    for i, flag in enumerate(startup):
-        if flag.startswith("--output_base="):
-            base = flag[len("--output_base="):]
-        elif flag == "--output_base" and i + 1 < len(startup):
-            base = startup[i + 1]
-    return base
-
 def _stop(ctx: TaskContext, rc, base: str) -> None:
     """Stop the server of `base` and remove it, when it is there."""
     if not ctx.std.fs.exists(base):
@@ -161,14 +151,12 @@ def _remove(ctx: TaskContext, path: str) -> None:
         ctx.std.io.stderr.write("warning: could not remove %s: %s\n" % (path, error))
 
 def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
-    """Build in a fresh output base under `root`: `(exit code, log path)`, or
-    `(None, error)` when the build would not get that output base."""
+    """Build in a fresh output base under `root`: `(exit code, log path)`.
+    The output base comes after the rc's startup entries, so it wins over
+    an rc's `startup --output_base`."""
     base = "%s/base%d" % (root, n)
     log = "%s/execlog%d.zstd" % (root, n)
     rc = resolve_rc(ctx, "build", startup_flags = startup + ["--output_base=" + base], quiet = n > 1)
-    effective = _output_base(rc.startup_flags())
-    if effective != base:
-        return (None, "a `startup --output_base=%s` in an rc file overrides the fresh output base each build needs; remove it to run this (an rc's startup options apply to every build, so no `--config` can hold one)" % effective)
     ctx.defer(_stop, ctx, rc, base)
     targets, pattern_flags = resolve_targets(ctx, rc, "build")
     flags, origins = flags_and_origins(hook_flags = bazel_rc.hook_flags(ctx, rc, "build"), own_flags = _REPRO_FLAGS + pattern_flags)
@@ -204,13 +192,11 @@ def _repro_impl(ctx: TaskContext) -> int:
     kept = {"logs": False}
     ctx.defer(_drop, ctx, root, kept)
     logs = []
+    ctx.std.io.stderr.write("warning: this runs two full builds with no cache, one after the other, each in a fresh output base: every action runs twice, and each output base takes as much disk as a clean build until its build ends and it is removed.\n")
     for n in (1, 2):
         if ctx.cancellation.root.cancelled:
             return ctx.cancellation.exit_code or 130
         code, log = _repro_build(ctx, n, root, startup)
-        if code == None:
-            ctx.std.io.stderr.write("error: %s\n" % log)
-            return 2
         if code == _INTERRUPTED:
             return code
         if ctx.cancellation.root.cancelled:
@@ -276,7 +262,7 @@ execlog_repro = task(
     kind = "repro",
     group = ["execlog"],
     summary = "Build targets twice from scratch and show what came out different.",
-    description = "Build the targets twice, one build after the other, each in a fresh output base with no remote or disk cache, then compare their execution logs as `aspect execlog diff` does. A spawn whose outputs moved while its action key held is nondeterministic; one whose action key moved depends on something that differs between two output bases on one machine, such as an absolute path or the time. Each build runs every action, so this takes as long as two clean builds. Each build's output base is removed, its server stopped, once it ends; the two logs are kept, and their paths printed, to compare again with other options. Exits 1 as `--fail-on` says, and 2 when there is nothing to compare: a build failed, or could not have a fresh output base.",
+    description = "Build the targets twice, one build after the other, each in a fresh output base with no remote or disk cache, then compare their execution logs as `aspect execlog diff` does. A spawn whose outputs moved while its action key held is nondeterministic; one whose action key moved depends on something that differs between two output bases on one machine, such as an absolute path or the time. Each build runs every action, so this takes as long as two clean builds, and its output base takes as much disk as a clean build until the build ends, when its server is stopped and the output base removed; the two logs are kept, and their paths printed, to compare again with other options. Exits 1 as `--fail-on` says, and 2 when there is nothing to compare because a build failed.",
     implementation = _repro_impl,
     args = bazel_invocation.targets_arg("build") | bazel_flags.args("each build") | bazel_invocation.target_pattern_file_arg() | {
         "output": _OUTPUT,
