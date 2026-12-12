@@ -772,9 +772,10 @@ fn a_scrubbed_summary_holds_no_secret_value() {
 }
 
 /// A repository's downloads count for the repository function call around
-/// them on their thread, named as its fetch is; a `local:` call (a command
-/// the rule ran) and a call on another thread claim none, and the download
-/// wall time counts overlapping downloads once.
+/// them on their thread, named as its fetch is (a WORKSPACE repository's
+/// `//external:` call too); a `local:` call (a command the rule ran) and a
+/// call on another thread claim none, and the download wall time counts
+/// overlapping downloads once.
 #[test]
 fn downloads_count_for_the_repository_call_around_them() {
     let fetch = "Fetching repository";
@@ -786,8 +787,10 @@ fn downloads_count_for_the_repository_call_around_them() {
         x(call, "local: /usr/bin/true", 6_100_000, 10, 7),
         x(call, "//:rules_java+", 0, 7_000_000, 7),
         x(builtin, "download", 2_000_000, 2_000_000, 8),
-        x(call, "platforms", 0, 9_000_000, 9),
+        x(call, "rules_go+", 0, 9_000_000, 9),
         x(call, "platforms", 0, 5_000_000, 8),
+        x(builtin, "download", 1_000_000, 500_000, 11),
+        x(call, "//external:skylib_tgz", 0, 2_000_000, 11),
         x(fetch, "@@rules_java+", 0, 7_000_000, 1),
         x(builtin, "execute", 0, 9_000_000, 10),
     ];
@@ -800,6 +803,50 @@ fn downloads_count_for_the_repository_call_around_them() {
         .iter()
         .map(|f| (f.name.as_str(), f.ms))
         .collect();
-    assert_eq!(got, [("@@rules_java+", 5_000), ("@@platforms", 2_000)]);
+    assert_eq!(
+        got,
+        [
+            ("@@rules_java+", 5_000),
+            ("@@platforms", 2_000),
+            ("@@skylib_tgz", 500)
+        ],
+        "a call on another thread (`@@rules_go+`) claims none"
+    );
     assert_eq!(r.download_ms, 5_000, "{r:?}");
+}
+
+/// A window keeps the actions that held it most: one that ran through it
+/// beats longer ones that only touch its edge.
+#[test]
+fn a_window_keeps_the_actions_that_held_it() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 20_000_000),
+        finishing(20_000_000),
+        action("Genrule holder", "Genrule", 2_000_000, 9_000_000, 9),
+    ];
+    for i in 0..MAX_WINDOW_ACTIONS as i64 + 1 {
+        events.push(action(
+            &format!("Genrule edge {i}"),
+            "Genrule",
+            -8_000_000,
+            10_500_000,
+            20 + i,
+        ));
+    }
+    for i in 0..100 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..12_000_000).contains(&ts) {
+            1.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert_eq!(w.actions.len(), MAX_WINDOW_ACTIONS, "{w:?}");
+    assert_eq!(w.actions[0].description, "Genrule holder", "{w:?}");
 }

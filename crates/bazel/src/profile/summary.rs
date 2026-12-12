@@ -1395,6 +1395,11 @@ impl Summarizer {
                     }
                     !inside
                 });
+                if pending.is_empty()
+                    && let Some(tid) = e.tid
+                {
+                    self.pending_downloads.remove(&tid);
+                }
                 if claimed > 0
                     && (self.repository_downloads.len() < MAX_REPOSITORY_DOWNLOADS
                         || self.repository_downloads.contains_key(name))
@@ -1940,16 +1945,23 @@ impl Summarizer {
         for w in &mut low_windows {
             let w_start = origin + w.start_ms * 1_000;
             let w_end = w_start + w.ms as i64 * 1_000;
-            w.actions = longest
+            // The actions that held the window most, not the longest that
+            // touch it.
+            let mut held: Vec<(i64, &Kept)> = longest
                 .iter()
                 .filter(|k| k.ts < w_end && k.ts + k.dur > w_start)
+                .map(|k| ((k.ts + k.dur).min(w_end) - k.ts.max(w_start), k))
+                .collect();
+            held.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.dur.cmp(&a.1.dur)));
+            w.actions = held
+                .into_iter()
                 .take(MAX_WINDOW_ACTIONS)
-                .map(|k| WindowAction {
+                .map(|(overlap, k)| WindowAction {
                     description: k.description.clone(),
                     mnemonic: self.string(k.mnemonic),
                     label: self.string(k.label),
                     ms: ms(k.dur),
-                    overlap_ms: ms((k.ts + k.dur).min(w_end) - k.ts.max(w_start)),
+                    overlap_ms: ms(overlap),
                 })
                 .collect();
         }
@@ -2002,9 +2014,13 @@ impl Summarizer {
 }
 
 /// A repository function call's name (`//:rules_java+` in Bazel 7 and 8,
-/// `platforms` in 9) as the fetches name the repository: `@@rules_java+`.
+/// `//external:<name>` for a WORKSPACE repository there, `platforms` in 9)
+/// as the fetches name the repository: `@@rules_java+`.
 fn repository_name(call: &str) -> String {
-    let name = call.strip_prefix("//:").unwrap_or(call);
+    let name = call
+        .strip_prefix("//:")
+        .or_else(|| call.strip_prefix("//external:"))
+        .unwrap_or(call);
     if name.starts_with('@') {
         name.to_string()
     } else {
