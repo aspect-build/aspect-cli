@@ -85,7 +85,7 @@ def _impl(ctx: TaskContext) -> int:
         else:
             counts["no events"] += 1
         build = profile_build.facts(state)
-        err, summary = catch(lambda: bazel.profile.read(d + "/command.profile.gz", jobs = build.options.get("jobs")))
+        err, summary = catch(lambda: bazel.profile.read(d + "/command.profile.gz", jobs = build.options.get("jobs"), host_cores = ctx.args.host_cores or None))
         if err != None:
             counts["unreadable"] += 1
             continue
@@ -128,5 +128,6 @@ profile_tips_replay = task(
         "dir": args.positional(minimum = 1, maximum = 1),
         "ci": args.boolean(default = False, description = "Judge every build as a CI job's."),
         "show": args.boolean(default = False, description = "Print each tip a rule gives."),
+        "host_cores": args.int(default = 0, description = "The cores of the host that ran the builds, as `ProfileInsights` knows a build's own; unknown when 0."),
     },
 )
