@@ -1090,6 +1090,11 @@ pub struct Build {
     #[allocative(skip)]
     profile_copy: RefCell<Option<(PathBuf, PathBuf)>>,
 
+    /// Where the profile's summary goes as telemetry once read, when an
+    /// exporter takes it (`ctx.telemetry.profile`).
+    #[allocative(skip)]
+    profile_telemetry: Option<ProfileTelemetry>,
+
     /// The profile's summary, for `profile()`: read in the background from
     /// the reap when the build was spawned with `profile = True`.
     #[allocative(skip)]
@@ -1224,6 +1229,15 @@ pub struct Build {
 
     #[allocative(skip)]
     span: RefCell<tracing::Span>,
+}
+
+/// A build's profile summary as telemetry: where it goes, and the run's
+/// secrets its labels and descriptions are scrubbed of first, as the build
+/// event stream's spans are.
+#[derive(Debug)]
+struct ProfileTelemetry {
+    recorder: bazel::profile::telemetry::Recorder,
+    secrets: Vec<String>,
 }
 
 /// The default bb_clientd mount root on Aspect Workflows runners, for
@@ -1932,6 +1946,13 @@ impl Build {
             },
             None => BuildProfile::Unplaced,
         };
+        // Made under the build's span, which has ended by the time the
+        // summary is read, so the critical path's spans are its children.
+        let profile_telemetry = (telemetry.profile() && !matches!(profile, BuildProfile::Unplaced))
+            .then(|| ProfileTelemetry {
+                recorder: bazel::profile::telemetry::Recorder::new(verb),
+                secrets: run_secrets.clone(),
+            });
 
         // The workspace log stays in the history too; a path the caller asked
         // for is written as a copy while it is read. Without a history folder
@@ -2314,6 +2335,7 @@ impl Build {
             execlog_read: asked,
             profile_copy: RefCell::new(profile_copy),
             profile: RefCell::new(profile),
+            profile_telemetry,
             console: RefCell::new(console),
             console_stdout: RefCell::new(console_stdout),
             console_observations,
@@ -2881,6 +2903,10 @@ impl Build {
         )?;
         if let (Some(summary), Some(slot), true) = (&summary, &self.history_slot, first) {
             slot.profiled(summary);
+        }
+        if let (Some(summary), Some(t), true) = (&summary, &self.profile_telemetry, first) {
+            let scrubbed = crate::engine::task_record::scrub_profile(summary, &t.secrets);
+            t.recorder.record(&scrubbed, self.exited.get() == Some(0));
         }
         Ok(NoneOr::from_option(summary.map(ProfileSummary::new)))
     }

@@ -17,6 +17,9 @@
 //!   `full` and `emoji` layouts and is hidden in the others.
 //! * A Buildkite annotation of `aspect build` carries the profile's
 //!   collapsed section.
+//! * With an OTLP exporter, the summary becomes a `critical_path` span with a
+//!   `step` per step and the profile metrics, seen through the console
+//!   exporters beside it; `--telemetry:profile=off` turns them off.
 
 #![cfg(unix)]
 
@@ -382,5 +385,58 @@ fn the_buildkite_annotation_carries_the_profile_section() {
         "Phases: launch 703ms · init 1.7s",
     ] {
         assert!(last.contains(want), "{want:?} not in:\n{last}");
+    }
+}
+
+#[test]
+fn the_profile_becomes_spans_and_metrics_unless_turned_off() {
+    for (policy, on) in [("auto", true), ("off", false)] {
+        let dir = workspace();
+        let root = dir.path();
+        // The OTLP endpoint takes nothing; the console exporters show what
+        // went to every exporter.
+        let out = aspect(
+            root,
+            &[
+                "build",
+                "//...",
+                "--bazel-flag=--jobs=4",
+                &format!("--telemetry:profile={policy}"),
+            ],
+        )
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
+        .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+        .env("OTEL_TRACES_EXPORTER", "otlp,console")
+        .env("OTEL_METRICS_EXPORTER", "otlp,console")
+        .output()
+        .expect("running aspect");
+        let exported = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{policy}: {exported}");
+        let steps = exported
+            .lines()
+            .filter(|l| l.starts_with("span step "))
+            .count();
+        let shown = [
+            exported.contains("span critical_path "),
+            exported.contains(
+                "metric bazel.critical_path.duration count=1 sum=3.961 command=build success=true",
+            ),
+            exported.contains("metric bazel.jobs.utilization 0.628"),
+            exported.contains("metric bazel.action.time 19.155 category=local"),
+        ];
+        assert_eq!(shown, [on; 4], "{policy}: {exported}");
+        assert_eq!(steps, if on { 12 } else { 0 }, "{policy}: {exported}");
+        if on {
+            assert!(
+                exported.contains(
+                    "span step 395.0ms description=FakeLink //:link_0 label=//:link_0 mnemonic=FakeLink"
+                ),
+                "{exported}"
+            );
+        }
     }
 }

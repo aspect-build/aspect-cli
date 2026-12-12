@@ -1,9 +1,11 @@
 //! Bazel's JSON trace profile, which it writes whole by the time its client
 //! exits: the server finishes the file before it answers with the exit code.
 //!
-//! This module places the profile and copies it; [`summary`] reads one.
+//! This module places the profile and copies it; [`summary`] reads one, and
+//! [`telemetry`] exports a summary as spans and metrics.
 
 pub mod summary;
+pub mod telemetry;
 
 use std::io;
 use std::path::{Path, PathBuf};

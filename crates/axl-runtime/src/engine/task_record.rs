@@ -529,7 +529,7 @@ fn compact_profile<S: serde::Serializer>(
     serde::Serialize::serialize(&json, serializer)
 }
 
-fn scrub_profile(
+pub(crate) fn scrub_profile(
     profile: &bazel::profile::summary::Summary,
     secrets: &[String],
 ) -> bazel::profile::summary::Summary {
