@@ -324,15 +324,15 @@ pub struct Workspace {
 /// `MODULE.aspect` or `.aspect/version.axl`, else its Bazel workspace's
 /// root), else `dir` itself, resolved ([`resolved_root`]).
 pub fn workspace_key(dir: &Path) -> PathBuf {
-    workspace_key_with_home(dir, dirs::home_dir().as_deref())
+    workspace_key_past(dir, &crate::project_root::Homes::of_process())
 }
 
-/// [`workspace_key`] with `home` the home directory, whose
+/// [`workspace_key`] with `homes` the home directories, whose
 /// `.aspect/version.axl` marks no workspace
 /// ([`crate::project_root::find_aspect_root`]).
-pub fn workspace_key_with_home(dir: &Path, home: Option<&Path>) -> PathBuf {
+pub fn workspace_key_past(dir: &Path, homes: &crate::project_root::Homes) -> PathBuf {
     let dir = resolved_root(dir);
-    crate::project_root::find_aspect_root_with_home(&dir, home)
+    crate::project_root::find_aspect_root_past(&dir, homes)
         .map(|root| resolved_root(&root))
         .unwrap_or(dir)
 }
@@ -5523,8 +5523,9 @@ mod tests {
         fs::create_dir_all(home.join("ws/sub")).unwrap();
         fs::write(home.join("ws/MODULE.bazel"), "").unwrap();
         fs::create_dir_all(home.join("plain")).unwrap();
-        let ws = workspace_key_with_home(&home.join("ws/sub"), Some(&home));
-        let plain = workspace_key_with_home(&home.join("plain"), Some(&home));
+        let homes = crate::project_root::Homes::of(Some(&home), &[]);
+        let ws = workspace_key_past(&home.join("ws/sub"), &homes);
+        let plain = workspace_key_past(&home.join("plain"), &homes);
         assert_eq!(
             (ws.clone(), plain.clone()),
             (home.join("ws"), home.join("plain"))

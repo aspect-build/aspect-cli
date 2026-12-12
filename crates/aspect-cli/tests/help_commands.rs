@@ -1090,3 +1090,63 @@ fn a_non_utf8_locale_draws_the_banner_dash_in_ascii() {
     );
     assert!(help.lines().next().unwrap().is_ascii(), "{help}");
 }
+
+/// Under a `$HOME` set elsewhere, an account's home (the one
+/// `ASPECT_TEST_ACCOUNT_HOME` adds) is no repository root from a folder
+/// under it: its `.aspect/config.axl` and task files don't load, as
+/// `$HOME`'s don't. The same home as `$HOME` itself checks the fixture: its
+/// marker is no root, and its `config.axl` loads as the user's.
+#[test]
+fn an_account_homes_aspect_folder_is_no_repository() {
+    const CONFIG: &str = "def config(ctx):\n    print(\"account config.axl ran\")\n";
+    const TASK: &str = r#"
+def _impl(ctx):
+    return 0
+
+accounttask = task(summary = "From the account's home.", implementation = _impl)
+"#;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let account = dir.path().join("account");
+    let cwd = account.join("plain/sub");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    std::fs::create_dir_all(account.join(".aspect")).expect(".aspect");
+    for (name, content) in [
+        ("version.axl", "version(\"0.0.0-dev\")\n"),
+        ("config.axl", CONFIG),
+        ("tasks.axl", TASK),
+    ] {
+        std::fs::write(account.join(".aspect").join(name), content).expect(name);
+    }
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&scratch).expect("scratch home");
+    let help = |home: &std::path::Path, env: &[(&str, &str)]| {
+        let output = common::aspect_command()
+            .arg("--help")
+            .current_dir(&cwd)
+            .env_clear()
+            .envs(base_env())
+            .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+            .env("HOME", home)
+            .envs(env.iter().copied())
+            .output()
+            .expect("running `aspect --help`");
+        let err = String::from_utf8_lossy(&output.stderr).into_owned();
+        (stdout(&output), err)
+    };
+    let account_var = account.to_str().expect("a UTF-8 path");
+    let (out, err) = help(&scratch, &[("ASPECT_TEST_ACCOUNT_HOME", account_var)]);
+    assert!(
+        !out.contains("accounttask"),
+        "no task of the account's:\n{out}"
+    );
+    assert!(!err.contains("account config.axl ran"), "{err}");
+    let (out, err) = help(&account, &[]);
+    assert!(
+        !out.contains("accounttask"),
+        "$HOME's tasks are no repository's:\n{out}"
+    );
+    assert!(
+        err.contains("account config.axl ran"),
+        "the user's config.axl:\n{err}"
+    );
+}
