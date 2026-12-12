@@ -277,6 +277,24 @@ Run `aspect dev test-delivery-scheduler` for the unit tests.
 
 ---
 
+## execlog
+
+[`execlog.axl`](execlog.axl) · read Bazel's compact execution logs (`--execution_log_compact_file`), with the analysis in Rust (`crates/bazel/src/execlog/analysis`) behind `bazel.execution_log.diff`, `summary` and `spawns`, and the text in [`private/lib/execlog_text.axl`](private/lib/execlog_text.axl).
+
+```sh
+aspect execlog diff <old> <new>          # why spawns that should have hit the cache did not
+aspect execlog diff a.zstd b.zstd --show=all --output=json
+aspect execlog report <log>              # caching, runners, time by mnemonic, slowest, failures
+aspect execlog list <log>                # every spawn, one per line
+aspect execlog repro //pkg/...           # build twice from scratch and diff: nondeterminism
+```
+
+A log is a file, or a run in the task history by its task ID (or the start of one) with `#<n>` for its `n`th build, its last by default: the history keeps every build's log, so two `aspect build` runs compare with no setup. For builds on two CI machines, each job uploads its log as an artifact and a third job diffs the two.
+
+`diff` pairs the spawns of the two logs by primary output (a test by its `test.log`), skips those whose fingerprints match, and compares the rest only as deep as their action keys say they differ: two spawns with the same action digest are not searched for input changes. Each spawn that moved is then a cause, when something of its own moved (an argument, an environment variable, whose values are shown as hashes, a platform property, an attribute, a source or tool input, an output it declares), or an effect, when all that moved is inputs that other moved spawns wrote; an argument that only names a path that moved is no cause of its own. Each cause is listed with what moved and how many spawns it invalidated, by mnemonic; `--show=all` lists the effects too. A spawn whose action key held while its outputs moved is nondeterministic, and one whose exit code alone moved flaky; a test whose outputs alone moved, and its XML report, whose arguments carry the test's duration, are expected differences, which `--fail-on=changes` does not count. A runfiles tree is compared once, as a node of its own, however many spawns read it. Two logs made with another digest function or runfiles layout are refused.
+
+`repro` resolves the rc as `build` does and runs two builds one after the other, each with `--output_base` in a fresh temporary folder and `--noremote_accept_cached --noremote_upload_local_results --disk_cache=`, stops each build's server and removes its output base, and diffs the two logs, which it keeps; it exits 1 on any change (`--fail-on=changes` by default).
+
 ## worktree
 
 [`worktree.axl`](worktree.axl) · a pool of checkouts, each leased to the agent session that works in it. `aspect worktree --help` lists its commands.

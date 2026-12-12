@@ -1,0 +1,244 @@
+"""Unit tests for what `aspect execlog` prints (`execlog_text.axl`).
+
+The dicts here are shaped as `bazel.execution_log.diff`, `summary` and
+`spawns` return them; the Rust tests in `crates/bazel/src/execlog/analysis`
+cover how those are computed.
+
+Run with:
+  aspect dev test-execlog-text
+"""
+
+load("./execlog_text.axl", "execlog_text")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+def _has(label, lines, want):
+    if not [line for line in lines if want in line]:
+        fail("%s: no line has %r in:\n%s" % (label, want, "\n".join(lines)))
+
+def _lacks(label, lines, unwanted):
+    hits = [line for line in lines if unwanted in line]
+    if hits:
+        fail("%s: %r should not appear, but: %r" % (label, unwanted, hits))
+
+def _counts(**kw):
+    c = {
+        "compared": 0,
+        "unchanged": 0,
+        "changed": 0,
+        "causes": 0,
+        "invalidated": 0,
+        "nondeterministic": 0,
+        "flaky": 0,
+        "expected": 0,
+        "only_old": 0,
+        "only_new": 0,
+    }
+    c.update(kw)
+    return c
+
+def _one_sided(total = 0, by = [], top = []):
+    return {"total": total, "by_mnemonic": by, "top_level": top}
+
+def _change(key, verdict = "changed", **kw):
+    c = {
+        "key": key,
+        "mnemonic": "CppCompile",
+        "label": "//pkg:a",
+        "kind": "action",
+        "as_tool": False,
+        "verdict": verdict,
+        "env": [],
+        "platform": [],
+        "attributes": [],
+        "inputs": [],
+        "outputs": [],
+        "invalidated_by": [],
+    }
+    c.update(kw)
+    return c
+
+def _diff(summary, causes = [], invalidated = [], expected = [], only_old = None, only_new = None):
+    return {
+        "summary": summary,
+        "causes": causes,
+        "invalidated": invalidated,
+        "expected": expected,
+        "only_old": only_old or _one_sided(),
+        "only_new": only_new or _one_sided(),
+        "old": {"error": None},
+        "new": {"error": None},
+    }
+
+_SOURCE_EDIT = _diff(
+    _counts(compared = 3, unchanged = 1, changed = 2, causes = 1, invalidated = 1),
+    causes = [_change(
+        "bazel-out/k8/bin/pkg/a.o",
+        inputs = [{"path": "pkg/a.c", "change": "changed", "old": {"kind": "file", "digest": "aaaaaaaaaaaaaaaa", "size": 10}, "new": {"kind": "file", "digest": "bbbbbbbbbbbbbbbb", "size": 1200}}],
+        invalidates = {"total": 1, "by_mnemonic": [{"mnemonic": "CppLink", "as_tool": False, "count": 1}]},
+    )],
+    invalidated = [_change("bazel-out/k8/bin/pkg/bin", mnemonic = "CppLink", invalidated_by = ["bazel-out/k8/bin/pkg/a.o"])],
+)
+
+def _test_a_cause_names_what_moved_and_what_it_invalidated(ctx):
+    lines = execlog_text.diff_lines(_SOURCE_EDIT, "causes")
+    _eq("first line", lines[0], "3 spawns in both logs: 1 unchanged, 2 changed.")
+    _has("tally", lines, "1 cause that started a change; 1 only because something they read did")
+    _has("title", lines, "CppCompile //pkg:a")
+    _has("input", lines, "changed  pkg/a.c: aaaaaaaaaaaa (10 bytes) -> bbbbbbbbbbbb (1,200 bytes)")
+    _has("invalidates", lines, "invalidated 1 spawn: 1 CppLink")
+    _lacks("folded effects stay out by default", lines, "pkg/bin")
+
+def _test_show_all_lists_the_folded_effects(ctx):
+    lines = execlog_text.diff_lines(_SOURCE_EDIT, "all")
+    _has("effects header", lines, "Changed only because something they read changed:")
+    _has("effect", lines, "invalidated by: bazel-out/k8/bin/pkg/a.o")
+
+def _test_show_nondeterministic_keeps_only_those(ctx):
+    d = _diff(
+        _counts(compared = 2, changed = 2, causes = 2, nondeterministic = 1),
+        causes = [
+            _change("out/a", verdict = "nondeterministic", outputs = [{"path": "out/a", "change": "changed", "old": {"kind": "file", "digest": "1111111111111111", "size": 1}, "new": {"kind": "file", "digest": "2222222222222222", "size": 1}}]),
+            _change("out/b", env = [{"name": "PATH", "change": "changed", "old": "sha256:aaa", "new": "sha256:bbb"}]),
+        ],
+    )
+    lines = execlog_text.diff_lines(d, "nondeterministic")
+    _has("nondeterministic", lines, "NONDETERMINISTIC CppCompile //pkg:a")
+    _lacks("the env change is not nondeterminism", lines, "PATH")
+    none = execlog_text.diff_lines(_SOURCE_EDIT, "nondeterministic")
+    _has("none", none, "No nondeterministic or flaky spawns.")
+
+def _test_identical_logs_say_so(ctx):
+    lines = execlog_text.diff_lines(_diff(_counts(compared = 5, unchanged = 5)), "causes")
+    _has("same", lines, "The two logs record the same spawns")
+
+def _test_arguments_show_only_what_differs_with_context(ctx):
+    c = _change("out/a", args = {
+        "old": ["cc", "-c", "-O1", "a.c"],
+        "new": ["cc", "-c", "-O2", "a.c"],
+        "prefix": 2,
+        "suffix": 1,
+    })
+    lines = execlog_text.change_lines(c)
+    _eq("args", lines[2:], [
+        "  arguments (2 unchanged before, 1 after):",
+        "      -c",
+        "    - -O1",
+        "    + -O2",
+        "      a.c",
+    ])
+
+def _test_a_runfiles_tree_with_no_target_is_named_by_its_path(ctx):
+    c = _change("bazel-out/k8/bin/pkg/t.runfiles", mnemonic = "Runfiles", label = "", kind = "runfiles")
+    _eq("title", execlog_text.change_lines(c)[0], "Runfiles tree bazel-out/k8/bin/pkg/t.runfiles")
+    read = _change("out/t", inputs = [{"path": "bazel-out/k8/bin/pkg/t.runfiles", "change": "changed", "old": {"kind": "runfiles"}, "new": {"kind": "runfiles"}, "produced_by": "bazel-out/k8/bin/pkg/t.runfiles"}])
+    _has("reader", execlog_text.change_lines(read), "t.runfiles: its runfiles tree changed")
+
+def _test_a_long_input_list_is_cut(ctx):
+    inputs = [{"path": "f%d" % i, "change": "added", "new": {"kind": "file", "digest": "x", "size": 1}} for i in range(25)]
+    lines = execlog_text.change_lines(_change("out/a", inputs = inputs))
+    _has("cut", lines, "... 15 more (--output=json lists them)")
+    _has("tally", lines, "inputs: 25 added")
+
+def _test_fail_on(ctx):
+    expected_only = _diff(_counts(changed = 2, expected = 2))
+    _eq("expected differences are not changes", execlog_text.fails(expected_only, "changes"), False)
+    _eq("a change", execlog_text.fails(_SOURCE_EDIT, "changes"), True)
+    _eq("one-sided", execlog_text.fails(_diff(_counts(only_new = 1)), "changes"), True)
+    _eq("nondeterminism off", execlog_text.fails(_diff(_counts(nondeterministic = 1)), "none"), False)
+    _eq("nondeterminism", execlog_text.fails(_diff(_counts(flaky = 1)), "nondeterminism"), True)
+    _eq("a change is not nondeterminism", execlog_text.fails(_SOURCE_EDIT, "nondeterminism"), False)
+
+def _row(key, **kw):
+    r = {
+        "key": key,
+        "mnemonic": "Genrule",
+        "label": "//pkg:g",
+        "kind": "action",
+        "runner": "linux-sandbox",
+        "cache_hit": False,
+        "cacheable": True,
+        "remote_cacheable": True,
+        "remotable": True,
+        "exit_code": 0,
+        "millis": 1500,
+        "attempts": 1,
+        "action_digest": None,
+    }
+    r.update(kw)
+    return r
+
+def _test_the_report_counts_and_names_the_slow_and_the_uncacheable(ctx):
+    s = {
+        "error": None,
+        "entries": 1,
+        "spawns": 4,
+        "cache_hits": 3,
+        "executed": 1,
+        "failed": 1,
+        "retried": 0,
+        "by_runner": [{"runner": "remote cache hit", "count": 3, "millis": 75000}],
+        "by_mnemonic": [{"mnemonic": "Genrule", "count": 4, "cache_hits": 3, "executed": 1, "millis": 1500}],
+        "not_cacheable": [{"mnemonic": "Genrule", "count": 7, "labels": ["//pkg:g"]}],
+        "not_remote_cacheable": [],
+        "not_remotable": [],
+        "slowest": [_row("out/g")],
+        "failures": [_row("out/g", exit_code = 2)],
+    }
+    lines = execlog_text.summary_lines(s, "log.zst")
+    _eq("head", lines[0], "log.zst: 4 spawns, 1 entry.")
+    _has("cache", lines, "3 from a cache (75%), 1 ran, 1 failed.")
+    _has("runner time", lines, "1m15s")
+    _has("uncacheable", lines, "//pkg:g, ...")
+    _has("slowest", lines, "1.5s  Genrule //pkg:g  out/g")
+    _has("failed", lines, "exit 2  Genrule //pkg:g  out/g")
+
+def _test_list_marks_what_keeps_a_spawn_from_the_cache(ctx):
+    lines = execlog_text.spawn_lines([
+        _row("out/a", cache_hit = True, millis = 7),
+        _row("out/b", cacheable = False, remotable = False, attempts = 2),
+    ])
+    _has("cached", lines, "cached")
+    _has("7ms", lines, "7ms")
+    _has("flags", lines, "out/b no-cache no-remote attempts=2")
+
+def _test_a_log_is_a_file_or_a_run(ctx):
+    root = ctx.std.fs.mkdtemp(prefix = "execlog-text-")
+    path = root + "/execlog.zstd"
+    ctx.std.fs.write(path, "")
+    _eq("file", execlog_text.resolve_log(ctx.std, path), struct(path = path, error = ""))
+    missing = execlog_text.resolve_log(ctx.std, root + "/nope")
+    _eq("missing path", missing.path, "")
+    if "no such file, and no task run" not in missing.error:
+        fail("missing: %r" % missing.error)
+    ctx.std.fs.remove_dir_all(root)
+
+_UNIT_TESTS = [
+    _test_a_cause_names_what_moved_and_what_it_invalidated,
+    _test_show_all_lists_the_folded_effects,
+    _test_show_nondeterministic_keeps_only_those,
+    _test_identical_logs_say_so,
+    _test_arguments_show_only_what_differs_with_context,
+    _test_a_runfiles_tree_with_no_target_is_named_by_its_path,
+    _test_a_long_input_list_is_cut,
+    _test_fail_on,
+    _test_the_report_counts_and_names_the_slow_and_the_uncacheable,
+    _test_list_marks_what_keeps_a_spawn_from_the_cache,
+    _test_a_log_is_a_file_or_a_run,
+]
+
+def _test_impl(ctx: TaskContext) -> int:
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("execlog_text.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+execlog_text_tests = task(
+    summary = "Run the `aspect execlog` text rendering AXL unit tests.",
+    kind = "test-execlog-text",
+    group = ["dev"],
+    implementation = _test_impl,
+    args = {},
+)

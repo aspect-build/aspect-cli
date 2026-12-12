@@ -49,6 +49,7 @@ load("@aspect//private/lib/duration_test.axl", "duration_tests")
 load("@aspect//private/lib/environment.axl", "info")
 load("@aspect//private/lib/errors_test.axl", "errors_tests")
 load("@aspect//private/lib/execlog_test.axl", "execlog_tests")
+load("@aspect//private/lib/execlog_text_test.axl", "execlog_text_tests")
 load("@aspect//private/lib/failures_test.axl", "failures_tests")
 load("@aspect//private/lib/fix_patch_test.axl", "fix_patch_tests")
 load("@aspect//private/lib/format_results_test.axl", "format_default_preset_snapshot_tests", "format_template_snapshot_tests")
@@ -459,6 +460,10 @@ def config(ctx: ConfigContext):
     # runfiles trees, cycles, spawn keys and action-key fingerprints.
     # Run with: aspect dev test-execlog
     ctx.tasks.add(execlog_tests)
+
+    # What `aspect execlog` prints: diff, report and list text, --fail-on.
+    # Run with: aspect dev test-execlog-text
+    ctx.tasks.add(execlog_text_tests)
 
     # Incremental Build Protocol message and capability compatibility.
     # Run with: aspect dev test-incremental-build-protocol

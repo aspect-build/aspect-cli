@@ -20,6 +20,11 @@ ci = task_group(
     category = "ci",
 )
 
+execlog = task_group(
+    description = "Read Bazel execution logs: why spawns missed the cache, what a build ran",
+    category = "build",
+)
+
 github = task_group(
     description = "Use the Aspect GitHub App",
     category = "account",
