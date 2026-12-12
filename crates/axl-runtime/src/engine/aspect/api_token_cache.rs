@@ -251,7 +251,7 @@ pub(super) struct StillHeld;
 /// timeout, to read and write its file with `seal`. `Ok(None)` (traced) when
 /// no lock can be taken there, and the caller goes on without sharing. A lock
 /// taken on a file [`prune`] removed meanwhile is let go and taken again
-/// ([`is_current`]).
+/// ([`take`]).
 pub(super) fn lock(
     dir: &Path,
     key: &str,
@@ -261,8 +261,8 @@ pub(super) fn lock(
     const POLL: Duration = Duration::from_millis(20);
     let path = dir.join(format!("{key}.{EXTENSION}"));
     loop {
-        match crate::user_config::try_lock(&path) {
-            Ok(Some(lock)) if is_current(&lock, &path) => {
+        match take(&path) {
+            Ok(Some(lock)) => {
                 return Ok(Some(Held {
                     path,
                     name: key.to_string(),
@@ -270,7 +270,7 @@ pub(super) fn lock(
                     _lock: lock,
                 }));
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(e) => {
                 crate::trace!("CI API token lookup not shared: {e}");
                 return Ok(None);
@@ -282,6 +282,13 @@ pub(super) fn lock(
         }
         std::thread::sleep(POLL.min(left));
     }
+}
+
+/// `path`'s lock, taken without waiting, when no other process holds it and
+/// it is on the file now at its lock path ([`is_current`]); `Ok(None)`
+/// otherwise.
+fn take(path: &Path) -> Result<Option<crate::user_config::FileLock>, String> {
+    Ok(crate::user_config::try_lock(path)?.filter(|lock| is_current(lock, path)))
 }
 
 /// Whether `lock` is on the file now at `path`'s lock path. [`prune`] removes
@@ -354,9 +361,9 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// jobs long finished. A file removed just as its key's holder replaces it
 /// costs that key one more lookup. A lock is never written, so one in use can
 /// be that old too (a token kept for weeks); it is removed only while this
-/// process holds it, so no other process loses a lock it holds to a fresh file
-/// in its place, and one that locks it after it is gone takes the fresh one
-/// instead ([`lock`]).
+/// process holds the file at its path ([`take`]), so no other process loses a
+/// lock it holds to a fresh file in its place, and one that locks it after it
+/// is gone takes the fresh one instead ([`lock`]).
 fn prune(dir: &Path, written: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -383,7 +390,7 @@ fn prune(dir: &Path, written: &Path) {
             continue;
         }
         let _free = match name.strip_prefix('.').and_then(|n| n.strip_suffix(".lock")) {
-            Some(locked) => match crate::user_config::try_lock(&dir.join(locked)) {
+            Some(locked) => match take(&dir.join(locked)) {
                 Ok(Some(lock)) => Some(lock),
                 _ => continue,
             },
@@ -814,5 +821,35 @@ mod tests {
             "the lock in use is still the one held"
         );
         drop(in_use);
+    }
+
+    /// A day-old lock path is removed only while the file this process
+    /// locked is the one at it. Two writers pruning one lock at once can
+    /// leave the second holding the file the first removed, while a third
+    /// process has made a new one there and holds it; removing the path then
+    /// would take the third's lock from under it. A link at the lock path
+    /// makes the file locked another one here, as that race does.
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_a_lock_path_whose_file_it_did_not_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "").unwrap();
+        let linked = dir.path().join(".linked.sealed.lock");
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        let day_ago =
+            nix::sys::time::TimeSpec::new((now() - KEEP.as_secs() - 60).try_into().unwrap(), 0);
+        nix::sys::stat::utimensat(
+            nix::fcntl::AT_FDCWD,
+            &linked,
+            &day_ago,
+            &day_ago,
+            nix::sys::stat::UtimensatFlags::NoFollowSymlink,
+        )
+        .unwrap();
+
+        held(dir.path(), "k", "s").write(Some("jwt"), None);
+
+        assert!(fs::symlink_metadata(&linked).is_ok(), "removed");
     }
 }

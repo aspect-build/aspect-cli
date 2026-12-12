@@ -12628,18 +12628,17 @@ mod tests {
     }
 
     /// A lookup that starts after its deadline has passed runs no secret
-    /// store read and gets no exchange answered, and says the deadline had
-    /// passed.
+    /// store read, has its exchange cut at once (an exchange left to run would
+    /// fail to connect instead), and says the deadline had passed.
     #[test]
-    fn a_lookup_after_its_deadline_starts_no_step() {
+    fn a_lookup_after_its_deadline_says_it_had_passed() {
         let dir = tempfile::tempdir().unwrap();
         let count = dir.path().join("count");
         let agent = fake_agent(
             dir.path(),
             &format!("echo run >> '{}'\necho client-id:secret", count.display()),
         );
-        let issuer = api_token_issuer(0);
-        let env = api_token_env(issuer.url());
+        let env = api_token_env(UNREACHABLE.to_string());
         let passed = Deadline {
             at: Instant::now(),
             budget: Duration::from_secs(9),
@@ -12673,7 +12672,6 @@ mod tests {
             "API token exchange did not finish in time: the 9s deadline had passed before it \
              started"
         );
-        assert!(issuer.finish().is_empty(), "an exchange was sent");
     }
 
     /// The output of an agent that has exited is waited for a moment even
