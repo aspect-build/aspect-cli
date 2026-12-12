@@ -138,6 +138,16 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
                 _stop_child(child)
                 state[key] = None
 
+    def cancel():
+        """Start stopping the child, and what an exited one left in its
+        process group, without waiting: `stop` waits. Cancelling every
+        supervisor before stopping any lets their grace periods run at
+        once."""
+        for key in ["child", "exited_child"]:
+            child = state[key]
+            if child != None:
+                child.cancellation.cancel()
+
     def restart_or_defer(description) -> bool:
         """Restart now and return True, or, when the last build left nothing
         to run, close the protocol, keep the running child, and restart after
@@ -328,6 +338,7 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     return struct(
         build_finished = build_finished,
         build_started = build_started,
+        cancel = cancel,
         poll = poll,
         restart = restart,
         stop = stop,

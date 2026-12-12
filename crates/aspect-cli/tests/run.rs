@@ -882,6 +882,23 @@ fn run_refuses_a_path_among_several_targets() {
     }
 }
 
+/// A label from the root or of a repository is never taken for a path,
+/// even when `/bin/sh` exists as a file, and a package directory is a
+/// target; none of them is refused before the build.
+#[test]
+fn run_takes_labels_and_package_paths_among_several_targets_as_targets() {
+    for word in ["//bin/sh", "@repo//pkg:t", "dir/pkg"] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        std::fs::create_dir_all(ws.root().join("sub/dir/pkg")).expect("sub/dir/pkg");
+        let (_status, stderr, ws) = ws.start(&["run", "//:t", word]).finish();
+        assert!(
+            !stderr.contains("is not a target label"),
+            "{word}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 1, "{word}: {stderr}");
+    }
+}
+
 /// When one of several targets does not build, none runs.
 #[test]
 fn run_of_several_targets_where_one_does_not_build_runs_nothing() {

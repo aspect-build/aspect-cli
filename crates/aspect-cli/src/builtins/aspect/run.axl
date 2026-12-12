@@ -205,6 +205,11 @@ def _watch_loop(ctx: TaskContext, ph, targets: list[str], forward_args: list[str
     label = _targets_label(targets)
     watched = [_watched_target(ctx, ph, ws, target, label, forward_args, spawn_cwd) for target in targets]
 
+    # Registered after the supervisors' own stops, so it runs before them
+    # (defers run last first): however the watch ends, every child is
+    # cancelled before any is waited for.
+    ctx.defer(lambda: [w.supervisor.cancel() for w in watched])
+
     # The build's execution log is read once and handed to every detector.
     execution_log_path = watched[0].detector.execution_log_path
 
@@ -386,13 +391,16 @@ def _reads_as_argument(ctx: TaskContext, word: str) -> bool:
     """Whether `word`, given with other targets, reads as an argument for
     the program rather than a target: it has none of `/`, `:` and `@`, or it
     is a path (`./x`, `../x`, `/x`), or it names a file from the working
-    directory. A package path such as `foo/bar` is a directory, so it still
-    reads as a target."""
+    directory. A label from the root (`//x`) or of a repository (`@r//x`)
+    reads as a target without a look at the filesystem, and a package path
+    such as `foo/bar` is a directory, so it still reads as a target."""
     if not any([c in word for c in "/:@".elems()]):
         return True
-    if word.startswith("./") or word.startswith("../") or (word.startswith("/") and not word.startswith("//")):
+    if word.startswith("//") or word.startswith("@"):
+        return False
+    if word.startswith("./") or word.startswith("../") or word.startswith("/"):
         return True
-    return ctx.std.fs.exists(word) and ctx.std.fs.is_file(word)
+    return ctx.std.fs.exists(word) and ctx.std.fs.metadata(word).is_file
 
 def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]) -> None:
     """End the task with exit 1 when `targets` names a target twice, or when
@@ -404,7 +412,8 @@ def _check_targets(ctx: TaskContext, targets: list[str], forward_args: list[str]
     seen = {}
     for target in targets:
         if len(targets) > 1 and _reads_as_argument(ctx, target):
-            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`, or write //%s or :%s for a package or target of that name" % (target, target, target))
+            hint = "" if "/" in target else "; if it is a target, write its full label (`//package:name`)"
+            ctx.std.process.exit(1, "%s is not a target label; pass arguments to the program after `--`%s" % (target, hint))
         if target in seen:
             ctx.std.process.exit(1, "%s is listed twice; each target runs once" % target)
         seen[target] = True
