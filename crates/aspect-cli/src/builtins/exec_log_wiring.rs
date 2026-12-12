@@ -293,9 +293,10 @@ const DEVIATIONS: &[Wiring] = &[
         sites: 1,
         opens: 1,
         pumps: 0,
-        why: "`aspect execlog repro` runs its one spawn site once per build, \
-              each with its own handle, and asks for no event stream, so it has \
-              no drain loop to pump from and every hook fires from `close`",
+        why: "`aspect execlog repro` and `capture` share one spawn site, run \
+              once per build, each with its own handle, and ask for no event \
+              stream, so there is no drain loop to pump from and every hook \
+              fires from `close`",
     },
     Wiring {
         path: "delivery.axl",

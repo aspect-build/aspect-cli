@@ -12,24 +12,28 @@
 - `aspect execlog repro <targets>` builds the targets twice, each time in
   a fresh output base with no cache, and diffs the two logs: whatever moved
   is nondeterministic or depends on where it was built.
+- `aspect execlog capture <targets>` builds the targets once that way and
+  keeps the log at `--log`, to diff with a capture on another machine.
 
 A log is a file Bazel wrote with `--execution_log_compact_file`, or a task
 run in the history by its task ID (`aspect history list`), with `#<n>` for
 its `n`th build. The history keeps the logs of each run's newest builds.
 A log records only the spawns Bazel ran or fetched from a cache: a build in
 a warm output base leaves out what its action cache answered, so compare
-builds that started from a fresh output base, as CI runners and `repro` do.
+builds that started from a fresh output base, as `repro` and `capture` do
+(`private/lib/execlog_scratch.axl` says where it goes).
 
-Builds on two machines compare the same way: each CI job uploads its log
-(`--execution_log_compact_file=execlog.zstd`) as an artifact, and a third
-job that downloads both runs `aspect execlog diff a/execlog.zstd
-b/execlog.zstd --fail-on=changes`.
+Builds on two machines compare the same way: two CI jobs each run `capture`
+and pass the log on as the CI passes files between jobs, and a third job
+runs `aspect execlog diff a.zstd b.zstd --fail-on=changes`; `capture --help`
+has the recipe for each CI.
 """
 
 load("@aspect//bazel/invocation.axl", "resolve_targets")
 load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_exec_log", "bazel_flags", "bazel_invocation")
 load("@std//time.axl", "sleep")
+load("./private/lib/execlog_scratch.axl", "execlog_scratch")
 load("./private/lib/execlog_text.axl", "execlog_text")
 load("./private/lib/exit_status.axl", "exit_code_of")
 load("./private/lib/fs_tree.axl", "remove_tree")
@@ -117,12 +121,12 @@ def _list_impl(ctx: TaskContext) -> int:
         _write(ctx, execlog_text.spawn_lines(rows))
     return 0
 
-# Each repro build runs every action itself: no cache answers either one,
-# and neither writes to a cache the other, or a later build, would read.
-# Passed per call, after the rc and its hooks, so no `--config` or injected
-# flag turns a cache back on. The workspace's `bazel-*` links are left
-# alone: they would point into an output base that is removed.
-_REPRO_FLAGS = [
+# Each scratch build runs every action itself: no cache answers it, and it
+# writes to no cache that another build would read. Passed per call, after
+# the rc and its hooks, so no `--config` or injected flag turns a cache back
+# on. The workspace's `bazel-*` links are left alone: they would point into
+# an output base that is removed.
+_NO_CACHE_FLAGS = [
     "--noremote_accept_cached",
     "--noremote_upload_local_results",
     "--disk_cache=",
@@ -131,16 +135,6 @@ _REPRO_FLAGS = [
 
 # Bazel's exit code for a build it was asked to stop.
 _INTERRUPTED = 8
-
-def _output_base(startup: list) -> str:
-    """The `--output_base` a server started with `startup` uses: the last."""
-    base = ""
-    for i, flag in enumerate(startup):
-        if flag.startswith("--output_base="):
-            base = flag[len("--output_base="):]
-        elif flag == "--output_base" and i + 1 < len(startup):
-            base = startup[i + 1]
-    return base
 
 def _stop(ctx: TaskContext, rc, base: str) -> None:
     """Stop the server of `base` and remove it, when it is there."""
@@ -160,39 +154,54 @@ def _remove(ctx: TaskContext, path: str) -> None:
     if error and ctx.std.fs.exists(path):
         ctx.std.io.stderr.write("warning: could not remove %s: %s\n" % (path, error))
 
-def _repro_build(ctx: TaskContext, n: int, root: str, startup: list) -> tuple:
-    """Build in a fresh output base under `root`: `(exit code, log path)`, or
-    `(None, error)` when the build would not get that output base."""
-    base = "%s/base%d" % (root, n)
-    log = "%s/execlog%d.zstd" % (root, n)
-    rc = resolve_rc(ctx, "build", startup_flags = startup + ["--output_base=" + base], quiet = n > 1)
-    effective = _output_base(rc.startup_flags())
+def _scratch_build(ctx: TaskContext, startup: list, base: str, log: str, heading: str, quiet: bool = False) -> tuple:
+    """Build the task's targets in output base `base`, emptied first, with no
+    cache, writing the compact execution log to `log`:
+    `(Bazel's exit code, "")`, or `(None, error)` when the build would not
+    get that output base.
+
+    Whatever an earlier run left in `base` (a capture killed mid-build) is
+    stopped and removed before the build, and `base` again as soon as the
+    build ends, so two scratch builds never take the disk at once. The run
+    fires no `build_start` or `build_end` hooks, so the trait's own log
+    files, which a `build_end` hook claims and removes, are not written:
+    hooks hear the log through the handle alone."""
+    rc = resolve_rc(ctx, "build", startup_flags = startup + ["--output_base=" + base], quiet = quiet)
+    effective = execlog_scratch.output_base(rc.startup_flags())
     if effective != base:
         return (None, "a `startup --output_base=%s` in an rc file overrides the fresh output base each build needs; remove it to run this (an rc's startup options apply to every build, so no `--config` can hold one)" % effective)
     ctx.defer(_stop, ctx, rc, base)
+    if ctx.std.fs.exists(base) and ctx.std.fs.read_dir(base):
+        _stop(ctx, rc, base)
     targets, pattern_flags = resolve_targets(ctx, rc, "build")
-    flags, origins = flags_and_origins(hook_flags = bazel_rc.hook_flags(ctx, rc, "build"), own_flags = _REPRO_FLAGS + pattern_flags)
-    ctx.std.io.stderr.write("Build %d of 2, in a fresh output base with no cache: %s\n" % (n, " ".join(targets)))
+    flags, origins = flags_and_origins(hook_flags = bazel_rc.hook_flags(ctx, rc, "build"), own_flags = _NO_CACHE_FLAGS + pattern_flags)
+    ctx.std.io.stderr.write("%s, in a fresh output base with no cache: %s\n" % (heading, " ".join(targets)))
     xl = bazel_exec_log.open(ctx.traits[BazelTrait])
     build = ctx.bazel.build(
         rc = rc,
         flags = flags,
         flag_origins = origins,
-        execution_log = list(xl.sinks or []) + [bazel.execution_log.compact_file(path = log)],
+        execution_log = ([xl.entries] if xl.entries else []) + [bazel.execution_log.compact_file(path = log)],
         *targets
     )
     bazel_exec_log.close(ctx, xl)
     code = exit_code_of(build.wait())
-
-    # At once rather than at the end, so the two output bases never take
-    # the disk at the same time.
     _stop(ctx, rc, base)
-    return (code, log)
+    return (code, "")
 
-def _cached(ctx: TaskContext, log: str) -> int:
-    """How many spawns of `log` a cache answered."""
+def _cancelled(ctx: TaskContext) -> int | None:
+    """The exit code to stop with once Ctrl-C was pressed, else None."""
+    if ctx.cancellation.root.cancelled:
+        return ctx.cancellation.exit_code or 130
+    return None
+
+def _warn_cached(ctx: TaskContext, log: str, which: str) -> None:
+    """Warn when a cache answered spawns of `log`: they did not run, so the
+    log cannot show how they would have come out."""
     err, s = catch(bazel.execution_log.summary, log)
-    return 0 if err != None else s["cache_hits"]
+    hits = 0 if err != None else s["cache_hits"]
+    if hits:
+        ctx.std.io.stderr.write("warning: a cache answered %d spawns of %s, so they did not run; a flag of your own turned one on.\n" % (hits, which))
 
 def _drop(ctx: TaskContext, root: str, kept: dict) -> None:
     if not kept["logs"]:
@@ -205,17 +214,22 @@ def _repro_impl(ctx: TaskContext) -> int:
     ctx.defer(_drop, ctx, root, kept)
     logs = []
     for n in (1, 2):
-        if ctx.cancellation.root.cancelled:
-            return ctx.cancellation.exit_code or 130
-        code, log = _repro_build(ctx, n, root, startup)
+        stopped = _cancelled(ctx)
+        if stopped != None:
+            return stopped
+        base = execlog_scratch.fresh_output_base(ctx.std, startup)
+        ctx.defer(_remove, ctx, base)
+        log = "%s/execlog%d.zstd" % (root, n)
+        code, error = _scratch_build(ctx, startup, base, log, "Build %d of 2" % n, quiet = n > 1)
         if code == None:
-            ctx.std.io.stderr.write("error: %s\n" % log)
+            ctx.std.io.stderr.write("error: %s\n" % error)
             return 2
         if code == _INTERRUPTED:
             return code
-        if ctx.cancellation.root.cancelled:
+        stopped = _cancelled(ctx)
+        if stopped != None:
             # Stopped by Ctrl-C, whatever Bazel exited with on the way out.
-            return ctx.cancellation.exit_code or 130
+            return stopped
         if code != 0:
             ctx.std.io.stderr.write("error: build %d failed (Bazel exited %d); nothing to compare.\n" % (n, code))
             return 2
@@ -223,10 +237,37 @@ def _repro_impl(ctx: TaskContext) -> int:
     kept["logs"] = True
     ctx.std.io.stderr.write("The two logs are kept: %s and %s\n" % (logs[0], logs[1]))
     for n, log in enumerate(logs):
-        hits = _cached(ctx, log)
-        if hits:
-            ctx.std.io.stderr.write("warning: a cache answered %d spawns of build %d, so they did not run twice; a flag of your own turned one on.\n" % (hits, n + 1))
+        _warn_cached(ctx, log, "build %d" % (n + 1))
     return _show_diff(ctx, logs[0], logs[1], ctx.args.output, ctx.args.show, ctx.args.fail_on)
+
+def _capture_impl(ctx: TaskContext) -> int:
+    log = execlog_scratch.absolute(ctx.std.env.current_dir(), ctx.args.log)
+    parent = log.rpartition("/")[0]
+    if parent and not ctx.std.fs.exists(parent):
+        ctx.std.fs.create_dir_all(parent)
+    if ctx.std.fs.exists(log):
+        # So a log left from an earlier run is never taken for this build's.
+        ctx.std.fs.remove_file(log)
+    startup = bazel_flags.resolve_startup(ctx)
+    base = execlog_scratch.capture_output_base(startup, ctx.std.env.temp_dir(), ctx.std.env.bazel_root_dir())
+    code, error = _scratch_build(ctx, startup, base, log, "Building")
+    if code == None:
+        ctx.std.io.stderr.write("error: %s\n" % error)
+        return 2
+    if code == _INTERRUPTED:
+        return code
+    stopped = _cancelled(ctx)
+    if stopped != None:
+        return stopped
+    if not ctx.std.fs.exists(log):
+        ctx.std.io.stderr.write("error: Bazel wrote no execution log (it exited %d).\n" % code)
+        return code if code != 0 else 2
+    if code != 0:
+        ctx.std.io.stderr.write("error: the build failed (Bazel exited %d); its log, as far as it got, is at %s\n" % (code, log))
+        return code
+    _warn_cached(ctx, log, "the build")
+    ctx.std.io.stderr.write("The execution log is at %s\n" % log)
+    return 0
 
 execlog_diff = task(
     kind = "diff",
@@ -272,11 +313,100 @@ execlog_list = task(
     },
 )
 
+# What `aspect execlog capture --help` shows of each CI: two jobs, each on
+# its own runner, then a third that compares their logs. Kept in step with
+# the README's `execlog` section.
+_CI_RECIPES = """In CI, capture in two jobs on two runners and compare the logs in a third. The Buildkite, GitLab CI and CircleCI recipes assume `aspect` is on the PATH, as the CI's other jobs install it.
+
+GitHub Actions:
+
+    jobs:
+      capture:
+        strategy: {matrix: {side: [a, b]}}
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v6
+          - uses: aspect-build/setup-aspect@v2026.45.0
+          - run: aspect execlog capture //... --log=execlog.zstd
+          - uses: actions/upload-artifact@v7
+            with: {name: "execlog-${{ matrix.side }}", path: execlog.zstd}
+      compare:
+        needs: capture
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v6
+          - uses: aspect-build/setup-aspect@v2026.45.0
+          - uses: actions/download-artifact@v4
+            with: {pattern: "execlog-*"}
+          - run: aspect execlog diff execlog-a/execlog.zstd execlog-b/execlog.zstd --fail-on=changes
+
+Buildkite:
+
+    steps:
+      - key: capture-a
+        command: aspect execlog capture //... --log=execlog-a.zstd
+        artifact_paths: execlog-a.zstd
+      - key: capture-b
+        command: aspect execlog capture //... --log=execlog-b.zstd
+        artifact_paths: execlog-b.zstd
+      - depends_on: [capture-a, capture-b]
+        command: |
+          buildkite-agent artifact download "execlog-*.zstd" .
+          aspect execlog diff execlog-a.zstd execlog-b.zstd --fail-on=changes
+
+GitLab CI:
+
+    capture:
+      parallel: {matrix: [{SIDE: [a, b]}]}
+      script: aspect execlog capture //... --log=execlog-$SIDE.zstd
+      artifacts: {paths: [execlog-$SIDE.zstd]}
+    compare:
+      needs: [capture]
+      script: aspect execlog diff execlog-a.zstd execlog-b.zstd --fail-on=changes
+
+CircleCI:
+
+    version: 2.1
+    jobs:
+      capture:
+        parameters: {side: {type: string}}
+        machine: {image: ubuntu-2404:current}
+        steps:
+          - checkout
+          - run: aspect execlog capture //... --log=logs/execlog-<< parameters.side >>.zstd
+          - persist_to_workspace: {root: logs, paths: [execlog-<< parameters.side >>.zstd]}
+      compare:
+        machine: {image: ubuntu-2404:current}
+        steps:
+          - checkout
+          - attach_workspace: {at: logs}
+          - run: aspect execlog diff logs/execlog-a.zstd logs/execlog-b.zstd --fail-on=changes
+    workflows:
+      execlog:
+        jobs:
+          - capture: {name: capture-a, side: a}
+          - capture: {name: capture-b, side: b}
+          - compare: {requires: [capture-a, capture-b]}"""
+
+execlog_capture = task(
+    kind = "capture",
+    group = ["execlog"],
+    summary = "Build targets once from scratch and keep the compact execution log, to compare with a build elsewhere.",
+    description = "Build the targets once in a fresh output base with no remote or disk cache, and write the compact execution log to `--log`. A log from a warm output base leaves out every spawn Bazel's action cache answered, so this is the log to compare with `aspect execlog diff` against the same capture on another machine: whatever moved depends on where it was built. The output base is `<output base>-execlog` beside the one the build would otherwise use, when the startup options name one, as on an Aspect Workflows runner, so it shares the runner's disk and `--output_user_root`; otherwise it is a folder in the temporary directory named for the workspace. Either way it is the same path on every machine, so an action that records its absolute path does not show as a difference. Whatever an earlier run left there is removed first, and the output base is removed, its server stopped, once the build ends. Exits with Bazel's exit code: 0 when the build passed, nonzero when it failed, keeping whatever log Bazel wrote; and 2 when the build could not have its own output base, or passed but left no log.\n\n" + _CI_RECIPES,
+    implementation = _capture_impl,
+    args = bazel_invocation.targets_arg("build") | bazel_flags.args("the build") | bazel_invocation.target_pattern_file_arg() | {
+        "log": args.string(
+            default = "execlog.zstd",
+            description = "Where to write the compact execution log, relative to the current directory. `execlog.zstd` by default.",
+        ),
+    },
+)
+
 execlog_repro = task(
     kind = "repro",
     group = ["execlog"],
     summary = "Build targets twice from scratch and show what came out different.",
-    description = "Build the targets twice, one build after the other, each in a fresh output base with no remote or disk cache, then compare their execution logs as `aspect execlog diff` does. A spawn whose outputs moved while its action key held is nondeterministic; one whose action key moved depends on something that differs between two output bases on one machine, such as an absolute path or the time. Each build runs every action, so this takes as long as two clean builds. Each build's output base is removed, its server stopped, once it ends; the two logs are kept, and their paths printed, to compare again with other options. Exits 1 as `--fail-on` says, and 2 when there is nothing to compare: a build failed, or could not have a fresh output base.",
+    description = "Build the targets twice, one build after the other, each in a fresh output base with no remote or disk cache, then compare their execution logs as `aspect execlog diff` does. A spawn whose outputs moved while its action key held is nondeterministic; one whose action key moved depends on something that differs between two output bases on one machine, such as an absolute path or the time. Each build runs every action, so this takes as long as two clean builds. Each build's output base is a new folder, beside the startup options' output base as `aspect execlog capture`'s is, or in the temporary directory, and is removed, its server stopped, once it ends; the two logs are kept, and their paths printed, to compare again with other options. Exits 1 as `--fail-on` says, and 2 when there is nothing to compare: a build failed, or could not have a fresh output base.",
     implementation = _repro_impl,
     args = bazel_invocation.targets_arg("build") | bazel_flags.args("each build") | bazel_invocation.target_pattern_file_arg() | {
         "output": _OUTPUT,

@@ -1,0 +1,91 @@
+name: Exec log across runners
+# Runs the `aspect execlog capture` recipe for GitHub Actions end to end: two
+# jobs on separate runners each build the same targets from scratch with the
+# CLI built from this commit and upload the compact execution log, and a third
+# downloads both and diffs them. Two clean builds of a hermetic target set
+# agree, so `--fail-on=changes` fails the run on any difference, which is then
+# either a bug in the capture or the diff, or nondeterminism in these targets
+# worth knowing about.
+on:
+  pull_request:
+    paths:
+      - .github/actions/install-prebuilt-aspect-cli/**
+      - .github/workflows/execlog-ci.yaml
+      - crates/aspect-cli/src/builtins/aspect/bazel/exec_log.axl
+      - crates/aspect-cli/src/builtins/aspect/execlog.axl
+      - crates/aspect-cli/src/builtins/aspect/private/lib/execlog_*.axl
+      - crates/axl-runtime/src/engine/bazel/stored_execlog.rs
+      - crates/bazel/src/execlog/**
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  # As ci.yaml's pre-build: the stable launcher only authenticates
+  # bootstrap.sh's cache; the CLI under test is the one bootstrap.sh builds.
+  pre-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ASPECT_HAS_API_TOKEN: ${{ secrets.ASPECT_CLOUD_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aspect-build/setup-aspect@ccc445383a7d4cea499744d823a7698ae077a407 # v2026.45.0
+        with:
+          bazelrc-generate: false
+      - name: Log in to Aspect Cloud
+        if: env.ASPECT_HAS_API_TOKEN == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          TOKEN: ${{ secrets.ASPECT_CLOUD_API_TOKEN }}
+        run: printf '%s' "$TOKEN" | aspect auth login --with-api-token
+      - name: Pre-build CLI
+        run: .aspect/bootstrap.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aspect-cli
+          path: target/ci/aspect-cli
+          retention-days: 1
+          if-no-files-found: error
+  # Not logged in, so the repository's config sets up no remote cache or
+  # BES; the capture turns every cache off regardless.
+  capture:
+    needs: [pre-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [a, b]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/install-prebuilt-aspect-cli
+      # A Rust library and its crates: real compile actions, a proc-macro
+      # link, and a couple of minutes from scratch.
+      - name: Capture
+        run: aspect execlog capture //crates/aspect-theme --log=execlog.zstd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: execlog-${{ matrix.side }}
+          path: execlog.zstd
+          retention-days: 7
+          if-no-files-found: error
+  compare:
+    needs: [capture]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/install-prebuilt-aspect-cli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: execlog-*
+      - name: Report
+        run: |
+          aspect execlog report execlog-a/execlog.zstd
+          aspect execlog report execlog-b/execlog.zstd
+      - name: Diff
+        run: aspect execlog diff execlog-a/execlog.zstd execlog-b/execlog.zstd --fail-on=changes
