@@ -2320,6 +2320,47 @@ def _test_report_carries_every_failure_uncapped(ctx):
     _eq("all failed tests present", len(report["failures"]["failed_tests"]), 3)
     _eq("failed target present", len(report["failures"]["failed_targets"]), 1)
 
+def _test_report_attributes_loading_failure_to_failed_dependents(ctx):
+    data = init_data()
+    fixture = ctx.std.env.aspect_root_dir() + "/crates/aspect-cli/tests/testdata/failures/an/9.3.3.bep.json"
+    events = bazel.build_events.read(fixture, format = "json")
+    for event in events:
+        process_event(data, event, None)
+    if events.error != None:
+        fail("the analysis failure fixture did not decode: %s" % events.error)
+    process_event(
+        data,
+        struct(
+            kind = "unconfigured_label",
+            id = struct(label = "//an:interrupted"),
+            payload = struct(reason = "user_interrupted", description = "build interrupted"),
+            payload_kind = "aborted",
+        ),
+        None,
+    )
+    process_event(
+        data,
+        struct(
+            kind = "target_completed",
+            id = struct(label = "//an:unrelated"),
+            payload = struct(reason = "user_interrupted", description = "build interrupted"),
+            children = [],
+        ),
+        None,
+    )
+    report = build_report(data, "failed", command = "build", targets = ["//an:all"])
+    failures = report["failures"]["analysis_failures"]
+    by_label = {failure["label"]: failure for failure in failures}
+    _eq("both analysis roots retained", sorted(by_label.keys()), ["//an:nope.txt", "//nowhere:x"])
+    _eq("loading phase", by_label["//an:nope.txt"]["phase"], "loading")
+    _eq("missing-input description", by_label["//an:nope.txt"]["description"], "missing input file '//an:nope.txt'")
+    _eq("two blocked dependents", by_label["//an:nope.txt"]["affected_dependents"], 2)
+    _eq("analysis phase", by_label["//nowhere:x"]["phase"], "analysis")
+    _eq("literal analysis description", "no such package 'nowhere'" in by_label["//nowhere:x"]["description"], True)
+    _eq("one blocked analysis target", by_label["//nowhere:x"]["affected_dependents"], 1)
+    _eq("unrelated abort stays out of analysis rows", "//an:unrelated" in by_label, False)
+    _eq("unrelated abort remains skipped", data["bazel"]["skipped_targets_total"], 1)
+
 def _test_report_keeps_repro_target_correlation(ctx):
     """`target` is stripped before rendering but is the only key correlating a
     command with the failure it reproduces."""
@@ -2687,6 +2728,7 @@ _UNIT_TESTS = [
     _test_report_is_json_encodable,
     _test_report_encodes_lint_comment_urls_without_mutating_data,
     _test_report_carries_every_failure_uncapped,
+    _test_report_attributes_loading_failure_to_failed_dependents,
     _test_report_keeps_repro_target_correlation,
     _test_report_names_its_cache_derivations,
     _test_report_truncation_floors_at_zero,

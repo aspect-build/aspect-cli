@@ -149,6 +149,7 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
         # template; for an agent on the runner they are the highest-value
         # fields in the file.
         "failures": {
+            "analysis_failures": _rows(bz.get("analysis_failures", [])),
             "failed_actions": failed_actions,
             "failed_actions_total": bz.get("failed_actions_total", 0),
             "failed_action_labels": list(bz.get("failed_action_labels", []) or []),

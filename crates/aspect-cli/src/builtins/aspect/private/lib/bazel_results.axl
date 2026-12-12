@@ -544,6 +544,11 @@ def init_data():
         "bazel": {
             # Failed non-test build targets: [{label}].
             "failed_targets": [],
+            # Loading/analysis roots: [{label, phase, reason, description,
+            # affected_dependents}].
+            "analysis_failures": [],
+            "_analysis_dependents": {},
+            "_analysis_descriptions": {},
             # Skipped targets — target_completed with an Aborted payload
             # (--build_tag_filters, target_compatible_with, incompatible toolchains).
             # [{label, kind, reason}], capped at MAX_BUILT_TARGETS; uncapped count
@@ -705,6 +710,55 @@ def init_data():
             "stream": "",
         },
     }
+
+_ANALYSIS_ABORT_REASONS = ("analysis_failure", "loading_failure")
+
+def _record_analysis_failure(bz: dict, label: str, phase: str, reason: str, description: str) -> None:
+    label = bazel.build_events.repaired(str(label or ""))
+    description = bazel.build_events.repaired(str(description or ""))
+    if not label:
+        return
+    for existing in bz["analysis_failures"]:
+        if existing["label"] == label:
+            if existing["phase"] == "loading" and not existing["description"] and description:
+                existing["description"] = description
+            return
+    if phase == "loading" and not description:
+        description = bz["_analysis_descriptions"].get(label, "")
+    bz["analysis_failures"].append({
+        "label": label,
+        "phase": phase,
+        "reason": reason,
+        "description": description,
+        "affected_dependents": len(bz["_analysis_dependents"].get(label, {})),
+    })
+
+def _record_analysis_dependents(bz: dict, label: str, children: list | None, description: str = "") -> None:
+    label = bazel.build_events.repaired(str(label or ""))
+    if not label:
+        return
+    roots = []
+    for child in children or []:
+        child_id = bes_get(child, "id", None)
+        child_kind = type(child_id)
+        if child_kind not in ("configured_label_id", "unconfigured_label_id", "target_configured_id", "target_completed_id"):
+            continue
+        root = bazel.build_events.repaired(str(bes_get(child_id, "label", "") or ""))
+        if root and root != label and root not in roots:
+            roots.append(root)
+    if description and len(children or []) == 1 and len(roots) == 1 and roots[0] in description:
+        bz["_analysis_descriptions"].setdefault(roots[0], description)
+        for existing in bz["analysis_failures"]:
+            if existing["label"] == roots[0] and existing["phase"] == "loading" and not existing["description"]:
+                existing["description"] = description
+                break
+    for root in roots:
+        dependents = bz["_analysis_dependents"].setdefault(root, {})
+        dependents[label] = True
+        for existing in bz["analysis_failures"]:
+            if existing["label"] == root:
+                existing["affected_dependents"] = len(dependents)
+                break
 
 def process_event(data, event, bb_root, std = None):
     """Update data in-place from a single build event.
@@ -874,6 +928,35 @@ def process_event(data, event, bb_root, std = None):
                 return True
         return False
 
+    elif kind == "configured_label":
+        payload = event.payload
+        reason = str(bes_get(payload, "reason", "") or "").lower()
+        if reason in _ANALYSIS_ABORT_REASONS:
+            label = bes_get(event.id, "label", "") or ""
+            _record_analysis_failure(data["bazel"], label, "analysis", reason, bes_get(payload, "description", "") or "")
+        return False
+
+    elif kind == "unconfigured_label":
+        payload = event.payload
+        label = bes_get(event.id, "label", "") or ""
+        if (bes_get(event, "payload_kind", "") or type(payload)) != "aborted":
+            return False
+        reason = str(bes_get(payload, "reason", "") or "").lower()
+        if reason and reason not in _ANALYSIS_ABORT_REASONS and reason != "unknown":
+            return False
+        reason = reason if reason in _ANALYSIS_ABORT_REASONS else "loading_failure"
+        _record_analysis_failure(data["bazel"], label, "loading", reason, bes_get(payload, "description", "") or "")
+        return False
+
+    elif kind == "pattern_expanded":
+        payload = event.payload
+        reason = str(bes_get(payload, "reason", "") or "").lower()
+        description = bes_get(payload, "description", "") or ""
+        if reason == "loading_failure" and description:
+            patterns = bes_get(event.id, "pattern", None) or []
+            _record_analysis_failure(data["bazel"], " ".join([str(p) for p in patterns]), "loading", reason, description)
+        return False
+
     elif kind == "target_configured":
         # Carries the rule kind (target_completed does not); cache it in
         # target_kinds for later handlers + test detection. Bazel suffixes
@@ -884,6 +967,16 @@ def process_event(data, event, bb_root, std = None):
         # tally stays accurate when build_metrics reports zero newly-configured.
         payload = event.payload
         label = bes_get(event.id, "label", "") or ""
+        abort_reason = str(bes_get(payload, "reason", "") or "").lower()
+        if (
+            (bes_get(event, "payload_kind", "") or type(payload)) == "aborted" and
+            abort_reason in _ANALYSIS_ABORT_REASONS and
+            not bes_get(event.id, "aspect", "")
+        ):
+            description = bes_get(payload, "description", "") or ""
+            if description:
+                _record_analysis_failure(data["bazel"], label, "analysis", abort_reason, description)
+            _record_analysis_dependents(data["bazel"], label, bes_get(event, "children", None))
         target_kind = bes_get(payload, "target_kind", "") or ""
         if target_kind.endswith(" rule"):
             target_kind = target_kind[:-len(" rule")]
@@ -923,6 +1016,13 @@ def process_event(data, event, bb_root, std = None):
             data["bazel"]["abort_reason"] = abort_reason
             data["bazel"]["abort_description"] = bes_get(payload, "description", "") or ""
 
+            reason_low = str(abort_reason).lower()
+            if reason_low in _ANALYSIS_ABORT_REASONS and not bes_get(event.id, "aspect", ""):
+                description = bes_get(payload, "description", "") or ""
+                if description:
+                    _record_analysis_failure(data["bazel"], label, "analysis", reason_low, description)
+                _record_analysis_dependents(data["bazel"], label, bes_get(event, "children", None))
+
             data["bazel"]["skipped_targets_total"] += 1
             if len(data["bazel"]["skipped_targets"]) < MAX_BUILT_TARGETS:
                 data["bazel"]["skipped_targets"].append({
@@ -936,6 +1036,17 @@ def process_event(data, event, bb_root, std = None):
         if success == None:
             debug(std, "warning: BES target_completed event missing expected field 'success' (label=" + label + ")")
         if not success:
+            if not bes_get(event.id, "aspect", ""):
+                failure = bes_get(payload, "failure_detail", None)
+                message = bazel.build_events.repaired(str(bes_get(failure, "message", "") or ""))
+                category = bes_get(failure, "category", None)
+                code = str(bes_get(category, "code", "") or "").lower()
+                _record_analysis_dependents(
+                    data["bazel"],
+                    label,
+                    bes_get(event, "children", None),
+                    description = message if code == "source_input_missing" else "",
+                )
             data["bazel"]["failed_targets"].append({"label": label, "kind": target_kind})
             return True
         elif label and len(data["bazel"]["built_targets"]) < MAX_BUILT_TARGETS:
