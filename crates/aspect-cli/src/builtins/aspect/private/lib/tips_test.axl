@@ -95,6 +95,7 @@ load(
     "severity_emoji",
     "severity_label",
     "severity_rank",
+    "shadowed_keys",
     "silence_hint_line",
     "silence_sources",
     "silence_tip",
@@ -1341,6 +1342,17 @@ def _test_profile_rules(ctx):
     _eq("emit_profile_tips: the profile rules, overrides applied", [t["title"] for t in tips._inspect_for_test(ctx)], ["1000"])
     _reset(ctx)
 
+def _test_profile_rule_checks(_ctx):
+    """Duplicate built-in ids fail; a check's key a template variable hides
+    is named."""
+    a = tip_rule(id = "a", when = on_console_line("x"), severity = TIP_INFO, title = "one", body = "")
+    b = tip_rule(id = "a", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "two", body = "")
+    err, _ = catch(lambda: all_tip_rules([a, b], []))
+    _eq("a built-in id twice: fails", "built-in tip rule id \"a\" is used twice" in str(err), True)
+    r = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", aggregate = {"n": agg.count()})
+    _eq("hidden keys", shadowed_keys(r, [{"count": 1, "ok": 2}, {"line": "x", "n": 3}]), ["count", "line", "n"])
+    _eq("none hidden", shadowed_keys(r, [{"ok": 1}]), [])
+
 def _test_profile_rule_thresholds(_ctx):
     """Overrides replace a rule's thresholds by name; a wrong one is a
     problem and leaves the rule's own value."""
@@ -1378,13 +1390,18 @@ def _test_profile_build_facts(_ctx):
     state = profile_build.new(on_ci = True)
     profile_build.on_event(state, ev("build_started", command = "test"))
     profile_build.on_event(state, ev("options_parsed", cmd_line = ["--remote_download_outputs=all", "--jobs=8", "--nocache_test_results", "--keep_going", "//...", "--"], startup_options = ["--host_jvm_args=-Xmx8g", "--host_jvm_args=-Xss4m"]))
-    profile_build.on_event(state, ev("build_metrics", memory_metrics = struct(peak_post_gc_heap_size = 6 * 1024 * 1024 * 1024), action_summary = struct(runner_count = [
+    profile_build.on_event(state, ev("build_metrics", memory_metrics = struct(peak_post_gc_heap_size = 7 * 1024 * 1024 * 1024, peak_post_gc_tenured_space_heap_size = 6 * 1024 * 1024 * 1024), action_summary = struct(runner_count = [
         struct(name = "total", count = 10),
         struct(name = "remote cache hit", count = 4),
         struct(name = "linux-sandbox", count = 6),
     ])))
+    timeout = struct(kind = "test_result", id = struct(label = "//t:hang"), payload = struct(status = "TIMEOUT"))
+    passed = struct(kind = "test_result", id = struct(label = "//t:ok"), payload = struct(status = "PASSED"))
+    profile_build.on_event(state, timeout)
+    profile_build.on_event(state, passed)
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
+    _eq("tests that timed out", got.timed_out_tests, ["//t:hang"])
     _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
         3,
         "test",
@@ -1460,8 +1477,9 @@ def _test_impl(ctx):
     _test_an_undone_silence_gives_the_tip_back(ctx)
     _test_profile_rules(ctx)
     _test_profile_rule_thresholds(ctx)
+    _test_profile_rule_checks(ctx)
     _test_profile_build_facts(ctx)
-    print("tips.axl: OK (48 sections)")
+    print("tips.axl: OK (49 sections)")
     return 0
 
 tips_tests = task(

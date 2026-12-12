@@ -83,7 +83,7 @@ is a `TIP[id]`), with the status surfaces' emoji:
 
 load("@aspect//bazel/trait.axl", "BazelTrait")
 load("./ansi.axl", "ansi")
-load("./environment.axl", "detect_ci")
+load("./environment.axl", "detect_ci", "warn")
 load("./links.axl", "CI_API_TOKEN_URL", "CLI_TIPS_SILENCE_URL")
 load("./settings.axl", "settings_command_line")
 load("./shell.axl", "shell_quote")
@@ -428,7 +428,8 @@ TipsTrait = trait(
 #               `options` (the effective command options, `{name: value}`),
 #               `remote_download_outputs`, `heap_max_mb` (`-Xmx`, None when
 #               not set), `heap_peak_mb` (the post-GC peak, None without
-#               one), `runner_counts` (`{runner: actions}`) and `on_ci`;
+#               one), `runner_counts` (`{runner: actions}`),
+#               `timed_out_tests` (labels) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #
@@ -630,6 +631,8 @@ def all_tip_rules(builtin: list, user: list) -> list:
         if not hasattr(r, "when") or not hasattr(r, "id"):
             fail("TipsTrait.rules takes tip_rule(...) values, got %r" % (r,))
     for i, r in enumerate(builtin):
+        if r.id in seen:
+            fail("built-in tip rule id %r is used twice: %r and %r" % (r.id, builtin[seen[r.id]].title, r.title))
         seen[r.id] = i
     replaced = {}
     for r in user:
@@ -888,6 +891,17 @@ def profile_report(rule: TipRule, found: list) -> dict:
         group["truncated"] = truncated
     return {"id": rule.id, "count": len(found), "groups": groups, "samples": samples, "dropped_groups": 0}
 
+def shadowed_keys(rule: TipRule, found: list) -> list:
+    """The keys of an `on_profile` check's dicts (`found`) its template
+    cannot see, as a variable of the same name hides them: `line`,
+    `count`, `truncated` and the rule's aggregates; sorted."""
+    hidden = {}
+    for d in found:
+        for k in d:
+            if k in RULE_VARS or k in rule.aggregate:
+                hidden[k] = True
+    return sorted(hidden.keys())
+
 def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thresholds: dict):
     """Emit the tips of `rule`, an `on_profile` one, for a build's profile
     `summary` and what its events said (`build`, `profile_build.axl`), with
@@ -910,6 +924,9 @@ def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thres
     if type(found) == "dict":
         found = [found]
     found = [d for d in found if d]
+    hidden = shadowed_keys(rule, found)
+    if hidden:
+        warn(ctx.std, "tip rule %r: its check returns %s, which the template's own variable of that name hides; rename it" % (rule.id, ", ".join(hidden)))
     if found:
         _emit_report(ctx, rule, profile_report(rule, found), build, batch)
 
