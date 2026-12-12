@@ -118,7 +118,7 @@ load(
     "should_emit_update",
 )
 load("../private/lib/ci.axl", "detect_ci_host", "resolve_build_url")
-load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_marks_ci", "feature_logger", "workflows_results_url")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
 load("../private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
@@ -216,7 +216,7 @@ def _gitlab_commit_statuses(ctx: FeatureContext):
     metadata_keys = list(ctx.args.metadata_keys or [])
 
     mode = ctx.args.mode
-    is_ci = ci_var_set(ctx.std.env)
+    is_ci = ci_var_marks_ci(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:

@@ -64,7 +64,7 @@ actionable commands without opening the status surface.
 """
 
 load("./ansi.axl", "ansi")
-load("./environment.axl", "ci_var_set")
+load("./environment.axl", "ci_var_marks_ci")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./links.axl", "INSTALL_LINK_MARKDOWN", "INSTALL_URL")
 
@@ -775,7 +775,7 @@ def print_repro_and_fix(ctx, data, status):
     terminal-state `data` dict; safe to call from any task's terminal-emit
     path.
 
-    The install-hint footer only renders on CI (`ci_var_set`). The
+    The install-hint footer only renders on CI (`ci_var_marks_ci`). The
     person running aspect locally already has `aspect` on PATH; the hint
     is for someone reading the CI log later who doesn't.
     """
@@ -783,7 +783,7 @@ def print_repro_and_fix(ctx, data, status):
     fixes = whole_run_commands(data.get("fix_commands"))
     std = ctx.std
     color = std.io.stderr.color
-    on_ci = ci_var_set(std.env)
+    on_ci = ci_var_marks_ci(std.env)
 
     # Repro block is CI-only (locally you're already staring at the failure).
     # Fixes are always shown.

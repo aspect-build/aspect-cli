@@ -81,7 +81,7 @@ load(
 load("@std//time.axl", "monotonic", "sleep")
 load("../private/lib/bazel_results.axl", "format_run_date", "now_ms")
 load("../private/lib/ci.axl", "detect_ci_host")
-load("../private/lib/environment.axl", "ci_var_set", "feature_logger")
+load("../private/lib/environment.axl", "ci_var_marks_ci", "feature_logger")
 load("../private/lib/github.axl", "github")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
@@ -150,7 +150,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
     status_badges = status_badges_for("GitlabStatusComments", ctx.args.status_badges)
 
     mode = ctx.args.mode
-    is_ci = ci_var_set(ctx.std.env)
+    is_ci = ci_var_marks_ci(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:

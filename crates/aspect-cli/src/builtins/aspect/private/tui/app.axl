@@ -40,7 +40,7 @@ load("./runs_list.axl", "tui_runs_list")
 load("./workspaces.axl", "tui_workspaces")
 load("../lib/agent.axl", "under_agent")
 load("../lib/console_settings.axl", "console_settings")
-load("../lib/environment.axl", "ci_var_set")
+load("../lib/environment.axl", "ci_var_marks_ci")
 load("../lib/history_query.axl", "history_query")
 load("../lib/history_settings.axl", "history_settings")
 load("../lib/random.axl", "random_hex")
@@ -85,7 +85,7 @@ def refusal_reason(std) -> tuple:
     io = std.io
     if not (io.stdout.is_tty and io.stderr.is_tty):
         return ("tty", "")
-    if ci_var_set(std.env):
+    if ci_var_marks_ci(std.env):
         return ("ci", "")
     if under_agent(std):
         return ("agent", "")

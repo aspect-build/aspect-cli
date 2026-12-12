@@ -129,7 +129,7 @@ load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "snippet_budget_
 load("../private/lib/checkrun.axl", "checkrun")
 load("../private/lib/ci.axl", "ci_host_link_label", "ci_identity", "detect_ci_host", "resolve_build_url")
 load("../private/lib/delivery_results.axl", "OUTCOME_ORDER")
-load("../private/lib/environment.axl", "ci_var_set", "feature_logger", "workflows_results_url")
+load("../private/lib/environment.axl", "ci_var_marks_ci", "feature_logger", "workflows_results_url")
 load("../private/lib/github.axl", "github")
 load("../private/lib/lifecycle.axl", "Phases", "on_first_update")
 load("../private/lib/log_snippet.axl", "code_fence_for")
@@ -1632,7 +1632,7 @@ def _github_status_comments(ctx: FeatureContext):
     # `checkrun.url(ctx)` returns "" until then.
 
     mode = ctx.args.mode
-    is_ci = ci_var_set(ctx.std.env)
+    is_ci = ci_var_marks_ci(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
