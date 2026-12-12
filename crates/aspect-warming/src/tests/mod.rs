@@ -17,6 +17,8 @@ use crate::restore::{Chown, Owner};
 use crate::store::LocalStore;
 
 #[cfg(feature = "archive")]
+mod generation;
+#[cfg(feature = "archive")]
 mod v2;
 
 mod v1;

@@ -35,10 +35,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// fails however long the whole slice takes.
 const STALL_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
+#[cfg(feature = "archive")]
+mod lifecycle;
+
 #[derive(Clone, Debug)]
 pub struct CloudStore {
     inner: Arc<dyn ObjectStore>,
     prefix: String,
+    #[cfg(feature = "archive")]
+    s3: Option<Arc<lifecycle::S3Tagging>>,
 }
 
 impl CloudStore {
@@ -52,6 +57,8 @@ impl CloudStore {
             return Err(invalid());
         }
         let options = ClientOptions::new().with_timeout_disabled();
+        #[cfg(feature = "archive")]
+        let mut s3 = None;
         let inner: Arc<dyn ObjectStore> = match scheme {
             "s3" => {
                 let region = match region {
@@ -65,14 +72,19 @@ impl CloudStore {
                         .await?
                     }
                 };
-                Arc::new(
-                    AmazonS3Builder::new()
-                        .with_bucket_name(bucket)
-                        .with_region(region)
-                        .with_client_options(options)
-                        .build()
-                        .map_err(|e| Error::storage(url, e))?,
-                )
+                let store = AmazonS3Builder::new()
+                    .with_bucket_name(bucket)
+                    .with_region(&region)
+                    .with_client_options(options.clone())
+                    .build()
+                    .map_err(|e| Error::storage(url, e))?;
+                #[cfg(feature = "archive")]
+                {
+                    s3 = Some(Arc::new(lifecycle::S3Tagging::new(
+                        &store, bucket, &region, &options,
+                    )?));
+                }
+                Arc::new(store)
             }
             "gs" => Arc::new(
                 GoogleCloudStorageBuilder::new()
@@ -92,6 +104,8 @@ impl CloudStore {
             } else {
                 format!("{prefix}/")
             },
+            #[cfg(feature = "archive")]
+            s3,
         })
     }
 

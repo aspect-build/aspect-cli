@@ -13,6 +13,10 @@
 //! archives/warming-<version>/...      one archive
 //! ```
 //!
+//! The archiver marks an archive for the bucket's lifecycle rule to delete
+//! once neither pointer names it, and a failed archive at once (`archive`
+//! feature: `archive::generation`, `store::lifecycle`).
+//!
 //! # Format 2
 //!
 //! Written by [`archive::archive`] (feature `archive`). Each distinct content
