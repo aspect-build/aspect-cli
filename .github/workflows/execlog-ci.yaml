@@ -9,7 +9,9 @@ name: Exec log across runners
 on:
   pull_request:
     paths:
+      - .github/actions/install-prebuilt-aspect-cli/**
       - .github/workflows/execlog-ci.yaml
+      - crates/aspect-cli/src/builtins/aspect/bazel/exec_log.axl
       - crates/aspect-cli/src/builtins/aspect/execlog.axl
       - crates/aspect-cli/src/builtins/aspect/private/lib/execlog_*.axl
       - crates/axl-runtime/src/engine/bazel/stored_execlog.rs

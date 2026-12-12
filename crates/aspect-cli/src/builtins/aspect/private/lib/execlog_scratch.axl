@@ -1,19 +1,29 @@
-"""Where `aspect execlog capture` and `repro` put a build's fresh output base.
+"""Where `aspect execlog capture` and `repro` put a build's own output base.
 
 A compact execution log leaves out every spawn Bazel's action cache answered,
 so a log that can be compared with another comes from a build in an output
-base of its own, made for it and removed after it. That output base goes
-beside the one the build would otherwise use, when the startup flags name one:
-an Aspect Workflows runner names its warm output base on the runner's big
-disk, and the new one shares that disk and the runner's `--output_user_root`,
-so the install base and external repositories are reused rather than fetched
-again. Otherwise it goes in the temporary directory.
+base of its own, emptied for it and removed after it. That output base goes
+beside the one the build would otherwise use, when the startup flags name
+one: an Aspect Workflows runner names its warm output base on the runner's
+big disk, and the new one shares that disk and the runner's
+`--output_user_root`, so the install base and the repository cache are
+reused. Otherwise it goes in the temporary directory.
+
+`capture` uses the same path for the same workspace on every machine, so an
+action that records its absolute path reads the same in two captures and
+only what differs between the machines shows in their diff. `repro` gives
+each of its two builds a new random folder, so such an action shows.
 """
+
+load("@std//hash.axl", "md5")
 
 _OUTPUT_BASE = "--output_base"
 
-# Starts the name of a fresh output base made in the temporary directory.
+# Starts the name of an output base made in the temporary directory.
 _TEMP_PREFIX = "aspect-execlog-"
+
+# Ends the name of an output base made beside a named one.
+_SIBLING_SUFFIX = "-execlog"
 
 def output_base(startup: list) -> str:
     """The `--output_base` a server started with `startup` uses: the last
@@ -27,24 +37,35 @@ def output_base(startup: list) -> str:
     return base
 
 def fresh_spot(startup: list) -> tuple:
-    """`(parent, prefix)` for a fresh output base: beside the output base
-    `startup` names, as a sibling whose name starts with that one's, or in
-    the temporary directory (`parent` "") when it names none."""
+    """`(parent, prefix)` for a new random output base: beside the output
+    base `startup` names, as a sibling whose name starts with that one's, or
+    in the temporary directory (`parent` "") when it names none."""
     current = output_base(startup).rstrip("/")
     if not current:
         return ("", _TEMP_PREFIX)
     parent, _, name = current.rpartition("/")
-    return (parent or "/", name + "-execlog-")
+    return (parent or "/", name + _SIBLING_SUFFIX + "-")
 
 def fresh_output_base(std, startup: list) -> str:
-    """Make a new empty directory for a build's output base, where
-    `fresh_spot` says, and return its path."""
+    """Make a new empty folder for a build's output base, where `fresh_spot`
+    says, and return its path."""
     parent, prefix = fresh_spot(startup)
     if not parent:
         return std.fs.mkdtemp(prefix = prefix)
     if not std.fs.exists(parent):
         std.fs.create_dir_all(parent)
     return std.fs.mkdtemp(prefix = prefix, parent = parent)
+
+def capture_output_base(startup: list, temp_dir: str, workspace: str) -> str:
+    """The output base `capture` builds in: `<named base>-execlog` beside
+    the output base `startup` names, else a folder in `temp_dir` named for
+    `workspace`, so two workspaces on one machine never share one."""
+    current = output_base(startup).rstrip("/")
+    if current:
+        return current + _SIBLING_SUFFIX
+    h = md5()
+    h.update(workspace)
+    return temp_dir.rstrip("/") + "/" + _TEMP_PREFIX + h.hexdigest()[:12]
 
 def absolute(cwd: str, path: str) -> str:
     """`path` as an absolute path, read against `cwd` when it is relative, so
@@ -57,5 +78,6 @@ execlog_scratch = struct(
     output_base = output_base,
     fresh_spot = fresh_spot,
     fresh_output_base = fresh_output_base,
+    capture_output_base = capture_output_base,
     absolute = absolute,
 )
