@@ -5,6 +5,7 @@ load("@aspect//bazel/console_test.axl", "console_tests")
 load("@aspect//bazel/console_tips_test.axl", "console_tips_tests")
 load("@aspect//bazel/exec_log_test.axl", "exec_log_tests")
 load("@aspect//bazel/invocation_test.axl", "invocation_tests")
+load("@aspect//bazel/profile_tips_replay.axl", "profile_tips_replay")
 load("@aspect//bazel/profile_tips_test.axl", "profile_tips_tests")
 load("@aspect//bazel_test.axl", "bazel_facade_tests")
 load("@aspect//bazelrc_test.axl", "bazelrc_tests")
@@ -659,6 +660,11 @@ def config(ctx: ConfigContext):
     # real profiles.
     # Run with: aspect dev test-bazel-profile-tips
     ctx.tasks.add(profile_tips_tests)
+
+    # bazel/profile_tips_replay.axl: what the profile tip rules would say over
+    # a directory of profiles, such as your task history.
+    # Run with: aspect dev profile-tips-replay <dir>
+    ctx.tasks.add(profile_tips_replay)
 
     # .aspect/plugins: the console plugins' parsing.
     # Run with: aspect dev test-console-plugins
