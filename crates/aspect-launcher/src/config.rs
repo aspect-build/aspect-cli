@@ -1249,6 +1249,51 @@ version(
         );
     }
 
+    /// `autoconf` as the launcher runs it, in a child of this test binary
+    /// started under a scratch `$HOME` pinning 1.2.3, from a folder under the
+    /// folder `ASPECT_TEST_ACCOUNT_HOME` adds to the account homes, which pins
+    /// 9.9.9: the folder is its own root and `$HOME`'s is the pin. The child
+    /// gets its directory and variables when spawned, so this process's stay
+    /// as they are.
+    #[test]
+    fn autoconf_passes_over_the_test_account_home() {
+        const CHILD: &str = "ASPECT_LAUNCHER_AUTOCONF_CHILD";
+        const NAME: &str = "config::tests::autoconf_passes_over_the_test_account_home";
+        if std::env::var_os(CHILD).is_some() {
+            let (root, config) = autoconf().unwrap();
+            let version = config.aspect_cli.version().unwrap_or("none");
+            // On a line of its own, past libtest's "test <name> ... ".
+            println!("\nautoconf root={} version={version}", root.display());
+            return;
+        }
+        let account = tempfile::tempdir().unwrap();
+        let account = std::fs::canonicalize(account.path()).unwrap();
+        write_version_axl(&account, "9.9.9");
+        let cwd = account.join("plain/sub");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        write_version_axl(scratch.path(), "1.2.3");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
+            .current_dir(&cwd)
+            .env(CHILD, "1")
+            .env("HOME", scratch.path())
+            .env(aspect_home::TEST_ACCOUNT_HOME_VAR, &account)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = format!("autoconf root={} version=1.2.3", cwd.display());
+        assert!(
+            stdout.lines().any(|l| l == line),
+            "want {line:?} in:\n{stdout}"
+        );
+    }
+
     /// A missing home directory is tolerated and yields the default config.
     #[test]
     fn config_defaults_when_home_unknown() {
