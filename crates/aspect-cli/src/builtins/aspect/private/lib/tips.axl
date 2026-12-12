@@ -427,10 +427,12 @@ TipsTrait = trait(
 #               (`private/lib/profile_build.axl`): `exit_code`, `command`,
 #               `options` (the effective command options, `{name: value}`),
 #               `remote_download_outputs`, `heap_max_mb` (`-Xmx`, None when
-#               not set), `heap_peak_mb` (the post-GC peak, None without
+#               not set), `heap_peak_mb` (the tenured space's peak after
+#               garbage collection, what `-Xmx` bounds, in MiB; None without
 #               one), `runner_counts` (`{runner: actions}`),
 #               `top_level_targets` and `top_level_count` (what the build
-#               was asked for), `timed_out_tests` (labels) and `on_ci`;
+#               was asked for), `failed_tests` (labels: a run failed or
+#               timed out) and `on_ci`;
 #   thresholds  the rule's `thresholds` with `TipsTrait.thresholds[id]`
 #               over them.
 #
@@ -907,10 +909,13 @@ def shadowed_keys(rule: TipRule, found: list) -> list:
                 hidden[k] = True
     return sorted(hidden.keys())
 
-def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thresholds: dict):
+def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thresholds: dict, warned = None):
     """Emit the tips of `rule`, an `on_profile` one, for a build's profile
     `summary` and what its events said (`build`, `profile_build.axl`), with
     `thresholds` (`rule_thresholds`), as a console rule's (`emit_rule_tips`).
+    A check key the template cannot see (`shadowed_keys`) is a warning,
+    once per task where `warned`, a dict of the warnings given, is shared
+    across its builds.
     Nothing for a rule that is silenced or `only_if` turns away, for a
     profile not read whole, or for a build that did not complete
     (`COMPLETED_EXIT_CODES`) unless the rule's trigger takes
@@ -931,21 +936,26 @@ def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thres
     found = [d for d in found if d]
     hidden = shadowed_keys(rule, found)
     if hidden:
-        warn(ctx.std, "tip rule %r: its check returns %s, which the template's own variable of that name hides; rename it" % (rule.id, ", ".join(hidden)))
+        problem = "tip rule %r: its check returns %s, which the template's own variable of that name hides; rename it" % (rule.id, ", ".join(hidden))
+        if warned == None or problem not in warned:
+            if warned != None:
+                warned[problem] = True
+            warn(ctx.std, problem)
     if found:
         _emit_report(ctx, rule, profile_report(rule, found), build, batch)
 
-def emit_profile_tips(ctx, rules: list, summary, build, overrides: dict, batch: str) -> None:
+def emit_profile_tips(ctx, rules: list, summary, build, overrides: dict, batch: str, warned = None) -> None:
     """Emit the tips of every `on_profile` rule in `rules` for a build's
     profile `summary` and its events' facts (`build`), each with its
     thresholds as `overrides` (`TipsTrait.thresholds`) change them.
-    `batch`, unique among the task's builds, names the build. Nothing, no
-    check run, when the `Tips` feature is off."""
+    `batch`, unique among the task's builds, names the build; `warned` is
+    as for `emit_profile_rule_tips`. Nothing, no check run, when the `Tips`
+    feature is off."""
     if not tips_enabled(ctx):
         return
     for rule in rules:
         if rule.when.kind == "profile":
-            emit_profile_rule_tips(ctx, rule, summary, build, batch, rule_thresholds(rule, overrides)[0])
+            emit_profile_rule_tips(ctx, rule, summary, build, batch, rule_thresholds(rule, overrides)[0], warned)
 
 # ── Built-in tips ────────────────────────────────────────────────────
 #

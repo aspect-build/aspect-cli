@@ -93,44 +93,47 @@ def _saturated(p: dict) -> float:
         return 0.0
     return len([v for v in series if v >= _BUSY_SHARE * capacity]) / len(series)
 
+# Bazel's execution phase marker, alone or, under Skymeld, merged with
+# analysis.
+_EXECUTION_PHASES = ["Build artifacts", "Load, analyze dependencies and build artifacts"]
+
 def _execution_ms(s: dict):
-    """The execution phase's length, from the critical path and its share
-    of it; None without them."""
-    cp = s.get("critical_path") or {}
-    share = cp.get("share_of_execution")
-    if not share or not cp.get("ms"):
-        return None
-    return int(cp["ms"] / share)
+    """The execution phase's length, from the summary's phases; None
+    without one."""
+    for p in s.get("phases") or []:
+        if p.get("name") in _EXECUTION_PHASES and p.get("ms"):
+            return p["ms"]
+    return None
+
+# The most cores or jobs a tip estimates, as a multiple of the build's: past
+# it, the build scales with whatever it gets, and a number would mislead.
+_MAX_JOBS_FACTOR = 4
 
 def _critical_path_not_dominant(_ctx, summary, _build, t):
     s = summary.to_dict()
-    cp = s.get("critical_path")
+    cp = (s.get("critical_path") or {}).get("ms")
     p = s.get("parallelism")
-    share = (cp or {}).get("share_of_execution")
     wall = s.get("wall_ms")
-    if not p or not share or not wall or share > 1 or share >= t["max_critical_path_share"]:
-        return None
     execution = _execution_ms(s)
-    if execution == None or execution < t["min_execution_ms"] or _saturated(p) < t["min_saturated_share"]:
+    if not p or not cp or not wall or not execution or execution < t["min_execution_ms"]:
         return None
-    best = wall - execution + cp["ms"]
-    if best <= 0:
+    share = cp / execution
+    if share > 1 or share >= t["max_critical_path_share"] or _saturated(p) < t["min_saturated_share"]:
         return None
 
-    # The jobs that would have run the same work in the best case: more
-    # than the build had, or more jobs would not have helped.
+    # The build's best case is its critical path; the jobs that would run
+    # the same work then: more than the build had, or more would not help.
+    best = max(wall - execution + cp, cp, 1)
     jobs = int(p["mean_actions"] * wall / best + 0.999)
     if jobs <= p["capacity"]:
         return None
     return {
-        "critical_path": duration(cp["ms"]),
+        "critical_path": duration(cp),
         "execution": duration(execution),
         "share": _pct(share),
         "busy": _pct(_saturated(p)),
-        "best": duration(best),
-        "wall": duration(wall),
         "capacity": p["capacity"],
-        "jobs": jobs,
+        "jobs": jobs if jobs <= _MAX_JOBS_FACTOR * p["capacity"] else 0,
         "remote": bool((s.get("time") or {}).get("remote_execute_ms")),
         "jobs_flag": p.get("capacity_from") == "jobs",
     }
@@ -141,8 +144,11 @@ _CRITICAL_PATH_NOT_DOMINANT = tip_rule(
     severity = TIP_SUGGESTION,
     title = "The build waited for free jobs, not for its dependencies",
     body = (
-        "At least 90% of its {{ capacity }} jobs were busy for {{ busy }} of its {{ execution }} of execution, and its critical path took {{ critical_path }} ({{ share }} of it), so with more jobs at once it could take about {{ best }} rather than {{ wall }}. " +
-        "{% if remote %}Raise `--jobs` toward {{ jobs }}.{% elif jobs_flag %}Raise `--jobs` from {{ capacity }} toward {{ jobs }}, as far as the machine's cores allow.{% else %}Run it on about {{ jobs }} cores rather than {{ capacity }}, or with remote execution.{% endif %}"
+        "At least 90% of its {{ capacity }} jobs were busy for {{ busy }} of its {{ execution }} of execution, while its critical path, the least the build could take with unlimited jobs, took {{ critical_path }} ({{ share }} of it). " +
+        "{% if remote %}Raise `--jobs`{% if jobs %} toward {{ jobs }}{% endif %}." +
+        "{% elif jobs_flag %}Raise `--jobs` from {{ capacity }}{% if jobs %} toward {{ jobs }}{% endif %}, as far as the machine's cores allow." +
+        "{% elif jobs %}Run it on about {{ jobs }} cores rather than {{ capacity }}, or with remote execution." +
+        "{% else %}Run it on more cores, or with remote execution.{% endif %}"
     ),
     thresholds = {
         # The shortest execution phase judged: a short one has little to win.
@@ -165,6 +171,14 @@ def _in_workspace(a: dict) -> bool:
     user can split: its label starts with `//`."""
     return (a.get("label") or "").startswith("//")
 
+def _asked_alone(build, held: list) -> bool:
+    """Whether the build asked for one target alone and waited on nothing
+    but that test's own run: what it was asked to do, not a bottleneck."""
+    if build.top_level_count != 1 or len(build.top_level_targets) != 1:
+        return False
+    asked = build.top_level_targets[0]
+    return not [a for a in held if a.get("mnemonic") != "TestRunner" or a.get("label") != asked]
+
 def _parallelism_bottleneck(_ctx, summary, build, t):
     s = summary.to_dict()
     p = s.get("parallelism")
@@ -173,25 +187,30 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         return None
     best = None
     for w in p.get("low_windows") or []:
-        saving = int(w["est_gain_pct"] * wall / 100)
-        if w["est_gain_pct"] < t["min_gain_pct"] or saving < t["min_saving_ms"]:
+        if w["est_gain_pct"] < t["min_gain_pct"]:
             continue
 
-        # The actions the stretch waited on: those running for most of it.
-        # A test that timed out hung; no shard of it would end sooner. A
-        # foreign build system's run is one action no target split divides.
+        # What the stretch waited on: actions running for most of it, of
+        # the main repository, splittable, and neither failed nor hung (its
+        # time is not how long it takes to pass).
+        actions = w.get("actions") or []
         held = [
             a
-            for a in w.get("actions") or []
+            for a in actions
             if _in_workspace(a) and (a.get("overlap_ms") or 0) >= t["min_overlap_share"] * w["ms"] and
-               a.get("label") not in build.timed_out_tests and a.get("mnemonic") not in t["foreign_build_mnemonics"]
+               a.get("label") not in build.failed_tests and a.get("mnemonic") not in t["unsplittable_mnemonics"]
         ]
-
-        # A build asked for nothing but what it waited on did what was asked.
-        asked = build.top_level_targets
-        if asked and build.top_level_count == len(asked) and not [x for x in asked if x not in [a.get("label") for a in held]]:
+        if not held or _asked_alone(build, held):
             continue
-        if held and (best == None or w["est_gain_pct"] > best[0]["est_gain_pct"]):
+
+        # Splitting what it names saves at most the longest of them, less
+        # the longest action beside them it does not name, which still runs.
+        unnamed = [a.get("overlap_ms") or 0 for a in actions if a not in held]
+        named = max([a.get("overlap_ms") or 0 for a in held])
+        saving = min(int(w["est_gain_pct"] * wall / 100), named - max(unnamed + [0]))
+        if saving < t["min_saving_ms"]:
+            continue
+        if best == None or saving > best[2]:
             best = (w, held[:3], saving)
     if best == None:
         return None
@@ -203,7 +222,7 @@ def _parallelism_bottleneck(_ctx, summary, build, t):
         "mean": _tenths(w["mean_actions"]),
         "capacity": p["capacity"],
         "saving": duration(saving),
-        "gain": int(w["est_gain_pct"] + 0.5),
+        "gain": _pct(saving / wall),
         "tests": [_action(a) for a in held if a.get("mnemonic") == "TestRunner"],
         "others": [_action(a) for a in held if a.get("mnemonic") != "TestRunner"],
     }
@@ -215,9 +234,9 @@ _PARALLELISM_BOTTLENECK = tip_rule(
     title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} jobs at once",
     body = (
         "From {{ start }} to {{ end }} it waited on {{ (tests + others) | join(', ') }}. " +
-        "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
+        "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, if {{ 'its' if tests | length == 1 else 'their' }} test runner supports sharding, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
         "{% if others %}Split {{ 'that target' if others | length == 1 else 'those targets' }} into smaller ones, so more can run at once. {% endif %}" +
-        "At best that saves {{ saving }}, {{ gain }}% of the build."
+        "At best that saves {{ saving }}, {{ gain }} of the build."
     ),
     thresholds = {
         # The shortest build judged.
@@ -226,16 +245,19 @@ _PARALLELISM_BOTTLENECK = tip_rule(
         # stretch at full capacity would save. The summary keeps no stretch
         # under 5%, so a lower value acts as 5.
         "min_gain_pct": 5.0,
-        # The least time that would save.
+        # The least time the split would save: the stretch's estimated gain,
+        # bounded by how long the longest named action held it past the
+        # longest one it does not name.
         "min_saving_ms": 30000,
         # The least share of the stretch an action must have run for to be
         # what it waited on, not one that started or ended inside it.
         "min_overlap_share": 0.5,
-        # The mnemonics of actions that run a foreign build system, which
-        # no split of their target divides: rules_foreign_cc's
-        # (`"Cc" + configure_name.capitalize() + "MakeRule"`, and its
-        # bootstrapped tools'). An override adds to these.
-        "foreign_build_mnemonics": [
+        # The mnemonics of actions no split of their target divides: a
+        # foreign build system's run, rules_foreign_cc's (`"Cc" +
+        # configure_name.capitalize() + "MakeRule"`, and its bootstrapped
+        # tools'), and a Rust crate's build script, rules_rust's. An
+        # override adds to these.
+        "unsplittable_mnemonics": [
             "CcConfigureMakeRule",
             "CcCmakeMakeRule",
             "CcMakeMakeRule",
@@ -246,6 +268,7 @@ _PARALLELISM_BOTTLENECK = tip_rule(
             "BootstrapGNUMake",
             "BootstrapNinjaBuild",
             "BootstrapPkgConfig",
+            "CargoBuildScriptRun",
         ],
     },
     surfaces = TASK_SCREENS,
@@ -259,7 +282,9 @@ _PARALLELISM_BOTTLENECK = tip_rule(
 _OOM_EXIT_CODE = 33
 
 def _heap_pressure(_ctx, summary, build, t):
-    if build.exit_code == _OOM_EXIT_CODE:
+    # A server that ran out of memory exits 33, or crashes before its
+    # events finish; the console's `server-crash` tip explains either.
+    if build.exit_code == _OOM_EXIT_CODE or build.exit_code == None:
         return None
     s = summary.to_dict()
     gc = s.get("gc") or {}
@@ -465,8 +490,9 @@ def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
     """The `remote-cache-misses` tip's variables for the summary `s` of a
     build with the facts `build`; None unless it missed the remote cache
     past the thresholds. `baseline()` gives the last comparable build, as
-    `struct(against, cache_hits)`, or None; it is called only for a build
-    with no hit at all, which alone is a first build against a new cache."""
+    `struct(against, cache_hits, remote_cache)`, or None; it is called only
+    for a build with no hit at all, which alone is a first build against a
+    new cache, and counts only when it used the same remote cache."""
     if t["ci_only"] and not build.on_ci:
         return None
     if not build.options.get("remote_cache") and not build.options.get("remote_executor"):
@@ -481,7 +507,7 @@ def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
         return None
     if hits == 0:
         found = baseline()
-        if found == None or found.cache_hits != 0:
+        if found == None or found.cache_hits != 0 or found.remote_cache != build.options.get("remote_cache"):
             return None
         return {
             "empty": True,
@@ -499,15 +525,31 @@ def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
         "strict_env": version != None and version[0] < 9 and build.options.get("incompatible_strict_action_env") == None,
     }
 
+def flag_value(flags: list, name: str, command: str):
+    """The last value `flags` (a history record's build's, the rc rendered
+    as `--default_override=<n>:<section>=<flag>`) give `--<name>` for
+    `command`, from its own rc section, `build`'s or `common`'s; None when
+    they give none."""
+    value = None
+    for f in flags or []:
+        if f.startswith("--default_override="):
+            section, _, f = f.partition(":")[2].partition("=")
+            if section not in ("common", "build", command):
+                continue
+        if f.startswith("--" + name + "="):
+            value = f.partition("=")[2]
+    return value
+
 def _last_like(ctx):
     """The last comparable build in the task history: how a tip names it,
-    and the actions its profile counted as cache hits."""
+    the actions its profile counted as cache hits, and its remote cache."""
     found = profile_compare.against_baseline(ctx.std.history)
     if found == None:
         return None
     return struct(
         against = profile_compare.reference(found.record, found.commit),
         cache_hits = (found.baseline.get("classified") or {}).get("cache_hit"),
+        remote_cache = flag_value(found.build.get("flags"), "remote_cache", found.build.get("command") or ""),
     )
 
 def _remote_cache_misses(ctx, summary, build, t):

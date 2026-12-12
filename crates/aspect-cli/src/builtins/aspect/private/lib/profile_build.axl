@@ -21,7 +21,7 @@ source.
                      None when they leave it to Bazel's default.
   `heap_max_mb`      the server's `-Xmx` from its startup options, None
                      when they set none.
-  `heap_peak_mb`     the heap's tenured space at its peak after garbage
+  `heap_peak_mb`     the tenured space's peak after garbage
                      collection, in MiB (`BuildMetrics.memory_metrics`'s
                      `peak_post_gc_tenured_space_heap_size`, what `-Xmx`
                      bounds; its `peak_post_gc_heap_size` counts memory
@@ -31,9 +31,10 @@ source.
   `top_level_targets`  the targets the build was asked for
                      (`TargetConfigured`, without an aspect), the first
                      `MAX_TOP_LEVEL`; `top_level_count` counts them all.
-  `timed_out_tests`  the labels of the tests a run of which timed out
-                     (`TestResult.status` `TIMEOUT`): a hang, not a test
-                     too long to run whole.
+  `failed_tests`     the labels of the tests a run of which failed or timed
+                     out (`TestResult.status` `FAILED` or `TIMEOUT`): its
+                     time is a failure's or a hang's, not how long it takes
+                     to pass.
   `on_ci`            whether the build runs on CI.
 """
 
@@ -51,7 +52,7 @@ def new(on_ci: bool = False) -> dict:
         "startup_options": [],
         "heap_peak_mb": None,
         "runner_counts": {},
-        "timed_out_tests": {},
+        "failed_tests": {},
         "top_level": {},
         "top_level_count": 0,
         "on_ci": on_ci,
@@ -142,8 +143,8 @@ def on_event(state: dict, event) -> None:
             if len(state["top_level"]) < MAX_TOP_LEVEL:
                 state["top_level"][label] = True
     elif kind == "test_result":
-        if str(bes_get(event.payload, "status", "") or "").upper() == "TIMEOUT":
-            state["timed_out_tests"][bes_get(event.id, "label", "") or ""] = True
+        if str(bes_get(event.payload, "status", "") or "").upper() in ("FAILED", "TIMEOUT"):
+            state["failed_tests"][bes_get(event.id, "label", "") or ""] = True
     elif kind == "build_finished":
         exit_code = bes_get(event.payload, "exit_code")
         if exit_code != None:
@@ -160,7 +161,7 @@ def facts(state: dict) -> struct:
         heap_max_mb = heap_max_mb(state["startup_options"]),
         heap_peak_mb = state["heap_peak_mb"],
         runner_counts = dict(state["runner_counts"]),
-        timed_out_tests = sorted(state["timed_out_tests"].keys()),
+        failed_tests = sorted(state["failed_tests"].keys()),
         top_level_targets = list(state["top_level"].keys()),
         top_level_count = state["top_level_count"],
         on_ci = state["on_ci"],

@@ -241,9 +241,11 @@ def against_baseline(history) -> struct | None:
     run of the same task (as typed) in the same Bazel workspace that ended
     `ok` and has a build of the same command and patterns (`baseline`), as
     `history` (`ctx.std.history`) keeps both: `struct(delta, record,
-    baseline, commit)`, `delta` from `compare` (this build less the
-    earlier), `record` the earlier run's, `baseline` its build's profile
-    and `commit` this run's. None when this run keeps no
+    build, baseline, commit)`, `delta` from `compare` (this build less the
+    earlier), `record` the earlier run's, `build` its build, `baseline`
+    that build's profile and `commit` this run's. Of runs that started at
+    once, the one whose folder sorts last is the newest. None when this
+    run keeps no
     record, its build failed or kept no profile, or no earlier run has one
     to compare."""
     entry = history.entry()
@@ -252,8 +254,9 @@ def against_baseline(history) -> struct | None:
     if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
         return None
     build = builds[-1]
+    runs = history.list(tasks = [task_name(record)], outcome = "ok", limit = LOOKBACK_RUNS)
     found = baseline(
-        history.list(tasks = [task_name(record)], outcome = "ok", limit = LOOKBACK_RUNS),
+        sorted(runs, key = lambda r: (r.get("started") or "", r.get("dir") or ""), reverse = True),
         build.get("command") or "",
         build.get("patterns") or [],
         exclude = record.get("dir") or "",
@@ -265,6 +268,7 @@ def against_baseline(history) -> struct | None:
     return struct(
         delta = compare(found[1]["profile"], build["profile"]),
         record = found[0],
+        build = found[1],
         baseline = found[1]["profile"],
         commit = (record.get("git") or {}).get("commit") or "",
     )

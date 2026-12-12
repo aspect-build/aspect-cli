@@ -26,7 +26,8 @@
 //! * A profile tip rule (`on_profile`) reaches the terminal after the recap,
 //!   once a repository opens its size gate in `TipsTrait.thresholds`; it is
 //!   quiet on the small fixture as shipped, and `--tips:silence=<id>`
-//!   silences it. A CI-only rule fires on CI (`CI` set) and not off it.
+//!   silences it. A CI-only rule fires on CI (`CI` set) and not off it. A
+//!   rule's check returning a key its template hides is a warning, once.
 //! * With an OTLP exporter, the summary becomes a `critical_path` span with a
 //!   `step` per step and the profile metrics, seen through the console
 //!   exporters beside it; `--telemetry:profile=off` turns them off.
@@ -915,5 +916,46 @@ fn a_ci_only_profile_tip_fires_on_ci_alone() {
     assert!(
         stderr.lines().any(|l| l == HEAD),
         "on CI: the tip:\n{stderr}"
+    );
+}
+
+/// A `config.axl` with a profile tip rule whose check returns `count`,
+/// which the template's own `count` hides, for each of two attempts: basil
+/// evicts the cache once, so the build retries.
+const HIDING_RULE_CONFIG: &str = r#"
+load("@aspect//tips.axl", "TipsTrait", "on_profile", "tip_rule")
+load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=cache_evicted_once")
+    ctx.traits[TipsTrait].rules.append(tip_rule(
+        id = "hiding",
+        when = on_profile(lambda _ctx, _summary, _build, _t: {"count": 7, "what": "it"}, failed_builds = True),
+        severity = "note",
+        title = "{{ what }}",
+        body = "",
+    ))
+"#;
+
+#[test]
+fn a_check_key_the_template_hides_is_a_warning_once_per_task() {
+    let dir = workspace();
+    std::fs::write(dir.path().join(".aspect/config.axl"), HIDING_RULE_CONFIG).unwrap();
+    let out = aspect(dir.path(), &["build", "//...", "--bazel-flag=--jobs=4"])
+        .env("BASIL_EVICTED_ONCE", dir.path().join("evicted"))
+        .output()
+        .expect("running aspect");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the retry passes:\n{stderr}");
+    assert!(dir.path().join("evicted").exists(), "two attempts");
+    let warning = "tip rule \"hiding\": its check returns count, which the template's own variable of that name hides; rename it";
+    assert_eq!(
+        stderr.matches(warning).count(),
+        1,
+        "the warning, once for both attempts:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("TIP[hiding]"),
+        "the tip still shows:\n{stderr}"
     );
 }

@@ -127,7 +127,7 @@ def _profile_insights_impl(ctx: FeatureContext):
                 warn(task_ctx.std, problem)
         builds[0] += 1
         overrides = tips.thresholds if type(tips.thresholds) == "dict" else {}
-        emit_profile_tips(task_ctx, rules, summary, facts, overrides, batch = "profile:%d" % builds[0])
+        emit_profile_tips(task_ctx, rules, summary, facts, overrides, batch = "profile:%d" % builds[0], warned = warned)
 
     def _pre(task_ctx):
         if task_ctx.task.kind not in _TASKS:

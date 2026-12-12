@@ -8,7 +8,7 @@ Run with:
 """
 
 load("@aspect//bazel/console_tips.axl", "CONSOLE_TIP_RULES")
-load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "remote_cache_misses", "slower_than_usual")
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES", "flag_value", "remote_cache_misses", "slower_than_usual")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST")
 load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/tips.axl", "all_tip_rules", "emit_profile_rule_tips", "rule_thresholds", "tips")
@@ -150,11 +150,11 @@ def _eq(label, got, want):
     if got != want:
         fail("%s: got %r, want %r" % (label, got, want))
 
-def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, timed_out = [], asked = [], asked_count = None):
+def _facts(exit_code = 0, on_ci = False, options = {}, startup_options = [], heap_peak_mb = None, runner_counts = {}, failed = [], asked = [], asked_count = None):
     """A build's facts as `profile_build` gives them, `asked` its top-level
     targets, of `asked_count` in all (by default, those)."""
     state = profile_build.new(on_ci = on_ci)
-    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), timed_out_tests = {label: True for label in timed_out}, top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
+    state.update(exit_code = exit_code, options = dict(options), startup_options = list(startup_options), heap_peak_mb = heap_peak_mb, runner_counts = dict(runner_counts), failed_tests = {label: True for label in failed}, top_level = {label: True for label in asked}, top_level_count = asked_count if asked_count != None else len(asked))
     return profile_build.facts(state)
 
 def _fired(ctx, id: str, d: dict, build = None) -> list:
@@ -200,28 +200,43 @@ def _par(capacity, busy, points = 60, mean = None, capacity_from = "host_cores",
     return {"capacity": capacity, "capacity_from": capacity_from, "mean_actions": mean if mean != None else (capacity * busy + points - busy) / points, "series": series, "low_windows": windows}
 
 def _test_critical_path_not_dominant(ctx):
-    cp = lambda ms, share, busy = 40, **kw: {"wall_ms": 61000, "critical_path": {"ms": ms, "share_of_execution": share}, "parallelism": _par(8, busy, mean = 6.0, **kw)}
-    got = _edges(ctx, "critical-path-not-dominant", cp(44400, 0.74), [cp(44399, 0.74), cp(45000, 0.75), cp(44400, 0.74, busy = 29)])
-    _eq("its text: the cores from the mean", got, [(
+    phases = lambda execution: [{"name": "Launch Blaze", "ms": 100}, {"name": "Build artifacts", "ms": execution}]
+    cp = lambda ms, execution = 60000, busy = 40, **kw: {"wall_ms": 61000, "phases": phases(execution), "critical_path": {"ms": ms, "share_of_execution": 0.5}, "parallelism": _par(8, busy, mean = 6.5, **kw)}
+    got = _edges(ctx, "critical-path-not-dominant", cp(44999), [cp(44999, execution = 59999), cp(45000), cp(44999, busy = 29)])
+    _eq("its text: execution from the phases, the cores from the mean", got, [(
         "The build waited for free jobs, not for its dependencies",
-        "At least 90% of its 8 jobs were busy for 67% of its 1m00s of execution, and its critical path took 44.4s (74% of it), so with more jobs at once it could take about 45.4s rather than 1m01s. Run it on about 9 cores rather than 8, or with remote execution.",
+        "At least 90% of its 8 jobs were busy for 67% of its 1m00s of execution, while its critical path, the least the build could take with unlimited jobs, took 44.9s (75% of it). Run it on about 9 cores rather than 8, or with remote execution.",
     )])
-    _eq("half the samples saturated: fires", len(_fired(ctx, "critical-path-not-dominant", cp(44400, 0.74, busy = 30))), 1)
-    _eq("a critical path of 0 ms: silent", _fired(ctx, "critical-path-not-dominant", cp(0, 0.74)), [])
-    _eq("no more jobs would help: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(44400, 0.74), parallelism = _par(8, 40, mean = 3.0))), [])
-    remote = dict(cp(44400, 0.74), time = {"remote_execute_ms": 5}, parallelism = _par(200, 40, mean = 190.0, capacity_from = "jobs"))
-    _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 256."), True)
-    jobs = dict(cp(44400, 0.74), parallelism = _par(4, 40, mean = 4.0, capacity_from = "jobs"))
+    _eq("half the samples saturated: fires", len(_fired(ctx, "critical-path-not-dominant", cp(44000, busy = 30))), 1)
+    _eq("a critical path of 0 ms: no estimate to give", _fired(ctx, "critical-path-not-dominant", cp(0)), [])
+    _eq("no execution phase: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(40000), phases = [])), [])
+    _eq("an execution phase past the build's time: the best case is still the critical path", _fired(ctx, "critical-path-not-dominant", cp(50000, execution = 70000)), [])
+    _eq("no more jobs would help: silent", _fired(ctx, "critical-path-not-dominant", dict(cp(44000), parallelism = _par(8, 40, mean = 3.0))), [])
+    remote = dict(cp(44000), time = {"remote_execute_ms": 5}, parallelism = _par(200, 40, mean = 190.0, capacity_from = "jobs"))
+    _eq("remote: --jobs", _fired(ctx, "critical-path-not-dominant", remote)[0][1].endswith("Raise `--jobs` toward 258."), True)
+    jobs = dict(cp(44000), parallelism = _par(4, 40, mean = 4.0, capacity_from = "jobs"))
     _eq("a --jobs of the user's", _fired(ctx, "critical-path-not-dominant", jobs)[0][1].endswith("Raise `--jobs` from 4 toward 6, as far as the machine's cores allow."), True)
+
+    # A real `--jobs=auto` build of independent actions on 16 cores.
+    satauto = {
+        "wall_ms": 72613,
+        "phases": [{"name": "Launch Blaze", "ms": 21}, {"name": "Initialize command", "ms": 207}, {"name": "Evaluate target patterns", "ms": 142}, {"name": "Load, analyze dependencies and build artifacts", "ms": 72240}, {"name": "Complete build", "ms": 4}],
+        "critical_path": {"ms": 1099, "share_of_execution": 0.015},
+        "parallelism": _par(16, 59, mean = 15.909),
+    }
+    _eq("a build that scales with any cores: no number past 4 times its own", _fired(ctx, "critical-path-not-dominant", satauto), [(
+        "The build waited for free jobs, not for its dependencies",
+        "At least 90% of its 16 jobs were busy for 98% of its 1m12s of execution, while its critical path, the least the build could take with unlimited jobs, took 1.0s (2% of it). Run it on more cores, or with remote execution.",
+    )])
 
 def _test_parallelism_bottleneck(ctx):
     edge = {"mnemonic": "Genrule", "label": "//gen:edge", "ms": 30000, "overlap_ms": 1000}
-    window = lambda gain, label = "//a:t", mnemonic = "TestRunner", overlap = 15000: {"start_ms": 74000, "ms": 30000, "mean_actions": 1.0, "est_gain_pct": gain, "actions": [
-        {"mnemonic": "GoStdlib", "label": "@@rules_go+//:stdlib", "ms": 29000, "overlap_ms": 29000},
+    window = lambda gain, label = "//a:t", mnemonic = "TestRunner", overlap = 32000, ms = 32000: {"start_ms": 74000, "ms": ms, "mean_actions": 1.0, "est_gain_pct": gain, "actions": [
+        {"mnemonic": "GoStdlib", "label": "@@rules_go+//:stdlib", "ms": 29000, "overlap_ms": 0},
         {"mnemonic": mnemonic, "label": label, "ms": 29000, "overlap_ms": overlap},
         edge,
     ]}
-    run = lambda wall = 100000, gain = 30.0, remote = 0, w = None: {
+    run = lambda wall = 100000, gain = 31.0, remote = 0, w = None: {
         "wall_ms": wall,
         "critical_path": {"ms": 99000, "share_of_execution": 0.99},
         "time": {"remote_execute_ms": remote},
@@ -232,30 +247,37 @@ def _test_parallelism_bottleneck(ctx):
         run(gain = 29.99),
         run(wall = 1000000, gain = 4.99),
         run(remote = 5),
-        run(w = window(30.0, label = "@@rules_x+//:t")),
-        run(w = window(30.0, overlap = 14999)),
+        run(w = window(31.0, label = "@@rules_x+//:t")),
+        run(w = window(31.0, overlap = 15999)),
+        run(w = window(31.0, overlap = 20000)),
+        run(w = dict(window(31.0), actions = window(31.0)["actions"] + [{"mnemonic": "Javac", "label": "@@x//:y", "ms": 9000, "overlap_ms": 2001}])),
     ])
-    _eq("its text: a test on the critical path, the build's end, never an edge action", got, [(
-        "For 30.0s the build ran 1.0 of 8 jobs at once",
-        "From 1m14s to 1m40s it waited on TestRunner //a:t (29.0s). Shard that test with `shard_count`, or split it into smaller tests. At best that saves 30.0s, 30% of the build.",
+    _eq("its text: the saving bounded by the longest action beside it", got, [(
+        "For 32.0s the build ran 1.0 of 8 jobs at once",
+        "From 1m14s to 1m40s it waited on TestRunner //a:t (29.0s). Shard that test with `shard_count`, if its test runner supports sharding, or split it into smaller tests. At best that saves 31.0s, 31% of the build.",
     )])
-    _eq("a test that timed out: a hang, nothing to shard", _fired(ctx, "parallelism-bottleneck", run(), _facts(exit_code = 3, timed_out = ["//a:t"])), [])
-    _eq("asked for that test alone: silent", _fired(ctx, "parallelism-bottleneck", run(), _facts(exit_code = 3, asked = ["//a:t"])), [])
-    _eq("more asked for than the facts keep: named", len(_fired(ctx, "parallelism-bottleneck", run(), _facts(exit_code = 3, asked = ["//a:t"], asked_count = 1001))), 1)
-    _eq("that test among others asked for: named", len(_fired(ctx, "parallelism-bottleneck", run(), _facts(exit_code = 3, asked = ["//a:t", "//b:u"]))), 1)
-    foreign = window(30.0, label = "//third_party:bash", mnemonic = "CcConfigureMakeRule")
+    beside = dict(window(60.0), actions = window(60.0)["actions"] + [{"mnemonic": "TestRunner", "label": "//b:other", "ms": 15000, "overlap_ms": 15000}])
+    _eq("a test as long beside it, unnamed, still runs: silent", _fired(ctx, "parallelism-bottleneck", run(w = beside)), [])
+    _eq("a test that failed or timed out: its time is not a pass's", _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(exit_code = 3, failed = ["//a:t"])), [])
+    _eq("one test asked for alone, and its run all it waited on: silent", _fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(asked = ["//a:t"])), [])
+    _eq("that test among others asked for: named", len(_fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(asked = ["//a:t", "//b:u"]))), 1)
+    _eq("more asked for than the facts keep: named", len(_fired(ctx, "parallelism-bottleneck", run(gain = 40.0), _facts(asked = ["//a:t"], asked_count = 1001))), 1)
+    lone = window(40.0, label = "//crates/x:x", mnemonic = "Rustc")
+    _eq("one target built alone, its compile waited on: named", len(_fired(ctx, "parallelism-bottleneck", run(w = lone), _facts(asked = ["//crates/x:x"]))), 1)
+    foreign = window(40.0, label = "//third_party:bash", mnemonic = "CcConfigureMakeRule")
     _eq("a foreign build alone: silent", _fired(ctx, "parallelism-bottleneck", run(w = foreign)), [])
-    mixed = dict(foreign, actions = foreign["actions"] + [{"mnemonic": "Javac", "label": "//j:lib", "ms": 20000, "overlap_ms": 20000}])
-    _eq("beside another action: only that one named", _fired(ctx, "parallelism-bottleneck", run(w = mixed))[0][1].startswith("From 1m14s to 1m40s it waited on Javac //j:lib (20.0s). Split that target"), True)
+    _eq("a build script alone: silent", _fired(ctx, "parallelism-bottleneck", run(w = window(40.0, label = "//crates/ts:build_rs", mnemonic = "CargoBuildScriptRun"))), [])
+    mixed = dict(foreign, ms = 60000, actions = [{"mnemonic": "Javac", "label": "//j:lib", "ms": 60000, "overlap_ms": 60000}, dict(foreign["actions"][1], overlap_ms = 30000)])
+    _eq("beside another action: only that one named, saving what it leaves", _fired(ctx, "parallelism-bottleneck", run(w = mixed))[0][1], "From 1m14s to 1m40s it waited on Javac //j:lib (1m00s). Split that target into smaller ones, so more can run at once. At best that saves 30.0s, 30% of the build.")
     rule = _RULES["parallelism-bottleneck"]
-    mine = window(30.0, label = "//tools:big", mnemonic = "MyForeignBuild")
-    t, _ = rule_thresholds(rule, {rule.id: {"foreign_build_mnemonics": ["MyForeignBuild"]}})
-    _eq("a repository's own foreign mnemonic joins the list", ("CcCmakeMakeRule" in t["foreign_build_mnemonics"], "MyForeignBuild" in t["foreign_build_mnemonics"]), (True, True))
+    mine = window(40.0, label = "//tools:big", mnemonic = "MyForeignBuild")
+    t, _ = rule_thresholds(rule, {rule.id: {"unsplittable_mnemonics": ["MyForeignBuild"]}})
+    _eq("a repository's own mnemonic joins the list", ("CcCmakeMakeRule" in t["unsplittable_mnemonics"], "MyForeignBuild" in t["unsplittable_mnemonics"]), (True, True))
     tips._reset_for_test(ctx)
     emit_profile_rule_tips(ctx, rule, bazel.profile.Summary.from_dict(dict(run(w = mine), complete = True)), _facts(), "1", t)
     _eq("and is left out", tips._inspect_for_test(ctx), [])
-    other = _fired(ctx, "parallelism-bottleneck", run(w = window(30.0, label = "//:slow", mnemonic = "Genrule")))
-    _eq("anything else: split the target", other[0][1], "From 1m14s to 1m40s it waited on Genrule //:slow (29.0s). Split that target into smaller ones, so more can run at once. At best that saves 30.0s, 30% of the build.")
+    other = _fired(ctx, "parallelism-bottleneck", run(w = window(40.0, label = "//:slow", mnemonic = "Genrule")))
+    _eq("anything else: split the target", other[0][1], "From 1m14s to 1m40s it waited on Genrule //:slow (29.0s). Split that target into smaller ones, so more can run at once. At best that saves 31.0s, 31% of the build.")
 
 def _test_both_tips_on_their_own_conditions(ctx):
     """A build that waited for jobs, then for one long test, gets both
@@ -275,6 +297,7 @@ def _test_heap_pressure(ctx):
     full = lambda peak: _facts(startup_options = ["--host_jvm_args=-Xmx1g"], heap_peak_mb = peak)
     _eq("a heap near -Xmx", _fired(ctx, "heap-pressure", gc(0, 0), full(870.4))[0][0], "Bazel's heap peaked at 870 MiB of 1.0 GiB")
     _eq("out of memory: the console's server-crash tip says it", _fired(ctx, "heap-pressure", gc(0.5, 50000), _facts(exit_code = 33)), [])
+    _eq("events without BuildFinished, a server that crashed: the same", _fired(ctx, "heap-pressure", gc(0.5, 50000), profile_build.facts(profile_build.new())), [])
     _eq("a heap under its share", _fired(ctx, "heap-pressure", gc(0, 0), full(870.3)), [])
     _eq("no -Xmx set: no share to judge", _fired(ctx, "heap-pressure", gc(0, 0), _facts(heap_peak_mb = 99999.0)), [])
 
@@ -335,10 +358,13 @@ def _test_remote_cache_misses(ctx):
     _eq("set either way: not suggested", "incompatible_strict_action_env" in _fired(ctx, "remote-cache-misses", s, ci(1, 199, options = {"remote_cache": "x", "incompatible_strict_action_env": "false"}))[0][1], False)
 
     t = _RULES["remote-cache-misses"].thresholds
-    last = lambda hits: lambda: struct(against = "3f2a1c9", cache_hits = hits)
+    last = lambda hits, cache = "grpcs://cache": lambda: struct(against = "3f2a1c9", cache_hits = hits, remote_cache = cache)
     cold = ci(0, 200, options = {"remote_cache": "grpcs://cache", "remote_upload_local_results": "false"})
     _eq("no hit, nor on the last build like it: nothing is stored", remote_cache_misses(s, cold, t, last(0)), {"empty": True, "actions": "200", "against": "3f2a1c9", "uploads_off": True})
     _eq("no hit, the last one hit: a cold cache", remote_cache_misses(s, cold, t, last(12)), None)
+    _eq("no hit, the last one on another cache: nothing to say of this one", remote_cache_misses(s, cold, t, last(0, cache = "grpcs://other")), None)
+    flags = ["--default_override=0:common=--remote_cache=grpcs://a", "--default_override=1:test=--remote_cache=grpcs://t", "--default_override=2:query=--remote_cache=grpcs://q", "--jobs=4"]
+    _eq("a record's remote cache, from its rc for its command", (flag_value(flags, "remote_cache", "build"), flag_value(flags, "remote_cache", "test"), flag_value(flags + ["--remote_cache=grpcs://typed"], "remote_cache", "build")), ("grpcs://a", "grpcs://t", "grpcs://typed"))
     _eq("no hit, no build before it: a first build", remote_cache_misses(s, cold, t, lambda: None), None)
     _eq("no hit in this task's own history: silent", _fired(ctx, "remote-cache-misses", s, cold), [])
 
@@ -415,7 +441,7 @@ _UNGATED = {
     "bazel_8_9_remote_cache": ["unusual-phase"],
     "bazel_8_9_slim": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_9_3_disk_cache": ["unusual-phase"],
-    "bazel_9_3_labels": ["unusual-phase"],
+    "bazel_9_3_labels": ["critical-path-not-dominant", "unusual-phase"],
     "bazel_9_3_nolabels": ["critical-path-not-dominant"],
     "bazel_9_3_remote_cache": ["unusual-phase"],
     "bazel_9_3_slim": ["critical-path-not-dominant", "unusual-phase"],

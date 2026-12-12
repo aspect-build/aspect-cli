@@ -16,8 +16,7 @@ Where it differs from a live build:
 
 - each rule keeps its own thresholds: no `config.axl`'s
   `TipsTrait.thresholds` applies;
-- a profile without events has no exit code, so only `heap-pressure`, which
-  runs for a failed build too, is checked for it;
+- a profile without events has no exit code, so no rule runs for it;
 - `slower-than-usual`, and `remote-cache-misses` for a build with no cache
   hit, compare a build with earlier ones in its task's history, which this
   task's is not: the first is left out, the second stays quiet.

@@ -1342,7 +1342,7 @@ def _test_profile_rules(ctx):
     _eq("emit_profile_tips: the profile rules, overrides applied", [t["title"] for t in tips._inspect_for_test(ctx)], ["1000"])
     _reset(ctx)
 
-def _test_profile_rule_checks(_ctx):
+def _test_profile_rule_checks(ctx):
     """Duplicate built-in ids fail; a check's key a template variable hides
     is named."""
     a = tip_rule(id = "a", when = on_console_line("x"), severity = TIP_INFO, title = "one", body = "")
@@ -1352,6 +1352,13 @@ def _test_profile_rule_checks(_ctx):
     r = tip_rule(id = "r", when = on_profile(lambda _c, _s, _b, _t: None), severity = TIP_INFO, title = "t", body = "", aggregate = {"n": agg.count()})
     _eq("hidden keys", shadowed_keys(r, [{"count": 1, "ok": 2}, {"line": "x", "n": 3}]), ["count", "line", "n"])
     _eq("none hidden", shadowed_keys(r, [{"ok": 1}]), [])
+    _reset(ctx)
+    hiding = tip_rule(id = "hiding", when = on_profile(lambda _c, _s, _b, _t: {"count": 9, "ok": 1}), severity = TIP_INFO, title = "{{ ok }}", body = "")
+    warned = {}
+    emit_profile_rule_tips(ctx, hiding, _summary(), _facts(), "1", {}, warned)
+    emit_profile_rule_tips(ctx, hiding, _summary(), _facts(), "2", {}, warned)
+    _eq("warned once per task, however many builds", list(warned.keys()), ["tip rule \"hiding\": its check returns count, which the template's own variable of that name hides; rename it"])
+    _reset(ctx)
 
 def _test_profile_rule_thresholds(_ctx):
     """Overrides replace a rule's thresholds by name; a wrong one is a
@@ -1404,9 +1411,10 @@ def _test_profile_build_facts(_ctx):
         profile_build.on_event(state, struct(kind = "target_configured", id = struct(label = label, aspect = aspect), payload = struct()))
     profile_build.on_event(state, timeout)
     profile_build.on_event(state, passed)
+    profile_build.on_event(state, struct(kind = "test_result", id = struct(label = "//t:bad"), payload = struct(status = "FAILED")))
     profile_build.on_event(state, ev("build_finished", exit_code = struct(code = 3)))
     got = profile_build.facts(state)
-    _eq("tests that timed out", got.timed_out_tests, ["//t:hang"])
+    _eq("tests that failed or timed out", got.failed_tests, ["//t:bad", "//t:hang"])
     _eq("the targets asked for, not an aspect's", (got.top_level_targets, got.top_level_count), (["//t:hang", "//t:ok"], 2))
     _eq("the facts", (got.exit_code, got.command, got.options, got.remote_download_outputs, got.heap_max_mb, got.heap_peak_mb, got.runner_counts, got.on_ci), (
         3,
