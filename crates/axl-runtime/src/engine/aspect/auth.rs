@@ -2972,12 +2972,11 @@ const SECRET_NOT_FOUND: &str = ": 404 Not Found";
 /// (traced); callers fall through to the "not authenticated" path rather than
 /// surface either. One still running at `deadline` is killed, and that is an
 /// error naming what was left of the deadline when the read started, as is a
-/// read that starts after it, output that has not ended by then, or
-/// [`EXITED_GRACE`] after an agent that exited just before it (a process the
-/// agent left running holds it open), and a value that is not UTF-8. Its stdout and
-/// stderr are read on threads as it runs ([`read_to_end_on_thread`]), so
-/// neither a long value nor a long log (its debug output, say) can fill a pipe
-/// and stall it.
+/// read that would start after it, output that has not ended by then
+/// ([`exited_output`]; a process the agent left running holds it open), and a
+/// value that is not UTF-8. Its stdout and stderr are read on threads as it
+/// runs ([`read_to_end_on_thread`]), so neither a long value nor a long log
+/// (its debug output, say) can fill a pipe and stall it.
 fn buildkite_secret(
     agent: &std::ffi::OsStr,
     var: &str,

@@ -116,10 +116,12 @@ fn associated(name: &str, header: &[u8]) -> Vec<u8> {
     [name.as_bytes(), b"\0", header].concat()
 }
 
-/// When the file `bytes` says its token expires, in Unix seconds, from its
-/// header alone; `None` for one with no expiry or no header.
-fn expiry(bytes: &[u8]) -> Option<u64> {
-    let header: [u8; HEADER] = bytes.get(..HEADER)?.try_into().ok()?;
+/// When the key's file at `path` says its token expires, in Unix seconds,
+/// read from its header alone; `None` for one with no expiry or no header.
+fn expiry(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut header = [0u8; HEADER];
+    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
     Some(u64::from_be_bytes(header)).filter(|&expires| expires != 0)
 }
 
@@ -373,10 +375,7 @@ fn prune(dir: &Path, written: &Path) {
         }
         let expired = || {
             name.ends_with(&format!(".{EXTENSION}"))
-                && fs::read(entry.path())
-                    .ok()
-                    .and_then(|bytes| expiry(&bytes))
-                    .is_some_and(|expires| expires <= now)
+                && expiry(&entry.path()).is_some_and(|expires| expires <= now)
         };
         let stale = entry
             .metadata()
