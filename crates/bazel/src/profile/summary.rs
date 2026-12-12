@@ -100,6 +100,10 @@ pub struct Options {
     /// The build's `--jobs`, the parallelism capacity; the host's cores when
     /// unknown.
     pub jobs: Option<Jobs>,
+    /// The cores of the host that ran the build, for
+    /// [`Parallelism::host_cores`]: [`this_host_cores`] for a build of this
+    /// host's; None leaves them out.
+    pub host_cores: Option<u32>,
     /// When to stop reading and summarize what was read
     /// ([`Summary::cut`]); None reads to the end.
     pub deadline: Option<Duration>,
@@ -114,6 +118,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             jobs: None,
+            host_cores: None,
             deadline: Some(DEADLINE),
             max_bytes: MAX_BYTES,
             secrets: vec![],
@@ -355,6 +360,14 @@ pub struct Parallelism {
     /// the user chose, or `host_cores`, the host's (`--jobs=auto`,
     /// `HOST_CPUS`, or no `--jobs` the CLI could read).
     pub capacity_from: String,
+    /// The cores of the host that ran the build, when the reader knows them
+    /// ([`Options::host_cores`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_cores: Option<u32>,
+    /// The execution phase the counter is read over: from `Build artifacts`
+    /// to the next marker, or under Skymeld from the first action to
+    /// `Complete build`.
+    pub execution_ms: u64,
     /// The mean of the `action count` counter over the execution phase.
     pub mean_actions: f64,
     /// [`mean_actions`](Self::mean_actions) / capacity.
@@ -501,6 +514,11 @@ impl Jobs {
             from_host: false,
         }
     }
+}
+
+/// This host's cores, as Bazel counts them for `HOST_CPUS`.
+pub fn this_host_cores() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
 }
 
 /// The actions a `--jobs` value lets Bazel run at once: a count, or
@@ -1148,6 +1166,7 @@ fn peak(slot: &mut Option<f64>, v: f64) {
 /// the rows that come last.
 struct Summarizer {
     jobs: Option<Jobs>,
+    host_cores: Option<u32>,
     /// [`Options::secrets`].
     secrets: Vec<String>,
     deadline: Option<Instant>,
@@ -1264,6 +1283,7 @@ impl Summarizer {
     fn new(options: &Options) -> Self {
         Self {
             jobs: options.jobs,
+            host_cores: options.host_cores,
             secrets: options.secrets.clone(),
             deadline: options.deadline.map(|d| Instant::now() + d),
             cut: None,
@@ -2046,6 +2066,8 @@ impl Summarizer {
         Some(Parallelism {
             capacity,
             capacity_from: capacity_from.into(),
+            host_cores: self.host_cores,
+            execution_ms: ms(end - start),
             mean_actions: round3(mean),
             utilization: round3(mean / capacity as f64),
             low_windows,

@@ -340,6 +340,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 7890,
     "mean_actions": 2.454,
     "utilization": 0.613,
     "low_windows": [],

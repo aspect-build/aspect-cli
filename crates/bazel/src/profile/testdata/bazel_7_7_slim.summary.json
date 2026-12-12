@@ -294,6 +294,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 9861,
     "mean_actions": 2.939,
     "utilization": 0.735,
     "low_windows": [],

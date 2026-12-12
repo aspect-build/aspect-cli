@@ -185,6 +185,7 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
         };
         let options = summary::Options {
             jobs,
+            host_cores: Some(summary::this_host_cores()),
             ..summary::Options::default()
         };
         let summary = summary::read(std::path::Path::new(path), &options)?;

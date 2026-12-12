@@ -1024,3 +1024,29 @@ fn an_action_left_out_of_the_index_may_have_started_early() {
         .unwrap();
     assert_eq!(a.alone_ms, None, "{p:?}");
 }
+
+/// The execution phase the busy jobs are measured over: from `Build
+/// artifacts`, or under Skymeld, where analysis and execution share one
+/// phase, from the first action.
+#[test]
+fn the_execution_phase_starts_at_its_marker_or_under_skymeld_its_first_action() {
+    for (phase, from) in [(EXECUTION_PHASE, 2_000_000), (SKYMELD_PHASE, 5_000_000)] {
+        let mut events = vec![
+            json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+            marker("Initialize command", 0),
+            marker(phase, 2_000_000),
+            marker(COMPLETE_PHASE, 20_000_000),
+            finishing(20_000_000),
+            action("Genrule a", "Genrule", 5_000_000, 1_000_000, 9),
+        ];
+        for i in 0..100 {
+            events.push(counter(i * 200_000, 1.0));
+        }
+        let p = summary_of(events).parallelism.unwrap();
+        assert_eq!(
+            (p.execution_ms, p.host_cores),
+            (ms(20_000_000 - from), None),
+            "{phase}"
+        );
+    }
+}
