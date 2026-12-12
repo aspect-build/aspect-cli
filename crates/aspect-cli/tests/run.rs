@@ -1366,7 +1366,7 @@ fn run_stops_a_runset_whose_command_cannot_start() {
     let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
     assert_eq!(status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("db: `tools/bad.sh` could not start (check its `#!` line): "),
+        stderr.contains("db: `tools/bad.sh` could not start: "),
         "{stderr}"
     );
     assert!(!stderr.contains("Traceback"), "{stderr}");
@@ -1440,4 +1440,44 @@ fn run_watch_holds_a_member_released_during_a_failed_rebuild() {
     assert!(names(&ran).contains(&"t"), "{ran:#?}");
     let (status, stderr, _ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// Under `--watch`, a command that cannot start is reported, the session
+/// goes on, and the error says what waits for it only when something does.
+#[test]
+fn run_watch_reports_a_command_that_cannot_start_and_goes_on() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("lone", ["tools/bad.sh"]),
+    run_command("db", ["tools/bad.sh"]),
+    run_target("//:t", after = ["db"]),
+)"#,
+    );
+    std::fs::create_dir_all(ws.root().join("tools")).expect("tools");
+    ws.write("tools/bad.sh", "#!/no/such/interpreter\n");
+    std::fs::set_permissions(
+        ws.root().join("tools/bad.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("chmod");
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.cli.wait_until("both errors", |stderr| {
+        stderr.contains("lone: `tools/bad.sh` could not start")
+            && stderr.contains("db: `tools/bad.sh` could not start")
+    });
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let line = |name: &str| {
+        stderr
+            .lines()
+            .find(|l| l.contains(&format!("{name}: `tools/bad.sh` could not start")))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(line("lone").ends_with("`#!` line."), "{stderr}");
+    assert!(
+        line("db").contains("a command is not restarted under --watch"),
+        "{stderr}"
+    );
+    assert!(ws.runs().is_empty(), "{stderr}");
 }

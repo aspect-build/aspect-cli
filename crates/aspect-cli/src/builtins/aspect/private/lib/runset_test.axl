@@ -239,7 +239,8 @@ def _test_program(ctx):
     ctx.std.process.command("chmod").args(["+x", bad]).spawn().wait()
     ok, detail = readiness.probe(ctx, command_ready([bad]), "/")
     _eq("a check that cannot start fails", ok, False)
-    _eq("and says why", detail.startswith("`%s` could not start (check its `#!` line): " % bad), True)
+    _eq("and says why", detail.startswith("`%s` could not start: " % bad), True)
+    _eq("with a hint", detail.endswith("; if it is a script, check its `#!` line"), True)
     _eq("naming the OS error alone", detail.count(bad), 1)
 
 def _test_tcp_check(ctx):

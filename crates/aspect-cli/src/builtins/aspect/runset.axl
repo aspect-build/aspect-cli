@@ -101,8 +101,8 @@ def command_ready(command: list[str], interval_ms: int = 200, timeout_ms: int = 
     """Ready once `command`, run from the workspace root, exits 0. Its first
     word is a path, relative to the workspace root unless absolute, or a
     name looked up on `PATH`. Each run gets at most `timeout_ms`. A
-    command that cannot start (a bad `#!` line) fails the check, which is
-    tried again until `timeout_ms` after the member started."""
+    command that cannot start (a bad `#!` line) fails that run of the
+    check, as a non-zero exit does."""
     if not command:
         fail("command_ready: the command is empty")
     _timing("command_ready", interval_ms, timeout_ms, expected_start_ms)

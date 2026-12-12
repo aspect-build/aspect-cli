@@ -19,8 +19,7 @@ def _ascii_digits(text: str) -> bool:
 def _spawn_error(word: str, err) -> str:
     """Why the program `word`, found on disk, did not start: the OS error
     alone, since the runtime's message repeats the absolute path."""
-    reason = err.message.rpartition(": ")[2] if ": " in err.message else err.message
-    return "`%s` could not start (check its `#!` line): %s" % (word, reason)
+    return "`%s` could not start: %s; if it is a script, check its `#!` line" % (word, err.message.rpartition(": ")[2])
 
 def _http_target(url: str) -> tuple | None:
     """`(address, host, target)` of an `http://` URL: the `host:port` to
