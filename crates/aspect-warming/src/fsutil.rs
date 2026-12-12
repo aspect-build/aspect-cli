@@ -1,7 +1,8 @@
 //! Filesystem operations shared by extraction and duplicate creation.
 //!
-//! Creation replaces whatever is already at a path and creates missing
-//! parents, as `tar -x` does, so a restore over leftovers still succeeds.
+//! Creation replaces a file or empty directory already at a path and creates
+//! missing parents, as `tar -x` does, so a restore over leftovers still
+//! succeeds.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -95,6 +96,10 @@ fn replace(path: &Path) -> io::Result<()> {
 /// ancestor is, so one missing from the archive's directory list still ends
 /// up owned as its neighbours are.
 pub(crate) fn create_parents(dir: &Path) -> io::Result<()> {
+    // Serialized so no thread reads the owner of a directory another thread
+    // has created but not yet chowned.
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creating = CREATING.lock().unwrap_or_else(|e| e.into_inner());
     let mut missing = Vec::new();
     let mut existing = Some(dir);
     let owner = loop {
@@ -116,6 +121,7 @@ pub(crate) fn create_parents(dir: &Path) -> io::Result<()> {
             result => result?,
         }
         std::os::unix::fs::lchown(dir, Some(owner.0), Some(owner.1))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }

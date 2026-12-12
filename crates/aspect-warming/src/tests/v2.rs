@@ -260,5 +260,19 @@ async fn falls_back_to_the_previous_archive_then_cold() {
             .count(),
         0
     );
-    assert!(!env.dst.join("opt/extra").exists());
+    assert_eq!(fs::read_dir(env.dst.join("opt/extra")).unwrap().count(), 0);
+}
+
+#[test]
+fn clearing_keeps_an_additional_directory_and_empties_it() {
+    let scratch = Scratch::new();
+    let layout = layout(scratch.path());
+    let extra = scratch.path().join(&layout.additional_paths()[0]);
+    fs::create_dir_all(extra.join("sub")).unwrap();
+    fs::write(extra.join("sub/file"), b"x").unwrap();
+    fs::write(extra.join(".hidden"), b"x").unwrap();
+
+    crate::restore::clear_warming_paths(&layout).unwrap();
+    assert!(extra.is_dir());
+    assert_eq!(fs::read_dir(&extra).unwrap().count(), 0);
 }

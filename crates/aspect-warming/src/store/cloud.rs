@@ -26,7 +26,8 @@ use tokio::sync::{Mutex, mpsc};
 use super::{ByteStream, ObjectInfo, Store};
 use crate::{Error, Result};
 
-/// Bounds a request that returns no response, and each step of an upload.
+/// Bounds each small request (pointers, metadata, listings, the bucket's
+/// region), each step of an upload, and the wait for a download to start.
 /// object_store's own timeout covers a whole request including its body,
 /// which a multi-gigabyte slice outlasts, so it is disabled.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -55,9 +56,14 @@ impl CloudStore {
             "s3" => {
                 let region = match region {
                     Some(region) => region.to_string(),
-                    None => object_store::aws::resolve_bucket_region(bucket, &options)
-                        .await
-                        .map_err(|e| Error::storage(url, e))?,
+                    None => {
+                        bounded(url, REQUEST_TIMEOUT, async {
+                            object_store::aws::resolve_bucket_region(bucket, &options)
+                                .await
+                                .map_err(|e| Error::storage(url, e))
+                        })
+                        .await?
+                    }
                 };
                 Arc::new(
                     AmazonS3Builder::new()
