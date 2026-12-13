@@ -736,7 +736,7 @@ fn open_refuses_an_unknown_run_and_a_pipe() {
         let unknown = history_in(dir.path(), args);
         assert_eq!(unknown.status.code(), Some(1), "{args:?}: {unknown:?}");
         assert!(
-            String::from_utf8_lossy(&unknown.stderr).contains("error: no run ffffffff"),
+            String::from_utf8_lossy(&unknown.stderr).contains("ERROR: No run ffffffff"),
             "{unknown:?}"
         );
     }
