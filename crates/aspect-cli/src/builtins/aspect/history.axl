@@ -112,14 +112,10 @@ def _reader(ctx: TaskContext):
     it (`std.fs.try_read_tail`'s form)."""
     return ctx.std.fs.try_read_tail
 
-def _sentence(message: str) -> str:
-    """`message` with its first letter capitalized, as an `ERROR:` line's is."""
-    return message[:1].upper() + message[1:]
-
 def _info_impl(ctx: TaskContext) -> int:
     found = history_query.resolve(ctx.std.history, ctx.args.id[0])
     if found["found"] != "record":
-        error(ctx.std, _sentence(found["error"]))
+        error(ctx.std, found["error"])
         return 1
     record = found["record"]
     out = ctx.std.io.stdout
@@ -199,7 +195,7 @@ _OPEN_VAR = "ASPECT_TUI_OPEN"
 def _open_impl(ctx: TaskContext) -> int:
     found = history_query.resolve(ctx.std.history, ctx.args.id[0])
     if found["found"] != "record":
-        error(ctx.std, _sentence(found["error"]))
+        error(ctx.std, found["error"])
         return 1
     id = found["record"].get("task", {}).get("id", "")
     refused = ctx.std.history.open_refusal(id)
