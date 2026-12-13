@@ -22,8 +22,9 @@ rules" in `private/lib/tips.axl`. To add one, append it to
 They run only for a build that completed with a profile read whole;
 `heap-pressure` runs for a failed build too, since a heap that filled up is
 often why it failed, and for a profile cut short, as the largest builds'
-are, since the heap is the build's events' and the collections found on
-part of the profile happened. The others' numbers would mislead there.
+are, where it judges the heap the build's events report alone: the
+collections' share needs the profile's end. The others' numbers would
+mislead there.
 `remote-cache-misses` and `slow-repository-fetch` judge CI builds only.
 `critical-path-not-dominant` (at least 90% of the jobs busy for at least
 half the execution phase) and `parallelism-bottleneck` (a long stretch of
@@ -171,8 +172,9 @@ def _declared_cpus(build, host: int):
     return None, ""
 
 def _shown(n) -> str:
-    """A count of cores as a tip writes it: `8`, `7.5`."""
-    return str(int(n)) if n == int(n) else str(n)
+    """A count of cores as a tip writes it, to a tenth: `8`, `7.5`, `9.8`."""
+    tenths = int(n * 10 + 0.5)
+    return str(tenths // 10) if tenths % 10 == 0 else "%d.%d" % (tenths // 10, tenths % 10)
 
 # Strategies that run actions on this machine: a `--strategy` or
 # `--spawn_strategy` naming only them keeps those actions here, which
@@ -196,15 +198,20 @@ def _pins_local(build) -> bool:
             return True
     return False
 
+def _remote_cache(build) -> bool:
+    """Whether the build has a remote cache: `--remote_cache`, or
+    `--remote_executor`, whose endpoint is one too."""
+    return bool(build.options.get("remote_cache") or build.options.get("remote_executor"))
+
 def _lookup_jobs(s: dict, build) -> bool:
     """Whether the build runs more jobs than the host has cores beside a
-    remote cache, and no remote execution: the extra jobs wait on cache
-    lookups, as expected. `critical-path-not-dominant` and `resource-wait`
-    both judge `--jobs` by it."""
+    remote cache (`_remote_cache`), and nothing executed remotely: the
+    extra jobs wait on cache lookups, as expected. `critical-path-not-dominant`
+    and `resource-wait` both judge `--jobs` by it."""
     p = s.get("parallelism") or {}
     host = p.get("host_cores") or 0
     remote = (s.get("time") or {}).get("remote_execute_ms")
-    return bool(build.options.get("remote_cache")) and not remote and bool(host) and (p.get("capacity") or 0) > host
+    return _remote_cache(build) and not remote and bool(host) and (p.get("capacity") or 0) > host
 
 def _critical_path_not_dominant(ctx, summary, build, t):
     s = summary.to_dict()
@@ -259,7 +266,9 @@ def _critical_path_not_dominant(ctx, summary, build, t):
     declared, flag = _declared_cpus(build, host)
     capacity = p["capacity"]
     fewer = bool(host) and declared != None and declared < host
-    cores = declared if fewer else host
+
+    # Whole jobs within the cores: 7 of 7.5 declared fill them.
+    cores = int(declared) if fewer else host
     if remote:
         mode = "remote"
     elif _lookup_jobs(s, build):
@@ -267,7 +276,7 @@ def _critical_path_not_dominant(ctx, summary, build, t):
     elif (capacity < cores) if cores else p.get("capacity_from") == "jobs":
         mode = "jobs"
         if cores:
-            jobs = min(jobs, int(cores))
+            jobs = min(jobs, cores)
     elif fewer:
         mode = "declare"
         jobs = min(jobs, host)
@@ -282,14 +291,16 @@ def _critical_path_not_dominant(ctx, summary, build, t):
         "busy": _pct(_saturated(p)),
         "capacity": capacity,
         "mode": mode,
-        "jobs": jobs if jobs <= _MAX_JOBS_FACTOR * capacity else 0,
+        # Capped by the cores in `jobs` and `declare`, else no number past
+        # `_MAX_JOBS_FACTOR` times the build's.
+        "jobs": jobs if (mode in ("jobs", "declare") and host) or jobs <= _MAX_JOBS_FACTOR * capacity else 0,
         "need": need if need <= _MAX_JOBS_FACTOR * host else 0,
         "typed": "" if typed.isdigit() else typed,
         "host": host,
         "declared": _shown(declared) if fewer else "",
         "flag": flag,
         "raise_jobs": mode == "declare" and capacity < host,
-        "offer_remote": mode == "cores" and not _pins_local(build) and not _fires(ctx, _SANDBOX_OVERHEAD, summary, build),
+        "offer_remote": mode == "cores" and not build.options.get("remote_executor") and not _pins_local(build) and not _fires(ctx, _SANDBOX_OVERHEAD, summary, build),
     }
 
 _CRITICAL_PATH_NOT_DOMINANT = tip_rule(
@@ -999,7 +1010,7 @@ _RESOURCE_WAIT = tip_rule(
         "That is {{ share }} their {{ local }} of run time. " +
         "{% if sized %}The build sizes the machine with {{ sized | join(' and ') }}: check that matches it, as a smaller size holds actions back." +
         "{% elif jobs and remote %}`--jobs={{ jobs }}`, past this machine's {{ cores }} cores, is expected with remote execution, but the actions it keeps local wait for room: {% if send_remote %}run them remotely, or {% endif %}reserve less for them (`resource_set`)." +
-        "{% elif lookups %}`--jobs={{ jobs }}`, past this machine's {{ cores }} cores, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: reserve less for them (`resource_set`)." +
+        "{% elif lookups %}`--jobs={{ jobs }}`, past this machine's {{ cores }} cores, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need." +
         "{% elif jobs %}`--jobs={{ jobs }}` starts more actions than this machine's {{ cores }} cores have room for, and the rest wait: lower `--jobs`." +
         "{% else %}A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.{% endif %}"
     ),

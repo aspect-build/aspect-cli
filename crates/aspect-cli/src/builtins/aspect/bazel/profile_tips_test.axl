@@ -284,11 +284,18 @@ def _test_critical_path_not_dominant(ctx):
     _eq("a fraction of a core", advice(on(8, 16), cpus("cpu=7.5")), ["`--local_resources=cpu=7.5` gives it 7.5 of this machine's 16 cores: raise it, and `--jobs` from 8, toward 11."])
     both = _facts(option_values = {"local_resources": ["cpu=8"], "local_cpu_resources": ["12"]})
     _eq("--local_resources over --local_cpu_resources, whatever their order", advice(on(6, 16), both), ["Raise `--jobs` from 6 toward 8, within the 8 cores `--local_resources=cpu=8` gives it."])
+    short = lambda jobs, host, v: advice(dict(on(jobs, host), critical_path = {"ms": 5000, "share_of_execution": 0.1}), cpus(v))
+    _eq("--local_resources=cpu=2 --jobs=2 on 16 cores: toward the host's, past 4 times the jobs", short(2, 16, "cpu=2"), ["`--local_resources=cpu=2` gives it 2 of this machine's 16 cores: raise it, and `--jobs` from 2, toward 16."])
+    _eq("cpu=8 --jobs=8 on a 64-core CI node: the same", short(8, 64, "cpu=8"), ["`--local_resources=cpu=8` gives it 8 of this machine's 64 cores: raise it, and `--jobs` from 8, toward 64."])
+    _eq("cpu=7.5 --jobs=7: its jobs fill the whole cores, so declare more", advice(on(7, 16), cpus("cpu=7.5")), ["`--local_resources=cpu=7.5` gives it 7.5 of this machine's 16 cores: raise it, and `--jobs` from 7, toward 10."])
+    _eq("HOST_CPUS*.7 of 14 cores: to a tenth", advice(on(9, 14), cpus("HOST_CPUS*.7", "local_cpu_resources")), ["`--local_cpu_resources=HOST_CPUS*.7` gives it 9.8 of this machine's 14 cores: raise it, and `--jobs` from 9, toward 13."])
     _eq("HOST_CPUS*4 jobs: the cores they share", advice(on(64, 16), cpus("HOST_CPUS*4", "local_cpu_resources")), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
 
     # Jobs past the cores that serve remote cache lookups: more of them.
     cache = _facts(options = {"jobs": "64", "remote_cache": "grpcs://cache"})
     _eq("a remote cache's lookups: raise --jobs", advice(on(64, 16), cache), ["Its jobs past this machine's 16 cores serve remote cache lookups: raise `--jobs` from 64 toward 88."])
+    _eq("--remote_executor's endpoint is a cache too", advice(on(64, 16), _facts(options = {"jobs": "64", "remote_executor": "grpcs://rbe"})), ["Its jobs past this machine's 16 cores serve remote cache lookups: raise `--jobs` from 64 toward 88."])
+    _eq("--remote_executor set: remote execution not offered again", advice(on(16, 16), _facts(options = {"remote_executor": "grpcs://rbe"})), ["Run it on about 22 cores rather than this machine's 16."])
     _eq("a remote cache, jobs of the cores: more cores", advice(on(16, 16), _facts(options = {"remote_cache": "grpcs://cache"})), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
 
     # A build that keeps actions on this machine is not offered remote
@@ -604,7 +611,7 @@ def _test_resource_wait(ctx):
     jobs = _facts(options = {"jobs": "64"})
     _eq("a --jobs past the cores: lower it", _fired(ctx, "resource-wait", on(16), jobs)[0][1].endswith("`--jobs=64` starts more actions than this machine's 16 cores have room for, and the rest wait: lower `--jobs`."), True)
     _eq("HOST_CPUS*4 past the cores: as the build spells it", _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "HOST_CPUS*4"}))[0][1].endswith("`--jobs=HOST_CPUS*4` starts more actions than this machine's 16 cores have room for, and the rest wait: lower `--jobs`."), True)
-    _eq("beside a remote cache: expected, the reservations alone", _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "64", "remote_cache": "grpcs://cache"}))[0][1].endswith("`--jobs=64`, past this machine's 16 cores, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: reserve less for them (`resource_set`)."), True)
+    _eq("beside a remote cache: expected, the reservations alone", _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "64", "remote_cache": "grpcs://cache"}))[0][1].endswith("`--jobs=64`, past this machine's 16 cores, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need."), True)
     reserve = "A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need."
     _eq("a --jobs within the cores: the reservations", _fired(ctx, "resource-wait", on(64), jobs)[0][1].endswith(reserve), True)
     _eq("cores unknown: the reservations", _fired(ctx, "resource-wait", on(None), jobs)[0][1].endswith(reserve), True)
@@ -808,14 +815,14 @@ def _test_following_tips_does_not_undo_them(ctx):
         "parallelism": dict(_par(16, 60, mean = 16.0, capacity_from = "host_cores"), host_cores = 16, execution_ms = 290000),
         "sandbox": {"actions": 400, "setup_ms": sandbox_ms, "run_ms": 100000, "mnemonics": [{"mnemonic": "CppCompile", "actions": 400, "ms": sandbox_ms, "run_ms": 100000}]},
     }
-    cached = lambda jobs, wait: {
+    cached = lambda jobs, wait, remote = 0: {
         "wall_ms": 300000,
         "phases": [{"name": "Build artifacts", "ms": 290000}],
         "critical_path": {"ms": 60000, "share_of_execution": 0.2},
         "parallelism": dict(_par(jobs, 60, mean = float(jobs), capacity_from = "jobs"), host_cores = 16, execution_ms = 290000),
-        "time": {"resource_wait_ms": wait, "local_ms": 4000000},
+        "time": {"resource_wait_ms": wait, "local_ms": 4000000, "remote_execute_ms": remote},
     }
-    on_cache = lambda jobs: _facts(options = {"jobs": str(jobs), "remote_cache": "grpcs://cache"}, runner_counts = {"remote cache hit": 4000, "linux-sandbox": 1000})
+    on_cache = lambda jobs, flag = "remote_cache": _facts(options = {"jobs": str(jobs), flag: "grpcs://cache"}, runner_counts = {"remote cache hit": 4000, "linux-sandbox": 1000})
     chains = [
         [
             ("sandboxes cost most", saturated(200000), _facts(runner_counts = {"linux-sandbox": 5000})),
@@ -824,7 +831,11 @@ def _test_following_tips_does_not_undo_them(ctx):
         [
             ("--jobs=64 beside a remote cache", cached(64, 0), on_cache(64)),
             ("--jobs=124, its local actions waiting", cached(124, 900000), on_cache(124)),
-            ("--jobs=124 again", cached(124, 900000), on_cache(124)),
+            ("--jobs=124, its reservations lowered", cached(124, 0), on_cache(124)),
+        ],
+        [
+            ("remote execution, every action a cache hit", cached(200, 900000), on_cache(200, "remote_executor")),
+            ("remote execution, actions executed remotely", cached(200, 0, remote = 4000000), on_cache(200, "remote_executor")),
         ],
     ]
     for steps in chains:
@@ -837,7 +848,8 @@ def _test_following_tips_does_not_undo_them(ctx):
                 if knob in turned and way in _UNDOES.get(turned[knob][0], []):
                     fail("%s: %s turns %s %s, undoing %s's %s" % (name, rule, knob, way, turned[knob][1], turned[knob][0]))
             for rule, knob, way in now:
-                turned[knob] = (way, rule)
+                if way != "hold":
+                    turned[knob] = (way, rule)
 
 _TESTS = [
     _test_rules_are_well_formed,
