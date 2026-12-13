@@ -191,6 +191,12 @@ def _scratch_build(ctx: TaskContext, startup: list, base: str, log: str, heading
     _stop(ctx, rc, base)
     return code
 
+def _named_startup(ctx: TaskContext, startup: list) -> list:
+    """`startup` after the rc files' `startup` entries, as Bazel takes them:
+    the output base the last of them names is the one a build would
+    otherwise use, an rc's when `startup` names none."""
+    return ctx.bazel.parse_rc(startup_flags = startup).startup_flags()
+
 def _cancelled(ctx: TaskContext) -> int | None:
     """The exit code to stop with once Ctrl-C was pressed, else None."""
     if ctx.cancellation.root.cancelled:
@@ -211,6 +217,7 @@ def _drop(ctx: TaskContext, root: str, kept: dict) -> None:
 
 def _repro_impl(ctx: TaskContext) -> int:
     startup = bazel_flags.resolve_startup(ctx)
+    named = _named_startup(ctx, startup)
     root = ctx.std.fs.mkdtemp(prefix = "aspect-execlog-repro-")
     kept = {"logs": False}
     ctx.defer(_drop, ctx, root, kept)
@@ -220,7 +227,7 @@ def _repro_impl(ctx: TaskContext) -> int:
         stopped = _cancelled(ctx)
         if stopped != None:
             return stopped
-        base = execlog_scratch.fresh_output_base(ctx.std, startup)
+        base = execlog_scratch.fresh_output_base(ctx.std, named)
         ctx.defer(_remove, ctx, base)
         log = "%s/execlog%d.zstd" % (root, n)
         code = _scratch_build(ctx, startup, base, log, "Build %d of 2" % n, quiet = n > 1)
@@ -249,7 +256,7 @@ def _capture_impl(ctx: TaskContext) -> int:
         # So a log left from an earlier run is never taken for this build's.
         ctx.std.fs.remove_file(log)
     startup = bazel_flags.resolve_startup(ctx)
-    base = execlog_scratch.capture_output_base(startup, ctx.std.env.temp_dir(), ctx.std.env.bazel_root_dir())
+    base = execlog_scratch.capture_output_base(_named_startup(ctx, startup), ctx.std.env.temp_dir(), ctx.std.env.bazel_root_dir())
     code = _scratch_build(ctx, startup, base, log, "Building")
     if code == _INTERRUPTED:
         return code
