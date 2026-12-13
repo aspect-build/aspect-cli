@@ -48,6 +48,7 @@ load("@aspect//private/lib/deployment_rc_test.axl", "deployment_rc_tests")
 load("@aspect//private/lib/duration_test.axl", "duration_tests")
 load("@aspect//private/lib/environment.axl", "info")
 load("@aspect//private/lib/errors_test.axl", "errors_tests")
+load("@aspect//private/lib/execlog_scratch_test.axl", "execlog_scratch_tests")
 load("@aspect//private/lib/execlog_test.axl", "execlog_tests")
 load("@aspect//private/lib/execlog_text_test.axl", "execlog_text_tests")
 load("@aspect//private/lib/failures_test.axl", "failures_tests")
@@ -464,6 +465,10 @@ def config(ctx: ConfigContext):
     # What `aspect execlog` prints: diff, report and list text, --fail-on.
     # Run with: aspect dev test-execlog-text
     ctx.tasks.add(execlog_text_tests)
+
+    # Where `aspect execlog capture` and `repro` put a fresh output base.
+    # Run with: aspect dev test-execlog-scratch
+    ctx.tasks.add(execlog_scratch_tests)
 
     # Incremental Build Protocol message and capability compatibility.
     # Run with: aspect dev test-incremental-build-protocol
