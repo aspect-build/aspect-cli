@@ -38,11 +38,18 @@ def output_base(startup: list) -> str:
             base = startup[i + 1]
     return base
 
-def fresh_spot(startup: list) -> tuple:
-    """`(parent, prefix)` for a new random output base: beside the output
-    base `startup` names, as a sibling whose name starts with that one's, or
-    in the temporary directory (`parent` "") when it names none."""
+def _named(startup: list, cwd: str) -> str:
+    """The output base `startup` names, absolute as Bazel reads it, against
+    `cwd` when it is relative, or "" when it names none."""
     current = output_base(startup).rstrip("/")
+    return absolute(cwd, current) if current else ""
+
+def fresh_spot(startup: list, cwd: str) -> tuple:
+    """`(parent, prefix)` for a new random output base: beside the output
+    base `startup` names (relative to `cwd`), as a sibling whose name starts
+    with that one's, or in the temporary directory (`parent` "") when it
+    names none."""
+    current = _named(startup, cwd)
     if not current:
         return ("", _TEMP_PREFIX)
     parent, _, name = current.rpartition("/")
@@ -51,18 +58,19 @@ def fresh_spot(startup: list) -> tuple:
 def fresh_output_base(std, startup: list) -> str:
     """Make a new empty folder for a build's output base, where `fresh_spot`
     says, and return its path."""
-    parent, prefix = fresh_spot(startup)
+    parent, prefix = fresh_spot(startup, std.env.current_dir())
     if not parent:
         return std.fs.mkdtemp(prefix = prefix)
     if not std.fs.exists(parent):
         std.fs.create_dir_all(parent)
     return std.fs.mkdtemp(prefix = prefix, parent = parent)
 
-def capture_output_base(startup: list, temp_dir: str, workspace: str) -> str:
+def capture_output_base(startup: list, temp_dir: str, workspace: str, cwd: str) -> str:
     """The output base `capture` builds in: `<named base>-execlog` beside
-    the output base `startup` names, else a folder in `temp_dir` named for
-    `workspace`, so two workspaces on one machine never share one."""
-    current = output_base(startup).rstrip("/")
+    the output base `startup` names (relative to `cwd`), else a folder in
+    `temp_dir` named for `workspace`, so two workspaces on one machine never
+    share one."""
+    current = _named(startup, cwd)
     if current:
         return current + _SIBLING_SUFFIX
     h = md5()

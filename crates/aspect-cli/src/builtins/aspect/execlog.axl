@@ -194,8 +194,11 @@ def _scratch_build(ctx: TaskContext, startup: list, base: str, log: str, heading
 def _named_startup(ctx: TaskContext, startup: list) -> list:
     """`startup` after the rc files' `startup` entries, as Bazel takes them:
     the output base the last of them names is the one a build would
-    otherwise use, an rc's when `startup` names none."""
-    return ctx.bazel.parse_rc(startup_flags = startup).startup_flags()
+    otherwise use, an rc's when `startup` names none. `version = ""` leaves
+    the Bazel version unset, so no Bazel is asked for it here, where a
+    server would start in that output base rather than the fresh one; a
+    version-gated `startup` line counts as for the newest Bazel."""
+    return ctx.bazel.parse_rc(startup_flags = startup, version = "").startup_flags()
 
 def _cancelled(ctx: TaskContext) -> int | None:
     """The exit code to stop with once Ctrl-C was pressed, else None."""
@@ -256,7 +259,7 @@ def _capture_impl(ctx: TaskContext) -> int:
         # So a log left from an earlier run is never taken for this build's.
         ctx.std.fs.remove_file(log)
     startup = bazel_flags.resolve_startup(ctx)
-    base = execlog_scratch.capture_output_base(_named_startup(ctx, startup), ctx.std.env.temp_dir(), ctx.std.env.bazel_root_dir())
+    base = execlog_scratch.capture_output_base(_named_startup(ctx, startup), ctx.std.env.temp_dir(), ctx.std.env.bazel_root_dir(), ctx.std.env.current_dir())
     code = _scratch_build(ctx, startup, base, log, "Building")
     if code == _INTERRUPTED:
         return code
