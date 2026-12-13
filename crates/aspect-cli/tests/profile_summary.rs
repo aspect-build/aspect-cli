@@ -78,6 +78,7 @@ def _impl(ctx):
             "read": bazel.profile.read(ctx.args.fixture, jobs = 4, host_cores = d["parallelism"]["host_cores"]).to_dict() == d,
             "host_cores": d["parallelism"]["host_cores"],
             "read_host_cores": bazel.profile.read(ctx.args.fixture, jobs = 4).to_dict()["parallelism"].get("host_cores"),
+            "read_whole": bazel.profile.read(ctx.args.fixture, jobs = 4, host_cores = d["parallelism"]["host_cores"], deadline = False).to_dict() == d,
             "bad": str(bad),
         })
     ctx.std.fs.create(ctx.args.report).write(json.encode(report))
@@ -233,7 +234,7 @@ fn a_build_asked_for_its_profile_summarizes_the_one_it_wrote() {
     );
     assert_eq!(r["link"], "FakeLink");
     assert_eq!(r["label"], "//:link_9");
-    for key in ["once", "round_trip", "read"] {
+    for key in ["once", "round_trip", "read", "read_whole"] {
         assert_eq!(r[key], true, "{key}: {r}");
     }
     assert_eq!(

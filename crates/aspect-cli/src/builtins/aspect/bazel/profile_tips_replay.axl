@@ -85,7 +85,7 @@ def _impl(ctx: TaskContext) -> int:
         else:
             counts["no events"] += 1
         build = profile_build.facts(state)
-        err, summary = catch(lambda: bazel.profile.read(d + "/command.profile.gz", jobs = build.options.get("jobs"), host_cores = ctx.args.host_cores or None))
+        err, summary = catch(lambda: bazel.profile.read(d + "/command.profile.gz", jobs = build.options.get("jobs"), host_cores = ctx.args.host_cores or None, deadline = False))
         if err != None:
             counts["unreadable"] += 1
             continue

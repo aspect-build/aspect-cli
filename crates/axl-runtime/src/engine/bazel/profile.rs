@@ -170,7 +170,8 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
     /// `parallelism.host_cores`, left out when None: the reader cannot tell
     /// which host a profile came from. A file
     /// over 256 MiB is refused, and a pass past 10 seconds is cut short
-    /// (`cut = "deadline"`); a file that ends inside its events, as an
+    /// (`cut = "deadline"`), unless `deadline = False`, which reads it to
+    /// the end however long that takes; a file that ends inside its events, as an
     /// interrupted build's can, is summarized as far as it goes (`cut =
     /// "truncated"`). Fails naming `path` when it is not a profile, or ends
     /// before its events.
@@ -178,6 +179,7 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
         #[starlark(require = pos)] path: &str,
         #[starlark(require = named, default = NoneOr::None)] jobs: NoneOr<Either<i32, String>>,
         #[starlark(require = named, default = NoneOr::None)] host_cores: NoneOr<i32>,
+        #[starlark(require = named, default = true)] deadline: bool,
     ) -> anyhow::Result<ProfileSummary> {
         let jobs = match jobs.into_option() {
             Some(Either::Left(n)) => u32::try_from(n)
@@ -193,6 +195,11 @@ pub(crate) fn register_profile(globals: &mut GlobalsBuilder) {
                 .into_option()
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| *n > 0),
+            deadline: if deadline {
+                summary::Options::default().deadline
+            } else {
+                None
+            },
             ..summary::Options::default()
         };
         let summary = summary::read(std::path::Path::new(path), &options)?;
