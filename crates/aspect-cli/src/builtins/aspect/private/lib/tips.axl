@@ -452,8 +452,10 @@ TipsTrait = trait(
 # gave none is not known to have) and whose profile was read whole
 # (`summary.complete`, no `cut`): a failed build's or a cut profile's
 # numbers would mislead. `on_profile(check, failed_builds = True)`
-# runs it for a failed build's complete profile too. A silenced rule's check
-# never runs.
+# runs it for a failed build's complete profile too, and
+# `on_profile(check, cut_profiles = True)` for a profile cut short or not
+# complete, for a check whose findings stay true on part of it, such as
+# the build's events' heap. A silenced rule's check never runs.
 #
 # Thresholds are the rule's named numbers, bools or lists of names
 # (`tip_rule(thresholds = {...})`). A repository changes one without touching
@@ -470,18 +472,20 @@ TipTrigger = record(
     pattern = field(str, default = ""),
     check = field(typing.Callable | None, default = None),
     failed_builds = field(bool, default = False),
+    cut_profiles = field(bool, default = False),
 )
 
 def on_console_line(pattern: str) -> TipTrigger:
     """Fire when a line of Bazel's console matches `pattern`."""
     return TipTrigger(kind = "console_line", pattern = pattern)
 
-def on_profile(check: typing.Callable, failed_builds: bool = False) -> TipTrigger:
+def on_profile(check: typing.Callable, failed_builds: bool = False, cut_profiles: bool = False) -> TipTrigger:
     """Fire when `check(ctx, summary, build, thresholds)` finds something in
     a build's profile summary: it returns a dict of a tip's Jinja2
     variables, a list of them, or None. Only for a build that completed,
-    unless `failed_builds`. See "Profile rules" in this file."""
-    return TipTrigger(kind = "profile", check = check, failed_builds = failed_builds)
+    unless `failed_builds`, with a profile read whole, unless
+    `cut_profiles`. See "Profile rules" in this file."""
+    return TipTrigger(kind = "profile", check = check, failed_builds = failed_builds, cut_profiles = cut_profiles)
 
 # Bazel's exit codes of a build that ran to its end: success, tests that
 # failed, and no tests found.
@@ -936,12 +940,12 @@ def emit_profile_rule_tips(ctx, rule: TipRule, summary, build, batch: str, thres
     A check key the template cannot see is a warning (`warn_hidden_keys`,
     with `warned`).
     Nothing for a rule that is silenced or `only_if` turns away, for a
-    profile not read whole, or for a build that did not complete
-    (`COMPLETED_EXIT_CODES`) unless the rule's trigger takes
-    `failed_builds`."""
+    profile not read whole unless the rule's trigger takes `cut_profiles`,
+    or for a build that did not complete (`COMPLETED_EXIT_CODES`) unless
+    it takes `failed_builds`."""
     if rule.id in silenced_tips(ctx):
         return
-    if not summary.complete or summary.cut != None:
+    if (not summary.complete or summary.cut != None) and not rule.when.cut_profiles:
         return
     if not rule.when.failed_builds and build.exit_code not in COMPLETED_EXIT_CODES:
         return
