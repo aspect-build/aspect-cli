@@ -2,12 +2,14 @@
 name = "aspect-theme"
 version.workspace = true
 categories.workspace = true
-homepage.workspace = true
 repository.workspace = true
 license.workspace = true
 edition.workspace = true
 readme.workspace = true
 rust-version.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 serde_json = "1.0"
