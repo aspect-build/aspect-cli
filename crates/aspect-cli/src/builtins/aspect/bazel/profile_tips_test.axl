@@ -289,12 +289,20 @@ def _test_critical_path_not_dominant(ctx):
     _eq("cpu=8 --jobs=8 on a 64-core CI node: the same", short(8, 64, "cpu=8"), ["`--local_resources=cpu=8` gives it 8 of this machine's 64 cores: raise it, and `--jobs` from 8, toward 64."])
     _eq("cpu=7.5 --jobs=7: its jobs fill the whole cores, so declare more", advice(on(7, 16), cpus("cpu=7.5")), ["`--local_resources=cpu=7.5` gives it 7.5 of this machine's 16 cores: raise it, and `--jobs` from 7, toward 10."])
     _eq("HOST_CPUS*.7 of 14 cores: to a tenth", advice(on(9, 14), cpus("HOST_CPUS*.7", "local_cpu_resources")), ["`--local_cpu_resources=HOST_CPUS*.7` gives it 9.8 of this machine's 14 cores: raise it, and `--jobs` from 9, toward 13."])
+    _eq("cpu=0.5: under a core, still fewer than the host's", advice(on(1, 16), cpus("cpu=0.5")), ["`--local_resources=cpu=0.5` gives it 0.5 of this machine's 16 cores: raise it, and `--jobs` from 1, toward 2."])
+    for v, name in [("cpu=0", "local_resources"), ("HOST_CPUS-20", "local_cpu_resources")]:
+        _eq("%s: none above 0, so unknown" % v, advice(on(6, 16), cpus(v, name)), ["Raise `--jobs` from 6 toward 9, within this machine's 16 cores."])
+    one = dict(cp(44000), parallelism = _par(1, 40, mean = 1.0, capacity_from = "jobs", cores = 1))
+    _eq("one job on one core: singular", _fired(ctx, "critical-path-not-dominant", one)[0][1], "At least 90% of its 1 job was busy for 100% of its 1m00s of execution, while its critical path, the least the build could take with unlimited jobs, took 44.0s (73% of it). Run it on about 2 cores rather than this machine's 1, or with remote execution.")
     _eq("HOST_CPUS*4 jobs: the cores they share", advice(on(64, 16), cpus("HOST_CPUS*4", "local_cpu_resources")), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
 
     # Jobs past the cores that serve remote cache lookups: more of them.
     cache = _facts(options = {"jobs": "64", "remote_cache": "grpcs://cache"})
     _eq("a remote cache's lookups: raise --jobs", advice(on(64, 16), cache), ["Its jobs past this machine's 16 cores serve remote cache lookups: raise `--jobs` from 64 toward 88."])
     _eq("--remote_executor's endpoint is a cache too", advice(on(64, 16), _facts(options = {"jobs": "64", "remote_executor": "grpcs://rbe"})), ["Its jobs past this machine's 16 cores serve remote cache lookups: raise `--jobs` from 64 toward 88."])
+    hits = _facts(options = {"remote_cache": "grpcs://cache"}, runner_counts = {"remote cache hit": 4000, "linux-sandbox": 1000, "internal": 9000})
+    _eq("mostly cache hits, jobs of the cores: their lookups, so more jobs", advice(on(16, 16), hits), ["Most of its actions were remote cache hits, whose lookups its jobs wait on: raise `--jobs` from 16 toward 22."])
+    _eq("half cache hits: more cores", advice(on(16, 16), _facts(options = {"remote_cache": "grpcs://cache"}, runner_counts = {"remote cache hit": 2500, "linux-sandbox": 2500})), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
     _eq("--remote_executor set: remote execution not offered again", advice(on(16, 16), _facts(options = {"remote_executor": "grpcs://rbe"})), ["Run it on about 22 cores rather than this machine's 16."])
     _eq("a remote cache, jobs of the cores: more cores", advice(on(16, 16), _facts(options = {"remote_cache": "grpcs://cache"})), ["Run it on about 22 cores rather than this machine's 16, or with remote execution."])
 
@@ -489,6 +497,7 @@ def _test_sandbox_overhead(ctx):
     _eq("tests alone costly: silent", _fired(ctx, "sandbox-overhead", sb([dict(test, ms = 200000)])), [])
     remote = dict(sb([test, javac(), cc]), time = {"remote_execute_ms": 5})
     _eq("under remote execution: silent, as the local ones belong remote", _fired(ctx, "sandbox-overhead", remote), [])
+    _eq("--remote_executor set, every remote action a cache hit: silent too", _fired(ctx, "sandbox-overhead", sb([test, javac(), cc]), _facts(options = {"remote_executor": "grpcs://rbe"})), [])
 
 def _sum_ms(by: list, key = "ms") -> int:
     total = 0
@@ -622,8 +631,8 @@ def _test_resource_wait(ctx):
     # actions remotely is `local-actions-under-rbe`'s to say when it fires.
     remote = lambda local: on(16, time = {"resource_wait_ms": 30000, "local_ms": local, "remote_execute_ms": 5})
     some_local = _facts(options = {"jobs": "64"}, runner_counts = {"remote": 900, "linux-sandbox": 5})
-    _eq("past the cores under remote execution: expected there", _fired(ctx, "resource-wait", remote(29999), some_local)[0][1].endswith("`--jobs=64`, past this machine's 16 cores, is expected with remote execution, but the actions it keeps local wait for room: run them remotely, or reserve less for them (`resource_set`)."), True)
-    _eq("local-actions-under-rbe says to run them remotely: not twice", _fired(ctx, "resource-wait", remote(30000), some_local)[0][1].endswith("but the actions it keeps local wait for room: reserve less for them (`resource_set`)."), True)
+    _eq("past the cores under remote execution: expected there", _fired(ctx, "resource-wait", remote(29999), some_local)[0][1].endswith("`--jobs=64`, past this machine's 16 cores, is expected with remote execution, but the actions it keeps local wait for room: run them remotely, or lower what a rule reserves beyond what its actions use (`resource_set`)."), True)
+    _eq("local-actions-under-rbe says to run them remotely: not twice", _fired(ctx, "resource-wait", remote(30000), some_local)[0][1].endswith("but the actions it keeps local wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need."), True)
     sized = _fired(ctx, "resource-wait", on(16), _facts(options = {"jobs": "64", "local_resources": "cpu=4"}))[0][1]
     _eq("the build sizes the machine: check that size", sized.endswith("The build sizes the machine with `--local_resources=cpu=4`: check that matches it, as a smaller size holds actions back."), True)
     _eq("a repeated option's every value, in order", profile_build.option_values(["//a", "--jobs=8", "--local_resources=cpu=4", "--nokeep_going", "--local_resources=memory=16384"]), {"jobs": ["8"], "local_resources": ["cpu=4", "memory=16384"], "keep_going": ["false"]})
@@ -834,6 +843,10 @@ def _test_following_tips_does_not_undo_them(ctx):
             ("--jobs=124, its reservations lowered", cached(124, 0), on_cache(124)),
         ],
         [
+            ("remote execution, every remote action a cache hit, CppCompile sandboxed here", dict(cached(16, 0), sandbox = {"actions": 400, "setup_ms": 200000, "run_ms": 100000, "mnemonics": [{"mnemonic": "CppCompile", "actions": 400, "ms": 200000, "run_ms": 100000}]}), _facts(options = {"jobs": "16", "remote_executor": "grpcs://rbe"}, runner_counts = {"remote cache hit": 4000, "linux-sandbox": 400})),
+            ("remote execution, the cache missed", dict(cached(16, 0, remote = 4000000), time = {"remote_execute_ms": 4000000, "local_ms": 300000}), _facts(options = {"jobs": "16", "remote_executor": "grpcs://rbe"}, runner_counts = {"remote": 4000, "linux-sandbox": 400})),
+        ],
+        [
             ("remote execution, every action a cache hit", cached(200, 900000), on_cache(200, "remote_executor")),
             ("remote execution, actions executed remotely", cached(200, 0, remote = 4000000), on_cache(200, "remote_executor")),
         ],
@@ -850,6 +863,115 @@ def _test_following_tips_does_not_undo_them(ctx):
             for rule, knob, way in now:
                 if way != "hold":
                     turned[knob] = (way, rule)
+
+# On one build, these turn a knob against each other: `hold` too, against
+# either way.
+_CLASHES = {"up": ["down", "hold"], "down": ["up", "hold"], "hold": ["up", "down"], "local": ["remote"], "remote": ["local"], "on": ["off"], "off": ["on"]}
+
+def _grid_capacity(jobs, host: int) -> tuple:
+    """`(capacity, capacity_from)` as the summary resolves `--jobs` on a
+    host of `host` cores."""
+    if jobs == None or jobs in ("auto", "HOST_CPUS"):
+        return host, "host_cores"
+    if jobs.isdigit():
+        return int(jobs), "jobs"
+    by = float("0" + jobs[len("HOST_CPUS*"):])
+    return max(1, int(host * by)), "host_cores"
+
+def _once(values: list) -> list:
+    out = []
+    for v in values:
+        if v not in out:
+            out.append(v)
+    return out
+
+def _test_advice_grid(ctx):
+    """Every rule over a grid of hosts, declared cores, `--jobs`, remote
+    setups, waits, critical paths and pins, its variables judged: a
+    `toward` above its `from` and within the cores, more cores than the
+    host's, no count at or below 0, and no two tips turning a knob against
+    each other. On no CI and with no `slower-than-usual`, no rule reads the
+    task history."""
+    execution = 290000
+    rules = [r for r in PROFILE_TIP_RULES if r.id != "slower-than-usual"]
+    sandbox = {"actions": 400, "setup_ms": 200000, "run_ms": 100000, "mnemonics": [{"mnemonic": "CppCompile", "actions": 400, "ms": 200000, "run_ms": 100000}]}
+    points = 0
+    for host in [1, 16]:
+        declared = _once([None, ("0.5", "local_resources"), (str(max(1, host // 2)), "local_cpu_resources"), ("%d.5" % (host // 2), "local_resources"), (str(host), "local_cpu_resources"), (str(2 * host), "local_resources"), ("HOST_CPUS*.5", "local_cpu_resources")])
+        for dec in declared:
+            for jobs in _once([None, "auto", "1", str(max(1, host // 2)), str(host), str(4 * host), "HOST_CPUS*.5", "HOST_CPUS*4"]):
+                capacity, capacity_from = _grid_capacity(jobs, host)
+                mean = (capacity * 50 + 10) / 60.0
+                for remote in ["none", "cache", "executor-cached", "executed", "queued"]:
+                    for wait_share in [0.0, 0.2]:
+                        for cp_share in [0.1, 0.6]:
+                            for pinned in [False, True]:
+                                points += 1
+                                cp = int(cp_share * execution)
+                                time = {"remote_execute_ms": 0, "local_ms": int(mean * execution)}
+                                steps_queue = 0
+                                if remote in ("executed", "queued"):
+                                    time = {"remote_execute_ms": int(0.9 * mean * execution), "local_ms": 300000}
+                                if remote == "queued":
+                                    time["queue_ms"] = int(0.2 * capacity * execution)
+                                    steps_queue = int(0.15 * cp)
+                                time["resource_wait_ms"] = int(wait_share * time["local_ms"])
+                                d = {
+                                    "complete": True,
+                                    "wall_ms": 300000,
+                                    "phases": [{"name": "Build artifacts", "ms": execution}],
+                                    "critical_path": {"ms": cp, "share_of_execution": cp_share, "steps": [{"ms": cp, "breakdown": {"queue_ms": steps_queue}}]},
+                                    "parallelism": {"capacity": capacity, "capacity_from": capacity_from, "host_cores": host, "mean_actions": mean, "series": [float(capacity)] * 50 + [1.0] * 10, "low_windows": [], "execution_ms": execution},
+                                    "time": time,
+                                }
+                                values = {}
+                                if jobs != None:
+                                    values["jobs"] = [jobs]
+                                if remote == "cache":
+                                    values["remote_cache"] = ["grpcs://cache"]
+                                elif remote != "none":
+                                    values["remote_executor"] = ["grpcs://rbe"]
+                                if dec != None:
+                                    values[dec[1]] = [("cpu=" + dec[0]) if dec[1] == "local_resources" else dec[0]]
+                                if pinned:
+                                    values["strategy"] = ["CppCompile=local"]
+                                    d["sandbox"] = sandbox
+                                runners = {"none": {"linux-sandbox": 5000}, "cache": {"remote cache hit": 4000, "linux-sandbox": 1000}, "executor-cached": {"remote cache hit": 4000, "linux-sandbox": 1000}}.get(remote, {"remote": 5000, "linux-sandbox": 400})
+                                build = _facts(options = {k: v[-1] for k, v in values.items()}, option_values = values, runner_counts = runners)
+                                summary = bazel.profile.Summary.from_dict(d)
+                                at = "host %d, %s, --jobs=%s, %s, waits %s, critical path %s, pinned %s" % (host, dec, jobs, remote, wait_share, cp_share, pinned)
+                                ways = {}
+                                for r in rules:
+                                    found = r.when.check(ctx, summary, build, r.thresholds)
+                                    for v in ([found] if type(found) == "dict" else found or []):
+                                        if r.id == "critical-path-not-dominant":
+                                            _grid_advice(v, dec, at)
+                                        for knob, way in PROFILE_TIP_KNOBS[r.id](v).items():
+                                            for other, by in (ways.get(knob) or {}).items():
+                                                if other in _CLASHES.get(way, []):
+                                                    fail("%s: %s turned %s by %s, %s by %s" % (at, knob, other, by, way, r.id))
+                                            ways.setdefault(knob, {})[way] = r.id
+    if points < 2000:
+        fail("the grid has only %d points" % points)
+
+def _grid_advice(v: dict, dec, at: str):
+    """`critical-path-not-dominant`'s variables `v`, on a build declaring
+    `dec` (`(value, flag)` or None), judged."""
+    mode, jobs, capacity, host = v["mode"], v["jobs"], v["capacity"], v["host"]
+    if capacity < 1 or host < 1 or jobs < 0 or v["need"] < 0:
+        fail("%s: a count at or below 0: %r" % (at, v))
+    if v["declared"] and float(v["declared"]) <= 0:
+        fail("%s: declared cores at or below 0: %r" % (at, v))
+    if mode == "declare" and not (jobs > float(v["declared"]) and jobs <= host and (jobs > capacity or not v["raise_jobs"])):
+        fail("%s: declare toward %d, past the %s declared and within the host's %d, above %d jobs when raised?" % (at, jobs, v["declared"], host, capacity))
+    if mode == "jobs" and jobs:
+        cores = max(1, int(float(v["declared"]))) if v["declared"] else host
+        if not (capacity < jobs and jobs <= cores):
+            fail("%s: jobs from %d toward %d within %d cores?" % (at, capacity, jobs, cores))
+    if mode in ("remote", "lookups") and jobs and jobs <= capacity:
+        fail("%s: --jobs from %d toward %d?" % (at, capacity, jobs))
+    if v["need"] and v["need"] <= host:
+        fail("%s: %d cores rather than the host's %d?" % (at, v["need"], host))
 
 _TESTS = [
     _test_rules_are_well_formed,
@@ -869,6 +991,7 @@ _TESTS = [
     _test_real_profiles,
     _test_no_tips_contradict,
     _test_following_tips_does_not_undo_them,
+    _test_advice_grid,
 ]
 
 def _test_impl(ctx: TaskContext) -> int:

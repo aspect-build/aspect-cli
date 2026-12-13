@@ -161,15 +161,22 @@ def _number(text: str):
 
 def _declared_cpus(build, host: int):
     """`(cpus, flag)`: the CPUs the build says the machine has, and the
-    flag as it spells it; `(None, "")` when it says none. Bazel takes
-    `--local_resources=cpu=` over `--local_cpu_resources` whatever their
-    order, the last of each."""
+    flag as it spells it; `(None, "")` when it says none, or none above 0
+    (`cpu=0`, `HOST_CPUS-20` on 16 cores), which Bazel takes too. Bazel
+    takes `--local_resources=cpu=` over `--local_cpu_resources` whatever
+    their order, the last of each."""
+    found = None
     for v in reversed(build.option_values.get("local_resources") or []):
         if v.startswith("cpu="):
-            return _cpus(v[len("cpu="):], host), "--local_resources=" + v
-    for v in reversed(build.option_values.get("local_cpu_resources") or []):
-        return _cpus(v, host), "--local_cpu_resources=" + v
-    return None, ""
+            found = (_cpus(v[len("cpu="):], host), "--local_resources=" + v)
+            break
+    if found == None:
+        for v in reversed(build.option_values.get("local_cpu_resources") or []):
+            found = (_cpus(v, host), "--local_cpu_resources=" + v)
+            break
+    if found == None or found[0] == None or found[0] <= 0:
+        return None, ""
+    return found
 
 def _shown(n) -> str:
     """A count of cores as a tip writes it, to a tenth: `8`, `7.5`, `9.8`."""
@@ -203,15 +210,23 @@ def _remote_cache(build) -> bool:
     `--remote_executor`, whose endpoint is one too."""
     return bool(build.options.get("remote_cache") or build.options.get("remote_executor"))
 
+def _cache_hits_mostly(build) -> bool:
+    """Whether most of the build's actions, by its runner counts, were
+    remote cache hits."""
+    counts = {name: c for name, c in (build.runner_counts or {}).items() if name != "internal"}
+    return 2 * (counts.get("remote cache hit") or 0) > _sum(list(counts.values()))
+
 def _lookup_jobs(s: dict, build) -> bool:
-    """Whether the build runs more jobs than the host has cores beside a
-    remote cache (`_remote_cache`), and nothing executed remotely: the
-    extra jobs wait on cache lookups, as expected. `critical-path-not-dominant`
-    and `resource-wait` both judge `--jobs` by it."""
+    """Whether the build's jobs wait on remote cache lookups, as expected:
+    it has a remote cache (`_remote_cache`), executed nothing remotely, and
+    runs more jobs than the host has cores, or found most of its actions
+    in the cache. `critical-path-not-dominant` and `resource-wait` both
+    judge `--jobs` by it."""
     p = s.get("parallelism") or {}
     host = p.get("host_cores") or 0
     remote = (s.get("time") or {}).get("remote_execute_ms")
-    return _remote_cache(build) and not remote and bool(host) and (p.get("capacity") or 0) > host
+    past = bool(host) and (p.get("capacity") or 0) > host
+    return _remote_cache(build) and not remote and (past or _cache_hits_mostly(build))
 
 def _critical_path_not_dominant(ctx, summary, build, t):
     s = summary.to_dict()
@@ -268,7 +283,7 @@ def _critical_path_not_dominant(ctx, summary, build, t):
     fewer = bool(host) and declared != None and declared < host
 
     # Whole jobs within the cores: 7 of 7.5 declared fill them.
-    cores = int(declared) if fewer else host
+    cores = max(1, int(declared)) if fewer else host
     if remote:
         mode = "remote"
     elif _lookup_jobs(s, build):
@@ -297,6 +312,7 @@ def _critical_path_not_dominant(ctx, summary, build, t):
         "need": need if need <= _MAX_JOBS_FACTOR * host else 0,
         "typed": "" if typed.isdigit() else typed,
         "host": host,
+        "past": bool(host) and capacity > host,
         "declared": _shown(declared) if fewer else "",
         "flag": flag,
         "raise_jobs": mode == "declare" and capacity < host,
@@ -309,11 +325,11 @@ _CRITICAL_PATH_NOT_DOMINANT = tip_rule(
     severity = TIP_SUGGESTION,
     title = "The build waited for free jobs, not for its dependencies",
     body = (
-        "At least 90% of its {{ capacity }} jobs were busy for {{ busy }} of its {{ execution }} of execution, while its critical path, the least the build could take with unlimited jobs, took {{ critical_path }} ({{ share }} of it). " +
+        "At least 90% of its {{ capacity }} {{ 'job was' if capacity == 1 else 'jobs were' }} busy for {{ busy }} of its {{ execution }} of execution, while its critical path, the least the build could take with unlimited jobs, took {{ critical_path }} ({{ share }} of it). " +
         "{% if mode == 'remote' %}Raise `--jobs`{% if jobs %} toward {{ jobs }}{% endif %}." +
-        "{% elif mode == 'lookups' %}Its jobs past this machine's {{ host }} cores serve remote cache lookups: raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}." +
-        "{% elif mode == 'declare' %}`{{ flag }}` gives it {{ declared }} of this machine's {{ host }} cores: raise it{% if raise_jobs %}, and `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %},{% endif %} toward {{ jobs }}." +
-        "{% elif mode == 'jobs' %}Raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}{% if declared %}, within the {{ declared }} cores `{{ flag }}` gives it{% elif host %}, within this machine's {{ host }} cores{% else %}, as far as the machine's cores allow{% endif %}." +
+        "{% elif mode == 'lookups' %}{% if past %}Its jobs past this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }} serve remote cache lookups:{% else %}Most of its actions were remote cache hits, whose lookups its jobs wait on:{% endif %} raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}." +
+        "{% elif mode == 'declare' %}`{{ flag }}` gives it {{ declared }} of this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }}: raise it{% if raise_jobs %}, and `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %},{% endif %} toward {{ jobs }}." +
+        "{% elif mode == 'jobs' %}Raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}{% if declared %}, within the {{ declared }} {{ 'core' if declared == '1' else 'cores' }} `{{ flag }}` gives it{% elif host %}, within this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }}{% else %}, as far as the machine's cores allow{% endif %}." +
         "{% elif need %}Run it on about {{ need }} cores rather than this machine's {{ host }}{% if offer_remote %}, or with remote execution{% endif %}." +
         "{% else %}Run it on more cores{% if offer_remote %}, or with remote execution{% endif %}.{% endif %}"
     ),
@@ -452,7 +468,7 @@ _PARALLELISM_BOTTLENECK = tip_rule(
     id = "parallelism-bottleneck",
     when = on_profile(_parallelism_bottleneck),
     severity = TIP_SUGGESTION,
-    title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} jobs at once",
+    title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} {{ 'job' if capacity == 1 else 'jobs' }} at once",
     body = (
         "From {{ start }} to {{ end }} it waited on {{ waited | join(', ') }}. " +
         "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, if {{ 'its' if tests | length == 1 else 'their' }} test runner supports sharding, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
@@ -571,15 +587,16 @@ def _plural(n: int, word: str) -> str:
     """`1 action`, `1,944 actions`."""
     return "%s %s%s" % (term_text.thousands(n), word, "" if n == 1 else "s")
 
-def _sandbox_overhead(_ctx, summary, _build, t):
+def _sandbox_overhead(_ctx, summary, build, t):
     s = summary.to_dict()
     sb = s.get("sandbox")
     if not sb or (s.get("wall_ms") or 0) < t["min_wall_ms"]:
         return None
 
-    # Under remote execution the actions that ran here are ones the build
-    # keeps local; `local-actions-under-rbe` asks to send them remote.
-    if (s.get("time") or {}).get("remote_execute_ms"):
+    # Under remote execution, even a build whose remote actions all hit
+    # the cache, the actions that ran here are ones the build keeps local;
+    # `local-actions-under-rbe` asks to send them remote.
+    if (s.get("time") or {}).get("remote_execute_ms") or build.options.get("remote_executor"):
         return None
 
     # Judged without the tests', which keep their sandbox whatever it
@@ -697,7 +714,7 @@ _REMOTE_QUEUING = tip_rule(
     title = "{% if queued %}Critical-path actions waited {{ queued }} for a remote executor{% else %}Actions waited {{ total }} for a remote executor, added up across actions{% endif %}",
     body = (
         "{% if queued %}That is {{ share }} of the critical path's {{ critical_path }}, and all actions waited {{ total }}, added up across actions." +
-        "{% else %}That is {{ jobs_share }} of what its {{ capacity }} jobs could run in its {{ execution }} of execution.{% endif %} " +
+        "{% else %}That is {{ jobs_share }} of what its {{ capacity }} {{ 'job' if capacity == 1 else 'jobs' }} could run in its {{ execution }} of execution.{% endif %} " +
         "The remote execution pool is too small for this build: add workers, or let it scale with demand."
     ),
     thresholds = {
@@ -1009,9 +1026,9 @@ _RESOURCE_WAIT = tip_rule(
     body = (
         "That is {{ share }} their {{ local }} of run time. " +
         "{% if sized %}The build sizes the machine with {{ sized | join(' and ') }}: check that matches it, as a smaller size holds actions back." +
-        "{% elif jobs and remote %}`--jobs={{ jobs }}`, past this machine's {{ cores }} cores, is expected with remote execution, but the actions it keeps local wait for room: {% if send_remote %}run them remotely, or {% endif %}reserve less for them (`resource_set`)." +
-        "{% elif lookups %}`--jobs={{ jobs }}`, past this machine's {{ cores }} cores, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need." +
-        "{% elif jobs %}`--jobs={{ jobs }}` starts more actions than this machine's {{ cores }} cores have room for, and the rest wait: lower `--jobs`." +
+        "{% elif jobs and remote %}`--jobs={{ jobs }}`, past this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }}, is expected with remote execution, but the actions it keeps local wait for room: {% if send_remote %}run them remotely, or lower what a rule reserves beyond what its actions use (`resource_set`){% else %}a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need{% endif %}." +
+        "{% elif lookups %}`--jobs={{ jobs }}`, past this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }}, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need." +
+        "{% elif jobs %}`--jobs={{ jobs }}` starts more actions than this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }} have room for, and the rest wait: lower `--jobs`." +
         "{% else %}A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.{% endif %}"
     ),
     thresholds = {
