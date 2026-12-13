@@ -44,6 +44,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_STEPS: usize = 50;
 /// Mnemonics kept, by total time.
 pub const MAX_MNEMONICS: usize = 15;
+/// The mnemonics kept by their sandboxes' overhead, the most first.
+pub const MAX_SANDBOX_MNEMONICS: usize = 5;
 /// Slowest actions kept.
 pub const MAX_SLOWEST: usize = 20;
 /// Low-parallelism windows kept, by estimated gain.
@@ -52,6 +54,9 @@ pub const MAX_WINDOWS: usize = 5;
 pub const MAX_WINDOW_ACTIONS: usize = 5;
 /// Slowest repository fetches kept.
 pub const MAX_REPOSITORIES: usize = 10;
+/// Repositories whose download time is tracked; past this, a new one's is
+/// left out.
+const MAX_REPOSITORY_DOWNLOADS: usize = 10_000;
 /// Points in the downsampled `action count` series.
 pub const SERIES_POINTS: usize = 60;
 /// Actions the critical path is joined against; past this many, a step keeps
@@ -94,7 +99,12 @@ pub const DEADLINE: Duration = Duration::from_secs(10);
 pub struct Options {
     /// The build's `--jobs`, the parallelism capacity; the host's cores when
     /// unknown.
-    pub jobs: Option<u32>,
+    pub jobs: Option<Jobs>,
+    /// The cores of the host that ran the build, for
+    /// [`Parallelism::host_cores`]: [`this_host_cores`] when the CLI
+    /// summarizes a build it ran, else what the caller of
+    /// `bazel.profile.read` passes; None leaves them out.
+    pub host_cores: Option<u32>,
     /// When to stop reading and summarize what was read
     /// ([`Summary::cut`]); None reads to the end.
     pub deadline: Option<Duration>,
@@ -109,6 +119,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             jobs: None,
+            host_cores: None,
             deadline: Some(DEADLINE),
             max_bytes: MAX_BYTES,
             secrets: vec![],
@@ -305,6 +316,22 @@ pub struct Sandbox {
     pub run_ms: u64,
     /// (setup + copy + delete) / run.
     pub overhead_ratio: Option<f64>,
+    /// The mnemonics whose sandboxes cost most, the first
+    /// [`MAX_SANDBOX_MNEMONICS`].
+    pub mnemonics: Vec<SandboxMnemonic>,
+}
+
+/// One mnemonic's sandboxes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxMnemonic {
+    pub mnemonic: String,
+    /// Its actions that set up a sandbox.
+    pub actions: u64,
+    /// Their setup, output copies and deletion, added up.
+    pub ms: u64,
+    /// Their processes' run time, added up.
+    pub run_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -330,8 +357,18 @@ pub struct Memory {
 pub struct Parallelism {
     /// The actions Bazel could run at once.
     pub capacity: u32,
-    /// Where [`capacity`](Self::capacity) came from: `jobs` or `host_cores`.
+    /// Where [`capacity`](Self::capacity) came from: `jobs`, a `--jobs` count
+    /// the user chose, or `host_cores`, the host's (`--jobs=auto`,
+    /// `HOST_CPUS`, or no `--jobs` the CLI could read).
     pub capacity_from: String,
+    /// The cores of the host that ran the build, when the reader knows them
+    /// ([`Options::host_cores`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_cores: Option<u32>,
+    /// The execution phase the counter is read over: from `Build artifacts`
+    /// to the next marker, or under Skymeld from the first action to
+    /// `Complete build`.
+    pub execution_ms: u64,
     /// The mean of the `action count` counter over the execution phase.
     pub mean_actions: f64,
     /// [`mean_actions`](Self::mean_actions) / capacity.
@@ -352,7 +389,8 @@ pub struct LowWindow {
     pub mean_actions: f64,
     /// The share of the wall time the window would save at full capacity.
     pub est_gain_pct: f64,
-    /// The longest actions running during it.
+    /// The actions that ran for most of it, the most first: those that held
+    /// it, from the [`LONGEST_KEPT`] longest of the build.
     pub actions: Vec<WindowAction>,
 }
 
@@ -363,6 +401,17 @@ pub struct WindowAction {
     pub mnemonic: Option<String>,
     pub label: Option<String>,
     pub ms: u64,
+    /// When it started, from the summary's origin as the window's
+    /// `start_ms` is: before the window's for one already running.
+    pub start_ms: i64,
+    /// How much of the window it ran for.
+    pub overlap_ms: u64,
+    /// How much of the window it ran for with no other action beside it:
+    /// what splitting it alone can save. Judged against the first
+    /// [`MAX_INDEXED_ACTIONS`] actions Bazel wrote, and None for a window
+    /// that ends after the start of any it left out, which may run beside
+    /// it; a window's actions are among the [`LONGEST_KEPT`] longest.
+    pub alone_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -384,6 +433,13 @@ pub struct Repositories {
     /// Wall time while any fetch ran.
     pub wall_ms: u64,
     pub slowest: Vec<Fetch>,
+    /// Wall time while any download a repository rule asked for ran
+    /// (`download`, `download_and_extract`): what a repository cache, a
+    /// vendored copy or a mirror can save, unlike the rest of a fetch.
+    pub download_ms: u64,
+    /// The repositories whose downloads took longest, the first
+    /// [`MAX_REPOSITORIES`], named as their fetches are (`@@rules_java+`).
+    pub slowest_downloads: Vec<Fetch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -391,6 +447,11 @@ pub struct Repositories {
 pub struct Fetch {
     pub name: String,
     pub ms: u64,
+    /// Whether it is a WORKSPACE repository, not a Bzlmod one: its download
+    /// was a `//external:` repository function call's (Bazel 7 and 8). Only
+    /// `slowest_downloads` says; a fetch (`slowest`) is never marked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub workspace: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -436,19 +497,48 @@ impl Summary {
     }
 }
 
+/// How many actions Bazel may run at once, and whether that is the host's
+/// cores (`--jobs=auto`, `HOST_CPUS`, an expression of it) rather than a
+/// count the user chose: a parallelism tip says "more cores" for the one
+/// and "a larger `--jobs`" for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jobs {
+    pub count: u32,
+    pub from_host: bool,
+}
+
+impl Jobs {
+    /// A count the user chose.
+    pub fn count(count: u32) -> Self {
+        Self {
+            count,
+            from_host: false,
+        }
+    }
+}
+
+/// This host's cores, as Bazel counts them for `HOST_CPUS`.
+pub fn this_host_cores() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+}
+
 /// The actions a `--jobs` value lets Bazel run at once: a count, or
 /// `auto` or `HOST_CPUS`, the host's cores, optionally scaled as Bazel's
 /// resource expressions are (`HOST_CPUS*0.5`, `HOST_CPUS-1`), at least 1.
 /// None for what it cannot tell, `HOST_RAM` among them: a memory size is no
 /// count of jobs.
-pub fn jobs_capacity(value: &str) -> Option<u32> {
+pub fn jobs_capacity(value: &str) -> Option<Jobs> {
     let value = value.trim();
     if let Ok(n) = value.parse::<u32>() {
-        return (n > 0).then_some(n);
+        return (n > 0).then_some(Jobs::count(n));
     }
     let cores = || std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+    let host = |count: u32| Jobs {
+        count,
+        from_host: true,
+    };
     let rest = match value {
-        "auto" | "HOST_CPUS" => return Some(cores() as u32),
+        "auto" | "HOST_CPUS" => return Some(host(cores() as u32)),
         _ => value.strip_prefix("HOST_CPUS")?,
     };
     let (op, by) = rest.split_at_checked(1)?;
@@ -458,7 +548,7 @@ pub fn jobs_capacity(value: &str) -> Option<u32> {
         "-" => cores() - by,
         _ => return None,
     };
-    Some(jobs.floor().max(1.0) as u32)
+    Some(host(jobs.floor().max(1.0) as u32))
 }
 
 /// Summarize the profile at `path`. A file over `options.max_bytes`, or one
@@ -893,7 +983,11 @@ fn child_row(cat: &str, name: &str) -> Option<(Category, bool)> {
         "Remote execution setup" => Some((RemoteSetup, false)),
         "remote action execution" => Some((RemoteExecute, false)),
         "local action execution" => Some((Local, false)),
-        "action resource lock" => Some((ResourceWait, false)),
+        // Waiting for the CPU and memory an action reserves; the category
+        // holds other locks too, such as rewinding's.
+        "action resource lock" if name.starts_with("Acquiring resources") => {
+            Some((ResourceWait, false))
+        }
         "action dependency checking" => Some((DependencyCheck, false)),
         _ => None,
     };
@@ -1039,6 +1133,11 @@ struct Stat {
     count: u64,
     total: i64,
     max: i64,
+    /// Its sandboxed actions, and their sandboxes' setup, copies and
+    /// deletion.
+    sandboxed: u64,
+    sandbox: i64,
+    sandbox_run: i64,
 }
 
 #[derive(Default)]
@@ -1067,7 +1166,8 @@ fn peak(slot: &mut Option<f64>, v: f64) {
 /// The fold over the event stream; [`Summarizer::finish`] does what needs
 /// the rows that come last.
 struct Summarizer {
-    jobs: Option<u32>,
+    jobs: Option<Jobs>,
+    host_cores: Option<u32>,
     /// [`Options::secrets`].
     secrets: Vec<String>,
     deadline: Option<Instant>,
@@ -1092,6 +1192,12 @@ struct Summarizer {
     sandbox_actions: u64,
     sandbox_run: i64,
     index: Vec<Indexed>,
+    /// The most actions indexed, [`MAX_INDEXED_ACTIONS`] but in tests, and
+    /// the earliest start of an action the full index left out: Bazel
+    /// writes an action when it ends, so one left out may have started
+    /// long before the index filled.
+    max_indexed: usize,
+    unindexed_from: Option<i64>,
     slowest: TopN<Kept>,
     longest: TopN<Kept>,
 
@@ -1115,6 +1221,12 @@ struct Summarizer {
     fetch_total: i64,
     fetch_count: u64,
     slowest_fetches: TopN<(i64, String)>,
+    /// Repository downloads: every one's span (for their wall time), those
+    /// not yet claimed by the repository function call around them on their
+    /// thread, and each repository's claimed time.
+    downloads: Vec<(i64, i64)>,
+    pending_downloads: HashMap<i64, Vec<(i64, i64)>>,
+    repository_downloads: HashMap<String, i64>,
 }
 
 fn description_key(description: &str) -> u64 {
@@ -1172,6 +1284,7 @@ impl Summarizer {
     fn new(options: &Options) -> Self {
         Self {
             jobs: options.jobs,
+            host_cores: options.host_cores,
             secrets: options.secrets.clone(),
             deadline: options.deadline.map(|d| Instant::now() + d),
             cut: None,
@@ -1192,6 +1305,8 @@ impl Summarizer {
             sandbox_actions: 0,
             sandbox_run: 0,
             index: vec![],
+            max_indexed: MAX_INDEXED_ACTIONS,
+            unindexed_from: None,
             slowest: TopN::new(MAX_SLOWEST),
             longest: TopN::new(LONGEST_KEPT),
             critical: vec![],
@@ -1209,6 +1324,9 @@ impl Summarizer {
             fetch_total: 0,
             fetch_count: 0,
             slowest_fetches: TopN::new(MAX_REPOSITORIES),
+            downloads: vec![],
+            pending_downloads: HashMap::new(),
+            repository_downloads: HashMap::new(),
         }
     }
 
@@ -1298,6 +1416,52 @@ impl Summarizer {
                 stat.total += dur;
                 return;
             }
+            "Starlark builtin function call"
+                if name == "download" || name == "download_and_extract" =>
+            {
+                if self.downloads.len() < MAX_ROWS {
+                    self.downloads.push((ts, ts + dur));
+                }
+                if let Some(tid) = e.tid {
+                    let pending = self.pending_downloads.entry(tid).or_default();
+                    if pending.len() < MAX_PENDING {
+                        pending.push((ts, ts + dur));
+                    }
+                }
+                return;
+            }
+            // A repository rule's call, around its downloads on its thread
+            // (they complete first); a `local:` one is a command it ran.
+            "Starlark repository function call" => {
+                let Some(pending) = e.tid.and_then(|tid| self.pending_downloads.get_mut(&tid))
+                else {
+                    return;
+                };
+                let end = ts + dur;
+                let mut claimed = 0;
+                pending.retain(|(s, f)| {
+                    let inside = *s >= ts - JOIN_TOLERANCE_US && *f <= end + JOIN_TOLERANCE_US;
+                    if inside {
+                        claimed += f - s;
+                    }
+                    !inside
+                });
+                if pending.is_empty()
+                    && let Some(tid) = e.tid
+                {
+                    self.pending_downloads.remove(&tid);
+                }
+                if claimed > 0
+                    && (self.repository_downloads.len() < MAX_REPOSITORY_DOWNLOADS
+                        || self.repository_downloads.contains_key(name))
+                {
+                    *self
+                        .repository_downloads
+                        .entry(name.to_string())
+                        .or_default() += claimed;
+                }
+                return;
+            }
             "Fetching repository" => {
                 self.fetch_count += 1;
                 self.fetch_total += dur;
@@ -1352,7 +1516,20 @@ impl Summarizer {
             {
                 continue;
             }
-            out[c.category as usize] += c.end - c.ts;
+            // The `local` strategy waits for resources inside its execution
+            // row, the sandboxed ones before their process: a process's
+            // time is without the wait.
+            let waited: i64 = match c.category {
+                Category::Local => claimed
+                    .iter()
+                    .filter(|o| {
+                        o.category == Category::ResourceWait && o.ts >= c.ts && o.end <= c.end
+                    })
+                    .map(|o| o.end - o.ts)
+                    .sum(),
+                _ => 0,
+            };
+            out[c.category as usize] += (c.end - c.ts - waited).max(0);
         }
         out
     }
@@ -1408,9 +1585,14 @@ impl Summarizer {
             stat.count += 1;
             stat.total += dur;
             stat.max = stat.max.max(dur);
+            if at(SandboxSetup) > 0 {
+                stat.sandboxed += 1;
+                stat.sandbox += at(SandboxSetup) + at(SandboxCopy) + at(SandboxDelete);
+                stat.sandbox_run += at(Local);
+            }
         }
         let key = description_key(name);
-        if self.index.len() < MAX_INDEXED_ACTIONS {
+        if self.index.len() < self.max_indexed {
             self.index.push(Indexed {
                 key,
                 ts,
@@ -1419,6 +1601,8 @@ impl Summarizer {
                 label,
                 breakdown,
             });
+        } else {
+            self.unindexed_from = Some(self.unindexed_from.map_or(ts, |from| from.min(ts)));
         }
         let secrets = &self.secrets;
         let kept = |out: Option<&str>| Kept {
@@ -1504,6 +1688,7 @@ impl Summarizer {
                 run_ms: ms(self.sandbox_run),
                 overhead_ratio: (self.sandbox_run > 0)
                     .then(|| round3((setup + copy + delete) as f64 / self.sandbox_run as f64)),
+                mnemonics: self.sandbox_mnemonics(),
             }
         });
 
@@ -1666,6 +1851,27 @@ impl Summarizer {
         ))
     }
 
+    /// The mnemonics whose sandboxes cost most, the first
+    /// [`MAX_SANDBOX_MNEMONICS`].
+    fn sandbox_mnemonics(&self) -> Vec<SandboxMnemonic> {
+        let mut by: Vec<(u32, Stat)> = self
+            .mnemonics
+            .iter()
+            .filter(|(_, s)| s.sandboxed > 0)
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        by.sort_by(|a, b| b.1.sandbox.cmp(&a.1.sandbox).then(a.0.cmp(&b.0)));
+        by.into_iter()
+            .take(MAX_SANDBOX_MNEMONICS)
+            .map(|(id, stat)| SandboxMnemonic {
+                mnemonic: self.string(id).unwrap_or_default(),
+                actions: stat.sandboxed,
+                ms: ms(stat.sandbox),
+                run_ms: ms(stat.sandbox_run),
+            })
+            .collect()
+    }
+
     fn action_time(&self) -> ActionTime {
         use Category::*;
         let t = |c: Category| ms(self.time[c as usize]);
@@ -1732,8 +1938,11 @@ impl Summarizer {
             return None;
         }
         self.action_samples.sort_by_key(|(ts, _)| *ts);
-        let (capacity, capacity_from) = match self.jobs.filter(|j| *j > 0) {
-            Some(jobs) => (jobs, "jobs"),
+        let (capacity, capacity_from) = match self.jobs.filter(|j| j.count > 0) {
+            Some(jobs) => (
+                jobs.count,
+                if jobs.from_host { "host_cores" } else { "jobs" },
+            ),
             None => (
                 std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
                 "host_cores",
@@ -1804,15 +2013,52 @@ impl Summarizer {
         for w in &mut low_windows {
             let w_start = origin + w.start_ms * 1_000;
             let w_end = w_start + w.ms as i64 * 1_000;
-            w.actions = longest
+            // The actions that held the window most, not the longest that
+            // touch it.
+            let mut held: Vec<(i64, &Kept)> = longest
                 .iter()
                 .filter(|k| k.ts < w_end && k.ts + k.dur > w_start)
+                .map(|k| ((k.ts + k.dur).min(w_end) - k.ts.max(w_start), k))
+                .collect();
+            held.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.dur.cmp(&a.1.dur)));
+
+            // Every indexed action running in the window, clipped to it,
+            // for each kept one's time with none beside it; unknown where
+            // the window runs past the start of an action the index lacks.
+            let in_window = |a: &&Indexed| a.dur > 0 && a.ts < w_end && a.ts + a.dur > w_start;
+            let known = self.unindexed_from.is_none_or(|from| w_end <= from);
+            let mut beside: Vec<(i64, i64, u64, i64)> = Vec::with_capacity(if known {
+                self.index.iter().filter(in_window).count()
+            } else {
+                0
+            });
+            if known {
+                beside.extend(
+                    self.index
+                        .iter()
+                        .filter(in_window)
+                        .map(|a| (a.ts.max(w_start), (a.ts + a.dur).min(w_end), a.key, a.ts)),
+                );
+                beside.sort_unstable();
+            }
+            w.actions = held
+                .into_iter()
                 .take(MAX_WINDOW_ACTIONS)
-                .map(|k| WindowAction {
+                .map(|(overlap, k)| WindowAction {
                     description: k.description.clone(),
                     mnemonic: self.string(k.mnemonic),
                     label: self.string(k.label),
                     ms: ms(k.dur),
+                    start_ms: since(origin, k.ts),
+                    overlap_ms: ms(overlap),
+                    alone_ms: known.then(|| {
+                        ms(alone_us(
+                            &beside,
+                            (k.key, k.ts),
+                            k.ts.max(w_start),
+                            (k.ts + k.dur).min(w_end),
+                        ))
+                    }),
                 })
                 .collect();
         }
@@ -1821,6 +2067,8 @@ impl Summarizer {
         Some(Parallelism {
             capacity,
             capacity_from: capacity_from.into(),
+            host_cores: self.host_cores,
+            execution_ms: ms(end - start),
             mean_actions: round3(mean),
             utilization: round3(mean / capacity as f64),
             low_windows,
@@ -1832,35 +2080,104 @@ impl Summarizer {
         if self.fetch_count == 0 {
             return None;
         }
-        self.fetches.sort_unstable();
-        let mut wall = 0;
-        let mut current: Option<(i64, i64)> = None;
-        for &(start, end) in &self.fetches {
-            match &mut current {
-                Some((_, e)) if start <= *e => *e = (*e).max(end),
-                _ => {
-                    if let Some((s, e)) = current {
-                        wall += e - s;
-                    }
-                    current = Some((start, end));
-                }
-            }
-        }
-        if let Some((s, e)) = current {
-            wall += e - s;
-        }
+        let wall = union_us(&mut self.fetches);
+        let download = union_us(&mut self.downloads);
+        let mut by: Vec<(i64, String)> = self
+            .repository_downloads
+            .drain()
+            .map(|(name, us)| (us, name))
+            .collect();
+        by.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let slowest_downloads = by
+            .into_iter()
+            .take(MAX_REPOSITORIES)
+            .map(|(us, name)| Fetch {
+                name: kept_text(&repository_name(&name), &self.secrets),
+                ms: ms(us),
+                workspace: name.starts_with("//external:"),
+            })
+            .collect();
         let slowest = std::mem::replace(&mut self.slowest_fetches, TopN::new(0))
             .into_sorted()
             .into_iter()
-            .map(|(dur, name)| Fetch { name, ms: ms(dur) })
+            .map(|(dur, name)| Fetch {
+                name,
+                ms: ms(dur),
+                workspace: false,
+            })
             .collect();
         Some(Repositories {
             fetched: self.fetch_count,
             thread_ms: ms(self.fetch_total),
             wall_ms: ms(wall),
             slowest,
+            download_ms: ms(download),
+            slowest_downloads,
         })
     }
+}
+
+/// A repository function call's name (`//:rules_java+` in Bazel 7 and 8,
+/// `//external:<name>` for a WORKSPACE repository there, `platforms` in 9)
+/// as the fetches name the repository: `@@rules_java+`.
+fn repository_name(call: &str) -> String {
+    let name = call
+        .strip_prefix("//:")
+        .or_else(|| call.strip_prefix("//external:"))
+        .unwrap_or(call);
+    if name.starts_with('@') {
+        name.to_string()
+    } else {
+        format!("@@{name}")
+    }
+}
+
+/// How much of `from..to` no span of `spans` (sorted `(start, end, key,
+/// ts)`) covers but the one of `itself`, its `(key, ts)`.
+fn alone_us(spans: &[(i64, i64, u64, i64)], itself: (u64, i64), from: i64, to: i64) -> i64 {
+    let mut covered = 0;
+    let mut current: Option<(i64, i64)> = None;
+    for &(start, end, key, ts) in spans {
+        let (start, end) = (start.max(from), end.min(to));
+        if (key, ts) == itself || end <= start {
+            continue;
+        }
+        match &mut current {
+            Some((_, e)) if start <= *e => *e = (*e).max(end),
+            _ => {
+                if let Some((s, e)) = current {
+                    covered += e - s;
+                }
+                current = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = current {
+        covered += e - s;
+    }
+    (to - from - covered).max(0)
+}
+
+/// The time any of `spans` covers, each counted once where they overlap.
+fn union_us(spans: &mut [(i64, i64)]) -> i64 {
+    spans.sort_unstable();
+    let mut total = 0;
+    let mut current: Option<(i64, i64)> = None;
+    for &(start, end) in spans.iter() {
+        match &mut current {
+            Some((_, e)) if start <= *e => *e = (*e).max(end),
+            _ => {
+                if let Some((s, e)) = current {
+                    total += e - s;
+                }
+                current = Some((start, end));
+            }
+        }
+    }
+    if let Some((s, e)) = current {
+        total += e - s;
+    }
+    total
 }
 
 /// The counter's sampling period: the median gap between samples, 200 ms

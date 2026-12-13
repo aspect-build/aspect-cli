@@ -1938,6 +1938,7 @@ impl Build {
                 path,
                 options: bazel::profile::summary::Options {
                     jobs: profile_jobs,
+                    host_cores: Some(bazel::profile::summary::this_host_cores()),
                     secrets: run_secrets.clone(),
                     ..Default::default()
                 },

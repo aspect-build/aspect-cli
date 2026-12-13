@@ -34,6 +34,7 @@ and customize tips with a single import:
          "tip_replace",
          "tip_rule",
          "on_console_line",
+         "on_profile",
          "agg",
          "TipRule")
 
@@ -73,6 +74,7 @@ load(
     _add_tip = "add_tip",
     _agg = "agg",
     _on_console_line = "on_console_line",
+    _on_profile = "on_profile",
     _tip_replace = "tip_replace",
     _tip_rule = "tip_rule",
     _tips = "tips",
@@ -111,6 +113,7 @@ SURFACE_ALL = _SURFACE_ALL
 # `lib/tips.axl`). Append to `ctx.traits[TipsTrait].rules`.
 tip_rule = _tip_rule
 on_console_line = _on_console_line
+on_profile = _on_profile
 agg = _agg
 TipRule = _TipRule
 

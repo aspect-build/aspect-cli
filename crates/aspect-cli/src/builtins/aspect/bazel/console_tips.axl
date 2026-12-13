@@ -25,8 +25,10 @@ and `combine_across_tasks`; see "Tip rules" in `private/lib/tips.axl`.
 compiles and every pattern matches its `example`. Run it with
 `aspect dev test-bazel-console-tips`.
 
-A repository's own rules go on `ctx.traits[TipsTrait].rules`, next to these;
-an id used twice fails.
+A repository's own rules go on `ctx.traits[TipsTrait].rules`, next to these
+and the profile's (`./profile_tips.axl`); an id used twice fails, and a
+rule of a built-in one's id that says `replaces = True` takes its place
+instead.
 """
 
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_SHOW_FIRST", "TIP_WARNING", "on_console_line", "tip_rule")

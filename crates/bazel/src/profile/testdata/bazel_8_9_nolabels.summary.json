@@ -298,7 +298,33 @@
     "copy_ms": 21,
     "delete_ms": 43,
     "run_ms": 18252,
-    "overhead_ratio": 0.011
+    "overhead_ratio": 0.011,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 150,
+        "ms": 135,
+        "run_ms": 11237
+      },
+      {
+        "mnemonic": "FakeArchive",
+        "actions": 30,
+        "ms": 36,
+        "run_ms": 2464
+      },
+      {
+        "mnemonic": "FakeLink",
+        "actions": 10,
+        "ms": 12,
+        "run_ms": 3315
+      },
+      {
+        "mnemonic": "Genrule",
+        "actions": 10,
+        "ms": 9,
+        "run_ms": 1236
+      }
+    ]
   },
   "gc": {
     "major_count": 0,
@@ -314,6 +340,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 7224,
     "mean_actions": 2.532,
     "utilization": 0.633,
     "low_windows": [],
@@ -430,7 +457,9 @@
         "name": "@@rules_python++internal_deps+rules_python_internal",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

@@ -37,7 +37,7 @@ const FIXTURES: &[(&str, &[u8], &str)] = fixtures![
 /// built with, and no deadline, so a slow machine cannot cut it.
 fn fixture_options() -> Options {
     Options {
-        jobs: Some(4),
+        jobs: Some(Jobs::count(4)),
         deadline: None,
         ..Options::default()
     }
@@ -459,6 +459,7 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
         marker(COMPLETE_PHASE, 20_000_000),
         finishing(20_000_000),
         action("Genrule slow", "Genrule", 2_000_000, 9_000_000, 9),
+        action("Genrule edge", "Genrule", 1_000_000, 1_500_000, 8),
     ];
     // Full for 2 s, one action for 10 s, full again.
     for i in 0..100 {
@@ -475,7 +476,19 @@ fn a_long_stretch_under_capacity_is_a_low_window() {
     let w = &p.low_windows[0];
     assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 1.0));
     assert_eq!(w.est_gain_pct, round3(100.0 * (10.0 - 2.5) / 20.001));
-    assert_eq!(w.actions[0].description, "Genrule slow");
+    let actions: Vec<(&str, i64, u64, u64)> = w
+        .actions
+        .iter()
+        .map(|a| (a.description.as_str(), a.start_ms, a.ms, a.overlap_ms))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("Genrule slow", 2_001, 9_000, 9_000),
+            ("Genrule edge", 1_001, 1_500, 500)
+        ],
+        "each with when it started and how much of the window it ran for"
+    );
     assert_eq!(p.utilization, round3(p.mean_actions / 4.0));
 }
 
@@ -507,17 +520,43 @@ fn an_empty_action_count_sample_is_none_running() {
     assert_eq!((w.start_ms, w.ms, w.mean_actions), (2_001, 10_000, 0.0));
 }
 
+/// A capacity from the host's cores (`--jobs=auto`, `HOST_CPUS`) says so,
+/// as one the user chose says `jobs`.
+#[test]
+fn a_host_derived_jobs_value_is_the_host_cores() {
+    let (_, profile, _) = FIXTURES[0];
+    let bytes = gunzip(profile);
+    for (jobs, from) in [
+        (Jobs::count(4), "jobs"),
+        (jobs_capacity("HOST_CPUS*.5").unwrap(), "host_cores"),
+    ] {
+        let options = Options {
+            jobs: Some(jobs),
+            ..fixture_options()
+        };
+        let p = summarize(&bytes, &options).unwrap().parallelism.unwrap();
+        assert_eq!((p.capacity, p.capacity_from.as_str()), (jobs.count, from));
+    }
+}
+
 #[test]
 fn a_jobs_value_reads_as_bazel_reads_it() {
     let cores = std::thread::available_parallelism().unwrap().get() as u32;
-    assert_eq!(jobs_capacity("8"), Some(8));
-    assert_eq!(jobs_capacity("auto"), Some(cores));
-    assert_eq!(jobs_capacity("HOST_CPUS"), Some(cores));
-    assert_eq!(jobs_capacity("HOST_CPUS*2"), Some(cores * 2));
-    assert_eq!(jobs_capacity("HOST_CPUS*.5"), Some((cores / 2).max(1)));
+    let host = |count| Jobs {
+        count,
+        from_host: true,
+    };
+    assert_eq!(jobs_capacity("8"), Some(Jobs::count(8)));
+    assert_eq!(jobs_capacity("auto"), Some(host(cores)));
+    assert_eq!(jobs_capacity("HOST_CPUS"), Some(host(cores)));
+    assert_eq!(jobs_capacity("HOST_CPUS*2"), Some(host(cores * 2)));
+    assert_eq!(
+        jobs_capacity("HOST_CPUS*.5"),
+        Some(host((cores / 2).max(1)))
+    );
     assert_eq!(
         jobs_capacity(&format!("HOST_CPUS-{}", cores + 5)),
-        Some(1),
+        Some(host(1)),
         "at least one"
     );
     for unknown in ["0", "HOST_RAM*.5", "HOST_CPUS/2", "HOST_CPUS*x", "lots"] {
@@ -668,7 +707,7 @@ impl Read for Synthetic {
 fn a_million_actions_stay_within_the_caps() {
     let actions = 1_000_000;
     let mut s = Summarizer::new(&Options {
-        jobs: Some(8),
+        jobs: Some(Jobs::count(8)),
         deadline: None,
         ..Options::default()
     });
@@ -716,6 +755,7 @@ fn a_scrubbed_summary_holds_no_secret_value() {
             slowest: vec![Fetch {
                 name: "@hunter22".into(),
                 ms: 1,
+                ..Default::default()
             }],
             ..Default::default()
         }),
@@ -733,4 +773,280 @@ fn a_scrubbed_summary_holds_no_secret_value() {
         Some(profile.clone()),
         "nothing to scrub"
     );
+}
+
+/// A repository's downloads count for the repository function call around
+/// them on their thread, named as its fetch is (a WORKSPACE repository's
+/// `//external:` call too); a `local:` call (a command the rule ran) and a
+/// call on another thread claim none, and the download wall time counts
+/// overlapping downloads once.
+#[test]
+fn downloads_count_for_the_repository_call_around_them() {
+    let fetch = "Fetching repository";
+    let call = "Starlark repository function call";
+    let builtin = "Starlark builtin function call";
+    let events = vec![
+        x(builtin, "download_and_extract", 1_000, 4_000_000, 7),
+        x(builtin, "download", 5_000_000, 1_000_000, 7),
+        x(call, "local: /usr/bin/true", 6_100_000, 10, 7),
+        x(call, "//:rules_java+", 0, 7_000_000, 7),
+        x(builtin, "download", 2_000_000, 2_000_000, 8),
+        x(call, "rules_go+", 0, 9_000_000, 9),
+        x(call, "platforms", 0, 5_000_000, 8),
+        x(builtin, "download", 1_000_000, 500_000, 11),
+        x(call, "//external:skylib_tgz", 0, 2_000_000, 11),
+        x(fetch, "@@rules_java+", 0, 7_000_000, 1),
+        x(builtin, "execute", 0, 9_000_000, 10),
+    ];
+    let r = summarize(&profile(events), &Options::default())
+        .unwrap()
+        .repositories
+        .unwrap();
+    let got: Vec<(&str, u64, bool)> = r
+        .slowest_downloads
+        .iter()
+        .map(|f| (f.name.as_str(), f.ms, f.workspace))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("@@rules_java+", 5_000, false),
+            ("@@platforms", 2_000, false),
+            ("@@skylib_tgz", 500, true)
+        ],
+        "a call on another thread (`@@rules_go+`) claims none"
+    );
+    assert_eq!(r.download_ms, 5_000, "{r:?}");
+}
+
+/// A window keeps the actions that held it most: one that ran through it
+/// beats longer ones that only touch its edge.
+#[test]
+fn a_window_keeps_the_actions_that_held_it() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 20_000_000),
+        finishing(20_000_000),
+        action("Genrule holder", "Genrule", 2_000_000, 9_000_000, 9),
+    ];
+    for i in 0..MAX_WINDOW_ACTIONS as i64 + 1 {
+        events.push(action(
+            &format!("Genrule edge {i}"),
+            "Genrule",
+            -8_000_000,
+            10_500_000,
+            20 + i,
+        ));
+    }
+    for i in 0..100 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..12_000_000).contains(&ts) {
+            1.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert_eq!(w.actions.len(), MAX_WINDOW_ACTIONS, "{w:?}");
+    assert_eq!(w.actions[0].description, "Genrule holder", "{w:?}");
+}
+
+/// A window action's time alone counts every action beside it, those past
+/// the window's kept few too: a long test beside a chain of eight short
+/// actions ran alone only for what the chain left.
+#[test]
+fn a_window_action_runs_alone_only_where_nothing_is_beside_it() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 80_000_000),
+        finishing(80_000_000),
+        action("TestRunner long", "TestRunner", 2_000_000, 70_000_000, 9),
+    ];
+    for i in 0..8 {
+        events.push(action(
+            &format!("Genrule step {i}"),
+            "Genrule",
+            4_000_000 + i * 8_000_000,
+            8_000_000,
+            10,
+        ));
+    }
+    for i in 0..400 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..72_000_000).contains(&ts) {
+            2.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let p = summary_of(events).parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert_eq!(
+        w.actions.len(),
+        MAX_WINDOW_ACTIONS,
+        "fewer kept than ran beside it: {w:?}"
+    );
+    let long = w
+        .actions
+        .iter()
+        .find(|a| a.description == "TestRunner long")
+        .unwrap();
+    assert_eq!(long.alone_ms, Some(long.overlap_ms - 64_000), "{long:?}");
+}
+
+/// Neighbours that overlap each other cover their time once.
+#[test]
+fn overlapping_neighbours_cover_their_time_once() {
+    let spans = [(0, 10, 1, 0), (5, 15, 2, 5), (12, 14, 3, 12), (0, 20, 9, 0)];
+    assert_eq!(alone_us(&spans, (9, 0), 0, 20), 5, "15 of 20 covered");
+}
+
+/// Past a full index, an action the index lacks may run beside a window's:
+/// its time alone there is unknown, not the whole of its overlap.
+#[test]
+fn a_window_past_a_full_index_has_no_time_alone() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 80_000_000),
+        finishing(80_000_000),
+    ];
+    for i in 0..3 {
+        events.push(action(
+            &format!("Genrule early {i}"),
+            "Genrule",
+            0,
+            1_000_000,
+            20 + i,
+        ));
+    }
+    for i in 0..3 {
+        events.push(action(
+            &format!("Genrule long {i}"),
+            "Genrule",
+            2_000_000,
+            70_000_000,
+            30 + i,
+        ));
+    }
+    for i in 0..400 {
+        let ts = i * 200_000;
+        let busy = if (2_000_000..72_000_000).contains(&ts) {
+            3.0
+        } else {
+            4.0
+        };
+        events.push(counter(ts, busy));
+    }
+    let bytes = profile(events);
+    let mut s = Summarizer::new(&fixture_options());
+    s.max_indexed = 3;
+    parse(&bytes[..], &mut s).unwrap();
+    let p = s.finish().parallelism.unwrap();
+    let w = &p.low_windows[0];
+    assert!(w.actions.iter().all(|a| a.alone_ms.is_none()), "{w:?}");
+}
+
+/// The `local` strategy waits for resources inside its execution row: the
+/// process's time leaves the wait out. Only `Acquiring resources` rows are
+/// waits for resources; the category's other locks are not.
+#[test]
+fn a_local_rows_wait_for_resources_is_no_process_time() {
+    let s = summary_of(vec![
+        x(
+            "action resource lock",
+            "Acquiring resources for: Executing genrule //:g",
+            1_000,
+            30_000,
+            7,
+        ),
+        x("local action execution", "Genrule", 0, 50_000, 7),
+        action("Executing genrule //:g", "Genrule", 0, 60_000, 7),
+        x(
+            "action resource lock",
+            "action.enterActionExecution",
+            100_000,
+            9_000,
+            8,
+        ),
+        x("general information", "subprocess.run", 110_000, 5_000, 8),
+        action("Executing genrule //:h", "Genrule", 100_000, 20_000, 8),
+    ]);
+    let t = s.time.unwrap();
+    assert_eq!((t.local_ms, t.resource_wait_ms), (20 + 5, 30));
+}
+
+/// An action Bazel writes late, once the index is full, may have started
+/// early: a window it ran beside has no known time alone.
+#[test]
+fn an_action_left_out_of_the_index_may_have_started_early() {
+    let mut events = vec![
+        json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+        marker("Initialize command", 0),
+        marker(EXECUTION_PHASE, 0),
+        marker(COMPLETE_PHASE, 150_000_000),
+        finishing(150_000_000),
+        action("Genrule A", "Genrule", 0, 60_000_000, 9),
+    ];
+    for i in 0..4 {
+        events.push(action(
+            &format!("Genrule short {i}"),
+            "Genrule",
+            60_000_000,
+            1_000_000,
+            20 + i,
+        ));
+    }
+    events.push(action("Genrule L", "Genrule", 0, 140_000_000, 30));
+    for i in 0..750 {
+        let ts = i * 200_000;
+        let busy = if ts < 140_000_000 { 2.0 } else { 4.0 };
+        events.push(counter(ts, busy));
+    }
+    let bytes = profile(events);
+    let mut s = Summarizer::new(&fixture_options());
+    s.max_indexed = 5;
+    parse(&bytes[..], &mut s).unwrap();
+    let p = s.finish().parallelism.unwrap();
+    let a = p
+        .low_windows
+        .iter()
+        .flat_map(|w| w.actions.iter())
+        .find(|a| a.description == "Genrule A")
+        .unwrap();
+    assert_eq!(a.alone_ms, None, "{p:?}");
+}
+
+/// The execution phase the busy jobs are measured over: from `Build
+/// artifacts`, or under Skymeld, where analysis and execution share one
+/// phase, from the first action.
+#[test]
+fn the_execution_phase_starts_at_its_marker_or_under_skymeld_its_first_action() {
+    for (phase, from) in [(EXECUTION_PHASE, 2_000_000), (SKYMELD_PHASE, 5_000_000)] {
+        let mut events = vec![
+            json!({"cat": "build phase marker", "name": LAUNCH, "ph": "X", "ts": -1_000, "dur": 1_000, "pid": 1, "tid": 1}),
+            marker("Initialize command", 0),
+            marker(phase, 2_000_000),
+            marker(COMPLETE_PHASE, 20_000_000),
+            finishing(20_000_000),
+            action("Genrule a", "Genrule", 5_000_000, 1_000_000, 9),
+        ];
+        for i in 0..100 {
+            events.push(counter(i * 200_000, 1.0));
+        }
+        let p = summary_of(events).parallelism.unwrap();
+        assert_eq!(
+            (p.execution_ms, p.host_cores),
+            (ms(20_000_000 - from), None),
+            "{phase}"
+        );
+    }
 }

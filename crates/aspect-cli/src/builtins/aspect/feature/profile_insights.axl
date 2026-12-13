@@ -25,6 +25,14 @@ feeds the surfaces, each drawing the summary through
 - the TUI's Metrics tab, through a `profile` message on the bridge of a task
   the TUI runs (`private/feature/bridge.axl`).
 
+- tips, after the recap line: the `on_profile` tip rules
+  (`@aspect//bazel/profile_tips.axl` and `TipsTrait.rules`; "Profile rules"
+  in `private/lib/tips.axl`), each checked against the summary and what
+  the build's own events said (`private/lib/profile_build.axl`, from a
+  `BazelTrait.build_event` hook of its own), with `TipsTrait.thresholds`
+  over the rules' own. `--tips:silence=<id>` silences one, and the `Tips`
+  feature turned off runs none.
+
 The CI check details take the summary themselves, as the build/test results
 handle (`bazel_results`) keeps it.
 
@@ -43,10 +51,14 @@ Turn it off like any feature: `--profile-insights=false`, or
         ctx.features[ProfileInsights].enabled = False
 """
 
+load("@aspect//bazel/tip_rules.axl", "tip_rules")
 load("@aspect//bazel.axl", "BazelTrait")
-load("../private/lib/environment.axl", "detail")
+load("@aspect//tips.axl", "TipsTrait")
+load("../private/lib/environment.axl", "detail", "detect_ci", "warn")
+load("../private/lib/profile_build.axl", "profile_build")
 load("../private/lib/profile_compare.axl", "profile_compare")
 load("../private/lib/profile_view.axl", "recap_line")
+load("../private/lib/tips.axl", "emit_profile_tips", "threshold_problems", "tips_enabled")
 
 # The tasks whose builds are summarized.
 _TASKS = ["build", "test"]
@@ -57,31 +69,13 @@ _COMMANDS = ["build", "test"]
 _LABEL_FLAG = "--experimental_profile_include_target_label"
 
 def comparison_line(history) -> str | None:
-    """How the running task's newest build compares with the newest earlier
-    run of the same task (as typed) in the same Bazel workspace that ended
-    `ok` and has a build of the same command and patterns
-    (`profile_compare.baseline`), as `history` (`ctx.std.history`) keeps
-    both; None when this run keeps no record, its build failed or kept no
-    profile, or no earlier run has one to compare."""
-    entry = history.entry()
-    record = history.get(entry.rpartition("/")[2]) if entry else None
-    builds = (record or {}).get("bazel") or []
-    if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
-        return None
-    build = builds[-1]
-    task = profile_compare.task_name(record)
-    found = profile_compare.baseline(
-        history.list(tasks = [task], outcome = "ok", limit = profile_compare.LOOKBACK_RUNS),
-        build.get("command") or "",
-        build.get("patterns") or [],
-        exclude = record.get("dir") or "",
-        workspace = record.get("workspace"),
-        has_labels = bool(build["profile"].get("has_labels")),
-    )
+    """How the running task's newest build compares with its baseline
+    (`profile_compare.against_baseline`), as the console's second line says
+    it; None when there is nothing to compare."""
+    found = profile_compare.against_baseline(history)
     if found == None:
         return None
-    commit = (record.get("git") or {}).get("commit") or ""
-    line = profile_compare.delta_line(profile_compare.compare(found[1]["profile"], build["profile"]), found[0], commit = commit)
+    line = profile_compare.delta_line(found.delta, found.record, commit = found.commit)
     return line[0].upper() + line[1:] if line else None
 
 def label_flags(rc, command: str) -> list[str]:
@@ -98,6 +92,19 @@ def _profile_insights_impl(ctx: FeatureContext):
     bazel_trait = ctx.traits[BazelTrait]
     bridge = ctx.std.bridge
 
+    # The tip rules and their thresholds are read as each build's profile
+    # arrives, so rules a feature appends after this one has run count too.
+    tips = ctx.traits[TipsTrait]
+    warned = {}
+
+    # What the running build's events said, for the profile tip rules; each
+    # build's own, from its `build_started` until its profile is checked.
+    events = profile_build.new()
+    builds = [0]
+
+    def _on_event(_task_ctx, event):
+        profile_build.on_event(events, event)
+
     def _on_profile(task_ctx, summary):
         profile = summary.to_dict()
         if bridge != None:
@@ -109,10 +116,24 @@ def _profile_insights_impl(ctx: FeatureContext):
                 compared = comparison_line(task_ctx.std.history)
                 if compared:
                     detail(task_ctx.std, compared)
+        facts = profile_build.facts(events)
+        profile_build.reset(events)
+        if not tips_enabled(task_ctx):
+            return
+        rules = tip_rules(tips.rules)
+        for problem in threshold_problems(rules, tips.thresholds):
+            if problem not in warned:
+                warned[problem] = True
+                warn(task_ctx.std, problem)
+        builds[0] += 1
+        overrides = tips.thresholds if type(tips.thresholds) == "dict" else {}
+        emit_profile_tips(task_ctx, rules, summary, facts, overrides, batch = "profile:%d" % builds[0], warned = warned)
 
     def _pre(task_ctx):
         if task_ctx.task.kind not in _TASKS:
             return
+        events["on_ci"] = detect_ci(task_ctx.std.env) != None
+        bazel_trait.build_event.append(_on_event)
         bazel_trait.profile_summary.append(_on_profile)
         bazel_trait.rc_flags.append(lambda _ctx, rc, command: label_flags(rc, command))
 

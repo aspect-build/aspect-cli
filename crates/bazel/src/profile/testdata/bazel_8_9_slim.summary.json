@@ -270,7 +270,15 @@
     "copy_ms": 2,
     "delete_ms": 5,
     "run_ms": 1046,
-    "overhead_ratio": 0.022
+    "overhead_ratio": 0.022,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 18,
+        "ms": 23,
+        "run_ms": 1046
+      }
+    ]
   },
   "gc": {
     "major_count": 0,
@@ -286,6 +294,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 9064,
     "mean_actions": 3.217,
     "utilization": 0.804,
     "low_windows": [],
@@ -401,6 +410,21 @@
       {
         "name": "@@bazel_features++version_extension+bazel_features_globals",
         "ms": 6
+      }
+    ],
+    "download_ms": 613,
+    "slowest_downloads": [
+      {
+        "name": "@@protobuf+",
+        "ms": 613
+      },
+      {
+        "name": "@@rules_python+",
+        "ms": 248
+      },
+      {
+        "name": "@@rules_cc+",
+        "ms": 51
       }
     ]
   },

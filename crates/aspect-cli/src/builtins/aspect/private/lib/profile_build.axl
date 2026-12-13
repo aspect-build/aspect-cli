@@ -1,0 +1,232 @@
+"""What a build's own events say beside its profile, for the `on_profile` tip
+rules' checks (`build` in "Profile rules", `private/lib/tips.axl`): the facts
+the profile does not hold, each from the build event stream, its structured
+source.
+
+- `new(on_ci)` starts a build's facts; `on_event(state, event)` takes each
+  of its events, from a `BazelTrait.build_event` hook or a stream kept on
+  disk (`bazel.build_events.read`), and starts over at `build_started`, so
+  a retry's facts are its own; `reset(state)` starts over too, once a
+  build's facts are used.
+- `facts(state)` is what a check gets:
+
+  `exit_code`        `BuildFinished`'s, None before it.
+  `command`          the Bazel command, `build` or `test`.
+  `options`          the effective command options (`OptionsParsed.cmd_line`,
+                     the rc files' included), `{name: value}`, the last of a
+                     repeated one: `--name=value` as `value`, `--name` as
+                     `"true"`, `--noname` as `"false"`.
+  `option_values`    `{name: [value, ...]}`: every value an option took, in
+                     order, for one Bazel takes more than once
+                     (`--local_resources=cpu=8 --local_resources=memory=16384`).
+  `remote_download_outputs`  `all`, `toplevel` or `minimal` as the options
+                     set it, its `--remote_download_*` shorthands included;
+                     None when they leave it to Bazel's default.
+  `heap_max_mb`      the server's `-Xmx` from its startup options, None
+                     when they set none.
+  `heap_peak_mb`     the tenured space's peak after garbage
+                     collection, in MiB (`BuildMetrics.memory_metrics`'s
+                     `peak_post_gc_tenured_space_heap_size`, what `-Xmx`
+                     bounds; its `peak_post_gc_heap_size` counts memory
+                     outside the heap too), None without one.
+  `runner_counts`    `{runner: actions}` from `BuildMetrics`, its `total`
+                     left out.
+  `top_level_targets`  the targets the build was asked for
+                     (`TargetConfigured`, without an aspect), the first
+                     `MAX_TOP_LEVEL`; `top_level_count` counts them all.
+  `failed_tests`     the labels of the tests that, in the end, failed or
+                     timed out (`TestSummary.overall_status`): their time is
+                     a failure's or a hang's, not how long they take to
+                     pass.
+  `flaky_tests`      those that passed only on a retry (`flaky`): their
+                     time holds the failed attempts too.
+  `exclusive_tests`  the top-level targets tagged `exclusive` or
+                     `exclusive-if-local` (`TargetConfigured.tag`), which
+                     Bazel runs one at a time, their shards too, the first
+                     `MAX_EXCLUSIVE` of them, however many targets the build
+                     asked for.
+  `sharded_tests`    `{label: shards}` of the tests that ran in more than one
+                     shard (`TestSummary.shard_count`).
+  `on_ci`            whether the build runs on CI.
+  `run_id`           the ID of the task run the build is of, its history
+                     entry's; empty when unknown. Set by whoever reads the
+                     build's events (`state["run_id"]`).
+"""
+
+load("./bazel_results.axl", "bes_get")
+
+# The most top-level targets kept by label.
+MAX_TOP_LEVEL = 1000
+
+# The most exclusive tests, and sharded ones, kept by label.
+MAX_EXCLUSIVE = 10000
+
+def new(on_ci: bool = False) -> dict:
+    """A build's facts before its first event."""
+    return {
+        "exit_code": None,
+        "command": "",
+        "options": {},
+        "option_values": {},
+        "startup_options": [],
+        "heap_peak_mb": None,
+        "runner_counts": {},
+        "failed_tests": {},
+        "flaky_tests": {},
+        "exclusive_tests": {},
+        "sharded_tests": {},
+        "top_level": {},
+        "top_level_count": 0,
+        "on_ci": on_ci,
+        "run_id": "",
+    }
+
+def option_values(args: list) -> dict:
+    """`{name: [value, ...]}` of command options as `parse_options` reads
+    them, every value of a repeated one kept, in order."""
+    out = {}
+    for a in args:
+        for name, value in parse_options([a]).items():
+            out.setdefault(name, []).append(value)
+    return out
+
+def parse_options(args: list) -> dict:
+    """`{name: value}` of command options as Bazel's canonical command line
+    writes them (`--name=value`, `--name`, `--noname`), the last of a
+    repeated one; anything else (a target pattern, `--`) is left out."""
+    out = {}
+    for a in args:
+        if type(a) != "string" or not a.startswith("--") or a == "--":
+            continue
+        name, eq, value = a[2:].partition("=")
+        if eq:
+            out[name] = value
+        elif name.startswith("no") and len(name) > 2:
+            out[name[2:]] = "false"
+        else:
+            out[name] = "true"
+    return out
+
+def _size_mb(text: str):
+    """A JVM size, `8g`, `4096m` or bytes, in MiB; None when it is no size."""
+    text = text.strip().lower()
+    scale = {"k": 1.0 / 1024, "m": 1.0, "g": 1024.0, "t": 1024.0 * 1024}
+    unit = text[-1:] if text[-1:] in scale else ""
+    digits = text[:-1] if unit else text
+    if not digits.isdigit():
+        return None
+    return int(digits) * scale[unit] if unit else int(digits) / (1024.0 * 1024)
+
+def heap_max_mb(startup_options: list):
+    """The last `-Xmx` the startup options give the server
+    (`--host_jvm_args=-Xmx8g`), in MiB; None when they give none."""
+    found = None
+    for a in startup_options:
+        if type(a) != "string":
+            continue
+        _, _, value = a.partition("=")
+        for word in value.split(" "):
+            if word.startswith("-Xmx"):
+                found = _size_mb(word[4:]) or found
+    return found
+
+def remote_download_outputs(options: dict):
+    """`all`, `toplevel` or `minimal`, as `options` (`parse_options`) last
+    set it; None when they leave it to Bazel. Of the shorthands, the
+    options' order is lost, so the explicit flag wins over them."""
+    value = options.get("remote_download_outputs")
+    if value:
+        return value
+    for short in ("all", "toplevel", "minimal"):
+        if options.get("remote_download_" + short) == "true":
+            return short
+    return None
+
+def reset(state: dict) -> None:
+    """`state` as `new` makes it, on CI and of the run it was."""
+    on_ci = state["on_ci"]
+    run_id = state["run_id"]
+    state.clear()
+    state.update(new(on_ci))
+    state["run_id"] = run_id
+
+def on_event(state: dict, event) -> None:
+    """Take one of the build's events into `state` (`new`)."""
+    kind = event.kind
+    if kind == "build_started":
+        reset(state)
+        state["command"] = bes_get(event.payload, "command", "") or ""
+    elif kind == "options_parsed":
+        cmd_line = list(bes_get(event.payload, "cmd_line", None) or [])
+        state["options"] = parse_options(cmd_line)
+        state["option_values"] = option_values(cmd_line)
+        state["startup_options"] = list(bes_get(event.payload, "startup_options", None) or [])
+    elif kind == "build_metrics":
+        peak = bes_get(bes_get(event.payload, "memory_metrics"), "peak_post_gc_tenured_space_heap_size", 0) or 0
+        if peak > 0:
+            state["heap_peak_mb"] = peak / (1024.0 * 1024)
+        counts = {}
+        for rc in bes_get(bes_get(event.payload, "action_summary"), "runner_count", None) or []:
+            name = bes_get(rc, "name", "") or ""
+            n = bes_get(rc, "count", 0) or 0
+            if name and name != "total" and n > 0:
+                counts[name] = counts.get(name, 0) + n
+        state["runner_counts"] = counts
+    elif kind == "target_configured":
+        label = bes_get(event.id, "label", "") or ""
+        if label and not bes_get(event.id, "aspect", "") and label not in state["top_level"]:
+            state["top_level_count"] += 1
+            if len(state["top_level"]) < MAX_TOP_LEVEL:
+                state["top_level"][label] = True
+        if label and not bes_get(event.id, "aspect", "") and len(state["exclusive_tests"]) < MAX_EXCLUSIVE:
+            tags = list(bes_get(event.payload, "tag", None) or [])
+            if "exclusive" in tags or "exclusive-if-local" in tags:
+                state["exclusive_tests"][label] = True
+    elif kind == "test_summary":
+        status = str(bes_get(event.payload, "overall_status", "") or "").lower()
+        label = bes_get(event.id, "label", "") or ""
+        if status in ("failed", "timeout"):
+            state["failed_tests"][label] = True
+        elif status == "flaky":
+            state["flaky_tests"][label] = True
+        shards = bes_get(event.payload, "shard_count", 0) or 0
+        if shards > 1 and len(state["sharded_tests"]) < MAX_EXCLUSIVE:
+            state["sharded_tests"][label] = shards
+    elif kind == "build_finished":
+        exit_code = bes_get(event.payload, "exit_code")
+        if exit_code != None:
+            state["exit_code"] = bes_get(exit_code, "code", 0) or 0
+
+def facts(state: dict) -> struct:
+    """What an `on_profile` check gets as `build`; see the module docs."""
+    options = state["options"]
+    return struct(
+        exit_code = state["exit_code"],
+        command = state["command"],
+        options = dict(options),
+        option_values = {k: list(v) for k, v in state["option_values"].items()},
+        remote_download_outputs = remote_download_outputs(options),
+        heap_max_mb = heap_max_mb(state["startup_options"]),
+        heap_peak_mb = state["heap_peak_mb"],
+        runner_counts = dict(state["runner_counts"]),
+        failed_tests = sorted(state["failed_tests"].keys()),
+        flaky_tests = sorted(state["flaky_tests"].keys()),
+        exclusive_tests = sorted(state["exclusive_tests"].keys()),
+        sharded_tests = dict(state["sharded_tests"]),
+        top_level_targets = list(state["top_level"].keys()),
+        top_level_count = state["top_level_count"],
+        on_ci = state["on_ci"],
+        run_id = state["run_id"],
+    )
+
+profile_build = namespace(
+    MAX_TOP_LEVEL = MAX_TOP_LEVEL,
+    facts = facts,
+    heap_max_mb = heap_max_mb,
+    new = new,
+    on_event = on_event,
+    option_values = option_values,
+    parse_options = parse_options,
+    remote_download_outputs = remote_download_outputs,
+    reset = reset,
+)

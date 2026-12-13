@@ -298,7 +298,33 @@
     "copy_ms": 23,
     "delete_ms": 44,
     "run_ms": 18803,
-    "overhead_ratio": 0.011
+    "overhead_ratio": 0.011,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 150,
+        "ms": 146,
+        "run_ms": 11830
+      },
+      {
+        "mnemonic": "FakeArchive",
+        "actions": 30,
+        "ms": 38,
+        "run_ms": 2430
+      },
+      {
+        "mnemonic": "FakeLink",
+        "actions": 10,
+        "ms": 11,
+        "run_ms": 3305
+      },
+      {
+        "mnemonic": "Genrule",
+        "actions": 10,
+        "ms": 10,
+        "run_ms": 1238
+      }
+    ]
   },
   "gc": {
     "major_count": 0,
@@ -314,6 +340,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 7572,
     "mean_actions": 2.523,
     "utilization": 0.631,
     "low_windows": [],
@@ -429,6 +456,41 @@
       {
         "name": "@@bazel_tools",
         "ms": 5
+      }
+    ],
+    "download_ms": 1561,
+    "slowest_downloads": [
+      {
+        "name": "@@protobuf+",
+        "ms": 1440
+      },
+      {
+        "name": "@@rules_shell+",
+        "ms": 950
+      },
+      {
+        "name": "@@rules_python+",
+        "ms": 936
+      },
+      {
+        "name": "@@rules_cc+",
+        "ms": 534
+      },
+      {
+        "name": "@@rules_java+",
+        "ms": 511
+      },
+      {
+        "name": "@@bazel_skylib+",
+        "ms": 419
+      },
+      {
+        "name": "@@bazel_features+",
+        "ms": 385
+      },
+      {
+        "name": "@@platforms",
+        "ms": 121
       }
     ]
   },
