@@ -1,0 +1,14 @@
+diff --git a/src/unpack_value.rs b/src/unpack_value.rs
+index 6e993b4..ae9008f 100644
+--- a/src/unpack_value.rs
++++ b/src/unpack_value.rs
+@@ -82,6 +82,9 @@ fn derive_unpack_value_impl(input: syn::DeriveInput) -> syn::Result<proc_macro2:
+         impl #impl_generics starlark::values::UnpackValue<'v> for #ident #type_generics #where_clause {
+             type Error = #error;
+ 
++            // A variant whose conversion cannot fail maps an uninhabited
++            // error, which rustc reports as an unreachable call.
++            #[allow(unreachable_code)]
+             fn unpack_value_impl(value: starlark::values::Value<'v>) -> std::result::Result<std::option::Option<Self>, Self::Error> {
+                 #(#branches)*
+                 let _unused_when_enum_is_empty = value;

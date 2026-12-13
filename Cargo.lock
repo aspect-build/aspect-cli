@@ -153,15 +153,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d301b3b94cb4b2f23d7917810addbbaff90738e0ca2be692bd027e70d7e0330c"
 
 [[package]]
-name = "arc-slice"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f55bfcb612be7dde478052f4067f400502245aaa2675acaa263d2496b5a1541"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -369,7 +360,6 @@ version = "0.0.0-dev"
 dependencies = [
  "allocative",
  "anyhow",
- "arc-slice",
  "aspect-home",
  "aspect-telemetry",
  "aspect-theme",
@@ -379,7 +369,6 @@ dependencies = [
  "bazel",
  "blake2",
  "chrono",
- "clap",
  "core-foundation 0.10.1",
  "derive_more 2.0.1",
  "digest",
@@ -392,7 +381,6 @@ dependencies = [
  "fswatch",
  "futures 0.3.31",
  "futures-util",
- "getargs",
  "handlebars",
  "http-body-util",
  "hyper",
@@ -1740,12 +1728,6 @@ dependencies = [
  "typenum",
  "version_check",
 ]
-
-[[package]]
-name = "getargs"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "084c6b182b01dec54ff12986b9cc8859a9b0d92b074f878c382a4481a070e66e"
 
 [[package]]
 name = "getrandom"
@@ -4402,7 +4384,6 @@ version = "0.0.0-dev"
 dependencies = [
  "allocative",
  "anyhow",
- "axl-types",
  "derive_more 2.0.1",
  "prost",
  "prost-types",
