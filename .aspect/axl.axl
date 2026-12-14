@@ -10,7 +10,7 @@ load(
     "version_gte",
     "version_tuple",
 )
-load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
+load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_should_upload_target_output = "testonly_should_upload_target_output", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
 load("@aspect//delivery_state.axl", "delivery_api", "delivery_state", "deliveryd")
 load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute_warning", "result_cell_text", "results_subset", "terminal_post_withheld_error")
 load(
@@ -2035,6 +2035,25 @@ def test_delivery_should_upload_grpc_log(tc: int) -> int:
     # "auto" uploads only when a digest went unresolved.
     tc = test_case(tc, not delivery_should_upload_grpc_log("auto", 0), "upload-grpc-log: auto + resolved → skip")
     tc = test_case(tc, delivery_should_upload_grpc_log("auto", 1), "upload-grpc-log: auto + unresolved → upload")
+
+    return tc
+
+def test_delivery_should_upload_target_output(tc: int) -> int:
+    """Coverage for the --upload-target-output tristate gating predicate."""
+
+    # "true" always uploads, whatever the outcome or size.
+    tc = test_case(tc, delivery_should_upload_target_output("true", 0, 10), "target-output: true + ok + small → upload")
+    tc = test_case(tc, delivery_should_upload_target_output("true", 0, delivery_METADATA_MAX_BYTES * 10), "target-output: true + ok + huge → upload")
+    tc = test_case(tc, delivery_should_upload_target_output("true", 3, 10), "target-output: true + fail + small → upload")
+
+    # "false" never uploads.
+    tc = test_case(tc, not delivery_should_upload_target_output("false", 0, 10), "target-output: false + ok → skip")
+    tc = test_case(tc, not delivery_should_upload_target_output("false", 3, 10), "target-output: false + fail → skip")
+
+    # "auto" uploads only a failed target's output, and only under the cap.
+    tc = test_case(tc, not delivery_should_upload_target_output("auto", 0, 10), "target-output: auto + ok → skip")
+    tc = test_case(tc, delivery_should_upload_target_output("auto", 3, 10), "target-output: auto + fail + small → upload")
+    tc = test_case(tc, not delivery_should_upload_target_output("auto", 3, delivery_METADATA_MAX_BYTES * 10), "target-output: auto + fail + huge → skip")
 
     return tc
 
@@ -4516,6 +4535,7 @@ def impl(ctx: TaskContext) -> int:
     tc = test_parse_git_url_name(tc)
     tc = test_sanitize_filename(tc)
     tc = test_delivery_should_upload_grpc_log(tc)
+    tc = test_delivery_should_upload_target_output(tc)
     tc = test_delivery_summary_table(tc)
     tc = test_delivery_metadata(ctx, tc, temp_dir)
     tc = test_delivery_skip_policy(tc)

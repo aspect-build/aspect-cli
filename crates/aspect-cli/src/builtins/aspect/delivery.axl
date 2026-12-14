@@ -778,6 +778,13 @@ METADATA_JSON_FILE_ENV = "ASPECT_DELIVERY_METADATA_JSON_FILE"
 # Cap on a metadata file, and on the metadata stored per delivery.
 METADATA_MAX_BYTES = 64 * 1024
 
+# Cap on a per-target output log uploaded as a CI artifact. Larger files are
+# still printed (truncated) but not uploaded, so a delivery of thousands of
+# targets cannot hit the CI host's per-job artifact count or size limits —
+# the uploads that fail then are the report and manifest ones, the artifacts
+# every consumer reads.
+TARGET_OUTPUT_MAX_BYTES = 512 * 1024
+
 # Mnemonic of the per-target action our hashsum aspect registers; the gRPC
 # log uses it to find the change-detection digest entries. Any other non-OK
 # entry is a key that drifted between phases (non-hermetic); phase-1
@@ -877,6 +884,16 @@ def should_surface_phase2_stderr(unexplained_unresolved: int, getactionresult_co
     row falls back to a generic message, so raw stderr is the actionable
     surface). Exported for unit testing."""
     return getactionresult_count == 0 or unexplained_unresolved > 0
+
+def should_upload_target_output(setting: str, exit_code: int, size: int) -> bool:
+    """Resolve the --upload-target-output tristate: "true" always, "false"
+    never, "auto" only when the target failed and its output is under
+    `TARGET_OUTPUT_MAX_BYTES`. Exported for unit testing."""
+    if setting == "true":
+        return True
+    if setting == "false":
+        return False
+    return exit_code != 0 and size <= TARGET_OUTPUT_MAX_BYTES
 
 def _surface_phase_stderr(ctx, phase, log_path):
     """Echo a failing phase's captured Bazel stderr and upload it as a CI
@@ -2382,9 +2399,12 @@ def _delivery_impl(ctx):
                     stderr = ctx.std.fs.read_to_string(stderr_path) if ctx.std.fs.exists(stderr_path) else ""
                     _print_captured_output(label, exit_code, stdout, stderr, color)
                     safe_label = sanitize_filename(label)
-                    if stdout.strip():
+                    upload_setting = ctx.args.upload_target_output if hasattr(ctx.args, "upload_target_output") else "auto"
+                    output_size = max(ctx.std.fs.metadata(stdout_path).size if ctx.std.fs.exists(stdout_path) else 0, ctx.std.fs.metadata(stderr_path).size if ctx.std.fs.exists(stderr_path) else 0)
+                    upload = should_upload_target_output(upload_setting, exit_code, output_size)
+                    if stdout.strip() and upload:
                         artifacts.upload(ctx, "delivery_target_output", safe_label + ".stdout.log", stdout)
-                    if stderr.strip():
+                    if stderr.strip() and upload:
                         artifacts.upload(ctx, "delivery_target_output", safe_label + ".stderr.log", stderr)
                     ctx.std.fs.remove_file(stdout_path)
                     ctx.std.fs.remove_file(stderr_path)
@@ -2577,6 +2597,12 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
             default = False,
             description = "Downgrade a delivery target whose change-detection digest could not be resolved from a hard failure (exit 1) to a warning. By default such a target fails the task: an unresolvable digest means an uncacheable action (typically a non-hermetic genrule such as one that shells out to `git`, or a stamped action, on the target itself or a shared upstream dependency) could not be read from the remote cache while computing digests, so change detection could not run and the target would be silently NOT delivered. The failure names the offending target(s) and how to fix them (make them deterministic/cacheable, or tag them `no-remote` / `local`). Set this flag if your repo knowingly ships such actions and prefers a warning over a red build.",
         ),
+        "upload_target_output": args.string(
+            default = "auto",
+            values = ["auto", "true", "false"],
+            long = "upload-target-output",
+            description = "Whether to upload a delivered target's captured stdout/stderr as CI artifacts (parallel delivery only; off-CI it is a no-op). 'auto' (default) uploads only a failed target's output, and only when it is under 512 KiB, so a delivery of many targets cannot hit the CI host's per-job artifact count or size limits — failed targets' logs stay on the console and in the report either way. 'true' always uploads; 'false' never does.",
+        ),
         "upload_grpc_log": args.string(
             default = "auto",
             values = ["auto", "true", "false"],
@@ -2612,3 +2638,4 @@ testonly_fire_target_hook = _fire_target_hook
 testonly_record_build_failure = _record_build_failure
 testonly_summary_table = _summary_table
 testonly_record_delivery_exit = _record_delivery_exit
+testonly_should_upload_target_output = should_upload_target_output
