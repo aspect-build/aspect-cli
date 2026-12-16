@@ -287,38 +287,54 @@ The `WorktreePool` feature sizes the pool: `--worktree-pool:max-slots` (default 
 
 If the registry has no backend name for a linked checkout, Aspect does not guess which tool can remove it. Remove it with its owner tool. After the path and Git registration are gone, Aspect can use the slot again.
 
-This example uses Clove. Run `clove init` in the clone first. Each callback runs in the clone that owns the pool. Clove creates ignored files in its mount. With `reuse_checkout` enabled, a clean release keeps the mount in its slot. Stop processes that use the mount before you remove the checkout, for example with `aspect worktree prune`. Clove can delay removal while a mount is in use. Aspect keeps the lease until Clove removes the Git registration and path.
+Set `CHECKOUT_BACKEND` to `"clove"` or `"twig"`. Copy this block into `.aspect/config.axl`. Run `clove init` first when you use Clove. Clove creates ignored files in its mount. Keep only exact paths that are safe to retain. Stop processes that use the mount before you remove it. Clove can delay removal while a mount is in use.
 
 ```python
 load("@aspect//feature/worktree_pool.axl", "WorktreePool")
 load("@aspect//traits.axl", "WorktreeBackend", "Worktrees")
 
+CHECKOUT_BACKEND = "clove"
+
 def _repo(pool):
     return pool["git_common_dir"].removesuffix("/.git")
 
+def _run(ctx, pool, tool, args, operation):
+    status = ctx.std.process.command(tool).args(args).current_dir(_repo(pool)).stdout("null").spawn().wait()
+    if not status.success:
+        fail(operation + " failed with exit code " + str(status.code))
+
 def _clove_create(ctx, pool, path, ref):
-    status = ctx.std.process.command("clove").args([
+    _run(ctx, pool, "clove", [
         "new", "--name", path.rpartition("/")[2], "--detach", "--base", ref,
         "--path", path, "--no-setup", "--no-fetch",
-    ]).current_dir(_repo(pool)).stdout("null").spawn().wait()
-    if not status.success:
-        fail("clove new failed with exit code " + str(status.code))
+    ], "clove new")
 
 def _clove_remove(ctx, pool, path):
-    status = ctx.std.process.command("clove").args([
-        "rm", "--keep-branch", "--purge", "--no-teardown", path,
-    ]).current_dir(_repo(pool)).stdout("null").spawn().wait()
-    if not status.success:
-        fail("clove rm failed with exit code " + str(status.code))
+    _run(ctx, pool, "clove", ["rm", "--keep-branch", "--purge", "--no-teardown", path], "clove rm")
 
-def config(ctx):
-    ctx.features[WorktreePool].args.reuse_checkout = True
-    ctx.traits[Worktrees].checkout_backend = WorktreeBackend(
+def _twig_create(ctx, pool, path, ref):
+    _run(ctx, pool, "git-twig", ["new", "--detach", path, ref], "git-twig new")
+
+def _twig_remove(ctx, pool, path):
+    _run(ctx, pool, "git", ["worktree", "remove", "--force", "--force", path], "git worktree remove")
+
+_BACKENDS = {
+    "clove": WorktreeBackend(
         name = "clove",
         create = _clove_create,
         remove = _clove_remove,
         ignored_paths = [".clove-env", ".fseventsd/", ".metadata_never_index"],
-    )
+    ),
+    "twig": WorktreeBackend(
+        name = "twig",
+        create = _twig_create,
+        remove = _twig_remove,
+    ),
+}
+
+def config(ctx):
+    ctx.features[WorktreePool].args.reuse_checkout = True
+    ctx.traits[Worktrees].checkout_backend = _BACKENDS[CHECKOUT_BACKEND]
 ```
 
 ### A session under `claude remote-control`

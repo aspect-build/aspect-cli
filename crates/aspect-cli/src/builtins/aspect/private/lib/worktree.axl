@@ -2162,23 +2162,19 @@ def drop_slot(
         more = (" and %d more" % (len(work) - 1)) if len(work) > 1 else ""
         return struct(dropped = False, reason = "its checkout holds work that would be lost: " + work[0] + more)
 
-    if registry["slots"][slot_id].get("checkout_backend", "git") == "git":
-        base_err = remove_tree(std, base)
-        if base_err:
-            return struct(dropped = False, reason = "its output base could not be removed: " + base_err)
-        if not remove_checkout(std, path, owner):
-            return struct(dropped = False, reason = "its directory could not be removed: " + path)
-    else:
-        if remove_checkout_fn == None or not remove_checkout_fn(path, owner):
-            return struct(dropped = False, reason = "its checkout backend is not configured or did not remove its directory")
-        base_err = remove_tree(std, base)
-        if base_err:
-            return struct(dropped = False, reason = "its output base could not be removed: " + base_err)
+    native = registry["slots"][slot_id].get("checkout_backend", "git") == "git"
+    if not native and (remove_checkout_fn == None or not remove_checkout_fn(path)):
+        return struct(dropped = False, reason = "its checkout backend is not configured or did not remove its directory")
+    base_err = remove_tree(std, base)
+    if base_err:
+        return struct(dropped = False, reason = "its output base could not be removed: " + base_err)
+    if native and not remove_checkout(std, path, owner):
+        return struct(dropped = False, reason = "its directory could not be removed: " + path)
 
     registry["slots"].pop(slot_id)
     return struct(dropped = True, reason = "")
 
-def free_slot(std, pool: dict, registry: dict, slot_id: str, remove_checkout_fn = None) -> bool:
+def free_slot(std, pool: dict, registry: dict, slot_id: str) -> None:
     """Give a slot back, keeping it and its output base. Mutates `registry`.
 
     Only the worktree goes, which is what makes this different from
@@ -2194,14 +2190,8 @@ def free_slot(std, pool: dict, registry: dict, slot_id: str, remove_checkout_fn 
     still lists the worktree, which it does for as long as the lease's lock
     stands.
     """
-    if registry["slots"][slot_id].get("checkout_backend", "git") == "git":
-        remove_checkout(std, slot_path(pool, slot_id), pool["git_common_dir"])
-        mark_free(registry, slot_id)
-        return True
-    if remove_checkout_fn == None or not remove_checkout_fn(slot_path(pool, slot_id), pool["git_common_dir"]):
-        return False
+    remove_checkout(std, slot_path(pool, slot_id), pool["git_common_dir"])
     mark_free(registry, slot_id)
-    return True
 
 def new_slot_id(std, pool: dict, registry: dict) -> str:
     """An id no slot in this pool is using.
