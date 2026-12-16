@@ -42,12 +42,23 @@ load("./worktree.axl", "PRUNE_IDLE_DAYS")
 HOOK_BUDGET_MS = 2000
 HOOK_SCORE_LIMIT = 1000000000
 
+WorktreeBackend = record(
+    name = field(str),
+    create = field(typing.Callable[[TaskContext, dict, str, str], None]),
+    remove = field(typing.Callable[[TaskContext, dict, str], None]),
+)
+
 # Fired by `aspect worktree add`, which scores slots.
 Worktrees = trait(
     score_slot = attr(
         list[typing.Callable[[TaskContext, dict, dict], int]],
         default = [],
         description = "Hooks scoring a free slot for reuse: `fn(ctx, slot, want) -> int`, higher wins, 0 or less refuses the slot, unless the pool is at `WorktreePool`'s `max_slots` and every free slot is refused, when the best fit by the built-in scoring is reused (`score_hook_refused_all`). `slot` carries its `id`, what its last occupant left behind (`lock_digest`, `last_commit`, `last_branch`, `created_ms`) and whether its output base is there now (`base_present`); `want` carries `name`, `lock_digest` and `commit` for the worktree being created. The first registered hook decides; scores are clamped to ±" + str(HOOK_SCORE_LIMIT) + ". One that fails or returns something other than an int is warned about (`score_hook_failed`) and the built-in scoring used for every slot. So does one whose calls for an `add` take more than " + str(HOOK_BUDGET_MS // 1000) + " seconds in all, since every other `add` waits on the pool lock meanwhile: checked between calls, so one long call runs to its end before the rest are scored by the built-in. A hook must not write to stdout, where `add --output=json` and `--output=path` give their answer. With none registered the built-in scoring applies: a warm slot always beats a cold one (no output base), and among warm slots an identical tree beats the same branch, which beats other work, which beats a different MODULE.bazel.lock.",
+    ),
+    checkout_backend = attr(
+        WorktreeBackend | None,
+        default = None,
+        description = "How a checkout is created and removed. Unset uses Git. A backend creates a detached linked checkout and removes it from its owner clone; Aspect verifies its Git registration and path before it changes a branch or releases a slot. Its callbacks must not write to stdout, which carries `--output=json` and `--output=path`.",
     ),
 )
 

@@ -283,6 +283,41 @@ Run `aspect dev test-delivery-scheduler` for the unit tests.
 
 The `WorktreePool` feature sizes the pool: `--worktree-pool:max-slots` (default 8, advisory), `--worktree-pool:abandoned-grace-hours` (default 24, how long a stopped session's slot is kept for it), `--worktree-pool:max-idle-days` (default 30, how long a free slot may go unused before `add` or `prune` deletes it), and `--worktree-pool:reuse-checkout` (default false, keep clean Git checkouts in free slots), or `ctx.features[WorktreePool].args.*` in `config.axl`. `reuse_checkout` skips parked checkouts that contain ignored files, except Bazel outputs. `add` refuses an idle limit below 1. `aspect worktree prune --worktree-pool:max-idle-days=7` prunes deeper once. `aspect feature worktree-pool` describes all four options.
 
+`Worktrees.checkout_backend` can create and remove checkouts with another tool. Its `create(ctx, pool, path, ref)` callback must create a detached linked Git checkout. Its `remove(ctx, pool, path)` callback must remove that checkout from its owner clone. Aspect checks the Git registration and path before and after each callback. If a removal callback returns while either remains, Aspect keeps the slot. Callback commands must not write to stdout, which carries `--output=json` and `--output=path`.
+
+If the registry has no backend name for a linked checkout, Aspect does not guess which tool can remove it. Remove it with its owner tool. After the path and Git registration are gone, Aspect can use the slot again.
+
+This example uses Clove. Run `clove init` in the clone first. It runs each command from the clone that owns the pool. Clove creates ignored mount files, so Aspect removes the Clove checkout on each release instead of parking it. Stop processes that use the mount before release. Clove can defer removal while a mount is in use; Aspect keeps the lease until Clove removes both the Git registration and the path.
+
+```python
+load("@aspect//traits.axl", "WorktreeBackend", "Worktrees")
+
+def _repo(pool):
+    return pool["git_common_dir"].removesuffix("/.git")
+
+def _clove_create(ctx, pool, path, ref):
+    status = ctx.std.process.command("clove").args([
+        "new", "--name", path.rpartition("/")[2], "--detach", "--base", ref,
+        "--path", path, "--no-setup", "--no-fetch",
+    ]).current_dir(_repo(pool)).stdout("null").spawn().wait()
+    if not status.success:
+        fail("clove new failed with exit code " + str(status.code))
+
+def _clove_remove(ctx, pool, path):
+    status = ctx.std.process.command("clove").args([
+        "rm", "--keep-branch", "--purge", "--no-teardown", path,
+    ]).current_dir(_repo(pool)).stdout("null").spawn().wait()
+    if not status.success:
+        fail("clove rm failed with exit code " + str(status.code))
+
+def config(ctx):
+    ctx.traits[Worktrees].checkout_backend = WorktreeBackend(
+        name = "clove",
+        create = _clove_create,
+        remove = _clove_remove,
+    )
+```
+
 ### A session under `claude remote-control`
 
 The bridge of `claude remote-control` runs the `WorktreeCreate` hook before the session exists, so the lease names the bridge, and it reads as running for as long as the bridge lives. The session takes the lease over with a second hook. Both hooks name the same id, one the bridge can give each session and that does not change when the session resumes:
