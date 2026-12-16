@@ -1975,21 +1975,33 @@ def test_delivery_metadata(ctx: TaskContext, tc: int, temp_dir: str) -> int:
     return tc
 
 def test_delivery_target_output(ctx: TaskContext, tc: int, temp_dir: str) -> int:
-    """A live deliverable's output lands in one raw log and a parallel one's
-    in a file per stream, and the non-empty ones become entries of the
-    output artifact, named apart even when two labels sanitize alike."""
-    script = "echo err-1 >&2; sleep 0.2; echo out-1; printf tail"
+    """A live deliverable's output lands in one raw log (none without
+    `keep_output`) and a parallel one's in a file per stream, and the
+    non-empty ones become entries of the output artifact, named apart even
+    when two labels sanitize alike. The live log's order across streams
+    depends on the host's stdout and stderr, so only each stream's own is
+    checked."""
+    script = "echo err-1 >&2; echo out-1; printf tail"
     ep = struct(command = lambda env: ctx.std.process.command("sh").args(["-c", script]))
 
     out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
-    entry = delivery_spawn_deliverable(ctx, False, True, out_dir, 1, "//a:b", ep, False, "sha")
+    entry = delivery_spawn_deliverable(ctx, False, True, True, out_dir, 1, "//a:b", ep, False, "sha")
     entry[4].wait()
     log = ctx.std.fs.read_to_string(entry[5])
     tc = test_case(tc, entry[6] == None, "target output (live): one log, no stderr file")
-    tc = test_case(tc, log == "err-1\nout-1\ntail", "target output (live): raw log of both streams (got %r)" % log)
+    tc = test_case(
+        tc,
+        log.count("err-1\n") == 1 and log.replace("err-1\n", "") == "out-1\ntail",
+        "target output (live): raw log of both streams (got %r)" % log,
+    )
+
+    entry = delivery_spawn_deliverable(ctx, False, True, False, out_dir, 2, "//a:b", ep, False, "sha")
+    entry[4].wait()
+    tc = test_case(tc, entry[5] == None and entry[6] == None, "target output (live, not kept): no log")
+    tc = test_case(tc, len(ctx.std.fs.read_dir(out_dir)) == 1, "target output (live, not kept): nothing written")
 
     out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
-    entry = delivery_spawn_deliverable(ctx, False, False, out_dir, 1, "//a:b", ep, False, "sha")
+    entry = delivery_spawn_deliverable(ctx, False, False, True, out_dir, 1, "//a:b", ep, False, "sha")
     entry[4].wait()
     stdout = ctx.std.fs.read_to_string(entry[5])
     stderr = ctx.std.fs.read_to_string(entry[6])

@@ -90,7 +90,7 @@ impl RawLog {
                 ))
             }
         };
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             create_private_dirs(dir)?;
         }
         let mut options = OpenOptions::new();

@@ -2,7 +2,8 @@
 //!
 //! A stream the task does not set is the runtime's. An unmarked child reads
 //! `/dev/null` and has its stdout and stderr piped through the CLI, flushed
-//! as they come and copied to the task's output a line at a time; while a
+//! as they come and copied to the task's output a line at a time, and raw to
+//! its `output_log(...)` file if it has one; while a
 //! full screen holds the terminal it has no controlling terminal either. One
 //! marked `interactive(True)` gets the terminal, when there is one, and a
 //! line before and after it in the task's output. A process that should
@@ -729,7 +730,7 @@ impl Command {
         }
         let log = RawLog::create(&Place::At(path.clone())).map_err(|e| {
             anyhow!(
-                "command {}: cannot create its output log {}: {e}",
+                "command {}: cannot create the `output_log(...)` file {}: {e}",
                 self.describe(),
                 path.display()
             )
@@ -766,11 +767,21 @@ impl Command {
             ));
         }
         let output_log = self.open_output_log()?;
+        let remove_log = || {
+            if let Some(log) = &output_log {
+                let path = log
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .path()
+                    .to_path_buf();
+                let _ = std::fs::remove_file(path);
+            }
+        };
         // Interactive only where there is a terminal to give it: without one
         // (CI) it runs as any other child, piped and copied.
         let interactive = self.interactive.get() && has_terminal();
-        let plan = self.streams(interactive)?;
-        let bridge_pipe = self.bridge_pipe()?;
+        let plan = self.streams(interactive).inspect_err(|_| remove_log())?;
+        let bridge_pipe = self.bridge_pipe().inspect_err(|_| remove_log())?;
         let marked = interactive.then(|| {
             let summary = self.summary();
             crate::errln!(
@@ -808,10 +819,7 @@ impl Command {
                 if let Some(dir) = self.bridge_dir.borrow_mut().take() {
                     let _ = std::fs::remove_dir_all(dir);
                 }
-                if let Some(log) = &output_log {
-                    let _ =
-                        std::fs::remove_file(log.lock().unwrap_or_else(|p| p.into_inner()).path());
-                }
+                remove_log();
                 if marked.as_ref().is_some_and(|(_, _, suspended)| *suspended) {
                     crate::engine::std::term::resume();
                 }
@@ -2536,10 +2544,15 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// pipe, so the file has them in the order the child wrote them; else
     /// each stream's reads are written as they come.
     ///
-    /// Each spawn creates the file, `0600`, with any directories it lacks
-    /// (`0700`), and fails if it exists. Once `wait()` returns, the file has
-    /// what the child wrote; a process it left behind that holds the pipe
-    /// may write more until the CLI exits. Fails at the spawn for a child
+    /// A relative `path` is taken from the CLI's working directory when
+    /// `output_log` is called, not the command's `current_dir`. Each spawn
+    /// creates the file, `0600`, with any directories it lacks (`0700`), and
+    /// fails if it exists; a spawn that fails removes it. Bytes are written
+    /// as the CLI reads them, before it shows them, so once `wait()` returns
+    /// the file has what the child wrote, unless the wait was cancelled or
+    /// gave up at its bound (a process the child left behind holding the
+    /// pipe, or a CLI stream nobody reads): such a stream's forwarder goes
+    /// on writing until the CLI exits. Fails at the spawn for a child
     /// marked `interactive(True)` or with both stdout and stderr set, whose
     /// output does not pass through the CLI, and for `exec()` and
     /// `run_with_terminal()`, which give the command the CLI's streams.
@@ -2552,7 +2565,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: values::StringValue<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
-        *cmd.output_log.borrow_mut() = Some(std::path::PathBuf::from(path.as_str()));
+        let path = std::path::absolute(path.as_str())
+            .map_err(|e| anyhow!("output_log({:?}): {e}", path.as_str()))?;
+        *cmd.output_log.borrow_mut() = Some(path);
         Ok(this)
     }
 

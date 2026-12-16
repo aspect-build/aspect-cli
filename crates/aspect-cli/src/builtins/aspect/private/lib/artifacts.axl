@@ -175,7 +175,8 @@ def _upload_bundle(ctx, kind, name, entries):
               in the artifact, and (for per-file hosts) its target and
               display name.
 
-    Returns whether anything was uploaded.
+    Returns whether anything was uploaded; warns when a per-file host
+    took only some of the files.
     """
     uploader = _create_uploader(ctx.std.env)
     if uploader == None:
@@ -185,6 +186,8 @@ def _upload_bundle(ctx, kind, name, entries):
     full_name = artifact_name(detect_ci(ctx.std.env), ctx.task.kind, ctx.task.name, name)
     if not uploader.upload_log_group(ctx, group, entries, full_name, final = True):
         return False
+    if group["last_count"] < len(entries):
+        warn(ctx.std, "Artifact upload (%s): %d of %d files uploaded." % (name, group["last_count"], len(entries)))
     if group["download_url"]:
         ctx.traits[_ArtifactsTrait].append(_Artifact(kind = kind, url = group["download_url"], name = name))
         detail(ctx.std, "Uploaded %s - %s" % (name, group["download_url"]))

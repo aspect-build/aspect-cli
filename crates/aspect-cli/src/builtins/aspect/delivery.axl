@@ -538,18 +538,19 @@ def _print_captured_output(label, exit_code, stdout, stderr, color):
         print(combined)
     print(ansi.style(sep, ansi.STRONG, color))
 
-def _spawn_deliverable(ctx, color, live, deliver_dir, seq, label, ep, is_forced, output_sha):
+def _spawn_deliverable(ctx, color, live, keep_output, deliver_dir, seq, label, ep, is_forced, output_sha):
     """Spawn one deliverable from its `Runnable` `ep`, print its `Delivering`
     line, and return the running-tuple `(label, is_forced, output_sha, t_start,
     child, stdout_path, stderr_path, metadata_path)`.
 
-    Its output ends up in per-target files in `deliver_dir`, for the output
-    artifact. A `live` one (`--max-parallelization=1`) has its stdout and
-    stderr passed on by the CLI as they come, as any command's are, and
-    written to one raw log as well (`output_log`), in `stdout_path`;
-    `stderr_path` is None. A parallel one writes its stdout and stderr
-    straight to a file each, so the reap loop polls `try_wait()` and reads
-    them after exit instead of draining a pipe.
+    A `live` one (`--max-parallelization=1`) has its stdout and stderr
+    passed on by the CLI as they come, as any command's are; with
+    `keep_output` (for the output artifact) they are also written to one raw
+    log (`output_log`) in `deliver_dir`, `stdout_path`. Its `stderr_path` is
+    None, and so is `stdout_path` without `keep_output`. A parallel one
+    writes its stdout and stderr straight to a file each in `deliver_dir`,
+    so the reap loop polls `try_wait()` and reads them after exit instead of
+    draining a pipe.
 
     The child finds its metadata path in `METADATA_JSON_FILE_ENV`. Paths start
     with `seq`, the spawn's number in this run, so concurrent targets whose
@@ -561,9 +562,10 @@ def _spawn_deliverable(ctx, color, live, deliver_dir, seq, label, ep, is_forced,
     metadata_path = stem + ".metadata.json"
     cmd = ep.command(env = {METADATA_JSON_FILE_ENV: metadata_path})
     if live:
-        stdout_path = stem + ".log"
+        stdout_path = stem + ".log" if keep_output else None
         stderr_path = None
-        cmd = cmd.output_log(stdout_path)
+        if keep_output:
+            cmd = cmd.output_log(stdout_path)
     else:
         stdout_path = stem + ".stdout"
         stderr_path = stem + ".stderr"
@@ -579,6 +581,8 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
     sanitize alike are kept apart by a number before the extension
     (`<label>.1.stdout.log`); `seen` holds the names taken."""
     safe_label = sanitize_filename(label)
+    if stdout_path == None:
+        return
     if stderr_path == None:
         files = [(stdout_path, "log")]
     else:
@@ -596,13 +600,27 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
 
 def _upload_target_output(ctx, output) -> None:
     """Upload the files `_add_target_output` gathered in `output["entries"]`
-    as one artifact, once: called after the dispatch, and again from a
-    `ctx.defer`, which does nothing if the first did (a task ended before
-    it, by a forced stop, still uploads what its finished targets wrote)."""
+    as one artifact, once, warning rather than failing the task if it
+    cannot: the manifest and report still follow."""
     if output["uploaded"] or not output["entries"]:
         return
     output["uploaded"] = True
-    artifacts.upload_bundle(ctx, "delivery_target_output", _TARGET_OUTPUT_ARTIFACT, output["entries"])
+    err, _ = catch(artifacts.upload_bundle, ctx, "delivery_target_output", _TARGET_OUTPUT_ARTIFACT, output["entries"])
+    if err:
+        warn(ctx.std, "Uploading the delivered targets' output failed: {}".format(err.message))
+
+def _upload_target_output_at_stop(ctx, output, running) -> None:
+    """Deferred, for a task ended at a stop's deadline before the dispatch's
+    own upload: add the output of the deliveries it cut short (stopped and
+    reaped by `delivery_scheduler.cleanup` by now) and upload. Does nothing
+    after the dispatch's own upload, which a stop the task ends in time
+    reaches. Best effort: it runs in the stop's exit window, which a slow
+    upload can outlast, and a second Ctrl+C runs no defers."""
+    if output["uploaded"]:
+        return
+    for entry in running:
+        _add_target_output(ctx, output["entries"], output["seen"], entry[0], entry[5], entry[6])
+    _upload_target_output(ctx, output)
 
 def _read_capped(ctx, path: str) -> str | None:
     """`path`'s text, or None when it is over `METADATA_MAX_BYTES`."""
@@ -2288,13 +2306,14 @@ def _delivery_impl(ctx):
         # the dispatch's end did not), then the directory goes.
         deliver_dir = ctx.std.fs.mkdtemp(prefix = _DELIVER_DIR_PREFIX)
         ctx.defer(catch, ctx.std.fs.remove_dir_all, deliver_dir)
-        ctx.defer(catch, _upload_target_output, ctx, target_output)
-        ctx.defer(delivery_scheduler.cleanup, ctx, runs, xl, running)
+        if upload_output:
+            ctx.defer(catch, _upload_target_output_at_stop, ctx, target_output, running)
+        ctx.defer(delivery_scheduler.cleanup, ctx, runs, xl, running, upload_output)
         spawns = [0]
 
         def spawn(entry):
             spawns[0] += 1
-            return _spawn_deliverable(ctx, color, live, deliver_dir, spawns[0], *entry)
+            return _spawn_deliverable(ctx, color, live, upload_output, deliver_dir, spawns[0], *entry)
 
         dispatcher = delivery_scheduler.new_dispatcher(
             max_par,
@@ -2631,7 +2650,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "upload_target_output": args.boolean(
             default = True,
-            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. A target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr as the console showed them), `<label>.stdout.log` and `<label>.stderr.log` above it. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
+            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log), `<label>.stdout.log` and `<label>.stderr.log` above it. A run a Ctrl+C stops still uploads it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",

@@ -55,28 +55,38 @@ def _dumpsplice(ctx):
 
 partial = task(implementation = _partial, summary = "A child's partial lines.")
 
-def _logged(ctx, script):
-    path = ctx.std.fs.mkdtemp(prefix = "output-log-") + "/sub/child.log"
+def _logged(ctx, script, path):
     ctx.std.process.command("sh").args(["-c", script]).output_log(path).spawn().wait()
-    return path
+    return ctx.std.fs.read_to_string(path)
 
 def _outputlog(ctx):
-    path = _logged(ctx, "echo err-1 >&2; sleep 0.2; echo out-1; printf partial; sleep 0.3; printf ' rest\\n'; printf tail")
-    ctx.std.io.stderr.write("LOG=%r\n" % ctx.std.fs.read_to_string(path))
+    dir = ctx.std.fs.mkdtemp(prefix = "output-log-")
+    path = dir + "/sub/child.log"
+    log = _logged(ctx, "echo err-1 >&2; echo out-1; printf partial; sleep 0.3; printf ' rest\\n'; printf tail", path)
+    ctx.std.io.stderr.write("LOG=%r\n" % log)
     ctx.std.io.stderr.write("PRIVATE=%s\n" % (ctx.std.fs.metadata(path).mode & 0o777 == 0o600))
+    ctx.std.io.stderr.write("RELATIVE=%r\n" % _logged(ctx, "echo rel", "relative.log"))
+    out_only = dir + "/out-only.log"
+    ctx.std.process.command("sh").args(["-c", "echo kept; echo dropped >&2"]).stderr("null").output_log(out_only).spawn().wait()
+    ctx.std.io.stderr.write("OUTONLY=%r\n" % ctx.std.fs.read_to_string(out_only))
     refusals = [
         ("exists", lambda: ctx.std.process.command("true").output_log(path).spawn()),
-        ("bothset", lambda: ctx.std.process.command("true").stdout("null").stderr("null").output_log(path + ".2").spawn()),
-        ("interactive", lambda: ctx.std.process.command("true").interactive(True).output_log(path + ".3").spawn()),
+        ("bothset", lambda: ctx.std.process.command("true").stdout("null").stderr("null").output_log(dir + "/2").spawn()),
+        ("interactive", lambda: ctx.std.process.command("true").interactive(True).output_log(dir + "/3").spawn()),
+        ("exec", lambda: ctx.std.process.command("true").output_log(dir + "/4").exec()),
+        ("terminal", lambda: ctx.std.process.command("true").output_log(dir + "/5").run_with_terminal()),
     ]
     for name, spawn in refusals:
         err, _ = catch(spawn)
-        ctx.std.io.stderr.write("REFUSED-%s=%s\n" % (name, err != None and "output" in err.message))
+        ctx.std.io.stderr.write("REFUSED-%s=%s\n" % (name, err != None and "output_log" in err.message))
+    ctx.std.io.stderr.write("UNCREATED=%s\n" % [n for n in ["2", "3", "4", "5"] if ctx.std.fs.exists(dir + "/" + n)])
+    ctx.std.fs.remove_dir_all(dir)
     return 0
 
 def _outputlogmerged(ctx):
-    path = _logged(ctx, "echo a; echo b >&2; echo c; echo d >&2; printf e")
-    ctx.std.io.stderr.write("LOG=%r\n" % ctx.std.fs.read_to_string(path))
+    dir = ctx.std.fs.mkdtemp(prefix = "output-log-")
+    ctx.std.io.stderr.write("LOG=%r\n" % _logged(ctx, "echo a; echo b >&2; echo c; echo d >&2; printf e", dir + "/child.log"))
+    ctx.std.fs.remove_dir_all(dir)
     return 0
 
 outputlog = task(implementation = _outputlog, summary = "A child's output passed on and written to its output log.")
@@ -554,25 +564,49 @@ fn an_output_log_has_the_childs_raw_output() {
     let (output, log) = run("outputlog");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let shown = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        shown, "out-1\npartial rest\ntail",
-        "the child's stdout, as without a log"
+    assert!(
+        shown.starts_with("out-1\npartial rest\ntail"),
+        "the child's stdout, as without a log:\n{shown}"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(r#"LOG="err-1\nout-1\npartial rest\ntail""#),
-        "the log has both streams, raw:\n{stderr}"
+    // Here the CLI's stdout and stderr are two pipes, so the log's order
+    // across the child's streams is not fixed: take stderr's line out.
+    let logged = stderr
+        .lines()
+        .find_map(|l| l.strip_prefix("LOG="))
+        .unwrap_or_else(|| panic!("no LOG= line:\n{stderr}"));
+    assert_eq!(
+        logged.matches(r"err-1\n").count(),
+        1,
+        "stderr's line once:\n{stderr}"
+    );
+    assert_eq!(
+        logged.replace(r"err-1\n", ""),
+        r#""out-1\npartial rest\ntail""#,
+        "stdout raw, partial line and all:\n{stderr}"
     );
     assert!(
         stderr.contains("PRIVATE=True"),
         "the log is private:\n{stderr}"
     );
-    for refusal in ["exists", "bothset", "interactive"] {
+    assert!(
+        stderr.contains(r#"RELATIVE="rel\n""#),
+        "a relative path is the CLI's working directory's:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(r#"OUTONLY="kept\n""#),
+        "with stderr set, only stdout:\n{stderr}"
+    );
+    for refusal in ["exists", "bothset", "interactive", "exec", "terminal"] {
         assert!(
             stderr.contains(&format!("REFUSED-{refusal}=True")),
             "{refusal} refused:\n{stderr}"
         );
     }
+    assert!(
+        stderr.contains("UNCREATED=[]"),
+        "a refused spawn leaves no log:\n{stderr}"
+    );
     assert!(
         log.contains("out-1\n"),
         "output.log still has the child's lines:\n{log}"
