@@ -2244,10 +2244,8 @@ def _checkout_args(ctx: TaskContext, pool: dict, path: str, name: str, base_ref:
         ["rev-parse", "--verify", "--quiet", "refs/remotes/" + base_ref],
         pool["git_common_dir"],
     ):
-        return (switch + ["--track", "-c", name, base_ref] if reuse else
-                _WORKTREE_ADD + ["--track", "-b", name, path, base_ref])
-    return (switch + ["--no-track", "-c", name, base_ref] if reuse else
-            _WORKTREE_ADD + ["--no-track", "-b", name, path, base_ref])
+        return (switch + ["--track", "-c", name, base_ref] if reuse else _WORKTREE_ADD + ["--track", "-b", name, path, base_ref])
+    return (switch + ["--no-track", "-c", name, base_ref] if reuse else _WORKTREE_ADD + ["--no-track", "-b", name, path, base_ref])
 
 def _materialize(
         ctx: TaskContext,
