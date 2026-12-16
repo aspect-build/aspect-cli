@@ -367,6 +367,7 @@ cd "$ROOT/repo"
 
 section "a custom backend must remove its registered path"
 cat >"$H/.aspect/config.axl" <<'AXL'
+load("@aspect//feature/worktree_pool.axl", "WorktreePool")
 load("@aspect//traits.axl", "WorktreeBackend", "Worktrees")
 
 def _repo(pool):
@@ -381,24 +382,32 @@ def _remove(ctx, pool, path):
     pass
 
 def config(ctx):
+    ctx.features[WorktreePool].args.reuse_checkout = True
     ctx.traits[Worktrees].checkout_backend = WorktreeBackend(
         name = "fake",
         create = _create,
         remove = _remove,
+        ignored_paths = ["fake.log"],
     )
 AXL
 doc="$(json "$A" "$A_PID" add backend/a --create=origin/main)"
 bpath="$(jq -r .path <<<"$doc")"
 bslot="$(jq -r .slot <<<"$doc")"
 check "the configured backend creates a linked checkout" "$(jq -r '.error // "ok"' <<<"$doc") $(g -C "$bpath" symbolic-ref --quiet --short HEAD)" "ok backend/a"
+echo kept >"$bpath/fake.log"
 doc="$(json "$A" "$A_PID" release backend/a)"
-check "a deferred remove keeps the lease" "$(jq -r .error <<<"$doc") $(json "$A" "$A_PID" list | jq -r --arg s "$bslot" '[.pools[].slots[] | select(.slot == $s)][0].state')" "checkout_failed leased"
+check "release keeps the exact ignored path" "$(jq -r '.error // "ok"' <<<"$doc") $(jq -r .cwd_removed <<<"$doc") $(cat "$bpath/fake.log")" "ok false kept"
+doc="$(json "$A" "$A_PID" add backend/b --create=origin/main)"
+check "add reuses the backend checkout" "$(jq -r .path <<<"$doc")" "$bpath"
+echo unlisted >"$bpath/other.log"
+doc="$(json "$A" "$A_PID" release backend/b)"
+check "an unrelated ignored path still defers removal" "$(jq -r .error <<<"$doc") $(json "$A" "$A_PID" list | jq -r --arg s "$bslot" '[.pools[].slots[] | select(.slot == $s)][0].state')" "checkout_failed leased"
 check "a deferred remove keeps its path and Git registration" "$([[ -d "$bpath" ]] && g worktree list --porcelain | grep -F -c "worktree $bpath")" "1"
 cat >"$H/.aspect/config.axl" <<'AXL'
 def config(ctx):
     pass
 AXL
-doc="$(json "$A" "$A_PID" release backend/a)"
+doc="$(json "$A" "$A_PID" release backend/b)"
 check "missing backend configuration refuses release" "$(jq -r .error <<<"$doc")" "checkout_backend_missing"
 check "missing configuration leaves the checkout registered" "$([[ -d "$bpath" ]] && g worktree list --porcelain | grep -F -c "worktree $bpath")" "1"
 cd "$ROOT/repo"

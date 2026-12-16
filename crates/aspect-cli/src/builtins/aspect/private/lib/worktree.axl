@@ -529,6 +529,10 @@ def uncommitted_work(std, worktree: str, base: str = "", include_ignored: bool =
             kept.append(line)
     return kept + hidden_work(std, worktree)
 
+def without_ignored_paths(work: list[str], ignored_paths: list[str]) -> list[str]:
+    """Remove exact ignored status paths from `work`."""
+    return [line for line in work if not line.startswith("!! ") or line[3:] not in ignored_paths]
+
 def _linked_elsewhere(std, worktree: str) -> str:
     """The checkout a linked worktree's `.git` actually names, when that is not
     `worktree`, else "". A `.git` file copied or edited to point at another
@@ -2117,7 +2121,8 @@ def drop_slot(
         slot_id: str,
         root: str = "",
         discard: bool = False,
-        remove_checkout_fn = None) -> struct:
+        remove_checkout_fn = None,
+        ignored_paths: list[str] = []) -> struct:
     """Delete a slot outright — a free one, or a stranded one named to `prune`:
     its worktree, its directory, its output base and its registry entry. Mutates
     `registry`; the caller writes it.
@@ -2143,12 +2148,15 @@ def drop_slot(
     if warmth.server:
         return struct(dropped = False, reason = "a Bazel server (pid %d) still holds it" % warmth.server)
     owner = registry["slots"][slot_id].get("owner_git_dir", "") or pool["git_common_dir"]
-    work = [] if discard else work_in(
-        std,
-        path,
-        base,
-        owner if std.fs.exists(owner) else "",
-        include_ignored = registry["slots"][slot_id].get("parked_checkout", False),
+    work = [] if discard else without_ignored_paths(
+        work_in(
+            std,
+            path,
+            base,
+            owner if std.fs.exists(owner) else "",
+            include_ignored = registry["slots"][slot_id].get("parked_checkout", False),
+        ),
+        ignored_paths,
     )
     if work:
         more = (" and %d more" % (len(work) - 1)) if len(work) > 1 else ""

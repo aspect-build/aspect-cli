@@ -46,6 +46,7 @@ WorktreeBackend = record(
     name = field(str),
     create = field(typing.Callable[[TaskContext, dict, str, str], None]),
     remove = field(typing.Callable[[TaskContext, dict, str], None]),
+    ignored_paths = field(list[str], default = []),
 )
 
 # Fired by `aspect worktree add`, which scores slots.
@@ -58,7 +59,7 @@ Worktrees = trait(
     checkout_backend = attr(
         WorktreeBackend | None,
         default = None,
-        description = "How a checkout is created and removed. Unset uses Git. A backend creates a detached linked checkout and removes it from its owner clone; Aspect verifies its Git registration and path before it changes a branch or releases a slot. Its callbacks must not write to stdout, which carries `--output=json` and `--output=path`.",
+        description = "How a checkout is created and removed. Unset uses Git. A backend creates a detached linked checkout and removes it from its owner clone; Aspect verifies its Git registration and path before it changes a branch or releases a slot. Its `ignored_paths` are exact Git-ignored status paths that the same backend owns. Callbacks must not write to stdout, which carries `--output=json` and `--output=path`.",
     ),
 )
 

@@ -140,6 +140,7 @@ load(
     "unregister_vanished",
     "vanished_work",
     "warmth_of",
+    "without_ignored_paths",
     "work_in",
     "worktree_porcelain",
     "write_registry",
@@ -1992,6 +1993,7 @@ def _age_out(ctx: TaskContext, pool: dict, registry: dict, root: str) -> int:
             slot_id,
             root,
             remove_checkout_fn = _remove_checkout_callback(ctx, pool, registry, slot_id),
+            ignored_paths = _backend_ignored_paths(ctx, slot.get("checkout_backend", "git")),
         ).dropped:
             _info(ctx.std, "pruned slot (%s): %s" % (why, label))
             dropped += 1
@@ -2128,7 +2130,10 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
             _warn(ctx.std, "skipping free slot " + slot_id + ": checkout backend " + slot_backend + " is not configured")
             continue
         parked = slot.get("parked_checkout", False)
-        work = _work(ctx, path, root, include_ignored = parked)
+        work = without_ignored_paths(
+            _work(ctx, path, root, include_ignored = parked),
+            _backend_ignored_paths(ctx, slot_backend),
+        )
         if work:
             _warn(ctx.std, "skipping free slot " + slot_id + ": it still holds " + _work_said(work) +
                            ", at " + path + ". " + _CLEAR_BY_HAND)
@@ -2279,6 +2284,10 @@ def _checkout_backend_name(ctx: TaskContext) -> str:
     backend = ctx.traits[Worktrees].checkout_backend
     return backend.name if backend != None else "git"
 
+def _backend_ignored_paths(ctx: TaskContext, name: str) -> list[str]:
+    backend = ctx.traits[Worktrees].checkout_backend
+    return backend.ignored_paths if name not in ("git", "unrecorded") and backend != None and backend.name == name else []
+
 def _registered_checkout(ctx: TaskContext, pool: dict, path: str) -> bool:
     return path in parse_worktree_list(worktree_porcelain(ctx.std, pool["git_common_dir"]))
 
@@ -2378,7 +2387,10 @@ def _materialize(
             fail("the parked checkout at " + path + " changed before reuse; it was left alone")
     backend_name = _checkout_backend_name(ctx)
     args = _checkout_args(ctx, pool, path, name, base_ref, detach, reuse_checkout or backend_name != "git")
-    left = _work(ctx, path, root, include_ignored = reuse_checkout)
+    left = without_ignored_paths(
+        _work(ctx, path, root, include_ignored = reuse_checkout),
+        _backend_ignored_paths(ctx, backend_name),
+    )
     if left:
         fail(_shown("the " + ("parked" if reuse_checkout else "free") + " slot at " + path + " now holds " +
                     _work_said(left) + ", so it was left alone:\n" + _indented(left)))
@@ -3777,7 +3789,10 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
     # reports discarding. Reported rather than counted, since a caller deciding
     # whether to discard work needs to see which files.
     reuse_enabled = worktree_pool.reuse_checkout(ctx)
-    checked = _dirty(ctx, path, root, include_ignored = reuse_enabled)
+    checked = without_ignored_paths(
+        _dirty(ctx, path, root, include_ignored = reuse_enabled),
+        _backend_ignored_paths(ctx, slot_backend),
+    )
     residue = [line for line in checked if line.startswith("!! ")]
     work = [line for line in checked if not line.startswith("!! ")]
 
@@ -4555,6 +4570,7 @@ def _delete_slots(ctx: TaskContext, pool: dict, registry: dict, victims: list[st
             root,
             discard = discard,
             remove_checkout_fn = _remove_checkout_callback(ctx, pool, registry, slot_id),
+            ignored_paths = _backend_ignored_paths(ctx, registry["slots"][slot_id].get("checkout_backend", "git")),
         )
         if outcome.dropped:
             pruned.append(path)
