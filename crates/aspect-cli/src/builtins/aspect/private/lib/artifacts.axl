@@ -160,7 +160,7 @@ def _upload(ctx, kind, name, content):
     ctx.std.fs.remove_file(tmppath)
     return url
 
-def _upload_files(ctx, kind, name, entries):
+def _upload_bundle(ctx, kind, name, entries):
     """Upload several on-disk files as one CI artifact and register it.
 
     A zip on GitHub Actions and a tar.gz on GitLab, so a task with many files
@@ -225,8 +225,8 @@ artifacts = struct(
     upload_file = _upload_file,  # (ctx, kind, name, path)    -> str
 
     # Several files as one artifact (an archive where the host counts
-    # artifacts). See `_upload_files`.
-    upload_files = _upload_files,  # (ctx, kind, name, entries) -> bool
+    # artifacts). See `_upload_bundle`.
+    upload_bundle = _upload_bundle,  # (ctx, kind, name, entries) -> bool
 
     # Encode + upload the structured task report. See `_upload_report`.
     upload_report = _upload_report,  # (ctx, data, status, …)  -> str

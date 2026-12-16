@@ -9,7 +9,9 @@
 //! stderr is, and a screen's dump links again only what `print()` linked.
 //! In Terminal.app, the URLs `print()` writes out beside its links bring
 //! the tip on how to open them, as a build's console's do.
-//! A child's output a poller read to its end is closed.
+//! A child's output a poller read to its end is closed. A child's
+//! `output_log(...)` has its raw output, in order where the CLI's stdout and
+//! stderr are one file.
 
 mod common;
 #[cfg(unix)]
@@ -52,6 +54,33 @@ def _dumpsplice(ctx):
     return 0
 
 partial = task(implementation = _partial, summary = "A child's partial lines.")
+
+def _logged(ctx, script):
+    path = ctx.std.fs.mkdtemp(prefix = "output-log-") + "/sub/child.log"
+    ctx.std.process.command("sh").args(["-c", script]).output_log(path).spawn().wait()
+    return path
+
+def _outputlog(ctx):
+    path = _logged(ctx, "echo err-1 >&2; sleep 0.2; echo out-1; printf partial; sleep 0.3; printf ' rest\\n'; printf tail")
+    ctx.std.io.stderr.write("LOG=%r\n" % ctx.std.fs.read_to_string(path))
+    ctx.std.io.stderr.write("PRIVATE=%s\n" % (ctx.std.fs.metadata(path).mode & 0o777 == 0o600))
+    refusals = [
+        ("exists", lambda: ctx.std.process.command("true").output_log(path).spawn()),
+        ("bothset", lambda: ctx.std.process.command("true").stdout("null").stderr("null").output_log(path + ".2").spawn()),
+        ("interactive", lambda: ctx.std.process.command("true").interactive(True).output_log(path + ".3").spawn()),
+    ]
+    for name, spawn in refusals:
+        err, _ = catch(spawn)
+        ctx.std.io.stderr.write("REFUSED-%s=%s\n" % (name, err != None and "output" in err.message))
+    return 0
+
+def _outputlogmerged(ctx):
+    path = _logged(ctx, "echo a; echo b >&2; echo c; echo d >&2; printf e")
+    ctx.std.io.stderr.write("LOG=%r\n" % ctx.std.fs.read_to_string(path))
+    return 0
+
+outputlog = task(implementation = _outputlog, summary = "A child's output passed on and written to its output log.")
+outputlogmerged = task(implementation = _outputlogmerged, summary = "A child's output log when the CLI's stdout and stderr are one file.")
 dumpsplice = task(implementation = _dumpsplice, summary = "The exit's dump while a grandchild writes stderr.")
 
 def _tstpdump(ctx):
@@ -514,6 +543,70 @@ fn a_childs_partial_lines_are_passed_on_whole_and_in_order() {
     assert!(
         at(&log, "partial rest\n") < at(&log, "tail\n") && at(&log, "tail\n") < at(&log, "AFTER"),
         "output.log keeps the child's lines whole, the CLI's after:\n{log}"
+    );
+}
+
+/// `output_log(path)` writes the raw stream as the CLI reads it, partial
+/// lines and all, while what the CLI passes on is as without it; the file is
+/// private, and the spawns it cannot serve are refused.
+#[test]
+fn an_output_log_has_the_childs_raw_output() {
+    let (output, log) = run("outputlog");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        shown, "out-1\npartial rest\ntail",
+        "the child's stdout, as without a log"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(r#"LOG="err-1\nout-1\npartial rest\ntail""#),
+        "the log has both streams, raw:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("PRIVATE=True"),
+        "the log is private:\n{stderr}"
+    );
+    for refusal in ["exists", "bothset", "interactive"] {
+        assert!(
+            stderr.contains(&format!("REFUSED-{refusal}=True")),
+            "{refusal} refused:\n{stderr}"
+        );
+    }
+    assert!(
+        log.contains("out-1\n"),
+        "output.log still has the child's lines:\n{log}"
+    );
+}
+
+/// Where the CLI's stdout and stderr are one file, the output log has the
+/// child's two streams in the order it wrote them.
+#[test]
+fn an_output_log_keeps_the_order_of_merged_streams() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), TASKS).expect("tasks.axl");
+    let both = std::fs::File::create(dir.path().join("both")).expect("both");
+    let status = common::aspect_command()
+        .arg("outputlogmerged")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .stdin(Stdio::null())
+        .stdout(both.try_clone().expect("clone"))
+        .stderr(both)
+        .status()
+        .expect("running `aspect outputlogmerged`");
+    let text = std::fs::read_to_string(dir.path().join("both")).expect("both");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(r#"LOG="a\nb\nc\nd\ne""#),
+        "the log keeps the child's order across its streams:\n{text}"
     );
 }
 

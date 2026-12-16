@@ -64,6 +64,7 @@ use crate::engine::cancellation::{Signals, Token};
 use crate::engine::children::{self, Bound};
 use crate::engine::store::Env;
 use crate::eval::TaskExit;
+use bazel::console::log::{Place, RawLog};
 use bazel::process::signal::{self, Target};
 use starlark::eval::Evaluator;
 use std::sync::Arc;
@@ -109,6 +110,7 @@ pub(crate) fn process_methods(registry: &mut MethodsBuilder) {
             reraise_early_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             foreground_tty: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             pre_exec_set: Cell::new(false),
+            output_log: RefCell::new(None),
         })
     }
 
@@ -310,6 +312,10 @@ pub struct Command {
     /// ([`Command::install_pre_exec`]).
     #[allocative(skip)]
     pre_exec_set: Cell<bool>,
+    /// The file `output_log(path)` names, created at each spawn, that the
+    /// output the CLI passes on is also written to ([`forward`]).
+    #[allocative(skip)]
+    output_log: RefCell<Option<std::path::PathBuf>>,
 }
 
 /// The signals `exec()` and `run_with_terminal()` put back in the command
@@ -357,6 +363,10 @@ pub fn note_inherited_dispositions() {
     INHERITED_IGNORED.store(ignored, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// A command's `output_log(...)`, shared by the forwarders of its two
+/// streams.
+type SharedLog = Arc<std::sync::Mutex<RawLog>>;
+
 /// How an unmarked child's output, or the program a bridged run hands
 /// itself over to, reaches the CLI ([`pipe_output`], [`Forward::start`]).
 enum Forward {
@@ -390,10 +400,11 @@ impl Forward {
     }
 
     /// The forwarders that pass on what `child` writes to where `to` says,
+    /// each also writing what it reads to `log` (one log for both streams),
     /// the pipes they read taken from it, started with SIGINT blocked, as
     /// threads that start no program
     /// ([`crate::engine::cancellation::with_sigint_blocked_for_new_threads`]).
-    fn start(self, child: &mut process::Child, to: Sink) -> Vec<Forwarder> {
+    fn start(self, child: &mut process::Child, to: Sink, log: Option<SharedLog>) -> Vec<Forwarder> {
         fn one(
             pipe: impl std::io::Read
             + std::os::fd::AsRawFd
@@ -402,21 +413,22 @@ impl Forward {
             + 'static,
             stderr: bool,
             to: Sink,
+            log: Option<SharedLog>,
         ) -> Forwarder {
             crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| match to {
-                Sink::CliStreams => forward(pipe, stderr),
+                Sink::CliStreams => forward(pipe, stderr, log),
                 Sink::Bridge => forward_to_bridge(pipe, stderr),
             })
         }
         match self {
-            Forward::Merged(read) => vec![one(read, true, to)],
+            Forward::Merged(read) => vec![one(read, true, to, log)],
             Forward::Each(out, err) => {
                 let mut forwarders = vec![];
                 if out && let Some(pipe) = child.stdout.take() {
-                    forwarders.push(one(pipe, false, to));
+                    forwarders.push(one(pipe, false, to, log.clone()));
                 }
                 if err && let Some(pipe) = child.stderr.take() {
-                    forwarders.push(one(pipe, true, to));
+                    forwarders.push(one(pipe, true, to, log));
                 }
                 forwarders
             }
@@ -490,6 +502,7 @@ impl Command {
             reraise_early_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             foreground_tty: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             pre_exec_set: Cell::new(false),
+            output_log: RefCell::new(None),
         }
     }
 
@@ -692,6 +705,38 @@ impl Command {
             .unwrap_or_default()
     }
 
+    /// The raw log `output_log(path)` asks for, created for this spawn
+    /// (`0600`, refusing a file that exists), or None without one. Refused
+    /// where none of the child's output would pass through the CLI: a child
+    /// marked `interactive(True)`, which gets the terminal where there is
+    /// one, or both of stdout and stderr set by the task.
+    fn open_output_log(&self) -> anyhow::Result<Option<SharedLog>> {
+        let Some(path) = self.output_log.borrow().clone() else {
+            return Ok(None);
+        };
+        if self.interactive.get() {
+            return Err(anyhow!(
+                "command {}: `interactive(True)` gives the child the terminal, so its output does not pass through the CLI for `output_log(...)` to write",
+                self.describe()
+            ));
+        }
+        let chosen = self.chosen.get();
+        if chosen.stdout && chosen.stderr {
+            return Err(anyhow!(
+                "command {}: `output_log(...)` writes the stdout and stderr the CLI passes on, and this command sets both itself",
+                self.describe()
+            ));
+        }
+        let log = RawLog::create(&Place::At(path.clone())).map_err(|e| {
+            anyhow!(
+                "command {}: cannot create its output log {}: {e}",
+                self.describe(),
+                path.display()
+            )
+        })?;
+        Ok(Some(Arc::new(std::sync::Mutex::new(log))))
+    }
+
     /// Spawn, bound to `cancellation` (the root unless given): cancelling
     /// that token interrupts, terminates and then kills the child.
     fn try_spawn(
@@ -720,6 +765,7 @@ impl Command {
                 self.describe()
             ));
         }
+        let output_log = self.open_output_log()?;
         // Interactive only where there is a terminal to give it: without one
         // (CI) it runs as any other child, piped and copied.
         let interactive = self.interactive.get() && has_terminal();
@@ -762,6 +808,10 @@ impl Command {
                 if let Some(dir) = self.bridge_dir.borrow_mut().take() {
                     let _ = std::fs::remove_dir_all(dir);
                 }
+                if let Some(log) = &output_log {
+                    let _ =
+                        std::fs::remove_file(log.lock().unwrap_or_else(|p| p.into_inner()).path());
+                }
                 if marked.as_ref().is_some_and(|(_, _, suspended)| *suspended) {
                     crate::engine::std::term::resume();
                 }
@@ -772,7 +822,7 @@ impl Command {
                 ));
             }
         };
-        let forwarders = plan.start(&mut child, Sink::CliStreams);
+        let forwarders = plan.start(&mut child, Sink::CliStreams, output_log);
         Ok(Child {
             inner: RefCell::new(Some(child)),
             bound,
@@ -849,6 +899,12 @@ impl Command {
         if self.process_group.get().is_some() {
             return Some(anyhow!(
                 "command {}: `exec()` runs the command in this process's place and process group, so it cannot take `process_group(...)`",
+                self.describe()
+            ));
+        }
+        if self.output_log.borrow().is_some() {
+            return Some(anyhow!(
+                "command {}: `exec()` gives the command the CLI's own streams, so nothing passes its output on for `output_log(...)` to write",
                 self.describe()
             ));
         }
@@ -1077,7 +1133,7 @@ impl Command {
         if stopped_before {
             bridge::pass_stop_once(bridge::stop_signal());
         }
-        let forwarders = plan.start(&mut child, Sink::Bridge);
+        let forwarders = plan.start(&mut child, Sink::Bridge, None);
         let _ = crate::engine::cancellation::with_sigint_blocked_for_new_threads(|| {
             std::thread::Builder::new()
                 .name("cli-lines".into())
@@ -1205,6 +1261,12 @@ impl Command {
         if self.process_group.get().is_some() {
             return Some(anyhow!(
                 "command {}: `run_with_terminal()` runs the command in a process group of its own, so it cannot take `process_group(...)`",
+                self.describe()
+            ));
+        }
+        if self.output_log.borrow().is_some() {
+            return Some(anyhow!(
+                "command {}: `run_with_terminal()` gives the command the terminal, so nothing passes its output on for `output_log(...)` to write",
                 self.describe()
             ));
         }
@@ -1771,9 +1833,13 @@ const MAX_FORWARD_LINE: usize = 64 * 1024;
 /// - An unended tail waits while more is already there to read: it is shown
 ///   once the child goes quiet (a progress line), so a flood leaves its
 ///   stream at a line's end.
+/// - With `log` (the command's `output_log(...)`), every byte is written to
+///   it as read, before anything is shown: the raw stream, partial lines
+///   and colour included, whatever the console does with it.
 fn forward(
     mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
     stderr: bool,
+    log: Option<SharedLog>,
 ) -> Forwarder {
     use std::sync::atomic::Ordering::SeqCst;
     let activity = Arc::new(Activity::default());
@@ -1798,6 +1864,11 @@ fn forward(
                     Ok(n) => {
                         mine.busy.store(true, SeqCst);
                         mine.read_ms.store(Activity::now(), SeqCst);
+                        if let Some(log) = &log {
+                            log.lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .write(&buf[..n]);
+                        }
                         line.extend_from_slice(&buf[..n]);
                         let whole = line
                             .iter()
@@ -2454,6 +2525,34 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
         let piped = matches!(&io, Either::Left(mode) if mode.as_str() == "piped");
         cmd.inner.borrow_mut().stderr(stdio_from(io, "stderr")?);
         cmd.chosen.set(cmd.chosen.get().with(2, piped));
+        Ok(this)
+    }
+
+    /// Also write the child's output, as the CLI passes it on, to the file
+    /// at `path`: every byte of the stdout and stderr the task left to the
+    /// runtime, as it is read, partial lines and colour included, while the
+    /// console shows it as it would without. Where the CLI's stdout and
+    /// stderr are one file (a terminal, a CI log) the child's two are one
+    /// pipe, so the file has them in the order the child wrote them; else
+    /// each stream's reads are written as they come.
+    ///
+    /// Each spawn creates the file, `0600`, with any directories it lacks
+    /// (`0700`), and fails if it exists. Once `wait()` returns, the file has
+    /// what the child wrote; a process it left behind that holds the pipe
+    /// may write more until the CLI exits. Fails at the spawn for a child
+    /// marked `interactive(True)` or with both stdout and stderr set, whose
+    /// output does not pass through the CLI, and for `exec()` and
+    /// `run_with_terminal()`, which give the command the CLI's streams.
+    ///
+    /// ```python
+    /// child = ctx.std.process.command("make").output_log(log_path).spawn()
+    /// ```
+    fn output_log<'v>(
+        this: values::Value<'v>,
+        #[starlark(require = pos)] path: values::StringValue<'v>,
+    ) -> anyhow::Result<values::Value<'v>> {
+        let cmd = this.downcast_ref_err::<Command>().into_anyhow_result()?;
+        *cmd.output_log.borrow_mut() = Some(std::path::PathBuf::from(path.as_str()));
         Ok(this)
     }
 
