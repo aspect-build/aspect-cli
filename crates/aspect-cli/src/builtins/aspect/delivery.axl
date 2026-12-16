@@ -547,8 +547,8 @@ def _spawn_deliverable(ctx, color, live, keep_output, deliver_dir, seq, label, e
     passed on by the CLI as they come, as any command's are; with
     `keep_output` (for the output artifact) they are also written to one
     log (`output_log`, redacted of the run's secrets) in `deliver_dir`,
-    `stdout_path`. Its `stderr_path` is
-    None, and so is `stdout_path` without `keep_output`. A parallel one
+    `stdout_path`. Its `stderr_path` is None, and so is `stdout_path`
+    without `keep_output`. A parallel one
     writes its stdout and stderr straight to a file each in `deliver_dir`,
     so the reap loop polls `try_wait()` and reads them after exit instead of
     draining a pipe.

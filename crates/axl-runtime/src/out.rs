@@ -771,7 +771,9 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// output files are ([`redact_shown`]). With no secrets they pass through
 /// as they come; with some, a line is held until it ends (past
 /// [`MAX_PENDING`], all but what could begin a secret), so one split across
-/// reads is found whole.
+/// reads is found whole. A line is searched as text, its escapes skipped;
+/// one with a byte that is not UTF-8 is searched with each such byte as
+/// U+FFFD, and written so only if a secret is found in it.
 pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
@@ -809,10 +811,8 @@ impl LogRedactor {
         let Some(bytes) = self.stream.take(&self.secrets, all) else {
             return Vec::new();
         };
-        // A line at a time, so a byte that is not UTF-8 costs only its own
-        // line its bytes, and only where that line has a secret: it is
-        // searched as text (each such byte U+FFFD), escapes skipped, and
-        // kept as it was when nothing is found.
+        // A line at a time, so a byte that is not UTF-8 changes no other
+        // line.
         let mut out = Vec::with_capacity(bytes.len());
         for line in bytes.split_inclusive(|&b| b == b'\n') {
             let text = String::from_utf8_lossy(line);

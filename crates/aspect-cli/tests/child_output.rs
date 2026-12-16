@@ -10,8 +10,8 @@
 //! In Terminal.app, the URLs `print()` writes out beside its links bring
 //! the tip on how to open them, as a build's console's do.
 //! A child's output a poller read to its end is closed. A child's
-//! `output_log(...)` has its raw output, in order where the CLI's stdout and
-//! stderr are one file.
+//! `output_log(...)` has its output, redacted of the run's secrets, in order
+//! where the CLI's stdout and stderr are one file.
 
 mod common;
 #[cfg(unix)]
@@ -561,11 +561,11 @@ fn a_childs_partial_lines_are_passed_on_whole_and_in_order() {
     );
 }
 
-/// `output_log(path)` writes the raw stream as the CLI reads it, partial
-/// lines and all, while what the CLI passes on is as without it; the file is
+/// `output_log(path)` writes the stream as the CLI reads it, partial lines
+/// and all, while what the CLI passes on is as without it; the file is
 /// private, and the spawns it cannot serve are refused.
 #[test]
-fn an_output_log_has_the_childs_raw_output() {
+fn an_output_log_has_the_childs_output() {
     let (output, log) = run("outputlog");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let shown = String::from_utf8_lossy(&output.stdout);

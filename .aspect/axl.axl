@@ -1975,7 +1975,7 @@ def test_delivery_metadata(ctx: TaskContext, tc: int, temp_dir: str) -> int:
     return tc
 
 def test_delivery_target_output(ctx: TaskContext, tc: int, temp_dir: str) -> int:
-    """A live deliverable's output lands in one raw log (none without
+    """A live deliverable's output lands in one log (none without
     `keep_output`) and a parallel one's in a file per stream, and the
     non-empty ones become entries of the output artifact, named apart even
     when two labels sanitize alike. The live log's order across streams
@@ -1992,7 +1992,7 @@ def test_delivery_target_output(ctx: TaskContext, tc: int, temp_dir: str) -> int
     tc = test_case(
         tc,
         log.count("err-1\n") == 1 and log.replace("err-1\n", "") == "out-1\ntail",
-        "target output (live): raw log of both streams (got %r)" % log,
+        "target output (live): one log of both streams (got %r)" % log,
     )
 
     entry = delivery_spawn_deliverable(ctx, False, True, False, out_dir, 2, "//a:b", ep, False, "sha")

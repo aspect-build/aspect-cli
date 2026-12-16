@@ -5,9 +5,8 @@
 //! as they come and copied to the task's output a line at a time, and to its
 //! `output_log(...)` file, redacted of the run's secrets, if it has one;
 //! while a full screen holds the terminal it has no controlling terminal
-//! either. One
-//! marked `interactive(True)` gets the terminal, when there is one, and a
-//! line before and after it in the task's output. A process that should
+//! either. One marked `interactive(True)` gets the terminal, when there is
+//! one, and a line before and after it in the task's output. A process that should
 //! outlive the CLI sets its own stdout and stderr, leads its own group
 //! (`process_group(0)`), and is bound to `cancellation =
 //! ctx.cancellation.new()`, so neither a stop nor the CLI's exit stops it;
@@ -2566,10 +2565,10 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// creates the file, `0600`, with any directories it lacks (`0700`), and
     /// fails if it exists; a spawn that fails removes it. What the CLI
     /// reads is written by the time the stream ends, so once `wait()`
-    /// returns the file has what the child wrote, unless the wait was cancelled or
-    /// gave up at its bound (a process the child left behind holding the
-    /// pipe, or a CLI stream nobody reads): such a stream's forwarder goes
-    /// on writing until the CLI exits. Fails at the spawn for a child
+    /// returns the file has what the child wrote, unless the wait was
+    /// cancelled or gave up at its bound (a process the child left behind
+    /// holding the pipe, or a CLI stream nobody reads): such a stream's
+    /// forwarder goes on writing until the CLI exits. Fails at the spawn for a child
     /// marked `interactive(True)` or with both stdout and stderr set, whose
     /// output does not pass through the CLI, and for `exec()` and
     /// `run_with_terminal()`, which give the command the CLI's streams.

@@ -161,8 +161,9 @@ def _upload(ctx, kind, name, content):
     return url
 
 def _can_upload(ctx):
-    """Whether this run is on a CI host artifacts upload to, so output kept
-    for an upload is not written for nothing."""
+    """Whether this run is on a recognized CI host (`_create_uploader`).
+    Buildkite counts even without `buildkite-agent`, which the uploads
+    themselves check."""
     return _create_uploader(ctx.std.env) != None
 
 def _upload_bundle(ctx, kind, name, entries):

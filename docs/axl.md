@@ -504,8 +504,8 @@ A child's streams the task does not set are the runtime's. Stdin is
 `/dev/null`; stdout and stderr are piped through the CLI, copied to the
 history's `output.log` (for a task that keeps one, any but one declared
 `task(keep_history = False)`) and passed on. To keep a child's output as
-well as show it, `command(...).output_log(path)` has the CLI write every byte
-it passes on to `path`, redacted of the run's secrets, in the order written
+well as show it, `command(...).output_log(path)` has the CLI write what it
+passes on to `path` too, redacted of the run's secrets, in the order written
 where the CLI's stdout and stderr are one file. A child marked
 `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
