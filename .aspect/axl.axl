@@ -2009,22 +2009,23 @@ def test_delivery_target_output(ctx: TaskContext, tc: int, temp_dir: str) -> int
     tc = test_case(tc, stderr == "err-1\n", "target output (parallel): stderr file (got %r)" % stderr)
 
     out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
-    for name, content in [("1.log", "w"), ("2.stdout", "x"), ("2.stderr", ""), ("3.stdout", "y"), ("3.stderr", "z")]:
+    for name, content in [("1.log", "w"), ("2.stdout", "x"), ("2.stderr", ""), ("3.stdout", "y"), ("3.stderr", "z"), ("5.stdout", ""), ("5.stderr", "")]:
         ctx.std.fs.write(out_dir + "/" + name, content)
     entries = []
     seen = {}
     delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/1.log", None)
     delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/2.stdout", out_dir + "/2.stderr")
+    delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/5.stdout", out_dir + "/5.stderr")
     delivery_add_target_output(ctx, entries, seen, "//a/b", out_dir + "/3.stdout", out_dir + "/3.stderr")
     delivery_add_target_output(ctx, entries, seen, "//gone", out_dir + "/4.stdout", out_dir + "/4.stderr")
     got = [(e["src"].rsplit("/", 1)[-1], e["dest"], e["label"], e["name"]) for e in entries]
     want = [
         ("1.log", "__a_b.log", "//a:b", "log"),
-        ("2.stdout", "__a_b.stdout.log", "//a:b", "stdout.log"),
-        ("3.stdout", "__a_b.1.stdout.log", "//a/b", "stdout.log"),
-        ("3.stderr", "__a_b.stderr.log", "//a/b", "stderr.log"),
+        ("2.stdout", "__a_b.1.stdout.log", "//a:b", "stdout.log"),
+        ("3.stdout", "__a_b.2.stdout.log", "//a/b", "stdout.log"),
+        ("3.stderr", "__a_b.2.stderr.log", "//a/b", "stderr.log"),
     ]
-    tc = test_case(tc, got == want, "target output: empty and missing files skipped, colliding names numbered before the extension (got %r)" % got)
+    tc = test_case(tc, got == want, "target output: empty and missing files skipped, colliding targets numbered before the extension, one number a target (got %r)" % got)
     return tc
 
 def test_delivery_default_backend(tc: int) -> int:

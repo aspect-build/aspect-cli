@@ -176,7 +176,7 @@ def _upload_bundle(ctx, kind, name, entries):
               display name.
 
     Returns whether anything was uploaded; warns when a per-file host
-    took only some of the files.
+    stopped before the last file.
     """
     uploader = _create_uploader(ctx.std.env)
     if uploader == None:
@@ -187,7 +187,7 @@ def _upload_bundle(ctx, kind, name, entries):
     if not uploader.upload_log_group(ctx, group, entries, full_name, final = True):
         return False
     if group["last_count"] < len(entries):
-        warn(ctx.std, "Artifact upload (%s): %d of %d files uploaded." % (name, group["last_count"], len(entries)))
+        warn(ctx.std, "Artifact upload (%s): stopped after %d of %d files; the rest were not uploaded." % (name, group["last_count"], len(entries)))
     if group["download_url"]:
         ctx.traits[_ArtifactsTrait].append(_Artifact(kind = kind, url = group["download_url"], name = name))
         detail(ctx.std, "Uploaded %s - %s" % (name, group["download_url"]))

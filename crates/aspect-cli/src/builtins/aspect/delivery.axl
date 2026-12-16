@@ -578,25 +578,27 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
     files uploaded as one artifact after the dispatch: `<label>.log` for a
     live target's one log, `<label>.stdout.log` and `<label>.stderr.log` for
     a parallel one's two, `<label>` its sanitized label. Two labels that
-    sanitize alike are kept apart by a number before the extension
-    (`<label>.1.stdout.log`); `seen` holds the names taken."""
-    safe_label = sanitize_filename(label)
+    sanitize alike are kept apart by a number before the extension, one
+    for all of a target's files (`<label>.1.stdout.log` and
+    `<label>.1.stderr.log`); `seen` holds the stems taken."""
     if stdout_path == None:
         return
     if stderr_path == None:
         files = [(stdout_path, "log")]
     else:
         files = [(stdout_path, "stdout.log"), (stderr_path, "stderr.log")]
+    files = [(path, ext) for path, ext in files if ctx.std.fs.exists(path) and ctx.std.fs.metadata(path).size > 0]
+    if not files:
+        return
+    safe_label = sanitize_filename(label)
+    stem = safe_label
+    for n in range(1, len(seen) + 2):
+        if stem not in seen:
+            break
+        stem = "{}.{}".format(safe_label, n)
+    seen[stem] = True
     for path, ext in files:
-        if not ctx.std.fs.exists(path) or ctx.std.fs.metadata(path).size == 0:
-            continue
-        dest = safe_label + "." + ext
-        for n in range(1, len(seen) + 2):
-            if dest not in seen:
-                break
-            dest = "{}.{}.{}".format(safe_label, n, ext)
-        seen[dest] = True
-        entries.append({"src": path, "dest": dest, "label": label, "name": ext})
+        entries.append({"src": path, "dest": stem + "." + ext, "label": label, "name": ext})
 
 def _upload_target_output(ctx, output) -> None:
     """Upload the files `_add_target_output` gathered in `output["entries"]`
@@ -609,9 +611,9 @@ def _upload_target_output(ctx, output) -> None:
     if err:
         warn(ctx.std, "Uploading the delivered targets' output failed: {}".format(err.message))
 
-def _upload_target_output_at_stop(ctx, output, running) -> None:
-    """Deferred, for a task ended at a stop's deadline before the dispatch's
-    own upload: add the output of the deliveries it cut short (stopped and
+def _upload_target_output_at_exit(ctx, output, running) -> None:
+    """Deferred, for a task that ends before the dispatch's own upload (at a
+    stop's deadline, or failing mid-dispatch): add the output of the deliveries it cut short (stopped and
     reaped by `delivery_scheduler.cleanup` by now) and upload. Does nothing
     after the dispatch's own upload, which a stop the task ends in time
     reaches. Best effort: it runs in the stop's exit window, which a slow
@@ -2307,7 +2309,7 @@ def _delivery_impl(ctx):
         deliver_dir = ctx.std.fs.mkdtemp(prefix = _DELIVER_DIR_PREFIX)
         ctx.defer(catch, ctx.std.fs.remove_dir_all, deliver_dir)
         if upload_output:
-            ctx.defer(catch, _upload_target_output_at_stop, ctx, target_output, running)
+            ctx.defer(catch, _upload_target_output_at_exit, ctx, target_output, running)
         ctx.defer(delivery_scheduler.cleanup, ctx, runs, xl, running, upload_output)
         spawns = [0]
 
@@ -2650,7 +2652,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "upload_target_output": args.boolean(
             default = True,
-            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log), `<label>.stdout.log` and `<label>.stderr.log` above it. A run a Ctrl+C stops still uploads it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
+            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log), `<label>.stdout.log` and `<label>.stderr.log` above it. A run a Ctrl+C stops tries to upload it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",

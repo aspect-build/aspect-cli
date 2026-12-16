@@ -79,18 +79,23 @@ def _outputlog(ctx):
     for name, spawn in refusals:
         err, _ = catch(spawn)
         ctx.std.io.stderr.write("REFUSED-%s=%s\n" % (name, err != None and "output_log" in err.message))
-    ctx.std.io.stderr.write("UNCREATED=%s\n" % [n for n in ["2", "3", "4", "5"] if ctx.std.fs.exists(dir + "/" + n)])
+    ctx.std.io.stderr.write("KEPT=%r\n" % ctx.std.fs.read_to_string(path))
+    err, _ = catch(lambda: ctx.std.process.command(dir + "/no-such-program").output_log(dir + "/6").spawn())
+    ctx.std.io.stderr.write("SPAWNFAILED=%s\n" % (err != None))
+    ctx.std.io.stderr.write("UNCREATED=%s\n" % [n for n in ["2", "3", "4", "5", "6"] if ctx.std.fs.exists(dir + "/" + n)])
     ctx.std.fs.remove_dir_all(dir)
     return 0
 
 def _outputlogmerged(ctx):
     dir = ctx.std.fs.mkdtemp(prefix = "output-log-")
-    ctx.std.io.stderr.write("LOG=%r\n" % _logged(ctx, "echo a; echo b >&2; echo c; echo d >&2; printf e", dir + "/child.log"))
+    token = ctx.args.token
+    script = "echo a; echo b >&2; echo c; echo d >&2; printf 'key %s'; sleep 0.2; printf '%s end\\n'; printf e" % (token[:4], token[4:])
+    ctx.std.io.stderr.write("LOG=%r\n" % _logged(ctx, script, dir + "/child.log"))
     ctx.std.fs.remove_dir_all(dir)
     return 0
 
 outputlog = task(implementation = _outputlog, summary = "A child's output passed on and written to its output log.")
-outputlogmerged = task(implementation = _outputlogmerged, summary = "A child's output log when the CLI's stdout and stderr are one file.")
+outputlogmerged = task(implementation = _outputlogmerged, summary = "A child's output log when the CLI's stdout and stderr are one file.", args = {"token": args.string(secret = True)})
 dumpsplice = task(implementation = _dumpsplice, summary = "The exit's dump while a grandchild writes stderr.")
 
 def _tstpdump(ctx):
@@ -603,9 +608,18 @@ fn an_output_log_has_the_childs_raw_output() {
             "{refusal} refused:\n{stderr}"
         );
     }
+    assert_eq!(
+        stderr.lines().find_map(|l| l.strip_prefix("KEPT=")),
+        Some(logged),
+        "an existing file is left as it was:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("SPAWNFAILED=True"),
+        "a missing program fails:\n{stderr}"
+    );
     assert!(
         stderr.contains("UNCREATED=[]"),
-        "a refused spawn leaves no log:\n{stderr}"
+        "a refused or failed spawn leaves no log:\n{stderr}"
     );
     assert!(
         log.contains("out-1\n"),
@@ -625,6 +639,7 @@ fn an_output_log_keeps_the_order_of_merged_streams() {
     let both = std::fs::File::create(dir.path().join("both")).expect("both");
     let status = common::aspect_command()
         .arg("outputlogmerged")
+        .arg("--token=SECRET123XYZ")
         .current_dir(dir.path())
         .env_clear()
         .envs(base_env())
@@ -639,8 +654,8 @@ fn an_output_log_keeps_the_order_of_merged_streams() {
     let text = std::fs::read_to_string(dir.path().join("both")).expect("both");
     assert_eq!(status.code(), Some(0), "{text}");
     assert!(
-        text.contains(r#"LOG="a\nb\nc\nd\ne""#),
-        "the log keeps the child's order across its streams:\n{text}"
+        text.contains(r#"LOG="a\nb\nc\nd\nkey <REDACTED> end\ne""#),
+        "the log keeps the child's order across its streams, a secret split across reads redacted:\n{text}"
     );
 }
 

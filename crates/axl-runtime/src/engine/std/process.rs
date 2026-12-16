@@ -896,7 +896,8 @@ impl Command {
     /// Why `exec()` refuses this command, before anything: one with
     /// `bridge()`, or with a process group (`process_group(...)`), which the
     /// exec would move this process into (it runs in this process's place,
-    /// in its group).
+    /// in its group), or with `output_log(...)`, since nothing passes its
+    /// output on.
     fn exec_refusal(&self) -> Option<anyhow::Error> {
         if self.bridge.get().is_some() {
             return Some(anyhow!(
@@ -1244,6 +1245,7 @@ impl Command {
     /// Why `run_with_terminal()` refuses this command, before anything: one
     /// with `bridge()` or `process_group(...)`, since it runs the command
     /// in a process group of its own made the terminal's foreground group;
+    /// one with `output_log(...)`, whose output nothing passes on;
     /// one with a `"piped"` stream, which nothing reads or writes while
     /// this process waits; or while a screen holds the terminal
     /// (`ctx.std.term.take()`), which must be released first.
@@ -1843,7 +1845,8 @@ const MAX_FORWARD_LINE: usize = 64 * 1024;
 ///   stream at a line's end.
 /// - With `log` (the command's `output_log(...)`), every byte is written to
 ///   it as read, before anything is shown: the raw stream, partial lines
-///   and colour included, whatever the console does with it.
+///   and colour included, whatever the console does with it, redacted of
+///   the run's secrets ([`crate::out::Redactor`]).
 fn forward(
     mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
     stderr: bool,
@@ -1864,6 +1867,14 @@ fn forward(
             let mut captured = false;
             let show = |bytes: &[u8]| crate::engine::std::term::write_std_unit(stderr, bytes);
             let fd = if stderr { 2 } else { 1 };
+            let mut redactor = log.as_ref().map(|_| crate::out::Redactor::default());
+            let write_log = |bytes: Vec<u8>| {
+                if let Some(log) = &log
+                    && !bytes.is_empty()
+                {
+                    log.lock().unwrap_or_else(|p| p.into_inner()).write(&bytes);
+                }
+            };
             loop {
                 match pipe.read(&mut buf) {
                     Ok(0) => break,
@@ -1872,10 +1883,8 @@ fn forward(
                     Ok(n) => {
                         mine.busy.store(true, SeqCst);
                         mine.read_ms.store(Activity::now(), SeqCst);
-                        if let Some(log) = &log {
-                            log.lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .write(&buf[..n]);
+                        if let Some(r) = &mut redactor {
+                            write_log(r.push(&buf[..n]));
                         }
                         line.extend_from_slice(&buf[..n]);
                         let whole = line
@@ -1928,6 +1937,9 @@ fn forward(
                         }
                     }
                 }
+            }
+            if let Some(r) = &mut redactor {
+                write_log(r.finish());
             }
             if !line.is_empty() {
                 let mut ended = line.clone();
@@ -2322,8 +2334,9 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// handed over: no exit code, its outcome `replaced` and its closing
     /// line `replaced by <program> (exec)`. Returns only by failing, when
     /// the exec does (no such program; the record then running again, this
-    /// process in the directory it was in), or for a command with `bridge()`
-    /// or `process_group(...)`, refused before anything. Unix only.
+    /// process in the directory it was in), or for a command with `bridge()`,
+    /// `process_group(...)` or `output_log(...)`, refused before anything.
+    /// Unix only.
     ///
     /// In a run the TUI shows (a bridged child), the program does not take
     /// this process's place: it runs as this process's child, in its
@@ -2440,8 +2453,8 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// Returns its `std.process.ExitStatus`, as `status()` does: `code`,
     /// its exit code, or `signal`, the signal that ended it (`success` and
     /// `stopped_signal` too, the latter always None). Fails, before
-    /// anything runs, for a command with `bridge()` or
-    /// `process_group(...)`, or with a stream set to `"piped"` (nothing
+    /// anything runs, for a command with `bridge()`, `process_group(...)`
+    /// or `output_log(...)`, or with a stream set to `"piped"` (nothing
     /// reads or writes the pipe while it runs), while a screen holds the
     /// terminal, without a controlling terminal, and while this process
     /// runs in the background (another job has the terminal); fails also
@@ -2537,9 +2550,11 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Also write the child's output, as the CLI passes it on, to the file
-    /// at `path`: every byte of the stdout and stderr the task left to the
-    /// runtime, as it is read, partial lines and colour included, while the
-    /// console shows it as it would without. Where the CLI's stdout and
+    /// at `path`: the stdout and stderr the task left to the runtime, as it
+    /// is read, partial lines and colour included, while the console shows
+    /// it as it would without. The file is redacted of the run's secrets as
+    /// the task's history is (each `<REDACTED>`): while there are any, a
+    /// line is written once it ends, so one split across reads is found. Where the CLI's stdout and
     /// stderr are one file (a terminal, a CI log) the child's two are one
     /// pipe, so the file has them in the order the child wrote them; else
     /// each stream's reads are written as they come.
