@@ -160,6 +160,11 @@ def _upload(ctx, kind, name, content):
     ctx.std.fs.remove_file(tmppath)
     return url
 
+def _can_upload(ctx):
+    """Whether this run is on a CI host artifacts upload to, so output kept
+    for an upload is not written for nothing."""
+    return _create_uploader(ctx.std.env) != None
+
 def _upload_bundle(ctx, kind, name, entries):
     """Upload several on-disk files as one CI artifact and register it.
 
@@ -230,6 +235,7 @@ artifacts = struct(
     # Several files as one artifact (an archive where the host counts
     # artifacts). See `_upload_bundle`.
     upload_bundle = _upload_bundle,  # (ctx, kind, name, entries) -> bool
+    can_upload = _can_upload,  # (ctx) -> bool
 
     # Encode + upload the structured task report. See `_upload_report`.
     upload_report = _upload_report,  # (ctx, data, status, …)  -> str

@@ -2,9 +2,10 @@
 //!
 //! A stream the task does not set is the runtime's. An unmarked child reads
 //! `/dev/null` and has its stdout and stderr piped through the CLI, flushed
-//! as they come and copied to the task's output a line at a time, and raw to
-//! its `output_log(...)` file if it has one; while a
-//! full screen holds the terminal it has no controlling terminal either. One
+//! as they come and copied to the task's output a line at a time, and to its
+//! `output_log(...)` file, redacted of the run's secrets, if it has one;
+//! while a full screen holds the terminal it has no controlling terminal
+//! either. One
 //! marked `interactive(True)` gets the terminal, when there is one, and a
 //! line before and after it in the task's output. A process that should
 //! outlive the CLI sets its own stdout and stderr, leads its own group
@@ -1843,10 +1844,11 @@ const MAX_FORWARD_LINE: usize = 64 * 1024;
 /// - An unended tail waits while more is already there to read: it is shown
 ///   once the child goes quiet (a progress line), so a flood leaves its
 ///   stream at a line's end.
-/// - With `log` (the command's `output_log(...)`), every byte is written to
-///   it as read, before anything is shown: the raw stream, partial lines
-///   and colour included, whatever the console does with it, redacted of
-///   the run's secrets ([`crate::out::Redactor`]).
+/// - With `log` (the command's `output_log(...)`), what is read is written
+///   to it before anything is shown, partial lines and colour included,
+///   whatever the console does with it, redacted of the run's secrets
+///   ([`crate::out::LogRedactor`]): while there are any, a line once it
+///   ends.
 fn forward(
     mut pipe: impl std::io::Read + std::os::fd::AsRawFd + Send + 'static,
     stderr: bool,
@@ -1867,7 +1869,7 @@ fn forward(
             let mut captured = false;
             let show = |bytes: &[u8]| crate::engine::std::term::write_std_unit(stderr, bytes);
             let fd = if stderr { 2 } else { 1 };
-            let mut redactor = log.as_ref().map(|_| crate::out::Redactor::default());
+            let mut redactor = log.as_ref().map(|_| crate::out::LogRedactor::default());
             let write_log = |bytes: Vec<u8>| {
                 if let Some(log) = &log
                     && !bytes.is_empty()
@@ -2554,17 +2556,17 @@ pub(crate) fn command_methods(registry: &mut MethodsBuilder) {
     /// is read, partial lines and colour included, while the console shows
     /// it as it would without. The file is redacted of the run's secrets as
     /// the task's history is (each `<REDACTED>`): while there are any, a
-    /// line is written once it ends, so one split across reads is found. Where the CLI's stdout and
-    /// stderr are one file (a terminal, a CI log) the child's two are one
-    /// pipe, so the file has them in the order the child wrote them; else
-    /// each stream's reads are written as they come.
+    /// line is written once it ends, so one split across reads is found.
+    /// Where the CLI's stdout and stderr are one file (a terminal, a CI
+    /// log) the child's two are one pipe, so the file has them in the order
+    /// the child wrote them; else each stream's is written as it comes.
     ///
     /// A relative `path` is taken from the CLI's working directory when
     /// `output_log` is called, not the command's `current_dir`. Each spawn
     /// creates the file, `0600`, with any directories it lacks (`0700`), and
-    /// fails if it exists; a spawn that fails removes it. Bytes are written
-    /// as the CLI reads them, before it shows them, so once `wait()` returns
-    /// the file has what the child wrote, unless the wait was cancelled or
+    /// fails if it exists; a spawn that fails removes it. What the CLI
+    /// reads is written by the time the stream ends, so once `wait()`
+    /// returns the file has what the child wrote, unless the wait was cancelled or
     /// gave up at its bound (a process the child left behind holding the
     /// pipe, or a CLI stream nobody reads): such a stream's forwarder goes
     /// on writing until the CLI exits. Fails at the spawn for a child

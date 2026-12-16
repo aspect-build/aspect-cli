@@ -545,8 +545,9 @@ def _spawn_deliverable(ctx, color, live, keep_output, deliver_dir, seq, label, e
 
     A `live` one (`--max-parallelization=1`) has its stdout and stderr
     passed on by the CLI as they come, as any command's are; with
-    `keep_output` (for the output artifact) they are also written to one raw
-    log (`output_log`) in `deliver_dir`, `stdout_path`. Its `stderr_path` is
+    `keep_output` (for the output artifact) they are also written to one
+    log (`output_log`, redacted of the run's secrets) in `deliver_dir`,
+    `stdout_path`. Its `stderr_path` is
     None, and so is `stdout_path` without `keep_output`. A parallel one
     writes its stdout and stderr straight to a file each in `deliver_dir`,
     so the reap loop polls `try_wait()` and reads them after exit instead of
@@ -613,8 +614,9 @@ def _upload_target_output(ctx, output) -> None:
 
 def _upload_target_output_at_exit(ctx, output, running) -> None:
     """Deferred, for a task that ends before the dispatch's own upload (at a
-    stop's deadline, or failing mid-dispatch): add the output of the deliveries it cut short (stopped and
-    reaped by `delivery_scheduler.cleanup` by now) and upload. Does nothing
+    stop's deadline, or failing mid-dispatch): add the output of the
+    deliveries it cut short (stopped and reaped by
+    `delivery_scheduler.cleanup` by now) and upload. Does nothing
     after the dispatch's own upload, which a stop the task ends in time
     reaches. Best effort: it runs in the stop's exit window, which a slow
     upload can outlast, and a second Ctrl+C runs no defers."""
@@ -2101,7 +2103,9 @@ def _delivery_impl(ctx):
         error(ctx.std, "--max-parallelization must be >= 1, got {}.".format(max_par))
         return _emit_final(ph, exit_code = 1)
     live = max_par == 1
-    upload_output = ctx.args.upload_target_output
+
+    # Off CI there is nowhere to upload, so nothing is kept.
+    upload_output = ctx.args.upload_target_output and artifacts.can_upload(ctx)
     target_output = {"entries": [], "seen": {}, "uploaded": False}
 
     status = _pick_status(data, had_failure = False, terminal = False)
@@ -2652,7 +2656,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "upload_target_output": args.boolean(
             default = True,
-            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log), `<label>.stdout.log` and `<label>.stderr.log` above it. A run a Ctrl+C stops tries to upload it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
+            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab, the files one by one under that name on Buildkite and CircleCI. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log, redacted of the run's secrets), `<label>.stdout.log` and `<label>.stderr.log` above it (as the target wrote them). A run a Ctrl+C stops tries to upload it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",
