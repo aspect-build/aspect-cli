@@ -29,7 +29,9 @@ Up to three Bazel build phases plus a dispatch loop:
      `DeliveryTrait.create_scheduler` can choose the order instead
      (`lib/delivery_scheduler.axl`). Targets it never makes eligible fail as
      `scheduler_blocked`. If the task ends early, a deferred cleanup cancels
-     and reaps the release build and running deliveries.
+     and reaps the release build and running deliveries. Every target's
+     stdout/stderr is kept, and uploaded as one CI artifact once the last
+     delivery ends (`--upload-target-output`).
 
 
 Flags
@@ -298,7 +300,7 @@ load("@aspect//bazel.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DE
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
-load("./private/lib/artifacts.axl", "artifacts")
+load("./private/lib/artifacts.axl", "artifacts", "dedup_path")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
@@ -536,30 +538,81 @@ def _print_captured_output(label, exit_code, stdout, stderr, color):
         print(combined)
     print(ansi.style(sep, ansi.STRONG, color))
 
-def _spawn_deliverable(ctx, color, capture, deliver_dir, seq, label, ep, is_forced, output_sha):
+def _spawn_deliverable(ctx, color, live, deliver_dir, seq, label, ep, is_forced, output_sha):
     """Spawn one deliverable from its `Runnable` `ep`, print its `Delivering`
     line, and return the running-tuple `(label, is_forced, output_sha, t_start,
-    child, stdout_path, stderr_path, metadata_path)`. When capturing, the child's
-    stdout/stderr are redirected to per-target files in `deliver_dir` so the
-    reap loop polls `try_wait()` and reads them after exit instead of draining
-    a pipe (the path fields are None otherwise). The child finds its metadata
-    path in `METADATA_JSON_FILE_ENV`. Paths start with `seq`, the spawn's
-    number in this run, so concurrent targets whose sanitized labels collide
-    never share a file, and a target that writes no metadata never inherits
-    one."""
+    child, stdout_path, stderr_path, metadata_path, echo)`.
+
+    Its stdout and stderr end up in per-target files in `deliver_dir`, for the
+    output artifact. A parallel deliverable writes them itself, so the reap
+    loop polls `try_wait()` and reads them after exit instead of draining a
+    pipe, and `echo` is None. A `live` one (`--max-parallelization=1`) writes
+    to pipes instead, and `echo` holds a `(poller, log file, console stream)`
+    triple per stream for `_echo_output`, so its output shows as it runs.
+
+    The child finds its metadata path in `METADATA_JSON_FILE_ENV`. Paths start
+    with `seq`, the spawn's number in this run, so concurrent targets whose
+    sanitized labels collide never share a file, and a target that writes no
+    metadata never inherits one."""
     forced_marker = " (FORCED)" if is_forced else ""
     print("  {} {}{}...".format(ansi.style("Delivering", ansi.STRONG, color), label, forced_marker))
     stem = "{}/{}-{}".format(deliver_dir, seq, sanitize_filename(label))
     metadata_path = stem + ".metadata.json"
+    stdout_path = stem + ".stdout"
+    stderr_path = stem + ".stderr"
     cmd = ep.command(env = {METADATA_JSON_FILE_ENV: metadata_path})
-    stdout_path = None
-    stderr_path = None
-    if capture:
-        stdout_path = stem + ".stdout"
-        stderr_path = stem + ".stderr"
+    if live:
+        cmd = cmd.stdout("piped").stderr("piped")
+    else:
         cmd = cmd.stdout(ctx.std.fs.create(stdout_path)).stderr(ctx.std.fs.create(stderr_path))
     child = cmd.spawn()
-    return (label, is_forced, output_sha, time.monotonic(), child, stdout_path, stderr_path, metadata_path)
+    echo = None
+    if live:
+        echo = [
+            (child.stdout().poller(), ctx.std.fs.create(stdout_path), ctx.std.io.stdout),
+            (child.stderr().poller(), ctx.std.fs.create(stderr_path), ctx.std.io.stderr),
+        ]
+    return (label, is_forced, output_sha, time.monotonic(), child, stdout_path, stderr_path, metadata_path, echo)
+
+def _echo_output(echo, timeout_ms = 0) -> bool:
+    """Copy the lines a live deliverable wrote since the last call to the
+    console and to its log files, waiting up to `timeout_ms` per stream for
+    one. Returns whether both streams have ended."""
+    ended = True
+    for poller, log, console in echo:
+        lines = poller.poll(timeout_ms = timeout_ms)
+        if lines:
+            text = "\n".join(lines) + "\n"
+            console.write(text)
+            log.write(text)
+        ended = ended and poller.ended
+    return ended
+
+def _finish_echo(echo) -> None:
+    """Echo what an exited live deliverable left in its pipes, then close
+    them and its log files. Bounded to about a second: a process it left
+    behind can hold a pipe open, and the rest is then dropped."""
+    for _ in range(_ECHO_DRAIN_POLLS):
+        if _echo_output(echo, timeout_ms = _ECHO_DRAIN_POLL_MS):
+            break
+    for poller, log, _console in echo:
+        poller.close()
+        log.close()
+
+def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> None:
+    """Add a delivered target's non-empty stdout and stderr files to `entries`,
+    the files uploaded as one artifact after the dispatch, each named after
+    its label (`dedup_path` keeps colliding sanitized labels apart)."""
+    safe_label = sanitize_filename(label)
+    for path, stream in [(stdout_path, "stdout"), (stderr_path, "stderr")]:
+        if ctx.std.fs.exists(path) and ctx.std.fs.metadata(path).size > 0:
+            name = stream + ".log"
+            entries.append({
+                "src": path,
+                "dest": dedup_path(safe_label + "." + name, seen),
+                "label": label,
+                "name": name,
+            })
 
 def _read_capped(ctx, path: str) -> str | None:
     """`path`'s text, or None when it is over `METADATA_MAX_BYTES`."""
@@ -756,15 +809,22 @@ _PHASE2_LOG_PATH = "/tmp/aspect-delivery-phase2-{}.log"
 _PHASE3_LOG_PATH = "/tmp/aspect-delivery-phase3-{}.log"
 _EXECLOG_PATH = "/tmp/aspect-delivery-execlog-{}.bin"
 
-# Per-target files for the parallel dispatch path, in a mode-0700 directory
-# made per run (`mkdtemp`), so another user on the host can neither read nor
-# plant them. Each deliverable redirects its stdout/stderr straight to these
-# (via `cmd.stdout(fs.create(...))`) so reaping polls `try_wait()` and reads the
-# files after exit — never draining a live pipe — and writes its metadata to
-# one. Named `<spawn number>-<sanitized label>` with a `.stdout`, `.stderr` or
-# `.metadata.json` extension; deleted per target as it is reaped, and the
-# directory when the task ends.
+# Per-target files of the dispatch, in a mode-0700 directory made per run
+# (`mkdtemp`), so another user on the host can neither read nor plant them:
+# each deliverable's stdout and stderr (see `_spawn_deliverable`) and the
+# metadata it writes. Named `<spawn number>-<sanitized label>` with a
+# `.stdout`, `.stderr` or `.metadata.json` extension. Output files are kept
+# for the output artifact under `--upload-target-output`, else deleted as
+# their target is reaped; the directory goes when the task ends.
 _DELIVER_DIR_PREFIX = "aspect-delivery-deliver-"
+
+# How long `_finish_echo` waits for an exited live deliverable's pipes to end:
+# polls of each stream, and the wait of each.
+_ECHO_DRAIN_POLLS = 20
+_ECHO_DRAIN_POLL_MS = 25
+
+# Basename of the CI artifact holding every delivered target's output.
+_TARGET_OUTPUT_ARTIFACT = "delivery-target-output"
 
 # Appended to a startup error the state backend caused.
 _UNTRACKED_HINT = " (Pass --mode=always --track-state=false --dry-run to preview without delivery state; without --dry-run, that delivers every target.)"
@@ -2035,7 +2095,10 @@ def _delivery_impl(ctx):
     if max_par < 1:
         error(ctx.std, "--max-parallelization must be >= 1, got {}.".format(max_par))
         return _emit_final(ph, exit_code = 1)
-    capture = max_par > 1
+    live = max_par == 1
+    upload_output = ctx.args.upload_target_output
+    target_output = []
+    target_output_seen = {}
 
     status = _pick_status(data, had_failure = False, terminal = False)
     ph.update(
@@ -2224,9 +2287,10 @@ def _delivery_impl(ctx):
 
         # `running` holds spawned deliveries; finished ones are reaped out of
         # submission order so a slow head can't idle the slots queued behind it.
-        # Captured children write stdout/stderr to per-target temp files (not a
+        # Parallel children write stdout/stderr to per-target temp files (not a
         # pipe), so `try_wait()` alone drives reaping — a slow deliverable never
-        # blocks draining the others. Nothing here blocks on a running child:
+        # blocks draining the others; a live one's pipes are read on threads of
+        # their own and echoed each tick. Nothing here blocks on a running child:
         # the tick must keep reaching `ph.update`, whose updates carry the
         # status-check heartbeat, or the orphan sweep closes the check as
         # disconnected while the deliverable still runs.
@@ -2244,7 +2308,7 @@ def _delivery_impl(ctx):
 
         def spawn(entry):
             spawns[0] += 1
-            return _spawn_deliverable(ctx, color, capture, deliver_dir, spawns[0], *entry)
+            return _spawn_deliverable(ctx, color, live, deliver_dir, spawns[0], *entry)
 
         dispatcher = delivery_scheduler.new_dispatcher(
             max_par,
@@ -2356,9 +2420,13 @@ def _delivery_impl(ctx):
 
             interesting = fill_slots() or interesting
 
+            for entry in running:
+                if entry[8] != None:
+                    _echo_output(entry[8])
+
             # Harvest finished deliveries out of submission order so a slow head
             # never idles the slots queued behind it: scan for any exited child
-            # via try_wait() and reap it, refilling as slots free. Captured
+            # via try_wait() and reap it, refilling as slots free. Parallel
             # output lands in per-target temp files, so reaping reads a finished
             # file rather than draining a live pipe — no delivery can deadlock
             # the pipeline. When none has exited, leave the rest to a later tick.
@@ -2372,24 +2440,21 @@ def _delivery_impl(ctx):
                         break
                 if reap_idx == None:
                     break
-                label, is_forced, output_sha, t_start, child, stdout_path, stderr_path, metadata_path = running.pop(reap_idx)
-                if capture:
-                    # Output was redirected to files, so wait() has no pipe to
-                    # drain; read them after exit, print atomically, upload as
-                    # CI artifacts (no-op off-CI), then delete this target's files.
-                    exit_code = exit_code_of(child.wait())
+                label, is_forced, output_sha, t_start, child, stdout_path, stderr_path, metadata_path, echo = running.pop(reap_idx)
+                exit_code = exit_code_of(child.wait())
+                if echo != None:
+                    _finish_echo(echo)
+                else:
+                    # Written straight to files, so wait() had no pipe to
+                    # drain: print them in one piece now it has exited.
                     stdout = ctx.std.fs.read_to_string(stdout_path) if ctx.std.fs.exists(stdout_path) else ""
                     stderr = ctx.std.fs.read_to_string(stderr_path) if ctx.std.fs.exists(stderr_path) else ""
                     _print_captured_output(label, exit_code, stdout, stderr, color)
-                    safe_label = sanitize_filename(label)
-                    if ctx.args.upload_target_output and stdout.strip():
-                        artifacts.upload(ctx, "delivery_target_output", safe_label + ".stdout.log", stdout)
-                    if ctx.args.upload_target_output and stderr.strip():
-                        artifacts.upload(ctx, "delivery_target_output", safe_label + ".stderr.log", stderr)
+                if upload_output:
+                    _add_target_output(ctx, target_output, target_output_seen, label, stdout_path, stderr_path)
+                else:
                     ctx.std.fs.remove_file(stdout_path)
                     ctx.std.fs.remove_file(stderr_path)
-                else:
-                    exit_code = exit_code_of(child.wait())
                 duration = fmt_elapsed(time.monotonic() - t_start)
                 file_metadata = _read_metadata_file(ctx, label, metadata_path)
                 _record_delivery_exit(data, outcomes, rows, label, is_forced, output_sha, duration, exit_code, build_url, commit_sha, file_metadata)
@@ -2454,6 +2519,12 @@ def _delivery_impl(ctx):
                     failed_count += _fail_unstarted(data, outcomes, rows, unstarted, msg, fire_hook)
                     ready.clear()
                 break
+
+        # One artifact for every target, before the manifest and report: one
+        # per target would run a large fleet past the host's per-job count,
+        # and the uploads after the limit would fail.
+        if target_output:
+            artifacts.upload_files(ctx, "delivery_target_output", _TARGET_OUTPUT_ARTIFACT, target_output)
 
     # The fused loop appends rows as deliveries complete; sort back to request
     # order for a stable table.
@@ -2567,7 +2638,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "max_parallelization": args.int(
             default = 1,
-            description = "Maximum number of delivery targets to run concurrently. When greater than 1, each target's stdout/stderr is redirected to per-target temp files (so a slow deliverable never blocks reaping of the others), printed atomically after it finishes, and uploaded as CI artifacts.",
+            description = "Maximum number of delivery targets to run concurrently. At 1, each target's output shows as it runs; above 1, each target's stdout/stderr is redirected to per-target temp files (so a slow deliverable never blocks reaping of the others) and printed in one piece after it finishes. Either way, every target's output is uploaded as one CI artifact (see --upload-target-output).",
         ),
         "warn_not_runnable": args.boolean(
             default = False,
@@ -2579,7 +2650,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "upload_target_output": args.boolean(
             default = True,
-            description = "Whether to upload a delivered target's captured stdout/stderr as CI artifacts (parallel delivery only; off-CI it is a no-op). Default true. Set to false (--upload-target-output=false) to skip these uploads.",
+            description = "Whether to upload every delivered target's stdout/stderr as one CI artifact, `delivery-target-output`, after the deliveries and before the manifest and report: a zip on GitHub Actions, a tar.gz on GitLab, and the files one by one on Buildkite and CircleCI. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",
@@ -2616,3 +2687,6 @@ testonly_fire_target_hook = _fire_target_hook
 testonly_record_build_failure = _record_build_failure
 testonly_summary_table = _summary_table
 testonly_record_delivery_exit = _record_delivery_exit
+testonly_spawn_deliverable = _spawn_deliverable
+testonly_finish_echo = _finish_echo
+testonly_add_target_output = _add_target_output

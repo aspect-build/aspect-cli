@@ -160,6 +160,38 @@ def _upload(ctx, kind, name, content):
     ctx.std.fs.remove_file(tmppath)
     return url
 
+def _upload_files(ctx, kind, name, entries):
+    """Upload several on-disk files as one CI artifact and register it.
+
+    A zip on GitHub Actions and a tar.gz on GitLab, so a task with many files
+    stays under the host's per-job artifact count; on Buildkite and CircleCI,
+    which link files one by one, each file under `name/`.
+
+    Args:
+        kind: registry kind of the archive. Per-file hosts register nothing:
+              their links are per file, and `by_label` is read as test logs.
+        name: artifact basename, without an extension.
+        entries: `{"src", "dest", "label", "name"}` dicts: the file, its path
+              in the artifact, and (for per-file hosts) its target and
+              display name.
+
+    Returns whether anything was uploaded.
+    """
+    uploader = _create_uploader(ctx.std.env)
+    if uploader == None:
+        _info_skip_no_ci_host(ctx, name)
+        return False
+    group = _new_upload_group()
+    full_name = artifact_name(detect_ci(ctx.std.env), ctx.task.kind, ctx.task.name, name)
+    if not uploader.upload_log_group(ctx, group, entries, full_name, final = True):
+        return False
+    if group["download_url"]:
+        ctx.traits[_ArtifactsTrait].append(_Artifact(kind = kind, url = group["download_url"], name = name))
+        detail(ctx.std, "Uploaded %s - %s" % (name, group["download_url"]))
+    else:
+        detail(ctx.std, "Uploaded %s." % name)
+    return True
+
 def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = ""):
     """Encode and upload the structured task report, returning its URL or "".
 
@@ -191,6 +223,10 @@ artifacts = struct(
     # on failure / when the CI host has no stable URL).
     upload = _upload,  # (ctx, kind, name, content) -> str
     upload_file = _upload_file,  # (ctx, kind, name, path)    -> str
+
+    # Several files as one artifact (an archive where the host counts
+    # artifacts). See `_upload_files`.
+    upload_files = _upload_files,  # (ctx, kind, name, entries) -> bool
 
     # Encode + upload the structured task report. See `_upload_report`.
     upload_report = _upload_report,  # (ctx, data, status, …)  -> str
