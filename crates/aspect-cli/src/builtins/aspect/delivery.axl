@@ -2382,9 +2382,9 @@ def _delivery_impl(ctx):
                     stderr = ctx.std.fs.read_to_string(stderr_path) if ctx.std.fs.exists(stderr_path) else ""
                     _print_captured_output(label, exit_code, stdout, stderr, color)
                     safe_label = sanitize_filename(label)
-                    if stdout.strip():
+                    if ctx.args.upload_target_output and stdout.strip():
                         artifacts.upload(ctx, "delivery_target_output", safe_label + ".stdout.log", stdout)
-                    if stderr.strip():
+                    if ctx.args.upload_target_output and stderr.strip():
                         artifacts.upload(ctx, "delivery_target_output", safe_label + ".stderr.log", stderr)
                     ctx.std.fs.remove_file(stdout_path)
                     ctx.std.fs.remove_file(stderr_path)
@@ -2576,6 +2576,10 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         "warn_unresolved_digest": args.boolean(
             default = False,
             description = "Downgrade a delivery target whose change-detection digest could not be resolved from a hard failure (exit 1) to a warning. By default such a target fails the task: an unresolvable digest means an uncacheable action (typically a non-hermetic genrule such as one that shells out to `git`, or a stamped action, on the target itself or a shared upstream dependency) could not be read from the remote cache while computing digests, so change detection could not run and the target would be silently NOT delivered. The failure names the offending target(s) and how to fix them (make them deterministic/cacheable, or tag them `no-remote` / `local`). Set this flag if your repo knowingly ships such actions and prefers a warning over a red build.",
+        ),
+        "upload_target_output": args.boolean(
+            default = True,
+            description = "Whether to upload a delivered target's captured stdout/stderr as CI artifacts (parallel delivery only; off-CI it is a no-op). Default true. Set to false (--upload-target-output=false) to skip these uploads.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",
