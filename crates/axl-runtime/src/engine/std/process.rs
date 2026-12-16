@@ -3714,6 +3714,7 @@ t = task(implementation = _impl)
             reraise_early_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             foreground_tty: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             pre_exec_set: Cell::new(false),
+            output_log: RefCell::new(None),
         };
         cmd.inner.borrow_mut().args([
             "--aws-sigv4",
@@ -3752,6 +3753,7 @@ t = task(implementation = _impl)
             reraise_early_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             foreground_tty: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             pre_exec_set: Cell::new(false),
+            output_log: RefCell::new(None),
         };
         cmd.inner
             .borrow_mut()
@@ -3936,6 +3938,7 @@ t = task(implementation = _impl)
             reraise_early_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             foreground_tty: Arc::new(std::sync::atomic::AtomicI32::new(-1)),
             pre_exec_set: Cell::new(false),
+            output_log: RefCell::new(None),
         };
         cmd.inner
             .borrow_mut()
