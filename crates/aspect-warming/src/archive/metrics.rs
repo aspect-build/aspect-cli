@@ -29,14 +29,15 @@ pub const OVERDUE_AFTER: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 pub struct ArchiveMetrics {
     /// Bytes under the current generation's prefix.
     pub size_bytes: u64,
-    /// Generations no pointer names and that are past [`OVERDUE_AFTER`].
-    pub overdue_generations: u64,
+    /// Generations no pointer names and that are past [`OVERDUE_AFTER`];
+    /// `None` when a tag-marking store gives no cadence to place the grace by
+    /// (see [`measure`]). Not 0: older unmarked generations may still exist.
+    pub overdue_generations: Option<u64>,
 }
 
 /// Measures the bucket from a listing of `archives/`, after the pointers
 /// advanced to `current` from `previous` and `marked` was marked. `None`
-/// when the listing is empty, or when a tag-marking store gives no cadence
-/// to place the grace by (see below).
+/// when the listing is empty.
 ///
 /// Generations are compared by their newest object, to the second. A
 /// rename-marked generation's newest object is its mark, so its grace runs
@@ -75,34 +76,41 @@ pub fn measure(
     let now = unix_seconds(now);
     let grace = OVERDUE_AFTER.as_secs();
     let cutoff = match style {
-        MarkStyle::Rename => now.saturating_sub(grace),
-        MarkStyle::Tag => {
-            let current_at = newest.get(current.as_str())?;
-            let previous_at = newest.get(previous.as_deref()?)?;
-            let cadence = current_at.checked_sub(*previous_at).filter(|c| *c > 0)?;
-            now.saturating_sub(grace + 2 * cadence)
-        }
+        MarkStyle::Rename => Some(now.saturating_sub(grace)),
+        MarkStyle::Tag => cadence(&newest, &current, previous.as_deref())
+            .map(|cadence| now.saturating_sub(grace + 2 * cadence)),
     };
-    let overdue_generations = newest
-        .iter()
-        .filter(|(name, _)| {
-            **name != current
-                && Some(**name) != previous.as_deref()
-                && Some(**name) != marked.as_deref()
-        })
-        .filter(|(_, stamp)| **stamp < cutoff)
-        .count() as u64;
+    let overdue_generations = cutoff.map(|cutoff| {
+        newest
+            .iter()
+            .filter(|(name, _)| {
+                **name != current
+                    && Some(**name) != previous.as_deref()
+                    && Some(**name) != marked.as_deref()
+            })
+            .filter(|(_, stamp)| **stamp < cutoff)
+            .count() as u64
+    });
     Some(ArchiveMetrics {
         size_bytes,
         overdue_generations,
     })
 }
 
+/// The gap between the current and previous generations, when both are
+/// listed and the current one is newer.
+fn cadence(newest: &HashMap<&str, u64>, current: &str, previous: Option<&str>) -> Option<u64> {
+    let current_at = newest.get(current)?;
+    let previous_at = newest.get(previous?)?;
+    current_at.checked_sub(*previous_at).filter(|c| *c > 0)
+}
+
 fn unix_seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The OTLP/HTTP JSON request body. `instance` keeps each runner's series
+/// The OTLP/HTTP JSON request body, without the overdue gauge when it was
+/// not measured. `instance` keeps each runner's series
 /// apart, since the AWS runner pipeline applies no resource detection of its
 /// own; `warming_set` is a data point attribute because the GCP collector
 /// keeps only an allowlist of resource attributes.
@@ -125,6 +133,10 @@ pub fn otlp_payload(
             },
         })
     };
+    let mut gauges = vec![gauge(ARCHIVE_SIZE_METRIC, metrics.size_bytes)];
+    if let Some(overdue) = metrics.overdue_generations {
+        gauges.push(gauge(OVERDUE_METRIC, overdue));
+    }
     json!({
         "resourceMetrics": [{
             "resource": {
@@ -133,12 +145,7 @@ pub fn otlp_payload(
                     {"key": "service.instance.id", "value": {"stringValue": instance}},
                 ],
             },
-            "scopeMetrics": [{
-                "metrics": [
-                    gauge(ARCHIVE_SIZE_METRIC, metrics.size_bytes),
-                    gauge(OVERDUE_METRIC, metrics.overdue_generations),
-                ],
-            }],
+            "scopeMetrics": [{"metrics": gauges}],
         }],
     })
 }
@@ -260,7 +267,7 @@ mod tests {
             metrics,
             ArchiveMetrics {
                 size_bytes: 11,
-                overdue_generations: 2
+                overdue_generations: Some(2)
             }
         );
     }
@@ -278,7 +285,7 @@ mod tests {
             at(NOW),
         )
         .unwrap();
-        assert_eq!(metrics.overdue_generations, 1);
+        assert_eq!(metrics.overdue_generations, Some(1));
         let later = measure(
             &listing(),
             MarkStyle::Tag,
@@ -288,19 +295,21 @@ mod tests {
             at(NOW + 2 * DAY),
         )
         .unwrap();
-        assert_eq!(later.overdue_generations, 2);
+        assert_eq!(later.overdue_generations, Some(2));
     }
 
     #[test]
-    fn tags_without_a_cadence_measure_nothing() {
-        assert_eq!(
-            measure(&listing(), MarkStyle::Tag, "900", None, None, at(NOW)),
-            None
-        );
-        assert_eq!(
-            measure(&listing(), MarkStyle::Tag, "900", Some("42"), None, at(NOW)),
-            None
-        );
+    fn tags_without_a_cadence_measure_only_the_size() {
+        for previous in [None, Some("42")] {
+            assert_eq!(
+                measure(&listing(), MarkStyle::Tag, "900", previous, None, at(NOW)),
+                Some(ArchiveMetrics {
+                    size_bytes: 11,
+                    overdue_generations: None
+                }),
+                "previous {previous:?}"
+            );
+        }
         assert_eq!(
             measure(&[], MarkStyle::Rename, "900", None, None, at(NOW)),
             None
@@ -311,7 +320,7 @@ mod tests {
     fn payload_is_archive_sh_s() {
         let metrics = ArchiveMetrics {
             size_bytes: 1234,
-            overdue_generations: 2,
+            overdue_generations: Some(2),
         };
         let payload = otlp_payload(&metrics, "default", "i-0abc", at(1_700_000_000));
         let want: Value = serde_json::from_str(
@@ -324,6 +333,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(payload, want);
+    }
+
+    #[test]
+    fn payload_leaves_out_an_unmeasured_overdue_count() {
+        let metrics = ArchiveMetrics {
+            size_bytes: 1234,
+            overdue_generations: None,
+        };
+        let payload = otlp_payload(&metrics, "default", "i-0abc", at(1_700_000_000));
+        let names: Vec<&str> = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, [ARCHIVE_SIZE_METRIC]);
     }
 
     struct Request {
