@@ -156,7 +156,7 @@ mod tests {
         fs::write(output.join("small"), vec![1u8; 8 << 10]).unwrap();
         fs::hard_link(output.join("sub/big"), output.join("big-link")).unwrap();
         std::os::unix::fs::symlink("sub/big", output.join("link")).unwrap();
-        let layout = WarmingLayout::new("/mnt/ephemeral", "")
+        let layout = WarmingLayout::new(crate::tests::STORAGE, crate::tests::STANDARD, "")
             .unwrap()
             .with_root(root);
 

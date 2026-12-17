@@ -193,8 +193,10 @@ async fn successive_archives_rotate_the_pointers_and_retire_the_oldest() {
     assert_eq!(restored.outcome.restored, Some(Pointer::Current));
     assert_eq!(restored.version.as_deref(), Some("300"));
     let skip = if is_root() { vec![] } else { vec![UNREADABLE] };
-    let expected = Snapshot::of(&src, &skip);
-    let actual = Snapshot::of(&dst, &[]);
+    let expected = Snapshot::of(&src, &skip)
+        .without_setid()
+        .without_ancestors(&layout(&src));
+    let actual = Snapshot::of(&dst, &[]).without_ancestors(&layout(&src));
     assert_eq!(
         expected.nodes.keys().collect::<Vec<_>>(),
         actual.nodes.keys().collect::<Vec<_>>()
@@ -287,6 +289,43 @@ async fn a_previous_pointer_without_a_version_retires_nothing() {
     assert_eq!(generation.rotation.retired, None);
     assert!(store.marked.lock().unwrap().is_empty());
     assert_eq!(read(&bucket, CACHE_POINTER_PREV).as_deref(), Some("100\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_existing_version_is_not_archived_over() {
+    let scratch = Scratch::new();
+    let src = scratch.path().join("src");
+    let bucket = scratch.path().join("bucket");
+    build_tree(&src);
+    let store = Arc::new(Faulty::new(&bucket));
+    publish(&store, &src, "100").await.unwrap();
+    let before = objects(&bucket, "100");
+
+    let err = publish(&store, &src, "100").await.unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert_eq!(objects(&bucket, "100"), before);
+    assert!(store.marked.lock().unwrap().is_empty());
+    assert_eq!(read(&bucket, CACHE_POINTER).as_deref(), Some("100\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_previous_pointer_naming_the_new_archive_retires_nothing() {
+    let scratch = Scratch::new();
+    let src = scratch.path().join("src");
+    let bucket = scratch.path().join("bucket");
+    build_tree(&src);
+    let store = Arc::new(Faulty::new(&bucket));
+    publish(&store, &src, "100").await.unwrap();
+    store
+        .put(CACHE_POINTER_PREV, Bytes::from_static(b"200\n"))
+        .await
+        .unwrap();
+
+    let generation = publish(&store, &src, "200").await.unwrap();
+    assert_eq!(generation.rotation.retired, None);
+    assert!(store.marked.lock().unwrap().is_empty());
+    assert!(!all_marked(&objects(&bucket, "200")));
+    assert_eq!(read(&bucket, CACHE_POINTER).as_deref(), Some("200\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

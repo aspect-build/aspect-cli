@@ -86,8 +86,10 @@ async fn round_trip(clone_mode: CloneMode) {
     }
     assert_eq!(restored.slices.bytes, report.slices.bytes);
 
-    let expected = Snapshot::of(&env.src, &unreadable_skips()).owned_by_runner(&restore_layout);
-    let actual = Snapshot::of(&env.dst, &[]);
+    let expected = Snapshot::of(&env.src, &unreadable_skips())
+        .without_setid()
+        .without_ancestors(&restore_layout);
+    let actual = Snapshot::of(&env.dst, &[]).without_ancestors(&restore_layout);
     assert_eq!(
         expected.nodes.keys().collect::<Vec<_>>(),
         actual.nodes.keys().collect::<Vec<_>>()
@@ -129,6 +131,35 @@ async fn archive_does_not_depend_on_concurrency() {
 fn assert_untouched(env: &Env) {
     assert!(env.dst.join("mnt/ephemeral/bazel/stale").exists());
     assert!(env.dst.join("opt/extra/stale").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restores_only_the_runners_warming_paths() {
+    let env = env();
+    archive_as(&env, "100", &ArchiveOptions::default()).await;
+    // The warming set no longer names /opt/extra, which the archive holds.
+    let narrower = crate::layout::WarmingLayout::new(
+        crate::tests::STORAGE,
+        crate::tests::STANDARD,
+        "/opt/missing",
+    )
+    .unwrap()
+    .with_root(&env.dst);
+    let report = restore_version(
+        &store(&env.bucket),
+        &narrower,
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(env.dst.join("mnt/ephemeral/bazel/big_a").is_file());
+    assert!(!env.dst.join("mnt/ephemeral/bazel/stale").exists());
+    assert!(!env.dst.join("opt/extra/b_copy").exists());
+    assert!(!env.dst.join("opt/extra/sub").exists());
+    // Not a warming path any more, so not cleared either.
+    assert!(env.dst.join("opt/extra/stale").exists());
+    assert!(report.counts.skipped >= 2, "{:?}", report.counts);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -284,7 +315,7 @@ fn clearing_removes_an_additional_symlink_or_file_without_following_it() {
     let target = scratch.path().join("shared");
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("keep"), b"x").unwrap();
-    let layout = WarmingLayout::new("/mnt/ephemeral", "/opt/link, /opt/file")
+    let layout = WarmingLayout::new(STORAGE, STANDARD, "/opt/link, /opt/file")
         .unwrap()
         .with_root(scratch.path());
     let opt = scratch.path().join("opt");

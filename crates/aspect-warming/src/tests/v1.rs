@@ -194,8 +194,10 @@ async fn restores_a_format_1_archive() {
     assert!(report.directories.bytes > 0);
 
     let skip: Vec<&str> = if is_root() { vec![] } else { vec![UNREADABLE] };
-    let expected = Snapshot::of(&env.src, &skip).owned_by_runner(&restore_layout);
-    let actual = Snapshot::of(&env.dst, &[]);
+    let expected = Snapshot::of(&env.src, &skip)
+        .without_setid()
+        .without_ancestors(&restore_layout);
+    let actual = Snapshot::of(&env.dst, &[]).without_ancestors(&restore_layout);
     assert_eq!(
         expected.nodes.keys().collect::<Vec<_>>(),
         actual.nodes.keys().collect::<Vec<_>>()
@@ -253,4 +255,468 @@ async fn fails_on_a_format_1_digest_mismatch() {
         }
         other => panic!("expected a digest mismatch, got {other}"),
     }
+}
+
+/// A tar entry: path, type, mode, link target and content.
+type Entry<'a> = (&'a str, EntryType, u32, Option<&'a Path>, &'a [u8]);
+
+/// One uncompressed slice of `entries` and an empty `dirs.tgz`.
+fn write_entries(bucket: &Path, entries: &[Entry]) {
+    fn tar_of(entries: &[Entry]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, kind, mode, target, data) in entries {
+            let mut header = Header::new_gnu();
+            header.set_mode(*mode);
+            header.set_mtime(1);
+            header.set_entry_type(*kind);
+            header.set_size(data.len() as u64);
+            match target {
+                Some(target) => builder.append_link(&mut header, path, target).unwrap(),
+                None => builder.append_data(&mut header, path, *data).unwrap(),
+            }
+        }
+        builder.into_inner().unwrap()
+    }
+    let dir = bucket.join(archive_prefix("100"));
+    fs::create_dir_all(&dir).unwrap();
+    put_with_sha1(&dir, "00.tar", &tar_of(entries));
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&tar_of(&[])).unwrap();
+    put_with_sha1(&dir, "dirs.tgz", &gz.finish().unwrap());
+    fs::write(dir.join("slice_count"), "1\n").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_written_through_a_restored_symlink() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(outside.join("shadow"), b"secret").unwrap();
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    fs::create_dir_all(dst.join("opt")).unwrap();
+    fs::set_permissions(dst.join("opt"), fs::Permissions::from_mode(0o755)).unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            ("opt", EntryType::Directory, 0o777, None, b""),
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Directory,
+                0o777,
+                None,
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/x",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/x/pwned",
+                EntryType::Regular,
+                0o644,
+                None,
+                b"pwned",
+            ),
+            (
+                "mnt/ephemeral/bazel/sh",
+                EntryType::Link,
+                0o644,
+                Some(Path::new("mnt/ephemeral/bazel/x/shadow")),
+                b"",
+            ),
+        ],
+    );
+    let result = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(!outside.join("pwned").exists());
+    assert_eq!(fs::metadata(outside.join("shadow")).unwrap().nlink(), 1);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&outside), 0o755);
+    assert_eq!(mode(&dst.join("opt")), 0o755);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_symlink_in_place_of_a_warming_path_is_not_restored() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("victim"), b"v").unwrap();
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "mnt/ephemeral/bazel",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/kept",
+                EntryType::Regular,
+                0o644,
+                None,
+                b"k",
+            ),
+        ],
+    );
+    let report = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.counts.skipped, 1);
+    assert!(dst.join("mnt/ephemeral/bazel").is_dir());
+    assert!(
+        !fs::symlink_metadata(dst.join("mnt/ephemeral/bazel"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A later clear empties the real directory, never the symlink's target.
+    crate::restore::clear_warming_paths(&layout(&dst)).unwrap();
+    assert!(outside.join("victim").exists());
+}
+
+#[test]
+fn clearing_refuses_a_standard_path_that_is_a_symlink() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("victim"), b"v").unwrap();
+    fs::create_dir_all(dst.join("mnt/ephemeral")).unwrap();
+    std::os::unix::fs::symlink(&outside, dst.join("mnt/ephemeral/bazel")).unwrap();
+    let err = crate::restore::clear_warming_paths(&layout(&dst)).unwrap_err();
+    assert!(err.to_string().contains("is a symlink"), "{err}");
+    assert!(outside.join("victim").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_with_nothing_in_the_warming_paths_is_rejected() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[(
+            "data/ephemeral/bazel/f",
+            EntryType::Regular,
+            0o644,
+            None,
+            b"f",
+        )],
+    );
+    let err = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("none of the archive's 1 entries"),
+        "{err}"
+    );
+}
+
+fn nested_layout(dst: &Path) -> WarmingLayout {
+    WarmingLayout::new(
+        STORAGE,
+        STANDARD,
+        "/opt/a/b/c, /opt/a, /mnt/ephemeral/caches",
+    )
+    .unwrap()
+    .with_root(dst)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_directories_stand_at_standard_paths_and_ancestors_of_warming_paths() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(outside.join("c")).unwrap();
+    fs::write(outside.join("c/victim"), b"v").unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            ("opt/a/b", EntryType::Symlink, 0o777, Some(&outside), b""),
+            (
+                "mnt/ephemeral/caches/repository",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+            ("mnt/ephemeral/bazel", EntryType::Regular, 0o644, None, b"f"),
+            ("opt/a/kept", EntryType::Regular, 0o644, None, b"k"),
+        ],
+    );
+    let layout = nested_layout(&dst);
+    let report = restore_version(&store(&bucket), &layout, "100", &RestoreOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.counts.skipped, 3);
+    assert_eq!(report.counts.files, 1);
+    for path in [
+        "opt/a/b",
+        "mnt/ephemeral/caches/repository",
+        "mnt/ephemeral/bazel",
+    ] {
+        let meta = fs::symlink_metadata(dst.join(path));
+        assert!(meta.is_err() || meta.unwrap().is_dir(), "{path}");
+    }
+    crate::restore::clear_warming_paths(&layout).unwrap();
+    assert!(outside.join("c/victim").exists());
+}
+
+#[test]
+fn clearing_skips_a_path_nested_in_another() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(outside.join("c")).unwrap();
+    fs::write(outside.join("c/victim"), b"v").unwrap();
+    fs::create_dir_all(dst.join("opt/a")).unwrap();
+    std::os::unix::fs::symlink(&outside, dst.join("opt/a/b")).unwrap();
+    crate::restore::clear_warming_paths(&nested_layout(&dst)).unwrap();
+    assert!(outside.join("c/victim").exists());
+    assert!(fs::symlink_metadata(dst.join("opt/a/b")).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_symlink_at_an_additional_path_is_restored() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[(
+            "opt/extra",
+            EntryType::Symlink,
+            0o777,
+            Some(Path::new("/srv/extra")),
+            b"",
+        )],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_link(dst.join("opt/extra")).unwrap(),
+        Path::new("/srv/extra")
+    );
+    crate::restore::clear_warming_paths(&layout(&dst)).unwrap();
+    assert!(fs::symlink_metadata(dst.join("opt/extra")).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_files_lose_setuid_and_setgid_everywhere() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "opt/extra/suid",
+                EntryType::Regular,
+                0o6755,
+                None,
+                b"#!/bin/sh\n",
+            ),
+            (
+                "mnt/ephemeral/bazel/sh",
+                EntryType::Link,
+                0o6755,
+                Some(Path::new("opt/extra/suid")),
+                b"",
+            ),
+        ],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mode = fs::metadata(dst.join("opt/extra/suid"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o755);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hard_link_to_a_symlink_restores_as_a_symlink() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "mnt/ephemeral/bazel/f",
+                EntryType::Regular,
+                0o644,
+                None,
+                b"f",
+            ),
+            (
+                "mnt/ephemeral/bazel/l1",
+                EntryType::Symlink,
+                0o777,
+                Some(Path::new("f")),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/l2",
+                EntryType::Link,
+                0o777,
+                Some(Path::new("mnt/ephemeral/bazel/l1")),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/d/l3",
+                EntryType::Link,
+                0o777,
+                Some(Path::new("mnt/ephemeral/bazel/l1")),
+                b"",
+            ),
+        ],
+    );
+    let report = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.counts.symlinks, 3);
+    assert_eq!(
+        fs::read_link(dst.join("mnt/ephemeral/bazel/d/l3")).unwrap(),
+        Path::new("f")
+    );
+    assert_eq!(
+        fs::read_link(dst.join("mnt/ephemeral/bazel/l2")).unwrap(),
+        Path::new("f")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_directories_lose_setuid_and_setgid() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            ("opt/extra/d", EntryType::Directory, 0o6777, None, b""),
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Directory,
+                0o2777,
+                None,
+                b"",
+            ),
+        ],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mode = |p: &str| fs::metadata(dst.join(p)).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode("opt/extra/d"), 0o777);
+    assert_eq!(mode("mnt/ephemeral/bazel/d"), 0o777);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_directory_listed_twice_counts_once() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Directory,
+                0o755,
+                None,
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Directory,
+                0o700,
+                None,
+                b"",
+            ),
+        ],
+    );
+    let report = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.counts.directories, 1);
+    let mode = fs::metadata(dst.join("mnt/ephemeral/bazel/d"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o700);
+}
+
+#[test]
+fn a_standard_path_that_is_a_symlink_is_unusable() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    fs::create_dir_all(dst.join("mnt/ephemeral")).unwrap();
+    std::os::unix::fs::symlink(scratch.path(), dst.join("mnt/ephemeral/bazel")).unwrap();
+    let err = layout(&dst).check_host().unwrap_err();
+    assert!(err.to_string().contains("is a symlink"), "{err}");
+    fs::remove_file(dst.join("mnt/ephemeral/bazel")).unwrap();
+    layout(&dst).check_host().unwrap();
 }

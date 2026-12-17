@@ -2,7 +2,8 @@
 //!
 //! Every check that can reject an archive (image id, slice completeness,
 //! readable metadata) runs before the warming paths are cleared, so a
-//! rejected archive leaves the disk as it was. After clearing, any failure
+//! rejected archive leaves the disk as it was; only an archive found to hold
+//! nothing under them is rejected after. After clearing, any failure
 //! returns an error and leaves a partial restore for the caller to clear.
 //!
 //! Slices are downloaded and extracted concurrently: each download streams
@@ -12,6 +13,7 @@
 //! warming paths afterwards.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -26,7 +28,7 @@ use sha2::Digest;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
-use crate::extract::{DeferredDir, ExtractStats, Extractor};
+use crate::extract::{Deferred, DeferredDir, ExtractStats, Extractor, file_mode};
 use crate::fsutil::{self, CloneMode, CopyMethod};
 use crate::layout::{MANIFEST, WarmingLayout, archive_prefix, relative};
 use crate::manifest::{Duplicate, Manifest};
@@ -157,7 +159,9 @@ pub struct RestoreCounts {
     pub duplicates: u64,
     pub reflinked: u64,
     pub copied: u64,
-    /// FIFOs and device nodes in a format 1 archive, which are not restored.
+    /// Entries not restored: FIFOs and device nodes in a format 1 archive, and
+    /// entries outside this runner's warming paths, such as paths a warming
+    /// set no longer names.
     pub skipped: u64,
 }
 
@@ -177,6 +181,13 @@ pub async fn restore_version<S: Store>(
     };
     let ctx = Arc::new(Context {
         root: layout.root().to_path_buf(),
+        scope: layout
+            .standard_paths()
+            .iter()
+            .chain(layout.additional_paths())
+            .cloned()
+            .collect(),
+        standard: layout.standard_paths().to_vec(),
         owner: options.owner.clone(),
         cancel: AtomicBool::new(false),
     });
@@ -199,32 +210,43 @@ pub async fn restore_version<S: Store>(
     report.clear = clear.stop(0);
 
     let mut stats = ExtractStats::default();
-    let mut dirs: Vec<DeferredDir>;
+    let mut dirs: Deferred;
     match plan {
         Plan::V2(manifest) => {
             report.format = 2;
             let phase = Clock::start();
             let ctx2 = Arc::clone(&ctx);
             let created = manifest.directories.clone();
-            dirs = blocking(move || {
+            let (created, outside) = blocking(move || {
                 let extractor = ctx2.extractor();
-                created
-                    .into_iter()
-                    .map(|dir| {
-                        let rel = relative(dir.path.as_path())?;
-                        let abs = ctx2.root.join(&rel);
-                        fsutil::ensure_dir(&abs).map_err(Error::fs("mkdir", &abs))?;
-                        extractor.chown(&rel, &abs)?;
-                        Ok(DeferredDir {
-                            path: rel,
-                            mode: dir.mode,
-                            mtime: dir.mtime,
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()
+                let mut dirs = Vec::new();
+                let mut outside = 0;
+                for dir in created {
+                    let rel = relative(dir.path.as_path())?;
+                    if !extractor.in_scope(&rel) {
+                        if !extractor.is_ancestor(&rel) {
+                            outside += 1;
+                        }
+                        continue;
+                    }
+                    let abs = ctx2.root.join(&rel);
+                    fsutil::ensure_dir(&abs).map_err(Error::fs("mkdir", &abs))?;
+                    extractor.chown(&rel, &abs)?;
+                    dirs.push(DeferredDir {
+                        path: rel,
+                        mode: dir.mode,
+                        mtime: dir.mtime,
+                    });
+                }
+                Ok((dirs, outside))
             })
             .await?;
-            stats.directories = dirs.len() as u64;
+            stats.directories = created.len() as u64;
+            stats.skipped += outside;
+            dirs = Deferred {
+                dirs: created,
+                links: Vec::new(),
+            };
             report.directories = phase.stop(0);
 
             let phase = Clock::start();
@@ -247,7 +269,8 @@ pub async fn restore_version<S: Store>(
             let phase = Clock::start();
             let ctx2 = Arc::clone(&ctx);
             let mode = options.clone_mode;
-            let duplicates = manifest.duplicates;
+            let (duplicates, outside) = duplicates_in_scope(&ctx, manifest.duplicates)?;
+            stats.skipped += outside;
             let dup =
                 blocking(move || create_duplicates(&ctx2, &duplicates, concurrency, mode)).await?;
             report.counts.duplicates = dup.files;
@@ -274,10 +297,26 @@ pub async fn restore_version<S: Store>(
         }
     }
 
+    // A tar can list a directory more than once; the last entry wins.
+    dirs.dirs.reverse();
+    let mut seen = HashSet::new();
+    dirs.dirs.retain(|dir| seen.insert(dir.path.clone()));
+    dirs.dirs
+        .sort_by_key(|dir| Reverse(dir.path.components().count()));
+    stats.directories = dirs.dirs.len() as u64;
+
     let phase = Clock::start();
-    let root = ctx.root.clone();
-    blocking(move || finalize_dirs(&root, dirs)).await?;
+    let ctx2 = Arc::clone(&ctx);
+    blocking(move || finish_deferred(&ctx2, dirs)).await?;
     report.finalize = phase.stop(0);
+
+    let restored = stats.files + stats.symlinks + stats.hard_links + stats.directories;
+    if restored + report.counts.duplicates == 0 && stats.skipped > 0 {
+        return Err(Error::Rejected(format!(
+            "none of the archive's {} entries is under this runner's warming paths",
+            stats.skipped
+        )));
+    }
 
     report.counts.files = stats.files;
     report.counts.symlinks = stats.symlinks;
@@ -292,13 +331,31 @@ pub async fn restore_version<S: Store>(
 /// directories, and removes additional paths that are anything else, such as
 /// a symlink, without following it. A restore starts from empty paths.
 pub fn clear_warming_paths(layout: &WarmingLayout) -> Result<()> {
+    // Clearing the outer of two nested paths clears the inner, and the inner's
+    // ancestors may not be followed.
+    let all: Vec<&Path> = layout.warming_paths().collect();
+    let nested = |path: &Path| all.iter().any(|o| *o != path && path.starts_with(o));
     for path in layout.standard_paths() {
+        if nested(path) {
+            continue;
+        }
         let abs = layout.root().join(path);
+        // Emptying it would empty its target. The runner creates these as
+        // directories and no restore writes a symlink in their place.
+        if fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Error::Invalid(format!(
+                "standard warming path {} is a symlink",
+                abs.display()
+            )));
+        }
         fsutil::clear_dir(&abs).map_err(Error::fs("clear", &abs))?;
     }
     // An additional path can be a mount point, which cannot be removed, so a
     // directory keeps itself and loses its contents.
     for path in layout.additional_paths() {
+        if nested(path) {
+            continue;
+        }
         let abs = layout.root().join(path);
         let is_dir = fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir());
         if is_dir {
@@ -345,6 +402,9 @@ pub fn check_v1_slices(found: usize, recorded: Option<&str>) -> Result<()> {
 
 struct Context {
     root: PathBuf,
+    /// The warming paths, relative to `root`.
+    scope: Vec<PathBuf>,
+    standard: Vec<PathBuf>,
     owner: Option<Owner>,
     cancel: AtomicBool,
 }
@@ -353,6 +413,8 @@ impl Context {
     fn extractor(&self) -> Extractor<'_> {
         Extractor {
             root: &self.root,
+            scope: &self.scope,
+            standard: &self.standard,
             owner: self.owner.as_ref(),
             cancel: &self.cancel,
         }
@@ -397,7 +459,8 @@ async fn check_v2<S: Store>(
 }
 
 async fn plan_v1<S: Store>(store: &S, prefix: &str, options: &RestoreOptions) -> Result<V1Plan> {
-    // A failed read of either small object counts as absent, as in restore.sh.
+    // A failed read of either small object counts as absent: a transient read
+    // failure must not block the restore.
     let text = |bytes: Option<Bytes>| bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
     let image = text(store.get(&format!("{prefix}image_id")).await.ok().flatten());
     check_image(image.as_deref(), options.runner_image_id.as_deref())?;
@@ -484,7 +547,7 @@ struct Job {
 #[derive(Default)]
 struct JobsOutcome {
     stats: ExtractStats,
-    dirs: Vec<DeferredDir>,
+    dirs: Deferred,
     downloaded: u64,
 }
 
@@ -535,7 +598,7 @@ async fn run_jobs<S: Store>(
 
 struct JobDone {
     stats: ExtractStats,
-    dirs: Vec<DeferredDir>,
+    dirs: Deferred,
     downloaded: u64,
 }
 
@@ -611,7 +674,7 @@ async fn run_job<S: Store>(store: &S, ctx: &Arc<Context>, job: Job) -> Result<Jo
 
 struct Extracted {
     stats: ExtractStats,
-    dirs: Vec<DeferredDir>,
+    dirs: Deferred,
     digest: String,
     compressed_bytes: u64,
 }
@@ -629,7 +692,7 @@ fn extract_stream(
         bytes: 0,
     };
     let mut stats = ExtractStats::default();
-    let mut dirs = Vec::new();
+    let mut dirs = Deferred::default();
     let extractor = ctx.extractor();
     let trailing = |e: io::Error| Error::Invalid(format!("reading past the tar stream: {e}"));
     match codec {
@@ -724,6 +787,34 @@ struct DuplicateStats {
     copied: u64,
 }
 
+/// The duplicates whose source and path are both in scope, without their
+/// links that are not, and how many paths that leaves out. A source outside
+/// the warming paths would copy a file from anywhere on the runner.
+fn duplicates_in_scope(ctx: &Context, duplicates: Vec<Duplicate>) -> Result<(Vec<Duplicate>, u64)> {
+    let extractor = ctx.extractor();
+    let mut kept = Vec::with_capacity(duplicates.len());
+    let mut outside = 0;
+    for mut duplicate in duplicates {
+        let source = relative(duplicate.source.as_path())?;
+        let path = relative(duplicate.path.as_path())?;
+        if !extractor.may_hold(&source) || !extractor.may_hold(&path) {
+            outside += 1 + duplicate.links.len() as u64;
+            continue;
+        }
+        let before = duplicate.links.len();
+        let mut links = Vec::with_capacity(before);
+        for link in duplicate.links {
+            if extractor.may_hold(&relative(link.as_path())?) {
+                links.push(link);
+            }
+        }
+        outside += (before - links.len()) as u64;
+        duplicate.links = links;
+        kept.push(duplicate);
+    }
+    Ok((kept, outside))
+}
+
 /// Recreates duplicates from their sources with `workers` threads. Runs after
 /// every slice is extracted, so every source exists.
 fn create_duplicates(
@@ -783,10 +874,8 @@ fn create_duplicate(ctx: &Context, duplicate: &Duplicate, mode: CloneMode) -> Re
         .map_err(Error::fs("clone", &path))?;
     let extractor = ctx.extractor();
     extractor.chown(&rel, &path)?;
-    dst.set_permissions(Permissions::from_mode(
-        extractor.file_mode(&rel, duplicate.mode & 0o7777),
-    ))
-    .map_err(Error::fs("chmod", &path))?;
+    dst.set_permissions(Permissions::from_mode(file_mode(duplicate.mode)))
+        .map_err(Error::fs("chmod", &path))?;
     fsutil::set_file_mtime(&dst, duplicate.mtime).map_err(Error::fs("set mtime", &path))?;
     for link in &duplicate.links {
         let link = ctx.root.join(relative(link.as_path())?);
@@ -795,15 +884,37 @@ fn create_duplicate(ctx: &Context, duplicate: &Duplicate, mode: CloneMode) -> Re
     Ok(method)
 }
 
+/// Creates the deferred symlinks once every file, hard link and copy is
+/// written, then applies directory modes and mtimes. Deepest first, a symlink
+/// never stands in for the parent of another; one that would replace a
+/// populated directory fails the restore, as no legitimate archive holds
+/// entries under a symlink.
+fn finish_deferred(ctx: &Context, mut deferred: Deferred) -> Result<()> {
+    deferred
+        .links
+        .sort_by_key(|link| Reverse(link.path.components().count()));
+    let extractor = ctx.extractor();
+    for link in deferred.links {
+        let abs = ctx.root.join(&link.path);
+        fsutil::symlink(&link.target, &abs).map_err(Error::fs("symlink", &abs))?;
+        extractor.chown(&link.path, &abs)?;
+        fsutil::set_path_mtime(&abs, link.mtime).map_err(Error::fs("set mtime", &abs))?;
+    }
+    finalize_dirs(&ctx.root, deferred.dirs)
+}
+
 /// Applies directory modes and mtimes, children before parents so that a
 /// parent's restrictive mode cannot block its children.
-fn finalize_dirs(root: &Path, mut dirs: Vec<DeferredDir>) -> Result<()> {
-    dirs.sort_by_key(|dir| Reverse(dir.path.components().count()));
+fn finalize_dirs(root: &Path, dirs: Vec<DeferredDir>) -> Result<()> {
     for dir in dirs {
         let abs = root.join(&dir.path);
-        fs::set_permissions(&abs, Permissions::from_mode(dir.mode & 0o7777))
+        // A symlink that replaced it is not followed: its target is not ours.
+        let Some(file) = fsutil::open_dir_nofollow(&abs).map_err(Error::fs("open", &abs))? else {
+            continue;
+        };
+        file.set_permissions(Permissions::from_mode(file_mode(dir.mode)))
             .map_err(Error::fs("chmod", &abs))?;
-        fsutil::set_path_mtime(&abs, dir.mtime).map_err(Error::fs("set mtime", &abs))?;
+        fsutil::set_file_mtime(&file, dir.mtime).map_err(Error::fs("set mtime", &abs))?;
     }
     Ok(())
 }

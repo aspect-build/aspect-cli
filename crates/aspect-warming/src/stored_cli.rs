@@ -27,6 +27,9 @@ use crate::{Error, Result};
 
 pub const BINARY: &str = "aspect-cli";
 pub const METADATA: &str = "aspect-cli.json";
+/// A download stops here, well above any CLI's size, so a planted object
+/// cannot fill the disk before its digest is checked.
+pub const MAX_BYTES: u64 = 512 << 20;
 
 /// The public keys of the Ed25519 keys that sign releases. The release
 /// workflow checks every signature it makes against these files.
@@ -164,22 +167,46 @@ pub async fn stored<S: Store>(store: &S, version: &str) -> Result<Option<StoredC
 }
 
 /// Downloads archive `version`'s stored CLI to `dest` as an executable,
-/// unless its SHA-256 is not `sha256`, in which case `dest` is removed.
+/// unless its SHA-256 is not `sha256` or it exceeds [`MAX_BYTES`], in which
+/// case `dest` is removed.
 pub async fn fetch<S: Store>(store: &S, version: &str, sha256: &str, dest: &Path) -> Result<()> {
+    fetch_at_most(store, version, sha256, dest, MAX_BYTES).await
+}
+
+async fn fetch_at_most<S: Store>(
+    store: &S,
+    version: &str,
+    sha256: &str,
+    dest: &Path,
+    limit: u64,
+) -> Result<()> {
     let key = format!("{}{BINARY}", archive_prefix(version));
-    let result = download(store, &key, sha256, dest).await;
+    let result = download(store, &key, sha256, dest, limit).await;
     if result.is_err() {
         let _ = std::fs::remove_file(dest);
     }
     result
 }
 
-async fn download<S: Store>(store: &S, key: &str, sha256: &str, dest: &Path) -> Result<()> {
+async fn download<S: Store>(
+    store: &S,
+    key: &str,
+    sha256: &str,
+    dest: &Path,
+    limit: u64,
+) -> Result<()> {
     let mut file = std::fs::File::create(dest).map_err(Error::fs("create", dest))?;
     let mut hasher = Sha256::new();
     let mut stream = store.get_stream(key).await?;
+    let mut size = 0u64;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
+        size += chunk.len() as u64;
+        if size > limit {
+            return Err(Error::Invalid(format!(
+                "{key} is larger than {limit} bytes"
+            )));
+        }
         hasher.update(&chunk);
         file.write_all(&chunk).map_err(Error::fs("write", dest))?;
     }
@@ -255,6 +282,28 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::Digest { .. }), "{error}");
         assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn an_oversized_cli_leaves_no_file() {
+        let scratch = tempfile::tempdir().unwrap();
+        let exe = scratch.path().join("exe");
+        fs::write(&exe, b"binary").unwrap();
+        let store = LocalStore::new(scratch.path().join("bucket"));
+        let cli = store_cli(&store, &exe).await;
+
+        let dest = scratch.path().join("fetched");
+        let error = fetch_at_most(&store, "100", &cli.sha256, &dest, 5)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("is larger than 5 bytes"),
+            "{error}"
+        );
+        assert!(!dest.exists());
+        fetch_at_most(&store, "100", &cli.sha256, &dest, 6)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

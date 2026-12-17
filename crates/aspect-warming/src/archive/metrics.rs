@@ -15,8 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::store::lifecycle::{MarkStyle, ModifiedObject};
+use crate::stored_cli;
 
-pub const DEFAULT_OTLP_METRICS_URL: &str = "http://localhost:4318/v1/metrics";
 pub const ARCHIVE_SIZE_METRIC: &str = "workflows.warming.archive_size_bytes";
 pub const OVERDUE_METRIC: &str = "workflows.warming.overdue_generations";
 
@@ -27,7 +27,8 @@ pub const OVERDUE_AFTER: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArchiveMetrics {
-    /// Bytes under the current generation's prefix.
+    /// Bytes under the current generation's prefix, not counting the CLI
+    /// stored there.
     pub size_bytes: u64,
     /// Generations no pointer names and that are past [`OVERDUE_AFTER`];
     /// `None` when a tag-marking store gives no cadence to place the grace by
@@ -64,11 +65,13 @@ pub fn measure(
     let mut newest: HashMap<&str, u64> = HashMap::new();
     let mut size_bytes = 0;
     for object in listing {
-        let name = object.info.key.split('/').nth(1).unwrap_or_default();
+        let mut parts = object.info.key.split('/');
+        let name = parts.nth(1).unwrap_or_default();
         let stamp = unix_seconds(object.last_modified);
         let entry = newest.entry(name).or_insert(stamp);
         *entry = (*entry).max(stamp);
-        if name == current {
+        let file = parts.next().unwrap_or_default();
+        if name == current && file != stored_cli::BINARY && file != stored_cli::METADATA {
             size_bytes += object.info.size;
         }
     }
@@ -270,6 +273,16 @@ mod tests {
                 overdue_generations: Some(2)
             }
         );
+    }
+
+    #[test]
+    fn the_stored_cli_is_not_archive_size() {
+        let mut objects = listing();
+        for name in [stored_cli::BINARY, stored_cli::METADATA] {
+            objects.push(object(&format!("archives/warming-900/{name}"), 1000, NOW));
+        }
+        let metrics = measure(&objects, MarkStyle::Rename, "900", None, None, at(NOW)).unwrap();
+        assert_eq!(metrics.size_bytes, 11);
     }
 
     #[test]

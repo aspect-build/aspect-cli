@@ -22,6 +22,9 @@ mod v2;
 mod v1;
 
 pub(crate) const STORAGE: &str = "/mnt/ephemeral";
+/// The standard paths a runner publishes.
+pub(crate) const STANDARD: &str = "/mnt/ephemeral/caches/repository,/mnt/ephemeral/bazel,\
+    /mnt/ephemeral/output,/mnt/ephemeral/caches/aspect-launcher,/mnt/ephemeral/caches/aspect-cli";
 pub(crate) const ADDITIONAL: &str = "/opt/extra, /opt/missing";
 pub(crate) const UID: u32 = 4242;
 pub(crate) const GID: u32 = 4343;
@@ -56,7 +59,7 @@ pub(crate) fn is_root() -> bool {
 }
 
 pub(crate) fn layout(root: &Path) -> WarmingLayout {
-    WarmingLayout::new(STORAGE, ADDITIONAL)
+    WarmingLayout::new(STORAGE, STANDARD, ADDITIONAL)
         .unwrap()
         .with_root(root)
 }
@@ -359,16 +362,25 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// This snapshot as a restore that hands `layout`'s standard paths to the
-    /// runner user leaves it: those files lose setuid and setgid.
-    pub(crate) fn owned_by_runner(mut self, layout: &WarmingLayout) -> Self {
-        for (path, node) in &mut self.nodes {
-            if let Node::File { mode, .. } = node
-                && layout.standard_paths().iter().any(|r| path.starts_with(r))
-            {
+    /// This snapshot as a restore leaves it: files lose setuid and setgid.
+    pub(crate) fn without_setid(mut self) -> Self {
+        for node in self.nodes.values_mut() {
+            if let Node::File { mode, .. } = node {
                 *mode &= !0o6000;
             }
         }
+        self
+    }
+
+    /// This snapshot without the directories that are only ancestors of
+    /// `layout`'s warming paths, which a restore leaves as the runner has them.
+    pub(crate) fn without_ancestors(mut self, layout: &WarmingLayout) -> Self {
+        let paths: Vec<_> = layout.warming_paths().collect();
+        self.nodes.retain(|node, _| {
+            !paths
+                .iter()
+                .any(|p| *p != node.as_path() && p.starts_with(node))
+        });
         self
     }
 

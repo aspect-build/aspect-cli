@@ -4,6 +4,7 @@
 //! missing parents, as `tar -x` does, so a restore over leftovers still
 //! succeeds.
 
+use std::collections::HashSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -141,9 +142,7 @@ pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
     if mode & 0o700 != 0o700 {
         fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
     }
-    for entry in fs::read_dir(path)? {
-        remove_any(&entry?.path())?;
-    }
+    remove_children(path)?;
     match fs::remove_dir(path) {
         // A mount point inside the tree stays, emptied, as `rm -rf` leaves it.
         Err(e) if e.kind() == ErrorKind::ResourceBusy => Ok(()),
@@ -154,14 +153,41 @@ pub(crate) fn remove_any(path: &Path) -> io::Result<()> {
 /// Removes everything inside a directory, including dot files, and keeps the
 /// directory itself. A missing directory is not an error.
 pub(crate) fn clear_dir(path: &Path) -> io::Result<()> {
-    let entries = match fs::read_dir(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        result => result?,
-    };
-    for entry in entries {
-        remove_any(&entry?.path())?;
+    match remove_children(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
     }
-    Ok(())
+}
+
+/// Removes what directory `path` holds, a few names at a time with no
+/// directory handle open while it recurses: an archive can hold a chain
+/// deeper than the open-file limit, with many entries at every level.
+fn remove_children(path: &Path) -> io::Result<()> {
+    const BATCH: usize = 256;
+    // Mount points that `remove_any` emptied but could not remove.
+    let mut kept = HashSet::new();
+    loop {
+        let mut batch = Vec::with_capacity(BATCH);
+        for entry in fs::read_dir(path)? {
+            let name = entry?.file_name();
+            if !kept.contains(&name) {
+                batch.push(name);
+                if batch.len() == BATCH {
+                    break;
+                }
+            }
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for name in batch {
+            let child = path.join(&name);
+            remove_any(&child)?;
+            if fs::symlink_metadata(&child).is_ok() {
+                kept.insert(name);
+            }
+        }
+    }
 }
 
 /// Sets the access and modification times of a path without following a
@@ -181,6 +207,18 @@ pub(crate) fn set_path_mtime(path: &Path, mtime: Mtime) -> io::Result<()> {
         &times,
         AtFlags::SYMLINK_NOFOLLOW,
     )?)
+}
+
+/// Opens directory `path` without following a symlink there; `None` when it
+/// is not a directory.
+pub(crate) fn open_dir_nofollow(path: &Path) -> io::Result<Option<File>> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => Ok(Some(File::from(fd))),
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) fn set_file_mtime(file: &File, mtime: Mtime) -> io::Result<()> {

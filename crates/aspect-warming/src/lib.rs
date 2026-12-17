@@ -38,7 +38,7 @@
 //!
 //! # Format 1
 //!
-//! Written by the shell archiver of earlier Workflows releases: uncompressed tar
+//! Written by the runner's shell archiver: uncompressed tar
 //! slices `NN.tar` with `NN.tar.sha1`, a gzip tar of directories `dirs.tgz`
 //! with `dirs.tgz.sha1`, and the `image_id` and `slice_count` objects.
 //! [`restore::restore_version`] reads both formats.
@@ -50,6 +50,7 @@ mod fsutil;
 pub mod layout;
 pub mod manifest;
 pub mod restore;
+pub mod runner_env;
 pub mod store;
 pub mod stored_cli;
 pub mod timing;

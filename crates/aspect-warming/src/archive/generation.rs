@@ -2,9 +2,9 @@
 //! generation that falls out of reach, in the order that runners restoring
 //! either format and the bucket's lifecycle rules depend on:
 //!
-//! 1. Archive the warming paths under `archives/warming-<version>/`. If that
-//!    fails, mark what was uploaded for deletion (nothing points at it) and
-//!    stop.
+//! 1. Archive the warming paths under `archives/warming-<version>/`, unless
+//!    it already holds an archive (see [`check_unused`]). If that fails,
+//!    mark what was uploaded for deletion (nothing points at it) and stop.
 //! 2. Mark the generation `cache-pointer.prev` names for deletion, unless
 //!    `cache-pointer` names it too.
 //! 3. Copy `cache-pointer` to `cache-pointer.prev`, when it exists.
@@ -24,8 +24,9 @@ use crate::layout::{
     CACHE_POINTER, CACHE_POINTER_PREV, WarmingLayout, archive_prefix, parse_version,
 };
 use crate::restore::blocking;
-use crate::store::LifecycleStore;
 use crate::store::lifecycle::mark_prefix;
+use crate::store::{LifecycleStore, Store};
+use crate::stored_cli;
 use crate::{Error, Result};
 
 /// A published generation.
@@ -44,6 +45,25 @@ pub struct Rotation {
     pub retired: Option<String>,
 }
 
+/// Errors when `version`'s prefix already holds an archive: writing into it
+/// would change, and on failure mark for deletion, a generation a pointer may
+/// name. The CLI stored in it does not count, as the caller stores it first.
+pub async fn check_unused<S: Store>(store: &S, version: &str) -> Result<()> {
+    let prefix = archive_prefix(version);
+    let cli = [stored_cli::BINARY, stored_cli::METADATA].map(|name| format!("{prefix}{name}"));
+    let taken = store
+        .list(&prefix)
+        .await?
+        .iter()
+        .any(|object| !cli.contains(&object.key));
+    if taken {
+        return Err(Error::Rejected(format!(
+            "{prefix} already exists; not archiving over it"
+        )));
+    }
+    Ok(())
+}
+
 /// Archives `layout` as `version` and publishes it (see the module docs).
 /// `log` receives one line per step.
 pub async fn archive_generation<S: LifecycleStore>(
@@ -54,6 +74,10 @@ pub async fn archive_generation<S: LifecycleStore>(
     log: &(dyn Fn(String) + Sync),
 ) -> Result<Generation> {
     let prefix = archive_prefix(version);
+    if let Err(e) = check_unused(store.as_ref(), version).await {
+        log(e.to_string());
+        return Err(e);
+    }
     let report = match archive(store, layout, version, options).await {
         Ok(report) => report,
         Err(e) => {
@@ -108,6 +132,10 @@ pub async fn advance_pointers<S: LifecycleStore>(
             // one version; retiring it would leave `.prev` naming a marked archive.
             Some(retired) if current_version.as_ref() == Some(&retired) => log(format!(
                 "{CACHE_POINTER_PREV} names the current archive {retired}; not retiring it"
+            )),
+            // Another archive published this version since the check above.
+            Some(retired) if retired == version => log(format!(
+                "{CACHE_POINTER_PREV} names the archive being published, {retired}; not retiring it"
             )),
             Some(retired) => {
                 let prefix = archive_prefix(&retired);

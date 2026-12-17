@@ -35,3 +35,14 @@ rust_test(
     crate = ":aspect-warming",
     deps = ["@crates//tempfile"],
 )
+
+rust_test(
+    name = "deep_clear_test",
+    size = "small",
+    srcs = ["tests/deep_clear.rs"],
+    deps = [
+        ":aspect-warming",
+        "@crates//libc",
+        "@crates//tempfile",
+    ],
+)

@@ -1,5 +1,6 @@
 //! Where warming paths live on disk and where archives live in the bucket.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::{Error, Result};
@@ -22,8 +23,8 @@ pub fn parse_version(bytes: &[u8]) -> Option<String> {
 
 /// The paths a warming archive covers, relative to [`WarmingLayout::root`].
 ///
-/// The standard paths sit under the runner storage path; their contents are
-/// cleared before a restore and they are owned by the runner user. Additional
+/// The runner names its standard paths; their contents are cleared before a
+/// restore and they are owned by the runner user. Additional
 /// paths are customer-configured, emptied (a directory) or removed (anything
 /// else) before a restore, and keep the restoring user's ownership.
 #[derive(Clone, Debug)]
@@ -34,32 +35,32 @@ pub struct WarmingLayout {
 }
 
 impl WarmingLayout {
-    /// `storage_path` is the runner storage path (for example
-    /// `/mnt/ephemeral`) and `additional_paths` the comma-separated list of
-    /// additional warming paths, both read as absolute paths under `/`.
-    pub fn new(storage_path: impl AsRef<Path>, additional_paths: &str) -> Result<Self> {
+    /// `storage_path` is the runner storage path, `standard_paths` the
+    /// comma-separated standard warming paths and `additional_paths` the
+    /// comma-separated additional ones, all read as absolute paths under `/`.
+    /// Empty list entries are ignored; at least one standard path is required.
+    pub fn new(
+        storage_path: impl AsRef<Path>,
+        standard_paths: &str,
+        additional_paths: &str,
+    ) -> Result<Self> {
         let storage = relative(storage_path.as_ref())?;
-        let standard = [
-            "caches/repository",
-            "bazel",
-            "output",
-            "caches/aspect-launcher",
-            "caches/aspect-cli",
-        ]
-        .iter()
-        .map(|p| storage.join(p))
-        .collect();
-        let additional = additional_paths
-            .split(',')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(|p| relative(Path::new(p)))
-            .collect::<Result<Vec<_>>>()?;
+        let standard = parse_list(standard_paths)?;
+        if standard.is_empty() {
+            return Err(Error::Invalid("no standard warming paths".into()));
+        }
+        let additional = parse_list(additional_paths)?;
         // Clearing such a path would wipe the whole storage volume, including
         // what backs /tmp and the CI workdir, which the archive cannot restore.
-        if let Some(path) = additional.iter().find(|p| storage.starts_with(p)) {
+        let (kind, path) = standard
+            .iter()
+            .map(|p| ("standard", p))
+            .chain(additional.iter().map(|p| ("additional", p)))
+            .find(|(_, p)| storage.starts_with(p))
+            .unzip();
+        if let (Some(kind), Some(path)) = (kind, path) {
             return Err(Error::Invalid(format!(
-                "additional path /{} contains the storage path /{}",
+                "{kind} path /{} contains the storage path /{}",
                 path.display(),
                 storage.display()
             )));
@@ -81,6 +82,21 @@ impl WarmingLayout {
         &self.root
     }
 
+    /// Fails when a standard path is a symlink, which a restore refuses to
+    /// clear: emptying it would empty its target.
+    pub fn check_host(&self) -> Result<()> {
+        for path in &self.standard {
+            let abs = self.root.join(path);
+            if fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Error::Invalid(format!(
+                    "standard warming path {} is a symlink",
+                    abs.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn standard_paths(&self) -> &[PathBuf] {
         &self.standard
     }
@@ -96,6 +112,16 @@ impl WarmingLayout {
             .chain(self.additional.iter())
             .map(PathBuf::as_path)
     }
+}
+
+/// Parses a comma-separated path list, skipping empty entries.
+fn parse_list(paths: &str) -> Result<Vec<PathBuf>> {
+    paths
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| relative(Path::new(p)))
+        .collect()
 }
 
 /// Makes an absolute or relative path relative to the root, refusing `..`.
@@ -126,41 +152,61 @@ pub(crate) fn relative(path: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    const STANDARD: &str = "/mnt/ephemeral/caches/repository,/mnt/ephemeral/bazel";
+
     #[test]
-    fn rejects_an_additional_path_containing_the_storage_path() {
+    fn rejects_a_path_containing_the_storage_path() {
         for paths in ["/mnt", "/mnt/ephemeral", "/opt/x, /mnt/"] {
-            let err = WarmingLayout::new("/mnt/ephemeral", paths).unwrap_err();
+            let err = WarmingLayout::new("/mnt/ephemeral", STANDARD, paths).unwrap_err();
             assert!(
-                err.to_string().contains("contains the storage path"),
+                err.to_string().starts_with("additional path"),
+                "{paths}: {err}"
+            );
+            let err = WarmingLayout::new("/mnt/ephemeral", paths, "").unwrap_err();
+            assert!(
+                err.to_string().starts_with("standard path"),
                 "{paths}: {err}"
             );
         }
-        let layout =
-            WarmingLayout::new("/mnt/ephemeral", "/mnt/ephemeral/caches/pnpm-store, /mnt2")
-                .unwrap();
+        let layout = WarmingLayout::new(
+            "/mnt/ephemeral",
+            STANDARD,
+            "/mnt/ephemeral/caches/pnpm-store, /mnt2",
+        )
+        .unwrap();
         assert_eq!(layout.additional_paths().len(), 2);
     }
 
     #[test]
-    fn parses_paths_like_archive_sh() {
-        let layout = WarmingLayout::new("/mnt/ephemeral", " /opt/a ,, opt/b/ ,").unwrap();
+    fn requires_a_standard_path() {
+        for paths in ["", " , ,"] {
+            let err = WarmingLayout::new("/mnt/ephemeral", paths, "/opt/a").unwrap_err();
+            assert!(
+                err.to_string().contains("no standard warming paths"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_path_lists() {
+        let layout = WarmingLayout::new(
+            "/mnt/ephemeral",
+            " /mnt/ephemeral/bazel ,, mnt/ephemeral/output/ ,",
+            " /opt/a ,, opt/b/ ,",
+        )
+        .unwrap();
         assert_eq!(
             layout.standard_paths(),
-            [
-                "mnt/ephemeral/caches/repository",
-                "mnt/ephemeral/bazel",
-                "mnt/ephemeral/output",
-                "mnt/ephemeral/caches/aspect-launcher",
-                "mnt/ephemeral/caches/aspect-cli",
-            ]
-            .map(PathBuf::from)
+            ["mnt/ephemeral/bazel", "mnt/ephemeral/output"].map(PathBuf::from)
         );
         assert_eq!(
             layout.additional_paths(),
             ["opt/a", "opt/b"].map(PathBuf::from)
         );
-        assert!(WarmingLayout::new("/mnt/ephemeral", "/opt/../etc").is_err());
-        assert!(WarmingLayout::new("/", "").is_err());
+        assert!(WarmingLayout::new("/mnt/ephemeral", STANDARD, "/opt/../etc").is_err());
+        assert!(WarmingLayout::new("/mnt/ephemeral", "/mnt/../etc", "").is_err());
+        assert!(WarmingLayout::new("/", STANDARD, "").is_err());
     }
 
     #[test]
