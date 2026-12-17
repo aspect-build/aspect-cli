@@ -7,6 +7,7 @@ load("//bazel/rust:multi_platform_rust_binaries.bzl", "multi_platform_rust_binar
 DEPS = [
     "//crates/aspect-telemetry",
     "//crates/aspect-theme",
+    "//crates/aspect-warming",
     "//crates/axl-runtime",
     "@crates//anyhow",
     "@crates//backtrace",
@@ -33,6 +34,7 @@ DEPS = [
     "@crates//sha2",
     "@crates//signal-hook-registry",
     "@crates//starlark",
+    "@crates//tempfile",
     "@crates//thiserror",
     "@crates//tokio",
     "@crates//tonic",
@@ -75,7 +77,9 @@ rust_test(
     ]),
     crate = ":aspect-cli",
     deps = [
-        "@crates//tempfile",
+        "@crates//bytes",
+        "@crates//regex",
+        "@crates//ring",
     ],
 )
 
