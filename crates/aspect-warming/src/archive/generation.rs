@@ -1,7 +1,6 @@
 //! Publishes an archive as the bucket's current generation and retires the
-//! generation that falls out of reach, in the order `archive.sh` does, so
-//! runners restoring with either format and the bucket's lifecycle rules see
-//! the same bucket:
+//! generation that falls out of reach, in the order that runners restoring
+//! either format and the bucket's lifecycle rules depend on:
 //!
 //! 1. Archive the warming paths under `archives/warming-<version>/`. If that
 //!    fails, mark what was uploaded for deletion (nothing points at it) and
@@ -13,7 +12,7 @@
 //! 5. Upload `large_files_manifest.txt` into the new archive.
 //!
 //! A failure in steps 2 to 5 stops there and leaves the new archive
-//! unmarked, as `archive.sh` does.
+//! unmarked.
 
 use std::sync::Arc;
 

@@ -1,7 +1,7 @@
 //! `large_files_manifest.txt`: the largest entries of an archive's warming
 //! paths by disk usage, for a person looking into what an archive holds.
 //!
-//! The content is what `archive.sh` uploads: the output of
+//! The content is the output of
 //! `du --all --one-file-system --human-readable` run on each warming path
 //! from `/`, the largest [`LARGE_FILES_LINES`] lines first. As in `du`, a
 //! directory's size includes everything under it, a file with several hard

@@ -131,13 +131,11 @@ impl Mtime {
     }
 
     /// Whether a tar header's whole, non-negative seconds lose information.
-    #[cfg(any(feature = "archive", test))]
     pub(crate) fn needs_pax(self) -> bool {
         self.nanos != 0 || self.secs < 0
     }
 
     /// The PAX `mtime` record value: exact decimal seconds.
-    #[cfg(any(feature = "archive", test))]
     pub(crate) fn to_pax(self) -> String {
         let total = i128::from(self.secs) * 1_000_000_000 + i128::from(self.nanos);
         let sign = if total < 0 { "-" } else { "" };

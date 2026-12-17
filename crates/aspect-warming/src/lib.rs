@@ -14,12 +14,12 @@
 //! ```
 //!
 //! The archiver marks an archive for the bucket's lifecycle rule to delete
-//! once neither pointer names it, and a failed archive at once (`archive`
-//! feature: `archive::generation`, `store::lifecycle`).
+//! once neither pointer names it, and a failed archive at once
+//! (`archive::generation`, `store::lifecycle`).
 //!
 //! # Format 2
 //!
-//! Written by [`archive::archive`] (feature `archive`). Each distinct content
+//! Written by [`archive::archive`]. Each distinct content
 //! of a regular file of [`archive::DEDUP_MIN_SIZE`] bytes or more is stored
 //! once; the other files with that content are listed in the manifest as
 //! duplicates and recreated after extraction, by reflink where the filesystem
@@ -36,7 +36,7 @@
 //!
 //! # Format 1
 //!
-//! Written by `archive.sh` in the Workflows runner image: uncompressed tar
+//! Written by the shell archiver of earlier Workflows releases: uncompressed tar
 //! slices `NN.tar` with `NN.tar.sha1`, a gzip tar of directories `dirs.tgz`
 //! with `dirs.tgz.sha1`, and the `image_id` and `slice_count` objects.
 //! [`restore::restore_version`] reads both formats.
@@ -51,7 +51,6 @@ pub mod restore;
 pub mod store;
 pub mod timing;
 
-#[cfg(feature = "archive")]
 pub mod archive;
 
 #[cfg(test)]

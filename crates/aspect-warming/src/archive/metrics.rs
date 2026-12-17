@@ -1,4 +1,4 @@
-//! The gauges `archive.sh` publishes after each archive: the current
+//! The gauges published after each archive: the current
 //! archive's size, and how many generations have outlived the bucket's
 //! cleanup. They go over OTLP/HTTP JSON to the runner's OpenTelemetry
 //! collector, which forwards them to Prometheus on both clouds, where the

@@ -61,8 +61,8 @@ pub struct Marked {
     pub failed: Option<(Error, usize)>,
 }
 
-/// Marks every object under `prefix` for deletion, as `archive.sh`'s
-/// `mark_entries_for_deletion` does: on S3 every object is (re)tagged; with
+/// Marks every object under `prefix` for deletion: on S3 every object is
+/// (re)tagged; with
 /// renames, objects already marked are left alone. A failure to mark one
 /// object does not stop the others.
 pub async fn mark_prefix<S: LifecycleStore>(store: &S, prefix: &str) -> Result<Marked> {

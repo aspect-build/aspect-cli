@@ -1,4 +1,4 @@
-//! Format 1 archives built the way `archive.sh` builds them, restored by the
+//! Format 1 archives built the way the shell archiver built them, restored by the
 //! crate.
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use crate::Error;
 use crate::layout::archive_prefix;
 use crate::restore::{RestoreOptions, hex, restore_version};
 
-/// Mirrors archive.sh: `find -type d` plus every ancestor into `dirs.tgz`,
+/// Mirrors the shell archiver: `find -type d` plus every ancestor into `dirs.tgz`,
 /// `find -not -type d` split round-robin into `slices` uncompressed tars
 /// written with `--owner=0 --group=0 --ignore-failed-read`, a `.sha1` beside
 /// each, and the `image_id` and `slice_count` objects.

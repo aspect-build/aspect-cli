@@ -1,6 +1,6 @@
 //! Object storage behind a small trait: a local directory for tests and
-//! object_store-backed S3 and GCS for runners. [`LifecycleStore`] (feature
-//! `archive`) adds what the archiver needs to retire archives.
+//! object_store-backed S3 and GCS for runners. [`LifecycleStore`] adds what
+//! the archiver needs to retire archives.
 
 use std::future::Future;
 use std::io;
@@ -13,12 +13,10 @@ use tokio::sync::mpsc;
 use crate::Result;
 
 mod cloud;
-#[cfg(feature = "archive")]
 pub mod lifecycle;
 mod local;
 
 pub use cloud::CloudStore;
-#[cfg(feature = "archive")]
 pub use lifecycle::LifecycleStore;
 pub use local::LocalStore;
 

@@ -244,7 +244,7 @@ async fn a_failed_archive_is_marked_and_moves_no_pointer() {
     );
 }
 
-/// As in `archive.sh`, the pointers move only once the retired generation
+/// The pointers move only once the retired generation
 /// is marked, and the new archive is left as it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_retirement_moves_no_pointer() {
