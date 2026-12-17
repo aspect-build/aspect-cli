@@ -74,16 +74,17 @@ cargo add --workspace-root YOUR_CRATE
 
 ## Releasing
 
-The simplest is to click the green button on
+Run the "Tag a Release" workflow from `main`:
 https://github.com/aspect-build/aspect-cli/actions/workflows/tag.yaml
 
-To manually override the release tag for a particular commit run,
-choose a version and do something like:
+It is the only way to publish a release: pushing a `v<version>` tag by hand
+publishes nothing. Releases are signed with a key in the `release`
+environment, which admits only `main`, and a tag can name any commit.
 
-```
-git tag v2026.38.30
-git push origin v2026.38.30
-```
+The tag is pushed before the release is built. If the run fails, "Re-run failed
+jobs" reuses the tag for a week, while the build's artifacts are kept. After
+that, or if the binaries report a version other than the tag's (a new weekly
+tag landed on the same commit), delete the tag and run the workflow again.
 
 ### Pre-releases
 
@@ -98,5 +99,3 @@ Testers opt in by pinning it in `.aspect/version.axl`:
 ```python
 version("2026.38.30-pre")
 ```
-
-Pushing a `v<version>-pre` tag by hand publishes a pre-release the same way.
