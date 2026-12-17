@@ -277,11 +277,17 @@ fn write_entries(bucket: &Path, entries: &[Entry]) {
         }
         builder.into_inner().unwrap()
     }
+    write_slice(bucket, &tar_of(entries));
+}
+
+/// One uncompressed slice holding `tar` and an empty `dirs.tgz`.
+fn write_slice(bucket: &Path, tar: &[u8]) {
     let dir = bucket.join(archive_prefix("100"));
     fs::create_dir_all(&dir).unwrap();
-    put_with_sha1(&dir, "00.tar", &tar_of(entries));
+    put_with_sha1(&dir, "00.tar", tar);
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&tar_of(&[])).unwrap();
+    gz.write_all(&tar::Builder::new(Vec::new()).into_inner().unwrap())
+        .unwrap();
     put_with_sha1(&dir, "dirs.tgz", &gz.finish().unwrap());
     fs::write(dir.join("slice_count"), "1\n").unwrap();
 }
@@ -349,9 +355,96 @@ async fn nothing_is_written_through_a_restored_symlink() {
     assert!(result.is_err());
     assert!(!outside.join("pwned").exists());
     assert_eq!(fs::metadata(outside.join("shadow")).unwrap().nlink(), 1);
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(mode(&outside), 0o755);
-    assert_eq!(mode(&dst.join("opt")), 0o755);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ancestors_of_the_warming_paths_keep_the_runners_mode_and_mtime() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    fs::create_dir_all(dst.join("opt")).unwrap();
+    let ancestors = ["mnt", "mnt/ephemeral", "opt"];
+    for dir in ancestors {
+        fs::set_permissions(dst.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let before: Vec<_> = ancestors
+        .iter()
+        .map(|dir| fs::metadata(dst.join(dir)).unwrap().modified().unwrap())
+        .collect();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            ("mnt", EntryType::Directory, 0o777, None, b""),
+            ("mnt/ephemeral", EntryType::Directory, 0o777, None, b""),
+            ("opt", EntryType::Directory, 0o777, None, b""),
+            (
+                "mnt/ephemeral/bazel/f",
+                EntryType::Regular,
+                0o644,
+                None,
+                b"f",
+            ),
+        ],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(dst.join("mnt/ephemeral/bazel/f")).unwrap(), b"f");
+    for (dir, before) in ancestors.iter().zip(before) {
+        let metadata = fs::metadata(dst.join(dir)).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o755, "{dir}");
+        assert_eq!(metadata.modified().unwrap(), before, "{dir}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_directory_mode_is_not_applied_through_the_symlink_that_replaced_it() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Directory,
+                0o777,
+                None,
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/d",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+        ],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read_link(dst.join("mnt/ephemeral/bazel/d")).unwrap(),
+        outside
+    );
+    let mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o755);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -719,4 +812,314 @@ fn a_standard_path_that_is_a_symlink_is_unusable() {
     assert!(err.to_string().contains("is a symlink"), "{err}");
     fs::remove_file(dst.join("mnt/ephemeral/bazel")).unwrap();
     layout(&dst).check_host().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_names_and_link_targets_restore() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    let bucket = scratch.path().join("bucket");
+    let file = format!("mnt/ephemeral/bazel/{}", "f".repeat(150));
+    let link = format!("mnt/ephemeral/bazel/{}", "l".repeat(150));
+    let target = PathBuf::from("t".repeat(200));
+    write_entries(
+        &bucket,
+        &[
+            (&file, EntryType::Regular, 0o644, None, b"x"),
+            (&link, EntryType::Symlink, 0o777, Some(&target), b""),
+        ],
+    );
+    restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(dst.join(&file)).unwrap(), b"x");
+    assert_eq!(fs::read_link(dst.join(&link)).unwrap(), target);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_tar_record_is_refused_before_it_is_read() {
+    use crate::extract::{MAX_LONG_NAME, MAX_PAX};
+    for (kind, size) in [
+        (EntryType::GNULongName, MAX_LONG_NAME + 1),
+        (EntryType::GNULongLink, MAX_LONG_NAME + 1),
+        (EntryType::XHeader, MAX_PAX + 1),
+    ] {
+        let scratch = Scratch::new();
+        let dst = scratch.path().join("dst");
+        fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+        let bucket = scratch.path().join("bucket");
+        // The header alone: the record's declared bytes never arrive.
+        let mut header = Header::new_gnu();
+        header.set_path("././@LongLink").unwrap();
+        header.set_entry_type(kind);
+        header.set_size(size);
+        header.set_cksum();
+        write_slice(&bucket, header.as_bytes());
+        let err = restore_version(
+            &store(&bucket),
+            &layout(&dst),
+            "100",
+            &RestoreOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{kind:?}: {err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_digest_object_is_not_read() {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[(
+            "mnt/ephemeral/bazel/f",
+            EntryType::Regular,
+            0o644,
+            None,
+            b"x",
+        )],
+    );
+    let sha1 = bucket.join(archive_prefix("100")).join("00.tar.sha1");
+    let mut text = fs::read_to_string(&sha1).unwrap();
+    text.push_str(&" ".repeat(65 << 10));
+    fs::write(&sha1, text).unwrap();
+    let err = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("larger than"), "{err}");
+}
+
+/// A PAX record line, whose length counts itself.
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let body = format!(" {key}={value}\n");
+    let mut len = body.len() + 1;
+    while format!("{len}{body}").len() != len {
+        len += 1;
+    }
+    format!("{len}{body}").into_bytes()
+}
+
+/// Appends a raw entry: `kind` at `path` with `link` and `data`, preceded by
+/// a PAX record of `pax` when given.
+fn raw_entry(
+    builder: &mut tar::Builder<Vec<u8>>,
+    path: &str,
+    kind: EntryType,
+    link: Option<&str>,
+    data: &[u8],
+    pax: &[(&str, &str)],
+) {
+    if !pax.is_empty() {
+        let record: Vec<u8> = pax.iter().flat_map(|(k, v)| pax_record(k, v)).collect();
+        let mut header = Header::new_ustar();
+        header.set_path("PaxHeader").unwrap();
+        header.set_entry_type(EntryType::XHeader);
+        header.set_size(record.len() as u64);
+        header.set_cksum();
+        builder.append(&header, record.as_slice()).unwrap();
+    }
+    let mut header = Header::new_gnu();
+    header.set_path(path).unwrap();
+    header.set_entry_type(kind);
+    header.set_mode(0o644);
+    header.set_mtime(1);
+    header.set_size(data.len() as u64);
+    if let Some(link) = link {
+        header.set_link_name(link).unwrap();
+    }
+    header.set_cksum();
+    builder.append(&header, data).unwrap();
+}
+
+/// Restores `tar` as version 100 onto a root holding `etc/secret`.
+async fn restore_raw(tar: Vec<u8>) -> (Scratch, PathBuf, crate::Result<()>) {
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    fs::create_dir_all(dst.join("etc")).unwrap();
+    fs::write(dst.join("etc/secret"), b"secret").unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_slice(&bucket, &tar);
+    let result = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .map(|_| ());
+    (scratch, dst, result)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pax_path_or_linkpath_outside_the_warming_paths_is_skipped() {
+    let mut builder = tar::Builder::new(Vec::new());
+    raw_entry(
+        &mut builder,
+        "mnt/ephemeral/bazel/kept",
+        EntryType::Regular,
+        None,
+        b"k",
+        &[],
+    );
+    // In scope by its header name, outside by its PAX path.
+    raw_entry(
+        &mut builder,
+        "mnt/ephemeral/bazel/f",
+        EntryType::Regular,
+        None,
+        b"planted",
+        &[("path", "etc/planted")],
+    );
+    // A hard link whose PAX linkpath names a file outside.
+    raw_entry(
+        &mut builder,
+        "mnt/ephemeral/bazel/h",
+        EntryType::Link,
+        Some("mnt/ephemeral/bazel/kept"),
+        b"",
+        &[("linkpath", "etc/secret")],
+    );
+    let (_scratch, dst, result) = restore_raw(builder.into_inner().unwrap()).await;
+    result.unwrap();
+    assert!(!dst.join("etc/planted").exists());
+    assert!(!dst.join("mnt/ephemeral/bazel/f").exists());
+    assert!(!dst.join("mnt/ephemeral/bazel/h").exists());
+    assert_eq!(fs::metadata(dst.join("etc/secret")).unwrap().nlink(), 1);
+    assert_eq!(
+        fs::read(dst.join("mnt/ephemeral/bazel/kept")).unwrap(),
+        b"k"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn malformed_tar_records_are_refused() {
+    let sparse = {
+        let mut builder = tar::Builder::new(Vec::new());
+        raw_entry(
+            &mut builder,
+            "mnt/ephemeral/bazel/s",
+            EntryType::GNUSparse,
+            None,
+            b"",
+            &[],
+        );
+        builder.into_inner().unwrap()
+    };
+    let repeated = {
+        let mut builder = tar::Builder::new(Vec::new());
+        let record = pax_record("path", "mnt/ephemeral/bazel/x");
+        for _ in 0..2 {
+            let mut header = Header::new_ustar();
+            header.set_path("PaxHeader").unwrap();
+            header.set_entry_type(EntryType::XHeader);
+            header.set_size(record.len() as u64);
+            header.set_cksum();
+            builder.append(&header, record.as_slice()).unwrap();
+        }
+        raw_entry(
+            &mut builder,
+            "mnt/ephemeral/bazel/x",
+            EntryType::Regular,
+            None,
+            b"x",
+            &[],
+        );
+        builder.into_inner().unwrap()
+    };
+    let trailing = {
+        let mut builder = tar::Builder::new(Vec::new());
+        raw_entry(
+            &mut builder,
+            "mnt/ephemeral/bazel/x",
+            EntryType::Regular,
+            None,
+            b"x",
+            &[],
+        );
+        let record = pax_record("path", "mnt/ephemeral/bazel/y");
+        let mut header = Header::new_ustar();
+        header.set_path("PaxHeader").unwrap();
+        header.set_entry_type(EntryType::XHeader);
+        header.set_size(record.len() as u64);
+        header.set_cksum();
+        builder.append(&header, record.as_slice()).unwrap();
+        builder.into_inner().unwrap()
+    };
+    for (name, tar, expected) in [
+        ("sparse", sparse, "sparse"),
+        ("repeated", repeated, "two tar"),
+        ("trailing", trailing, "ends with records"),
+    ] {
+        let (_scratch, _dst, result) = restore_raw(tar).await;
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(expected), "{name}: {err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn symlinks_are_created_deepest_first() {
+    // Shallowest first, `x` would become a symlink before `x/planted` is
+    // created, and `planted` would land in `outside`.
+    let scratch = Scratch::new();
+    let dst = scratch.path().join("dst");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(dst.join("mnt/ephemeral/bazel")).unwrap();
+    let bucket = scratch.path().join("bucket");
+    write_entries(
+        &bucket,
+        &[
+            (
+                "mnt/ephemeral/bazel/x",
+                EntryType::Symlink,
+                0o777,
+                Some(&outside),
+                b"",
+            ),
+            (
+                "mnt/ephemeral/bazel/x/planted",
+                EntryType::Symlink,
+                0o777,
+                Some(Path::new("/payload")),
+                b"",
+            ),
+        ],
+    );
+    let _ = restore_version(
+        &store(&bucket),
+        &layout(&dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await;
+    assert!(fs::symlink_metadata(outside.join("planted")).is_err());
+}
+
+#[test]
+fn system_chown_does_not_follow_a_symlink() {
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::restore::{Chown, SystemChown};
+    let scratch = Scratch::new();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(scratch.path().join("missing"), &link).unwrap();
+    let owner = fs::metadata(scratch.path()).unwrap();
+    // Following the dangling link would fail with ENOENT.
+    SystemChown.lchown(&link, owner.uid(), owner.gid()).unwrap();
 }

@@ -145,3 +145,22 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<ObjectInfo>) -> io::Result<()>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn get_at_most_reads_up_to_the_limit() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(scratch.path().to_path_buf());
+        store.put("k", Bytes::from_static(b"12345")).await.unwrap();
+        assert_eq!(
+            store.get_at_most("k", 5).await.unwrap().as_deref(),
+            Some(&b"12345"[..])
+        );
+        let err = store.get_at_most("k", 4).await.unwrap_err();
+        assert!(err.to_string().contains("larger than 4 bytes"), "{err}");
+        assert_eq!(store.get_at_most("missing", 4).await.unwrap(), None);
+    }
+}

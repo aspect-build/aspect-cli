@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::layout::{CACHE_POINTER, CACHE_POINTER_PREV, WarmingLayout, parse_version};
 use crate::restore::{RestoreOptions, RestoreReport, clear_warming_paths, restore_version};
-use crate::store::Store;
+use crate::store::{MAX_SMALL_OBJECT, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,7 +136,7 @@ pub async fn restore_with_fallback<S: Store>(
         let step = state.next_step();
         let ok = match step {
             Step::FetchPointer(pointer) => {
-                let read = store.get(pointer.key()).await;
+                let read = store.get_at_most(pointer.key(), MAX_SMALL_OBJECT).await;
                 let version = read
                     .as_ref()
                     .ok()

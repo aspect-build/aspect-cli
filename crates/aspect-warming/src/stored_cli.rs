@@ -2,8 +2,8 @@
 //! restore it with that same CLI.
 //!
 //! The archiver uploads its own executable as [`BINARY`] and describes it in
-//! [`METADATA`] before any pointer names the archive, with its release's
-//! signature when it has one. CI jobs can write the bucket and the restore
+//! [`METADATA`], with its release's signature, before any pointer names the
+//! archive. CI jobs can write the bucket and the restore
 //! runs as root, so a restore runs a stored CLI only when
 //! [`StoredCli::verify`] finds the description signed by a release key, and
 //! [`fetch`] then checks the download against the signed digest.
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 use crate::layout::archive_prefix;
 use crate::restore::hex;
-use crate::store::Store;
+use crate::store::{MAX_SMALL_OBJECT, Store};
 use crate::{Error, Result};
 
 pub const BINARY: &str = "aspect-cli";
@@ -152,7 +152,7 @@ pub async fn store<S: Store>(
 /// The CLI stored in archive `version`; `None` when the archive has none.
 pub async fn stored<S: Store>(store: &S, version: &str) -> Result<Option<StoredCli>> {
     let key = format!("{}{METADATA}", archive_prefix(version));
-    let Some(bytes) = store.get(&key).await? else {
+    let Some(bytes) = store.get_at_most(&key, MAX_SMALL_OBJECT).await? else {
         return Ok(None);
     };
     let cli: StoredCli =
@@ -162,6 +162,14 @@ pub async fn stored<S: Store>(store: &S, version: &str) -> Result<Option<StoredC
             "{key}: sha256 {:?} is not a lowercase hex SHA-256",
             cli.sha256
         )));
+    }
+    // Both are logged at boot and are fields of the signed message.
+    for (field, value) in [("version", &cli.version), ("target", &cli.target)] {
+        if value.is_empty() || value.len() > 128 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(Error::Invalid(format!(
+                "{key}: {field} {value:?} is not printable ASCII without spaces"
+            )));
+        }
     }
     Ok(Some(cli))
 }
@@ -365,6 +373,35 @@ mod tests {
                 .unwrap()
                 .contains("signature")
         );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_description_whose_version_or_target_is_not_printable() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(scratch.path().join("bucket"));
+        let key = format!("{}{METADATA}", archive_prefix("100"));
+        let digest = "a".repeat(64);
+        for (version, target) in [
+            ("1\n[WARMING ERROR] forged", "t"),
+            ("1", "t t"),
+            ("", "t"),
+            ("1", "\u{1b}[31m"),
+        ] {
+            let json = serde_json::json!({"version": version, "target": target, "sha256": digest});
+            store
+                .put(&key, Bytes::from(json.to_string()))
+                .await
+                .unwrap();
+            let err = stored(&store, "100").await.unwrap_err().to_string();
+            assert!(err.contains("not printable"), "{err}");
+            assert!(!err.contains('\n') && !err.contains('\u{1b}'), "{err}");
+        }
+        store
+            .put(&key, Bytes::from(vec![b' '; 65 << 10]))
+            .await
+            .unwrap();
+        let err = stored(&store, "100").await.unwrap_err().to_string();
+        assert!(err.contains("larger than"), "{err}");
     }
 
     /// A key pair for tests and its raw public key.

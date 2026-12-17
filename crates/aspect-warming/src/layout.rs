@@ -129,6 +129,12 @@ pub(crate) fn relative(path: &Path) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
+            Component::Normal(part) if part.as_encoded_bytes().contains(&0) => {
+                return Err(Error::Invalid(format!(
+                    "path {} contains a NUL byte",
+                    path.display()
+                )));
+            }
             Component::Normal(part) => out.push(part),
             Component::RootDir | Component::CurDir => {}
             Component::ParentDir | Component::Prefix(_) => {
@@ -153,6 +159,14 @@ mod tests {
     use super::*;
 
     const STANDARD: &str = "/mnt/ephemeral/caches/repository,/mnt/ephemeral/bazel";
+
+    #[test]
+    fn relative_rejects_climbing_out_and_nul_bytes() {
+        assert_eq!(relative(Path::new("/a/./b")).unwrap(), PathBuf::from("a/b"));
+        for path in ["a/../b", "/", "a/b\0c"] {
+            assert!(relative(Path::new(path)).is_err(), "{path:?}");
+        }
+    }
 
     #[test]
     fn rejects_a_path_containing_the_storage_path() {

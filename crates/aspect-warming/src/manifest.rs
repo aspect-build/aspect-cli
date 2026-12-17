@@ -1,7 +1,10 @@
 //! The format 2 manifest: zstd-compressed JSON.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::Metadata;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -9,9 +12,23 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::archive::SLICE_COUNT;
+use crate::layout::relative;
 use crate::{Error, Result};
 
 pub const FORMAT: u32 = 2;
+
+/// The most the restore reads of a compressed manifest, of the JSON it
+/// decompresses to, and of the paths in it. A parsed path costs dozens of
+/// bytes beyond its text, so the JSON cap alone would allow far more memory.
+pub const MAX_MANIFEST_BYTES: u64 = 256 << 20;
+pub const MAX_MANIFEST_JSON: u64 = 512 << 20;
+pub const MAX_MANIFEST_PATHS: u64 = 8 << 20;
+
+thread_local! {
+    /// The paths the manifest being decoded on this thread may still hold.
+    static PATHS_LEFT: Cell<u64> = const { Cell::new(u64::MAX) };
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -90,18 +107,95 @@ impl Manifest {
         encoder.finish().map_err(invalid)
     }
 
+    /// Decodes a manifest and checks everything in it the restore relies on,
+    /// so that a bad one is rejected before the warming paths are cleared.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let json = zstd::decode_all(bytes)
-            .map_err(|e| Error::Invalid(format!("manifest is not zstd: {e}")))?;
-        let manifest: Manifest = serde_json::from_slice(&json)
-            .map_err(|e| Error::Invalid(format!("manifest is not valid: {e}")))?;
+        Self::decode_at_most(bytes, MAX_MANIFEST_JSON, MAX_MANIFEST_PATHS)
+    }
+
+    fn decode_at_most(bytes: &[u8], limit: u64, paths: u64) -> Result<Self> {
+        let not_zstd = |e: std::io::Error| Error::Invalid(format!("manifest is not zstd: {e}"));
+        let mut json = Vec::new();
+        zstd::stream::read::Decoder::new(bytes)
+            .map_err(not_zstd)?
+            .take(limit + 1)
+            .read_to_end(&mut json)
+            .map_err(not_zstd)?;
+        if json.len() as u64 > limit {
+            return Err(Error::Invalid(format!(
+                "manifest decompresses to more than {limit} bytes"
+            )));
+        }
+        PATHS_LEFT.with(|left| left.set(paths));
+        let parsed = serde_json::from_slice::<Manifest>(&json);
+        PATHS_LEFT.with(|left| left.set(u64::MAX));
+        drop(json);
+        let manifest = parsed.map_err(|e| Error::Invalid(format!("manifest is not valid: {e}")))?;
         if manifest.format != FORMAT {
             return Err(Error::Invalid(format!(
                 "manifest format {} is not {FORMAT}",
                 manifest.format
             )));
         }
+        manifest.check_slices()?;
+        let every_path = manifest.paths.iter();
+        let every_path = every_path.chain(manifest.directories.iter().map(|d| &d.path));
+        let every_path = every_path.chain(
+            manifest
+                .duplicates
+                .iter()
+                .flat_map(|d| [&d.source, &d.path].into_iter().chain(d.links.iter())),
+        );
+        for path in every_path {
+            relative(path.as_path())?;
+        }
+        let times = manifest.directories.iter().map(|d| (&d.path, d.mtime));
+        let times = times.chain(manifest.duplicates.iter().map(|d| (&d.path, d.mtime)));
+        for (path, mtime) in times {
+            if mtime.to_system_time().is_none() {
+                return Err(Error::Invalid(format!(
+                    "manifest mtime {}.{} of {:?} is out of range",
+                    mtime.secs, mtime.nanos, path.0
+                )));
+            }
+        }
         Ok(manifest)
+    }
+
+    /// At most [`SLICE_COUNT`] slices, each named `NN.tar.zst` once and with
+    /// a SHA-256.
+    fn check_slices(&self) -> Result<()> {
+        if self.slices.len() > SLICE_COUNT {
+            return Err(Error::Invalid(format!(
+                "manifest lists {} slices, more than {SLICE_COUNT}",
+                self.slices.len()
+            )));
+        }
+        let mut names = HashSet::new();
+        for slice in &self.slices {
+            let name = slice.name.as_bytes();
+            let well_formed = name.len() == 10
+                && name[..2].iter().all(u8::is_ascii_digit)
+                && &name[2..] == b".tar.zst";
+            if !well_formed || !names.insert(name) {
+                return Err(Error::Invalid(format!(
+                    "manifest slice name {:?} is malformed or repeated",
+                    slice.name
+                )));
+            }
+            let digest = slice.sha256.as_bytes();
+            if digest.len() != 64
+                || !digest
+                    .iter()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(Error::Invalid(format!(
+                    "manifest slice {} has no SHA-256",
+                    slice.name
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -121,13 +215,18 @@ impl Mtime {
         }
     }
 
-    pub fn to_system_time(self) -> SystemTime {
+    /// `None` when `nanos` is not below a second or the time is outside what
+    /// `SystemTime` holds.
+    pub fn to_system_time(self) -> Option<SystemTime> {
+        if self.nanos >= 1_000_000_000 {
+            return None;
+        }
         let base = if self.secs >= 0 {
-            SystemTime::UNIX_EPOCH + Duration::from_secs(self.secs as u64)
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(self.secs as u64))?
         } else {
-            SystemTime::UNIX_EPOCH - Duration::from_secs(self.secs.unsigned_abs())
+            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs(self.secs.unsigned_abs()))?
         };
-        base + Duration::from_nanos(self.nanos.into())
+        base.checked_add(Duration::from_nanos(self.nanos.into()))
     }
 
     /// Whether a tar header's whole, non-negative seconds lose information.
@@ -159,8 +258,11 @@ impl Mtime {
         while nanos_text.len() < 9 {
             nanos_text.push('0');
         }
-        let total =
-            whole.parse::<i128>().ok()? * 1_000_000_000 + nanos_text.parse::<i128>().ok()?;
+        let total = whole
+            .parse::<i128>()
+            .ok()?
+            .checked_mul(1_000_000_000)?
+            .checked_add(nanos_text.parse::<i128>().ok()?)?;
         let total = if negative { -total } else { total };
         Some(Self {
             secs: i64::try_from(total.div_euclid(1_000_000_000)).ok()?,
@@ -208,6 +310,11 @@ impl Serialize for ArchivePath {
 
 impl<'de> Deserialize<'de> for ArchivePath {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let left = PATHS_LEFT.with(Cell::get);
+        if left == 0 {
+            return Err(serde::de::Error::custom("too many paths"));
+        }
+        PATHS_LEFT.with(|cell| cell.set(left - 1));
         let bytes = match PathRepr::deserialize(deserializer)? {
             PathRepr::Text(text) => text.into_bytes(),
             PathRepr::Bytes { bytes } => bytes,
@@ -243,6 +350,151 @@ mod tests {
         assert_eq!(Mtime::parse_pax("12"), Some(Mtime { secs: 12, nanos: 0 }));
         assert_eq!(Mtime::parse_pax(""), None);
         assert_eq!(Mtime::parse_pax("1e3"), None);
+        assert_eq!(Mtime::parse_pax(&"9".repeat(38)), None);
+    }
+
+    fn empty() -> Manifest {
+        Manifest {
+            format: FORMAT,
+            image_id: None,
+            paths: vec![],
+            directories: vec![],
+            duplicates: vec![],
+            slices: vec![],
+            totals: Totals::default(),
+        }
+    }
+
+    #[test]
+    fn rejects_times_a_system_time_cannot_hold() {
+        for mtime in [
+            Mtime {
+                secs: i64::MAX,
+                nanos: 1_000_000_000,
+            },
+            Mtime {
+                secs: -1,
+                nanos: u32::MAX,
+            },
+            Mtime {
+                secs: 0,
+                nanos: 1_000_000_000,
+            },
+        ] {
+            assert_eq!(mtime.to_system_time(), None, "{mtime:?}");
+            let directory = Directory {
+                path: ArchivePath(PathBuf::from("d")),
+                mode: 0o755,
+                mtime,
+            };
+            let duplicate = Duplicate {
+                source: ArchivePath(PathBuf::from("a")),
+                path: ArchivePath(PathBuf::from("b")),
+                links: vec![],
+                size: 0,
+                mode: 0o644,
+                mtime,
+            };
+            for manifest in [
+                Manifest {
+                    directories: vec![directory],
+                    ..empty()
+                },
+                Manifest {
+                    duplicates: vec![duplicate],
+                    ..empty()
+                },
+            ] {
+                let err = Manifest::decode(&manifest.encode().unwrap()).unwrap_err();
+                assert!(err.to_string().contains("out of range"), "{err}");
+            }
+        }
+        for (secs, nanos) in [(i64::MAX, 999_999_999), (i64::MIN, 0), (1_700_000_000, 5)] {
+            assert!(Mtime { secs, nanos }.to_system_time().is_some());
+        }
+    }
+
+    #[test]
+    fn rejects_a_manifest_that_decompresses_past_the_limit() {
+        let bytes = empty().encode().unwrap();
+        let json = serde_json::to_vec(&empty()).unwrap().len() as u64;
+        assert!(Manifest::decode_at_most(&bytes, json, 0).is_ok());
+        let err = Manifest::decode_at_most(&bytes, json - 1, 0).unwrap_err();
+        assert!(err.to_string().contains("more than"), "{err}");
+    }
+
+    fn path(text: &str) -> ArchivePath {
+        ArchivePath(PathBuf::from(text))
+    }
+
+    #[test]
+    fn rejects_a_manifest_with_more_paths_than_the_limit() {
+        let manifest = Manifest {
+            paths: vec![path("a")],
+            directories: vec![Directory {
+                path: path("a/b"),
+                mode: 0o755,
+                mtime: Mtime::default(),
+            }],
+            ..empty()
+        };
+        let bytes = manifest.encode().unwrap();
+        assert!(Manifest::decode_at_most(&bytes, MAX_MANIFEST_JSON, 2).is_ok());
+        let err = Manifest::decode_at_most(&bytes, MAX_MANIFEST_JSON, 1).unwrap_err();
+        assert!(err.to_string().contains("too many paths"), "{err}");
+        // Other decoding on the thread is not limited afterwards.
+        assert!(Manifest::decode(&bytes).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_path_that_climbs_out() {
+        for bad in ["a/../../etc", ".."] {
+            let duplicate = Duplicate {
+                source: path("a/x"),
+                path: path("a/y"),
+                links: vec![path(bad)],
+                size: 0,
+                mode: 0o644,
+                mtime: Mtime::default(),
+            };
+            let manifest = Manifest {
+                duplicates: vec![duplicate],
+                ..empty()
+            };
+            let err = Manifest::decode(&manifest.encode().unwrap()).unwrap_err();
+            assert!(err.to_string().contains(".."), "{err}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_malformed_slice_list() {
+        let slice = |name: &str, sha256: &str| Slice {
+            name: name.into(),
+            sha256: sha256.into(),
+            compressed_size: 1,
+            uncompressed_size: 1,
+            entries: 1,
+        };
+        let digest = "a".repeat(64);
+        let good = Manifest {
+            slices: vec![slice("00.tar.zst", &digest), slice("01.tar.zst", &digest)],
+            ..empty()
+        };
+        assert!(Manifest::decode(&good.encode().unwrap()).is_ok());
+        let too_many = (0..=SLICE_COUNT)
+            .map(|i| slice(&format!("{i:02}.tar.zst"), &digest))
+            .collect();
+        for slices in [
+            too_many,
+            vec![slice("00.tar.zst", &digest), slice("00.tar.zst", &digest)],
+            vec![slice("../00.tar.zst", &digest)],
+            vec![slice("0a.tar.zst", &digest)],
+            vec![slice("00.tar.zst", "A".repeat(64).as_str())],
+            vec![slice("00.tar.zst", "")],
+        ] {
+            let manifest = Manifest { slices, ..empty() };
+            assert!(Manifest::decode(&manifest.encode().unwrap()).is_err());
+        }
     }
 
     #[test]

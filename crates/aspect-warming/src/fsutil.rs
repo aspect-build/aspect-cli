@@ -97,8 +97,8 @@ fn replace(path: &Path) -> io::Result<()> {
 /// ancestor is, so one missing from the archive's directory list still ends
 /// up owned as its neighbours are.
 pub(crate) fn create_parents(dir: &Path) -> io::Result<()> {
-    // Serialized so no thread reads the owner of a directory another thread
-    // has created but not yet chowned.
+    // Serialized so no caller reads the owner of a directory another caller
+    // has created but not yet chowned. Callers of `ensure_dir` are not covered.
     static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _creating = CREATING.lock().unwrap_or_else(|e| e.into_inner());
     let mut missing = Vec::new();
@@ -222,7 +222,12 @@ pub(crate) fn open_dir_nofollow(path: &Path) -> io::Result<Option<File>> {
 }
 
 pub(crate) fn set_file_mtime(file: &File, mtime: Mtime) -> io::Result<()> {
-    let time = mtime.to_system_time();
+    let time = mtime.to_system_time().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("mtime {}.{} is out of range", mtime.secs, mtime.nanos),
+        )
+    })?;
     file.set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
 }
 

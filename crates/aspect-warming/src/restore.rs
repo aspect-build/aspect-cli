@@ -31,8 +31,8 @@ use tokio::task::JoinSet;
 use crate::extract::{Deferred, DeferredDir, ExtractStats, Extractor, file_mode};
 use crate::fsutil::{self, CloneMode, CopyMethod};
 use crate::layout::{MANIFEST, WarmingLayout, archive_prefix, relative};
-use crate::manifest::{Duplicate, Manifest};
-use crate::store::Store;
+use crate::manifest::{Duplicate, MAX_MANIFEST_BYTES, Manifest};
+use crate::store::{MAX_SMALL_OBJECT, Store};
 use crate::timing::{Clock, Phase};
 use crate::{Error, Result};
 
@@ -194,7 +194,10 @@ pub async fn restore_version<S: Store>(
 
     let prepare = Clock::start();
     let prefix = archive_prefix(version);
-    let plan = match store.get(&format!("{prefix}{MANIFEST}")).await? {
+    let plan = match store
+        .get_at_most(&format!("{prefix}{MANIFEST}"), MAX_MANIFEST_BYTES)
+        .await?
+    {
         Some(bytes) => {
             let manifest = Manifest::decode(&bytes)?;
             check_v2(store.as_ref(), &prefix, &manifest, options).await?;
@@ -381,12 +384,21 @@ pub fn check_image(archive_image: Option<&str>, runner_image: Option<&str>) -> R
     }
 }
 
-/// Rejects a format 1 archive that lists no slices, or fewer or more than its
-/// recorded `slice_count`. A missing or unreadable count skips the count
-/// check, so a bad read cannot take a fleet cold.
+/// archive.sh writes two slices per CPU.
+const MAX_V1_SLICES: usize = 1024;
+
+/// Rejects a format 1 archive that lists no slices, more than
+/// [`MAX_V1_SLICES`], or fewer or more than its recorded `slice_count`. A
+/// missing or unreadable count skips the count check, so a bad read cannot
+/// take a fleet cold.
 pub fn check_v1_slices(found: usize, recorded: Option<&str>) -> Result<()> {
     if found == 0 {
         return Err(Error::Rejected("no tar slices present".into()));
+    }
+    if found > MAX_V1_SLICES {
+        return Err(Error::Rejected(format!(
+            "{found} tar slices are more than archive.sh writes"
+        )));
     }
     let recorded = recorded
         .map(str::trim)
@@ -462,7 +474,13 @@ async fn plan_v1<S: Store>(store: &S, prefix: &str, options: &RestoreOptions) ->
     // A failed read of either small object counts as absent: a transient read
     // failure must not block the restore.
     let text = |bytes: Option<Bytes>| bytes.map(|b| String::from_utf8_lossy(&b).into_owned());
-    let image = text(store.get(&format!("{prefix}image_id")).await.ok().flatten());
+    let image = text(
+        store
+            .get_at_most(&format!("{prefix}image_id"), MAX_SMALL_OBJECT)
+            .await
+            .ok()
+            .flatten(),
+    );
     check_image(image.as_deref(), options.runner_image_id.as_deref())?;
 
     let mut slices: Vec<String> = store
@@ -477,7 +495,7 @@ async fn plan_v1<S: Store>(store: &S, prefix: &str, options: &RestoreOptions) ->
     slices.sort();
     let recorded = text(
         store
-            .get(&format!("{prefix}slice_count"))
+            .get_at_most(&format!("{prefix}slice_count"), MAX_SMALL_OBJECT)
             .await
             .ok()
             .flatten(),
@@ -509,9 +527,12 @@ async fn plan_v1<S: Store>(store: &S, prefix: &str, options: &RestoreOptions) ->
 /// Reads `<key>.sha1`, the output of `sha1sum -`: the digest, then the name.
 async fn fetch_sha1<S: Store>(store: &S, key: &str) -> Result<String> {
     let sha_key = format!("{key}.sha1");
-    let bytes = store.get(&sha_key).await?.ok_or_else(|| Error::NotFound {
-        key: sha_key.clone(),
-    })?;
+    let bytes = store
+        .get_at_most(&sha_key, MAX_SMALL_OBJECT)
+        .await?
+        .ok_or_else(|| Error::NotFound {
+            key: sha_key.clone(),
+        })?;
     let text = String::from_utf8_lossy(&bytes);
     let digest = text
         .split_whitespace()

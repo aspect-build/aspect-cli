@@ -315,7 +315,8 @@ impl CredentialProvider for GceMetadataToken {
                     let credential = Arc::new(GcpCredential {
                         bearer: token.access_token,
                     });
-                    let expiry = Instant::now() + Duration::from_secs(token.expires_in);
+                    // A metadata server's lifetime past a day is not believed.
+                    let expiry = Instant::now() + Duration::from_secs(token.expires_in.min(86_400));
                     *cached = Some((Arc::clone(&credential), expiry));
                     return Ok(credential);
                 }

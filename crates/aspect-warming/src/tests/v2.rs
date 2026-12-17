@@ -328,3 +328,124 @@ fn clearing_removes_an_additional_symlink_or_file_without_following_it() {
     assert!(fs::symlink_metadata(opt.join("file")).is_err());
     assert!(target.join("keep").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_pointer_is_not_read() {
+    let env = env();
+    let bucket = store(&env.bucket);
+    archive_as(&env, "100", &ArchiveOptions::default()).await;
+    let pointer = format!("100\n{}", " ".repeat(65 << 10));
+    bucket.put(CACHE_POINTER, pointer.into()).await.unwrap();
+    let result =
+        restore_with_fallback(&bucket, &layout(&env.dst), &RestoreOptions::default()).await;
+    assert_eq!(result.outcome.exit_code, 20);
+    assert!(
+        result.failures[0].error.contains("larger than"),
+        "{:?}",
+        result.failures
+    );
+}
+
+/// Rewrites version 100's manifest.
+fn rewrite_manifest(env: &Env, change: impl FnOnce(&mut Manifest)) {
+    let mut manifest = read_manifest(env, "100");
+    change(&mut manifest);
+    let path = env.bucket.join(archive_prefix("100")).join(MANIFEST);
+    fs::write(path, manifest.encode().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_is_never_copied_from_outside_the_warming_paths() {
+    use crate::manifest::ArchivePath;
+    let env = env();
+    archive_as(&env, "100", &ArchiveOptions::default()).await;
+    fs::create_dir_all(env.dst.join("etc")).unwrap();
+    fs::write(env.dst.join("etc/secret"), b"secret").unwrap();
+    let mut path = PathBuf::new();
+    rewrite_manifest(&env, |manifest| {
+        let duplicate = &mut manifest.duplicates[0];
+        duplicate.source = ArchivePath(PathBuf::from("etc/secret"));
+        path = duplicate.path.as_path().to_path_buf();
+    });
+    restore_version(
+        &store(&env.bucket),
+        &layout(&env.dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    let restored = env.dst.join(relative_to_root(&path));
+    assert!(
+        fs::read(&restored).map_or(true, |data| data != b"secret"),
+        "{} holds the secret",
+        restored.display()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_link_outside_the_warming_paths_is_not_made() {
+    use crate::manifest::ArchivePath;
+    let env = env();
+    archive_as(&env, "100", &ArchiveOptions::default()).await;
+    rewrite_manifest(&env, |manifest| {
+        manifest.duplicates[0]
+            .links
+            .push(ArchivePath(PathBuf::from("etc/planted")));
+    });
+    fs::create_dir_all(env.dst.join("etc")).unwrap();
+    let restored = restore_version(
+        &store(&env.bucket),
+        &layout(&env.dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(!env.dst.join("etc/planted").exists());
+    assert_eq!(restored.counts.duplicates, 6);
+}
+
+fn relative_to_root(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ancestors_of_the_warming_paths_keep_the_runners_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = env();
+    archive_as(&env, "100", &ArchiveOptions::default()).await;
+    let mut ancestors = Vec::new();
+    rewrite_manifest(&env, |manifest| {
+        for directory in &mut manifest.directories {
+            let path = directory.path.as_path();
+            if path.components().count() == 1 {
+                directory.mode = 0o777;
+                ancestors.push(path.to_path_buf());
+            }
+        }
+    });
+    assert!(!ancestors.is_empty());
+    for dir in &ancestors {
+        fs::create_dir_all(env.dst.join(dir)).unwrap();
+        fs::set_permissions(env.dst.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    restore_version(
+        &store(&env.bucket),
+        &layout(&env.dst),
+        "100",
+        &RestoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    for dir in &ancestors {
+        let mode = fs::metadata(env.dst.join(dir))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o755, "{}", dir.display());
+    }
+}

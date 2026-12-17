@@ -15,7 +15,7 @@ fn clearing_a_tree_deeper_than_the_open_file_limit_and_wider_than_a_batch() {
     fs::create_dir_all(&deep).unwrap();
     // More entries per level than one batch of names.
     for dir in [scratch.path().join("mnt/ephemeral/bazel/a"), deep.clone()] {
-        for i in 0..150 {
+        for i in 0..300 {
             fs::write(dir.join(format!("f{i}")), b"").unwrap();
         }
     }
