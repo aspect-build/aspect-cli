@@ -85,6 +85,8 @@ jobs:
       # release_keys/release-signing-1.pub. The version comes from the tag,
       # never from check_version, which runs the binary. Debug binaries are not
       # signed, so nothing that requires a signature runs one.
+      # Workflows runners run a CLI from their CI-writable warming bucket only
+      # with this signature (aspect_warming::stored_cli).
       - name: Sign the CLI binaries
         env:
           SIGNING_KEY: ${{ secrets.ASPECT_CLI_SIGNING_KEY }}

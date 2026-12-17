@@ -7,7 +7,7 @@ summary + details renderers (Targets / Build Metrics / Invocation / Runner
 metadata / Task timing). On top of that it surfaces the two warming-specific
 steps the shared renderer doesn't model:
 
-  - the prior-state cleanup under the runner's storage mount, and
+  - the prior-state cleanup of the runner's Bazel directories, and
   - the warming-archive upload (the actual point of the task) — attempted only
     on an Aspect Workflows runner; off-runner it's reported as skipped.
 
@@ -53,7 +53,7 @@ def init_data():
     """
     r = bazel_init_data()
     r["warming"] = {
-        "cleaned": False,  # prior storage-mount state was cleaned
+        "cleaned": False,  # prior Bazel state was cleaned
         "on_runner": False,  # running on an Aspect Workflows runner
         "build_failed": False,  # the `bazel build --nobuild` populate step failed
         "archive_attempted": False,  # the warming archiver was invoked

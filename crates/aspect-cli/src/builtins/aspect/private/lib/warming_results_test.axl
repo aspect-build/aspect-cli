@@ -99,7 +99,7 @@ def _make_archiver_missing():
     r["warming"]["cleaned"] = True
     r["warming"]["archive_attempted"] = True
     r["warming"]["archiver_path"] = "/etc/aspect/workflows/bin/warming_archive"
-    r["warming"]["archive_error"] = "the warming archiver was not found at /etc/aspect/workflows/bin/warming_archive. Upgrade to the latest aspect-cli to enable warming: https://github.com/aspect-build/aspect-cli/releases"
+    r["warming"]["archive_error"] = "the runner's warming archiver /etc/aspect/workflows/bin/warming_archive is missing"
     return r
 
 def _render_ctx(task_kind = "warming"):
