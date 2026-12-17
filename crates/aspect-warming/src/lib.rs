@@ -13,6 +13,8 @@
 //! archives/warming-<version>/...      one archive
 //! ```
 //!
+//! An archive may also hold the CLI that wrote it ([`stored_cli`]).
+//!
 //! The archiver marks an archive for the bucket's lifecycle rule to delete
 //! once neither pointer names it, and a failed archive at once
 //! (`archive::generation`, `store::lifecycle`).
@@ -49,6 +51,7 @@ pub mod layout;
 pub mod manifest;
 pub mod restore;
 pub mod store;
+pub mod stored_cli;
 pub mod timing;
 
 pub mod archive;

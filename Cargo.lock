@@ -278,6 +278,7 @@ dependencies = [
  "md-5",
  "object_store",
  "reqwest",
+ "ring",
  "rustix 1.0.8",
  "serde",
  "serde_json",

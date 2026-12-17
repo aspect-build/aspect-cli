@@ -1,0 +1,4 @@
+exports_files(
+    ["release-signing-1.pub"],
+    visibility = ["//crates/aspect-warming:__pkg__"],
+)

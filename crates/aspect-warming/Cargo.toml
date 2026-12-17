@@ -20,6 +20,7 @@ libc = "0.2.175"
 md-5 = "0.10.6"
 object_store = { version = "0.13.2", default-features = false, features = ["aws", "gcp"] }
 reqwest = { version = "0.12.22", default-features = false }
+ring = "0.17.14"
 rustix = { version = "1.0.8", features = ["fs"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0"

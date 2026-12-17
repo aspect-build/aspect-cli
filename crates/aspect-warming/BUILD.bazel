@@ -3,6 +3,7 @@ load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 rust_library(
     name = "aspect-warming",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//release_keys:release-signing-1.pub"],
     proc_macro_deps = ["@crates//async-trait"],
     visibility = ["//crates/aspect-cli:__pkg__"],
     deps = [
@@ -15,6 +16,7 @@ rust_library(
         "@crates//md-5",
         "@crates//object_store",
         "@crates//reqwest",
+        "@crates//ring",
         "@crates//rustix",
         "@crates//serde",
         "@crates//serde_json",
