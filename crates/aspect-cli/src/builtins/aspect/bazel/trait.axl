@@ -1,6 +1,6 @@
 """The `BazelTrait` interface, the `ExecLogHook` subscription record, Bazel exit
 codes, the retry policy (budget and retryable codes), and the `dispatch_*`
-helpers that fire the trait's lifecycle hooks.
+helpers that fire the trait's lifecycle hooks, `profile_summary` among them.
 
 The `exec_log_event` hooks are driven from `./exec_log.axl` rather than by a
 `dispatch_*` helper here: unlike `build_end`, they need a handle created before
@@ -208,6 +208,7 @@ BazelTrait = trait(
     output_start = attr(list[typing.Callable[[TaskContext], list]], default = [], description = "Hooks returning more `bazel.output` stages, called when a console processor is made from the trait: once per task by the build/test handles (their retries reuse it), and at each other `ctx.bazel.build`/`test` that passes no `output =` and redirects neither stdout nor stderr. For stages built from settings that may still change once a feature's implementation has run, such as the tip rules the `Console` feature matches"),
     exec_log_event = attr(list[ExecLogHook], default = [], description = "Hooks called for each compact execution log entry Bazel writes during the build. Each is an `ExecLogHook(on_entry = fn, kinds = [...])`; the union of every hook's `kinds` is filtered in Rust before dispatch, so name them. A hook sees every entry of the kinds it asked for, never a sample: the execution log's producer blocks for its subscribers rather than dropping what one fell behind on"),
     build_retry = attr(typing.Callable[[int], bool], default = default_retry, description = "Predicate called with the exit code; return True to retry the build. It is also asked about REMOTE_CACHE_EVICTED (39) once before the first attempt: while it accepts that, as `default_retry` does, and the budget allows a retry, `bazel_invocation` handles (the build and test tasks) and delivery's first phase turn off Bazel 8+'s own eviction retries (unless the flags set them), so this predicate decides the retry, not Bazel"),
+    profile_summary = attr(list[typing.Callable[[TaskContext, bazel.profile.Summary], None]], default = [], description = "Hooks called with each Bazel invocation's trace profile, summarized (`bazel.profile.Summary`), once its `wait()` returns and before `bazel_attempt_end`: once per invocation that produced a summary, retries included, and never for one with no profile (profiling off, or Bazel wrote none) or one whose profile is another build's. A task passes `profile = True` to its Bazel calls whenever this list is not empty, so the summary is read while the build winds down; `ctx.task.current_phase().name` tells a task's invocations apart, as for `exec_log_event`. The summary is kept in the task's history (`bazel[].profile` in `aspect history info --output=json`)"),
     bazel_attempt_end = attr(list[typing.Callable[[TaskContext, int], None]], default = [], description = "Hooks called once after EACH Bazel invocation attempt (including retries), with that attempt's exit code (128 + the signal when a signal ended the client, which is never retried). Runs after the wait() returns and before the retry decision, so a hook can take corrective action (e.g. clean stranded sandbox state) that might let the next retry succeed. Distinct from `build_end`, which fires once after the final attempt."),
     build_end = attr(list[typing.Callable[[TaskContext, int], None]], default = [], description = "Hooks called once after the Bazel invocation completes (after all retries), with the final exit code (128 + the signal when a signal ended the client; see `exit_code_of`)"),
 )
@@ -225,6 +226,19 @@ def may_retry(bazel_trait: BazelTrait, status) -> bool:
     if code == None or code == exit_codes.SUCCESS or code == exit_codes.INTERRUPTED:
         return False
     return bazel_trait.build_retry(code)
+
+def dispatch_profile_summary(ctx: TaskContext, bazel_trait: BazelTrait, build) -> None:
+    """Fire every `profile_summary` hook with the profile summary of `build`
+    (a `bazel.build.Build` or `bazel.run.Runs`, after its `wait()`): nothing
+    without hooks, or when the build has no summary (`build.profile()` is
+    None)."""
+    if not bazel_trait.profile_summary:
+        return
+    summary = build.profile()
+    if summary == None:
+        return
+    for handler in bazel_trait.profile_summary:
+        handler(ctx, summary)
 
 def dispatch_bazel_attempt_end(ctx: TaskContext, bazel_trait: BazelTrait, exit_code: int) -> None:
     """Fire every `bazel_attempt_end` hook with `exit_code`."""

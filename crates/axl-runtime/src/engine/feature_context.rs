@@ -208,7 +208,8 @@ fn feature_context_methods(builder: &mut MethodsBuilder) {
     /// Buffered spans/logs from earlier phases are replayed to them.
     /// `ctx.telemetry.build_events` and `ctx.telemetry.execution_log` set when
     /// a Bazel build's stream becomes telemetry: `"auto"` (default), `"always"`
-    /// or `"off"`.
+    /// or `"off"`; `ctx.telemetry.profile` when its profile summary does,
+    /// once read: `"auto"` (default) or `"off"`.
     #[starlark(attribute)]
     fn telemetry<'v>(this: Value<'v>) -> anyhow::Result<Value<'v>> {
         if let Some(c) = this.downcast_ref::<FeatureContext>() {

@@ -172,6 +172,7 @@ Which hooks fire where:
   build_start           ✓ ¹        ✓ ¹         ✓ ¹
   build_event           ✓          —           — ²
   exec_log_event        ✓          — ³         ✓
+  profile_summary       ✓          — ³         ✓
   bazel_attempt_end     ✓          ✓           ✓
   build_end             ✓ ⁴        ✓ ⁴         ✓ ⁵
 
@@ -181,7 +182,8 @@ Which hooks fire where:
   into a dispatch; the trait's own `build_event` hooks are not on it.
 ³ Deliberate: phase 2 is a cache lookup over phase 1's warm analysis, so its
   entries are duplicates of phase 1's plus `DeliveryHash` probes that stand for
-  no real work. It is the only unhooked spawn in the built-in tree that runs an
+  no real work, and its profile times that lookup rather than a build. It is
+  the only unhooked spawn in the built-in tree that runs an
   ordinary build — the rest execute nothing at all, denied by
   `--experimental_remote_require_cached` or prevented by `--noanalyze`. The
   reason is recorded with the structural test in
@@ -294,7 +296,7 @@ User-facing migration guide: https://aspect.build/docs/cli/migration/delivery
 load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/flags.axl", "arg_origin", "overlay_rc")
 load("@aspect//bazel/rc.axl", "flags_and_origins")
-load("@aspect//bazel.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of", "may_retry", "retry_attempts")
+load("@aspect//bazel.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "dispatch_profile_summary", "exit_code_of", "may_retry", "retry_attempts")
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
@@ -1006,6 +1008,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
             execution_log = phase1_execlog_sinks,
             announce_version = announce_version,
             announce_command = announce_command,
+            profile = bool(bazel_trait.profile_summary),
             *targets
         )
 
@@ -1044,6 +1047,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         summarize_bes_upload(ctx, build_events)
         data["sink_invocation_id"] = last_sink_invocation_id(build)
 
+        dispatch_profile_summary(ctx, bazel_trait, build)
         dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(status))
 
         if not may_retry(bazel_trait, status):
@@ -2219,6 +2223,7 @@ def _delivery_impl(ctx):
             stderr = ctx.std.fs.create(phase3_log_path),
             announce_version = announce_version,
             announce_command = announce_command,
+            profile = bool(bazel_trait.profile_summary),
         )
         release_build["runs"] = runs
 
@@ -2280,6 +2285,7 @@ def _delivery_impl(ctx):
                 if phase3_events.done:
                     bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
                     status = runs.wait()
+                    dispatch_profile_summary(ctx, bazel_trait, runs)
                     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(status))
 
                     # phase 1/2 skipped → phase 3 is the only build; else the

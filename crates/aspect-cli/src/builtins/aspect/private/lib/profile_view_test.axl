@@ -1,0 +1,140 @@
+"""Unit tests for profile_view.axl, how a profile summary reads as text, and
+for the ProfileInsights feature's label flag. The recap and the check view
+are read from real summaries, `crates/bazel/src/profile/testdata`'s.
+
+Run with:
+  aspect dev test-profile-view
+"""
+
+load("@aspect//feature/profile_insights.axl", "comparison_line", "label_flags")
+load("./profile_view.axl", "check_view", "duration", "history_line", "recap_line")
+
+def _eq(label, got, want):
+    if got != want:
+        fail("%s: got %r, want %r" % (label, got, want))
+
+# The silo build's summary, as `to_dict()` gives it, cut to what the line reads.
+_SILO = {
+    "actions": 30403,
+    "wall_ms": 872919,
+    "critical_path": {"ms": 451708, "steps": []},
+    "parallelism": {"mean_actions": 10.251, "capacity": 16},
+    "gc": {"major_count": 1, "major_ms": 540, "minor_count": 294, "minor_ms": 3962},
+    "repositories": {"fetched": 3460, "ms": 48171, "wall_ms": 14685},
+}
+
+def _test_history_line(_ctx):
+    _eq(
+        "every part",
+        history_line(_SILO),
+        "profile: critical path 7m31s (52%) · 10.3/16 jobs · major GC 540ms · 3,460 repos fetched (14.6s)",
+    )
+    _eq("no wall time: no share", history_line({"critical_path": {"ms": 900}}), "profile: critical path 900ms")
+    _eq("no major GC, one repository", history_line({
+        "gc": {"major_count": 0, "major_ms": 0},
+        "repositories": {"fetched": 1, "wall_ms": 2000},
+    }), "profile: 1 repo fetched (2.0s)")
+    _eq("a summary with nothing to say", history_line({"wall_ms": 5, "repositories": None}), None)
+    _eq("no summary", history_line(None), None)
+
+_FIXTURES = "crates/bazel/src/profile/testdata/"
+
+def _fixture(ctx, name: str) -> dict:
+    """The summary of the fixture profile `name`, as the history keeps it."""
+    return json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _FIXTURES + name + ".summary.json"))
+
+def _test_duration(_ctx):
+    _eq("under a second", duration(850), "850ms")
+    _eq("under a minute", duration(12345), "12.3s")
+    _eq("under an hour", duration(272000), "4m32s")
+    _eq("past an hour", duration(5880000), "1h38m")
+    _eq("past an hour, few minutes", duration(3725000), "1h02m")
+
+def _test_recap_line(ctx):
+    _eq("a local build", recap_line(_fixture(ctx, "bazel_9_3_labels")), "Critical path 3.9s of 11.0s (36%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time")
+    _eq("Bazel 7", recap_line(_fixture(ctx, "bazel_7_7_nolabels")), "Critical path 3.6s of 7.3s (49%) · 2.5 of 4 jobs busy · sandbox overhead 1% of process time")
+    _eq("from a disk cache: no counter, no sandbox", recap_line(_fixture(ctx, "bazel_8_9_disk_cache")), "Critical path 21ms of 180ms (12%)")
+    _eq("the silo build", recap_line(dict(_SILO, sandbox = {"overhead_ratio": 0.469})), "Critical path 7m31s of 14m32s (52%) · 10.3 of 16 jobs busy · sandbox overhead 47% of process time")
+    _eq("no critical path: the rest capitalized", recap_line({"actions": 9, "parallelism": {"mean_actions": 4.9, "capacity": 10}}), "4.9 of 10 jobs busy")
+    _eq("no action ran: no jobs clause, then no line", recap_line({"actions": None, "parallelism": {"mean_actions": 0.0, "capacity": 16}}), None)
+    _eq("none on average: no jobs clause", recap_line({"actions": 3, "wall_ms": 2000, "critical_path": {"ms": 100}, "parallelism": {"mean_actions": 0.02, "capacity": 16}}), "Critical path 100ms of 2.0s (5%)")
+    _eq("nothing to say", recap_line({"wall_ms": 5}), None)
+    _eq("sandbox overhead under half a percent: left out", recap_line({"actions": 3, "parallelism": {"mean_actions": 2.0, "capacity": 4}, "sandbox": {"overhead_ratio": 0.004}}), "2.0 of 4 jobs busy")
+    _eq("no summary", recap_line(None), None)
+
+def _test_check_view(ctx):
+    view = check_view(_fixture(ctx, "bazel_9_3_labels"), limit = 2)
+    _eq("its title", view["title"], "Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy")
+    _eq("the longest steps, numbered by their place in the chain", [(r["n"], r["mnemonic"], r["target"], r["time"]) for r in view["steps"]], [(3, "FakeLink", "//:link_0", "395ms"), (9, "FakeLink", "//:link_6", "374ms")])
+    _eq("the rest counted", view["more"], 10)
+    _eq("the phases", view["phases"], "launch 703ms · init 1.7s · target patterns 274ms · analyze + build 8.3s · finish 12ms")
+    _eq("where action time went", view["action_time"], "local 19.1s, sandbox setup 163ms, sandbox delete 50ms, sandbox copy 26ms")
+    unlabelled = check_view(_fixture(ctx, "bazel_9_3_nolabels"), limit = 1)
+    _eq("no label: Bazel's description", unlabelled["steps"][0]["target"].startswith("FakeLink //:link_"), True)
+    odd = check_view({"critical_path": {"ms": 5, "steps": [{"ms": 5, "description": "Compiling a|b `c`", "mnemonic": "X"}]}})
+    _eq("a cell keeps no pipe or backtick", odd["steps"][0]["target"], "Compiling a\\|b 'c'")
+    _eq("no critical path nor counter: none", check_view({"wall_ms": 5, "phases": []}), None)
+
+def _history(current: dict, earlier: list):
+    """A stand-in for `ctx.std.history` while the run `current` goes, with
+    `earlier` the runs its list gives."""
+    return struct(
+        entry = lambda: current["dir"],
+        get = lambda _id: current,
+        list = lambda **_kw: [current] + earlier,
+    )
+
+def _test_comparison_line(_ctx):
+    def run(dir, commit = None, wall_ms = 1000):
+        record = {
+            "dir": dir,
+            "workspace": "/ws",
+            "task": {"id": dir.rpartition("/")[2] + "-0000-uuid", "kind": "build"},
+            "bazel": [{"command": "build", "patterns": ["//..."], "exit_code": 0, "profile": {"wall_ms": wall_ms, "has_labels": True}}],
+        }
+        if commit:
+            record["git"] = {"commit": commit, "branch": "main"}
+        return record
+
+    before = run("/h/a0b1c2d3", commit = "53a53c8aaaa", wall_ms = 1390)
+    _eq("this run's record without git: the baseline by its commit", comparison_line(_history(run("/h/ffff0000"), [before])), "390ms faster than 53a53c8 (same command, main)")
+    _eq("the same commit: the baseline by its run", comparison_line(_history(run("/h/ffff0000", commit = "53a53c8aaaa"), [before])), "390ms faster than run a0b1c2d3 (same command, main)")
+    _eq("another commit: by its commit", comparison_line(_history(run("/h/ffff0000", commit = "9999999bbbb"), [before])), "390ms faster than 53a53c8 (same command, main)")
+    _eq("no change: capitalized", comparison_line(_history(run("/h/ffff0000", wall_ms = 1390), [before])), "As fast as 53a53c8 (same command, main)")
+    failed = run("/h/ffff0000")
+    failed["bazel"][0]["exit_code"] = 1
+    _eq("a build that failed: none", comparison_line(_history(failed, [before])), None)
+
+def _test_label_flags(ctx):
+    def flags(*given):
+        rc = ctx.bazel.parse_rc(startup_flags = ["--ignore_all_rc_files"], flags = list(given))
+        return (label_flags(rc, "build"), label_flags(rc, "test"), label_flags(rc, "query"))
+
+    added = ["--experimental_profile_include_target_label"]
+    _eq("unset: added to build and test", flags(), (added, added, []))
+    _eq("set on: left to the user", flags("--experimental_profile_include_target_label"), ([], [], []))
+    _eq("set off: left to the user", flags("--noexperimental_profile_include_target_label"), ([], [], []))
+    _eq("set false: left to the user", flags("--experimental_profile_include_target_label=false"), ([], [], []))
+
+_UNIT_TESTS = [
+    _test_check_view,
+    _test_comparison_line,
+    _test_duration,
+    _test_history_line,
+    _test_recap_line,
+    _test_label_flags,
+]
+
+def _impl(ctx):
+    for t in _UNIT_TESTS:
+        t(ctx)
+    print("profile_view_test.axl: OK (%d tests)" % len(_UNIT_TESTS))
+    return 0
+
+profile_view_tests = task(
+    summary = "Run the profile summary text and ProfileInsights unit tests.",
+    kind = "test-profile-view",
+    group = ["dev"],
+    implementation = _impl,
+    args = {},
+)

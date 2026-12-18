@@ -33,6 +33,7 @@ rust_library(
         "@crates//anyhow",
         "@crates//chrono",
         "@crates//fibre",
+        "@crates//flate2",
         "@crates//futures",
         "@crates//http",
         "@crates//indexmap",
@@ -62,6 +63,13 @@ rust_library(
         ":macos": ["@crates//proc_pidinfo"],
         ":linux": ["@crates//procfs"],
     }),
+)
+
+# The golden profiles, for the CLI's integration tests to have basil write.
+filegroup(
+    name = "profile_fixtures",
+    srcs = glob(["src/profile/testdata/*.profile.gz"]),
+    visibility = ["//crates/aspect-cli:__pkg__"],
 )
 
 rust_test(

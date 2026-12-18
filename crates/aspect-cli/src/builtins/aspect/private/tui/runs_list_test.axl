@@ -977,7 +977,7 @@ def _test_files(ctx):
     going = dict(files, search = new_search())
     show_run(going, running)
     going["panes"] = True
-    going["critical"] = "1.04s"
+    going["profile"] = {"critical_path": {"ms": 1040, "steps": []}}
     going_screen = _visible(render(going, 160, 40))
     _eq("and no critical path yet", "Critical path" in going_screen, False)
     _eq("its Results and timings both say it is still running, no counts or profile yet", (going_screen.count("Still running (as of ") >= 2, "0 analyzed" in going_screen, "Bazel's profile" in going_screen), (True, False, False))
@@ -1762,7 +1762,7 @@ def _test_run_view_from_the_bridge(ctx):
 
     # A finished build that ran nothing: its pane says so in words that fit,
     # under the finished title.
-    cached = _screen(ctx, ["x"], building = False, ended = True, task = "build", task_kind = "build", panes = True, critical = "", slowest = {})
+    cached = _screen(ctx, ["x"], building = False, ended = True, task = "build", task_kind = "build", panes = True, slowest = {})
     cached["counts"]["configured"] = 1
     cached["inv"] = {"build_finished": struct(exit_code = struct(name = "SUCCESS", code = 0)), "build_metrics": struct(action_summary = struct(actions_executed = 0, runner_count = [], action_cache_statistics = struct(hits = 5, misses = 0, miss_details = [])))}
     fold_build(cached, 0)

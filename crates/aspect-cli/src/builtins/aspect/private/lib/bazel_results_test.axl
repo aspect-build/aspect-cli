@@ -10,7 +10,8 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("@std//hash.axl", "sha256")
+load("./bazel_results.axl", "BAZEL_TARGETS_TEMPLATE", "DETAILS_TEMPLATE", "FIX_COMMANDS_BLOCK", "MAX_TEST_TARGETS", "REPRO_COMMANDS_BLOCK", "RESULTS_KINDS", "SHARED_DETAILS_BODY_TEMPLATE", "SNIPPET_MACRO", "STATUS_ICONS", "STATUS_LABELS", "SUMMARY_TEMPLATE", "TIPS_BLOCK", "TITLE_TEMPLATE", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "renders_profile", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -2516,6 +2517,97 @@ def _test_default_preset_renders_operator_configured_rows(ctx):
     _eq("pinned key rendered", "**BRANCH:**" in summary, True)
     _eq("empty pinned value skipped", "`` " not in summary, True)
 
+# A real profile's summary, Bazel 9.3.3 building the profile fixture
+# workspace (crates/bazel/src/profile/testdata).
+_PROFILE_FIXTURE = "crates/bazel/src/profile/testdata/bazel_9_3_labels.summary.json"
+
+def _test_presets_render_the_profile_collapsed(ctx):
+    """With either built-in preset, a build's check ends its summary with its
+    profile as a collapsed section: its critical path and jobs busy as the
+    section's summary, the longest steps numbered by their place in the
+    chain, the rest counted, then its phases and where action time went; a
+    build with no profile has none."""
+    profile = json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _PROFILE_FIXTURE))
+    for preset in ["full", "default"]:
+        t = resolve_templates(None, "test", base = template_presets.templates(preset), renderer_kind = "bazel_results")
+        data = _make_results_passed()
+        data["bazel"]["profile"] = profile
+        out = render_check_output(ctx, data, "passed", _render_ctx(), _links(), templates = t)
+        text = out["summary"]
+        _eq(preset + ": not in the details", "⏱ Critical path" in out["text"], False)
+        at = text.find("<details><summary>⏱ Critical path")
+        _eq(preset + ": the section", text[at:text.find("</details>", at) + len("</details>")], """<details><summary>⏱ Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy</summary>
+
+| Step | Mnemonic | Target | Time |
+|---|---|---|---|
+| 3 | FakeLink | `//:link_0` | 395ms |
+| 9 | FakeLink | `//:link_6` | 374ms |
+| 8 | FakeLink | `//:link_5` | 363ms |
+| 10 | FakeLink | `//:link_7` | 362ms |
+| 5 | FakeLink | `//:link_2` | 360ms |
+| 7 | FakeLink | `//:link_4` | 360ms |
+| 6 | FakeLink | `//:link_3` | 359ms |
+| 4 | FakeLink | `//:link_1` | 352ms |
+| 12 | FakeLink | `//:link_9` | 342ms |
+| 11 | FakeLink | `//:link_8` | 341ms |
+
+… 2 more steps on the critical path
+
+Phases: launch 703ms · init 1.7s · target patterns 274ms · analyze + build 8.3s · finish 12ms · Action time: local 19.1s, sandbox setup 163ms, sandbox delete 50ms, sandbox copy 26ms
+</details>""")
+        _eq(preset + ": the section ends the summary", text.endswith("</details>\n"), True)
+        none = render_check_output(ctx, _make_results_passed(), "passed", _render_ctx(), _links(), templates = t)
+        _eq(preset + ": none without a profile", "⏱ Critical path" in none["summary"] + none["text"], False)
+
+def _test_a_configs_own_templates_place_the_profile_themselves(ctx):
+    """The profile section is appended only under a preset's own summary:
+    not under a config's own summary template, and not where a config's own
+    details template already shows the profile."""
+    profile = json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _PROFILE_FIXTURE))
+    data = _make_results_passed()
+    data["bazel"]["profile"] = profile
+    base = template_presets.templates("default")
+
+    def render(layer):
+        t = resolve_templates(layer, "test", base = base, renderer_kind = "bazel_results")
+        out = render_check_output(ctx, data, "passed", _render_ctx(), _links(), templates = t)
+        return out["summary"] + "\n" + out["text"]
+
+    title = "⏱ Critical path 3.9s of 11.0s · 2.5 of 4 jobs busy"
+    _eq("a preset's summary: once", render({}).count(title), 1)
+    _eq("a config's own summary: none appended", render({"summary": "custom summary"}).count(title), 0)
+    shown = render({"bazel_results": {"details": "{% if profile %}⏱ {{ profile.title }}{% endif %}"}})
+    _eq("a config's own details showing it: once", shown.count(title), 1)
+    steps = render({"bazel_results": {"details": "{% for s in profile.steps %}{{ s.target }}{% endfor %}"}})
+    _eq("a config's own details using profile without its title: none appended", title in steps, False)
+    _eq("a template naming no profile", [renders_profile(t) for t in ["{{ profiles }}", "--profile=x", "{{ x.profile }}", "{{profile}}", "{% if profile.steps %}"]], [False, False, False, True, True])
+
+# The SHA-256 of every preset string and public fragment, as on main. Live
+# configs `.replace()` fragments of them behind load-time `fail()` guards,
+# so a changed byte is a config-load failure for them: change one only on
+# purpose, and this with it.
+_FROZEN_TEMPLATES_SHA256 = "d15168763885c614f117cdf76328fe72a4babba9272ac80357af13d4be11dd4a"
+
+def _test_preset_strings_are_frozen(_ctx):
+    """No byte of a preset's strings, nor of the fragments and aliases live
+    configs `.replace()`, changes unnoticed."""
+    h = sha256()
+    for name, value in [
+        ("full", json.encode(template_presets.templates("full"))),
+        ("default", json.encode(template_presets.templates("default"))),
+        ("TITLE_TEMPLATE", TITLE_TEMPLATE),
+        ("SUMMARY_TEMPLATE", SUMMARY_TEMPLATE),
+        ("DETAILS_TEMPLATE", DETAILS_TEMPLATE),
+        ("BAZEL_TARGETS_TEMPLATE", BAZEL_TARGETS_TEMPLATE),
+        ("FIX_COMMANDS_BLOCK", FIX_COMMANDS_BLOCK),
+        ("REPRO_COMMANDS_BLOCK", REPRO_COMMANDS_BLOCK),
+        ("SHARED_DETAILS_BODY_TEMPLATE", SHARED_DETAILS_BODY_TEMPLATE),
+        ("SNIPPET_MACRO", SNIPPET_MACRO),
+        ("TIPS_BLOCK", TIPS_BLOCK),
+    ]:
+        h.update(name + "\n" + value + "\n")
+    _eq("the preset strings' hash", h.hexdigest(), _FROZEN_TEMPLATES_SHA256)
+
 def _test_check_runs_and_the_report_hide_secrets(ctx):
     """A check run, a Buildkite annotation and the uploaded report show no
     secret: not a flag's (`_make_results_passed`'s command line holds a
@@ -2700,6 +2792,9 @@ _UNIT_TESTS = [
     _test_overflow_note_agrees_its_noun_with_the_hidden_count,
     _test_overflow_note_formats_large_counts,
     _test_default_preset_renders_operator_configured_rows,
+    _test_presets_render_the_profile_collapsed,
+    _test_preset_strings_are_frozen,
+    _test_a_configs_own_templates_place_the_profile_themselves,
 ]
 
 def _unit_test_impl(ctx):

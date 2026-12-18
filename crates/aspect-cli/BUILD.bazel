@@ -666,6 +666,27 @@ rust_test(
     ],
 )
 
+# A build's profile summary against basil writing a golden profile.
+rust_test(
+    name = "profile_summary_test",
+    size = "medium",
+    srcs = ["tests/profile_summary.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    compile_data = ["//crates/bazel:profile_fixtures"],
+    crate_root = "tests/profile_summary.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
+        "@crates//tempfile",
+    ],
+)
+
 # Drives the `build` task's console processing against basil: the `Console`
 # feature's default stages, the `output_event` hooks' `pump` / `close`, the
 # console drain on cancel, and file URLs on the macOS Terminal's pty.

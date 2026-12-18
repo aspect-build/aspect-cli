@@ -10,6 +10,7 @@ took is history_query.axl's.
 load("@std//theme.axl", "theme")
 load("@std//time.axl", "local_offset_s")
 load("./history_query.axl", "history_query")
+load("./profile_view.axl", profile_history_line = "history_line")
 load("./term_text.axl", "term_text")
 load("./text.axl", "display_width", "printable")
 
@@ -274,7 +275,7 @@ def _label(text: str, width: int) -> str:
     """`text` padded to `width` columns, a space after it at least."""
     return text + " " * max(1, width - len(text))
 
-def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None) -> list:
+def show_lines(record, offset: int | None = None, indexed = None, builds_kept: int | None = None, compared = None) -> list:
     """One run, whole, from its row (`history_query.row`) and its builds'
     record, its times local (`when`, `offset` as there), its builds' counts
     in all where it ran more than one, each line safe to draw
@@ -289,11 +290,14 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
     kept. Each build is shown by its number (`build_number`), the builds
     the task dropped, keeping only its newest `builds_kept` (its record's
     `dropped`), as one line before them (`dropped_line`); the builds' text
-    lines up after the widest number. A run that found no tests
-    (`history_query.found_no_tests`), which its outcome says
-    (`no tests · exit 4`), leaves its conclusion, which says it again, off
-    its Started line; each build reads its exit as the outcome does
-    (`history_query.bazel_exit_text`)."""
+    lines up after the widest number, each with what its profile said under
+    it (`profile_view.history_line`) when the record keeps that, and how it
+    compared with another run's where `compared` (given a build, a line or
+    None) says (`compared: 1m12s slower than ...`, `not compared: ...`). A
+    run that found no tests (`history_query.found_no_tests`), which its
+    outcome says (`no tests · exit 4`), leaves its conclusion, which says it
+    again, off its Started line; each build reads its exit as the outcome
+    does (`history_query.bazel_exit_text`)."""
     r = history_query.row(record, 0)
     lines = [
         "Task      %s (%s)" % (r["task"], r["name"]),
@@ -346,6 +350,12 @@ def show_lines(record, offset: int | None = None, indexed = None, builds_kept: i
         else:
             head += " · not waited for"
         lines.append(_label("Bazel %d" % build_number(build, n), width) + head)
+        profile = profile_history_line(build.get("profile"))
+        if profile:
+            lines.append(indent + profile)
+        against = compared(build) if compared != None else None
+        if against:
+            lines.append(indent + against)
         summary = build.get("summary")
         if not summary:
             continue

@@ -42,6 +42,16 @@ jobs:
       - uses: actions/checkout@v6
       - name: tools/bazel wrapper tests
         run: ./tools/wrapper-test.sh
+  # Real Bazel, through the runner's bazelisk: the CLI's default
+  # `--experimental_profile_include_target_label` never discards the analysis
+  # cache, on each release the profile summary is tested against.
+  profile-label-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: tools/profile-label-e2e.sh
+        run: ./tools/profile-label-e2e.sh
   pre-build:
     runs-on: ubuntu-latest
     # A cold Rust/LLVM build plus remote-cache downloads can exceed 30 minutes.

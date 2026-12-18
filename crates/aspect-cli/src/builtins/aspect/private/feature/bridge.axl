@@ -64,6 +64,10 @@ The feature sends:
 - `tips`, with `tips`: the task's tips as they stand
   (`SURFACE_TUI`'s), when they change.
 
+The `ProfileInsights` feature sends `profile`, with `profile`: an attempt's
+profile summary (`bazel.profile.Summary.to_dict()`), once its client exited,
+after its `end` and before its `attempt_end`, for the Metrics tab.
+
 The runtime itself sends `task`, with `id`, the run's task ID, as the
 task starts, before any pre-task or idle hook runs (its `ms` the start
 the run's times count from), then `echo`, with `cwd`, `argv` and

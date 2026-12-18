@@ -53,7 +53,7 @@ load("@aspect//bazel/console.axl", "bazel_console")
 load("@aspect//bazel/exec_log.axl", "bazel_exec_log")
 load("@aspect//bazel/flags.axl", "bazel_flags")
 load("@aspect//bazel/rc.axl", "bazel_rc", "flags_and_origins")
-load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "exit_code_of", "may_retry", "retry_attempts")
+load("@aspect//bazel/trait.axl", "BAZEL_RETRY_ATTEMPTS_DESCRIPTION", "BazelTrait", "DEFAULT_BAZEL_RETRY_ATTEMPTS", "dispatch_profile_summary", "exit_code_of", "may_retry", "retry_attempts")
 load("../private/lib/text.axl", "join_url")
 
 # Raised by a spawn that failed because the task was cancelled while Bazel
@@ -355,6 +355,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 output = inv.output_processor,
                 flags = inv.rc_flags + call_flags,
                 flag_origins = inv.rc_flag_origins + call_flag_origins,
+                profile = bool(inv.trait.profile_summary),
                 *inv.patterns
             )
         else:
@@ -369,6 +370,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
                 flags = inv.rc_flags + call_flags,
                 flag_origins = inv.rc_flag_origins + call_flag_origins,
                 aspects = aspects,
+                profile = bool(inv.trait.profile_summary),
                 *inv.patterns
             )
 
@@ -418,7 +420,8 @@ def _do_wait(inv: _Invocation, handle, xl: struct, console: bool, index: int):
     the attempt (whose `output_end` hooks emit the console's tips), flush BES
     sinks (rebinding a still-Live gRPC sink on the next spawn errors; wait()
     resets it to Idle), announce and link the page of each run Bazel retried
-    within the attempt, then fire `bazel_attempt_end` before the retry decision.
+    within the attempt, then fire the `profile_summary` hooks with the attempt's
+    profile and `bazel_attempt_end`, both before the retry decision.
 
     Both drains precede the wait, and that order is load-bearing: a bound
     `exec_log_event` handle is a subscriber the log reader blocks for, and
@@ -443,6 +446,7 @@ def _do_wait(inv: _Invocation, handle, xl: struct, console: bool, index: int):
                 _results_label(index, retry + 1),
                 join_url(inv.results_url, invocation_id),
             )
+    dispatch_profile_summary(inv.ctx, inv.trait, handle)
     for handler in inv.trait.bazel_attempt_end:
         handler(inv.ctx, exit_code_of(status))
     return status

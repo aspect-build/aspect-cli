@@ -27,6 +27,7 @@ load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
 load("../lib/option_origins.axl", "option_origins")
+load("../lib/profile_view.axl", "profile_view")
 load("../lib/results_pages.axl", "ASPECT_PAGE", "BES_PAGE")
 load("../lib/shell.axl", "shell_quote")
 load("../lib/term_text.axl", "term_text")
@@ -1082,7 +1083,7 @@ def _goldens(ctx, view_state, act, update):
     on_key(viewed, "enter", 10)
     analysing = _screen(ctx, log, progress = ["Analyzing: 8000 targets (1 packages loaded, 3879 targets configured)", "[3,830 / 8,563] 16 actions, 15 running", "    Compiling src/a.cc; 3s", "    Linking //app:bin; 1s"], now_ms = 12000)
     analysing["counts"].update(spawns = 1300, spawn_hits = 1100, configured = 3)
-    finished = _screen(ctx, log + ["INFO: Build completed successfully, 8563 total actions"], ended = True, succeeded = True, building = False, critical = "Linking //app:bin 4.1s", done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED})
+    finished = _screen(ctx, log + ["INFO: Build completed successfully, 8563 total actions"], ended = True, succeeded = True, building = False, done_total = (8563, 8563, False), inv = {"build_finished": _SUCCESS, "build_metrics": _REUSED})
     finished["counts"].update(configured = 3, built = 3, test_runs = 15, test_cached = 9, tests_cached = 9, tests_passed = 15)
     fold_build(finished, 9000)
 
@@ -1298,6 +1299,65 @@ def _pane_and_stop(ctx):
     stopped["prompt"] = {"stopped_ms": int(monotonic() * 1000)}
     tui_app.testonly_alt_key(stopped, "ctrl-c", 10, None)
     _eq("Ctrl+C just after a stop: nothing", (stopped["mode"], tui_runs.screen_name(stopped)), ("run", "run_view"))
+
+# A real profile's summary, Bazel 9.3.3 building the profile fixture
+# workspace (crates/bazel/src/profile/testdata).
+_PROFILE_FIXTURE = "crates/bazel/src/profile/testdata/bazel_9_3_labels.summary.json"
+
+def _profile_metrics(ctx):
+    """Metrics from a build's profile summary: its critical path in Time,
+    then its phases, steps, jobs and where time went; Bazel's
+    `TimingMetrics` length without one; the profile a bridge message
+    carries, after the build folded, kept with its row."""
+    profile = json.decode(ctx.std.fs.read_to_string(ctx.std.env.aspect_root_dir() + "/" + _PROFILE_FIXTURE))
+    done = _screen(ctx, [], ended = True, building = False, profile = profile)
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(done)]
+    at = lines.index("Phases")
+    lines = lines[:lines.index("Slowest") - 1]
+    _eq("the critical path in Time", [l for l in lines if l.startswith("critical path")], ["critical path 3.9s · 51% of execution"])
+    _eq("the profile's sections", lines[at:], [
+        "Phases",
+        "launch 703ms █",
+        "init 1.7s ██",
+        "target patterns 274ms █",
+        "analyze + build 8.3s █████████",
+        "finish 12ms █",
+        "",
+        "Critical path (12 steps)",
+        "████████████ 395ms FakeLink //:link_0",
+        "███████████ 374ms FakeLink //:link_6",
+        "███████████ 363ms FakeLink //:link_5",
+        "███████████ 362ms FakeLink //:link_7",
+        "███████████ 360ms FakeLink //:link_2",
+        "███████████ 360ms FakeLink //:link_4",
+        "███████████ 359ms FakeLink //:link_3",
+        "███████████ 352ms FakeLink //:link_1",
+        "██████████ 342ms FakeLink //:link_9",
+        "██████████ 341ms FakeLink //:link_8",
+        "… 2 more",
+        "",
+        "Parallelism",
+        "jobs 2.5 of 4 jobs busy " + profile_view.sparkline(profile),
+        "",
+        "Where time went",
+        "actions local 19.1s · sandbox setup 163ms · sandbox delete 50ms · sandbox copy 26ms",
+        "garbage collection 7 minor (20ms)",
+    ])
+
+    narrow = [_visible(l) for l in metrics_lines(done, 60) if "jobs busy" in _visible(l)]
+    _eq("the sparkline fits the tab", [text_width(l) <= 60 for l in narrow], [True])
+    _eq("in fewer cells", len(narrow[0].split("busy  ")[1]) < 60, True)
+
+    no_profile = _screen(ctx, [], ended = True, building = False, inv = {"build_metrics": struct(timing_metrics = struct(critical_path_time = struct(seconds = 2, nanos = 500000000)))})
+    lines = [" ".join(_visible(l).split()) for l in metrics_lines(no_profile)]
+    _eq("Bazel's own length without a profile", ([l for l in lines if l.startswith("critical path")], "Phases" in lines), (["critical path 2.5s"], False))
+
+    run = _screen(ctx, [], building = True)
+    end_build(run, 1000)
+    take_message(run, {}, {"t": "profile", "profile": profile}, 1000)
+    _eq("a profile after the build's end kept with its row", (run["builds"][-1]["snapshot"]["profile"] == profile, run["profile"] == profile), (True, True))
+    take_message(run, {}, {"t": "profile", "profile": "not a summary"}, 1000)
+    _eq("a profile not a dict left out", run["profile"] == profile, True)
 
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.
@@ -2711,7 +2771,9 @@ def _impl(ctx: TaskContext) -> int:
     add_lines(timed, ["INFO: Elapsed time: 12.0s, Critical Path: 9.2s"])
     _eq("the slowest, not the critical path", slowest_rows(timed), ["Compiling a.cc; 9s", "Linking b; 1s"])
     done = dict(timed, ended = True, task = "build", phase = "", start_ms = 0, now_ms = 0, progress = [], pages = [])
-    _eq("the critical path in Metrics alone, not Results", ("Critical path" in _visible(render(done, 120, 30)), "critical path 9.2s" in " ".join([" ".join(_visible(l).split()) for l in metrics_lines(done)])), (False, True))
+    _eq("Bazel's console line names no critical path", "critical path" in " ".join([_visible(l) for l in metrics_lines(done)]), False)
+    done["profile"] = {"critical_path": {"ms": 9200, "share_of_execution": 0.8, "steps": []}}
+    _eq("the critical path in Metrics alone, not Results", ("Critical path" in _visible(render(done, 120, 30)), "critical path 9.2s · 80% of execution" in " ".join([" ".join(_visible(l).split()) for l in metrics_lines(done)])), (False, True))
     timed.update(ended = True, progress = [])
     _eq("shown once the build is done", "Slowest" in _visible(render(timed, 100, 30)), True)
     for i in range(8):
@@ -3057,10 +3119,10 @@ def _impl(ctx: TaskContext) -> int:
         ("a failed build", dict(building = False, inv = {"build_finished": failure, "build_metrics": _metrics(1, 1)}), []),
     ]
     for what, kw, want in cases:
-        _eq("slowest: " + what, [_visible(r) for r in slowest_rows(_screen(ctx, [], critical = "a.cc 1s", **kw))], want)
+        _eq("slowest: " + what, [_visible(r) for r in slowest_rows(_screen(ctx, [], **kw))], want)
 
     # Drawn in the finished pane, the row is as wide as the others.
-    cached_screen = _screen(ctx, [], critical = "a.cc 1s", ended = True, building = False, inv = {"build_finished": success, "build_metrics": cached5})
+    cached_screen = _screen(ctx, [], ended = True, building = False, inv = {"build_finished": success, "build_metrics": cached5})
     end_build(cached_screen, 1000)
     framed = [r for r in render(cached_screen, 100, 30).split("\n") if "nothing ran" in _visible(r)]
     _eq("the nothing-ran row's width", [text_width(_visible(r).rstrip("\r")) for r in framed], [100])
@@ -3986,6 +4048,7 @@ def _impl(ctx: TaskContext) -> int:
     _pane_and_stop(ctx)
     _details(ctx)
     _run_layers(ctx)
+    _profile_metrics(ctx)
     _eq("no key row twice", [r for i, r in enumerate(listed_keys) if r in listed_keys[:i]], [])
     print("render_test.axl: OK")
     return 0
