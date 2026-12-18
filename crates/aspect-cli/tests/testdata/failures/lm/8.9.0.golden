@@ -17,4 +17,4 @@ exit 1
 target_failures: {"cause":"pattern","label":"","patterns":["//lm:all"],"location":"","message":"while parsing '//lm:all': error loading package 'lm': cannot load '//lm:nope.bzl': no such file","root_causes":[],"failure_code":""}
 target_failures: {"cause":"analysis","label":"//lm:x","patterns":[],"location":"","message":"error loading package 'lm': cannot load '//lm:nope.bzl': no such file","root_causes":[],"failure_code":""}
 blocked_targets: {"label":"//q:on_lm","blocked_by":["//lm:x"]}
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

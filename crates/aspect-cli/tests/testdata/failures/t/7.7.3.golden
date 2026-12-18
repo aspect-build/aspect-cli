@@ -21,4 +21,4 @@ exit 3
 ✗ //t:fail  test · failed 1 of 1 attempt · 0.6s
   │ FAIL: always broken
 --- Report
-bazel_failure: {"finished":true,"exit_code":"TESTS_FAILED","failure_code":"","message":""}
+bazel_failure: {"exit_code":3,"finished":true,"exit_code_name":"TESTS_FAILED","failure_code":"","message":"","last_lines":[]}

@@ -5,5 +5,5 @@ ERROR: --nosuch_flag_here :: Unrecognized option: --nosuch_flag_here
 --- Failures tab
 ! --nosuch_flag_here :: Unrecognized option: --nosuch_flag_here
 --- Report
-other_errors: ["--nosuch_flag_here :: Unrecognized option: --nosuch_flag_here"]
-bazel_failure: {"finished":false,"exit_code":"","failure_code":"","message":""}
+other_errors: "--nosuch_flag_here :: Unrecognized option: --nosuch_flag_here"
+bazel_failure: {"exit_code":2,"finished":false,"exit_code_name":"","failure_code":"","message":"","last_lines":[]}

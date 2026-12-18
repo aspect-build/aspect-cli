@@ -103,7 +103,7 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
     tab = dict(state, log_path = console, bazel_exit = code, focus = "console", selected = 0, expand_failures = True, excerpts = {}, ties_cache = None, entries_cache = None)
     rows = [_plain(ansi, r).rstrip() for r in failure_rows(tab, 400, 120)]
     out += rows
-    report = report_failures(dict(state, bazel_exit = code))
+    report = report_failures(dict(state, bazel_exit = code, log_path = console))
     lines = ["%s: %s" % (part, json.encode(item)) for part in ("target_failures", "blocked_targets", "other_errors") for item in report[part]]
     if report["bazel_failure"] != None:
         lines.append("bazel_failure: " + json.encode(report["bazel_failure"]))

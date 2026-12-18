@@ -323,10 +323,21 @@ def _test_report_failures(ctx):
         ("pattern", "", ["//p:all", "//q/..."], "no such package 'p'", ""),
         ("unknown", "//a:bare", [], "", ""),
     ])
-    _eq("Bazel's own failure", report["bazel_failure"], {"finished": True, "exit_code": "BUILD_FAILURE", "failure_code": "NOT_ALL_TARGETS_ANALYZED", "message": "build failed"})
+    _eq("Bazel's own failure", report["bazel_failure"], {"exit_code": 1, "finished": True, "exit_code_name": "BUILD_FAILURE", "failure_code": "NOT_ALL_TARGETS_ANALYZED", "message": "build failed", "last_lines": []})
     passed = _event("build_finished", struct(), struct(exit_code = struct(name = "SUCCESS", code = 0)))
-    _eq("none for a build that passed", failures.report_failures(_ended(ctx, [passed], ""))["bazel_failure"], None)
-    _eq("unfinished without BuildFinished", failures.report_failures(_ended(ctx, [bare], ""))["bazel_failure"], {"finished": False, "exit_code": "", "failure_code": "", "message": ""})
+    _eq("none for a build that passed", failures.report_failures(dict(_ended(ctx, [passed], ""), bazel_exit = 0))["bazel_failure"], None)
+
+    # A crashed server: no `BuildFinished`, and the summary's one entry is
+    # Bazel's exit code with its raw log's last words.
+    crashed = dict(_ended(ctx, [], "", logs = {"/log": "FATAL: bazel crashed due to an internal error\nServer terminated abruptly (error code: 14)\n"}), bazel_exit = 37, log_path = "/log")
+    _eq("a crash says what Bazel's log says", failures.report_failures(crashed)["bazel_failure"], {"exit_code": 37, "finished": False, "exit_code_name": "", "failure_code": "", "message": "", "last_lines": ["FATAL: bazel crashed due to an internal error", "Server terminated abruptly (error code: 14)"]})
+
+    # A target that is its own root cause (its package has an error) says
+    # so as its root cause, not in words of the summary's.
+    own = _event("target_configured", struct(label = "//a:own"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:own"))], aborted = True)
+    unloaded = _event("unconfigured_label", struct(label = "//a:own"), struct(), aborted = True)
+    got = failures.report_failures(dict(_ended(ctx, [own, unloaded], ""), bazel_exit = 1))["target_failures"]
+    _eq("its own root cause", [(f["label"], f["message"], f["root_causes"]) for f in got], [("//a:own", "", ["//a:own"])])
 
 def _test_ambiguous_tie(ctx):
     # Two actions failing alike, each line's message and output fitting

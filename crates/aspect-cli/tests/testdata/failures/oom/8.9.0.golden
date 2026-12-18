@@ -8,4 +8,4 @@ exit 37
 --- Failures tab
 ✗ Bazel exited 37
 --- Report
-bazel_failure: {"finished":false,"exit_code":"","failure_code":"","message":""}
+bazel_failure: {"exit_code":37,"finished":false,"exit_code_name":"","failure_code":"","message":"","last_lines":["Server terminated abruptly (error code: 14, error message: 'Socket closed', log file: '${OUTPUT_BASE}/server/jvm.out')"]}

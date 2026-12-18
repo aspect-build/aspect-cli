@@ -34,4 +34,4 @@ exit 1
 ✗ //lc:n1  Check · lc/BUILD.bazel:2:5
   │ output 'lc/n1.out' was not created
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Check command (from chk rule target //lc:n0) /bin/bash -c 'echo '\\''n0 broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Check command (from chk rule target //lc:n0) /bin/bash -c 'echo '\\''n0 broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

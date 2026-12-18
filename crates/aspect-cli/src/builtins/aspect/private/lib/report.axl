@@ -77,7 +77,7 @@ def _attempts(attempts):
         })
     return out
 
-def build_report(data, status, command = "", targets = None, aspect_url = "", task = None):
+def build_report(data, status, command = "", targets = None, aspect_url = "", task = None, failures = None):
     """Build the JSON-able report dict for a bazel build/test task.
 
     Args:
@@ -87,6 +87,9 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
       targets:    the task's target patterns.
       aspect_url: resolved Aspect Build Results URL, or "" when unavailable.
       task:       optional {id, name, kind} describing the task.
+      failures:   the last build's failures as `report_failures` in
+                  failures.axl gives them (`BazelTrait.last_build_failures`),
+                  or None, which leaves those fields null.
 
     Returns a dict of plain scalars, lists and dicts — `json.encode`-able as is.
 
@@ -98,7 +101,6 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
     """
     bz = data.get("bazel", {}) or {}
     task = task or {}
-    build_failures = data.get("build_failures") or {}
 
     test_total = ((bz.get("passed_test_total", 0) or 0) +
                   (bz.get("failed_test_total", 0) or 0) +
@@ -151,12 +153,13 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
         # fields in the file.
         "failures": {
             # What the console's failure summary lists but the actions and
-            # tests below (see `report_failures` in failures.axl); null where
-            # the Console feature, which keeps them, is off.
-            "target_failures": build_failures.get("target_failures"),
-            "blocked_targets": build_failures.get("blocked_targets"),
-            "other_errors": build_failures.get("other_errors"),
-            "bazel_failure": build_failures.get("bazel_failure"),
+            # tests below (`failures`); null for a task that gives none (only
+            # `aspect build` and `aspect test` do) or where the Console
+            # feature, which keeps them, is off.
+            "target_failures": (failures or {}).get("target_failures"),
+            "blocked_targets": (failures or {}).get("blocked_targets"),
+            "other_errors": (failures or {}).get("other_errors"),
+            "bazel_failure": (failures or {}).get("bazel_failure"),
             "failed_actions": failed_actions,
             "failed_actions_total": bz.get("failed_actions_total", 0),
             "failed_action_labels": list(bz.get("failed_action_labels", []) or []),

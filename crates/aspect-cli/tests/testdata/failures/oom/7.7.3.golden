@@ -7,4 +7,4 @@ exit 33
 --- Failures tab
 ✗ Bazel exited 33
 --- Report
-bazel_failure: {"finished":false,"exit_code":"","failure_code":"","message":""}
+bazel_failure: {"exit_code":33,"finished":false,"exit_code_name":"","failure_code":"","message":"","last_lines":["FATAL: bazel ran out of memory and crashed. Printing stack trace:"]}

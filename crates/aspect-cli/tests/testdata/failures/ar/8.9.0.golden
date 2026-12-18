@@ -47,5 +47,5 @@ target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"
 blocked_targets: {"label":"//ar:badlabel","blocked_by":["//nowhere:x"]}
 blocked_targets: {"label":"//ar2:useslе","blocked_by":["//le:x"]}
 blocked_targets: {"label":"//ar2:badlabel","blocked_by":["//nowhere:x"]}
-other_errors: ["le/BUILD.bazel:2:1: syntax error at 'newline': expected ,"]
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //ar2:boom1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''boom1 broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}
+other_errors: "le/BUILD.bazel:2:1: syntax error at 'newline': expected ,"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //ar2:boom1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''boom1 broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

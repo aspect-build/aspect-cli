@@ -7,4 +7,4 @@ ERROR: The Build Event Protocol upload timed out.
 --- Failures tab
 ! The Build Event Protocol upload timed out. com.google.common.util.concurrent.…ttableFuture@347eff88[status=PENDING]]]]
 --- Report
-other_errors: ["The Build Event Protocol upload timed out. com.google.common.util.concurrent.TimeoutFuture$TimeoutFutureException: Timed out: NonCancellationPropagatingFuture@3ab916af[status=PENDING, info=[delegate=[SettableFuture@347eff88[status=PENDING]]]]"]
+other_errors: "The Build Event Protocol upload timed out. com.google.common.util.concurrent.TimeoutFuture$TimeoutFutureException: Timed out: NonCancellationPropagatingFuture@3ab916af[status=PENDING, info=[delegate=[SettableFuture@347eff88[status=PENDING]]]]"

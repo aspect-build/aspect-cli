@@ -20,4 +20,4 @@ exit 1
 ✗ //uni:тест  test · failed 1 of 1 attempt
   │ тест сломан
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"","message":""}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"","message":"","last_lines":[]}

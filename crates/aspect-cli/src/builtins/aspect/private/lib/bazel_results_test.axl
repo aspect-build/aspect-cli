@@ -2322,13 +2322,11 @@ def _test_report_carries_every_failure_uncapped(ctx):
 
 def _test_report_carries_build_failures(ctx):
     """The console's failures (`last_build_failures`) go into the report as
-    they are, and are null where the Console feature kept none."""
+    they are, and are null where the task gives none."""
     data = _make_multi_bucket_failure()
-    kept = {"target_failures": [{"cause": "analysis", "label": "//a:b"}], "blocked_targets": [], "other_errors": [["syntax error"]], "bazel_failure": None}
-    data["build_failures"] = kept
-    got = build_report(data, "failed", command = "build")["failures"]
+    kept = {"target_failures": [{"cause": "analysis", "label": "//a:b"}], "blocked_targets": [], "other_errors": ["syntax error"], "bazel_failure": None}
+    got = build_report(data, "failed", command = "build", failures = kept)["failures"]
     _eq("carried", [got[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")], [kept[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")])
-    data["build_failures"] = None
     got = build_report(data, "failed", command = "build")["failures"]
     _eq("null without the Console feature", [got[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")], [None, None, None, None])
 

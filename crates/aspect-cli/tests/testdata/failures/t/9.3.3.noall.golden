@@ -21,4 +21,4 @@ exit 3
   │ shard 1
 ~ //t:flaky  test · failed 1 of 2 attempts · flaky, passed on a later attempt
 --- Report
-bazel_failure: {"finished":true,"exit_code":"TESTS_FAILED","failure_code":"","message":""}
+bazel_failure: {"exit_code":3,"finished":true,"exit_code_name":"TESTS_FAILED","failure_code":"","message":"","last_lines":[]}

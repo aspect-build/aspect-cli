@@ -36,4 +36,4 @@ exit 1
 ✗ //no:n  W · exit 1 · no/BUILD.bazel:4:6
   │ same
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing W command (from target //no:n) /bin/bash -c 'echo '\\''same'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing W command (from target //no:n) /bin/bash -c 'echo '\\''same'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

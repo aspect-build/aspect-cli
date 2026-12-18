@@ -9,5 +9,5 @@ ERROR: Traceback (most recent call last):
 --- Failures tab
 ! Traceback (most recent call last):
 --- Report
-other_errors: ["Traceback (most recent call last):","\tFile \"nm/BUILD.bazel\", line 2, column 6, in <toplevel>","\t\touter(name = \"m\")","\tFile \"nm/defs.bzl\", line 4, column 10, in outer","\t\tinner(name = name + \"_i\")","\tFile \"nm/defs.bzl\", line 2, column 9, in inner","\t\tfail(\"inner refuses \" + name)","Error in fail: inner refuses m_i"]
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}
+other_errors: "Traceback (most recent call last):\n\tFile \"nm/BUILD.bazel\", line 2, column 6, in <toplevel>\n\t\touter(name = \"m\")\n\tFile \"nm/defs.bzl\", line 4, column 10, in outer\n\t\tinner(name = name + \"_i\")\n\tFile \"nm/defs.bzl\", line 2, column 9, in inner\n\t\tfail(\"inner refuses \" + name)\nError in fail: inner refuses m_i"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

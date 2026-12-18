@@ -21,5 +21,5 @@ ERROR: ad/BUILD.bazel:2:2: every rule of type r implicitly depends upon the targ
 --- Report
 target_failures: {"cause":"analysis","label":"//nowhere2:tool","patterns":[],"location":"","message":"no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nowhere2","root_causes":[],"failure_code":""}
 blocked_targets: {"label":"//ad:x","blocked_by":["//nowhere2:tool"]}
-other_errors: ["ad/BUILD.bazel:2:2: every rule of type r implicitly depends upon the target '//nowhere2:tool', but this target could not be found because of: no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package."," - nowhere2"]
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed"}
+other_errors: "ad/BUILD.bazel:2:2: every rule of type r implicitly depends upon the target '//nowhere2:tool', but this target could not be found because of: no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nowhere2"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

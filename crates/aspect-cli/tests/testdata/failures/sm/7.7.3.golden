@@ -17,6 +17,6 @@ ERROR: package contains errors: sm: syntax error at 'cmd': expected ,
 --- Report
 target_failures: {"cause":"analysis","label":"//sm:x","patterns":[],"location":"q/BUILD.bazel:1:8","message":"no such target '//sm:x': target 'x' not declared in package 'sm' defined by sm/BUILD.bazel","root_causes":[],"failure_code":""}
 blocked_targets: {"label":"//q:on_sm","blocked_by":["//sm:x"]}
-other_errors: ["sm/BUILD.bazel:2:38: syntax error at 'cmd': expected ,"]
-other_errors: ["package contains errors: sm: syntax error at 'cmd': expected ,"]
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}
+other_errors: "sm/BUILD.bazel:2:38: syntax error at 'cmd': expected ,"
+other_errors: "package contains errors: sm: syntax error at 'cmd': expected ,"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

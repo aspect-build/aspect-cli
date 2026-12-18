@@ -42,11 +42,11 @@ ERROR: Traceback (most recent call last):
 ! Traceback (most recent call last):
 --- Report
 target_failures: {"cause":"analysis","label":"@@ext+//s:z","patterns":[],"location":"d/BUILD.bazel:3:8","message":"no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUILD.bazel","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8","message":"its package has an error\n@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8","message":"@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":["@@ext+//q:x"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"@@ext+//r:y","patterns":[],"location":"d/BUILD.bazel:2:8","message":"no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUILD.bazel","root_causes":[],"failure_code":""}
 blocked_targets: {"label":"//d:e","blocked_by":["@@ext+//r:y"]}
 blocked_targets: {"label":"//d:d","blocked_by":["@@ext+//q:x"]}
 blocked_targets: {"label":"//d:f","blocked_by":["@@ext+//s:z"]}
-other_errors: ["Traceback (most recent call last):","\tFile \"${OUTPUT_BASE}/external/ext+/s/BUILD.bazel\", line 2, column 10, in <toplevel>","\t\tbad_macro(name = \"m\")","\tFile \"${OUTPUT_BASE}/external/ext+/s/defs.bzl\", line 2, column 9, in bad_macro","\t\tfail(\"bad_macro refuses \" + name)","Error in fail: bad_macro refuses m"]
-other_errors: ["Traceback (most recent call last):","\tFile \"${OUTPUT_BASE}/external/ext+/r/BUILD.bazel\", line 2, column 2, in <toplevel>","\t\tm(name = \"y\")","\tFile \"${OUTPUT_BASE}/external/ext+/r/defs.bzl\", line 2, column 9, in m","\t\tfail(\"ext macro refuses \" + name)","Error in fail: ext macro refuses y"]
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}
+other_errors: "Traceback (most recent call last):\n\tFile \"${OUTPUT_BASE}/external/ext+/s/BUILD.bazel\", line 2, column 10, in <toplevel>\n\t\tbad_macro(name = \"m\")\n\tFile \"${OUTPUT_BASE}/external/ext+/s/defs.bzl\", line 2, column 9, in bad_macro\n\t\tfail(\"bad_macro refuses \" + name)\nError in fail: bad_macro refuses m"
+other_errors: "Traceback (most recent call last):\n\tFile \"${OUTPUT_BASE}/external/ext+/r/BUILD.bazel\", line 2, column 2, in <toplevel>\n\t\tm(name = \"y\")\n\tFile \"${OUTPUT_BASE}/external/ext+/r/defs.bzl\", line 2, column 9, in m\n\t\tfail(\"ext macro refuses \" + name)\nError in fail: ext macro refuses y"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

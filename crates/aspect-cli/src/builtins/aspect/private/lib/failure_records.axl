@@ -122,7 +122,8 @@ def _action_record(label: str, payload, event_id = None) -> dict:
 _COMMAND_FAILURES = {"spawn": ["non_zero_exit", "timeout", "out_of_memory"], "sandbox": ["subprocess_start_failed"]}
 
 def failure_category(payload) -> tuple:
-    """`(kind, code)` of a failed action's `failure_detail`: which message
+    """`(kind, code)` of a build event's `failure_detail` (a failed
+    action's, a failed target's, `BuildFinished`'s): which message
     of its `category` oneof it has (`spawn`, `sandbox`, `test_action`,
     `execution`, …) and that message's code, lowercase
     (`non_zero_exit`); `("", "")` without one."""
@@ -449,10 +450,11 @@ def _has_target_record(state: dict, label: str) -> bool:
 def _target_record(label: str, detail: str, description: str, patterns: list, event_id, failure_code: str = "") -> dict:
     """A target's failure record (`kind` `target`): what failed it
     (`detail`: `loading`, `analysis` or `target`), Bazel's `description`
-    of it as its one log, whether `label` is a pattern's (`pattern`, the
-    patterns of the event, which `label` joins with spaces, in
-    `patterns`), and for a target that failed with no action of its own
-    its `failure_detail`'s code (`failure_category`, `source_input_missing`)."""
+    of it as its one log, whether `label` names target patterns
+    (`pattern`; `label` joins the event's `patterns` with spaces), and,
+    for a target that failed with no action of its own, its
+    `failure_detail`'s code (`failure_code`, `source_input_missing`, from
+    `failure_category`)."""
     return {
         "kind": "target",
         "label": label,

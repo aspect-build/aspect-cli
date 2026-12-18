@@ -17,6 +17,6 @@ exit 1
   │ //at:t: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got "notalist.txt" (string)
   │ //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
 --- Report
-target_failures: {"cause":"analysis","label":"//at:ok","patterns":[],"location":"","message":"its package has an error","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//at:t","patterns":[],"location":"at/BUILD.bazel:1:8","message":"its package has an error\n//at:t: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got \"notalist.txt\" (string)\n//at:t: missing value for mandatory attribute 'outs' in 'genrule' rule","root_causes":[],"failure_code":""}
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}
+target_failures: {"cause":"analysis","label":"//at:ok","patterns":[],"location":"","message":"","root_causes":["//at:ok"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//at:t","patterns":[],"location":"at/BUILD.bazel:1:8","message":"//at:t: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got \"notalist.txt\" (string)\n//at:t: missing value for mandatory attribute 'outs' in 'genrule' rule","root_causes":["//at:t"],"failure_code":""}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

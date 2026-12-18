@@ -536,21 +536,22 @@ def _console_impl(ctx: FeatureContext):
     # shows failures in its own tab.
     summary = [None]
 
+    # The last ended build's records, whatever the display, for the report
+    # (`last_build_failures`); cleared as the next build starts.
+    ended = [None]
+
     def _fresh(task_ctx):
         return failure_records.new_state(task_ctx.std.fs.try_read_tail, bb_clientd_root(task_ctx.std.env), task_ctx.std.re.compile(term_text.ANSI), task_ctx.std.env.bazel_root_dir())
 
     def _collect(task_ctx, event):
         if event.kind == "build_started" or summary[0] == None:
             summary[0] = _fresh(task_ctx)
+            ended[0] = None
         failure_records.collect_event(summary[0], event)
 
     # The summary lists as many failures as the recap would repeat errors,
     # with or without the TUI.
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
-
-    # The last ended build's records, for the report (`last_build_failures`)
-    # whatever the display.
-    ended = [None]
 
     def _summarize(task_ctx, build):
         hooked_events = summary[0] != None
@@ -559,6 +560,7 @@ def _console_impl(ctx: FeatureContext):
         state["collected_errors"] = build.output_collected_errors()
         state["cancelling"] = task_ctx.cancellation.root.cancelled
         state["bazel_exit"] = build.exit_code
+        state["log_path"] = build.output_log or ""
         ended[0] = state
         summary[0] = None
         if trait.output_display == "none":

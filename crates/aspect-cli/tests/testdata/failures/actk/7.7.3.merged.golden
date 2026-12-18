@@ -29,4 +29,4 @@ exit 1
 ✗ //actk:sbx  Genrule · exit 8 · actk/BUILD.bazel:4:8
   │ sandboxed action broke
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"local spawn failed for Genrule"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"local spawn failed for Genrule","last_lines":[]}

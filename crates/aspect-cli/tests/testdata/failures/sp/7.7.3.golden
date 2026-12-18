@@ -24,4 +24,4 @@ exit 1
 ✗ //sp:docs  Check · sp/BUILD.bazel:2:4
   │ output 'sp/docs.out' was not created
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"ACTION_OUTPUTS_NOT_CREATED","message":"not all outputs were created or valid"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"ACTION_OUTPUTS_NOT_CREATED","message":"not all outputs were created or valid","last_lines":[]}

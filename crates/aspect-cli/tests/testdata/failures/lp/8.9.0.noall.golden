@@ -11,7 +11,7 @@ ERROR: held withlabel
 ! held nolabel
 ! held withlabel
 --- Report
-other_errors: ["held default"]
-other_errors: ["held twolabels"]
-other_errors: ["held nolabel"]
-other_errors: ["held withlabel"]
+other_errors: "held default"
+other_errors: "held twolabels"
+other_errors: "held nolabel"
+other_errors: "held withlabel"

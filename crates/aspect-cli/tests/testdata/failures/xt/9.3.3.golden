@@ -34,4 +34,4 @@ exit 1
   │ proc 1.0 starting
   │ error: AAA broke in a.dat
 --- Report
-bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Proc command (from two rule target //xt:c) /bin/bash -c 'echo '\\''proc 1.0 starting'\\'' >&2; echo '\\''error: CCC0 broke in c0.dat'\\'' >&2; exit 3'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Proc command (from two rule target //xt:c) /bin/bash -c 'echo '\\''proc 1.0 starting'\\'' >&2; echo '\\''error: CCC0 broke in c0.dat'\\'' >&2; exit 3'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}
