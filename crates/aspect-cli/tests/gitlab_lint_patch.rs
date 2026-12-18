@@ -5,9 +5,9 @@
 //! asks Bazel for rules_lint's patches. One that can't (no credentials) must
 //! not: the fix flag names a rules_lint label that a repository's rules_lint
 //! may not have, and Bazel fails the build on it. Every run also passes the
-//! download regex for rules_lint outputs bare, beside the user's own. basil's
-//! argv record shows the flags; a fake GitLab API on a local port answers the
-//! credentialed run.
+//! download regex for rules_lint outputs bare, beside the user's own, and it
+//! matches rules_lint's output names only. basil's argv record shows the
+//! flags; a fake GitLab API on a local port answers the credentialed run.
 
 #![cfg(unix)]
 
@@ -188,6 +188,40 @@ fn lint_passes_the_report_regex_and_user_download_flags_to_bazel() {
         flags.iter().any(|flag| flag == download_outputs),
         "{flags:?}"
     );
+}
+
+/// The regex lint passes, anchored at both ends as Bazel matches it against an
+/// output's whole exec path, takes every rules_lint output name and nothing
+/// that merely has the marker in a directory name or without its dot.
+#[test]
+fn the_lint_download_regex_matches_only_rules_lint_outputs() {
+    let run = lint_on_a_merge_request(&[], &[]);
+    let flags = build_flags(&run);
+    let pattern = flags
+        .iter()
+        .find_map(|flag| flag.strip_prefix("--remote_download_regex="))
+        .unwrap_or_else(|| panic!("no download regex: {flags:?}"));
+    let regex = regex::Regex::new(&format!("^(?:{pattern})$")).expect("valid regex");
+    let bin = "bazel-out/k8-fastbuild/bin/pkg";
+    for name in [
+        "hello.AspectRulesLintRuff.report",
+        "hello.AspectRulesLintRuff.report.exit_code",
+        "hello.AspectRulesLintRuff.out",
+        "hello.AspectRulesLintRuff.out.exit_code",
+        "hello.AspectRulesLintRuff.patch",
+        "x_rules_lint/src/a.py.AspectRulesLintClangTidy.patch",
+    ] {
+        let path = format!("{bin}/{name}");
+        assert!(regex.is_match(&path), "{pattern} misses {path}");
+    }
+    for name in [
+        "AspectRulesLintDir/other.txt",
+        "x.AspectRulesLint/other.txt",
+        "helloAspectRulesLintRuff.report",
+    ] {
+        let path = format!("{bin}/{name}");
+        assert!(!regex.is_match(&path), "{pattern} matches {path}");
+    }
 }
 
 #[test]
