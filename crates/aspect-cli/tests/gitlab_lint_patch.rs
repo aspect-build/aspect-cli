@@ -163,6 +163,29 @@ fn build_flags(run: &Run) -> Vec<String> {
 }
 
 #[test]
+fn lint_passes_the_report_regex_and_user_download_flags_to_bazel() {
+    let user_regex = "--remote_download_regex=.*custom-artifact.*";
+    let download_outputs = "--remote_download_outputs=minimal";
+    let run = lint_on_a_merge_request(&[user_regex, download_outputs], &[]);
+    let flags = build_flags(&run);
+    let regexes: Vec<_> = flags
+        .iter()
+        .map(String::as_str)
+        .filter(|flag| flag.starts_with("--remote_download_regex="))
+        .collect();
+    assert_eq!(
+        regexes,
+        ["--remote_download_regex=.*AspectRulesLint.*", user_regex],
+        "{flags:?}\n{}",
+        run.stderr
+    );
+    assert!(
+        flags.iter().any(|flag| flag == download_outputs),
+        "{flags:?}"
+    );
+}
+
+#[test]
 fn a_merge_request_without_credentials_asks_for_no_patches() {
     let run = lint_on_a_merge_request(&[], &[]);
     assert!(

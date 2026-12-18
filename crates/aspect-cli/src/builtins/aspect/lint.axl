@@ -831,7 +831,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["target_pattern"] = " ".join(resolve_targets(ctx, None, "build")[0])
 
     # Base flags computed before phases.setup, which forwards them to bazel_rc.setup.
-    base_flags = ["--remote_download_regex='.*AspectRulesLint.*'"]
+    base_flags = ["--remote_download_regex=.*AspectRulesLint.*"]
     for aspect in ctx.args.aspects:
         base_flags.append("--aspects=" + aspect)
 
