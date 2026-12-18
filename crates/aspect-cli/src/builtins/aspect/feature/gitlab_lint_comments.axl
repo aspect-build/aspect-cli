@@ -21,7 +21,7 @@ load("../private/lib/environment.axl", "debug", "feature_logger")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
 load("../private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
-load("../private/lib/lint_comments.axl", "build_marker", "can_attempt_comment", "diff_window", "extract_marker", "parse_marker", "patch_suggestions", "suggestion_block")
+load("../private/lib/lint_comments.axl", "build_marker", "can_attempt_comment", "diff_window", "extract_marker", "parse_marker", "patch_suggestions", "suggestion_block", "suggestion_diagnostic")
 load("../private/lib/lint_results.axl", "diagnostics_by_anchor", "patch_linter")
 load("../private/lib/sarif.axl", "parse_sarif_diagnostics", "sarif_to_review_comments")
 
@@ -297,12 +297,7 @@ def _build_suggestion_comments(ctx, run_id, task_key, relevant_diagnostics, pend
             start_line = block["start_line"]
             end_line = block["end_line"]
             replacement = block["replacement"]
-            diag = None
-            for ln in range(start_line, end_line + 1):
-                d = diag_by_anchor.get((file_path, ln, tool_key))
-                if d:
-                    diag = d
-                    break
+            diag = suggestion_diagnostic(diag_by_anchor, file_path, block, tool_key)
             correlated = diag != None
             severity = diag.get("severity", "") if diag else ""
             sarif_rule_id = diag.get("rule_id", "") if diag else ""
