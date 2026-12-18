@@ -1,0 +1,48 @@
+load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "aspect-warming",
+    srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//release_keys:release-signing-1.pub"],
+    proc_macro_deps = ["@crates//async-trait"],
+    visibility = ["//crates/aspect-cli:__pkg__"],
+    deps = [
+        "@crates//base64",
+        "@crates//blake3",
+        "@crates//bytes",
+        "@crates//flate2",
+        "@crates//futures-util",
+        "@crates//libc",
+        "@crates//md-5",
+        "@crates//object_store",
+        "@crates//reqwest",
+        "@crates//ring",
+        "@crates//rustix",
+        "@crates//serde",
+        "@crates//serde_json",
+        "@crates//sha1",
+        "@crates//sha2",
+        "@crates//tar",
+        "@crates//thiserror",
+        "@crates//tokio",
+        "@crates//zstd",
+    ],
+)
+
+rust_test(
+    name = "test",
+    size = "small",
+    crate = ":aspect-warming",
+    deps = ["@crates//tempfile"],
+)
+
+rust_test(
+    name = "deep_clear_test",
+    size = "small",
+    srcs = ["tests/deep_clear.rs"],
+    deps = [
+        ":aspect-warming",
+        "@crates//libc",
+        "@crates//tempfile",
+    ],
+)
