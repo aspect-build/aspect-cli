@@ -289,6 +289,15 @@ const DEVIATIONS: &[Wiring] = &[
               which leaves every hook firing from `close`",
     },
     Wiring {
+        path: "execlog.axl",
+        sites: 1,
+        opens: 1,
+        pumps: 0,
+        why: "`aspect execlog repro` runs its one spawn site once per build, \
+              each with its own handle, and asks for no event stream, so it has \
+              no drain loop to pump from and every hook fires from `close`",
+    },
+    Wiring {
         path: "delivery.axl",
         sites: 3,
         opens: 2,
