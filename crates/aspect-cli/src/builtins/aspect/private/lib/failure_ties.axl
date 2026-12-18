@@ -289,6 +289,12 @@ def _failed_label(what: str) -> str:
         what = head
     return what.rpartition(" ")[2]
 
+def _names_label(message: str) -> bool:
+    """Whether a `… failed: ` header names a target before ` failed: `
+    (`_failed_label`): such a line is that target's, whatever it says after."""
+    named = _failed_label(message.partition(_BAZEL.failed)[0])
+    return named.startswith("//") or named.startswith("@")
+
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""
     words = text.split(" ")
@@ -497,7 +503,10 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       those lines, quoted, and their location when they all give one;
     - a target that failed with no action of its own: the one line ending
       `<label> failed: <message>`, else the one ending `failed:
-      <message>`;
+      <message>` that names no target (a line naming another target is
+      that target's: Bazel prints a missing input once, for the target
+      whose own action lacked it, and not for the targets that needed its
+      outputs);
     - a root cause no line ties: the one line ending `and referenced by
       '<target>'` of the first target naming it alone, quoted without that
       end, and its location.
@@ -532,7 +541,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
         if rec["detail"] == "target" and first:
             k = _tie([k for k in by["failed"].get(label, []) if headers[k]["message"].endswith(_BAZEL.failed + first)])
             if k == None:
-                k = _tie(by["reason"].get(first, []))
+                k = _tie([k for k in by["reason"].get(first, []) if not _names_label(headers[k]["message"])])
             if k != None:
                 claimed[k] = True
                 out["location"] = headers[k]["location"]

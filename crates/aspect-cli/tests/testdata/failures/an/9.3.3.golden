@@ -9,7 +9,7 @@ exit 1
 ✗ //an:missing  an/BUILD.bazel:1:8
   │ missing input file '//an:nope.txt'
 
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 0 built, 3 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
@@ -18,6 +18,6 @@ exit 1
   │  - nowhere
 ✗ //an:missing  an/BUILD.bazel:1:8
   │ missing input file '//an:nope.txt'
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 ○ //an:badlabel  blocked by //nowhere:x
