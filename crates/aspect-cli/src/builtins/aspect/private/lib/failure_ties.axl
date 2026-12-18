@@ -289,11 +289,25 @@ def _failed_label(what: str) -> str:
         what = head
     return what.rpartition(" ")[2]
 
-def _names_target(message: str) -> bool:
-    """Whether a `… failed: ` header names a target before ` failed: `, as
-    any word starting `//` or `@` (`Executing genrule //a:b [for tool]
-    failed: …`): such a line is that target's, whatever it says after."""
-    return any([w.startswith("//") or w.startswith("@") for w in message.partition(_BAZEL.failed)[0].split(" ")])
+def _names_other_target(message: str, label: str) -> bool:
+    """Whether a `… failed: ` header names a target but `label` before
+    ` failed: `, anywhere in it (`Executing genrule //a:b [for tool]
+    failed: …`): such a line is that target's, whatever it says after. A
+    target is a word in a label's form, `//…` or `@…//…`, the main
+    repository's `@@//` and `@//` the same as `//`; an npm package's
+    `@scope/pkg@1.2.3` is none."""
+    own = _main_repo_label(label)
+    return any([
+        (w.startswith("//") or (w.startswith("@") and "//" in w)) and _main_repo_label(w) != own
+        for w in message.partition(_BAZEL.failed)[0].split(" ")
+    ])
+
+def _main_repo_label(label: str) -> str:
+    """`label` with the main repository's `@@` or `@` dropped."""
+    for prefix in ("@@//", "@//"):
+        if label.startswith(prefix):
+            return label[len(prefix) - 2:]
+    return label
 
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""
@@ -503,8 +517,8 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       those lines, quoted, and their location when they all give one;
     - a target that failed with no action of its own: the one line ending
       `<label> failed: <message>`, else the one ending `failed:
-      <message>` that names no target (a line naming another target is
-      that target's: Bazel prints a missing input once, for the target
+      <message>` that names no other target (a line naming another target
+      is that target's: Bazel prints a missing input once, for the target
       whose own action lacked it, and not for the targets that needed its
       outputs);
     - a root cause no line ties: the one line ending `and referenced by
@@ -541,7 +555,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
         if rec["detail"] == "target" and first:
             k = _tie([k for k in by["failed"].get(label, []) if headers[k]["message"].endswith(_BAZEL.failed + first)])
             if k == None:
-                k = _tie([k for k in by["reason"].get(first, []) if not _names_target(headers[k]["message"])])
+                k = _tie([k for k in by["reason"].get(first, []) if not _names_other_target(headers[k]["message"], label)])
             if k != None:
                 claimed[k] = True
                 out["location"] = headers[k]["location"]
