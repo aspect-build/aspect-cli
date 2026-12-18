@@ -3,7 +3,7 @@ exit 1
 ✗ //ms2:d  ms2/BUILD.bazel:4:8
   │ missing input file '//ms2:mine_missing.txt'
 
-✗ //ms2:f  ms2/BUILD.bazel:4:8
+✗ //ms2:f
   │ missing input file '//ms2:mine_missing.txt'
 
 ✗ //ms2:b  ms2/BUILD.bazel:2:8
@@ -22,7 +22,7 @@ exit 1
 --- Failures tab
 ✗ //ms2:d  ms2/BUILD.bazel:4:8
   │ missing input file '//ms2:mine_missing.txt'
-✗ //ms2:f  ms2/BUILD.bazel:4:8
+✗ //ms2:f
   │ missing input file '//ms2:mine_missing.txt'
 ✗ //ms2:b  ms2/BUILD.bazel:2:8
   │ missing input file '//ms2:shared_missing.txt'

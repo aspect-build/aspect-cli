@@ -6,7 +6,7 @@ exit 1
   │  - nowhere
   ○ blocked: //an:badlabel
 
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 
 ✗ //an:missing  an/BUILD.bazel:1:8
@@ -16,7 +16,7 @@ exit 1
 ✗ //nowhere:x  analysis · an/BUILD.bazel:3:8
   │ no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a director…
   │  - nowhere
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 ✗ //an:missing  an/BUILD.bazel:1:8
   │ missing input file '//an:nope.txt'

@@ -9,7 +9,7 @@ exit 1
 ✗ //ms2:d  ms2/BUILD.bazel:4:8
   │ missing input file '//ms2:mine_missing.txt'
 
-✗ //ms2:f  ms2/BUILD.bazel:4:8
+✗ //ms2:f
   │ missing input file '//ms2:mine_missing.txt'
 
 ✗ //other:file.txt  loading · ms2/BUILD.bazel:3:8
@@ -26,7 +26,7 @@ exit 1
   │ missing input file '//ms2:shared_missing.txt'
 ✗ //ms2:d  ms2/BUILD.bazel:4:8
   │ missing input file '//ms2:mine_missing.txt'
-✗ //ms2:f  ms2/BUILD.bazel:4:8
+✗ //ms2:f
   │ missing input file '//ms2:mine_missing.txt'
 ✗ //other:file.txt  loading · ms2/BUILD.bazel:3:8
   │ no such target '//other:file.txt': target 'file.txt' not declared in package 'other' defined by other/BUILD.bazel (…
