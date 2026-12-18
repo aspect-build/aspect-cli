@@ -66,3 +66,7 @@ jobs:
     uses: ./.github/workflows/publish_release.yaml
     with:
       tag_name: ${{ needs.tag.outputs.new-tag }}
+    # A called workflow's job sees an environment secret only when the caller
+    # passes it, even though only the environment holds it.
+    secrets:
+      ASPECT_CLI_SIGNING_KEY: ${{ secrets.ASPECT_CLI_SIGNING_KEY }}

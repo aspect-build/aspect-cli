@@ -8,6 +8,10 @@ on:
         description: 'The tag name for the release (e.g., v2024.1.0)'
         required: true
         type: string
+    secrets:
+      # Checks only that the caller passes it; the release environment holds it.
+      ASPECT_CLI_SIGNING_KEY:
+        required: true
 env:
   TAG: ${{ inputs.tag_name }}
   # The tag alone decides, so the release flag and the notes can't disagree.
@@ -21,7 +25,7 @@ jobs:
     uses: ./.github/workflows/build_release_artifacts.yaml
     with:
       release: true
-    secrets: inherit
+    # No secrets: this job runs the build scripts of every dependency.
   # Runs the new binary in a job of its own, since a process it starts would
   # outlive its step and could read the signing key in the release job.
   check_version:
