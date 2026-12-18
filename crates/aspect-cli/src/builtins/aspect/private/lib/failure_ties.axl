@@ -289,11 +289,11 @@ def _failed_label(what: str) -> str:
         what = head
     return what.rpartition(" ")[2]
 
-def _names_label(message: str) -> bool:
-    """Whether a `… failed: ` header names a target before ` failed: `
-    (`_failed_label`): such a line is that target's, whatever it says after."""
-    named = _failed_label(message.partition(_BAZEL.failed)[0])
-    return named.startswith("//") or named.startswith("@")
+def _names_target(message: str) -> bool:
+    """Whether a `… failed: ` header names a target before ` failed: `, as
+    any word starting `//` or `@` (`Executing genrule //a:b [for tool]
+    failed: …`): such a line is that target's, whatever it says after."""
+    return any([w.startswith("//") or w.startswith("@") for w in message.partition(_BAZEL.failed)[0].split(" ")])
 
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""
@@ -541,7 +541,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
         if rec["detail"] == "target" and first:
             k = _tie([k for k in by["failed"].get(label, []) if headers[k]["message"].endswith(_BAZEL.failed + first)])
             if k == None:
-                k = _tie([k for k in by["reason"].get(first, []) if not _names_label(headers[k]["message"])])
+                k = _tie([k for k in by["reason"].get(first, []) if not _names_target(headers[k]["message"])])
             if k != None:
                 claimed[k] = True
                 out["location"] = headers[k]["location"]
