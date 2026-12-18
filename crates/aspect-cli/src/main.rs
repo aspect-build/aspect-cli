@@ -9,6 +9,7 @@ mod helpers;
 mod otlp_http;
 mod trace;
 mod trace_buffer;
+mod warming_archive;
 mod warming_restore;
 
 /// Use mimalloc rather than the platform allocator.
@@ -1448,6 +1449,10 @@ fn main() -> ExitCode {
         if warming_restore::is_invocation(&args) {
             return warming_restore::run(&args[2..]);
         }
+    }
+    // Likewise the warming archiver (see `warming_archive`).
+    if warming_archive::is_invocation() {
+        return warming_archive::run();
     }
 
     let result = exit_after_startup_stop(run());
