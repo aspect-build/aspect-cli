@@ -11,18 +11,24 @@ opt-level = "z"
 [workspace.package]
 version = "0.0.0-dev"
 categories = ["development-tools"]
-homepage = "https://github.com/aspect-build/aspect-cli"
 repository = "https://github.com/aspect-build/aspect-cli"
 license = "Apache 2"
 edition = "2024"
 readme = "README.md"
 rust-version = "1.100.0"
 
+# Every crate takes these with `[lints] workspace = true`.
+[workspace.lints.rust]
+# A large binary's debug build has more unwind tables than macOS's linker can
+# index in its compact unwind table, and the linker says unwinding a panic may
+# be slower. Releases abort on panic.
+linker_messages = "allow"
+
 # Crates `cargo patch-crate` patches from patches/<crate>+<version>.patch into
 # target/patch/; .cargo/config.toml points cargo there. Bazel applies the same
 # patches through MODULE.bazel. See "Patched crates" in CLAUDE.md.
 [workspace.metadata.patch]
-crates = ["starlark", "wiggle-macro", "witx"]
+crates = ["starlark", "starlark_derive", "wiggle-macro", "witx"]
 
 # The shipped release settings (`bazel/rust/defs.bzl` and `--config=release`
 # in .bazelrc: opt-level 3, one codegen unit, fat LTO, panic=abort) with
