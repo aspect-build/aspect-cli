@@ -34,21 +34,22 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          # The build job's upload; no other job's artifact is signed.
           name: artifact
-      # The signature covers the version the binaries report.
+      # The signature covers the version the binaries report: the tag without
+      # `v` or a trailing `-pre`.
       - name: Compare the version with the tag
-        if: env.PRERELEASE != 'true'
         env:
           DO_NOT_TRACK: "1"
         run: |
           set -o errexit -o nounset -o pipefail
+          expected="${TAG#v}"
+          expected="${expected%-pre}"
           cli="${RUNNER_TEMP}/aspect-cli"
           cp assets/aspect-cli-x86_64-unknown-linux-musl "${cli}"
           chmod +x "${cli}"
           version=$(cd "${RUNNER_TEMP}" && "${cli}" --version | awk 'NR == 1 {print $2}')
-          if [[ "${version}" != "${TAG#v}" ]]; then
-            echo "::error::the binaries report version ${version}, not ${TAG#v}"
+          if [[ "${version}" != "${expected}" ]]; then
+            echo "::error::the binaries report version ${version}, not ${expected}"
             exit 1
           fi
   release:
@@ -74,7 +75,6 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          # The build job's upload; no other job's artifact is signed.
           name: artifact
       - name: Display structure of downloaded files
         run: ls -R
@@ -82,10 +82,10 @@ jobs:
         run: shasum -a 256 assets/* > sha256
       # Signs `aspect-cli <version> <target> <sha256>` for each release binary,
       # so a copy can be checked offline against
-      # release_keys/release-signing-1.pub. Debug binaries and pre-releases are
-      # not signed, so nothing that requires a signature runs one.
+      # release_keys/release-signing-1.pub. The version comes from the tag,
+      # never from check_version, which runs the binary. Debug binaries are not
+      # signed, so nothing that requires a signature runs one.
       - name: Sign the CLI binaries
-        if: env.PRERELEASE != 'true'
         env:
           SIGNING_KEY: ${{ secrets.ASPECT_CLI_SIGNING_KEY }}
         run: |
@@ -95,6 +95,7 @@ jobs:
             exit 1
           fi
           version="${TAG#v}"
+          version="${version%-pre}"
           key="${RUNNER_TEMP}/signing.pem"
           trap 'rm -f "${key}"' EXIT
           (umask 077 && printf '%s\n' "${SIGNING_KEY}" > "${key}")
