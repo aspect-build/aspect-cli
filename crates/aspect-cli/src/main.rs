@@ -9,6 +9,7 @@ mod helpers;
 mod otlp_http;
 mod trace;
 mod trace_buffer;
+mod warming_restore;
 
 /// Use mimalloc rather than the platform allocator.
 ///
@@ -1438,6 +1439,15 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    // The bootstrap's warming restore runs as root while the caches it clears
+    // are unsafe to read (see `warming_restore`).
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if warming_restore::is_invocation(&args) {
+            return warming_restore::run(&args[2..]);
+        }
     }
 
     let result = exit_after_startup_stop(run());
