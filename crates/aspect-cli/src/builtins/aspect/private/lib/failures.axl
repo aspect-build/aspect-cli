@@ -844,9 +844,10 @@ def report_failures(state: dict) -> dict:
       last_lines}`: the client's exit code, whether Bazel sent a
       `BuildFinished`, and its exit code's name, `failure_detail` code and
       message; and, where the summary lists Bazel's exit code as the
-      failure, the lines of Bazel's raw log it quotes (`_last_words`: a
-      crashed server's `FATAL:` lines whole, `ERROR:` lines without that
-      prefix, colours removed); else None."""
+      failure, the lines of Bazel's raw log it quotes, colours removed
+      (`_last_words`): its last `ERROR:` lines without that prefix, else a
+      crashed server's `FATAL:` and `Server terminated abruptly` lines
+      whole, else its last lines but progress; else None."""
     state = dict(state, building = False, excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, ties_cache = None)
     ties = _console_ties(state)
     root_causes = state.get("root_causes") or {}
