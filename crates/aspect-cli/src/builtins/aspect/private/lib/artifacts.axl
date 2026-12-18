@@ -181,7 +181,7 @@ def _upload_report(ctx, data, status, command = "", targets = None, aspect_url =
         return ""
     build_failures = None
     if failures != None:
-        err, build_failures = catch(lambda: failures(ctx))
+        err, build_failures = catch(failures, ctx)
         if err != None:
             warn(ctx.std, "%s: the build's failures are left out: %s" % (REPORT_ARTIFACT_NAME, err))
             build_failures = None
