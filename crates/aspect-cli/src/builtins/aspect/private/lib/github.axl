@@ -1568,7 +1568,8 @@ def _pr_file_is_skipped(status, additions, deletions, line_level):
 
     Skipped:
       - `removed`: no content to lint/format.
-      - `modified`/`added` with `+0/-0`: rebase-stale/empty — no line diff.
+      - `modified`/`added` with `+0/-0`: binary, rebase-stale or empty, so
+        no line diff.
       - `renamed` `+0/-0` with `line_level=True` (lint): the local
         `--unified=0` path emits no `+++ b/...` for a 100%-rename either,
         and including it would regress `--strategy=hold-the-file`.
@@ -1580,6 +1581,93 @@ def _pr_file_is_skipped(status, additions, deletions, line_level):
     if status == "renamed" and not line_level:
         return False
     return additions + deletions == 0
+
+def _binary_paths_at_head(ctx, paths, cwd = None):
+    """The subset of `paths` (git-root-relative) that git counts as binary
+    at HEAD, as a dict keyed by path.
+
+    `git diff --numstat` of the empty tree against HEAD prints `-` counts
+    for a binary file, whether from its content or a `binary` / `-diff`
+    attribute: the same rule that makes GitHub report +0/-0 for it. Reads
+    only local objects, so a shallow checkout answers too. Empty when git
+    fails."""
+    if not paths:
+        return {}
+    cwd = _git_cwd(ctx, cwd)
+    top = ctx.std.process.command("git").args(["rev-parse", "--show-toplevel"]).current_dir(cwd).stdout("piped").stderr("null").spawn().wait_with_output()
+    empty_tree = ctx.std.process.command("git").args(["hash-object", "-t", "tree", "/dev/null"]).current_dir(cwd).stdout("piped").stderr("null").spawn().wait_with_output()
+    if not top.status.success or not empty_tree.status.success:
+        return {}
+    out = run_git_diff(ctx, top.stdout.strip(), "--numstat", "-z", empty_tree.stdout.strip(), "HEAD", "--", *paths)
+    if not out.status.success:
+        return {}
+    binary = {}
+    for record in out.stdout.split("\x00"):
+        parts = record.split("\t", 2)
+        if len(parts) == 3 and parts[0] == "-" and parts[1] == "-":
+            binary[parts[2]] = True
+    return binary
+
+def _bucket_pr_files(ctx, api_files, prefix, line_level, cwd = None):
+    """Split PR Files API entries into `(files, skipped, suspects)`.
+
+    `files` and `skipped` follow `_pr_file_is_skipped`; each entry is a
+    dict (see `detect_changed_files`) when `line_level`, else the bare
+    filename, with `prefix` (the workspace's `git rev-parse --show-prefix`)
+    stripped. `suspects` describes the entries GitHub calls `modified` with
+    +0/-0 although the file is text at HEAD: its PR diff cache is stale
+    (common after a rebase). A binary file always gets +0/-0, so
+    `_binary_paths_at_head` clears those; `added` and `removed` +0/-0
+    entries are legitimate empty files. `cwd` is any directory in the
+    checkout."""
+    files = []
+    skipped = []
+    zero_count_modified = []
+    for f in api_files:
+        api_filename = f.get("filename", "")
+        filename = api_filename
+        if prefix and filename.startswith(prefix):
+            filename = filename[len(prefix):]
+        previous_filename = f.get("previous_filename", "") or ""
+        if prefix and previous_filename.startswith(prefix):
+            previous_filename = previous_filename[len(prefix):]
+        status = f.get("status", "") or ""
+        additions = f.get("additions", 0) or 0
+        deletions = f.get("deletions", 0) or 0
+
+        if status == "modified" and additions == 0 and deletions == 0:
+            zero_count_modified.append((api_filename, filename))
+
+        if line_level:
+            added_lines, hunk_lines = _parse_github_pr_patch(f.get("patch", "") or "")
+            entry = {
+                "file": filename,
+                "lines": added_lines,
+                "hunk_lines": hunk_lines,
+                "additions": additions,
+                "deletions": deletions,
+                "status": status,
+                "previous_filename": previous_filename,
+            }
+        else:
+            entry = filename
+        if _pr_file_is_skipped(status, additions, deletions, line_level):
+            skipped.append(entry)
+        else:
+            files.append(entry)
+
+    binary = _binary_paths_at_head(ctx, [api for api, _ in zero_count_modified], cwd = cwd)
+    suspects = [
+        "%s: API says modified with +0/-0 (no line diff to operate on)" % filename
+        for api, filename in zero_count_modified
+        if api not in binary
+    ]
+    return files, skipped, suspects
+
+def bucket_pr_files_for_test(ctx, api_files, prefix, line_level, cwd):
+    """Test seam for `_bucket_pr_files` against a scratch repo at `cwd`.
+    Production goes through `detect_changed_files`."""
+    return _bucket_pr_files(ctx, api_files, prefix, line_level, cwd = cwd)
 
 def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = None):
     """Detect changed files for a build.
@@ -1704,49 +1792,11 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 # GitHub-API paths line up with local relative paths.
                 git_out = ctx.std.process.command("git").arg("rev-parse").arg("--show-prefix").current_dir(ctx.std.env.aspect_root_dir()).stdout("piped").stderr("null").spawn().wait_with_output()
                 prefix = git_out.stdout.strip() if git_out.status.success else ""
-                files = []
-                skipped = []
-                suspects = []
-                for f in result["files"]:
-                    filename = f.get("filename", "")
-                    if prefix and filename.startswith(prefix):
-                        filename = filename[len(prefix):]
-                    previous_filename = f.get("previous_filename", "") or ""
-                    if prefix and previous_filename.startswith(prefix):
-                        previous_filename = previous_filename[len(prefix):]
-                    status = f.get("status", "") or ""
-                    additions = f.get("additions", 0) or 0
-                    deletions = f.get("deletions", 0) or 0
+                files, skipped, suspects = _bucket_pr_files(ctx, result["files"], prefix, line_level, cwd = ctx.std.env.aspect_root_dir())
 
-                    # Flag broken responses: a `modified` file always has
-                    # line changes, so +0/-0 means GitHub's diff cache is
-                    # stale (post-rebase). `added`/`removed` +0/-0 are NOT
-                    # flagged (legitimate empty-file changes).
-                    if status == "modified" and additions == 0 and deletions == 0:
-                        suspects.append("%s: API says modified with +0/-0 (no line diff to operate on)" % filename)
-
-                    if line_level:
-                        added_lines, hunk_lines = _parse_github_pr_patch(f.get("patch", "") or "")
-                        entry = {
-                            "file": filename,
-                            "lines": added_lines,
-                            "hunk_lines": hunk_lines,
-                            "additions": additions,
-                            "deletions": deletions,
-                            "status": status,
-                            "previous_filename": previous_filename,
-                        }
-                    else:
-                        entry = filename
-                    if _pr_file_is_skipped(status, additions, deletions, line_level):
-                        skipped.append(entry)
-                    else:
-                        files.append(entry)
-
-                # `modified` +0/-0 → stale diff cache; local git already
-                # exhausted (step 4). Visible-broken entries are a canary
-                # for silently-omitted ones, so report no change set
-                # rather than ship a partial list.
+                # Local git already exhausted (step 4). Visible-broken
+                # entries are a canary for silently-omitted ones, so report
+                # no change set rather than ship a partial list.
                 if suspects:
                     suspect_count = pluralize(len(suspects), "entry", plural = "entries")
                     suspect_lines = "\n  ".join(suspects)
