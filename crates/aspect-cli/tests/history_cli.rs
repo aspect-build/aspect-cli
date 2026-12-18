@@ -95,7 +95,7 @@ fn info_names_a_run_a_newer_aspect_wrote() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
-        "run 00000000-0000-0000-0000-000000000005 was written by a newer aspect (2099.1.0); upgrade to read it · files: {}",
+        "Run 00000000-0000-0000-0000-000000000005 was written by a newer aspect (2099.1.0); upgrade to read it · files: {}",
         folder_of(dir.path(), dir.path()).join(NEWER).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
@@ -471,7 +471,7 @@ fn info_says_a_record_does_not_read() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let want = format!(
-        "run 00000000-0000-0000-0000-000000000007's record does not read (task.json damaged, or not written yet) · files: {}",
+        "Run 00000000-0000-0000-0000-000000000007's record does not read (task.json damaged, or not written yet) · files: {}",
         folder_of(dir.path(), dir.path()).join(entry).display()
     );
     assert!(stderr.contains(&want), "{stderr}");
@@ -736,7 +736,7 @@ fn open_refuses_an_unknown_run_and_a_pipe() {
         let unknown = history_in(dir.path(), args);
         assert_eq!(unknown.status.code(), Some(1), "{args:?}: {unknown:?}");
         assert!(
-            String::from_utf8_lossy(&unknown.stderr).contains("error: no run ffffffff"),
+            String::from_utf8_lossy(&unknown.stderr).contains("ERROR: No run ffffffff"),
             "{unknown:?}"
         );
     }

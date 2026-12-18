@@ -745,7 +745,7 @@ def process_event(data, event, bb_root, std = None):
         payload = event.payload
         uuid = bes_get(payload, "uuid", "") or ""
         if not uuid:
-            debug(std, "warning: BES build_started event missing expected field 'uuid'")
+            debug(std, "BES build_started event missing expected field 'uuid'")
         data["bazel"]["invocation_id"] = uuid
         data["bazel"]["build_tool_version"] = bes_get(payload, "build_tool_version", "") or ""
         data["bazel"]["build_command"] = bes_get(payload, "command", "") or ""
@@ -836,7 +836,7 @@ def process_event(data, event, bb_root, std = None):
         # incrementals.
         mnemonic = bes_get(payload, "type", "") or ""
         if success == None:
-            debug(std, "warning: BES action_completed event missing expected field 'success' (label=" + label + ")")
+            debug(std, "BES action_completed event missing expected field 'success' (label=" + label + ")")
         if not success:
             data["bazel"]["failed_actions_total"] += 1
 
@@ -934,7 +934,7 @@ def process_event(data, event, bb_root, std = None):
 
         success = bes_get(payload, "success", None)
         if success == None:
-            debug(std, "warning: BES target_completed event missing expected field 'success' (label=" + label + ")")
+            debug(std, "BES target_completed event missing expected field 'success' (label=" + label + ")")
         if not success:
             data["bazel"]["failed_targets"].append({"label": label, "kind": target_kind})
             return True
@@ -998,9 +998,9 @@ def process_event(data, event, bb_root, std = None):
         # whether the test ran or was served from cache.
         duration_ms = bes_get(payload, "total_run_duration_millis", 0) or 0
         if not status:
-            debug(std, "warning: BES test_summary event missing expected field 'overall_status' (label=" + label + ")")
+            debug(std, "BES test_summary event missing expected field 'overall_status' (label=" + label + ")")
         if not label:
-            debug(std, "warning: BES test_summary event missing expected field 'id.label'")
+            debug(std, "BES test_summary event missing expected field 'id.label'")
         cached = num_cached > 0
         if cached:
             if duration_ms:
@@ -1105,7 +1105,7 @@ def process_event(data, event, bb_root, std = None):
             if per_runner:
                 data["bazel"]["runner_counts"] = per_runner
         else:
-            debug(std, "warning: BES build_metrics event missing expected field 'action_summary'")
+            debug(std, "BES build_metrics event missing expected field 'action_summary'")
         timing_metrics = bes_get(payload, "timing_metrics", None)
         if timing_metrics:
             wall_time = bes_get(timing_metrics, "wall_time_in_ms", 0) or 0
