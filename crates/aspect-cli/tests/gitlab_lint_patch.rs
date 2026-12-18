@@ -4,8 +4,10 @@
 //! GitLab lint comments post fixes as suggestions, so a run that can post
 //! asks Bazel for rules_lint's patches. One that can't (no credentials) must
 //! not: the fix flag names a rules_lint label that a repository's rules_lint
-//! may not have, and Bazel fails the build on it. basil's argv record shows
-//! the flags; a fake GitLab API on a local port answers the credentialed run.
+//! may not have, and Bazel fails the build on it. Every run also passes the
+//! download regex for rules_lint outputs bare, beside the user's own. basil's
+//! argv record shows the flags; a fake GitLab API on a local port answers the
+//! credentialed run.
 
 #![cfg(unix)]
 
@@ -175,7 +177,10 @@ fn lint_passes_the_report_regex_and_user_download_flags_to_bazel() {
         .collect();
     assert_eq!(
         regexes,
-        ["--remote_download_regex=.*AspectRulesLint.*", user_regex],
+        [
+            "--remote_download_regex=.*[.]AspectRulesLint[^/]*",
+            user_regex
+        ],
         "{flags:?}\n{}",
         run.stderr
     );
