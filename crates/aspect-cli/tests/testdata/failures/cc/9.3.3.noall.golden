@@ -130,3 +130,5 @@ exit 1
   │ ld: symbol(s) not found for architecture arm64
   │ clang: error: linker command failed with exit code 1 (use -v to see invocation)
   │ Error in child process '/usr/bin/xcrun'. 1
+--- Report
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"wrapped_clang_pp failed: error executing CppCompile command (from cc_library rule target //cc2:stems) bazel-out/darwin_arm64-opt-exec/bin/external/apple_support+/crosstool/wrapped_clang_pp '-D_FORTIFY_SOURCE=1' -fstack-protector -fcolor-diagnostics -Wall -Wthread-safety -Wself-assign ... (remaining 28 arguments skipped)\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

@@ -16,3 +16,7 @@ exit 1
   │                 fail("impl refuses " + ctx.label.name)
   │ Error in fail: impl refuses x
 ○ //rf:dep  blocked by :x
+--- Report
+target_failures: {"cause":"analysis","label":"//rf:x","patterns":[],"location":"rf/BUILD.bazel:2:2","message":"in r rule //rf:x: \nTraceback (most recent call last):\n\tFile \"rf/defs.bzl\", line 2, column 9, in _impl\n\t\tfail(\"impl refuses \" + ctx.label.name)\nError in fail: impl refuses x","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//rf:dep","blocked_by":["//rf:x"]}
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed"}

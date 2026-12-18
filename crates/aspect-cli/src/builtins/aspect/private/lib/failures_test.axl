@@ -304,6 +304,30 @@ def _test_missing_input_of_a_dependency(ctx):
         state = _ended(ctx, [completed], _error("/ws/a/BUILD:2:8: %s failed: missing input file '//a:nope.txt'" % header))
         _eq("%s: a line naming no other target ties" % header, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "/ws/a/BUILD:2:8")
 
+def _test_report_failures(ctx):
+    # What the report says of the failures no recording has: a target that
+    # failed with no action of its own for another reason than a missing
+    # source, one no event says more of, and a failed event naming two
+    # patterns; then what Bazel's `BuildFinished` says.
+    lost = _event("target_completed", struct(label = "//a:lost", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "lost inputs", category = struct(code = "LOST_INPUT")),
+    ), children = [struct(id = struct(label = "//a:lost", configuration = _CFG))])
+    bare = _event("target_completed", struct(label = "//a:bare", configuration = _CFG), struct(success = False))
+    patterns = _event("pattern_expanded", struct(pattern = ["//p:all", "//q/..."]), struct(reason = "loading_failure", description = "no such package 'p'"), aborted = True)
+    finished = _event("build_finished", struct(), struct(exit_code = struct(name = "BUILD_FAILURE", code = 1), failure_detail = struct(message = "build failed", category = struct(code = "NOT_ALL_TARGETS_ANALYZED"))))
+    report = failures.report_failures(dict(_ended(ctx, [lost, bare, patterns, finished], ""), bazel_exit = 1))
+    got = [(f["cause"], f["label"], f["patterns"], f["message"], f["failure_code"]) for f in report["target_failures"]]
+    _eq("each cause, in the summary's order", got, [
+        ("execution", "//a:lost", [], "lost inputs", "LOST_INPUT"),
+        ("pattern", "", ["//p:all", "//q/..."], "no such package 'p'", ""),
+        ("unknown", "//a:bare", [], "", ""),
+    ])
+    _eq("Bazel's own failure", report["bazel_failure"], {"finished": True, "exit_code": "BUILD_FAILURE", "failure_code": "NOT_ALL_TARGETS_ANALYZED", "message": "build failed"})
+    passed = _event("build_finished", struct(), struct(exit_code = struct(name = "SUCCESS", code = 0)))
+    _eq("none for a build that passed", failures.report_failures(_ended(ctx, [passed], ""))["bazel_failure"], None)
+    _eq("unfinished without BuildFinished", failures.report_failures(_ended(ctx, [bare], ""))["bazel_failure"], {"finished": False, "exit_code": "", "failure_code": "", "message": ""})
+
 def _test_ambiguous_tie(ctx):
     # Two actions failing alike, each line's message and output fitting
     # either: neither is guessed, so neither gets a location or status
@@ -494,6 +518,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_local_exit(ctx)
     _test_target_location(ctx)
     _test_ambiguous_tie(ctx)
+    _test_report_failures(ctx)
     _test_missing_input_of_a_dependency(ctx)
     _test_referenced_by(ctx)
     _test_target_counts(ctx)

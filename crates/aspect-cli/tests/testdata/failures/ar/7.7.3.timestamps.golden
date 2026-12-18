@@ -41,3 +41,11 @@ ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ○ //ar:badlabel  blocked by //nowhere:x
 ○ //ar2:badlabel  blocked by //nowhere:x
 ! le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
+--- Report
+target_failures: {"cause":"analysis","label":"//nowhere:x","patterns":[],"location":"","message":"no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nowhere","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"ar2/BUILD.bazel:4:8","message":"no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//ar2:useslе","blocked_by":["//le:x"]}
+blocked_targets: {"label":"//ar:badlabel","blocked_by":["//nowhere:x"]}
+blocked_targets: {"label":"//ar2:badlabel","blocked_by":["//nowhere:x"]}
+other_errors: ["le/BUILD.bazel:2:1: syntax error at 'newline': expected ,"]
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //ar2:boom1) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''boom1 broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

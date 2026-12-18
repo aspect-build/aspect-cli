@@ -118,3 +118,17 @@ exit 1
   │ failure 15 here
 ✗ //kg:f17  Genrule · exit 4 · kg/BUILD.bazel:18:8
   │ failure 17 here
+--- Report
+target_failures: {"cause":"analysis","label":"//kgo/p11:x","patterns":[],"location":"kgo/p11/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p11:x: no such attribute 'bogus_attr_11' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p10:x","patterns":[],"location":"kgo/p10/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p10:x: no such attribute 'bogus_attr_10' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p00:x","patterns":[],"location":"kgo/p00/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p00:x: no such attribute 'bogus_attr_0' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p01:x","patterns":[],"location":"kgo/p01/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p01:x: no such attribute 'bogus_attr_1' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p04:x","patterns":[],"location":"kgo/p04/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p04:x: no such attribute 'bogus_attr_4' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p02:x","patterns":[],"location":"kgo/p02/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p02:x: no such attribute 'bogus_attr_2' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p03:x","patterns":[],"location":"kgo/p03/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p03:x: no such attribute 'bogus_attr_3' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p09:x","patterns":[],"location":"kgo/p09/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p09:x: no such attribute 'bogus_attr_9' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p08:x","patterns":[],"location":"kgo/p08/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p08:x: no such attribute 'bogus_attr_8' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p07:x","patterns":[],"location":"kgo/p07/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p07:x: no such attribute 'bogus_attr_7' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p05:x","patterns":[],"location":"kgo/p05/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p05:x: no such attribute 'bogus_attr_5' in 'genrule' rule","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//kgo/p06:x","patterns":[],"location":"kgo/p06/BUILD.bazel:1:8","message":"its package has an error\n//kgo/p06:x: no such attribute 'bogus_attr_6' in 'genrule' rule","root_causes":[],"failure_code":""}
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from genrule rule target //kg:f22) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''failure 22 here'\\'' >&2; exit 2'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

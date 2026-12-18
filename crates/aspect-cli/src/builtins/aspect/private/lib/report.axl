@@ -98,6 +98,7 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
     """
     bz = data.get("bazel", {}) or {}
     task = task or {}
+    build_failures = data.get("build_failures") or {}
 
     test_total = ((bz.get("passed_test_total", 0) or 0) +
                   (bz.get("failed_test_total", 0) or 0) +
@@ -149,6 +150,13 @@ def build_report(data, status, command = "", targets = None, aspect_url = "", ta
         # template; for an agent on the runner they are the highest-value
         # fields in the file.
         "failures": {
+            # What the console's failure summary lists but the actions and
+            # tests below (see `report_failures` in failures.axl); null where
+            # the Console feature, which keeps them, is off.
+            "target_failures": build_failures.get("target_failures"),
+            "blocked_targets": build_failures.get("blocked_targets"),
+            "other_errors": build_failures.get("other_errors"),
+            "bazel_failure": build_failures.get("bazel_failure"),
             "failed_actions": failed_actions,
             "failed_actions_total": bz.get("failed_actions_total", 0),
             "failed_action_labels": list(bz.get("failed_action_labels", []) or []),

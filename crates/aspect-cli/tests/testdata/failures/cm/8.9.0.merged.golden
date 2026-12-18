@@ -41,3 +41,5 @@ exit 1
 ✗ //cm:failred  Genrule · exit 5 · cm/BUILD.bazel:9:8
   │ red error text
   │ ERROR: fr fake last
+--- Report
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //cm:faildebug) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''fd one'\\'' >&2; echo '\\''DEBUG: fd debug line'\\'' >&2; echo '\\''fd three'\\'' >&2; exit 4'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

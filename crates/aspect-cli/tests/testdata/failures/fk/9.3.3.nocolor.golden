@@ -49,3 +49,5 @@ exit 1
   │ crlf two
 ✗ //fk:outonly  Genrule · exit 4 · fk/BUILD.bazel:5:8
   │ only on stdout
+--- Report
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from genrule rule target //fk:empty) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 5'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

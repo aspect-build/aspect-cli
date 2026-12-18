@@ -16,3 +16,8 @@ ERROR: Traceback (most recent call last):
   │ no such target '//mf:x': target 'x' not declared in package 'mf' defined by mf/BUILD.bazel
 ○ //q:on_mf  blocked by //mf:x
 ! Traceback (most recent call last):
+--- Report
+target_failures: {"cause":"analysis","label":"//mf:x","patterns":[],"location":"q/BUILD.bazel:1:8","message":"no such target '//mf:x': target 'x' not declared in package 'mf' defined by mf/BUILD.bazel","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//q:on_mf","blocked_by":["//mf:x"]}
+other_errors: ["Traceback (most recent call last):","\tFile \"mf/BUILD.bazel\", line 2, column 10, in <toplevel>","\t\tbad_macro(name = \"m\")","\tFile \"mf/defs.bzl\", line 2, column 9, in bad_macro","\t\tfail(\"bad_macro refuses \" + name)","Error in fail: bad_macro refuses m"]
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}

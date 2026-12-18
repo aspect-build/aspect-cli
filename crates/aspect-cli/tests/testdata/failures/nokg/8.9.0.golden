@@ -6,3 +6,6 @@ exit 1
 --- Failures tab
 ✗ //nk:missing  nk/BUILD.bazel:1:8
   │ missing input file '//nk:nope.txt'
+--- Report
+target_failures: {"cause":"missing_input","label":"//nk:missing","patterns":[],"location":"nk/BUILD.bazel:1:8","message":"missing input file '//nk:nope.txt'","root_causes":["//nk:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '//nk:nope.txt'"}

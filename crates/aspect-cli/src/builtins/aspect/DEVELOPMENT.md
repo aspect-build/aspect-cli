@@ -568,6 +568,10 @@ data = {
   │                                    # it exited; names a failed     │
   │                                    # run's cause                   │
   │                                    # (`_EXIT_CODE_LABELS`)         │
+  │ "build_failures":            None, # last build's failures as the  │
+  │                                    # report carries them, from     │
+  │                                    # BazelTrait.last_build_failures│
+  │                                    # (failures.report_failures)    │
   └────────────────────────────────────────────────────────────────────┘
 
   ┌─ Bazel state (BES-derived) ────────────────────────────────────────┐

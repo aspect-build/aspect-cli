@@ -16,3 +16,5 @@ exit 1
   │ output 'mc/d0.out' was not created
 ✗ //mc:e  Check · mc/BUILD.bazel:3:4
   │ output 'mc/e.out' was not created
+--- Report
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"ACTION_OUTPUTS_NOT_CREATED","message":"not all outputs were created or valid"}

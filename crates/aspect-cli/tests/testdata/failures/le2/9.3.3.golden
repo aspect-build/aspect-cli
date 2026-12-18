@@ -14,3 +14,9 @@ ERROR: package contains errors: le2: syntax error at 'newline': expected ,
 ○ //q:on_le2  blocked by //le2:x
 ! le2/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ! package contains errors: le2: syntax error at 'newline': expected ,
+--- Report
+target_failures: {"cause":"analysis","label":"//le2:x","patterns":[],"location":"q/BUILD.bazel:1:8","message":"no such target '//le2:x': target 'x' not declared in package 'le2' defined by le2/BUILD.bazel","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//q:on_le2","blocked_by":["//le2:x"]}
+other_errors: ["le2/BUILD.bazel:2:1: syntax error at 'newline': expected ,"]
+other_errors: ["package contains errors: le2: syntax error at 'newline': expected ,"]
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern"}

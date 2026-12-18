@@ -41,3 +41,5 @@ exit 1
   │ fw before
   │ WARNING: fw tool warn
   │ fw after
+--- Report
+bazel_failure: {"finished":true,"exit_code":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //cm:failred) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; printf '\\''\\033[31mred error text\\033[0m\\n'\\'' >&2; printf '\\''\\033[31m\\033[1mERROR: \\033[0mfr fake last\\n'\\'' >&2; exit 5'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging"}

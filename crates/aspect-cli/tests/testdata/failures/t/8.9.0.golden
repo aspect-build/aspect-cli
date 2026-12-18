@@ -20,3 +20,5 @@ exit 3
   │ rpt run failed
 ✗ //t:shard  test · shard 2 of 3 · failed 1 of 1 attempt · 0.7s
   │ shard 1
+--- Report
+bazel_failure: {"finished":true,"exit_code":"TESTS_FAILED","failure_code":"","message":""}

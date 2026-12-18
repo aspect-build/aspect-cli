@@ -49,7 +49,7 @@ never copied into a Starlark value here. When no snippet is rendered, the
 surface still shows the failing label + action mnemonics + the CI link.
 """
 
-load("@aspect//bazel/trait.axl", "exit_code_of", "exit_codes")
+load("@aspect//bazel/trait.axl", "BazelTrait", "exit_code_of", "exit_codes")
 load("@std//time.axl", "time")
 load("./ci.axl", "detect_ci_host", "resolve_build_url")
 load(
@@ -529,6 +529,9 @@ def init_data():
         # see lib/repro_commands.axl.
         "repro_commands": [],
         "fix_commands": [],
+        # The last build's failures as the report carries them, set as the task
+        # concludes from `BazelTrait.last_build_failures`; None without it.
+        "build_failures": None,
         # Per-attempt history on retry; "" on the single-attempt path. Gates the
         # "🔁 Retry attempts" section. Each entry: {attempt (1-indexed), exit_code,
         # sink_invocation_id, bazel (full sub-dict snapshot)}. Populated by
@@ -4778,6 +4781,8 @@ def _results_new(ctx, command, report_uploader = None):
         )
 
         if report_uploader:
+            last = ctx.traits[BazelTrait].last_build_failures
+            data["build_failures"] = last(ctx) if last != None else None
             report_uploader(data, final_status, command, targets)
 
         bookend = conclusion(final_status, data, cancelled = ctx.cancellation.root.cancelled)
