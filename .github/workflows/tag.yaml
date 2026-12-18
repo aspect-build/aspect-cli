@@ -26,7 +26,14 @@ jobs:
     outputs:
       new-tag: ${{ steps.push_tag.outputs.new-tag }}
     steps:
-      - uses: actions/checkout@v6
+      # The release job's environment admits only main, so a tag made from
+      # any other branch would be left without a release.
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run Tag a Release from main, not ${GITHUB_REF}"
+          exit 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # Need enough history to find the prior weekly tag
           fetch-depth: 0
@@ -34,7 +41,16 @@ jobs:
         env:
           SUFFIX: ${{ inputs.prerelease && '-pre' || '' }}
         run: |
-          tag="v$(./bazel/workspace_status.sh | grep STABLE_MONOREPO_SHORT_VERSION | cut -d' ' -f2)${SUFFIX}"
+          version="$(./bazel/workspace_status.sh | grep STABLE_MONOREPO_SHORT_VERSION | cut -d' ' -f2)"
+          # The version names a weekly tag, which anyone who can push can
+          # create. A signed release from a future week would outrank every
+          # later release wherever versions are compared.
+          IFS=. read -r year week _ <<<"${version}"
+          if (( 10#${year} * 100 + 10#${week} > 10#$(date -u +%G%V) )); then
+            echo "::error::${version} is later than this ISO week; a weekly tag is wrong"
+            exit 1
+          fi
+          tag="v${version}${SUFFIX}"
           curl --fail-with-body --request POST \
               --url https://api.github.com/repos/${{ github.repository }}/git/refs \
               --header 'authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' \
