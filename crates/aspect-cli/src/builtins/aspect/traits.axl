@@ -30,6 +30,7 @@ files can load the full trait set with a single import:
          "surface_replace",
          "surface_restyle",
          "TaskUpdate",
+         "WorktreeBackend",
          "Worktrees",
          "repro_fix_replace")
 
@@ -70,7 +71,7 @@ load(
     _surface_replace = "surface_replace",
     _surface_restyle = "surface_restyle",
 )
-load("./private/lib/worktrees_trait.axl", _Worktrees = "Worktrees")
+load("./private/lib/worktrees_trait.axl", _WorktreeBackend = "WorktreeBackend", _Worktrees = "Worktrees")
 
 BazelTrait = _BazelTrait
 DeliveryPlan = _DeliveryPlan
@@ -97,6 +98,7 @@ StatusSurfaceAction = _StatusSurfaceAction
 StatusSurfaceDecision = _StatusSurfaceDecision
 StatusSurfaceUpdate = _StatusSurfaceUpdate
 TaskUpdate = _TaskUpdate
+WorktreeBackend = _WorktreeBackend
 Worktrees = _Worktrees
 repro_fix_replace = _repro_fix_replace
 surface_replace = _surface_replace

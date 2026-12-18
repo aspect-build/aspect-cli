@@ -42,6 +42,13 @@ load("./worktree.axl", "PRUNE_IDLE_DAYS")
 HOOK_BUDGET_MS = 2000
 HOOK_SCORE_LIMIT = 1000000000
 
+WorktreeBackend = record(
+    name = field(str),
+    create = field(typing.Callable[[TaskContext, dict, str, str], None]),
+    remove = field(typing.Callable[[TaskContext, dict, str], None]),
+    ignored_paths = field(list[str], default = []),
+)
+
 # Fired by `aspect worktree add`, which scores slots.
 Worktrees = trait(
     score_slot = attr(
@@ -49,10 +56,16 @@ Worktrees = trait(
         default = [],
         description = "Hooks scoring a free slot for reuse: `fn(ctx, slot, want) -> int`, higher wins, 0 or less refuses the slot, unless the pool is at `WorktreePool`'s `max_slots` and every free slot is refused, when the best fit by the built-in scoring is reused (`score_hook_refused_all`). `slot` carries its `id`, what its last occupant left behind (`lock_digest`, `last_commit`, `last_branch`, `created_ms`) and whether its output base is there now (`base_present`); `want` carries `name`, `lock_digest` and `commit` for the worktree being created. The first registered hook decides; scores are clamped to ±" + str(HOOK_SCORE_LIMIT) + ". One that fails or returns something other than an int is warned about (`score_hook_failed`) and the built-in scoring used for every slot. So does one whose calls for an `add` take more than " + str(HOOK_BUDGET_MS // 1000) + " seconds in all, since every other `add` waits on the pool lock meanwhile: checked between calls, so one long call runs to its end before the rest are scored by the built-in. A hook must not write to stdout, where `add --output=json` and `--output=path` give their answer. With none registered the built-in scoring applies: a warm slot always beats a cold one (no output base), and among warm slots an identical tree beats the same branch, which beats other work, which beats a different MODULE.bazel.lock.",
     ),
+    checkout_backend = attr(
+        WorktreeBackend | None,
+        default = None,
+        description = "How a checkout is created and removed. Unset uses Git. A backend creates a detached linked checkout and removes it from its owner clone; Aspect verifies its Git registration and path before it changes a branch or releases a slot. Its `ignored_paths` are exact Git-ignored status paths that the same backend owns. Callbacks must not write to stdout, which carries `--output=json` and `--output=path`.",
+    ),
 )
 
 _MAX_SLOTS = 8
 _ABANDONED_GRACE_HOURS = 24
+_REUSE_CHECKOUT = False
 
 _WorktreePoolSettings = trait(
     abandoned_grace_hours = attr(
@@ -70,6 +83,11 @@ _WorktreePoolSettings = trait(
         default = PRUNE_IDLE_DAYS,
         description = "Set from `WorktreePool`'s `max_idle_days` option.",
     ),
+    reuse_checkout = attr(
+        bool,
+        default = _REUSE_CHECKOUT,
+        description = "Set from `WorktreePool`'s `reuse_checkout` option.",
+    ),
 )
 
 def _worktree_pool_impl(ctx: FeatureContext):
@@ -77,10 +95,11 @@ def _worktree_pool_impl(ctx: FeatureContext):
     settings.max_slots = ctx.args.max_slots
     settings.abandoned_grace_hours = ctx.args.abandoned_grace_hours
     settings.max_idle_days = ctx.args.max_idle_days
+    settings.reuse_checkout = ctx.args.reuse_checkout
 
 WorktreePool = feature(
     display_name = "Worktree pool",
-    summary = "How many pooled worktree slots one clone keeps, how long a stopped session's slot is held for it, and how long a free slot is kept unused.",
+    summary = "How many pooled worktree slots one clone keeps, how long a stopped session's slot is held for it, how long a free slot is kept unused, and whether clean Git checkouts stay in free slots.",
     implementation = _worktree_pool_impl,
     args = {
         "max_slots": args.int(
@@ -95,6 +114,10 @@ WorktreePool = feature(
             default = PRUNE_IDLE_DAYS,
             description = "Days a free slot may go unused before it is deleted with its Bazel output base: by the sweep each `aspect worktree add` runs before it picks a slot, and by `aspect worktree prune` when no slot is named. Unused means no Bazel command in its output base and no lease taken or given back, as the `last used` column of `aspect worktree list` shows. A free slot a live Bazel server holds, or whose checkout holds work, is kept whatever its age, and a leased slot is never deleted for being idle. Below 1, `aspect worktree add` refuses, since every free slot would go before it could hand one out. `aspect worktree prune` takes 0 or less for a one-off that considers every free slot, because it lists them and asks first.",
         ),
+        "reuse_checkout": args.boolean(
+            default = _REUSE_CHECKOUT,
+            description = "Keep a clean Git checkout in a free slot for the next lease. The pool parks it only when it has no ignored paths other than Bazel outputs. If ignored paths appear later, the pool skips the checkout. When false, release removes the checkout as it does by default.",
+        ),
     },
 )
 
@@ -104,6 +127,7 @@ worktree_pool = struct(
     max_slots = lambda ctx: ctx.traits[_WorktreePoolSettings].max_slots,
     abandoned_grace_hours = lambda ctx: ctx.traits[_WorktreePoolSettings].abandoned_grace_hours,
     max_idle_days = lambda ctx: ctx.traits[_WorktreePoolSettings].max_idle_days,
+    reuse_checkout = lambda ctx: ctx.traits[_WorktreePoolSettings].reuse_checkout,
 )
 
 def _pool_options_for_test(ctx: TaskContext, **options) -> typing.Callable[[], None]:

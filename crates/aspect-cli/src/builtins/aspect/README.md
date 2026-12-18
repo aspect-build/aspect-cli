@@ -281,7 +281,61 @@ Run `aspect dev test-delivery-scheduler` for the unit tests.
 
 [`worktree.axl`](worktree.axl) · a pool of checkouts, each leased to the agent session that works in it. `aspect worktree --help` lists its commands.
 
-The `WorktreePool` feature sizes the pool: `--worktree-pool:max-slots` (default 8, advisory), `--worktree-pool:abandoned-grace-hours` (default 24, how long a stopped session's slot is kept for it) and `--worktree-pool:max-idle-days` (default 30, how long a free slot may go unused before the sweep in `add`, or `prune`, deletes it), or `ctx.features[WorktreePool].args.*` in `config.axl`. `add` refuses an idle limit below 1. `aspect worktree prune --worktree-pool:max-idle-days=7` prunes deeper once. `aspect feature worktree-pool` describes all three.
+The `WorktreePool` feature sizes the pool: `--worktree-pool:max-slots` (default 8, advisory), `--worktree-pool:abandoned-grace-hours` (default 24, how long a stopped session's slot is kept for it), `--worktree-pool:max-idle-days` (default 30, how long a free slot may go unused before `add` or `prune` deletes it), and `--worktree-pool:reuse-checkout` (default false, keep clean Git checkouts in free slots), or `ctx.features[WorktreePool].args.*` in `config.axl`. `reuse_checkout` skips parked checkouts with ignored files, except Bazel outputs and exact ignored paths from the matching backend. `add` refuses an idle limit below 1. `aspect worktree prune --worktree-pool:max-idle-days=7` prunes deeper once. `aspect feature worktree-pool` describes all four options.
+
+`Worktrees.checkout_backend` can create and remove checkouts with another tool. Its `create(ctx, pool, path, ref)` callback must create a detached linked Git checkout. Its `remove(ctx, pool, path)` callback must remove that checkout from its owner clone. `ignored_paths` lists exact Git-ignored status paths that the backend owns and can keep between leases. Add a path only when its data is safe to keep. Aspect checks the Git registration and path before and after each callback. If a removal callback returns while either remains, Aspect keeps the slot. Callback commands must not write to stdout, which carries `--output=json` and `--output=path`.
+
+If the registry has no backend name for a linked checkout, Aspect does not guess which tool can remove it. Remove it with its owner tool. After the path and Git registration are gone, Aspect can use the slot again.
+
+Set `CHECKOUT_BACKEND` to `"clove"` or `"twig"`. Copy this block into `.aspect/config.axl`. Run `clove init` first when you use Clove. Clove creates ignored files in its mount. Keep only exact paths that are safe to retain. Stop processes that use the mount before you remove it. Clove can delay removal while a mount is in use.
+
+```python
+load("@aspect//feature/worktree_pool.axl", "WorktreePool")
+load("@aspect//traits.axl", "WorktreeBackend", "Worktrees")
+
+CHECKOUT_BACKEND = "clove"
+
+def _repo(pool):
+    return pool["git_common_dir"].removesuffix("/.git")
+
+def _run(ctx, pool, tool, args, operation):
+    status = ctx.std.process.command(tool).args(args).current_dir(_repo(pool)).stdout("null").spawn().wait()
+    if not status.success:
+        fail(operation + " failed with exit code " + str(status.code))
+
+def _clove_create(ctx, pool, path, ref):
+    _run(ctx, pool, "clove", [
+        "new", "--name", path.rpartition("/")[2], "--detach", "--base", ref,
+        "--path", path, "--no-setup", "--no-fetch",
+    ], "clove new")
+
+def _clove_remove(ctx, pool, path):
+    _run(ctx, pool, "clove", ["rm", "--keep-branch", "--purge", "--no-teardown", path], "clove rm")
+
+def _twig_create(ctx, pool, path, ref):
+    _run(ctx, pool, "git-twig", ["new", "--detach", path, ref], "git-twig new")
+
+def _twig_remove(ctx, pool, path):
+    _run(ctx, pool, "git", ["worktree", "remove", "--force", "--force", path], "git worktree remove")
+
+_BACKENDS = {
+    "clove": WorktreeBackend(
+        name = "clove",
+        create = _clove_create,
+        remove = _clove_remove,
+        ignored_paths = [".clove-env", ".fseventsd/", ".metadata_never_index"],
+    ),
+    "twig": WorktreeBackend(
+        name = "twig",
+        create = _twig_create,
+        remove = _twig_remove,
+    ),
+}
+
+def config(ctx):
+    ctx.features[WorktreePool].args.reuse_checkout = True
+    ctx.traits[Worktrees].checkout_backend = _BACKENDS[CHECKOUT_BACKEND]
+```
 
 ### A session under `claude remote-control`
 
@@ -433,7 +487,7 @@ $ aspect auth status
 | `BuildkiteAnnotations`   | [feature/buildkite_annotations.axl](feature/buildkite_annotations.axl)     | `enabled = True` (default); requires `BUILDKITE` env    | Posts `buildkite-agent annotate --scope=job` annotations with a leading task pill. |
 | `ArtifactUpload`         | [feature/artifacts.axl](feature/artifacts.axl)                             | `args.upload_*` flags per-task                          | Uploads testlogs / build-failure logs / profile / BEP / execlog to the host CI; registers each URL via `artifacts.append`. |
 | `History`                | [feature/history.axl](feature/history.axl)                                 | `args.action_logs` / `args.test_logs` / `args.main_tasks` | Keeps builds' action logs and test logs (hard-linked), failed ones' by default, in the task history, with an index beside each (`actions.json`, `testlogs.json`). `main_tasks` names the tasks whose runs `aspect history list` and the TUI's History show by default (else the runs that started Bazel). |
-| `WorktreePool`           | [feature/worktree_pool.axl](feature/worktree_pool.axl)                     | `args.max_slots` / `args.abandoned_grace_hours` / `args.max_idle_days` | Sizes the `aspect worktree` pool: the advisory slot limit, how long a stopped session's slot is kept before another `add` takes it back, and how long a free slot may go unused before `add` or `prune` deletes it. |
+| `WorktreePool`           | [feature/worktree_pool.axl](feature/worktree_pool.axl)                     | `args.max_slots` / `args.abandoned_grace_hours` / `args.max_idle_days` / `args.reuse_checkout` | Sizes the `aspect worktree` pool and can keep clean Git checkouts in free slots for reuse. |
 | `BuildEvents`            | [feature/build_events.axl](feature/build_events.axl)                       | Always on; `args.max_retries` / `retry_min_delay` / `retry_max_buffer_bytes` / `timeout` / `max_event_bytes` | Retries, replay buffer and upload deadline for every BES backend the CLI streams to, and the size every event of a build streamed to one is held to (a failed action's command line is cut to fit). |
 | `Telemetry`              | [feature/telemetry.axl](feature/telemetry.axl)                             | `ctx.telemetry.exporters.add(...)` in config            | OTLP traces / logs / metrics export. |
 | `Console`                | [feature/console.axl](feature/console.axl)                                 | `enabled = True` (default); every task, and every `ctx.bazel.build` / `ctx.bazel.test` that redirects neither stdout nor stderr | Lays out the lines Aspect prints around a task (`--console:template-preset`, `templates`, `task_presets`, `task_templates`, and the preset a task declares, `task(console_template_preset = ...)`), and processes Bazel's stderr: relative paths, collapsed similar warnings, recapped errors, folded runs of repeated lines, and tips for failures it recognizes (tip rules, `@aspect//bazel/console_tips.axl`), with a raw log of the console (Bazel's stderr, and its stdout when both go to one file) and a file per collapsed kind. `--console:bazel-view=agent` (auto-detected) shows Bazel's console as plain lines without progress; `--console:enabled=false` puts Aspect's lines back in the `full` layout and leaves stderr inherited unless another feature adds stages of its own. |

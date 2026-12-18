@@ -478,9 +478,11 @@ _STATUS = [
     "--ignore-submodules=none",
 ]
 
-def uncommitted_work(std, worktree: str, base: str = "") -> list[str]:
+def uncommitted_work(std, worktree: str, base: str = "", include_ignored: bool = False) -> list[str]:
     """`git status --porcelain` lines for a worktree, minus Bazel's own leavings,
     plus `hidden_work`: what removing the checkout loses, short of commits.
+    `include_ignored` reports ignored paths too when a caller must keep them
+    from crossing a lease boundary.
 
     What a dirty check is for is protecting work, and build output is not work:
     the convenience symlinks point into the output base and the next build
@@ -506,7 +508,7 @@ def uncommitted_work(std, worktree: str, base: str = "") -> list[str]:
     # branches and history nothing here can vouch for.
     if is_directory(std, worktree + "/.git"):
         return [UNREADABLE_CHECKOUT + ": it is a repository of its own, not a worktree of this clone"]
-    status = run_git(std, _STATUS, worktree)
+    status = run_git(std, _STATUS + (["--ignored=matching"] if include_ignored else []), worktree)
     if not status.ok:
         return [UNREADABLE_CHECKOUT + (": " + status.err.splitlines()[0] if status.err else "")]
     elsewhere = _linked_elsewhere(std, worktree)
@@ -517,11 +519,19 @@ def uncommitted_work(std, worktree: str, base: str = "") -> list[str]:
         return [UNREADABLE_CHECKOUT + ": git's work tree for it is " + top + " (`core.worktree`), so its state says nothing about this directory"]
     kept = []
     for line in status.out.splitlines():
+        if line.startswith("!! "):
+            if include_ignored and not _is_bazel_leaving(std, worktree, base, line[3:].strip().rstrip("/")):
+                kept.append(line)
+            continue
         if line.startswith("?? ") and _is_bazel_leaving(std, worktree, base, line[3:].strip()):
             continue
         if line:
             kept.append(line)
     return kept + hidden_work(std, worktree)
+
+def without_ignored_paths(work: list[str], ignored_paths: list[str]) -> list[str]:
+    """Remove exact ignored status paths from `work`."""
+    return [line for line in work if not line.startswith("!! ") or line[3:] not in ignored_paths]
 
 def _linked_elsewhere(std, worktree: str) -> str:
     """The checkout a linked worktree's `.git` actually names, when that is not
@@ -643,7 +653,7 @@ def vanished_work(std, git_common_dir: str, path: str) -> list[str]:
         ))
     return [VANISHED_CHECKOUT] + found if found else []
 
-def work_in(std, worktree: str, base: str = "", git_common_dir: str = "") -> list[str]:
+def work_in(std, worktree: str, base: str = "", git_common_dir: str = "", include_ignored: bool = False) -> list[str]:
     """Everything in a checkout that removing it would lose, as porcelain-shaped
     lines: `uncommitted_work`, and commits only this worktree's HEAD reaches. Empty
     means the checkout can go without asking. Files git ignores are not work:
@@ -667,8 +677,8 @@ def work_in(std, worktree: str, base: str = "", git_common_dir: str = "") -> lis
     # checkout gone from it as much as a missing one is, and git's admin
     # directory for it keeps the same things.
     if not std.fs.exists(worktree + "/.git"):
-        return uncommitted_work(std, worktree, base) + (vanished_work(std, git_common_dir, worktree) if git_common_dir else [])
-    found = uncommitted_work(std, worktree, base)
+        return uncommitted_work(std, worktree, base, include_ignored) + (vanished_work(std, git_common_dir, worktree) if git_common_dir else [])
+    found = uncommitted_work(std, worktree, base, include_ignored)
     orphans = unreferenced_commits(std, worktree)
     if orphans < 0:
         found = found + ["DH (commits only this worktree's HEAD reflog may reach, which git could not count)"]
@@ -1202,6 +1212,8 @@ def read_registry(std, pool_dir: str) -> dict:
             slot["reservation"] = None
         else:
             slot["reservation"] = None
+        if slot["state"] == LEASED:
+            slot["parked_checkout"] = False
     return parsed
 
 # The fields of a lease, a reservation or a history entry, and of the agent
@@ -1250,12 +1262,14 @@ def _clean_entry(entry: dict) -> dict:
 # wrong-typed one is reset to.
 _SLOT_FIELDS = [
     ("owner_git_dir", "string", ""),
+    ("checkout_backend", "string", "git"),
     ("last_branch", "string", ""),
     ("last_commit", "string", ""),
     ("lock_digest", "string", ""),
     ("created_ms", "int", 0),
     ("lease_count", "int", 0),
     ("had_base", "bool", False),
+    ("parked_checkout", "bool", False),
     ("history", "list", []),
 ]
 
@@ -1291,6 +1305,7 @@ def new_slot_record(pool: dict) -> dict:
     """
     return {
         "owner_git_dir": pool["git_common_dir"],
+        "checkout_backend": "git",
         "state": FREE,
         "last_commit": "",
         "last_branch": "",
@@ -1301,6 +1316,7 @@ def new_slot_record(pool: dict) -> dict:
         # `add` and `release`. A lease count cannot stand in for it: a slot
         # leased twice without a build never had a base.
         "had_base": False,
+        "parked_checkout": False,
         "history": [],
     }
 
@@ -1366,7 +1382,7 @@ def close_lease(registry: dict, slot_id: str) -> None:
     if history and not history[-1].get("released_ms", 0):
         history[-1]["released_ms"] = time.now_ms()
 
-def mark_free(registry: dict, slot_id: str) -> str:
+def mark_free(registry: dict, slot_id: str, parked_checkout: bool = False) -> str:
     """Record that a slot's lease has ended, returning the branch it held.
     Mutates `registry`.
 
@@ -1386,6 +1402,7 @@ def mark_free(registry: dict, slot_id: str) -> str:
     slot = registry["slots"][slot_id]
     held = (slot.get("lease") or {}).get("name", "")
     slot["state"] = FREE
+    slot["parked_checkout"] = parked_checkout
     slot["lease"] = None
     slot["reservation"] = None
     if held:
@@ -1429,6 +1446,7 @@ def mark_leased(registry: dict, slot_id: str, name: str, agent: dict) -> None:
     slot["last_commit"] = ""
     slot["lock_digest"] = ""
     slot["state"] = LEASED
+    slot["parked_checkout"] = False
     slot["reservation"] = None
     slot["lease"] = {"name": name, "since": time.now_ms(), "agent": agent}
 
@@ -1587,9 +1605,21 @@ def reconcile(std, pool: dict, registry: dict) -> dict:
         slot_id = path[len(prefix):]
         if not _safe_slot_id(slot_id):
             continue
-        slot = slots.get(slot_id) or new_slot_record(pool)
+        slot = slots.get(slot_id)
+        if slot == None:
+            slot = new_slot_record(pool)
+            slot["checkout_backend"] = "unrecorded"
         if slot["state"] != FREE or slot.get("owner_git_dir", "") != pool["git_common_dir"]:
             continue
+        if slot.get("parked_checkout", False):
+            # A parked checkout stays free only at its recorded detached HEAD.
+            # A branch switch makes it a lease again; the picker checks for work.
+            # Never change another clone's marker.
+            if (live[path] == "" and slot.get("last_commit", "") and
+                _is_our_worktree(std, pool, path) and
+                git_out(std, ["rev-parse", "HEAD"], path) == slot["last_commit"]):
+                continue
+            slot["parked_checkout"] = False
         slots[slot_id] = slot
         mark_leased(registry, slot_id, live[path], {})
 
@@ -1679,7 +1709,9 @@ def unregister_vanished(std, pool: dict, registry: dict) -> None:
     for path in _live_worktrees(std, pool["git_common_dir"]):
         if not path.startswith(prefix) or is_directory(std, path):
             continue
-        slot = registry["slots"].get(path[len(prefix):]) or {}
+        slot = registry["slots"].get(path[len(prefix):])
+        if slot == None or slot.get("checkout_backend", "git") != "git":
+            continue
         if slot.get("state", FREE) == RESERVED or vanished_work(std, pool["git_common_dir"], path):
             continue
         catch(run_git, std, FORCE_REMOVE + [path], pool["git_common_dir"])
@@ -2082,7 +2114,15 @@ def remove_checkout(std, path: str, owner: str) -> bool:
     gone, _ = catch(std.fs.symlink_metadata, path)
     return gone != None
 
-def drop_slot(std, pool: dict, registry: dict, slot_id: str, root: str = "", discard: bool = False) -> struct:
+def drop_slot(
+        std,
+        pool: dict,
+        registry: dict,
+        slot_id: str,
+        root: str = "",
+        discard: bool = False,
+        remove_checkout_fn = None,
+        ignored_paths: list[str] = []) -> struct:
     """Delete a slot outright — a free one, or a stranded one named to `prune`:
     its worktree, its directory, its output base and its registry entry. Mutates
     `registry`; the caller writes it.
@@ -2108,19 +2148,29 @@ def drop_slot(std, pool: dict, registry: dict, slot_id: str, root: str = "", dis
     if warmth.server:
         return struct(dropped = False, reason = "a Bazel server (pid %d) still holds it" % warmth.server)
     owner = registry["slots"][slot_id].get("owner_git_dir", "") or pool["git_common_dir"]
-    work = [] if discard else work_in(std, path, base, owner if std.fs.exists(owner) else "")
+    work = [] if discard else without_ignored_paths(
+        work_in(
+            std,
+            path,
+            base,
+            owner if std.fs.exists(owner) else "",
+            include_ignored = registry["slots"][slot_id].get("parked_checkout", False),
+        ),
+        ignored_paths,
+    )
     if work:
         more = (" and %d more" % (len(work) - 1)) if len(work) > 1 else ""
         return struct(dropped = False, reason = "its checkout holds work that would be lost: " + work[0] + more)
 
+    native = registry["slots"][slot_id].get("checkout_backend", "git") == "git"
+    if not native and (remove_checkout_fn == None or not remove_checkout_fn(path)):
+        return struct(dropped = False, reason = "its checkout backend is not configured or did not remove its directory")
     base_err = remove_tree(std, base)
     if base_err:
         return struct(dropped = False, reason = "its output base could not be removed: " + base_err)
-
-    # Kept on the books while its directory is still on disk, or nothing would
-    # ever look at that directory again.
-    if not remove_checkout(std, path, owner):
+    if native and not remove_checkout(std, path, owner):
         return struct(dropped = False, reason = "its directory could not be removed: " + path)
+
     registry["slots"].pop(slot_id)
     return struct(dropped = True, reason = "")
 

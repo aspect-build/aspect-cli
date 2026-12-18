@@ -140,6 +140,7 @@ load(
     "unregister_vanished",
     "vanished_work",
     "warmth_of",
+    "without_ignored_paths",
     "work_in",
     "worktree_porcelain",
     "write_registry",
@@ -620,15 +621,15 @@ def _clone_of_slot(ctx: TaskContext, path: str) -> str:
         return owner
     return _pool(ctx).get("git_common_dir", "")
 
-def _work(ctx: TaskContext, path: str, root: str = "") -> list[str]:
+def _work(ctx: TaskContext, path: str, root: str = "", include_ignored: bool = False) -> list[str]:
     """`work_in` for a slot: everything removing its checkout would lose —
     and, where the checkout's directory is gone, what git still keeps for it
     (`vanished_work`), which removing its registration would lose. So for a
     directory with no `.git` left in it."""
     if is_directory(ctx.std, path) and ctx.std.fs.exists(path + "/.git"):
-        return work_in(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)))
+        return work_in(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)), include_ignored = include_ignored)
     base = output_base_of(ctx.std, path, root or _output_root(ctx)) if is_directory(ctx.std, path) else ""
-    return work_in(ctx.std, path, base, _clone_of_slot(ctx, path))
+    return work_in(ctx.std, path, base, _clone_of_slot(ctx, path), include_ignored)
 
 def _work_said(work: list[str]) -> str:
     """What a non-empty `_work` list is, for the head of a sentence: work that
@@ -653,17 +654,17 @@ def _indented(lines: list[str]) -> str:
     """`lines` one per line under a sentence, indented and capped."""
     return "\n".join(["  " + line for line in _capped(lines)])
 
-def _dirty(ctx: TaskContext, path: str, root: str = "") -> list[str]:
+def _dirty(ctx: TaskContext, path: str, root: str = "", include_ignored: bool = False) -> list[str]:
     """`uncommitted_work` for a slot, with Bazel's own leavings told apart by
     the output base under `root` (resolved here when not given). With no
     directory at the path it is `work_in`'s answer: a file there, or what git
     still keeps for a checkout that is gone — as for a directory with no
     `.git` left in it."""
     if not is_directory(ctx.std, path):
-        return work_in(ctx.std, path, "", _clone_of_slot(ctx, path))
+        return work_in(ctx.std, path, "", _clone_of_slot(ctx, path), include_ignored)
     if not ctx.std.fs.exists(path + "/.git"):
-        return work_in(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)), _clone_of_slot(ctx, path))
-    return uncommitted_work(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)))
+        return work_in(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)), _clone_of_slot(ctx, path), include_ignored)
+    return uncommitted_work(ctx.std, path, output_base_of(ctx.std, path, root or _output_root(ctx)), include_ignored)
 
 def _fresh_base(ctx: TaskContext, pool: dict) -> str:
     """What new work starts from: the remote's default branch as `origin/HEAD`
@@ -1985,7 +1986,7 @@ def _age_out(ctx: TaskContext, pool: dict, registry: dict, root: str) -> int:
         slot = registry["slots"][slot_id]
         label = slot.get("last_branch", "") or slot_id
         why = _prune_reason(ctx, pool, slot_id, slot, root)
-        if drop_slot(ctx.std, pool, registry, slot_id, root).dropped:
+        if _drop_slot(ctx, pool, registry, slot_id, root).dropped:
             _info(ctx.std, "pruned slot (%s): %s" % (why, label))
             dropped += 1
     return dropped
@@ -2015,8 +2016,11 @@ def _reclaim_reservations(ctx: TaskContext, pool: dict, registry: dict) -> int:
         pending = (slot.get("reservation") or {}).get("name", "")
         _info(ctx.std, "reclaimed the slot an interrupted `aspect worktree add` was setting up" +
                        ((" for " + pending) if pending else ""))
-        if _reservation_may_clear(ctx, pool, registry, slot_id):
-            free_slot(ctx.std, pool, registry, slot_id)
+        if slot.get("parked_checkout", False):
+            mark_free(registry, slot_id, parked_checkout = True)
+        elif _reservation_may_clear(ctx, pool, registry, slot_id):
+            if not _free_slot(ctx, pool, registry, slot_id):
+                mark_free(registry, slot_id)
         else:
             # Freed in the registry only; git still lists the checkout, so the
             # next `reconcile` adopts it as a lease with no agent — a person's
@@ -2056,15 +2060,26 @@ def _drop_reservation(ctx: TaskContext, pool: dict, registry: dict, slot_id: str
     if not holds_reservation(registry, slot_id, token):
         return
 
+    slot = registry["slots"][slot_id]
+    if slot.get("parked_checkout", False):
+        mark_free(registry, slot_id, parked_checkout = True)
+        return
+
     # A failed checkout may have left a partial worktree. It goes with the
     # record, or the slot would hold a worktree no lease accounts for — unless
     # it is work that was there before this `add`, which `_materialize` refused.
     clear = _reservation_may_clear(ctx, pool, registry, slot_id)
+    backend_name = slot.get("checkout_backend", "git")
     if clear:
-        catch(run_git, ctx.std, FORCE_REMOVE + [slot_path(pool, slot_id)], pool["git_common_dir"])
-    if clear and not registry["slots"][slot_id].get("lease_count", 0) and remove_checkout(ctx.std, slot_path(pool, slot_id), ""):
-        registry["slots"].pop(slot_id)
-        return
+        fresh = not slot.get("lease_count", 0)
+        if backend_name == "git":
+            catch(run_git, ctx.std, FORCE_REMOVE + [slot_path(pool, slot_id)], pool["git_common_dir"])
+            removed = fresh and remove_checkout(ctx.std, slot_path(pool, slot_id), "")
+        else:
+            removed = _remove_slot_checkout(ctx, pool, registry, slot_id, slot_path(pool, slot_id)).ok
+        if fresh and removed:
+            registry["slots"].pop(slot_id)
+            return
     registry["slots"][slot_id]["state"] = FREE
     registry["slots"][slot_id]["reservation"] = None
 
@@ -2083,25 +2098,48 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
     bound, so at `max_slots` the veto yields to the best available slot.
     """
     views = {}
+    reuse_enabled = worktree_pool.reuse_checkout(ctx)
+    backend = ctx.traits[Worktrees].checkout_backend
+    backend_name = backend.name if backend != None else "git"
     for slot_id in registry["slots"]:
         slot = registry["slots"][slot_id]
         if slot["state"] != FREE or slot.get("owner_git_dir", "") != pool["git_common_dir"]:
             continue
-        work = _work(ctx, slot_path(pool, slot_id), root)
+        slot_backend = slot.get("checkout_backend", "git")
+        path = slot_path(pool, slot_id)
+        if slot_backend == "unrecorded":
+            if _path_exists(ctx, path) or _registered_checkout(ctx, pool, path):
+                _warn(ctx.std, "skipping free slot " + slot_id + ": its checkout backend is unrecorded and its checkout remains")
+                continue
+            slot["checkout_backend"] = "git"
+            slot_backend = "git"
+        if slot_backend != "git" and slot_backend != backend_name:
+            _warn(ctx.std, "skipping free slot " + slot_id + ": checkout backend " + slot_backend + " is not configured")
+            continue
+        parked = slot.get("parked_checkout", False)
+        ignored_paths = _backend_ignored_paths(backend, slot_backend)
+        work = without_ignored_paths(_work(ctx, path, root, include_ignored = parked), ignored_paths)
         if work:
             _warn(ctx.std, "skipping free slot " + slot_id + ": it still holds " + _work_said(work) +
-                           ", at " + slot_path(pool, slot_id) + ". " + _CLEAR_BY_HAND)
+                           ", at " + path + ". " + _CLEAR_BY_HAND)
             continue
 
-        # A free slot holds no checkout, so a directory there is debris from a
-        # removal that failed. Cleared now, or passed over while it will not go:
-        # `git worktree add` refuses a path that exists.
-        if ctx.std.fs.exists(slot_path(pool, slot_id)) and not remove_checkout(ctx.std, slot_path(pool, slot_id), pool["git_common_dir"]):
-            _warn(ctx.std, "skipping free slot " + slot_id + ": its directory at " + slot_path(pool, slot_id) +
-                           " could not be removed: a file in it is immutable or owned by someone else. " +
-                           "Removing it by hand returns the slot to use.")
-            continue
-        views[slot_id] = _hook_view(slot_id, slot, warmth_of(ctx.std, slot_path(pool, slot_id), root).base)
+        # Keep a clean parked checkout only when reuse is enabled. Other paths
+        # are removed here, because `git worktree add` needs an empty slot.
+        reuse = parked and reuse_enabled and slot_backend == backend_name and is_directory(ctx.std, path)
+        path_exists = _path_exists(ctx, path) if slot_backend != "git" else ctx.std.fs.exists(path)
+        if not reuse and path_exists:
+            if slot_backend == "git":
+                removed = remove_checkout(ctx.std, path, pool["git_common_dir"])
+            else:
+                removed = _remove_slot_checkout(ctx, pool, registry, slot_id, path).ok
+            if not removed:
+                _warn(ctx.std, "skipping free slot " + slot_id + ": its directory at " + path +
+                               " could not be removed by its checkout backend. Removing it by hand returns the slot to use.")
+                continue
+        if parked and not reuse:
+            slot["parked_checkout"] = False
+        views[slot_id] = _hook_view(slot_id, slot, warmth_of(ctx.std, path, root).base)
 
     problems = []
 
@@ -2136,7 +2174,8 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
         hook_warnings.append({"code": "score_hook_failed", "message": said})
 
     if best:
-        return struct(id = best, score = best_score, reused_from = registry["slots"][best].get("last_branch", ""), warnings = hook_warnings)
+        slot = registry["slots"][best]
+        return struct(id = best, score = best_score, reused_from = slot.get("last_branch", ""), warnings = hook_warnings)
 
     # Before growing, look for a lease whose session no longer exists. This is
     # checked here rather than in `reconcile` because it costs a `git status`
@@ -2147,8 +2186,15 @@ def _pick_slot(ctx: TaskContext, pool: dict, registry: dict, want: dict, root: s
             continue
         if registry["slots"][slot_id].get("owner_git_dir", "") != pool["git_common_dir"]:
             continue
+        slot = registry["slots"][slot_id]
+        if slot.get("checkout_backend", "git") != backend_name:
+            continue
         if not abandoned_lease(ctx.std, pool, registry, slot_id, root, _grace_ms(ctx)):
             continue
+        if slot.get("checkout_backend", "git") != "git":
+            removed = _remove_slot_checkout(ctx, pool, registry, slot_id, slot_path(pool, slot_id))
+            if not removed.ok:
+                continue
         lease = registry["slots"][slot_id].get("lease") or {}
         said = ("reclaimed the slot held by " + (lease.get("name", "") or "an earlier worktree") +
                 ": its " + _holder(lease.get("agent") or {}, article = False) + " is not running and the checkout was clean")
@@ -2219,13 +2265,99 @@ def _is_branch(ctx: TaskContext, pool: dict, name: str) -> bool:
     refs = _git_try(ctx, ["for-each-ref", "--format=%(refname)", "refs/heads/" + name], pool["git_common_dir"])
     return ("refs/heads/" + name) in refs.splitlines()
 
-def _materialize(ctx: TaskContext, pool: dict, path: str, name: str, base_ref: str, detach: bool = False) -> None:
+def _registered_checkout(ctx: TaskContext, pool: dict, path: str) -> bool:
+    return path in parse_worktree_list(worktree_porcelain(ctx.std, pool["git_common_dir"]))
+
+def _path_exists(ctx: TaskContext, path: str) -> bool:
+    err, _ = catch(ctx.std.fs.symlink_metadata, path)
+    return err == None
+
+def _backend_ignored_paths(backend, name: str) -> list[str]:
+    return backend.ignored_paths if name not in ("git", "unrecorded") and backend != None and backend.name == name else []
+
+def _remove_slot_checkout(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, path: str) -> struct:
+    slot = registry["slots"][slot_id]
+    owner = slot.get("owner_git_dir", "") or pool["git_common_dir"]
+    name = slot.get("checkout_backend", "git")
+    registered = _registered_checkout(ctx, pool, path)
+    exists = _path_exists(ctx, path)
+    if not registered and not exists:
+        slot["checkout_backend"] = "git"
+        return struct(ok = True, reason = "")
+    backend = ctx.traits[Worktrees].checkout_backend
+    if owner != pool["git_common_dir"] or name in ("git", "unrecorded") or backend == None or backend.name != name:
+        return struct(ok = False, reason = "checkout backend " + name + " is not configured for this clone")
+    if not registered:
+        return struct(ok = False, reason = "the backend checkout is not registered to this clone")
+    if exists and (not is_directory(ctx.std, path) or git_out(
+        ctx.std,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        path,
+    ) != owner):
+        return struct(ok = False, reason = "the backend checkout belongs to a different Git clone")
+    err, _ = catch(backend.remove, ctx, pool, path)
+    if err != None:
+        return struct(ok = False, reason = str(err))
+    if _path_exists(ctx, path) or _registered_checkout(ctx, pool, path):
+        return struct(ok = False, reason = "the backend deferred checkout removal")
+    slot["checkout_backend"] = "git"
+    return struct(ok = True, reason = "")
+
+def _drop_slot(ctx: TaskContext, pool: dict, registry: dict, slot_id: str, root: str, discard: bool = False) -> struct:
+    slot = registry["slots"][slot_id]
+    backend = ctx.traits[Worktrees].checkout_backend
+    ignored_paths = _backend_ignored_paths(backend, slot.get("checkout_backend", "git"))
+    return drop_slot(
+        ctx.std,
+        pool,
+        registry,
+        slot_id,
+        root,
+        discard = discard,
+        remove_checkout_fn = lambda path: _remove_slot_checkout(ctx, pool, registry, slot_id, path).ok,
+        ignored_paths = ignored_paths,
+    )
+
+def _free_slot(ctx: TaskContext, pool: dict, registry: dict, slot_id: str) -> bool:
+    if registry["slots"][slot_id].get("checkout_backend", "git") == "git":
+        free_slot(ctx.std, pool, registry, slot_id)
+        return True
+    if not _remove_slot_checkout(ctx, pool, registry, slot_id, slot_path(pool, slot_id)).ok:
+        return False
+    mark_free(registry, slot_id)
+    return True
+
+def _checkout_args(ctx: TaskContext, pool: dict, path: str, name: str, base_ref: str, detach: bool, reuse: bool) -> list[str]:
+    """Git arguments for the same branch and tracking rules on add and reuse."""
+    switch = ["switch", "--no-overwrite-ignore"]
+    if detach:
+        return switch + ["--detach", base_ref] if reuse else _WORKTREE_ADD + ["--detach", path, base_ref]
+    if _is_branch(ctx, pool, name):
+        return switch + [name] if reuse else _WORKTREE_ADD + [path, name]
+    if base_ref.endswith("/" + name) and _git_try(
+        ctx,
+        ["rev-parse", "--verify", "--quiet", "refs/remotes/" + base_ref],
+        pool["git_common_dir"],
+    ):
+        return (switch + ["--track", "-c", name, base_ref] if reuse else _WORKTREE_ADD + ["--track", "-b", name, path, base_ref])
+    return (switch + ["--no-track", "-c", name, base_ref] if reuse else _WORKTREE_ADD + ["--no-track", "-b", name, path, base_ref])
+
+def _materialize(
+        ctx: TaskContext,
+        pool: dict,
+        path: str,
+        name: str,
+        base_ref: str,
+        detach: bool = False,
+        reuse_checkout: bool = False,
+        expected_commit: str = "",
+        root: str = "") -> None:
     """Put a git worktree for `name` at the slot, checked out on that branch —
     or, with `detach`, at `base_ref` with no branch at all.
 
-    Whatever the previous occupant left is removed first, so recycling never
-    has to care what state the slot was in — except work (`work_in`), which
-    fails the call instead of going with it.
+    A parked checkout is switched in place. Otherwise, whatever the previous
+    occupant left is removed first. Work (`work_in`) fails the call instead of
+    going with it.
 
     The worktree is then locked with git's own lock, so `git worktree remove`
     and `git worktree prune` leave a leased slot alone and say why; `release`
@@ -2246,33 +2378,36 @@ def _materialize(ctx: TaskContext, pool: dict, path: str, name: str, base_ref: s
     one that exists.
     """
 
-    # The slot is free, so whatever is left in it is debris — unless the pool's
-    # bookkeeping is wrong, which is exactly when deleting it would cost
-    # somebody their work. Refused then, and the files named.
-    left = _work(ctx, path)
+    if reuse_checkout:
+        if (not expected_commit or
+            git_out(ctx.std, ["rev-parse", "--path-format=absolute", "--git-common-dir"], path) != pool["git_common_dir"] or
+            git_out(ctx.std, ["rev-parse", "HEAD"], path) != expected_commit or
+            git_out(ctx.std, ["symbolic-ref", "--quiet", "--short", "HEAD"], path)):
+            fail("the parked checkout at " + path + " changed before reuse; it was left alone")
+    backend = ctx.traits[Worktrees].checkout_backend
+    backend_name = backend.name if backend != None else "git"
+    args = _checkout_args(ctx, pool, path, name, base_ref, detach, reuse_checkout or backend_name != "git")
+    left = without_ignored_paths(
+        _work(ctx, path, root, include_ignored = reuse_checkout),
+        _backend_ignored_paths(backend, backend_name),
+    )
     if left:
-        fail(_shown("the free slot at " + path + " still holds " + _work_said(left) + ", so it " +
-                    "was left alone:\n" + _indented(left) + "\n" + _CLEAR_BY_HAND))
-    remove_checkout(ctx.std, path, pool["git_common_dir"])
-    ctx.std.fs.create_dir_all(pool["dir"])
-    if detach:
-        _git(ctx, _WORKTREE_ADD + ["--detach", path, base_ref], pool["git_common_dir"])
-    elif _is_branch(ctx, pool, name):
-        _git(ctx, _WORKTREE_ADD + [path, name], pool["git_common_dir"])
-    elif base_ref.endswith("/" + name) and _git_try(
-        ctx,
-        ["rev-parse", "--verify", "--quiet", "refs/remotes/" + base_ref],
-        pool["git_common_dir"],
-    ):
-        # The remote's branch of the same name: tracking it is what makes a
-        # bare push go back where the work came from.
-        _git(ctx, _WORKTREE_ADD + ["--track", "-b", name, path, base_ref], pool["git_common_dir"])
+        fail(_shown("the " + ("parked" if reuse_checkout else "free") + " slot at " + path + " now holds " +
+                    _work_said(left) + ", so it was left alone:\n" + _indented(left)))
+    if reuse_checkout:
+        _git(ctx, args, path)
     else:
-        # `--no-track` is load-bearing. Without it a branch cut from a
-        # remote-tracking ref records that ref as its upstream, and under
-        # `push.default=upstream` a later bare `git push` from this worktree
-        # targets the base branch — `origin/main` for the common case.
-        _git(ctx, _WORKTREE_ADD + ["--no-track", "-b", name, path, base_ref], pool["git_common_dir"])
+        ctx.std.fs.create_dir_all(pool["dir"])
+        if backend_name == "git":
+            remove_checkout(ctx.std, path, pool["git_common_dir"])
+            _git(ctx, args, pool["git_common_dir"])
+        else:
+            backend.create(ctx, pool, path, base_ref)
+            live = parse_worktree_list(worktree_porcelain(ctx.std, pool["git_common_dir"]))
+            if (not is_directory(ctx.std, path) or path not in live or live[path] or
+                git_out(ctx.std, ["rev-parse", "--path-format=absolute", "--git-common-dir"], path) != pool["git_common_dir"]):
+                fail("checkout backend " + backend_name + " did not create a detached linked checkout at " + path)
+            _git(ctx, args, path)
 
     # A guard, not a dependency: nothing in the pool reads it, and a git too
     # old to lock still gets a working slot.
@@ -2325,9 +2460,24 @@ def _check_out_and_lease(
     that is not ours to force-remove.
     """
     path = slot_path(pool, chosen.id)
+    slot = registry["slots"][chosen.id]
+    checkout_backend = slot.get("checkout_backend", "git")
+    reuse_checkout = slot.get("parked_checkout", False) and worktree_pool.reuse_checkout(ctx)
+    expected_commit = slot.get("last_commit", "")
     _unlock(ctx, pool, lock)
     existed = _is_branch(ctx, pool, name)
-    err, _ = catch(_materialize, ctx, pool, path, name, base_ref, detached != "")
+    err, _ = catch(
+        _materialize,
+        ctx,
+        pool,
+        path,
+        name,
+        base_ref,
+        detached != "",
+        reuse_checkout,
+        expected_commit,
+        _output_root(ctx),
+    )
 
     if not _relock(ctx, pool, lock):
         # Nothing can be written safely without the lock, so the reservation
@@ -2365,9 +2515,13 @@ def _check_out_and_lease(
                     _git_try(ctx, ["rev-parse", "HEAD"], path) == _git_try(ctx, ["rev-parse", base_ref + "^{commit}"], pool["git_common_dir"]))
         else:
             ours = _git_try(ctx, ["rev-parse", "--abbrev-ref", "HEAD"], path) == name
-        slot_now = registry["slots"].get(chosen.id) or {}
-        if ours and slot_now.get("state", "") not in [LEASED, RESERVED] and not _work(ctx, path):
-            catch(run_git, ctx.std, FORCE_REMOVE + [path], pool["git_common_dir"])
+        slot_now = registry["slots"].get(chosen.id)
+        if (ours and slot_now != None and slot_now.get("state", "") not in [LEASED, RESERVED] and
+            slot_now.get("checkout_backend", "git") == checkout_backend and not _work(ctx, path)):
+            if checkout_backend == "git":
+                catch(run_git, ctx.std, FORCE_REMOVE + [path], pool["git_common_dir"])
+            else:
+                _remove_slot_checkout(ctx, pool, registry, chosen.id, path)
         return _refuse(
             ctx,
             "reservation_lost",
@@ -3093,6 +3247,8 @@ def _allocate(
     chosen = _pick_slot(ctx, pool, registry, want, root)
     if notes:
         chosen = struct(id = chosen.id, score = chosen.score, reused_from = chosen.reused_from, warnings = notes + chosen.warnings)
+    backend = ctx.traits[Worktrees].checkout_backend
+    registry["slots"][chosen.id]["checkout_backend"] = backend.name if backend != None else "git"
     token = reserve_slot(ctx.std, registry, chosen.id, name, agent)
     write_registry(ctx.std, pool["dir"], registry)
     return _check_out_and_lease(ctx, pool, lock, registry, chosen, name, base_ref, token, agent, created, base_label, detached)
@@ -3196,6 +3352,14 @@ def _add_impl(ctx: TaskContext) -> int | TaskConclusion:
     pool = _pool(ctx)
     if not pool:
         return _not_a_repository(ctx)
+    backend = ctx.traits[Worktrees].checkout_backend
+    if backend != None and (not backend.name.strip() or backend.name in ["git", "unrecorded"]):
+        return _refuse(
+            ctx,
+            "invalid_config",
+            "Worktrees.checkout_backend.name must be non-empty and must not be `git` or `unrecorded`.",
+            facts = {"setting": "Worktrees.checkout_backend.name", "value": backend.name},
+        )
     if ctx.args.detach:
         return _add_detached(ctx, pool, name)
 
@@ -3289,7 +3453,8 @@ def _add_impl(ctx: TaskContext) -> int | TaskConclusion:
         # In the document too, as the reclaim `_pick_slot` makes is: a caller
         # reading JSON is told the lease it now holds was somebody else's.
         notes.append({"code": "lease_reclaimed", "message": said, "branch": name, "previous_holder": previous})
-        free_slot(ctx.std, pool, registry, held)
+        if not _free_slot(ctx, pool, registry, held):
+            return _refuse(ctx, "checkout_failed", "could not remove the checkout at " + slot_path(pool, held) + "; the lease was kept")
         write_registry(ctx.std, pool["dir"], registry)
         held = ""
 
@@ -3323,7 +3488,8 @@ def _add_impl(ctx: TaskContext) -> int | TaskConclusion:
                 ) + "`.",
                 facts = {"slot": held, "path": slot_path(pool, held), "uncommitted": _porcelain_entries(gone)},
             )
-        free_slot(ctx.std, pool, registry, held)
+        if not _free_slot(ctx, pool, registry, held):
+            return _refuse(ctx, "checkout_failed", "could not remove the checkout at " + slot_path(pool, held) + "; the lease was kept")
         write_registry(ctx.std, pool["dir"], registry)
         held = ""
 
@@ -3600,6 +3766,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
 
     slot = registry["slots"][target]
     path = slot_path(pool, target)
+    slot_backend = slot.get("checkout_backend", "git")
 
     # Releasing drops the worktree, which takes anything uncommitted in it with
     # it. That is the last step of an ordinary task, so it must not be the step
@@ -3607,7 +3774,14 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
     # Asked once: the same list is the refusal, its facts, and what `--force`
     # reports discarding. Reported rather than counted, since a caller deciding
     # whether to discard work needs to see which files.
-    work = _dirty(ctx, path, root)
+    reuse_enabled = worktree_pool.reuse_checkout(ctx)
+    backend = ctx.traits[Worktrees].checkout_backend
+    checked = without_ignored_paths(
+        _dirty(ctx, path, root, include_ignored = reuse_enabled),
+        _backend_ignored_paths(backend, slot_backend),
+    )
+    residue = [line for line in checked if line.startswith("!! ")]
+    work = [line for line in checked if not line.startswith("!! ")]
 
     grade = _release_grade(me, holder)
     foreign = grade.foreign
@@ -3674,6 +3848,20 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
             name = name,
         )
 
+    if slot_backend != "git":
+        if slot_backend == "unrecorded" or backend == None or backend.name != slot_backend:
+            reason = "checkout backend " + slot_backend + " is not configured; the slot was left leased"
+            return struct(
+                refusal = _refusal(
+                    "checkout_backend_missing",
+                    reason,
+                    facts = {"slot": target, "path": path, "checkout_backend": slot_backend},
+                ),
+                reason = reason,
+                target = target,
+                name = name,
+            )
+
     # A detached HEAD keeps nothing alive once its worktree goes: commits only
     # it reached are left dangling. A reflog that exists and cannot be read
     # counts the same, unnamed.
@@ -3719,13 +3907,28 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
     cwd = ctx.std.env.current_dir()
     left = cwd == path or cwd.startswith(path + "/")
     server = warmth_of(ctx.std, path, root).server
+    parked = False
     if is_directory(ctx.std, path):
         # Tolerant: a slot whose owning clone is gone has a `.git` pointing at
         # a gitdir that no longer exists, and has no HEAD to read.
         head = _git_try(ctx, ["rev-parse", "HEAD"], path)
         branched = _git_try(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"], path)
         slot["lock_digest"] = lock_digest(ctx.std, path)
-        if not remove_checkout(ctx.std, path, pool["git_common_dir"]):
+        if reuse_enabled and not work and not orphans and not residue:
+            err, _ = catch(_git, ctx, ["switch", "--no-overwrite-ignore", "--detach", "HEAD"], path)
+            if err != None:
+                return struct(
+                    refusal = _refusal(
+                        "checkout_failed",
+                        "could not park the checkout at " + path + "; it was left in place: " + str(err),
+                        facts = {"slot": target, "path": path},
+                    ),
+                    reason = "could not detach the checkout",
+                    target = target,
+                    name = name,
+                )
+            parked = True
+        if not parked and slot_backend == "git" and not remove_checkout(ctx.std, path, pool["git_common_dir"]):
             # Freeing the slot anyway is right, but a silent failure leaves
             # `list` calling the slot empty while its directory is still there.
             _warn(ctx.std, "could not remove the checkout at " + path + "; the slot is free in " +
@@ -3737,13 +3940,28 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
 
         # Discarding what git kept for a checkout that is gone means dropping
         # its registration, or the branch stays checked out nowhere.
-        if work:
+        if work and slot_backend == "git":
             catch(run_git, ctx.std, FORCE_REMOVE + [path], pool["git_common_dir"])
+
+    if not parked and slot_backend != "git":
+        removed = _remove_slot_checkout(ctx, pool, registry, target, path)
+        if not removed.ok:
+            reason = "could not remove checkout backend " + slot_backend + ": " + removed.reason
+            return struct(
+                refusal = _refusal(
+                    "checkout_failed",
+                    reason + "; the slot was left leased",
+                    facts = {"slot": target, "path": path, "checkout_backend": slot_backend},
+                ),
+                reason = reason,
+                target = target,
+                name = name,
+            )
 
     # The branch git has, which `git switch` in the slot can make differ from
     # the lease's name: it is what holds the work, what the push advice below
     # must name, and what a later `add` asks for.
-    held = mark_free(registry, target)
+    held = mark_free(registry, target, parked_checkout = parked)
     released = branched or held or name
     slot["last_commit"] = head
     slot["last_branch"] = released
@@ -3770,7 +3988,7 @@ def _release_slot(ctx: TaskContext, pool: dict, registry: dict, target: str, nam
         tip = tip,
         discarded = work,
         server = server,
-        left = left,
+        left = left and not parked,
     )
 
 def _release_report(ctx: TaskContext, pool: dict, done: struct, clone_there: str) -> dict:
@@ -4330,7 +4548,7 @@ def _delete_slots(ctx: TaskContext, pool: dict, registry: dict, victims: list[st
     for i, slot_id in enumerate(victims):
         path = slot_path(pool, slot_id)
         _print("  [%d/%d] removing %s" % (i + 1, len(victims), tilde(path, home)))
-        outcome = drop_slot(ctx.std, pool, registry, slot_id, root, discard = discard)
+        outcome = _drop_slot(ctx, pool, registry, slot_id, root, discard)
         if outcome.dropped:
             pruned.append(path)
         else:
@@ -5386,8 +5604,8 @@ add = task(
 worktree_release = task(
     kind = "release",
     group = ["worktree"],
-    summary = "End the lease on <branch>, the slot you are in, or with --all every slot: remove the worktree, keep the slot warm.",
-    description = _EXPERIMENTAL + "\n\n" + "End the lease on a branch: the worktree goes, the slot stays.\n\nRefused while the worktree holds work: modified tracked files and untracked files you wrote; a populated submodule, an edit hidden by `--assume-unchanged` or `--skip-worktree`, a ref only this worktree has, or a merge, rebase, cherry-pick, revert or bisect in progress; and commits only its HEAD reaches (made at a detached HEAD, or left behind by one), which removing the worktree would leave dangling. A checkout git cannot read is refused too, until `--force=all`. Files git ignores go with it, as `git worktree remove` takes them: what a repository ignores is disposable. Bazel's own leavings do not count (the convenience symlinks pointing into the slot's output base, and a generated lock file), because a slot that had been built in could otherwise never be released, which is every slot the pool is for. The slot's path is what Bazel keys its server and output base on, so leaving that path in place is what makes the next lease of this slot fast.\n\nSkipping this never breaks anything: git is the authority on whether a worktree exists, so a slot whose worktree git has forgotten is free regardless of what the pool recorded. A slot whose checkout is still on disk stays leased, though, until its holder has verifiably stopped, `--worktree-pool:abandoned-grace-hours` have passed and the checkout is clean, so call this when you can.\n\n`--all` ends every lease this clone holds in its pool, one slot at a time, each judged as naming it would judge it: the refusals above and the `--force` grades apply to each slot, a sibling subagent's lease is never released, and a slot still being set up, or whose checkout this clone's git does not list, is skipped. The pool's lock is taken for one slot at a time, so other `aspect worktree` calls go on meanwhile; a slot whose lease changed in between is skipped. One line per slot says what happened, then a count; it exits 1 when any slot was refused.",
+    summary = "End the lease on <branch>, the slot you are in, or with --all every slot.",
+    description = _EXPERIMENTAL + "\n\n" + "End the lease on a branch. By default, the worktree goes and the slot stays. With `ctx.features[WorktreePool].args.reuse_checkout = True`, a clean checkout stays in its slot for the next lease.\n\nRefused while the worktree holds work: modified tracked files and untracked files you wrote; a populated submodule, an edit hidden by `--assume-unchanged` or `--skip-worktree`, a ref only this worktree has, or a merge, rebase, cherry-pick, revert or bisect in progress; and commits only its HEAD reaches (made at a detached HEAD, or left behind by one), which removing the worktree would leave dangling. A checkout git cannot read is refused too, until `--force=all`. Files git ignores go with it, as `git worktree remove` takes them: what a repository ignores is disposable. A checkout with ignored files is not kept for reuse. Bazel's own leavings do not count (the convenience symlinks pointing into the slot's output base, and a generated lock file), because a slot that had been built in could otherwise never be released, which is every slot the pool is for. The slot's path is what Bazel keys its server and output base on, so leaving that path in place is what makes the next lease of this slot fast.\n\nSkipping this never breaks anything: git is the authority on whether a worktree exists, so a slot whose worktree git has forgotten is free regardless of what the pool recorded. A slot whose checkout is still on disk stays leased, though, until its holder has verifiably stopped, `--worktree-pool:abandoned-grace-hours` have passed and the checkout is clean, so call this when you can.\n\n`--all` ends every lease this clone holds in its pool, one slot at a time, each judged as naming it would judge it: the refusals above and the `--force` grades apply to each slot, a sibling subagent's lease is never released, and a slot still being set up, or whose checkout this clone's git does not list, is skipped. The pool's lock is taken for one slot at a time, so other `aspect worktree` calls go on meanwhile; a slot whose lease changed in between is skipped. One line per slot says what happened, then a count; it exits 1 when any slot was refused.",
     implementation = _release_impl,
     args = {
         "branch": args.positional(
