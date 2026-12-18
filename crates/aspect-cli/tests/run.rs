@@ -6,9 +6,12 @@
 //! target that has exited runs again after a successful rebuild that changed
 //! what it runs, counting what changed during failed rebuilds before it; one
 //! still running is kept through a rebuild that changed nothing it runs.
+//! Several targets build in one build and run side by side; under `--watch`
+//! each is judged by what a rebuild changed of its own.
 //!
 //! Each case runs the task in a fresh workspace against basil's `runnable`
-//! scenario, which builds `//:t` from `t.basil.json` (see basil's
+//! scenario, which builds `//:t` from `t.basil.json`, and `//:u` from
+//! `u.basil.json` where a test adds it (see basil's
 //! `runnable.rs`): its executable is made from the workspace's `t.sh`, and
 //! its runfiles hold `data.txt`. Every run of the target appends one record
 //! to a log beside the workspace, so a test reads how many times it ran and
@@ -30,12 +33,25 @@ use common::{base_env, basil_bin};
 use session::Cli;
 
 /// A target that records its run and exits: what it saw, one
-/// tab-separated `key=value` per field, each argument in brackets.
+/// tab-separated `key=value` per field, each argument in brackets. `name` is
+/// the executable's, the target's name.
 const RECORDING_TARGET: &str = r#"#!/bin/sh
-printf 'version=1\tpid=%s\targs=%s\tpwd=%s\tdata=%s\trule_env=%s\tworkspace=%s\tworking=%s\n' \
-  "$$" "$(printf '[%s]' "$@")" "$PWD" "$(cat "$RUNFILES_DIR/_main/data.txt")" "$RULE_ENV" \
+printf 'version=1\tname=%s\tpid=%s\targs=%s\tpwd=%s\tdata=%s\trule_env=%s\tworkspace=%s\tworking=%s\n' \
+  "${0##*/}" "$$" "$(printf '[%s]' "$@")" "$PWD" "$(cat "$RUNFILES_DIR/_main/data.txt")" "$RULE_ENV" \
   "$BUILD_WORKSPACE_DIRECTORY" "$BUILD_WORKING_DIRECTORY" >> "$RUN_LOG"
 "#;
+
+/// `RECORDING_TARGET` for `//:u`, whose data is `other.txt`.
+const RECORDING_U: &str = r#"#!/bin/sh
+printf 'version=1\tname=%s\tpid=%s\tdata=%s\n' "${0##*/}" "$$" "$(cat "$RUNFILES_DIR/_main/other.txt")" >> "$RUN_LOG"
+"#;
+
+/// Waits up to ten seconds for `//:u` to have started, so a target that
+/// reaches it ran side by side with `//:u`; exits 1 otherwise.
+const WAIT_FOR_U: &str = "i=0\nwhile [ ! -e \"$RUN_LOG.u\" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done\n[ -e \"$RUN_LOG.u\" ] || exit 1\n";
+
+/// Marks `//:u` started, for `WAIT_FOR_U`.
+const U_STARTED: &str = ": > \"$RUN_LOG.u\"\n";
 
 /// `t.basil.json` for `RECORDING_TARGET`.
 const RULE: &str = r#"{"executable": "t.sh", "data": ["data.txt"], "args": ["--from-rule"], "env": {"RULE_ENV": "set"}}"#;
@@ -76,6 +92,16 @@ def config(ctx: ConfigContext):
         this.write("data.txt", "data 1");
         this.write("other.txt", "other 1");
         this
+    }
+
+    /// Add `//:u`, which runs `script` with `other.txt` as its data.
+    fn with_u(self, script: &str) -> Self {
+        self.write("u.sh", script);
+        self.write(
+            "u.basil.json",
+            r#"{"executable": "u.sh", "data": ["other.txt"]}"#,
+        );
+        self
     }
 
     fn root(&self) -> PathBuf {
@@ -741,4 +767,259 @@ fn run_watch_keeps_a_running_target_through_an_unrelated_edit() {
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_eq!(ws.runs().len(), 1, "{stderr}");
+}
+
+fn names(runs: &[HashMap<String, String>]) -> Vec<&str> {
+    runs.iter().map(|run| run["name"].as_str()).collect()
+}
+
+fn is_running(pid: &str) -> bool {
+    let pid: libc::pid_t = pid.parse().expect("pid");
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Several targets build in one build and run side by side, each once, and
+/// the task ends once each has exited.
+#[test]
+fn run_runs_several_targets_side_by_side() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}{WAIT_FOR_U}"))
+        .with_u(&format!("{RECORDING_U}{U_STARTED}"));
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Ran //:t, //:u"), "{stderr}");
+    assert_eq!(ws.builds(), 1, "{stderr}");
+    let runs = ws.runs();
+    let mut ran = names(&runs);
+    ran.sort();
+    assert_eq!(ran, ["t", "u"], "{runs:#?}");
+}
+
+/// The first target to exit non-zero stops the others, and its exit code is
+/// the task's.
+#[test]
+fn run_stops_the_other_targets_when_one_fails() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}{WAIT_FOR_U}exit 3\n"))
+        .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"));
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
+    assert_eq!(status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("//:t exited 3"), "{stderr}");
+    let runs = ws.runs();
+    let u = runs.iter().find(|run| run["name"] == "u").expect("u ran");
+    assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
+}
+
+/// Ctrl-C stops every target.
+#[test]
+fn run_stops_every_target_on_ctrl_c() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
+        .with_u(&format!("{RECORDING_U}exec sleep 120\n"));
+    let mut session = ws.start(&["run", "//:t", "//:u"]);
+    let runs = session.wait_for_runs(2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_ne!(status.code(), Some(0), "{stderr}");
+    for run in &runs {
+        assert!(
+            !is_running(&run["pid"]),
+            "{} was stopped: {stderr}",
+            run["name"]
+        );
+    }
+}
+
+/// Arguments after `--` need a single target, so they never go to the wrong
+/// one; the task ends before building.
+#[test]
+fn run_refuses_forwarded_arguments_with_several_targets() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u", "--", "a"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("arguments after `--` need a single target, not 2"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// A target named twice is refused before building.
+#[test]
+fn run_refuses_a_target_listed_twice() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:t"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("//:t is listed twice"), "{stderr}");
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// With several targets, a word that is not a label is refused before
+/// building: `bazel run //:t a` would pass `a` to the program.
+#[test]
+fn run_refuses_a_bare_word_with_several_targets() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "hello"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("hello is not a target label; pass arguments to the program after `--`"),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// With at most one distinct label, a stray word gets the `--` advice:
+/// `aspect run a b` and `aspect run //:t //:t hello` name one target.
+#[test]
+fn run_refuses_a_stray_word_with_at_most_one_label_pointing_at_dashes() {
+    for (args, word) in [
+        (&["run", "a", "b"][..], "a"),
+        (&["run", "//:t", "//:t", "hello"][..], "hello"),
+    ] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        let (status, stderr, ws) = ws.start(args).finish();
+        assert_eq!(status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "{word} is not a target label; pass arguments to the program after `--`"
+            )),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 0, "{args:?}: {stderr}");
+    }
+}
+
+/// With two real targets, the advice is the rule's `args`: after `--`,
+/// arguments need a single target.
+#[test]
+fn run_refuses_a_bare_word_with_two_targets_pointing_at_args() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u", "hello"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "hello is not a target label; arguments need a single target, so give each target its arguments in its rule's `args`"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(ws.builds(), 0, "{stderr}");
+}
+
+/// With several targets, a path, or a word naming a file from the working
+/// directory, reads as a program argument and is refused before building.
+#[test]
+fn run_refuses_a_path_among_several_targets() {
+    for word in ["../data.txt", "dir/notes.txt"] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        std::fs::create_dir_all(ws.root().join("sub/dir")).expect("sub/dir");
+        ws.write("sub/dir/notes.txt", "notes");
+        let (status, stderr, ws) = ws.start(&["run", "//:t", word]).finish();
+        assert_eq!(status.code(), Some(1), "{word}: {stderr}");
+        assert!(
+            stderr.contains(&format!("{word} is not a target label")),
+            "{word}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 0, "{word}: {stderr}");
+    }
+}
+
+/// A label from the root or of a repository is never taken for a path,
+/// even when `/bin/sh` exists as a file, and a package directory is a
+/// target; none of them is refused before the build.
+#[test]
+fn run_takes_labels_and_package_paths_among_several_targets_as_targets() {
+    for word in ["//bin/sh", "@repo//pkg:t", "dir/pkg"] {
+        let ws = Workspace::new(RECORDING_TARGET);
+        std::fs::create_dir_all(ws.root().join("sub/dir/pkg")).expect("sub/dir/pkg");
+        let (_status, stderr, ws) = ws.start(&["run", "//:t", word]).finish();
+        assert!(
+            !stderr.contains("is not a target label"),
+            "{word}: {stderr}"
+        );
+        assert_eq!(ws.builds(), 1, "{word}: {stderr}");
+    }
+}
+
+/// When one of several targets does not build, none runs.
+#[test]
+fn run_of_several_targets_where_one_does_not_build_runs_nothing() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    std::fs::remove_file(ws.root().join("u.sh")).expect("removing u.sh");
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("missing input file 'u.sh'"), "{stderr}");
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Progress lines name up to three targets, then how many more.
+#[test]
+fn run_names_the_first_two_of_four_targets_and_how_many_more() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    for name in ["v", "w"] {
+        ws.write(&format!("{name}.sh"), RECORDING_U);
+        ws.write(
+            &format!("{name}.basil.json"),
+            &format!(r#"{{"executable": "{name}.sh", "data": ["other.txt"]}}"#),
+        );
+    }
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:u", "//:v", "//:w"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Ran //:t, //:u and 2 more"), "{stderr}");
+    let runs = ws.runs();
+    let mut ran = names(&runs);
+    ran.sort();
+    assert_eq!(ran, ["t", "u", "v", "w"], "{runs:#?}");
+}
+
+/// Under `--watch`, a target that exits non-zero leaves the others running,
+/// and Ctrl-C stops them.
+#[test]
+fn run_watch_keeps_the_other_targets_running_when_one_exits() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}{WAIT_FOR_U}exit 3\n"))
+        .with_u(&format!("{RECORDING_U}{U_STARTED}exec sleep 120\n"));
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    let runs = session.wait_for_runs(2);
+    session.cli.wait_until("//:t's exit", |stderr| {
+        stderr.contains("progress=//:t exited with code 3")
+    });
+    let u = runs
+        .iter()
+        .find(|run| run["name"] == "u")
+        .expect("u ran")
+        .clone();
+    assert!(
+        is_running(&u["pid"]),
+        "//:u still runs: {}",
+        session.cli.stderr
+    );
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
+/// Under `--watch`, one rebuild covers every target, and each runs again
+/// only when the rebuild changed what it runs.
+#[test]
+fn run_watch_reruns_only_the_target_whose_runfiles_changed() {
+    let ws = Workspace::new(RECORDING_TARGET).with_u(RECORDING_U);
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    session.wait_for_runs(2);
+    session.cli.wait_until("both targets' exits", |stderr| {
+        stderr.contains("progress=//:t exited with code 0")
+            && stderr.contains("progress=//:u exited with code 0")
+    });
+
+    session.ws.write("data.txt", "data 2");
+    let runs = session.wait_for_runs(3);
+    assert_eq!(runs[2]["name"], "t", "{runs:#?}");
+    assert_eq!(runs[2]["data"], "data 2");
+    session.cli.wait_until("//:u kept stopped", |stderr| {
+        stderr.contains("progress=//:u unchanged since it exited")
+    });
+
+    session.ws.write("other.txt", "other 2");
+    let runs = session.wait_for_runs(4);
+    assert_eq!(runs[3]["name"], "u", "{runs:#?}");
+    assert_eq!(runs[3]["data"], "other 2");
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.builds(), 3, "{stderr}");
+    assert_eq!(ws.runs().len(), 4, "{stderr}");
 }
