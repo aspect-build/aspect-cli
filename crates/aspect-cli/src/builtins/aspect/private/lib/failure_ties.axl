@@ -290,24 +290,18 @@ def _failed_label(what: str) -> str:
     return what.rpartition(" ")[2]
 
 def _names_other_target(message: str, label: str) -> bool:
-    """Whether a `… failed: ` header names a target but `label` before
-    ` failed: `, anywhere in it (`Executing genrule //a:b [for tool]
+    """Whether a `… failed: ` header names a target other than `label`
+    anywhere before ` failed: ` (`Executing genrule //a:b [for tool]
     failed: …`): such a line is that target's, whatever it says after. A
-    target is a word in a label's form, `//…` or `@…//…`, the main
-    repository's `@@//` and `@//` the same as `//`; an npm package's
-    `@scope/pkg@1.2.3` is none."""
-    own = _main_repo_label(label)
+    target is a word in a label's form, `//…` or `@…//…`; an npm package's
+    `@scope/pkg@1.2.3` is none. Bazel prints an external target in its
+    apparent form (`@ext//a:b`) where its record has the canonical one
+    (`@@ext+//a:b`), so an external target's own line counts as
+    another's and ties to nothing."""
     return any([
-        (w.startswith("//") or (w.startswith("@") and "//" in w)) and _main_repo_label(w) != own
+        (w.startswith("//") or (w.startswith("@") and "//" in w)) and w != label
         for w in message.partition(_BAZEL.failed)[0].split(" ")
     ])
-
-def _main_repo_label(label: str) -> str:
-    """`label` with the main repository's `@@` or `@` dropped."""
-    for prefix in ("@@//", "@//"):
-        if label.startswith(prefix):
-            return label[len(prefix) - 2:]
-    return label
 
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""

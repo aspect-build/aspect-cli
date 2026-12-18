@@ -290,9 +290,9 @@ def _test_target_location(ctx):
     _eq("target <label>): lines that disagree, no location", failure_ties.console_ties(state)["actions"][0]["location"], "")
 
 def _test_missing_input_of_a_dependency(ctx):
-    # A target that failed on its dependency's missing source has no line of
-    # its own: a line naming another target, in any form, is not its; one
-    # naming no target, or the target itself, is.
+    # A target that failed on its dependency's missing source: a line naming
+    # another target, in any form, is not the target's; one naming no
+    # target, or the target itself, is.
     completed = _event("target_completed", struct(label = "//a:dep", configuration = _CFG), struct(
         success = False,
         failure_detail = struct(message = "missing input file '//a:nope.txt'"),
@@ -300,7 +300,7 @@ def _test_missing_input_of_a_dependency(ctx):
     for named in ("//a:lib", "@r//a:lib", "@@//a:lib", "//a:lib [for tool]"):
         state = _ended(ctx, [completed], _error("/ws/a/BUILD:1:8: Executing genrule %s failed: missing input file '//a:nope.txt'" % named))
         _eq("%s's line is not //a:dep's" % named, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "")
-    for header in ("Building", "Extracting npm package @scope/pkg@1.2.3", "Working on //a:dep in a worker", "Executing genrule @@//a:dep [for tool]"):
+    for header in ("Building", "Extracting npm package @scope/pkg@1.2.3", "Working on //a:dep in a worker", "Executing genrule //a:dep [for tool]"):
         state = _ended(ctx, [completed], _error("/ws/a/BUILD:2:8: %s failed: missing input file '//a:nope.txt'" % header))
         _eq("%s: a line naming no other target ties" % header, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "/ws/a/BUILD:2:8")
 
