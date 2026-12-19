@@ -1096,10 +1096,10 @@ def _split_snippet_rows(rows):
     """Partition selected snippet rows into (build, test) groups, decorating each
     with the render fields the template needs:
 
-      `task_label` — `task_names` joined; rendered "in <task_noun> <task_label>"
+      `task_label` - `task_names` joined; rendered "in <task_noun> <task_label>"
                      small below the snippet.
-      `task_noun`  — "task" / "tasks" for the small-text line.
-      `verb`       — the header tail: "failed to build" (build), "failed" /
+      `task_noun`  - "task" / "tasks" for the small-text line.
+      `verb`       - the header tail: "failed to build" (build), "failed" /
                      "failed in <dur>" (test), "timed out" / "timed out after
                      <dur>" (timeout). Duration is omitted when 0 (build actions
                      have no reliable duration).
