@@ -735,8 +735,9 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     own lines on that terminal are; an entry's location, shown relative
     (`external/<repo>/BUILD.bazel:3:8`), goes through `linked_as`
     (`ctx.std.io.linked_as`) when given, to link it as Bazel's own
-    location for it would link (`console_ties`' `places`). An entry's `✗` is the failed verdict's
-    mark (`theme.mark`), in the `error` role on a terminal."""
+    location for it would link (`console_ties`' `places`). An entry's `✗`
+    is the failed verdict's mark (`theme.mark`), in the `error` role on a
+    terminal."""
     max_entries = max_entries or _SUMMARY_MAX
     bold = _c("strong") if tty else ""
     red = _c("error") if tty else ""
