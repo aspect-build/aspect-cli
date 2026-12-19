@@ -1087,7 +1087,8 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     /// Bazel wrote them, of each action's `INFO: From` output its header,
     /// its body's length (`body_len`) and its last line (`last_line`), and
     /// Bazel's warnings that a top-level target will not be built with the
-    /// lines that say why (`not_built`): `build.output_collected_errors()`. It writes nothing and changes
+    /// lines that say why (`not_built`): `build.output_collected_errors()`.
+    /// It writes nothing and changes
     /// nothing shown; however many are added, one collects.
     fn collect_errors() -> anyhow::Result<OutputStage> {
         Ok(OutputStage {

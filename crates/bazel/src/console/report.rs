@@ -598,9 +598,7 @@ impl ErrorCollector {
             });
         }
     }
-}
 
-impl ErrorCollector {
     /// End the open warning that a target will not be built, keeping it
     /// within the caps where it has lines of its own.
     fn close_not_built(&mut self) {

@@ -38,7 +38,7 @@ AXL paths are under `crates/aspect-cli/src/builtins/aspect/`.
 | `BuildMetrics` | `action_summary`: `actions_executed`, `runner_count`, `action_cache_statistics.hits`, `actions_created`; for Metrics also the misses, their reasons and `action_data` | at the end, after `BuildFinished` |
 | The console's progress area (`build.output_feed()`) | the `[n / m]` status line, the `Analyzing:` line, the running actions, `3 / 9 tests` | live, every frame (about 100 ms) |
 | The compact execution log (`ExecLogHook`) | each spawn's runner, `cache_hit` and first output, and, for an action named by a path, its spawns by runner (`log_runners`); the path of each file under `/testlogs/` | live, as entries come, drained to its end before the build ends |
-| The collected errors (a `bazel.output.collect_errors()` stage, `build.output_collected_errors()`) | the `ErrorCollector`'s blocks (`error`, `from`, `tail`), each `ERROR:` header's `location`, `message`, `coloured`, `boilerplate` and `body`; `not_kept`, `froms_not_kept`, `stdout`, `color`, `relay_cap` | once the console has ended |
+| The collected errors (a `bazel.output.collect_errors()` stage, `build.output_collected_errors()`) | the `ErrorCollector`'s blocks (`error`, `from`, `tail`), each `ERROR:` header's `location`, `message`, `coloured`, `boilerplate` and `body`; `not_built` (Bazel's warnings that a target will not be built, with the lines that say why); `not_kept`, `froms_not_kept`, `stdout`, `color`, `relay_cap` | once the console has ended |
 | Logs on disk | a failed action's stderr and stdout (the task history's copy first, `kept_action_log`), a test's `test.log`, Bazel's raw console log (`build.output_log`) | read when an excerpt or a tie needs them |
 
 A `bytestream://` log is looked for under the runner's bb_clientd mount, and a
@@ -423,7 +423,7 @@ Entries come from build events alone, never from guessing at text:
 | `TargetComplete` failed, with no failed action among its children and a `failure_detail` message | The target, its message quoted (`missing input file '//a:b'`) | target |
 | `ActionExecuted` failed | The action | action |
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
-| A failed target none of those is about and no root cause blocks | The lines of its own error the console ties to it (Console ties), else `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
+| A failed target none of those is about and no root cause blocks | The lines of its own error the console ties to it (Console ties), else the reason Bazel gives for not building it there (Console ties), else `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
 | None of those, no other errors, and Bazel exited non-zero | `✗ Bazel exited N`, quoting the raw log's last `ERROR:` lines, else a crashed server's `FATAL:` lines, else its last lines but progress (`_last_words`) | target |
 | `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C), or none, the task cancelled and Bazel's client exiting 8, `INTERRUPTED`'s code (a Ctrl+C before Bazel published one, computing the main repo mapping) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
 
@@ -503,6 +503,7 @@ action's output (`_absorb_tails`, which needs every action's events).
 | A target a line names as its subject, a failed target with no record of its own too | Each `in <rule class> rule <label>: …` (a cycle, a rule's error) or `While resolving toolchains for target <label> (<config>): …` line, but one whose text is the target's description's first line again | The lines with the lines Bazel wrote with them, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
 | A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
+| A failed target with no record of its own that nothing above ties (an incompatible target requested explicitly) | With `--nokeep_going`, the one line `Analysis of target '<label>' failed; build aborted: <reason>`; else Bazel's `WARNING: errors encountered while analyzing target '<label>', it will not be built.`, exactly, with lines of its own (`not_built`), where every such warning gives the same lines | `<reason>` and the lines Bazel wrote with it, or the warning's lines, quoted |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;
