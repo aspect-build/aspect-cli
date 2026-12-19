@@ -1232,7 +1232,7 @@ def _select_bazel_quotes(entries, shown_keys):
 
 def _with_shown_quotes(entry):
     """`entry` without `bazel_quotes` unless the comment would show them
-    (`_quotes_of`), so a passing task sends the Aspect API none."""
+    (`_quotes_of`), so a task that did not fail or abort sends none."""
     if "bazel_quotes" not in entry or _quotes_of(entry):
         return entry
     return {k: v for k, v in entry.items() if k != "bazel_quotes"}
@@ -2687,7 +2687,7 @@ def select_bazel_quotes(entries, shown_keys):
     return _select_bazel_quotes(entries, shown_keys)
 
 def with_shown_quotes(entry):
-    """Public hook for GitLab; see `_with_shown_quotes`."""
+    """Public shared helper for GitLab; see `_with_shown_quotes`."""
     return _with_shown_quotes(entry)
 
 def quote_key(title, text, overflow_note = ""):
