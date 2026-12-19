@@ -468,10 +468,12 @@ pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 ///   body, so a chatty build costs no more than its errors, within
 ///   [`MAX_FROM_BYTES`];
 /// - apart from the blocks, each of Bazel's warnings that a top-level
-///   target will not be built that has lines of its own
-///   ([`CollectedErrors::not_built`]): those lines, up to a blank one or
-///   one shaped like Bazel's next message or progress row, within the
-///   same caps as Bazel's blocks. It changes nothing of the blocks.
+///   target will not be built that has lines of its own other than a
+///   placeholder cause ([`CollectedErrors::not_built`]): those lines, up
+///   to a blank one or one shaped like Bazel's next message or progress
+///   row, at most [`MAX_BODY_LINES`] (its last always among them) and a
+///   block's bytes, all of them within [`MAX_NOT_BUILT_BYTES`]. They have
+///   a budget and a count of their own, and change nothing of the blocks.
 ///
 /// One of Bazel's blocks keeps at most what Bazel relays of an action's
 /// output ([`ErrorCollector::relaying`], [`BAZEL_UI_MAX_STDOUTERR_BYTES`] by
@@ -488,13 +490,18 @@ pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 /// [`CollectedErrors::not_kept`]: super::processors::CollectedErrors::not_kept
 /// [`CollectedErrors::froms_not_kept`]: super::processors::CollectedErrors::froms_not_kept
 /// [`CollectedErrors::not_built`]: super::processors::CollectedErrors::not_built
+/// [`MAX_BODY_LINES`]: super::processors::MAX_BODY_LINES
 pub struct ErrorCollector {
     given: Given,
     pty: bool,
     current: Option<Open>,
-    /// The text so far of Bazel's warning that a top-level target will not
-    /// be built, while its lines come.
-    not_built: Option<Vec<u8>>,
+    /// Bazel's warning that a top-level target will not be built, while
+    /// its lines come.
+    not_built: Option<OpenNotBuilt>,
+    /// What the kept warnings cost, and the most they may
+    /// ([`MAX_NOT_BUILT_BYTES`], but in a test).
+    not_built_bytes: usize,
+    not_built_cap: usize,
     kept: super::processors::CollectedErrors,
     bytes: usize,
     from_bytes: usize,
@@ -511,6 +518,27 @@ pub struct ErrorCollector {
     /// since: the next fresh record may be an output's held last line.
     after_block: bool,
     observations: std::sync::Arc<super::processors::Observations>,
+}
+
+/// The most every warning a [`ErrorCollector`] keeps that a target will not
+/// be built costs together (its text and lines); past it one is counted
+/// ([`CollectedErrors::not_built_not_kept`]), not kept.
+///
+/// [`CollectedErrors::not_built_not_kept`]: super::processors::CollectedErrors::not_built_not_kept
+pub const MAX_NOT_BUILT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The warning that a target will not be built a [`ErrorCollector`] has
+/// open: its text after `WARNING: `, its first lines (`head`, within
+/// [`MAX_BODY_LINES`] but one and a block's bytes), its latest line past
+/// those (`last`), and how many lines came between them (`left_out`).
+///
+/// [`MAX_BODY_LINES`]: super::processors::MAX_BODY_LINES
+struct OpenNotBuilt {
+    message: String,
+    head: Vec<String>,
+    head_bytes: usize,
+    last: Option<String>,
+    left_out: u64,
 }
 
 /// The block a [`ErrorCollector`] has open: its text (for an `INFO: From`,
@@ -533,6 +561,8 @@ impl ErrorCollector {
             pty,
             current: None,
             not_built: None,
+            not_built_bytes: 0,
+            not_built_cap: MAX_NOT_BUILT_BYTES,
             kept: Default::default(),
             bytes: 0,
             from_bytes: 0,
@@ -558,6 +588,13 @@ impl ErrorCollector {
     #[cfg(test)]
     fn with_caps(mut self, block: usize, all: usize) -> Self {
         self.caps = (block, all);
+        self
+    }
+
+    /// This collector with its warnings' budget at `bytes`.
+    #[cfg(test)]
+    fn with_not_built_cap(mut self, bytes: usize) -> Self {
+        self.not_built_cap = bytes;
         self
     }
 
@@ -599,22 +636,49 @@ impl ErrorCollector {
         }
     }
 
-    /// End the open warning that a target will not be built, keeping it
-    /// within the caps where it has lines of its own.
+    /// Add `line`, escape sequences left out, to the open warning that a
+    /// target will not be built: to its first lines while they have room,
+    /// else as its last, the one it replaces left out.
+    fn add_not_built_line(&mut self, line: String) {
+        let room = self.caps.0;
+        let Some(open) = self.not_built.as_mut() else {
+            return;
+        };
+        if open.last.is_none()
+            && open.head.len() + 1 < super::processors::MAX_BODY_LINES
+            && open.head_bytes + line.len() <= room
+        {
+            open.head_bytes += line.len();
+            open.head.push(line);
+        } else if open.last.replace(line).is_some() {
+            open.left_out += 1;
+        }
+    }
+
+    /// End the open warning that a target will not be built, keeping it,
+    /// within its budget, where it has lines of its own other than a
+    /// placeholder cause.
     fn close_not_built(&mut self) {
-        let Some(text) = self.not_built.take() else {
+        use super::processors::NotBuilt;
+        let Some(open) = self.not_built.take() else {
             return;
         };
-        let text = String::from_utf8_lossy(&text).into_owned();
-        let Some(warning) = super::processors::NotBuilt::read(&text) else {
-            return;
-        };
-        if self.bytes + text.len() > self.caps.1 {
-            self.kept.not_kept += text.len() as u64;
+        let mut body = open.head;
+        body.extend(open.last);
+        if body.is_empty() || NotBuilt::placeholder(&body) {
             return;
         }
-        self.bytes += text.len();
-        self.kept.not_built.push(warning);
+        let cost = open.message.len() + body.iter().map(String::len).sum::<usize>();
+        if self.not_built_bytes + cost > self.not_built_cap {
+            self.kept.not_built_not_kept += 1;
+            return;
+        }
+        self.not_built_bytes += cost;
+        self.kept.not_built.push(NotBuilt {
+            message: open.message,
+            body,
+            left_out: open.left_out,
+        });
     }
 }
 
@@ -642,29 +706,31 @@ impl LineProcessor for ErrorCollector {
         // Coloured by Bazel, not a plain `INFO:` the classifier calls one.
         self.coloured |= line.coloured && record.contains(&0x1b);
         let body = matches!(line.kind, Kind::Other | Kind::Blank) && !line.drawn && !line.fresh;
-        let not_built = bazels
-            && text
-                .strip_prefix("WARNING: ")
-                .is_some_and(|m| m.starts_with(super::processors::NOT_BUILT_START));
-        if let Some(open) = self.not_built.as_mut() {
+        let not_built = text
+            .strip_prefix("WARNING: ")
+            .filter(|m| bazels && m.starts_with(super::processors::NOT_BUILT_START));
+        if self.not_built.is_some() {
             // Without colour Bazel's next message and progress row are no
             // headers to the classifier: their shape ends it.
-            if not_built
+            if not_built.is_some()
                 || !body
                 || line.kind == Kind::Blank
                 || line::is_header_text(text)
                 || line::is_progress_text(text)
             {
                 self.close_not_built();
-            } else if open.len() + record.len() + ending.len() > self.caps.0 {
-                self.kept.not_kept += (record.len() + ending.len()) as u64;
             } else {
-                open.extend_from_slice(record);
-                open.extend_from_slice(ending);
+                self.add_not_built_line(ansi::text(record));
             }
         }
-        if not_built {
-            self.not_built = Some([record, ending].concat());
+        if let Some(message) = not_built {
+            self.not_built = Some(OpenNotBuilt {
+                message: message.to_string(),
+                head: vec![],
+                head_bytes: 0,
+                last: None,
+                left_out: 0,
+            });
         }
         // A tool's held line with a bare `\r` in it, which Bazel writes after
         // its redraw: one record per `\r`, the line's until Bazel's newline.
@@ -1609,8 +1675,8 @@ mod tests {
     /// Bazel's `--keep_going` warning that a top-level target will not be
     /// built is kept, apart from the blocks, with the lines it came with
     /// (Bazel 9.3.3's for an incompatible target, as it wrote them); one
-    /// with no lines of its own, and any other `WARNING:`, is not; the
-    /// blocks are what they are without them.
+    /// with no lines of its own, one with only a placeholder cause, and any
+    /// other `WARNING:`, is not; the blocks are what they are without them.
     #[test]
     fn a_not_built_warning_is_kept_with_its_lines() {
         use super::super::processors::NotBuilt;
@@ -1631,6 +1697,12 @@ mod tests {
             warning("//tc:x"),
             "\x1b[32m[1 / 1]\x1b[0m no actions running\n".to_string(),
             "\r\x1b[1A\x1b[K\x1b[35mWARNING: \x1b[0msomething else\nwith a line\n\n".to_string(),
+            warning("//ad:x"),
+            "Analysis failed\n\n".to_string(),
+            warning("//asp:x"),
+            "Analysis of target '//asp:x' (config: 2d89340) failed\n\n".to_string(),
+            warning("//asp:y"),
+            "Analysis of target '//asp:y' failed\n\n".to_string(),
             error.to_string(),
         ]
         .concat();
@@ -1642,6 +1714,7 @@ mod tests {
                     "errors encountered while analyzing target '//inc:x', it will not be built."
                         .into(),
                 body: incompatible.lines().map(String::from).collect(),
+                left_out: 0,
             }]
         );
         assert_eq!(
@@ -1655,24 +1728,87 @@ mod tests {
         collect(
             ErrorCollector::new(false, observations.clone()),
             b"(12:00:01) WARNING: errors encountered while analyzing target '//a:b', it will not be built.\n\
-              Analysis failed\n\
+              Target //a:b is incompatible\n\
               (12:00:01) INFO: Found 1 target...\n"
                 .to_vec(),
         );
         let kept = observations.collected_errors().expect("kept");
         assert_eq!(
-            kept.not_built,
-            vec![NotBuilt {
-                message: "errors encountered while analyzing target '//a:b', it will not be built."
-                    .into(),
-                body: vec!["Analysis failed".into()],
-            }]
+            kept.not_built.iter().map(|w| &w.body).collect::<Vec<_>>(),
+            vec![&vec!["Target //a:b is incompatible".to_string()]]
         );
 
-        // Past the caps, counted.
-        let kept = collected(&input, MAX_BLOCK_BYTES, error.len());
-        assert!(kept.not_built.is_empty());
-        assert!(kept.not_kept > 0);
+        // Without colour on a PTY: Bazel's next message and its progress
+        // row end it, though the classifier calls neither a header.
+        let kept = collected(
+            "INFO: Analyzed 1 target.\n\
+             WARNING: errors encountered while analyzing target '//a:b', it will not be built.\n\
+             Target //a:b is incompatible\n\
+             INFO: Found 0 targets...\n\
+             WARNING: errors encountered while analyzing target '//a:c', it will not be built.\n\
+             Target //a:c is incompatible\n\
+             [1 / 1] no actions running\n",
+            MAX_BLOCK_BYTES,
+            MAX_BLOCKS_BYTES,
+        );
+        assert!(!kept.color);
+        assert_eq!(
+            kept.not_built.iter().map(|w| &w.body).collect::<Vec<_>>(),
+            vec![
+                &vec!["Target //a:b is incompatible".to_string()],
+                &vec!["Target //a:c is incompatible".to_string()]
+            ]
+        );
+
+        // Past their own budget, counted; the blocks' budget and count are
+        // their own.
+        let observations = Arc::new(super::super::processors::Observations::default());
+        collect(
+            ErrorCollector::new(true, observations.clone()).with_not_built_cap(10),
+            input.replace('\n', "\r\n").into_bytes(),
+        );
+        let kept = observations.collected_errors().expect("kept");
+        assert_eq!((kept.not_built.len(), kept.not_built_not_kept), (0, 1));
+        assert_eq!((kept.blocks.len(), kept.not_kept), (1, 0));
+    }
+
+    /// A warning's lines past [`MAX_BODY_LINES`], or a block's bytes, keep
+    /// its first lines and its last (in a dependency chain, the one that
+    /// says why), counting the lines left out between them.
+    ///
+    /// [`MAX_BODY_LINES`]: super::super::processors::MAX_BODY_LINES
+    #[test]
+    fn a_long_not_built_warning_keeps_its_last_line() {
+        use super::super::processors::MAX_BODY_LINES;
+        let chain = |n: usize| {
+            let mut text = "\x1b[35mWARNING: \x1b[0merrors encountered while analyzing target '//a:t0', it will not be built.\n\
+                 Target //a:t0 is incompatible and cannot be built, but was explicitly requested.\n\
+                 Dependency chain:\n"
+                .to_string();
+            for i in 0..n {
+                text += &format!("    //a:t{i} (2d8934)\n");
+            }
+            text + "    //a:end (2d8934)   <-- target platform didn't satisfy constraint //a:never\n\n"
+        };
+        let kept = collected(&chain(250), MAX_BLOCK_BYTES, MAX_BLOCKS_BYTES);
+        let w = &kept.not_built[0];
+        assert_eq!(w.body.len(), MAX_BODY_LINES);
+        assert_eq!(
+            w.body[0],
+            "Target //a:t0 is incompatible and cannot be built, but was explicitly requested."
+        );
+        assert_eq!(
+            w.body.last().unwrap(),
+            "    //a:end (2d8934)   <-- target platform didn't satisfy constraint //a:never"
+        );
+        assert_eq!(w.left_out as usize, 250 + 3 - MAX_BODY_LINES);
+
+        // A block's bytes (150 here) hold the first four lines.
+        let kept = collected(&chain(5), 150, MAX_BLOCKS_BYTES);
+        let w = &kept.not_built[0];
+        assert_eq!((w.body.len(), w.left_out), (5, 3), "{:?}", w.body);
+        assert_eq!(w.body[3], "    //a:t1 (2d8934)");
+        assert!(w.body[4].contains("<--"));
     }
 
     /// Through a pipe, a `\r\n` is the tool's own and kept as written.

@@ -173,17 +173,21 @@ def _warning(text: str) -> str:
     return _redrawn("\x1b[35mWARNING: \x1b[0m" + text + "\n")
 
 def _test_not_built(ctx):
-    # A failed target no event says more of (an incompatible one): with
-    # `--keep_going` the reason is the lines of Bazel's warning that names
-    # it exactly; with `--nokeep_going`, what its `build aborted` line says.
+    # A failed target no event of its own says more of (an incompatible
+    # one): with `--keep_going` the reason is the lines of Bazel's warning
+    # that names it exactly; with `--nokeep_going`, what `BuildFinished`
+    # says of aborting at it.
     failed = _event("target_configured", struct(label = "//inc:x"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//inc:x", configuration = _CFG))], aborted = True)
     reason = ["Target //inc:x is incompatible and cannot be built, but was explicitly requested.", "Dependency chain:", "    //inc:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never"]
     said = "\n".join(reason) + "\n\n"
     header = "errors encountered while analyzing target '//inc:x', it will not be built."
 
-    def lines(console):
-        state = dict(_ended(ctx, [failed], console), bazel_exit = 1)
-        return failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"]
+    def entry(console, events = [failed]):
+        state = dict(_ended(ctx, events, console), bazel_exit = 1)
+        return failures.entry_text(state, failures.failure_entries(state)["entries"][0])
+
+    def lines(console, events = [failed]):
+        return entry(console, events)["lines"]
 
     state = dict(_ended(ctx, [failed], _warning(header) + said), bazel_exit = 1)
     _eq("not built: its reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], reason)
@@ -191,11 +195,13 @@ def _test_not_built(ctx):
     _eq("not built: the report's", [f["message"] for f in got["target_failures"]], ["\n".join(reason)])
     _eq("not built: no other error", got["other_errors"], [])
     _eq("the same twice: its reason", lines(_warning(header) + said + _warning(header) + said), reason)
+    other = "Target //inc:x is incompatible with something else.\n\n"
     for what, console in [
         ("no lines of its own", _warning(header) + "\n"),
+        ("only a placeholder cause", _warning(header) + "Analysis failed\n\n"),
         ("another target's", _warning(header.replace("//inc:x", "//inc:y")) + said),
         ("another warning's shape", _warning(header.replace("', it", "': it").rstrip(".")) + said),
-        ("two that differ", _warning(header) + said + _warning(header) + "Analysis failed\n\n"),
+        ("two that differ", _warning(header) + said + _warning(header) + other),
     ]:
         _eq("not built, " + what + ": no reason", lines(console), [failures.NO_REASON])
 
@@ -204,14 +210,43 @@ def _test_not_built(ctx):
     _eq("its own error first", lines(own + _warning(header) + said), ["While resolving toolchains for target //inc:x (c1): no toolchain"])
 
     # A target with a record of its own says its own.
-    state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _warning(header.replace("//inc:x", "//a:b")) + "Analysis failed\n\n")
+    state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _warning(header.replace("//inc:x", "//a:b")) + said.replace("//inc:x", "//a:b"))
     _eq("a record's: its own", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], ["in refuse rule //a:b: boom"])
 
-    # `--nokeep_going`: Bazel's error says it, claimed.
-    state = dict(_ended(ctx, [failed], _error("Analysis of target '//inc:x' failed; build aborted: " + said)), bazel_exit = 1)
-    _eq("build aborted: its reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], reason)
+    # A deep dependency chain: the summary keeps its last line, the one
+    # that says why, past the excerpt's cap; the report has it whole.
+    chain = [reason[0], "Dependency chain:", "    //inc:x (2d8934)", "    //inc:a (2d8934)", "    //inc:b (2d8934)", "    //inc:c (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never"]
+    deep = dict(_ended(ctx, [failed], _warning(header) + "\n".join(chain) + "\n\n"), bazel_exit = 1)
+    text = failures.entry_text(deep, failures.failure_entries(deep)["entries"][0])
+    _eq("a deep chain: its rows", failures.excerpt_rows(text["lines"], text["gaps"]), (chain[:3] + [failures.GAP_ROW, chain[-1]], 0))
+    _eq("a deep chain: the report's", [f["message"] for f in failures.report_failures(deep)["target_failures"]], ["\n".join(chain)])
+
+    # Lines the collector left out before the last are counted there.
+    long = [reason[0], "Dependency chain:"] + ["    //inc:t%d (2d8934)" % i for i in range(250)] + [chain[-1]]
+    state = dict(_ended(ctx, [failed], _warning(header) + "\n".join(long) + "\n\n"), bazel_exit = 1)
+    message = failures.report_failures(state)["target_failures"][0]["message"].split("\n")
+    _eq("a long chain: its last line kept, the rest counted", (len(message), message[-2:]), (201, ["… 53 more lines", chain[-1]]))
+
+    # `--nokeep_going`: `BuildFinished` says it, whatever the console kept;
+    # Bazel's line saying exactly that is claimed.
+    aborted = "Analysis of target '//inc:x' failed; build aborted: "
+    finished = _event("build_finished", struct(), struct(exit_code = struct(name = "PARSING_FAILURE", code = 1), failure_detail = struct(message = aborted + "\n".join(chain), analysis = struct(code = "INCOMPATIBLE_TARGET_REQUESTED"))))
+    console = _error(aborted + "\n".join(chain))
+    state = dict(_ended(ctx, [failed, finished], console), bazel_exit = 1)
+    text = failures.entry_text(state, failures.failure_entries(state)["entries"][0])
+    _eq("build aborted: its reason", (text["lines"], failures.excerpt_rows(text["lines"], text["gaps"])[0][-1]), (chain, chain[-1]))
     _eq("build aborted: no other error", failure_ties.console_ties(state)["others"], [])
-    _eq("build aborted, another target's: no reason", lines(_error("Analysis of target '//inc:y' failed; build aborted: " + said)), [failures.NO_REASON])
+    _eq("build aborted, no console: its reason", lines("", [failed, finished]), chain)
+    state = dict(_ended(ctx, [failed, finished], console), bazel_exit = 1, collected_errors = None)
+    _eq("build aborted, no collector: its reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], chain)
+    _eq("build aborted, only the console: no reason", lines(console), [failures.NO_REASON])
+    _eq("build aborted, another target's: no reason", lines("", [failed, _event("build_finished", struct(), struct(failure_detail = struct(message = aborted.replace("//inc:x", "//inc:y") + "\n".join(chain))))]), [failures.NO_REASON])
+
+    # With an error of its own, that is its reason, and the `build aborted`
+    # line stays among Bazel's other errors.
+    state = dict(_ended(ctx, [failed, finished], own + _redrawn(console)), bazel_exit = 1)
+    _eq("build aborted, its own error: that", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], ["While resolving toolchains for target //inc:x (c1): no toolchain"])
+    _eq("build aborted, its own error: the line listed", [o["lines"][0] for o in failure_ties.console_ties(state)["others"]], [aborted + chain[0]])
 
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending

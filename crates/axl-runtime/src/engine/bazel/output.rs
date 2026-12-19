@@ -664,14 +664,16 @@ pub(crate) fn pace_to_user(config: &mut Config, user_flags: &[String], command: 
 
 /// The errors `observations` collected for the failure summary, as AXL
 /// reads them (`build.output_collected_errors()`): `{"blocks": [{"kind",
-/// "text", "body_len", "last_line"}], "not_built": [{"message", "body"}],
+/// "text", "body_len", "last_line"}], "not_built": [{"message", "body",
+/// "left_out"}],
 /// "not_kept": n, "froms_not_kept": n, "stdout": bool, "color": bool,
 /// "relay_cap": n | None}`, each block whose first line is an `ERROR:` (an
 /// `error`, or a `tail` that is Bazel's next message) with that line's
 /// `location`, `message`, `coloured`, `boilerplate` and `body` too
 /// ([`ErrorHeader`]), and each of Bazel's warnings that a top-level target
-/// will not be built that has lines of its own ([`NotBuilt`]); None before
-/// the console has ended or without a `collect_errors()` stage.
+/// will not be built that has lines of its own other than a placeholder
+/// cause ([`NotBuilt`]); None before the console has ended or without a
+/// `collect_errors()` stage.
 ///
 /// [`ErrorHeader`]: bazel::console::processors::ErrorHeader
 /// [`NotBuilt`]: bazel::console::processors::NotBuilt
@@ -697,7 +699,7 @@ pub(crate) fn collected_errors(
     let not_built: Vec<serde_json::Value> = kept
         .not_built
         .iter()
-        .map(|w| serde_json::json!({"message": w.message, "body": w.body}))
+        .map(|w| serde_json::json!({"message": w.message, "body": w.body, "left_out": w.left_out}))
         .collect();
     Some(serde_json::json!({
         "blocks": blocks,
@@ -1088,8 +1090,8 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     /// its body's length (`body_len`) and its last line (`last_line`), and
     /// Bazel's warnings that a top-level target will not be built with the
     /// lines that say why (`not_built`): `build.output_collected_errors()`.
-    /// It writes nothing and changes
-    /// nothing shown; however many are added, one collects.
+    /// It writes nothing and changes nothing shown; however many are added,
+    /// one collects.
     fn collect_errors() -> anyhow::Result<OutputStage> {
         Ok(OutputStage {
             stage: Stage::CollectErrors,
@@ -2238,7 +2240,7 @@ r = bazel.output._collected_errors("\x1b[35mWARNING: \x1b[0merrors encountered w
         .unwrap();
         assert_eq!(
             got,
-            r#"([], [{"message": "errors encountered while analyzing target '//a:b', it will not be built.", "body": ["Target //a:b is incompatible"]}])"#
+            r#"([], [{"message": "errors encountered while analyzing target '//a:b', it will not be built.", "body": ["Target //a:b is incompatible"], "left_out": 0}])"#
         );
     }
 
