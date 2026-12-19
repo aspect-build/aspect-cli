@@ -116,11 +116,14 @@ def _test_label_prefix(ctx):
 
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending
-    # `<label> failed: <message>`.
-    state = _ended(ctx, [_event("target_completed", struct(label = "//a:m", configuration = _CFG), struct(success = False, failure_detail = struct(message = "missing input file '//a:x.txt'")))], _error("/ws/a/BUILD:4:8: Executing genrule //a:m failed: missing input file '//a:x.txt'"))
-    ties = failure_ties.console_ties(state)
-    _eq("missing source: located", ties["targets"]["//a:m"]["location"], "/ws/a/BUILD:4:8")
-    _eq("missing source: nothing else", ties["others"], [])
+    # `<label> failed: <message>`, an external one's naming it canonically
+    # as its records do.
+    for label in ("//a:m", "@@ext+//a:m"):
+        message = "missing input file '%s'" % label.replace(":m", ":x.txt")
+        state = _ended(ctx, [_event("target_completed", struct(label = label, configuration = _CFG), struct(success = False, failure_detail = struct(message = message)))], _error("/ws/a/BUILD:4:8: Executing genrule %s failed: %s" % (label, message)))
+        ties = failure_ties.console_ties(state)
+        _eq("missing source %s: located" % label, ties["targets"][label]["location"], "/ws/a/BUILD:4:8")
+        _eq("missing source %s: nothing else" % label, ties["others"], [])
 
 def _test_package_errors_claim(ctx):
     # `package contains errors: <pkg>: <text>` repeats what an entry of
