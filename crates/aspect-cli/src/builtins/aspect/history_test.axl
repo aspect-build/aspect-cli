@@ -446,6 +446,16 @@ def _test_empty(_ctx):
     # test: counted once, as its target, or as blocked.
     _eq("a test that failed to build itself: once", counts([{"targets_failed_own": 1, "targets_blocked": 0, "tests_failed": 1, "tests_failed_to_build": 1}]), (1, 0))
     _eq("one blocked: blocked alone", counts([{"targets_failed_own": 0, "targets_blocked": 1, "tests_failed": 1, "tests_failed_to_build": 1}]), (0, 1))
+
+    # A target pattern that failed is a failure but no target
+    # (`target_patterns_failed`, apart from `targets_failed_own`): a dropped
+    # build's, by its sum alone; a listed one named, so it hides no other
+    # failure counted but not named; an older summary's counts it as a
+    # target, and has no `target_patterns_failed`.
+    pattern = {"kind": "target", "label": "//lm:all", "detail": "target pattern"}
+    _eq("a dropped build's pattern", counts([{"targets_failed_own": 0, "target_patterns_failed": 1, "targets_blocked": 0, "tests_failed": 0, "tests_failed_to_build": 0}]), (1, 0))
+    _eq("a listed pattern and an unnamed failure", counts([{"targets_failed_own": 1, "target_patterns_failed": 1, "targets_blocked": 0, "failures": [pattern]}]), (2, 0))
+    _eq("an older summary's pattern", counts([{"targets_failed_own": 1, "targets_blocked": 0, "failures": [dict(pattern, detail = "")]}]), (1, 0))
     _eq("named tasks", history_query.empty({"tasks": ["build", "deploy"]}, 2, "/ws")["text"], "No runs of build, deploy in /ws; --all-tasks lists 2 runs.")
     _eq("none at all", (history_query.empty(builds, 0, "/ws")["reason"], history_query.empty(builds, 0, "/ws")["text"]), ("none", "No runs in /ws."))
     _eq("every task asked", history_query.empty(builds, 0, "any workspace", all_tasks = True)["text"], "No runs in any workspace.")

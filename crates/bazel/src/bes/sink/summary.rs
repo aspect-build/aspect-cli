@@ -61,12 +61,20 @@ pub struct Summary {
     /// (or past the list) that is no test's and no target pattern's. A
     /// label that only failed loading (a missing package) counts where it
     /// is an entry; target patterns that failed are listed (their detail
-    /// [`PATTERN_DETAIL`]) but are no target. Unlike `targets_failed`, a
+    /// [`PATTERN_DETAIL`]) and counted apart
+    /// ([`Summary::target_patterns_failed`]), as no target. Unlike `targets_failed`, a
     /// target blocked by another's failure never counts. None in an older
     /// CLI's summary, as `tests_failed_to_build`; an older CLI's counts a
     /// failed target pattern too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_failed_own: Option<u64>,
+    /// The target patterns that failed, each once, listed (or past the
+    /// list): failures of their own that `targets_failed_own` leaves out,
+    /// which a run's failure count takes in (`history_query.failure_pair`).
+    /// None in an older CLI's summary, whose `targets_failed_own` counts
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_patterns_failed: Option<u64>,
     /// The targets not built for another's failure (those with
     /// `blocked_by`, listed or not). None in an older CLI's summary, as
     /// `tests_failed_to_build`.
@@ -192,8 +200,10 @@ pub struct Tally {
     /// target, not a failed test, whatever its summary says.
     blocked: HashSet<String>,
     /// The labels of the failures pushed that count in `targets_failed_own`
-    /// (target patterns' left out).
+    /// (target patterns' left out), and the target patterns'
+    /// ([`Summary::target_patterns_failed`]).
     own_targets: HashSet<String>,
+    own_patterns: HashSet<String>,
     /// The labels of the failures past the list that are their own and no
     /// test attempt's ([`Summary::unlisted_failed`]).
     unlisted_failed: indexmap::IndexSet<String>,
@@ -485,7 +495,9 @@ impl Tally {
             && self.own_failures.get(&failure.label) == Some(&OwnFailure::Pattern);
         repair(&mut failure.label);
         failure.blocked_by.iter_mut().for_each(repair);
-        if failure.kind != "test" && failure.blocked_by.is_empty() && !pattern {
+        if pattern {
+            self.own_patterns.insert(failure.label.clone());
+        } else if failure.kind != "test" && failure.blocked_by.is_empty() {
             self.own_targets.insert(failure.label.clone());
         }
         if self.summary.failures.len() < MAX_FAILURES {
@@ -586,6 +598,7 @@ impl Tally {
             self.push(target(label, roots));
         }
         self.summary.targets_failed_own = Some(self.own_targets.len() as u64);
+        self.summary.target_patterns_failed = Some(self.own_patterns.len() as u64);
         let mut unlisted = std::mem::take(&mut self.unlisted_failed);
         unlisted.extend(std::mem::take(&mut self.unlisted_tests));
         self.summary.unlisted_failed = unlisted.into_iter().collect();
@@ -875,7 +888,14 @@ mod tests {
                 ("target", "//a:b", ""),
             ]
         );
-        assert_eq!((s.targets_failed, s.targets_failed_own), (1, Some(1)));
+        assert_eq!(
+            (
+                s.targets_failed,
+                s.targets_failed_own,
+                s.target_patterns_failed
+            ),
+            (1, Some(1), Some(2))
+        );
     }
 
     /// Over every Bazel 7.7.3, 8.9.0 and 9.3.3 recording in the failure
@@ -1049,10 +1069,13 @@ mod tests {
                     .filter(|f| f.detail == PATTERN_DETAIL)
                     .map(|f| f.label.as_str())
                     .collect();
-                if patterns != want_patterns {
+                if patterns != want_patterns
+                    || summary.target_patterns_failed != Some(want_patterns.len() as u64)
+                {
                     wrong.push(format!(
-                        "{}/{prefix}: summary target patterns {patterns:?}, the tab's {want_patterns:?}",
-                        case.file_name().unwrap().to_string_lossy()
+                        "{}/{prefix}: summary target patterns {patterns:?} ({:?} counted), the tab's {want_patterns:?}",
+                        case.file_name().unwrap().to_string_lossy(),
+                        summary.target_patterns_failed
                     ));
                 }
             }

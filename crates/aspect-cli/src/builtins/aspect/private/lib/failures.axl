@@ -87,6 +87,17 @@ _TEST_LOG_PREAMBLE = ["exec ${PAGER", "Executing tests from", "-----"]
 # An excerpt's row standing for lines left out between two it shows.
 _GAP_ROW = "\x00gap"
 
+def _own_failed(state: dict) -> tuple:
+    """`(targets, patterns)`: the labels with an entry of their own that
+    is no test's, by label, apart by whether the entry is a target
+    pattern's (`target_counts`, `summary_of_build`)."""
+    targets = {}
+    patterns = {}
+    for e in failure_entries(state)["entries"]:
+        if e["group"] != "test" and e["label"]:
+            (patterns if e["pattern"] else targets)[e["label"]] = True
+    return targets, patterns
+
 def target_counts(state: dict) -> tuple:
     """`(built, failed, blocked)` targets, from the failure entries: the
     labels with an entry of their own that is no test's and no target
@@ -95,25 +106,25 @@ def target_counts(state: dict) -> tuple:
     dependency (`blocked_targets`) is blocked. A target pattern that failed
     is a failure (`── Failures (N) ──` lists it, `build_pair` counts it)
     but no target."""
-    found = failure_entries(state)
-    failed = {}
-    for e in found["entries"]:
-        if e["group"] != "test" and e["label"] and not e["pattern"]:
-            failed[e["label"]] = True
-    return (state["counts"]["built"], len(failed), len(_blocked_targets(state)))
+    return (state["counts"]["built"], len(_own_failed(state)[0]), len(_blocked_targets(state)))
 
 def summary_of_build(state: dict) -> dict:
     """A build the TUI shows (`state`, live or folded), as its summary in
     a record counts it (`history_query.failure_pair`): its targets that
-    failed themselves and those blocked (`target_counts`), its failed
-    tests and those that failed to build, and its failures listed as a
-    record's are (`build_failures`). A build kept with no failure records
-    counts its failed targets as its own."""
+    failed themselves and those blocked (`target_counts`), its target
+    patterns that failed, its failed tests and those that failed to
+    build, and its failures listed as a record's are (`build_failures`).
+    A build kept with no failure records counts its failed targets as its
+    own."""
     c = state.get("counts") or {}
-    err, counted = catch(lambda: target_counts(state)) if state.get("fails") != None and c else (None, None)
-    own, blocked = (counted[1], counted[2]) if err == None and counted != None else (c.get("failed", 0), 0)
+    err, found = catch(lambda: _own_failed(state)) if state.get("fails") != None and c else (None, None)
+    if err == None and found != None:
+        own, patterns, blocked = len(found[0]), len(found[1]), len(_blocked_targets(state))
+    else:
+        own, patterns, blocked = c.get("failed", 0), 0, 0
     return {
         "targets_failed_own": own,
+        "target_patterns_failed": patterns,
         "targets_blocked": blocked,
         "tests_failed": c.get("tests_failed", 0),
         "tests_failed_to_build": len(c.get("tests_failed_to_build") or {}),

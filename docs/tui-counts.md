@@ -585,15 +585,19 @@ builds, each a record's build summary or a live build's
   distinct labels of its blocked rows (`○`), a label failed in any build of
   the run counted failed, its `○` row dropped.
 - **The remainder.** Each build adds what it counted but named nowhere: its
-  targets with a failure of their own (`targets_failed_own`) and failed tests
-  (a test that failed to build once, `tests_failed_to_build`) less the labels
-  it named failed, and its `targets_blocked` less those it named blocked.
+  targets with a failure of their own (`targets_failed_own`), its target
+  patterns that failed (`target_patterns_failed`) and failed tests (a test
+  that failed to build once, `tests_failed_to_build`) less the labels it named
+  failed, and its `targets_blocked` less those it named blocked. Builds a run
+  dropped, keeping only its newest, are counted by these sums alone.
 - **The cap.** A summary lists 1,000 failures (`MAX_FAILURES`); past them it
   keeps their labels only (`unlisted_failed`, `unlisted_blocked`, a flaky
   test's dropped), which count as named, so a build run twice counts each
   label once, as the live run, which lists them all, does.
   `failures_not_listed` counts attempts, a flaky test's among them, and is
   not used for this CLI's summaries.
+- **An older summary** with no `target_patterns_failed` counts its target
+  patterns in `targets_failed_own`, so it adds none.
 - **An older summary** (no `targets_failed_own`) counts each label it listed
   as its own, plus `failures_not_listed`; where it listed none, every failed
   target and test it counted. An empty summary (`{}`) counts none.

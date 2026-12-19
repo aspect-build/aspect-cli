@@ -493,7 +493,7 @@ def _test_failed_pattern_is_no_target(ctx):
     got = failures.failure_summary(state, "t-1", False)
     _eq("the summary lists two, its counts line one target", (got[0], [l for l in got if l.startswith(_FAILED_MARK)], got[-1].split(" · ")[0]), ("── Failures (2) ──", [_FAILED_MARK + " //nope:x  target pattern", _FAILED_MARK + " //a:b  analysis"], "0 built, 1 failed"))
     summary = failures.summary_of_build(state)
-    _eq("a record's own count", summary["targets_failed_own"], 1)
+    _eq("a record's own counts", (summary["targets_failed_own"], summary["target_patterns_failed"]), (1, 1))
     _eq("a record's failures", [(f["label"], f["detail"]) for f in summary["failures"]], [("//nope:x", "target pattern"), ("//a:b", "")])
     _eq("the run's pair counts both failures", failures.build_pair(state), (2, 0))
 
