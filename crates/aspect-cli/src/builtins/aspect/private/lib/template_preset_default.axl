@@ -158,6 +158,13 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 {{ other_errors_fence }}
 {% if other_errors_overflow_note %}{{ other_errors_overflow_note }}
 
+{% endif %}{% endif %}{% if bazel_last_lines %}### {{ bazel_last_lines_header }}
+
+{{ bazel_last_lines_fence }}text
+{{ bazel_last_lines }}
+{{ bazel_last_lines_fence }}
+{% if bazel_last_lines_overflow_note %}{{ bazel_last_lines_overflow_note }}
+
 {% endif %}{% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
 
 {% endif %}{% endif %}{% endif %}{% endif %}{% endif %}""" + _DOWNLOAD + _FOOTER

@@ -10,7 +10,7 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "extract_failure_snippets", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "quoted_other_errors", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "target_failure_rows", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "extract_failure_snippets", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "quoted_bazel_last_lines", "quoted_other_errors", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "target_failure_rows", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -591,6 +591,31 @@ def _links(with_artifact = False, ci = "github"):
 
 # Test task
 
+def _make_results_bazel_oom():
+    """Bazel ran out of memory before it finished: no build event says why,
+    so the console's one entry is `Bazel exited 33` with Bazel's last lines
+    (`bazel_failure.last_lines`), which the surfaces quote."""
+    r = init_data()
+    r["bazel"]["build_command"] = "build"
+    r["bazel_exit_code"] = exit_codes.OOM_ERROR
+    r["console_failures"] = {
+        "target_failures": [],
+        "blocked_targets": [],
+        "other_errors": [],
+        "bazel_failure": {
+            "exit_code": exit_codes.OOM_ERROR,
+            "finished": False,
+            "exit_code_name": "",
+            "failure_code": "",
+            "message": "",
+            "last_lines": [
+                "FATAL: bazel ran out of memory and crashed. Printing stack trace:",
+                "Server terminated abruptly (error code: 14, error message: 'Socket closed', log file: '/var/cache/bazel/server/jvm.out')",
+            ],
+        },
+    }
+    return r
+
 def _make_results_custom_bes():
     """A passing run reporting to a BES viewer that is not the Aspect UI, so the
     two results links resolve to different pages."""
@@ -662,6 +687,9 @@ def _scenarios():
         # A non-Aspect BES viewer: both results links must render, and neither
         # may be suppressed as a duplicate of the other.
         ("19. custom-bes-viewer · GH", _make_results_custom_bes(), "passed", "//...", True, "github", None, ""),
+        # Bazel ran out of memory with nothing else to say why: its last lines
+        # are quoted under a header that says it exited before finishing.
+        ("20. bazel-oom · Buildkite", _make_results_bazel_oom(), "failed", "//...", False, "buildkite", None, ""),
     ]
 
 def _render_scenarios(ctx, templates = None):
@@ -2851,6 +2879,42 @@ def _test_other_errors_are_capped(ctx):
     details = build_details_data(data, {}, status = "failed")
     _eq("the lines left out noted", details["other_errors_overflow_note"], "_… 10 more lines not shown._")
 
+def _test_bazel_last_lines_are_quoted(ctx):
+    """With nothing else to say why Bazel failed, the surfaces quote the
+    last lines of its raw log the console quotes (`bazel_failure.last_lines`)
+    as they quote its other errors, under a header with its exit code that
+    says whether it exited before finishing; an interrupted build, whose
+    report carries no lines, gets none."""
+    data = _make_results_bazel_oom()
+    q = quoted_bazel_last_lines(data)
+    _eq("header", q.header, "Bazel exited with code 33 before finishing")
+    _eq("the lines", (q.text, q.lines, q.kept), ("\n".join(data["console_failures"]["bazel_failure"]["last_lines"]), 2, 2))
+    details = build_details_data(data, {}, status = "failed")
+    _eq("with the targets' data", details["no_targets_info"], "")
+    default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
+    _eq("default quotes them", "### Bazel exited with code 33 before finishing\n\n```text\nFATAL: bazel ran out of memory and crashed. Printing stack trace:\nServer terminated abruptly (error code: 14, error message: 'Socket closed', log file: '/var/cache/bazel/server/jvm.out')\n```\n" in default, True)
+    full = _render_full(ctx, details)
+    _eq("full quotes them", "<summary>💥 Bazel exited with code 33 before finishing</summary>\n\n```text\nFATAL: bazel ran out of memory" in full, True)
+
+    failure = data["console_failures"]["bazel_failure"]
+    failure.update(exit_code = exit_codes.BLAZE_INTERNAL_ERROR, finished = True, last_lines = ["a <b> ```c```"] + ["line %d" % i for i in range(40)])
+    q = quoted_bazel_last_lines(data)
+    _eq("finished", q.header, "Bazel exited with code 37")
+    _eq("capped as the other errors are", (q.lines, q.kept, q.text.split("\n")[-1]), (41, 30, "line 28"))
+    details = build_details_data(data, {}, status = "failed")
+    _eq("the lines left out noted", details["bazel_last_lines_overflow_note"], "_… 11 more lines not shown._")
+    full = _render_full(ctx, details)
+    _eq("a fence the lines cannot close, the text as is", details["bazel_last_lines_fence"] + "text\na <b> ```c```\n" in full, True)
+
+    failure.update(exit_code = exit_codes.INTERRUPTED, exit_code_name = "INTERRUPTED", last_lines = [])
+    q = quoted_bazel_last_lines(data)
+    _eq("interrupted: none", (q.header, q.text), ("", ""))
+    details = build_details_data(data, {}, status = "failed")
+    default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
+    _eq("interrupted: no section", "Bazel exited" in default or "Bazel exited" in _render_full(ctx, details), False)
+    data["console_failures"]["bazel_failure"] = None
+    _eq("no failure", quoted_bazel_last_lines(data).text, "")
+
 def _test_overflow_note_says_more_only_when_rows_were_shown(ctx):
     """"N more" is a claim about rows the reader can see. Several counts are
     aggregates Bazel reports without the matching per-target events, so the
@@ -3083,6 +3147,7 @@ _UNIT_TESTS = [
     _test_a_target_failure_with_a_failed_action_counts_once,
     _test_target_failure_labels_are_bounded_and_safe,
     _test_other_errors_are_capped,
+    _test_bazel_last_lines_are_quoted,
 ]
 
 def _unit_test_impl(ctx):

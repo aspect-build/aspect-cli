@@ -187,6 +187,19 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 </details>
 
 {% endif %}
+{%- if bazel_last_lines %}
+<details open>
+<summary>💥 {{ bazel_last_lines_header }}</summary>
+
+{{ bazel_last_lines_fence }}text
+{{ bazel_last_lines }}
+{{ bazel_last_lines_fence }}
+{% if bazel_last_lines_overflow_note %}
+{{ bazel_last_lines_overflow_note }}
+{% endif %}
+</details>
+
+{% endif %}
 {%- if failed_tests or failed_tests_snippets %}
 <details open>
 <summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>
