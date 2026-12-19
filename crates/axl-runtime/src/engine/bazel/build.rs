@@ -2531,26 +2531,34 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
 
     /// What a `collect_errors()` stage kept of the console for the failure
     /// summary, once the console has ended: `{"blocks": [{"kind", "text",
-    /// "body_len", "last_line"}], "not_kept": n, "froms_not_kept": n,
-    /// "stdout": bool, "color": bool, "relay_cap": n}`, each block one of Bazel's own
-    /// `ERROR:` messages (`error`), an action's `INFO: From …:` header with
-    /// its body's length (`body_len`) and last line (`last_line`) (`from`),
-    /// or a record that may be an output's held last line (`tail`), with
-    /// what followed it before Bazel's next message or redraw, as Bazel
-    /// wrote it. A block whose first line is an `ERROR:` also has that
-    /// line's `location` (as Bazel wrote it, "" for none), `message` (the
-    /// text after the location), `coloured` (Bazel coloured its `ERROR:`),
-    /// `boilerplate` (one of Bazel's closing lines) and `body` (the lines
-    /// Bazel wrote with it, escapes left out, up to a blank line or one of
-    /// Bazel's own; a `Traceback`'s frames). `not_kept` counts
-    /// the bytes of Bazel's own the caps left out and `froms_not_kept` the
-    /// `INFO: From` blocks; `stdout` says whether the console's stream
-    /// carried Bazel's stdout too (a terminal both share), `color` whether
-    /// Bazel coloured its console (not `--color=no`), and `relay_cap` the
-    /// most of an action's stdout or stderr Bazel relays to it (the build's
-    /// `--experimental_ui_max_stdouterr_bytes`, else Bazel's default of 1
-    /// MiB; None for no limit). None without such a stage, or before the
-    /// console ends.
+    /// "body_len", "last_line"}], "not_built": [{"message", "body",
+    /// "left_out"}], "not_built_not_kept": n, "not_kept": n, "froms_not_kept":
+    /// n, "stdout": bool, "color": bool, "relay_cap": n}`, each block one of
+    /// Bazel's own `ERROR:` messages (`error`), an action's `INFO: From …:`
+    /// header with its body's length (`body_len`) and last line (`last_line`)
+    /// (`from`), or a record that may be an output's held last line (`tail`),
+    /// with what followed it before Bazel's next message or redraw, as Bazel
+    /// wrote it. A block whose first line is an `ERROR:` also has that line's
+    /// `location` (as Bazel wrote it, "" for none), `message` (the text after
+    /// the location), `coloured` (Bazel coloured its `ERROR:`), `boilerplate`
+    /// (one of Bazel's closing lines) and `body` (the lines Bazel wrote with
+    /// it, escapes left out, up to a blank line or one of Bazel's own; a
+    /// `Traceback`'s frames). `not_built` holds each of Bazel's `WARNING:
+    /// errors encountered while analyzing target '<label>', it will not be
+    /// built.` that came with lines of its own (with `--keep_going`, the cause
+    /// Bazel gives, such as why a requested target is incompatible) other than
+    /// a placeholder (such as `Analysis failed`): its text after `WARNING: `
+    /// and those lines, escapes left out, at most 200, their last always among
+    /// them, and `left_out` the lines left out before that last; no other
+    /// warning is kept. `not_built_not_kept` counts those warnings past their
+    /// own 4 MiB. `not_kept` counts the bytes of Bazel's own the caps left out
+    /// and `froms_not_kept` the `INFO: From` blocks; `stdout` says whether the
+    /// console's stream carried Bazel's stdout too (a terminal both share),
+    /// `color` whether Bazel coloured its console (not `--color=no`), and
+    /// `relay_cap` the most of an action's stdout or stderr Bazel relays to it
+    /// (the build's `--experimental_ui_max_stdouterr_bytes`, else Bazel's
+    /// default of 1 MiB; None for no limit). None without such a stage, or
+    /// before the console ends.
     fn output_collected_errors<'v>(
         this: values::Value<'v>,
         heap: values::Heap<'v>,

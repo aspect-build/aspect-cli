@@ -1,15 +1,22 @@
 exit 1
 ── Failures (2) ──
 ✗ //inc:x
-  │ Bazel's events give no reason; its error is in the console
+  │ Target //inc:x is incompatible and cannot be built, but was explicitly requested.
+  │ Dependency chain:
+  │     //inc:x (096dcc)   <-- target platform (@@platforms//host:host) didn't satisfy constraint
+  │   //inc:never
 
 ✗ //inc:top
-  │ Bazel's events give no reason; its error is in the console
+  │ Target //inc:top is incompatible and cannot be built, but was explicitly requested.
+  │ Dependency chain:
+  │     //inc:top (096dcc)
+  │     //inc:x (096dcc)   <-- target platform (@@platforms//host:host) didn't satisfy constraint
+  │   //inc:never
 0 built, 2 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ //inc:x  no log
 ✗ //inc:top  no log
 --- Report
-target_failures: {"cause":"unknown","label":"//inc:x","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
-target_failures: {"cause":"unknown","label":"//inc:top","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
+target_failures: {"cause":"unknown","label":"//inc:x","patterns":[],"location":"","message":"Target //inc:x is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //inc:x (096dcc)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never","root_causes":[],"failure_code":""}
+target_failures: {"cause":"unknown","label":"//inc:top","patterns":[],"location":"","message":"Target //inc:top is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //inc:top (096dcc)\n    //inc:x (096dcc)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never","root_causes":[],"failure_code":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

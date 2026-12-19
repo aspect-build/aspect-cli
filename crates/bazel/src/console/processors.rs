@@ -355,11 +355,24 @@ pub struct Observations {
 /// what followed it before Bazel's next message or redraw, each `INFO:
 /// From …:` header of an action's output with its body's length and last
 /// line, and each record that may be an output's held last line
-/// ([`BlockKind::Tail`]); how many bytes of Bazel's own its caps left out
+/// ([`BlockKind::Tail`]); Bazel's warnings that a top-level target will
+/// not be built (`not_built`, and how many of them its budget left out,
+/// `not_built_not_kept`); how many bytes of Bazel's own its caps left out
 /// (`not_kept`), and how many `INFO: From` blocks (`froms_not_kept`).
 #[derive(Debug, Clone, Default)]
 pub struct CollectedErrors {
     pub blocks: Vec<Block>,
+    /// Each of Bazel's `WARNING: errors encountered while analyzing target
+    /// '<label>', it will not be built.` that came with lines of its own:
+    /// with `--keep_going`, Bazel writes the cause it gives a top-level
+    /// target's failed analysis (`SkyframeErrorProcessor`) under it in the
+    /// same message, the only place it says why an explicitly requested
+    /// target is incompatible. No other `WARNING:` is kept, nor one whose
+    /// lines are only a placeholder cause ([`NotBuilt::placeholder`]).
+    pub not_built: Vec<NotBuilt>,
+    /// How many of those warnings their own budget left out
+    /// ([`crate::console::report::MAX_NOT_BUILT_BYTES`]).
+    pub not_built_not_kept: u64,
     pub not_kept: u64,
     pub froms_not_kept: u64,
     /// Whether Bazel coloured its console: a line in its colours came, so
@@ -415,7 +428,64 @@ pub struct ErrorHeader {
     pub body: Vec<String>,
 }
 
-/// The most lines an [`ErrorHeader`]'s body quotes.
+/// One of Bazel's warnings that a top-level target will not be built
+/// ([`CollectedErrors::not_built`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotBuilt {
+    /// Its text after `WARNING: `, as the classifier reads a line.
+    pub message: String,
+    /// The lines Bazel wrote with it, escape sequences left out: never
+    /// empty, and never only a placeholder cause ([`NotBuilt::placeholder`]).
+    /// Past [`MAX_BODY_LINES`] lines or the collector's bytes for one, the
+    /// first lines and the last, `left_out` lines between them left out.
+    pub body: Vec<String>,
+    pub left_out: u64,
+}
+
+/// How Bazel's warning that a top-level target will not be built starts,
+/// after `WARNING: ` ([`CollectedErrors::not_built`]).
+pub(crate) const NOT_BUILT_START: &str = "errors encountered while analyzing target '";
+
+impl NotBuilt {
+    /// Whether `body`, a warning's lines, is only a placeholder cause, one
+    /// that says just that analysis failed, the errors that say why being
+    /// Bazel's `ERROR:`s (its root causes), on Bazel 7.7.3, 8.9.0 and
+    /// 9.3.3: `Analysis failed` and `Cannot compute config conditions`
+    /// (`DependencyResolver`), `Loading failed` (`AspectFunction`), and
+    /// `Analysis of target '<label>' failed` (Bazel 7) or `Analysis of
+    /// target '<label>' (config: <id>) failed` (8 and 9)
+    /// (`ConfiguredTargetFunction`, `AspectFunction`), whatever `<label>`
+    /// holds (a target's name may have `'` and spaces in it). The failure
+    /// summary's `failure_ties.axl` reads `BuildFinished`'s reason by the
+    /// same rule (`_PLACEHOLDERS`).
+    pub(crate) fn placeholder(body: &[String]) -> bool {
+        let [line] = body else {
+            return false;
+        };
+        if PLACEHOLDERS.contains(&line.as_str()) {
+            return true;
+        }
+        let Some(rest) = line.strip_prefix("Analysis of target '") else {
+            return false;
+        };
+        rest.ends_with("' failed")
+            || rest
+                .strip_suffix(") failed")
+                .and_then(|r| r.rsplit_once("' (config: "))
+                .is_some_and(|(_, id)| !id.contains(')'))
+    }
+}
+
+/// The causes Bazel gives that say only that analysis or loading failed
+/// ([`NotBuilt::placeholder`]).
+const PLACEHOLDERS: &[&str] = &[
+    "Analysis failed",
+    "Loading failed",
+    "Cannot compute config conditions",
+];
+
+/// The most lines an [`ErrorHeader`]'s body quotes, and a [`NotBuilt`]'s
+/// keeps (its last among them).
 pub const MAX_BODY_LINES: usize = 200;
 
 /// How Bazel colours its own `ERROR: `.
