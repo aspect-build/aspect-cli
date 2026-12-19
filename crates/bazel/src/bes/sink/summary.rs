@@ -891,7 +891,15 @@ mod tests {
                 let mut want_blocked: Vec<String> = vec![];
                 for row in tab.lines() {
                     if let Some(rest) = row.strip_prefix("✗ ") {
-                        let label = rest.split("  ").next().unwrap_or_default();
+                        // `✗ //a:b  …`, or `✗ //a:b · <BUILD line>  …` for a
+                        // target with no record of its own.
+                        let label = rest
+                            .split("  ")
+                            .next()
+                            .unwrap_or_default()
+                            .split(" · ")
+                            .next()
+                            .unwrap_or_default();
                         if label.starts_with("//") || label.starts_with('@') {
                             want_failed.push(label.to_owned());
                         }
