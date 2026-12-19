@@ -2186,6 +2186,21 @@ pub(crate) fn linked(line: &str) -> String {
     }
 }
 
+/// `text` linked to the file `path` names, as [`linked`] would link `path`
+/// ([`bazel::console::links::Linker::link_to`]): where the CLI's own lines
+/// link and `path`, absolute, names a file to open; else `text` as it is.
+pub(crate) fn linked_to(text: &str, path: &str) -> String {
+    let made = PRINT_LINKER
+        .as_ref()
+        .and_then(|l| l.lock().ok())
+        .and_then(|mut linker| {
+            set_print_links(&mut linker);
+            linker.link_to(text.as_bytes(), path.as_bytes())
+        });
+    made.and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_else(|| text.to_string())
+}
+
 impl starlark::PrintHandler for TolerantPrintHandler {
     /// `text` on stderr, linked where [`terminal_links`] holds; its copy
     /// keeps `unlinked`'s markers, for a dump that links it again.

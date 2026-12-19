@@ -7,6 +7,7 @@ the console text `failure_ties.axl` ties to them."""
 load("@aspect//bazel/console.axl", "RECAP_MAX")
 load("@aspect//bazel/trait.axl", "exit_codes")
 load("@std//theme.axl", "theme")
+load("./ansi.axl", "ansi")
 load("./bazel_results.axl", "bes_get")
 load("./failure_records.axl", "failure_records")
 load("./failure_ties.axl", "failure_ties")
@@ -531,15 +532,16 @@ def failure_entries(state: dict) -> dict:
     return result
 
 def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary: bool) -> tuple:
-    """`(lines, gaps, location)` of the failed target `label`, its record
+    """`(lines, gaps, location, place)` of the failed target `label`, its record
     (`kind` `target`) or None for one with none: Bazel's description of
     it, then the lines its console tie quotes (`ties`, `console_ties`),
     each once, paths under the workspace made relative, and the tie's
-    location. For the `summary` its `Traceback` is cut as the console's
-    recap cuts one (`_traceback_lines`), and a target Bazel names as its
-    own root cause with no description and no line of its own tied says
-    its package has an error."""
-    tied = ties["targets"].get(label) or {"location": "", "lines": []}
+    location, as shown and as Bazel wrote it. For the `summary` its
+    `Traceback` is cut as the console's recap cuts one
+    (`_traceback_lines`), and a target Bazel names as its own root cause
+    with no description and no line of its own tied says its package has
+    an error."""
+    tied = ties["targets"].get(label) or {"location": "", "place": "", "lines": []}
     text = rec.get("description", "") if rec != None else ""
     if summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
         text = "its package has an error"
@@ -551,13 +553,15 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     workspace = _workspace(state)
     if workspace:
         lines = [l.replace(workspace + "/", "") for l in lines]
-    return (lines, gaps, tied["location"])
+    return (lines, gaps, tied["location"], tied["place"])
 
 def entry_text(state: dict, e: dict) -> dict:
-    """An entry's heading and excerpt (`kind`, `details`, `lines`, `gaps`,
-    `log`, `extra`: `gaps` where lines are left out between two of
-    `lines`, `excerpt_rows`'), the same in the failure summary and the
-    Failures list, kept once worked out:
+    """An entry's heading and excerpt (`kind`, `details`, `location`,
+    `place`, `lines`, `gaps`, `log`, `extra`: `location` the last of
+    `details` where the console ties one, else "", and `place` it as Bazel
+    wrote it; `gaps` where lines are left out between two of `lines`,
+    `excerpt_rows`'), the same in the failure summary and the Failures
+    list, kept once worked out:
 
     - a failed action: its mnemonic and its command's exit code (its
       `failure_detail`'s `spawn_exit_code`), and the code of a command
@@ -599,16 +603,16 @@ def entry_text(state: dict, e: dict) -> dict:
     ties = _console_ties(state) if ended else {"actions": {}, "targets": {}}
     fails = state["fails"]
     rec = fails[e["index"]] if e["index"] != None else None
-    out = {"kind": "", "details": [], "lines": [], "gaps": [], "log": "", "extra": []}
+    out = {"kind": "", "details": [], "location": "", "place": "", "lines": [], "gaps": [], "log": "", "extra": []}
     if e.get("exited") != None:
         kind = ("Bazel was interrupted (exit %d)" if e.get("interrupted") else "Bazel exited %d") % e["exited"]
         out.update(kind = kind, lines = _last_words(state), log = state.get("log_path", ""))
     elif rec == None:
-        lines, _, location = _target_text(state, e["label"], None, ties, summary = True)
-        out.update(details = [location] if location else [], lines = lines or [_NO_REASON])
+        lines, _, location, place = _target_text(state, e["label"], None, ties, summary = True)
+        out.update(details = [location] if location else [], location = location, place = place, lines = lines or [_NO_REASON])
     elif rec["kind"] == "action":
         details, lines, gaps, log = own_excerpt(state, rec, state.get("excerpt"))
-        tied = ties["actions"].get(e["index"]) or {"location": "", "status": "", "lines": []}
+        tied = ties["actions"].get(e["index"]) or {"location": "", "place": "", "status": "", "lines": []}
         if tied["status"]:
             details = [_status_word(tied["status"])]
         category, code = rec.get("failure_category") or ("", "")
@@ -619,7 +623,7 @@ def entry_text(state: dict, e: dict) -> dict:
         lines = tied["lines"] + lines
         if not lines and rec.get("failure") and not command:
             lines = [l for l in rec["failure"].split("\n") if l.strip()]
-        out.update(kind = rec["detail"], details = details + ([tied["location"]] if tied["location"] else []), lines = lines, gaps = gaps, log = log)
+        out.update(kind = rec["detail"], details = details + ([tied["location"]] if tied["location"] else []), location = tied["location"], place = tied["place"], lines = lines, gaps = gaps, log = log)
     elif rec["kind"] == "test":
         recs = [r for r in fails if r["kind"] == "test" and r["label"] == rec["label"]]
         group = test_group(state, recs)
@@ -636,9 +640,9 @@ def entry_text(state: dict, e: dict) -> dict:
                 other_path = _log_path(state, other) if state.get("read") != None else ""
                 out["extra"].append(what + " also failed" + (" · log " + other_path if other_path else ""))
     else:
-        lines, gaps, location = _target_text(state, rec["label"], rec, ties, summary = True)
+        lines, gaps, location, place = _target_text(state, rec["label"], rec, ties, summary = True)
         kind = PATTERN_KIND if rec["pattern"] else rec["detail"] if rec["detail"] != "target" else ""
-        out.update(kind = kind, details = [location] if location else [], lines = lines, gaps = gaps)
+        out.update(kind = kind, details = [location] if location else [], location = location, place = place, lines = lines, gaps = gaps)
     if out["lines"] or ended:
         cache[key] = out
     return out
@@ -687,7 +691,7 @@ def history_command(std) -> str:
     would refuse."""
     return "aspect history open" if std.term.tui_can_open else "aspect history info"
 
-def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True, history_command: str = "aspect history info", hooked_events: bool = True) -> list:
+def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True, history_command: str = "aspect history info", hooked_events: bool = True, linked_to = None) -> list:
     """The end of a build's console, the same in the TUI or without it:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
@@ -731,8 +735,12 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     whole run is kept is said once, as the task ends, by the Console
     feature, not after each build. Every line goes through `linked`
     (`ctx.std.io.linked`) when given, so its paths are links as the CLI's
-    own lines on that terminal are. An entry's `✗` is the failed verdict's
-    mark (`theme.mark`), in the `error` role on a terminal."""
+    own lines on that terminal are; with `linked_to` (`ctx.std.io.linked_to`)
+    an entry's location, shown relative (`external/<repo>/BUILD.bazel:3:8`),
+    links where Bazel's own location for it (`entry_text`'s `place`) would,
+    and never where its shown text names some other file (`ansi.unlinked`).
+    An entry's `✗` is the failed verdict's mark (`theme.mark`), in the
+    `error` role on a terminal."""
     max_entries = max_entries or _SUMMARY_MAX
     bold = _c("strong") if tty else ""
     red = _c("error") if tty else ""
@@ -780,6 +788,9 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
             if i:
                 out.append("")
             details = ([e["kind"]] if e["kind"] else []) + e["details"]
+            if linked_to and e["location"]:
+                linked_location = linked_to(e["location"], e["place"]) if e["place"] else e["location"]
+                details = details[:-1] + [linked_location if linked_location != e["location"] else ansi.unlinked(linked_location)]
             name = e["label"] or ("error" if not details else "")
             out.append(red + cross + reset + " " + bold + name + reset + (("  " if name else "") + muted + " · ".join(details) + reset if details else ""))
             if i < _EXCERPTED:
@@ -852,15 +863,16 @@ def report_failures(state: dict) -> dict:
       exist), `execution` (a target that failed with no failed action of
       its own for another reason) or `unknown` (a failed target no event
       says more of, its `message` only what Bazel's console ties to it).
-      `location` is the BUILD line Bazel's console gives
-      it, tied exactly (for a target or package that does not exist, the
-      BUILD line referencing it, when every line referencing it gives the
-      same one), else ""; `message` Bazel's description and the console
-      lines tied to it (`_target_text`); `root_causes` the labels Bazel
-      names as its root causes (a missing input's source file; the target
-      itself where its package has an error); `failure_code` Bazel's code
-      for a target that failed with no failed action of its own
-      (`SOURCE_INPUT_MISSING`), else "".
+      `location` is the BUILD line Bazel's console gives it, tied exactly
+      (for a target or package that does not exist, the BUILD line
+      referencing it, when every line referencing it gives the same one),
+      relative to the workspace or, in an external repository, to the
+      output base (`external/<repo>/...`), else ""; `message` Bazel's
+      description and the console lines tied to it (`_target_text`);
+      `root_causes` the labels Bazel names as its root causes (a missing
+      input's source file; the target itself where its package has an
+      error); `failure_code` Bazel's code for a target that failed with
+      no failed action of its own (`SOURCE_INPUT_MISSING`), else "".
     - `blocked_targets`: each requested target not built for others'
       failures, `{label, blocked_by}`, with every root cause Bazel names
       (`blocked_targets`).
@@ -889,7 +901,7 @@ def report_failures(state: dict) -> dict:
             exited = e
             continue
         rec = state["fails"][e["index"]] if e["index"] != None else None
-        lines, _, location = _target_text(state, e["label"], rec, ties, summary = False)
+        lines, _, location, _ = _target_text(state, e["label"], rec, ties, summary = False)
         cause = _cause(rec)
         targets.append({
             "cause": cause,
