@@ -378,6 +378,18 @@ def _test_referenced_by_several(ctx):
             _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "lines": [line]})
             _eq("referenced by several: nothing else", ties["others"], [])
 
+    # A target naming two root causes is quoted for neither, but its line
+    # still gives the root cause a second location.
+    events = [
+        _event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True),
+        _event("unconfigured_label", struct(label = "//b:y"), struct(), aborted = True),
+        _event("target_completed", struct(label = "//a:u1", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]),
+        _event("target_completed", struct(label = "//a:both", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x")), struct(id = struct(label = "//b:y"))]),
+    ]
+    console = _error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line) + _error("/ws/c/BUILD:1:8: %s and referenced by '//a:both'" % line)
+    ties = failure_ties.console_ties(_ended(ctx, events, console))
+    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "lines": [line]})
+
 def _test_target_counts(ctx):
     # Built from the events; failed, the targets with an entry of their own;
     # blocked, those a failed root cause stopped.

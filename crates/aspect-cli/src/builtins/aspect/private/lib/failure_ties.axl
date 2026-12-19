@@ -516,10 +516,10 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       whose own action lacked it, and not for the targets that needed its
       outputs);
     - a root cause no line ties: for each target naming it alone, the one
-      line ending `and referenced by '<target>'`, quoted without that end,
-      and the location they all give, when they give one (a target
-      referenced from two BUILD lines has none: Bazel's order of them
-      varies).
+      line ending `and referenced by '<target>'`, quoted without that end;
+      and the location every line ending `and referenced by '<target>'` of
+      a target naming it gives, when they give one (a target referenced
+      from two BUILD lines has none, neither line being its alone).
 
     Each line tied, and each saying what a tie quotes, is `claimed`."""
     targets = {}
@@ -556,17 +556,21 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
                 claimed[k] = True
                 out["location"] = headers[k]["location"]
         referenced = []
+        elsewhere = []
         for name in referrers.get(label, []):
-            if name == label or causes.get(name) != [label]:
+            if name == label:
                 continue
             found = by["referrer"].get(name, [])
+            if causes.get(name) != [label]:
+                elsewhere += found
+                continue
             for k in found:
                 claimed[k] = True
             k = _tie(found)
             if k != None:
                 referenced.append(k)
         if referenced and not out["location"] and not first and not own:
-            out["location"] = _common(headers, referenced)
+            out["location"] = _common(headers, referenced + elsewhere)
             for k in referenced:
                 line = headers[k]["message"].rpartition(_BAZEL.referenced_by)[0]
                 if line not in out["lines"]:
