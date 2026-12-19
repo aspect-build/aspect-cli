@@ -114,6 +114,12 @@ def _test_label_prefix(ctx):
     _eq("<label>: quoted, located", (ties["targets"]["//a:b"]["lines"], ties["targets"]["//a:b"]["location"]), (["//a:b: no such attribute 'bogus' in 'genrule' rule"], "/ws/a/BUILD:2:8"))
     _eq("<label>: nothing else", ties["others"], [])
 
+def _test_nokeep_going_analysis(ctx):
+    # `--nokeep_going` restates a listed target's analysis failure as the
+    # build's end: its own, not another error.
+    state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _error("Analysis of target '//a:b' failed; build aborted"))
+    _eq("build aborted: claimed", failure_ties.console_ties(state)["others"], [])
+
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending
     # `<label> failed: <message>`, an external one named canonically, as
@@ -554,6 +560,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_declared_output(ctx)
     _test_analysis_root(ctx)
     _test_label_prefix(ctx)
+    _test_nokeep_going_analysis(ctx)
     _test_missing_source(ctx)
     _test_package_errors_claim(ctx)
     _test_restated_traceback(ctx)

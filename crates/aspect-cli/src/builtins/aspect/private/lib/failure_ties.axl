@@ -29,6 +29,7 @@ _BAZEL = struct(
     not_created = "output '%s' was not created",
     package_errors = "package contains errors: ",
     analysis_of = "Analysis of target '%s' ",
+    analysis_aborted = "Analysis of target '%s' failed; build aborted",
     too_big = " exceeds maximum size of ",
     skipping_bytes = " bytes; skipping",
     skipping = "Skipping '%s': %s",
@@ -615,9 +616,13 @@ def _claim_restated(state: dict, targets: dict, headers: list, claimed: dict) ->
 def _claim_named_failures(state: dict, headers: list, by: dict, claimed: dict) -> None:
     """Claim each line naming a listed target as what failed: `Executing
     genrule //an:missing failed: 1 input file(s) do not exist`, `Analysis
-    of target '//vis:vis' (config: 2d89340) failed`."""
+    of target '//vis:vis' (config: 2d89340) failed`, and, with
+    `--nokeep_going`, `Analysis of target '//nka:bad' failed; build
+    aborted`."""
     for label in _own_labels(state).keys():
         for k in by["failed"].get(label, []):
+            claimed[k] = True
+        for k in by["message"].get(_BAZEL.analysis_aborted % label, []):
             claimed[k] = True
         for k, h in enumerate(headers):
             if h["message"].startswith(_BAZEL.analysis_of % label) and h["message"].endswith(" failed"):
