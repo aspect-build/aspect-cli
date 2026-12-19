@@ -876,9 +876,9 @@ def report_failures(state: dict) -> dict:
       failure, the lines of Bazel's raw log it quotes, colours removed
       (`_last_words`): its last `ERROR:` lines without that prefix, else a
       crashed server's `FATAL:` and `Server terminated abruptly` lines
-      whole, else its last lines but progress; `[]` for an interrupted
-      build, whose `■ Bazel was interrupted` line quotes nothing; else
-      None."""
+      whole, else its last lines but progress; else `[]` (an interrupted
+      build's `■ Bazel was interrupted` line quotes nothing). None for a
+      build that succeeded."""
     state = dict(state, building = False, excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, ties_cache = None)
     ties = _console_ties(state)
     root_causes = state.get("root_causes") or {}
