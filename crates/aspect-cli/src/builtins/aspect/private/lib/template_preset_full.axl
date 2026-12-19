@@ -122,12 +122,27 @@ Reproduce with:
 {% endif %}{%- endfor %}
 {%- endmacro %}"""
 
-# Bazel-targets detail block: build failures (root + dep-broken),
-# failed/timeout/flaky tests, optional repro/fix (gated by
-# render_repro_in_targets), built-targets / cached-tests tables. Split out of
-# SHARED so build/test render it as slot 1 while non-bazel tasks render it as
-# slot 4 (via the `include_bazel_targets` flag in SHARED).
-BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
+# Bazel-targets detail block: build failures (root + dep-broken), Bazel's
+# own text (its other errors, its last lines), failed/timeout/flaky tests,
+# optional repro/fix (gated by render_repro_in_targets), built-targets /
+# cached-tests tables. Split out of SHARED so build/test render it as slot 1
+# while non-bazel tasks render it as slot 4 (via the `include_bazel_targets`
+# flag in SHARED). It defines its own `bazel_quote` macro, which draws a
+# quote of Bazel's text open under its summary.
+BAZEL_TARGETS_TEMPLATE = """{% macro bazel_quote(summary, text, fence, overflow_note) %}
+<details open>
+<summary>{{ summary }}</summary>
+
+{{ fence }}text
+{{ text }}
+{{ fence }}
+{% if overflow_note %}
+{{ overflow_note }}
+{% endif %}
+</details>
+
+{% endmacro -%}
+### 🎯 Bazel targets ({{ total_targets }})
 
 {% if no_targets_info %}
 {%- if targets_pending %}
@@ -174,32 +189,8 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 </details>
 
 {% endif %}
-{%- if other_errors %}
-<details open>
-<summary>⚠️ Other errors from Bazel</summary>
-
-{{ other_errors_fence }}text
-{{ other_errors }}
-{{ other_errors_fence }}
-{% if other_errors_overflow_note %}
-{{ other_errors_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
-{%- if bazel_last_lines %}
-<details open>
-<summary>💥 {{ bazel_last_lines_header }}</summary>
-
-{{ bazel_last_lines_fence }}text
-{{ bazel_last_lines }}
-{{ bazel_last_lines_fence }}
-{% if bazel_last_lines_overflow_note %}
-{{ bazel_last_lines_overflow_note }}
-{% endif %}
-</details>
-
-{% endif %}
+{%- if other_errors %}{{ bazel_quote("⚠️ Other errors from Bazel", other_errors, other_errors_fence, other_errors_overflow_note) }}{% endif %}
+{%- if bazel_last_lines %}{{ bazel_quote("💥 " ~ bazel_last_lines_header, bazel_last_lines, bazel_last_lines_fence, bazel_last_lines_overflow_note) }}{% endif %}
 {%- if failed_tests or failed_tests_snippets %}
 <details open>
 <summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>

@@ -2417,8 +2417,8 @@ def quoted_bazel_last_lines(data):
     (`data["console_failures"]`'s `bazel_failure.last_lines`, empty for an
     interrupted build), as a status surface quotes them (`_quoted_lines`):
     `struct(header, text, lines, kept)`, `header` `Bazel exited with code
-    N`, with ` before finishing` where Bazel sent no `BuildFinished` (its
-    server died first), and "" with no lines."""
+    N`, with ` before finishing` where Bazel sent no `BuildFinished`, and
+    "" with no lines."""
     failure = (data.get("console_failures") or {}).get("bazel_failure") or {}
     quoted = _quoted_lines(failure.get("last_lines") or [])
     header = ""

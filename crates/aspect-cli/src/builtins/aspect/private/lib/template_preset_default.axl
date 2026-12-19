@@ -29,6 +29,17 @@ Three surface constraints decide its shape:
     own and never defer a repro command to the report.
 """
 
+# A quote of Bazel's own text (its other errors, its last lines) under a
+# heading, with what its cap left out.
+_QUOTE_MACRO = """{% macro bazel_quote(heading, text, fence, overflow_note) %}### {{ heading }}
+
+{{ fence }}text
+{{ text }}
+{{ fence }}
+{% if overflow_note %}{{ overflow_note }}
+
+{% endif %}{% endmacro %}"""
+
 # Flat per-failure block: label, what happened, the captured output, and the one
 # command that reproduces it. The Aspect UI does not offer a repro command in
 # this context, which is why it is inline here rather than linked.
@@ -124,7 +135,7 @@ _SUMMARY = """{{ status_icon }} **{{ status_label }}**{% if verdict_counts %} ·
 # report, and nobody reads the names of tests that passed. One cache sentence,
 # counts with the denominator named, and only on a clean run: beside a failure
 # list it reads as an excuse.
-_BAZEL_DETAILS = _FAILURES_MACRO + """
+_BAZEL_DETAILS = _FAILURES_MACRO + _QUOTE_MACRO + """
 """ + _ABORT_NOTICE + _COMMANDS + """{% if build_failures_snippets or failed_tests_snippets or timeout_tests_snippets %}### Failures
 {{ failures(build_failures_snippets) }}{{ failures(failed_tests_snippets) }}{{ failures(timeout_tests_snippets) }}
 {% endif %}{% if build_failures %}### Failed to build
@@ -151,21 +162,7 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 {% endfor %}
 </details>
 
-{% endif %}{% if other_errors %}### Other errors from Bazel
-
-{{ other_errors_fence }}text
-{{ other_errors }}
-{{ other_errors_fence }}
-{% if other_errors_overflow_note %}{{ other_errors_overflow_note }}
-
-{% endif %}{% endif %}{% if bazel_last_lines %}### {{ bazel_last_lines_header }}
-
-{{ bazel_last_lines_fence }}text
-{{ bazel_last_lines }}
-{{ bazel_last_lines_fence }}
-{% if bazel_last_lines_overflow_note %}{{ bazel_last_lines_overflow_note }}
-
-{% endif %}{% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
+{% endif %}{% if other_errors %}{{ bazel_quote("Other errors from Bazel", other_errors, other_errors_fence, other_errors_overflow_note) }}{% endif %}{% if bazel_last_lines %}{{ bazel_quote(bazel_last_lines_header, bazel_last_lines, bazel_last_lines_fence, bazel_last_lines_overflow_note) }}{% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
 
 {% endif %}{% endif %}{% endif %}{% endif %}{% endif %}""" + _DOWNLOAD + _FOOTER
 

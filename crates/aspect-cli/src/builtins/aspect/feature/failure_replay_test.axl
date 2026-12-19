@@ -188,17 +188,17 @@ def _section(text: str, start: str, end: str) -> list:
 def _status_surfaces(ctx: TaskContext, data: dict, status: str) -> list:
     """What the status surfaces say of a recording's failures: the title's
     counts, the failure sections of the `default` and `full` details
-    bodies with a check run's inline output, and the PR comment's failure
-    snippets."""
+    bodies with a check run's inline output (never their footers, which
+    name the CLI's version), and the PR comment's failure snippets."""
     options, most = snippet_budget_for(SURFACE_STATUS_CHECK)
     out = ["--- Title", invocation_state_counts(data, status)]
-    for preset, start, end in (("default", "", "### Download"), ("full", "### 🎯 Bazel targets", "### 🧮 Bazel details")):
+    for preset, footer, start, end in (("default", "<sub>Install", "", "### Download"), ("full", "\n---\n\n<sub>", "### 🎯 Bazel targets", "### 🧮 Bazel details")):
         details = build_details_data(data, {}, status = status, std = ctx.std, include_bazel_targets = False, render_repro_in_targets = True, snippet_options = options, max_snippets = most)
         template = resolve_templates(None, "build", base = template_presets.templates(preset), renderer_kind = "bazel_results")["details"]
         text, ok = render_details_or_fallback(ctx, template, details, surface = "build/test")
         if not ok:
             fail("the %s details failed to render" % preset)
-        lines = _section(text.partition("<sub>Install")[0] if preset == "default" else text, start, end)
+        lines = _section(text.partition(footer)[0], start, end)
         out += ["--- Details: " + preset] + [l for i, l in enumerate(lines) if l or (i > 0 and lines[i - 1])]
     options, most = snippet_budget_for(SURFACE_PR_COMMENT)
     out.append("--- PR comment snippets")

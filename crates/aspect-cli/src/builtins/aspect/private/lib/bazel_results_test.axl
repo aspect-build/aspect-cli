@@ -12,9 +12,12 @@ Two task implementations live here:
 load("@aspect//bazel/trait.axl", "exit_codes")
 load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "extract_failure_snippets", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "quoted_bazel_last_lines", "quoted_other_errors", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "target_failure_rows", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
+load("./failure_records.axl", "failure_records")
+load("./failures.axl", "failures")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
 load("./template_presets.axl", "template_presets")
+load("./term_text.axl", "term_text")
 load("../feature/test_fixtures.axl", "BUILDKITE_LOGO_SHORTCODES", "GITHUB_LOGO_SHORTCODES", "stray_shortcodes")
 
 # Fake data builders
@@ -2904,9 +2907,15 @@ def _test_bazel_last_lines_are_quoted(ctx):
     details = build_details_data(data, {}, status = "failed")
     _eq("the lines left out noted", details["bazel_last_lines_overflow_note"], "_… 11 more lines not shown._")
     full = _render_full(ctx, details)
-    _eq("a fence the lines cannot close, the text as is", details["bazel_last_lines_fence"] + "text\na <b> ```c```\n" in full, True)
+    _eq("a fence the lines cannot close", details["bazel_last_lines_fence"], "````")
+    _eq("the text as is", "````text\na <b> ```c```\n" in full, True)
 
-    failure.update(exit_code = exit_codes.INTERRUPTED, exit_code_name = "INTERRUPTED", last_lines = [])
+    # An interrupted build, as the report gives it from Bazel's events and
+    # raw log (`ERROR: build interrupted`).
+    state = failure_records.new_state(lambda path, n: ("ERROR: build interrupted\n", 0) if path == "/log" else None, None, ctx.std.re.compile(term_text.ANSI))
+    state["inv"]["build_finished"] = struct(exit_code = struct(name = "INTERRUPTED", code = exit_codes.INTERRUPTED))
+    state.update(building = False, bazel_exit = exit_codes.INTERRUPTED, log_path = "/log")
+    data["console_failures"] = failures.report_failures(state)
     q = quoted_bazel_last_lines(data)
     _eq("interrupted: none", (q.header, q.text), ("", ""))
     details = build_details_data(data, {}, status = "failed")
