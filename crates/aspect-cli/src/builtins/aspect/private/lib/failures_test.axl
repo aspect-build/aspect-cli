@@ -395,7 +395,9 @@ def _test_report_failures(ctx):
     # A pattern Bazel's events spell each UTF-8 byte as a Latin-1 character
     # (`//p:café`) is reported as meant.
     pattern = _event("pattern_expanded", struct(pattern = ["//p:caf\u00c3\u00a9"]), struct(reason = "loading_failure", description = "no such target"), aborted = True)
-    _eq("a non-ASCII pattern as meant", [f["patterns"] for f in failures.report_failures(dict(_ended(ctx, [pattern, finished], ""), bazel_exit = 1))["target_failures"]], [["//p:caf\u00e9"]])
+    state = dict(_ended(ctx, [pattern, finished], ""), bazel_exit = 1)
+    _eq("a non-ASCII pattern as meant", [f["patterns"] for f in failures.report_failures(state)["target_failures"]], [["//p:caf\u00e9"]])
+    _eq("the Details tab's too", state["inv"]["patterns_aborted"], ["//p:caf\u00e9"])
 
     # A crashed server: no `BuildFinished`, and the summary's one entry is
     # Bazel's exit code with its raw log's last words.
