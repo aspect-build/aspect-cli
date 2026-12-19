@@ -514,8 +514,8 @@ a secret and `from` itself when it holds none; text in hand, by
 capped read cut short, which drops what of a secret its end could begin).
 A child marked `command(...).interactive(True)` gets the terminal instead,
 when there is one, in the CLI's own process group (so it takes no
-`process_group(...)`): mark a spawn interactive if it may prompt. A process that should outlive the
-CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
+`process_group(...)`): mark a spawn interactive if it may prompt. A
+process that should outlive the CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
 for output worth keeping, `"null"`, or `"inherit"`), leads its own group
 with `process_group(0)`, so a Ctrl+C on the CLI does not reach it, and is
 bound to `cancellation = ctx.cancellation.new()`, so neither a stop nor the
