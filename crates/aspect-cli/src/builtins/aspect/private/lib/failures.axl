@@ -908,15 +908,12 @@ def report_failures(state: dict) -> dict:
       else ""; `message` Bazel's description and the console lines tied to
       it (`_target_text`); `root_causes` the labels Bazel names as its root
       causes (a missing input's source file; the target itself where its
-      package has an error, and for a requested member of a dependency
-      cycle in the requested configuration, while a requested member
-      reached in the cycle only through another configuration, such as an
-      exec tool's, names the requested target it was reached from);
-      `failure_code` Bazel's code for a target that failed with no failed
-      action of its own (`SOURCE_INPUT_MISSING`), else "";
-      `cycle_reported_under`, for a target with no `message` that is in a
-      dependency cycle Bazel reported under another entry, that entry's
-      label (`_cycle_reported_under`), else "".
+      package has an error, or where it is the key at which its analysis
+      enters a dependency cycle); `failure_code` Bazel's code for a target
+      that failed with no failed action of its own (`SOURCE_INPUT_MISSING`),
+      else ""; `cycle_reported_under`, for a target with no `message` that
+      is in a dependency cycle Bazel reported under another entry, that
+      entry's label (`_cycle_reported_under`), else "".
     - `blocked_targets`: each requested target not built for others'
       failures, `{label, blocked_by}`, with every root cause Bazel names
       (`blocked_targets`).
