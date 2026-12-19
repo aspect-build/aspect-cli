@@ -839,8 +839,11 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
 
 def _cause(state: dict, label: str, rec: dict | None) -> str:
     """What failed the target entry `label` (its record `rec`, or None),
-    as the report names it (`report_failures`), from what the failure
-    summary's heading names (`_target_detail`)."""
+    as the report names it (`report_failures`): `pattern` for a target
+    pattern's record; for a target, from the kind `_target_detail` gives
+    it, `missing_input` or `execution` for a target's own failure
+    (`target`), `analysis` for one whose loading or analysis failed, and
+    `unknown` where neither its record nor its Aborted event says."""
     if rec != None and rec["pattern"]:
         return "pattern"
     detail = _target_detail(state, label, rec)
