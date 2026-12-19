@@ -518,8 +518,9 @@ when there is one, in the CLI's own process group (so it takes no
 that should outlive the CLI chooses its own stdout and stderr (a file from
 `ctx.std.fs.create(...)` for output worth keeping, `"null"`, or
 `"inherit"`), leads its own group with `process_group(0)`, so a Ctrl+C on
-the CLI does not reach it, and is bound to `cancellation =
-ctx.cancellation.new()`, so neither a stop nor the CLI's exit stops it. One
+the CLI does not reach it, and is bound to
+`cancellation = ctx.cancellation.new()`, so neither a stop nor the CLI's
+exit stops it. One
 backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
 waits a bounded time for it, and then it dies when it next writes.
 
