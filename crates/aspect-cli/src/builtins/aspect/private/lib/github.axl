@@ -978,6 +978,12 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
         tip; the first parent is the prior group's HEAD).
       - GitLab merged_result / merge_train: GitLab-controlled refs, so
         ≥2 parents is GitLab-made and parents[0] is the base.
+      - Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR number) on a
+        pipeline that builds GitHub's merge refs: the agent checks out
+        `refs/pull/<n>/merge`, whose second parent is the PR head,
+        `BUILDKITE_COMMIT`. Trusted on `parents[1] == BUILDKITE_COMMIT`. A
+        checkout of the PR head itself has HEAD == `BUILDKITE_COMMIT`, so a
+        developer's own merge never matches.
     """
     if len(parents) < 2:
         return False
@@ -991,6 +997,9 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
             base = _pull_request_event_sha(std, "base")
             return base != "" and parents[0] == base
         return event_name == "merge_group"
+    if env.var("BUILDKITE"):
+        pull_request = env.var("BUILDKITE_PULL_REQUEST") or ""
+        return pull_request not in ("", "false") and parents[1] == (env.var("BUILDKITE_COMMIT") or "")
     return is_gitlab_synthesized_merge_pipeline(std)
 
 _CI_BASE_BRANCH_PROBES = [
