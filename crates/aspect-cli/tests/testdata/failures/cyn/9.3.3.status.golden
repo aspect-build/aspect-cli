@@ -1,0 +1,47 @@
+--- Title
+1 target failed to build
+--- Details: default
+### Failures
+
+**`//cyn:a`**: failed loading or analysis · `cyn/BUILD.bazel:1:8`
+```text
+in genrule rule //cyn:a: cycle in dependency graph:
+    //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+.-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+|   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+`-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+```
+
+--- Details: full
+### 🎯 Bazel targets (1)
+
+<details open>
+<summary>💥 1 Build Failure</summary>
+
+❌  `//cyn:a` failed loading or analysis · `cyn/BUILD.bazel:1:8`:
+```text
+in genrule rule //cyn:a: cycle in dependency graph:
+    //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+.-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+|   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+`-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+```
+
+</details>
+
+<details>
+<summary>✅ 1 Target Built</summary>
+
+<pre>Label    | Target Type
+---------+------------
+//cyn:ok | genrule    </pre>
+
+</details>
+
+--- PR comment snippets
+build - //cyn:a failed loading or analysis · `cyn/BUILD.bazel:1:8`
+  │ in genrule rule //cyn:a: cycle in dependency graph:
+  │     //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+  │ .-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ |   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ `-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)

@@ -109,7 +109,8 @@ def log_view(state: dict, record: dict) -> dict:
         lines.extend(own[len(own) - keep:])
     if not record["files"]:
         lines.append("(Bazel reported no log for it)")
-    return {"title": record["label"] + " · " + _failure_detail(state, record), "lines": lines, "cut": cut, "record": record}
+    detail = _failure_detail(state, record)
+    return {"title": record["label"] + (" · " + detail if detail else ""), "lines": lines, "cut": cut, "record": record}
 
 def refresh_test_view(state: dict, event) -> None:
     """A test's summary arriving (not Aborted, as `collect_event` reads it)
@@ -358,7 +359,8 @@ def _crumb(state: dict, view: dict) -> str:
     if view.get("peek") or record == None:
         return view["title"]
     if record["kind"] != "test":
-        return record["label"] + (" ▹ " + record["detail"] if record.get("detail") else "")
+        detail = _failure_detail(state, record)
+        return record["label"] + (" ▹ " + detail if detail else "")
     runs, shards = _test_shape(state, record["label"], record["config"])
     attempts = state["last_attempts"].get((record["label"], record["config"], record["run"], record["shard"]), 1)
     parts = [record["label"]]
