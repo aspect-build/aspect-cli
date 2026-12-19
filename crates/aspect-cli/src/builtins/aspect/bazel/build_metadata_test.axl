@@ -2,24 +2,25 @@
 
 The commit fields are the part of the metadata a human reads first in the
 Web UI, and the part a PR build gets wrong by default: on GitHub Actions
-`pull_request` and GitLab merged-result pipelines both the CI env var and
-the checkout are a forge-synthesized merge of the head onto the base, so
-anything that trusts `GITHUB_SHA` or `git show HEAD` reports a commit that
-is in neither branch, written by `noreply@github.com`, subject
-"Merge x into y".
+`pull_request`, Buildkite merge-ref builds and GitLab merged-result
+pipelines both the CI env var and the checkout are a forge-synthesized merge
+of the head onto the base, so anything that trusts `GITHUB_SHA` or `git show
+HEAD` reports a commit that is in neither branch, written by
+`noreply@github.com`, subject "Merge x into y".
 
 Covers:
   - `detect_merged_pr_head` — redirects only the exact synthesized merge
     commit, and leaves every other built commit (`pull_request_target`,
-    a custom checkout, Buildkite, CircleCI, GitLab detached) alone.
+    a custom checkout, a Buildkite PR-head build, CircleCI, GitLab detached)
+    alone.
   - `get_build_metadata_flags` end to end against real scratch git repos
-    built into the GHA `pull_request` and GitLab merged-result shapes: a
-    feature commit, a merge commit standing in for the synthesized one,
-    and the env naming the feature commit as the PR head. Asserts the
-    emitted COMMIT_* describe the feature commit, that a head SHA absent
-    from a shallow checkout degrades to the SHA alone rather than to the
-    merge commit's description, and that a checkout that is not the
-    synthesized merge is described as built.
+    built into the GHA `pull_request`, Buildkite merge-ref and GitLab
+    merged-result shapes: a feature commit, a merge commit standing in for
+    the synthesized one, and the env naming the feature commit as the PR
+    head. Asserts the emitted COMMIT_* describe the feature commit, that a
+    head SHA absent from a shallow checkout degrades to the SHA alone rather
+    than to the merge commit's description, and that a checkout that is not
+    the synthesized merge is described as built.
 
 Run with:
   aspect dev test-build-metadata
@@ -138,10 +139,27 @@ def _test_merged_pr_head(ctx):
     )
 
     _expect_pr_head(
-        "Buildkite: checks out the PR head, no redirect",
+        "Buildkite PR-head build: no redirect",
         {"BUILDKITE": "true", "BUILDKITE_COMMIT": _HEAD},
         {},
         _HEAD,
+        "",
+    )
+    bk_merge_ref = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": _MERGE,
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": _HEAD,
+    }
+    _expect_pr_head("Buildkite merge-ref build: the PR head", bk_merge_ref, {}, _MERGE, _HEAD)
+    _expect_pr_head("Buildkite merge-ref build, another commit built: no redirect", bk_merge_ref, {}, _OTHER, "")
+    _expect_pr_head(
+        "Buildkite merge-ref build without BUILDKITE_PULL_REQUEST_HEAD_COMMIT: no head to redirect to",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_HEAD_COMMIT"},
+        {},
+        _MERGE,
         "",
     )
     _expect_pr_head(
@@ -363,6 +381,22 @@ def _test_gitlab_merged_result_describes_the_head_commit(ctx):
     _eq("merged_result — COMMIT_SHA is the source-branch head", meta.get("COMMIT_SHA"), head_sha)
     _eq("merged_result — COMMIT_AUTHOR_EMAIL is the author", meta.get("COMMIT_AUTHOR_EMAIL"), "real@example.com")
 
+def _test_buildkite_merge_ref_describes_the_head_commit(ctx):
+    repo, head_sha, merge_sha = _pull_request_repo(ctx)
+
+    std = _hybrid_std(ctx, {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": merge_sha,
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": head_sha,
+    })
+    meta = _flags_map(get_build_metadata_flags(std, cwd = repo))
+
+    _eq("Buildkite merge ref - COMMIT_SHA is the PR head", meta.get("COMMIT_SHA"), head_sha)
+    _eq("Buildkite merge ref - COMMIT_AUTHOR_EMAIL is the author", meta.get("COMMIT_AUTHOR_EMAIL"), "real@example.com")
+
 def _test_pull_request_target_describes_the_built_commit(ctx):
     """`pull_request_target` builds the base tip; the PR head is never
     checked out, so it is not what the build is about."""
@@ -427,6 +461,7 @@ def _test_impl(ctx):
     _test_unfetched_head_yields_the_sha_alone(ctx)
     _test_non_pr_build_still_describes_head(ctx)
     _test_gitlab_merged_result_describes_the_head_commit(ctx)
+    _test_buildkite_merge_ref_describes_the_head_commit(ctx)
     _test_pull_request_target_describes_the_built_commit(ctx)
     _test_commit_made_during_the_job_is_described(ctx)
     _test_no_checkout_reports_the_pr_head(ctx)

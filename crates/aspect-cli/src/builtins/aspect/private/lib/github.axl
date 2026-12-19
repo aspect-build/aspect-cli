@@ -892,13 +892,29 @@ def _pull_request_event_sha(std, side):
     pr = read_github_event(std).get("pull_request", {}) or {}
     return (pr.get(side, {}) or {}).get("sha", "") or ""
 
+def is_buildkite_merge_ref_build(env):
+    """Whether this is a Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR
+    number) on a GitHub pipeline with
+    `BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC=true`. Unless a custom
+    `BUILDKITE_REFSPEC` overrides it, the agent then fetches GitHub's
+    `refs/pull/<n>/merge` and checks out `BUILDKITE_COMMIT`, which is that
+    merge; `BUILDKITE_PULL_REQUEST_HEAD_COMMIT`, when the agent was given
+    it, is the PR head."""
+    if not env.var("BUILDKITE"):
+        return False
+    return ((env.var("BUILDKITE_PULL_REQUEST") or "").isdigit() and
+            "github" in (env.var("BUILDKITE_PIPELINE_PROVIDER") or "") and
+            env.var("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC") == "true")
+
 def detect_commit_sha(std):
     """Detect commit SHA from CI env vars.
 
     On GHA pull_request / pull_request_target, GITHUB_SHA is a synthetic
     merge commit not in the PR's commit list — check runs / review
     comments on it are silently hidden in the UI, so use the PR head SHA
-    from the event payload instead.
+    from the event payload instead. A Buildkite merge-ref build
+    (`is_buildkite_merge_ref_build`) is the same: `BUILDKITE_COMMIT` is the
+    merge, so `BUILDKITE_PULL_REQUEST_HEAD_COMMIT` is used when set.
     """
     env = std.env
     event_name = env.var("GITHUB_EVENT_NAME") or ""
@@ -906,6 +922,8 @@ def detect_commit_sha(std):
         head_sha = _pull_request_event_sha(std, "head")
         if head_sha:
             return head_sha
+    if is_buildkite_merge_ref_build(env) and env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT"):
+        return env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT")
     return (
         env.var("GITHUB_SHA") or
         env.var("BUILDKITE_COMMIT") or
@@ -978,11 +996,9 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
         tip; the first parent is the prior group's HEAD).
       - GitLab merged_result / merge_train: GitLab-controlled refs, so
         ≥2 parents is GitLab-made and parents[0] is the base.
-      - Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR number) on a
-        GitHub pipeline with `BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC=true`:
-        unless a custom `BUILDKITE_REFSPEC` overrides it, the agent fetches
-        `refs/pull/<n>/merge` and checks out `BUILDKITE_COMMIT`, which is
-        that merge. Trusted when `head_sha == BUILDKITE_COMMIT` and, when
+      - Buildkite merge-ref build (`is_buildkite_merge_ref_build`), where
+        `BUILDKITE_COMMIT` is GitHub's merge. Trusted when
+        `head_sha == BUILDKITE_COMMIT` and, when
         `BUILDKITE_PULL_REQUEST_HEAD_COMMIT` is set, `parents[1]` is that PR
         head (the check the agent itself runs on `BUILDKITE_COMMIT=HEAD`
         builds). Hooks can rewrite these variables, so this is weaker than
@@ -1003,9 +1019,7 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
         return event_name == "merge_group"
     if env.var("BUILDKITE"):
         pr_head = env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT") or ""
-        return ((env.var("BUILDKITE_PULL_REQUEST") or "").isdigit() and
-                "github" in (env.var("BUILDKITE_PIPELINE_PROVIDER") or "") and
-                env.var("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC") == "true" and
+        return (is_buildkite_merge_ref_build(env) and
                 head_sha == env.var("BUILDKITE_COMMIT") and
                 (pr_head == "" or parents[1] == pr_head))
     return is_gitlab_synthesized_merge_pipeline(std)
