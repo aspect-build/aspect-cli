@@ -34,7 +34,9 @@ load(
     "contribute_scm_fields",
     "coordinator_enabled",
     "parse_state",
+    "quote_key",
     "row_landed",
+    "serialize_state",
     "uncoordinated_interval_s",
 )
 load("./lint_comments.axl", "parse_marker")
@@ -313,6 +315,11 @@ def _impl(ctx):
     if seed:
         comments["1"] = _seeded_comment(seed)
 
+    # An existing comment on this push with the given state block.
+    seed_block = ctx.std.env.var("PROBE_SEED_BLOCK") or ""
+    if seed_block:
+        comments["1"] = "<!-- aspect-ci-status:pr-1 -->\\n" + seed_block
+
     def _send(method, **kwargs):
         url = kwargs["url"]
         if contribute_status and url == _ASPECT_API + "/status-comments/contribute":
@@ -444,7 +451,7 @@ _STRIPPED_ENV = [
     "GITLAB_CI",
 ]
 
-def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = "", other_errors = ""):
+def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = "", other_errors = "", seed_block = ""):
     """Run the status-comment probe on an Enterprise runner with only
     `ASPECT_GITHUB_TOKEN` for GitHub and no Aspect credentials, or with a
     non-zero `contribute_status`, credentials and every contribute answered
@@ -452,7 +459,8 @@ def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sib
     plays (see `PROBE_SIBLING` in the probe); `seed` ("<head_sha>:<run_id>")
     pre-creates another push's comment (see `PROBE_SEED`).
     `other_errors` ends the task with a failed build whose console quotes
-    it as Bazel's other errors (see `PROBE_OTHER_ERRORS`).
+    it as Bazel's other errors (see `PROBE_OTHER_ERRORS`). `seed_block`
+    pre-creates a comment with that state block (see `PROBE_SEED_BLOCK`).
     Returns the probe's `result.json`."""
     root = ctx.std.fs.mkdtemp(prefix = "github-status-comments-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
@@ -470,6 +478,7 @@ def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sib
     cmd = cmd.env("PROBE_SIBLING", sibling)
     cmd = cmd.env("PROBE_SEED", seed)
     cmd = cmd.env("PROBE_OTHER_ERRORS", other_errors)
+    cmd = cmd.env("PROBE_SEED_BLOCK", seed_block)
     output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
     if not output.status.success:
         fail(output.stdout + output.stderr)
@@ -790,11 +799,36 @@ def _test_coordination_helpers():
 
 def _test_status_comment_quotes_bazel(ctx):
     """A failed build's PR comment quotes Bazel's other errors, as its
-    check run does, and keeps them in its state block for the next writer."""
-    result = _run_status_comment_probe(ctx, other_errors = "/src/pkg/BUILD.bazel:3:1: syntax error at 'newline'")
+    check run does, and keeps them in its state block for the next writer,
+    with the quote's key among the shown ones. With the cap full of quotes
+    already shown, a later one that sorts first does not take a place."""
+    error = "ERROR: /src/pkg/BUILD.bazel:3:1: syntax error at 'newline'"
+    result = _run_status_comment_probe(ctx, other_errors = error.removeprefix("ERROR: "))
     body = result["comments"]["1"]
-    _eq("quotes Bazel's other errors", "⚠️ Other errors from Bazel:\n```text\nERROR: /src/pkg/BUILD.bazel:3:1: syntax error at 'newline'\n```\n<sub>in task " in body, True)
-    _eq("keeps them in the state block", [e.get("bazel_quotes", [{}])[0].get("kind") for e in parse_state(body)["entries"]], ["other_errors"])
+    _eq("quotes Bazel's other errors", "⚠️ Other errors from Bazel:\n```text\n" + error + "\n```\n<sub>in task " in body, True)
+    state = parse_state(body)
+    _eq("keeps them in the state block", [e.get("bazel_quotes", [{}])[0].get("kind") for e in state["entries"]], ["other_errors"])
+    _eq("its key shown", state["shown_snippets"], [quote_key("Other errors from Bazel", error)])
+
+    siblings = [
+        {
+            "workflow_run_id": "11",
+            "job": "sibling-%d" % i,
+            "kind": "build",
+            "name": "sibling-%d" % i,
+            "run_attempt": "1",
+            "status": "failed",
+            "bazel_quotes": [{"kind": "other_errors", "title": "Other errors from Bazel", "text": "ERROR: z %d" % i, "overflow_note": ""}],
+        }
+        for i in range(4)
+    ]
+    shown = [quote_key("Other errors from Bazel", "ERROR: z %d" % i) for i in range(4)]
+    block = serialize_state({"head_sha": "head", "last_upsert_epoch_s": 0, "workflow_runs": [{"run_id": "11", "workflow_name": "ci"}], "entries": siblings, "shown_snippets": shown})
+    body = _run_status_comment_probe(ctx, other_errors = "a first", seed_block = block)["comments"]["1"]
+    _eq("cap full: the shown quotes stay", [("ERROR: z %d\n" % i) in body for i in range(4)], [True] * 4)
+    _eq("cap full: the later one waits", "ERROR: a first\n" in body, False)
+    _eq("cap full: and is noted", "_+ 1 more quote from Bazel, not shown (across `probe-" in body, True)
+    _eq("cap full: the shown keys kept", parse_state(body)["shown_snippets"], shown)
 
     body = _run_status_comment_probe(ctx)["comments"]["1"]
     _eq("none without them", "Other errors from Bazel" in body or "bazel_quotes" in parse_state(body)["entries"][0], False)

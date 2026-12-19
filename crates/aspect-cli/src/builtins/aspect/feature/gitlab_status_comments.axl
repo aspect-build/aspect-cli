@@ -408,7 +408,7 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
         def _body(stable):
             s = dict(state)
             s["last_upsert_epoch_s"] = 0 if stable else now_epoch
-            return render_body(ctx, marker, prepared, started_at, body_template, status_badges, sections, state = s)
+            return render_body(ctx, marker, prepared, started_at, body_template, status_badges, sections, state = s, scm = "gitlab")
 
         return (_body(True), _body(False))
 
