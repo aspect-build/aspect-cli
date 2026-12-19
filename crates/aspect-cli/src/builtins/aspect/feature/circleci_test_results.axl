@@ -2,14 +2,14 @@
 
 Collects Bazel JUnit `test.xml` from BES `test_result` events and uploads
 them to CircleCI's runner output test-results API (Tests tab + Insights) via
-`circleci.store_test_results`. Separate from `ArtifactUpload` so it toggles
-independently. Opt-in (`upload_test_results = "none"` by default); only acts
+`circleci.store_test_results`, redacted of the run's secrets. Separate from
+`ArtifactUpload` so it toggles independently. Opt-in (`upload_test_results = "none"` by default); only acts
 on CircleCI.
 """
 
 load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//helpers.axl", "file_uri_to_path")
-load("../private/lib/artifacts.axl", "should_collect_test", "testlog_dest_dir")
+load("../private/lib/artifacts.axl", "artifacts", "should_collect_test", "testlog_dest_dir")
 load("../private/lib/bazel_results.axl", "bes_get", "test_result_cached")
 load("../private/lib/circleci.axl", "circleci")
 load("../private/lib/environment.axl", "detail", "detect_ci", "warn")
@@ -48,11 +48,17 @@ def collect_test_xml(ctx, event, strategy: str, entries: dict, upload_failed_att
         entries[dest_dir + "/" + name] = {"src": src, "cached": cached}
 
 def _staged_archive_sources(ctx, entries: dict, staging: str, cached_as_skipped: bool) -> dict:
-    """`{dest: src}` for the archive; cached XML is rewritten to skipped under
-    `staging` when `cached_as_skipped`, leaving the bazel-out originals alone."""
+    """`{dest: src}` for the archive, leaving the bazel-out originals alone:
+    XML holding one of the run's secrets is a redacted copy under
+    `staging/redacted` (`artifacts.redacted_source`), and XML that cannot be
+    checked is left out, with a warning; cached XML is rewritten to skipped
+    under `staging` when `cached_as_skipped`."""
     sources = {}
     for dest, info in entries.items():
-        src = info["src"]
+        src, err = artifacts.redacted_source(ctx, info["src"], staging + "/redacted/" + dest, xml = True)
+        if src == None:
+            warn(ctx.std, "CircleCI test results: %s is left out: it could not be checked for secrets (%s)." % (dest, err))
+            continue
         if cached_as_skipped and info["cached"]:
             xml = ctx.std.fs.try_read_to_string(src)
             if xml:
@@ -91,6 +97,9 @@ def _circleci_test_results_impl(ctx: FeatureContext) -> None:
         tmpdir = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_JOB_TMPDIR") or ctx.std.env.temp_dir()
         staging = ctx.std.fs.mkdtemp(prefix = "aspect-circleci-tr-", parent = tmpdir)
         sources = _staged_archive_sources(ctx, entries, staging, cached_as_skipped)
+        if not sources:
+            ctx.std.fs.remove_dir_all(staging)
+            return
 
         archive = tmpdir + "/" + ctx.task.name + "-circleci-test-results.tar.gz"
         if not tar_create(ctx, archive, _build_mtree(sources)):
@@ -131,7 +140,8 @@ CircleCITestResults = feature(
             values = ["none", "failed", "executed", "all"],
             description = "Which tests' JUnit results to upload to CircleCI: " +
                           "'none' (default), 'failed' (non-passing/flaky only), " +
-                          "'executed' (skips cached results), or 'all'.",
+                          "'executed' (skips cached results), or 'all'. " +
+                          "Each is uploaded redacted of the run's secrets.",
         ),
         "cached_as_skipped": args.boolean(
             default = False,
@@ -149,3 +159,5 @@ CircleCITestResults = feature(
         ),
     },
 )
+
+testonly_staged_archive_sources = _staged_archive_sources

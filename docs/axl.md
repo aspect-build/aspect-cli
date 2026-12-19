@@ -507,9 +507,10 @@ history's `output.log` (for a task that keeps one, any but one declared
 well as show it, `command(...).output_log(path)` has the CLI write what it
 passes on to `path` too, redacted of the run's secrets, in the order written
 where the CLI's stdout and stderr are one file. Output a child wrote to a
-file of its own is redacted alike as it is copied, by
-`ctx.std.fs.copy_redacted(from, to)`, which makes the copy only when there is
-something to redact; text in hand, by `ctx.std.io.redact(text)`. A child marked
+file of its own is redacted alike by `ctx.std.fs.redacted_path(from, to)`
+(`xml = True` for XML), which gives `to`, a redacted copy, when `from` holds
+a secret and `from` itself when it holds none; text in hand, by
+`ctx.std.io.redact(text)`. A child marked
 `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the

@@ -201,17 +201,17 @@ def _upload_bundle(ctx, kind, name, entries):
         detail(ctx.std, "Uploaded %s." % name)
     return True
 
-def _redacted_source(ctx, src, copy):
-    """The file to upload for `src`, which a program wrote, and why not.
+def _redacted_source(ctx, src, copy, xml = False):
+    """`(path, err)`: the file to upload for `src`, a file a program wrote.
 
-    `copy`, made redacted of the run's secrets, when `src` holds one of
-    them; `src` when it holds none. None, with the error, when the copy
-    could not be made: such a file is not to be uploaded. `copy` must not
-    exist, and its directory must."""
-    err, redacted = catch(ctx.std.fs.copy_redacted, src, copy)
+    `copy`, made redacted of the run's secrets (`ctx.std.fs.redacted_path`,
+    `xml` for an XML file), when `src` holds one of them, else `src`. None
+    and the error when `src` could not be checked: such a file is not to be
+    uploaded. `copy` must not exist."""
+    err, path = catch(lambda: ctx.std.fs.redacted_path(src, copy, xml = xml))
     if err:
         return None, err.message
-    return (copy if redacted else src), ""
+    return path, ""
 
 def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = "", failures = None):
     """Encode and upload the structured task report, returning its URL or "".
@@ -265,7 +265,7 @@ artifacts = struct(
     # artifacts). See `_upload_bundle`.
     upload_bundle = _upload_bundle,  # (ctx, kind, name, entries) -> bool
     can_upload = _can_upload,  # (ctx) -> bool
-    redacted_source = _redacted_source,  # (ctx, src, copy) -> (str | None, str)
+    redacted_source = _redacted_source,  # (ctx, src, copy, xml) -> (str | None, str)
 
     # Encode + upload the structured task report. See `_upload_report`.
     upload_report = _upload_report,  # (ctx, data, status, …)  -> str
@@ -688,22 +688,23 @@ def pending_testlogs(state, label, run_count, shard_count):
     return out
 
 # Test outputs that hold what the test printed, uploaded redacted of the
-# run's secrets. The rest (`outputs.zip`, coverage, the cache status) are
-# not text, and go as Bazel wrote them.
+# run's secrets. The rest (the undeclared outputs' archive and manifest,
+# coverage, the cache status) go as Bazel wrote them.
 _REDACTED_TEST_FILES = ["test.log", "test.xml"]
 
 def _add_test_entry(ctx, test_entries, skipped_files, scratch_dir, label, src, dest):
     """Append the test output `src` to `test_entries` as `dest`: a
     `_REDACTED_TEST_FILES` one that holds one of the run's secrets as a
-    redacted copy in `scratch_dir`, made if missing, named by the entry's
-    index. One that cannot be checked is skipped instead."""
+    redacted copy at `dest` under `scratch_dir`. One that cannot be checked
+    is left out, with a warning."""
     name = dest.rsplit("/", 1)[-1]
     if name in _REDACTED_TEST_FILES:
-        ctx.std.fs.create_dir_all(scratch_dir)
-        src, err = _redacted_source(ctx, src, "%s/%d-%s" % (scratch_dir, len(test_entries), name))
-        if src == None:
-            skipped_files.append({"label": label, "name": dest, "reason": "not redacted: " + err, "raw": ""})
+        checked, err = _redacted_source(ctx, src, scratch_dir + "/" + dest, xml = name.endswith(".xml"))
+        if checked == None:
+            warn(ctx.std, "Test log %s of %s is left out of the upload: it could not be checked for secrets (%s)." % (name, label, err))
+            skipped_files.append({"label": label, "name": dest, "reason": "not redacted: " + err, "raw": src})
             return
+        src = checked
     test_entries.append({"src": src, "dest": dest, "label": label, "name": name})
 
 def _collect_test_files(ctx, event, strategy, scratch_dir, test_entries, skipped_files, state):
@@ -893,8 +894,9 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     self-describing file: a `build_log_header` provenance block (target / action
     / output / stream) + separator, then the raw output — read (capped) from the
     stream's URI, or decoded from inlined `File.contents`, or empty when the
-    action produced none — redacted of the run's secrets. Both streams are always emitted so the archive
-    positively shows each was checked. Dests are target-based
+    action produced none — redacted of the run's secrets (`ctx.std.io.redact`).
+    Both streams are always emitted so the archive positively shows each was
+    checked. Dests are target-based
     (`build_log_relpath`), deduped so no two actions overwrite each other.
 
     Field reads go through `bes_get`, so a schema mismatch no-ops.
@@ -1252,7 +1254,8 @@ ArtifactUpload = feature(
                           "'none' (default) uploads nothing. 'failed' uploads " +
                           "only non-passing tests. 'executed' uploads every test " +
                           "that ran in this build (skips results from a local or remote cache). 'all' uploads everything. " +
-                          "A test.log or test.xml is uploaded redacted of the run's secrets.",
+                          "A test.log or test.xml is uploaded redacted of the run's secrets; " +
+                          "the undeclared outputs (outputs.zip) and coverage go as the test wrote them.",
         ),
         "upload_build_logs": args.string(
             default = "none",

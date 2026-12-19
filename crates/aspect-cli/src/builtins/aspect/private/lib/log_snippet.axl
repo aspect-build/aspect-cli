@@ -27,7 +27,8 @@ file's size says whether it was cut.
 The `*_from_text` functions take text rather than a path, so they are
 unit-testable without a filesystem; the wrappers read the path and degrade to
 `source = "none"` on any missing/unreadable path. Both take `std`
-(= `ctx.std`) for `std.excerpt`.
+(= `ctx.std`) for `std.excerpt`, and for `std.io.redact`: a snippet is
+redacted of the run's secrets.
 """
 
 SnippetOptions = record(
@@ -92,9 +93,11 @@ def code_fence_for(text):
 
 def _excerpt(std, text, options):
     """`text`'s lines as `std.excerpt` picks them, as `(lines, trunc_head,
-    trunc_tail, cut_between)`."""
+    trunc_tail, cut_between)`, redacted of the run's secrets first
+    (`std.io.redact`): a snippet goes to status surfaces others read, and a
+    cut could split a secret where no later redaction would find it."""
     picked = std.excerpt(
-        text,
+        std.io.redact(text),
         max_lines = options.max_lines,
         before = options.context_before,
         after = options.context_after,

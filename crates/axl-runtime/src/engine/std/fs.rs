@@ -489,22 +489,29 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(copied)
     }
 
-    /// Copies `from` to `to` redacted of the run's secrets, as the CLI's
-    /// own output is redacted, if `from` holds any, and returns whether it
-    /// did. When it returns False, `to` was not made and `from` is the
-    /// file to use: it holds none of the secrets, or the run has none, and
-    /// then `from` is not read. Bytes that are not UTF-8 are kept, except
-    /// in a line a secret is found in. `to` must not exist; the copy is
-    /// readable by its owner only.
-    fn copy_redacted<'v>(
+    /// The path to read `from` at, redacted of the run's secrets as the
+    /// CLI's own output is: `to`, a copy made redacted, when `from` holds
+    /// one of them, else `from` itself. `from` is read to look (not at all
+    /// when the run has no secrets), and copied only if a secret is found.
+    /// With `xml`, for an XML file, a secret is also found as XML escapes
+    /// it, and is replaced by `[REDACTED]`, well formed where `<REDACTED>`
+    /// is not. Bytes that are not UTF-8 are kept, but in a line a secret is
+    /// found in, where each is U+FFFD. Only the values as written (or, with
+    /// `xml`, XML-escaped) are found, not other encodings of them. `to` must
+    /// not exist; its missing parents are made, and the copy is readable by
+    /// its owner only.
+    fn redacted_path<'v>(
         #[allow(unused)] this: values::Value<'v>,
-        #[starlark(require = pos)] from: values::StringValue,
-        #[starlark(require = pos)] to: values::StringValue,
-    ) -> anyhow::Result<bool> {
-        io(crate::out::copy_redacted(
+        #[starlark(require = pos)] from: values::StringValue<'v>,
+        #[starlark(require = pos)] to: values::StringValue<'v>,
+        #[starlark(require = named, default = false)] xml: bool,
+    ) -> anyhow::Result<values::StringValue<'v>> {
+        let copied = io(crate::out::copy_redacted(
             std::path::Path::new(from.as_str()),
             std::path::Path::new(to.as_str()),
-        ))
+            xml,
+        ))?;
+        Ok(if copied { to } else { from })
     }
 
     /// Creates a new, empty directory at the provided path.

@@ -774,11 +774,20 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// reads is found whole. A line is searched as text, its escapes skipped;
 /// one with a byte that is not UTF-8 is searched with each such byte as
 /// U+FFFD, and written so only if a secret is found in it.
+///
+/// For XML ([`LogRedactor::xml`]), each secret is looked for as XML
+/// escapes it too, and replaced by [`XML_REDACTED`], which is well formed
+/// in an attribute as in text.
 pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
+    xml: bool,
     redacted: bool,
 }
+
+/// What a secret in XML is replaced by: `<REDACTED>` would not be well
+/// formed in an attribute or in text outside CDATA.
+pub const XML_REDACTED: &str = "[REDACTED]";
 
 impl Default for LogRedactor {
     fn default() -> LogRedactor {
@@ -791,7 +800,28 @@ impl LogRedactor {
         LogRedactor {
             stream: Stream::default(),
             secrets,
+            xml: false,
             redacted: false,
+        }
+    }
+
+    /// For an XML file: `secrets` as written and as XML escapes them.
+    fn xml(secrets: Vec<String>) -> LogRedactor {
+        let mut all = secrets.clone();
+        for secret in &secrets {
+            let escaped = secret
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;");
+            if !all.contains(&escaped) {
+                all.push(escaped);
+            }
+        }
+        LogRedactor {
+            xml: true,
+            ..LogRedactor::with(all)
         }
     }
 
@@ -826,6 +856,11 @@ impl LogRedactor {
             match redact_shown(&text, &self.secrets) {
                 std::borrow::Cow::Owned(redacted) => {
                     self.redacted = true;
+                    let redacted = if self.xml {
+                        redacted.replace(bazel::bes::redact::REDACTED, XML_REDACTED)
+                    } else {
+                        redacted
+                    };
                     out.extend_from_slice(redacted.as_bytes());
                 }
                 std::borrow::Cow::Borrowed(_) => out.extend_from_slice(line),
@@ -836,46 +871,67 @@ impl LogRedactor {
 }
 
 /// Copy `from` to `to` redacted of the run's [`secrets`] as a
-/// [`LogRedactor`] redacts a stream, if `from` holds any: whether it did.
-/// When it holds none, or the run has no secrets (then `from` is not even
-/// read), `to` is left uncreated and `from` is the file to use. `to` must
-/// not exist; it is made readable by its owner only, and is removed if the
-/// copy fails.
-pub fn copy_redacted(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<bool> {
-    copy_redacted_of(from, to, secrets())
+/// [`LogRedactor`] redacts a stream (one for XML with `xml`), if `from`
+/// holds any: whether it did. `from` is read once to look, and again to
+/// copy only if it holds one; when it holds none, or the run has no secrets
+/// (then `from` is not read at all), `to` is not made and `from` is the
+/// file to use. `to` must not exist; its missing parents are made, and it
+/// is readable by its owner only, and removed if the copy fails.
+pub fn copy_redacted(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    xml: bool,
+) -> std::io::Result<bool> {
+    copy_redacted_of(from, to, xml, secrets())
 }
 
 fn copy_redacted_of(
     from: &std::path::Path,
     to: &std::path::Path,
+    xml: bool,
     secrets: Vec<String>,
 ) -> std::io::Result<bool> {
     use std::io::{Read, Write};
     if secrets.is_empty() {
         return Ok(false);
     }
-    let mut src = std::fs::File::open(from)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut dst = options.open(to)?;
-    let mut redactor = LogRedactor::with(secrets);
-    let copied = (|| -> std::io::Result<bool> {
+    let redactor = || {
+        if xml {
+            LogRedactor::xml(secrets.clone())
+        } else {
+            LogRedactor::with(secrets.clone())
+        }
+    };
+    // Through `write` with what is redacted: whether a secret was found.
+    let stream = |write: &mut dyn FnMut(&[u8]) -> std::io::Result<()>| -> std::io::Result<bool> {
+        let mut src = std::fs::File::open(from)?;
+        let mut r = redactor();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = src.read(&mut buf)?;
             if n == 0 {
                 break;
             }
-            dst.write_all(&redactor.push(&buf[..n]))?;
+            write(&r.push(&buf[..n]))?;
         }
-        dst.write_all(&redactor.finish())?;
-        Ok(redactor.redacted())
-    })();
-    if !matches!(copied, Ok(true)) {
+        write(&r.finish())?;
+        Ok(r.redacted())
+    };
+    if !stream(&mut |_| Ok(()))? {
+        return Ok(false);
+    }
+    if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut dst = options.open(to)?;
+    let copied = stream(&mut |bytes| dst.write_all(bytes));
+    if copied.is_err() {
         let _ = std::fs::remove_file(to);
     }
-    copied
+    copied.map(|_| true)
 }
 
 /// `text` without its escape sequences, as a pipe shows it.
@@ -2892,31 +2948,53 @@ mod output_log_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
         let secret = || vec!["s3cr3tvalue".to_string()];
-        let mut big = vec![b'x'; 200 * 1024];
+        // The secret across the first 64 KiB read, and a byte that is not
+        // UTF-8 in its line.
+        let mut big = vec![b'x'; 64 * 1024 - 5];
         big.extend_from_slice(b" s3cr3tvalue \xff\n");
         std::fs::write(path("with"), &big).unwrap();
         std::fs::write(path("without"), b"nothing here\n").unwrap();
 
-        assert!(super::copy_redacted_of(&path("with"), &path("with.r"), secret()).unwrap());
-        let mut want = vec![b'x'; 200 * 1024];
+        let copy = path("made/with.r");
+        assert!(super::copy_redacted_of(&path("with"), &copy, false, secret()).unwrap());
+        let mut want = vec![b'x'; 64 * 1024 - 5];
         want.extend_from_slice(" <REDACTED> \u{FFFD}\n".as_bytes());
-        assert_eq!(std::fs::read(path("with.r")).unwrap(), want);
-        let mode = std::fs::metadata(path("with.r"))
-            .unwrap()
-            .permissions()
-            .mode();
+        assert_eq!(std::fs::read(&copy).unwrap(), want);
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "readable by its owner only");
 
-        assert!(!super::copy_redacted_of(&path("without"), &path("without.r"), secret()).unwrap());
+        assert!(
+            !super::copy_redacted_of(&path("without"), &path("without.r"), false, secret())
+                .unwrap()
+        );
         assert!(!path("without.r").exists(), "nothing to redact: no copy");
-        assert!(!super::copy_redacted_of(&path("missing"), &path("none.r"), vec![]).unwrap());
+        assert!(
+            !super::copy_redacted_of(&path("missing"), &path("none.r"), false, vec![]).unwrap()
+        );
         assert!(!path("none.r").exists(), "no secrets: nothing read or made");
 
-        let taken = super::copy_redacted_of(&path("with"), &path("without"), secret());
+        let taken = super::copy_redacted_of(&path("with"), &path("without"), false, secret());
         assert!(taken.is_err(), "an existing copy is not replaced");
         assert_eq!(std::fs::read(path("without")).unwrap(), b"nothing here\n");
-        assert!(super::copy_redacted_of(&path("missing"), &path("m.r"), secret()).is_err());
+        assert!(super::copy_redacted_of(&path("missing"), &path("m.r"), false, secret()).is_err());
         assert!(!path("m.r").exists());
+    }
+
+    #[test]
+    fn a_redacted_xml_copy_stays_well_formed_and_finds_an_escaped_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let secret = || vec!["pa&ss<1234>word".to_string()];
+        std::fs::write(
+            path("test.xml"),
+            "<failure message=\"got pa&amp;ss&lt;1234&gt;word\">\n<![CDATA[pa&ss<1234>word]]>\n",
+        )
+        .unwrap();
+        assert!(super::copy_redacted_of(&path("test.xml"), &path("x.r"), true, secret()).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(path("x.r")).unwrap(),
+            "<failure message=\"got [REDACTED]\">\n<![CDATA[[REDACTED]]]>\n"
+        );
     }
 
     /// Its own log, not the process's, which other tests replace.

@@ -583,11 +583,9 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
     for all of a target's files (`<label>.1.stdout.log` and
     `<label>.1.stderr.log`); `seen` holds the stems taken.
 
-    A parallel target's files hold its output as it wrote it, so a file with
-    one of the run's secrets in it is added as a redacted copy beside it
-    (`artifacts.redacted_source`), and one that cannot be checked is left
-    out with a warning; a live target's log was redacted as it was
-    written."""
+    A parallel target's files hold its output as it wrote it, so they are
+    marked `redact`, for `_redacted_entries` to redact; a live target's
+    log was redacted as it was written."""
     if stdout_path == None:
         return
     if stderr_path == None:
@@ -604,23 +602,39 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
             break
         stem = "{}.{}".format(safe_label, n)
     seen[stem] = True
+    parallel = stderr_path != None
     for path, ext in files:
-        src = path
-        if stderr_path != None:
-            src, err = artifacts.redacted_source(ctx, path, path + ".redacted")
+        entries.append({"src": path, "dest": stem + "." + ext, "label": label, "name": ext, "redact": parallel})
+
+def _redacted_entries(ctx, entries) -> list:
+    """`entries` as uploaded: one marked `redact` as a redacted copy beside
+    its file when the file holds one of the run's secrets
+    (`artifacts.redacted_source`), and left out, with a warning, when it
+    cannot be checked."""
+    kept = []
+    for entry in entries:
+        src = entry["src"]
+        if entry["redact"]:
+            src, err = artifacts.redacted_source(ctx, src, src + ".redacted")
             if src == None:
-                warn(ctx.std, "{}: its {} is left out of the output artifact: it could not be checked for secrets ({}).".format(label, ext, err))
+                warn(ctx.std, "{}: its {} is left out of the output artifact: it could not be checked for secrets ({}).".format(entry["label"], entry["name"], err))
                 continue
-        entries.append({"src": src, "dest": stem + "." + ext, "label": label, "name": ext})
+        kept.append({"src": src, "dest": entry["dest"], "label": entry["label"], "name": entry["name"]})
+    return kept
 
 def _upload_target_output(ctx, output) -> None:
     """Upload the files `_add_target_output` gathered in `output["entries"]`
     as one artifact, once, warning rather than failing the task if it
-    cannot: the manifest and report still follow."""
+    cannot: the manifest and report still follow. They are redacted here
+    (`_redacted_entries`), once, so reaping a target and refilling its slot
+    never wait on it."""
     if output["uploaded"] or not output["entries"]:
         return
     output["uploaded"] = True
-    err, _ = catch(artifacts.upload_bundle, ctx, "delivery_target_output", _TARGET_OUTPUT_ARTIFACT, output["entries"])
+    entries = _redacted_entries(ctx, output["entries"])
+    if not entries:
+        return
+    err, _ = catch(artifacts.upload_bundle, ctx, "delivery_target_output", _TARGET_OUTPUT_ARTIFACT, entries)
     if err:
         warn(ctx.std, "Uploading the delivered targets' output failed: {}".format(err.message))
 
@@ -964,12 +978,20 @@ def _surface_phase_stderr(ctx, phase, log_path):
 
     Phases 2/3 redirect stderr to a file (phase-2 require-cached misses are
     noisy-but-expected); callers gate this to genuine failures, where the file
-    holds Bazel's own diagnosis. Stderr carries no env/command lines, so it
-    uploads unconditionally. No-op if the file is absent or off-CI."""
+    holds Bazel's own diagnosis, and with it the output of the actions that
+    failed: it uploads redacted of the run's secrets, as it shows
+    (`artifacts.redacted_source`), and not when it cannot be checked. No-op
+    if the file is absent or off-CI."""
     if not ctx.std.fs.exists(log_path):
         return
     ctx.std.io.stderr.write(ctx.std.fs.read_to_string(log_path))
-    artifacts.upload_file(ctx, "delivery_phase{}_log".format(phase), "phase{}-stderr.log".format(phase), log_path)
+    copy_dir = ctx.std.fs.mkdtemp(prefix = "aspect-delivery-phase-log-")
+    src, err = artifacts.redacted_source(ctx, log_path, copy_dir + "/phase.log")
+    if src == None:
+        warn(ctx.std, "Phase {} stderr is not uploaded: it could not be checked for secrets ({}).".format(phase, err))
+    else:
+        artifacts.upload_file(ctx, "delivery_phase{}_log".format(phase), "phase{}-stderr.log".format(phase), src)
+    ctx.std.fs.remove_dir_all(copy_dir)
 
 def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_executor_uri, color):
     """Run phase 1 (build) + phase 2 (digest extraction); return
@@ -2708,3 +2730,4 @@ testonly_summary_table = _summary_table
 testonly_record_delivery_exit = _record_delivery_exit
 testonly_spawn_deliverable = _spawn_deliverable
 testonly_add_target_output = _add_target_output
+testonly_redacted_entries = _redacted_entries
