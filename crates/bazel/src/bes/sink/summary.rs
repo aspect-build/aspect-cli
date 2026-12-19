@@ -34,6 +34,10 @@ use crate::fanout::{Subscriber, SubscriberFilter};
 /// The most failures a summary lists.
 pub const MAX_FAILURES: usize = 1000;
 
+/// A listed failure's detail for target patterns that failed, as the run
+/// view's heading names them (`failures.PATTERN_KIND`).
+pub const PATTERN_DETAIL: &str = "target pattern";
+
 /// A build's tallies and failures.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
@@ -52,16 +56,26 @@ pub struct Summary {
     /// is how a reader tells one (`history_query.failure_pair`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_failed_to_build: Option<u64>,
-    /// The failures that are their own, as the run view counts its `✗`
-    /// rows: each label with a failure of its own listed (or past the list)
-    /// that is no test's. Named for Bazel's `targets_failed`, which it
-    /// parallels, but it counts more than targets: a target pattern that
-    /// failed and a label that only failed loading (a missing package) count
-    /// where they are an entry. Unlike `targets_failed`, a target blocked by
-    /// another's failure never does. None in an older CLI's summary, as
-    /// `tests_failed_to_build`.
+    /// The targets whose failure is their own, as the failure summary's
+    /// counts line counts them: each label with a failure of its own listed
+    /// (or past the list) that is no test's and no target pattern's. A
+    /// label that only failed loading (a missing package) counts where it
+    /// is an entry; target patterns that failed are listed (their detail
+    /// [`PATTERN_DETAIL`]) and counted apart
+    /// ([`Summary::target_pattern_failures`]), as no target. Unlike
+    /// `targets_failed`, a target blocked by another's failure never
+    /// counts. None in an older CLI's summary, as `tests_failed_to_build`;
+    /// an older CLI's counts a failed target pattern too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_failed_own: Option<u64>,
+    /// The failed target pattern entries, listed (or past the list): one
+    /// per pattern event Bazel aborted, whose label joins the patterns it
+    /// names, so an event naming several counts once: failures of their
+    /// own that `targets_failed_own` leaves out, which a run's failure
+    /// count takes in (`history_query.failure_pair`). None in an older
+    /// CLI's summary, whose `targets_failed_own` counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pattern_failures: Option<u64>,
     /// The targets not built for another's failure (those with
     /// `blocked_by`, listed or not). None in an older CLI's summary, as
     /// `tests_failed_to_build`.
@@ -89,7 +103,8 @@ pub struct Failure {
     pub kind: String,
     pub label: String,
     /// An action's mnemonic; a test attempt's `attempt <n>`, after its shard
-    /// and run when the test has more than one; empty for a target.
+    /// and run when the test has more than one; [`PATTERN_DETAIL`] for
+    /// target patterns that failed; empty for a target.
     pub detail: String,
     /// A test attempt's run, shard and attempt, to find its kept logs by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,8 +200,11 @@ pub struct Tally {
     /// failures ([`blocked_by_others`]): a test among them is a blocked
     /// target, not a failed test, whatever its summary says.
     blocked: HashSet<String>,
-    /// The labels of the failures pushed that count in `targets_failed_own`.
+    /// The labels of the failures pushed that count in `targets_failed_own`
+    /// (target patterns' left out), and the target patterns'
+    /// ([`Summary::target_pattern_failures`]).
     own_targets: HashSet<String>,
+    own_patterns: HashSet<String>,
     /// The labels of the failures past the list that are their own and no
     /// test attempt's ([`Summary::unlisted_failed`]).
     unlisted_failed: indexmap::IndexSet<String>,
@@ -474,9 +492,13 @@ impl Tally {
                 *s = fixed;
             }
         };
+        let pattern = failure.kind == "target"
+            && self.own_failures.get(&failure.label) == Some(&OwnFailure::Pattern);
         repair(&mut failure.label);
         failure.blocked_by.iter_mut().for_each(repair);
-        if failure.kind != "test" && failure.blocked_by.is_empty() {
+        if pattern {
+            self.own_patterns.insert(failure.label.clone());
+        } else if failure.kind != "test" && failure.blocked_by.is_empty() {
             self.own_targets.insert(failure.label.clone());
         }
         if self.summary.failures.len() < MAX_FAILURES {
@@ -498,7 +520,8 @@ impl Tally {
     /// the run view's rule (`failures.failure_entries`): those whose
     /// failure is their own (a root cause that failed analysis, a target
     /// with no action of its own, one that failed loading where a target
-    /// naming it is not an entry itself); then the failed targets none of
+    /// naming it is not an entry itself, target patterns that failed, their
+    /// detail [`PATTERN_DETAIL`]); then the failed targets none of
     /// those is about and no root cause blocks; then those blocked by
     /// others' failures (`blocked_by`). And a test attempt's detail naming
     /// its shard and run where the test has more than one.
@@ -540,10 +563,20 @@ impl Tally {
                 (!others.is_empty()).then(|| (label.clone(), others))
             })
             .collect();
+        let patterns: HashSet<String> = self
+            .own_failures
+            .iter()
+            .filter(|(_, kind)| **kind == OwnFailure::Pattern)
+            .map(|(label, _)| label.clone())
+            .collect();
         let target = |label: String, blocked_by: Vec<String>| Failure {
             kind: "target".to_owned(),
+            detail: if patterns.contains(&label) {
+                PATTERN_DETAIL.to_owned()
+            } else {
+                String::new()
+            },
             label,
-            detail: String::new(),
             attempt: None,
             logs: vec![],
             flaky: false,
@@ -566,6 +599,7 @@ impl Tally {
             self.push(target(label, roots));
         }
         self.summary.targets_failed_own = Some(self.own_targets.len() as u64);
+        self.summary.target_pattern_failures = Some(self.own_patterns.len() as u64);
         let mut unlisted = std::mem::take(&mut self.unlisted_failed);
         unlisted.extend(std::mem::take(&mut self.unlisted_tests));
         self.summary.unlisted_failed = unlisted.into_iter().collect();
@@ -601,8 +635,8 @@ impl Tally {
 mod tests {
     use super::*;
     use axl_proto::build_event_stream::build_event_id::{
-        ActionCompletedId, BuildStartedId, TargetCompletedId, TargetConfiguredId, TestResultId,
-        TestSummaryId,
+        ActionCompletedId, BuildStartedId, PatternExpandedId, TargetCompletedId,
+        TargetConfiguredId, TestResultId, TestSummaryId,
     };
     use axl_proto::build_event_stream::{
         Aborted, ActionExecuted, BuildEventId, BuildStarted, TargetComplete, TargetConfigured,
@@ -814,12 +848,64 @@ mod tests {
         );
     }
 
+    /// Target patterns that failed to load are listed, their detail
+    /// [`PATTERN_DETAIL`], but are no target: `targets_failed_own` counts
+    /// the target that failed analysis alone, as the failure summary's
+    /// counts line does. A pattern given as a label (`//nope:x`) is still
+    /// a pattern; one Aborted with no description is no failure.
+    #[test]
+    fn a_failed_target_pattern_is_listed_but_is_no_target() {
+        let pattern = |patterns: &[&str], description: &str| {
+            ev(
+                Id::Pattern(PatternExpandedId {
+                    pattern: patterns.iter().map(|p| (*p).into()).collect(),
+                }),
+                Payload::Aborted(Aborted {
+                    reason: AbortReason::LoadingFailure as i32,
+                    description: description.into(),
+                }),
+            )
+        };
+        let mut broken = aborted("//a:b", AbortReason::AnalysisFailure);
+        if let Some(Payload::Aborted(a)) = broken.payload.as_mut() {
+            a.description = "error in rule".into();
+        }
+        let s = summarize(&[
+            pattern(&["//nope:x"], "no such package 'nope'"),
+            pattern(&["//lm:all", "//lm2:all"], "while parsing '//lm:all'"),
+            pattern(&["//quiet:all"], ""),
+            broken,
+        ]);
+        let shown: Vec<(&str, &str, &str)> = s
+            .failures
+            .iter()
+            .map(|f| (f.kind.as_str(), f.label.as_str(), f.detail.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("target", "//nope:x", PATTERN_DETAIL),
+                ("target", "//lm:all //lm2:all", PATTERN_DETAIL),
+                ("target", "//a:b", ""),
+            ]
+        );
+        assert_eq!(
+            (
+                s.targets_failed,
+                s.targets_failed_own,
+                s.target_pattern_failures
+            ),
+            (1, Some(1), Some(2))
+        );
+    }
+
     /// Over every Bazel 7.7.3, 8.9.0 and 9.3.3 recording in the failure
     /// fixtures, a summary
     /// splits the failures as the run's Failures tab lists them (its
-    /// golden): the same labels failed (`✗`, an entry of their own) and
-    /// blocked (`○`, by the same root causes). The recap a record keeps
-    /// and the view a live run shows agree.
+    /// golden): the same labels failed (`✗`, an entry of their own),
+    /// target patterns among them ([`PATTERN_DETAIL`]), and blocked (`○`,
+    /// by the same root causes), and counts its targets as its counts line
+    /// does. The recap a record keeps and the view a live run shows agree.
     #[test]
     fn the_summary_splits_failures_as_the_failures_tab_does() {
         // From Bazel's runfiles root, or from this crate's folder (cargo).
@@ -889,12 +975,13 @@ mod tests {
                     .unwrap_or_default();
                 let mut want_failed: Vec<String> = vec![];
                 let mut want_blocked: Vec<String> = vec![];
+                let mut want_patterns: Vec<String> = vec![];
                 for row in tab.lines() {
                     if let Some(rest) = row.strip_prefix("✗ ") {
                         // `✗ //a:b  …`, or `✗ //a:b · <BUILD line>  …` for a
                         // target with no record of its own.
-                        let label = rest
-                            .split("  ")
+                        let mut fields = rest.split("  ");
+                        let label = fields
                             .next()
                             .unwrap_or_default()
                             .split(" · ")
@@ -902,6 +989,9 @@ mod tests {
                             .unwrap_or_default();
                         if label.starts_with("//") || label.starts_with('@') {
                             want_failed.push(label.to_owned());
+                        }
+                        if fields.next() == Some(PATTERN_DETAIL) {
+                            want_patterns.push(label.to_owned());
                         }
                     } else if let Some(rest) = row.strip_prefix("○ ") {
                         // `○ //a:b  blocked by //c:d` (or `:d` in its package,
@@ -972,6 +1062,21 @@ mod tests {
                     wrong.push(format!(
                         "{}/{prefix}:\n  summary ✗ {failed:?} ○ {blocked:?}\n  tab     ✗ {want_failed:?} ○ {want_blocked:?}",
                         case.file_name().unwrap().to_string_lossy()
+                    ));
+                }
+                let patterns: Vec<&str> = summary
+                    .failures
+                    .iter()
+                    .filter(|f| f.detail == PATTERN_DETAIL)
+                    .map(|f| f.label.as_str())
+                    .collect();
+                if patterns != want_patterns
+                    || summary.target_pattern_failures != Some(want_patterns.len() as u64)
+                {
+                    wrong.push(format!(
+                        "{}/{prefix}: summary target patterns {patterns:?} ({:?} counted), the tab's {want_patterns:?}",
+                        case.file_name().unwrap().to_string_lossy(),
+                        summary.target_pattern_failures
                     ));
                 }
             }

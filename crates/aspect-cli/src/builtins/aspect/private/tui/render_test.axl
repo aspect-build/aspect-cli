@@ -3653,6 +3653,18 @@ def _impl(ctx: TaskContext) -> int:
     _eq("the dropped builds' failures summed", (dropping["builds_dropped"], dropping["builds_dropped_summary"]["targets_failed_own"], failures.run_pair(dropping)), (2, 2, (3, 0)))
     _eq("the header's pair counts them", "3 failed" in _visible(render(dropping, 120, 24)).split("\n")[0], True)
 
+    # A target pattern that failed in a dropped build is no target, but a
+    # failure all the same: summed apart, still in the run's pair.
+    patterned = _screen(ctx, ["x"], building = True, task = "build", builds_kept = 1)
+    for i in range(2):
+        new_build(patterned, i * 1000)
+        if i == 0:
+            failure_records.collect_event(patterned, struct(kind = "pattern_expanded", id = struct(pattern = ["//lm:all"]), payload = struct(reason = "loading_failure", description = "no such package 'lm'"), payload_kind = "aborted", children = []))
+        fold_build(patterned, i * 1000 + 500)
+    patterned.update(building = False, ended = True)
+    summed = patterned["builds_dropped_summary"]
+    _eq("a dropped pattern summed apart", (summed["targets_failed_own"], summed["target_pattern_failures"], failures.run_pair(patterned)), (0, 1, (1, 0)))
+
     # An older build picked: the links row and the left pane, both click
     # targets, are its own (its results pages, its slowest), never the
     # newest's; no running actions of the newest's beside them.
