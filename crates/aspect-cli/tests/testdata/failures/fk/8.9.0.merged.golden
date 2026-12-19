@@ -45,3 +45,5 @@ exit 1
   │ progress 10%
   │ progress 100%
   │ real error
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"local spawn failed for Genrule","last_lines":[]}

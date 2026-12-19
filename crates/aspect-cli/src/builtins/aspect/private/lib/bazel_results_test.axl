@@ -2320,6 +2320,16 @@ def _test_report_carries_every_failure_uncapped(ctx):
     _eq("all failed tests present", len(report["failures"]["failed_tests"]), 3)
     _eq("failed target present", len(report["failures"]["failed_targets"]), 1)
 
+def _test_report_carries_build_failures(ctx):
+    """The console's failures (`last_build_failures`) go into the report as
+    they are, and are null where the task gives none."""
+    data = _make_multi_bucket_failure()
+    kept = {"target_failures": [{"cause": "analysis", "label": "//a:b"}], "blocked_targets": [], "other_errors": ["syntax error"], "bazel_failure": None}
+    got = build_report(data, "failed", command = "build", failures = kept)["failures"]
+    _eq("carried", [got[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")], [kept[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")])
+    got = build_report(data, "failed", command = "build")["failures"]
+    _eq("null without the Console feature", [got[k] for k in ("target_failures", "blocked_targets", "other_errors", "bazel_failure")], [None, None, None, None])
+
 def _test_report_keeps_repro_target_correlation(ctx):
     """`target` is stripped before rendering but is the only key correlating a
     command with the failure it reproduces."""
@@ -2687,6 +2697,7 @@ _UNIT_TESTS = [
     _test_report_is_json_encodable,
     _test_report_encodes_lint_comment_urls_without_mutating_data,
     _test_report_carries_every_failure_uncapped,
+    _test_report_carries_build_failures,
     _test_report_keeps_repro_target_correlation,
     _test_report_names_its_cache_derivations,
     _test_report_truncation_floors_at_zero,

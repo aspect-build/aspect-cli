@@ -466,6 +466,27 @@ rust_test(
     ],
 )
 
+# `aspect build` on Buildkite, against basil: the uploaded report lists the
+# console summary's failures, whatever the console's display.
+rust_test(
+    name = "report_failures_test",
+    size = "medium",
+    srcs = ["tests/report_failures.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/report_failures.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
+        "@crates//tempfile",
+    ],
+)
+
 # `aspect lint` and `aspect format` without a change set, against basil: a run
 # that needs one fails before the build and ends its Buildkite annotation with
 # the reason; `lint --strategy=hard` and `format --scope=all` build.

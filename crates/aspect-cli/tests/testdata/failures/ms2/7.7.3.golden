@@ -33,3 +33,11 @@ exit 1
 ✗ //ms2:e  Genrule · exit 3 · ms2/BUILD.bazel:5:8
   │ e broke
 ○ //ms2:c  blocked by //other:file.txt
+--- Report
+target_failures: {"cause":"missing_input","label":"//ms2:a","patterns":[],"location":"ms2/BUILD.bazel:1:8","message":"missing input file '//ms2:shared_missing.txt'","root_causes":["//ms2:shared_missing.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"//ms2:b","patterns":[],"location":"ms2/BUILD.bazel:2:8","message":"missing input file '//ms2:shared_missing.txt'","root_causes":["//ms2:shared_missing.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"//ms2:d","patterns":[],"location":"ms2/BUILD.bazel:4:8","message":"missing input file '//ms2:mine_missing.txt'","root_causes":["//ms2:mine_missing.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"//ms2:f","patterns":[],"location":"","message":"missing input file '//ms2:mine_missing.txt'","root_causes":["//ms2:mine_missing.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"analysis","label":"//other:file.txt","patterns":[],"location":"ms2/BUILD.bazel:3:8","message":"no such target '//other:file.txt': target 'file.txt' not declared in package 'other' defined by other/BUILD.bazel (did you mean here.txt?)","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//ms2:c","blocked_by":["//other:file.txt"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '//ms2:mine_missing.txt'","last_lines":[]}

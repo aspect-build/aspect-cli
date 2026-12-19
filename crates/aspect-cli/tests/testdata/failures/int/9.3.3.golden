@@ -3,3 +3,5 @@ exit 8
 interrupted · 1 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
 ■ Bazel was interrupted (exit 8)
+--- Report
+bazel_failure: {"exit_code":8,"finished":true,"exit_code_name":"INTERRUPTED","failure_code":"INTERRUPTED","message":"build interrupted","last_lines":["build interrupted","Build did NOT complete successfully"]}

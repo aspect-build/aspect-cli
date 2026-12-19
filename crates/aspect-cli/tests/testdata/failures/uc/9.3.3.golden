@@ -29,3 +29,15 @@ ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ○ //p2:d  blocked by //le:x
 ○ //p1:a  blocked by //le:x
 ! le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
+--- Report
+target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"p2/BUILD.bazel:1:8","message":"no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//mt:gone","patterns":[],"location":"p2/BUILD.bazel:3:8","message":"no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//le:y","patterns":[],"location":"p1/BUILD.bazel:2:8","message":"no such target '//le:y': target 'y' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//p2:e","blocked_by":["//mt:gone"]}
+blocked_targets: {"label":"//p2:a","blocked_by":["//le:x"]}
+blocked_targets: {"label":"//p1:b","blocked_by":["//le:y"]}
+blocked_targets: {"label":"//p1:c","blocked_by":["//mt:gone"]}
+blocked_targets: {"label":"//p2:d","blocked_by":["//le:x"]}
+blocked_targets: {"label":"//p1:a","blocked_by":["//le:x"]}
+other_errors: "le/BUILD.bazel:2:1: syntax error at 'newline': expected ,"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"GENERIC_LOADING_PHASE_FAILURE","message":"command succeeded, but there were loading phase errors","last_lines":[]}

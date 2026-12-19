@@ -16,3 +16,5 @@ exit 36
 ✗ //uni:привет  Genrule · exit 3 · uni/BUILD.bazel:2:8
   │ ошибка: всё сломалось ✗ 中文
 ✗ //uni:тест  TestRunner · exit -1 · subprocess start failed · uni/BUILD.bazel:4:8
+--- Report
+bazel_failure: {"exit_code":36,"finished":true,"exit_code_name":"LOCAL_ENVIRONMENTAL_ERROR","failure_code":"","message":"","last_lines":[]}

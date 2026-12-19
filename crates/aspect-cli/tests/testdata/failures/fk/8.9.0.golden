@@ -48,3 +48,5 @@ exit 1
   │ progress 10%
   │ progress 100%
   │ real error
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //fk:cr) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; printf '\\''progress 10%%\\rprogress 100%%\\nreal error\\n'\\'' >&2; exit 6'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

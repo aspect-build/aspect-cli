@@ -27,3 +27,5 @@ exit 1
   │ error: CCC alone
 ✗ //xn:b  Check · exit 3 · xn/BUILD.bazel:3:4
   │ error: BBB mismatch in b
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Check command (from chk rule target //xn:b) /bin/bash -c 'sleep 0.3; echo '\\''error: BBB mismatch in b'\\'' >&2; exit 3'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

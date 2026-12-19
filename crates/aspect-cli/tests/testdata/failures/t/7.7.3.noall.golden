@@ -20,3 +20,5 @@ exit 3
 ✗ //t:rpt  test · run 2 of 3 · failed 1 of 1 attempt
   │ rpt run failed
 ~ //t:flaky  test · failed 1 of 2 attempts · flaky, passed on a later attempt
+--- Report
+bazel_failure: {"exit_code":3,"finished":true,"exit_code_name":"TESTS_FAILED","failure_code":"","message":"","last_lines":[]}

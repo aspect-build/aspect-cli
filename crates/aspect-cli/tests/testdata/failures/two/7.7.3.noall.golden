@@ -59,3 +59,5 @@ exit 1
   │ second anon
 ✗ //two:three  Pack · exit 7 · two/BUILD.bazel:6:6
   │ pack broke: p.c:3
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //two:empty) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; exit 4'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}
