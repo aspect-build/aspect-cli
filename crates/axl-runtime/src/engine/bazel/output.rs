@@ -665,15 +665,14 @@ pub(crate) fn pace_to_user(config: &mut Config, user_flags: &[String], command: 
 /// The errors `observations` collected for the failure summary, as AXL
 /// reads them (`build.output_collected_errors()`): `{"blocks": [{"kind",
 /// "text", "body_len", "last_line"}], "not_built": [{"message", "body",
-/// "left_out"}],
-/// "not_kept": n, "froms_not_kept": n, "stdout": bool, "color": bool,
-/// "relay_cap": n | None}`, each block whose first line is an `ERROR:` (an
-/// `error`, or a `tail` that is Bazel's next message) with that line's
-/// `location`, `message`, `coloured`, `boilerplate` and `body` too
-/// ([`ErrorHeader`]), and each of Bazel's warnings that a top-level target
-/// will not be built that has lines of its own other than a placeholder
-/// cause ([`NotBuilt`]); None before the console has ended or without a
-/// `collect_errors()` stage.
+/// "left_out"}], "not_built_not_kept": n, "not_kept": n, "froms_not_kept":
+/// n, "stdout": bool, "color": bool, "relay_cap": n | None}`, each block
+/// whose first line is an `ERROR:` (an `error`, or a `tail` that is Bazel's
+/// next message) with that line's `location`, `message`, `coloured`,
+/// `boilerplate` and `body` too ([`ErrorHeader`]), and each of Bazel's
+/// warnings that a top-level target will not be built that has lines of its
+/// own other than a placeholder cause ([`NotBuilt`]); None before the
+/// console has ended or without a `collect_errors()` stage.
 ///
 /// [`ErrorHeader`]: bazel::console::processors::ErrorHeader
 /// [`NotBuilt`]: bazel::console::processors::NotBuilt
@@ -704,6 +703,7 @@ pub(crate) fn collected_errors(
     Some(serde_json::json!({
         "blocks": blocks,
         "not_built": not_built,
+        "not_built_not_kept": kept.not_built_not_kept,
         "not_kept": kept.not_kept,
         "froms_not_kept": kept.froms_not_kept,
         "stdout": observations.stdout_shared(),
@@ -2233,14 +2233,14 @@ b = r["blocks"][0]
         let got = crate::test::eval(
             r#"
 r = bazel.output._collected_errors("\x1b[35mWARNING: \x1b[0merrors encountered while analyzing target '//a:b', it will not be built.\nTarget //a:b is incompatible\n\n")
-(r["blocks"], r["not_built"])
+(r["blocks"], r["not_built"], r["not_built_not_kept"])
 "#,
         )
         .repr()
         .unwrap();
         assert_eq!(
             got,
-            r#"([], [{"message": "errors encountered while analyzing target '//a:b', it will not be built.", "body": ["Target //a:b is incompatible"], "left_out": 0}])"#
+            r#"([], [{"message": "errors encountered while analyzing target '//a:b', it will not be built.", "body": ["Target //a:b is incompatible"], "left_out": 0}], 0)"#
         );
     }
 

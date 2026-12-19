@@ -242,6 +242,44 @@ def _test_not_built(ctx):
     _eq("build aborted, only the console: no reason", lines(console), [failures.NO_REASON])
     _eq("build aborted, another target's: no reason", lines("", [failed, _event("build_finished", struct(), struct(failure_detail = struct(message = aborted.replace("//inc:x", "//inc:y") + "\n".join(chain))))]), [failures.NO_REASON])
 
+    def ended(message, console = ""):
+        finished = _event("build_finished", struct(), struct(failure_detail = struct(message = message)))
+        return dict(_ended(ctx, [failed, finished], console), bazel_exit = 1)
+
+    # One that says only that analysis or loading failed is no reason, as
+    # with `--keep_going`; Bazel's line saying it is still claimed.
+    for cause in ["Analysis failed", "Loading failed", "Cannot compute config conditions", "Analysis of target '//inc:x' failed", "Analysis of target '//inc:x' (config: 2d89340) failed"]:
+        state = ended(aborted + cause, _error(aborted + cause))
+        _eq("build aborted, placeholder %r: no reason" % cause, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
+        _eq("build aborted, placeholder %r: claimed" % cause, failure_ties.console_ties(state)["others"], [])
+    for label in ["//inc:it's", "//inc:with spaces"]:
+        prefix = "Analysis of target '%s' failed; build aborted: " % label
+        for cause, want in [
+            ("Analysis of target '%s' (config: 2d89340) failed" % label, ""),
+            ("Analysis of target '%s' failed" % label, ""),
+            ("Analysis of target '%s' (config: 2d89340) failed: why" % label, "Analysis of target '%s' (config: 2d89340) failed: why" % label),
+        ]:
+            finished = _event("build_finished", struct(), struct(failure_detail = struct(message = prefix + cause)))
+            _eq("placeholder of %r: %r" % (label, cause), failure_ties.aborted_reason(_ended(ctx, [finished], ""), label), want)
+
+    # Bazel's line is claimed as the collector kept it: past
+    # `MAX_BODY_LINES` lines, and without a line's trailing spaces.
+    for n in [198, 199, 200, 250]:
+        long = [reason[0], "Dependency chain:"] + ["    //inc:t%d (2d8934)" % i for i in range(n)] + [chain[-1]]
+        state = ended(aborted + "\n".join(long), _error(aborted + "\n".join(long)))
+        _eq("build aborted, %d lines: claimed" % len(long), failure_ties.console_ties(state)["others"], [])
+        _eq("build aborted, %d lines: its reason" % len(long), failures.report_failures(state)["target_failures"][0]["message"], "\n".join(long))
+    spaced = [reason[0] + "  ", "Dependency chain:  "] + chain[2:]
+    state = ended(aborted + "\n".join(spaced), _error(aborted + "\n".join([l.rstrip() for l in spaced])))
+    _eq("build aborted, trailing spaces: claimed", failure_ties.console_ties(state)["others"], [])
+    state = ended(aborted + "\n".join(chain), _error(aborted + "\n".join(chain[:3] + ["    //inc:other (2d8934)"] + chain[4:])))
+    _eq("build aborted, another chain: listed", [o["lines"][0] for o in failure_ties.console_ties(state)["others"]], [aborted + chain[0]])
+
+    # The warnings past their budget are counted at the summary's end.
+    state = dict(_ended(ctx, [failed], _warning(header) + said), bazel_exit = 1)
+    state["collected_errors"] = dict(state["collected_errors"], not_built_not_kept = 2)
+    _eq("not built, not kept: counted", [l for l in failures.failure_summary(state, "t-1", False) if "not kept" in l], ["(2 of Bazel's warnings that a target will not be built not kept)"])
+
     # With an error of its own, that is its reason, and the `build aborted`
     # line stays among Bazel's other errors.
     state = dict(_ended(ctx, [failed, finished], own + _redrawn(console)), bazel_exit = 1)

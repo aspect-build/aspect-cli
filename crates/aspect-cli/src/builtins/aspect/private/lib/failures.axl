@@ -847,9 +847,13 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     not_kept = _console_ties(state)["not_kept"]
     if not_kept:
         out.append(muted + _counts("(%d bytes of Bazel's error messages not kept)", not_kept) + reset)
-    froms_not_kept = (state.get("collected_errors") or {}).get("froms_not_kept", 0) or 0
+    collected = state.get("collected_errors") or {}
+    froms_not_kept = collected.get("froms_not_kept", 0) or 0
     if froms_not_kept:
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
+    not_built_not_kept = collected.get("not_built_not_kept", 0) or 0
+    if not_built_not_kept:
+        out.append(muted + _counts("(%d of Bazel's warnings that a target will not be built not kept)", not_built_not_kept) + reset)
     last = ([summary_counts(state, tty)] if hooked_events else []) + (["Bazel's raw log: " + log_path] if log_path and log_named else [])
     if last:
         out.append(" · ".join(last))

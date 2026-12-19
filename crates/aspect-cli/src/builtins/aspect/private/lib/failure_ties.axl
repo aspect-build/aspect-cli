@@ -36,6 +36,14 @@ _BAZEL = struct(
     # failed (`SkyframeErrorProcessor`); the lines it writes with it are the
     # cause it gives.
     not_built = "errors encountered while analyzing target '%s', it will not be built.",
+    # The causes Bazel gives that say only that analysis or loading failed,
+    # the errors that say why being its root causes' (`DependencyResolver`,
+    # `AspectFunction`); `analysis_of_failed` and `config_failed` too, after
+    # `Analysis of target '<label>`, whatever the label holds. The console
+    # collector's `NotBuilt::placeholder` reads them by the same rule.
+    placeholders = ["Analysis failed", "Loading failed", "Cannot compute config conditions"],
+    analysis_of_failed = "' failed",
+    config_failed = (") failed", "' (config: "),
     subject_in = "in ",
     subject_rule = " rule ",
     subject_toolchains = "While resolving toolchains for target ",
@@ -630,23 +638,67 @@ def _tie_targets(state: dict, headers: list, by: dict, not_built: dict, claimed:
     return targets
 
 def aborted_reason(state: dict, label: str) -> str:
-    """With `--nokeep_going`, the reason Bazel gives for aborting the build
-    at `label`'s analysis, which is about `label` alone (an explicitly
-    requested target that is incompatible with the target platform): what
-    `BuildFinished`'s `failure_detail` message says after `Analysis of
-    target '<label>' failed; build aborted: `; "" for none."""
+    """With `--nokeep_going`, what `BuildFinished`'s `failure_detail`
+    message says after `Analysis of target '<label>' failed; build aborted:
+    `: the cause Bazel gives for aborting the build at `label`'s analysis,
+    whatever that cause was (an explicitly requested target incompatible
+    with the target platform, a dependency's `Traceback`); "" for none, or
+    for one that says only that analysis failed (`_placeholder`), as a
+    `--keep_going` build's warning with only that is no reason. The
+    failure summary quotes it only for a failed target with no record of
+    its own that no root cause blocks."""
+    reason = _aborted_message(state, label)
+    return "" if _placeholder(reason) else reason
+
+def _aborted_message(state: dict, label: str) -> str:
+    """What `BuildFinished`'s `failure_detail` message says after `Analysis
+    of target '<label>' failed; build aborted: `; "" for none."""
     said = _BAZEL.analysis_aborted % label + ": "
     finished = (state.get("inv") or {}).get("build_finished")
     message = str(bes_get(bes_get(finished, "failure_detail"), "message", "") or "")
     return message[len(said):] if message.startswith(said) else ""
+
+def _placeholder(said: str) -> bool:
+    """Whether `said`, a cause Bazel gives, says only that analysis or
+    loading failed: one of `_BAZEL.placeholders`, or `Analysis of target
+    '<label>' failed` (Bazel 7) or `Analysis of target '<label>' (config:
+    <id>) failed` (8 and 9), whatever `<label>` holds."""
+    if said in _BAZEL.placeholders:
+        return True
+    start = _BAZEL.analysis_of.partition("%s")[0]
+    if "\n" in said or not said.startswith(start):
+        return False
+    rest = said[len(start):]
+    if rest.endswith(_BAZEL.analysis_of_failed):
+        return True
+    end, config = _BAZEL.config_failed
+    if not rest.endswith(end):
+        return False
+    _, found, id = rest[:-len(end)].rpartition(config)
+    return bool(found) and ")" not in id
+
+def _restates(header: dict, message: str) -> bool:
+    """Whether `header`, one of Bazel's `ERROR:` lines with the lines
+    written with it, says `message`'s first lines: all of them but those
+    the collector left out after its last (`MAX_BODY_LINES`), each line
+    without its trailing spaces."""
+    said = message.split("\n")
+    kept = [header["message"]] + header["body"]
+    if len(kept) > len(said):
+        return False
+    for k, line in enumerate(kept):
+        if line.rstrip() != said[k].rstrip():
+            return False
+    return True
 
 def _tie_not_built(state: dict, headers: list, by: dict, not_built: dict, label: str, out: dict, claimed: dict) -> None:
     """Tie to `label` (`out`, its tie) the reason Bazel gives for not
     building it, which no event of its own carries:
 
     - with `--nokeep_going`, where `BuildFinished` says it
-      (`aborted_reason`, which the entry quotes): the one line that says
-      exactly that message, with the lines Bazel wrote with it, is
+      (`aborted_reason`, which the entry quotes unless it is a
+      placeholder): the one line that says that message, with the lines
+      Bazel wrote with it as the collector kept them (`_restates`), is
       `claimed`, so it is not listed again;
     - with `--keep_going`, Bazel's warning `errors encountered while
       analyzing target '<label>', it will not be built.`, exactly, with
@@ -654,11 +706,11 @@ def _tie_not_built(state: dict, headers: list, by: dict, not_built: dict, label:
       gives the same; `keep_last`, as its last line is the one that says
       why (`<-- target platform … didn't satisfy constraint …`), and
       `left_out` the lines the collector left out before it."""
-    reason = aborted_reason(state, label)
+    reason = _aborted_message(state, label)
     if reason:
         aborted = _BAZEL.analysis_aborted % label
         whole = aborted + ": " + reason
-        k = _tie([k for k in by["prefix"].get(aborted, []) if "\n".join([headers[k]["message"]] + headers[k]["body"]) == whole])
+        k = _tie([k for k in by["prefix"].get(aborted, []) if _restates(headers[k], whole)])
         if k != None:
             claimed[k] = True
         return
