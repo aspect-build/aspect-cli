@@ -713,6 +713,18 @@ def _redactedcopy(ctx):
     collect_build_action_logs(ctx, event, "failed", dir + "/build", {}, built)
     ctx.std.io.stderr.write("BUILD=%s\n" % [read(e["src"]).splitlines()[-1] for e in built if e["name"].endswith("stdout.log")])
 
+    # Past the 1 MiB cap, in characters of two bytes, the secret across it.
+    ctx.std.fs.write(dir + "/big.out", "é" * 524285 + "ab" + token + "\n")
+    event = struct(
+        kind = "action_completed",
+        id = struct(label = "//b:big", primary_output = "bazel-out/bin/big"),
+        payload = struct(success = False, type = "Genrule", stdout = struct(file = "file://" + dir + "/big.out"), stderr = None),
+    )
+    built = []
+    collect_build_action_logs(ctx, event, "failed", dir + "/build", {}, built)
+    capped = [ctx.std.fs.read_to_string(e["src"]) for e in built if e["name"].endswith("stdout.log")][0]
+    ctx.std.io.stderr.write("CAPPED=%s %s\n" % (capped.split("\n")[-3][-6:], token[:4] in capped))
+
     ctx.std.fs.write(dir + "/junit.xml", "<failure message=\"" + token + "\"/>")
     staging = ctx.std.fs.mkdtemp(prefix = "staging-")
     sources = staged_sources(ctx, {"t/test.xml": {"src": dir + "/junit.xml", "cached": False}}, staging, False)
@@ -761,6 +773,8 @@ fn a_file_a_program_wrote_is_uploaded_redacted() {
         r#"SKIPPED=["t/run_1/test.xml"]"#,
         "is left out of the upload",
         r#"BUILD=["compiling with <REDACTED>"]"#,
+        // A log cut at its cap keeps no start of the secret it cut.
+        "CAPPED=ééééab False",
         // XML stays well formed.
         r#"JUNIT=["<failure message=\"(REDACTED)\"/>"]"#,
         r#"SNIPPET="error: <REDACTED>""#,

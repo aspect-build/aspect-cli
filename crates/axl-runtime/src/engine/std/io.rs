@@ -119,14 +119,23 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
 
     /// `text` redacted of the run's secrets as the CLI's own output is:
     /// each replaced by `<REDACTED>`, one a colour change splits found too.
-    /// The secrets are the values of its secret flags and of the variables
-    /// its command line was typed with.
+    /// The secrets are the values of the task's arguments declared
+    /// `secret = True` and of the variables a command typed in the TUI
+    /// expands. With `cut`, for text cut short at its end (a capped read),
+    /// what of a secret its last bytes could begin is dropped too, as no
+    /// redaction would find it.
     fn redact<'v>(
         this: values::Value,
         #[starlark(require = pos)] text: &str,
+        #[starlark(require = named, default = false)] cut: bool,
     ) -> anyhow::Result<String> {
         this.downcast_ref_err::<Stdio>().into_anyhow_result()?;
-        Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
+        let secrets = crate::out::secrets();
+        Ok(if cut {
+            crate::out::redact_cut(text, &secrets)
+        } else {
+            crate::out::redact_shown(text, &secrets).into_owned()
+        })
     }
 
     /// `text` with its URLs and the paths to files that exist linked as the

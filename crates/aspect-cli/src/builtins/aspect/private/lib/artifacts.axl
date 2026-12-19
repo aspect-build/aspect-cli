@@ -857,7 +857,7 @@ def dedup_path(path, seen):
 # Cap on action-stream bytes materialized into an uploaded build log. Bounds
 # the Starlark-heap copy: BES stderr can be inlined at 40+ MB (see
 # lib/bazel_results.axl), and even on-disk logs can be large. Overflow is
-# truncated, at the last whole line, with a trailing marker.
+# truncated with a trailing marker.
 _MAX_BUILD_LOG_BYTES = 1048576
 
 def _build_log_body(ctx, raw):
@@ -866,24 +866,25 @@ def _build_log_body(ctx, raw):
     `raw` is the BES `File.file` oneof value: a URI string (read the capped
     prefix off disk) or inlined `File.contents` bytes. Both are truncated to the
     cap before decoding — the byte slice keeps an oversized inline stream (BES
-    stderr hits 40+ MB) off the Starlark heap. Returns "" when neither yields
-    content: the stream was empty or absent.
+    stderr hits 40+ MB) off the Starlark heap. Whether it was cut is decided
+    by bytes (the file's size, the inline stream's length); a cut one is
+    redacted as cut (`ctx.std.io.redact(..., cut = True)`), as the cut could
+    split a secret that redaction would then miss. Returns "" when neither
+    yields content: the stream was empty or absent.
     """
     if type(raw) == "string":
         if not raw:
             return ""
-
-        # Read one past the cap so an exactly-cap-sized log isn't misflagged.
-        text = ctx.std.fs.try_read_to_string_capped(file_uri_to_path(ctx.std.env, raw), _MAX_BUILD_LOG_BYTES + 1)
+        path = file_uri_to_path(ctx.std.env, raw)
+        text = ctx.std.fs.try_read_to_string_capped(path, _MAX_BUILD_LOG_BYTES)
+        cut = ctx.std.fs.exists(path) and ctx.std.fs.metadata(path).size > _MAX_BUILD_LOG_BYTES
     elif raw != None:
-        text = str(raw[:_MAX_BUILD_LOG_BYTES + 1])  # slice bytes before decoding
+        cut = len(raw) > _MAX_BUILD_LOG_BYTES
+        text = str(raw[:_MAX_BUILD_LOG_BYTES])  # slice bytes before decoding
     else:
         return ""
-    if len(text) > _MAX_BUILD_LOG_BYTES:
-        # Whole lines only: the cut could split a secret, which redaction
-        # would then miss.
-        kept = text[:_MAX_BUILD_LOG_BYTES]
-        return kept[:kept.rfind("\n") + 1] + "[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
+    if cut:
+        return ctx.std.io.redact(text, cut = True) + "\n[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
     return text
 
 def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, build_entries):
@@ -1185,12 +1186,19 @@ def _artifact_upload_impl(ctx: FeatureContext):
             file_kind = "build_log_file",
         ))
 
+    # Channel scratch is reaped as the task ends, whether or not a build
+    # ends first: each build's end re-archives every entry the task
+    # collected, its earlier builds' staged files too.
+    scratch_reaped = [False]
+
     def _on_build_event(ctx, event):
+        if not scratch_reaped[0]:
+            scratch_reaped[0] = True
+            for channel in channels:
+                ctx.defer(channel.cleanup, ctx)
         for channel in channels:
             channel.collect(ctx, event)
             _flush(ctx, channel, final = False)
-
-    scratch_reaped = [False]
 
     def _on_build_end(ctx, exit_code):
         if not is_local:
@@ -1225,15 +1233,6 @@ def _artifact_upload_impl(ctx: FeatureContext):
                         ctx.std.fs.remove_file(src)
 
         _trace_summary(ctx, items, channels, skipped_files, profile["path"], execlog_path, bep_path, not is_local)
-
-        # Reap channel scratch unconditionally — even when check() skipped the
-        # upload, build events may have already staged log files — but as the
-        # task ends: each build's end re-archives every entry the task
-        # collected, its earlier builds' staged files too.
-        if not scratch_reaped[0]:
-            scratch_reaped[0] = True
-            for channel in channels:
-                ctx.defer(channel.cleanup, ctx)
 
     bazel_trait.build_event.append(_on_build_event)
     bazel_trait.build_end.append(_on_build_end)
