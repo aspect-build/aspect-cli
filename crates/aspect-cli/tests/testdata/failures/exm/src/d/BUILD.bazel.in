@@ -1,0 +1,3 @@
+genrule(name = "d", srcs = ["@ext//a:m"], outs = ["d.txt"], cmd = "cat $< > $@")
+
+genrule(name = "e", srcs = ["@ext//a:s"], outs = ["e.txt"], cmd = "cat $< > $@")

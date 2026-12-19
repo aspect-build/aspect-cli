@@ -1,0 +1,5 @@
+load(":defs.bzl", "cat")
+
+genrule(name = "m", srcs = ["nope.txt"], outs = ["x.txt"], cmd = "cat $< > $@", visibility = ["//visibility:public"])
+
+cat(name = "s", srcs = ["gone.txt"], visibility = ["//visibility:public"])

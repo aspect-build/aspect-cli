@@ -294,10 +294,10 @@ def _names_other_target(message: str, label: str) -> bool:
     anywhere before ` failed: ` (`Executing genrule //a:b [for tool]
     failed: …`): such a line is that target's, whatever it says after. A
     target is a word in a label's form, `//…` or `@…//…`; an npm package's
-    `@scope/pkg@1.2.3` is none. Bazel prints an external target by the
-    main repository's name for its repository where it has one
-    (`@ext//a:b`), and its record has the canonical form (`@@ext+//a:b`),
-    so that target's own line counts as another's and ties to nothing."""
+    `@scope/pkg@1.2.3` is none. An external target's own line names it as
+    its records do, in the canonical form (`@@ext+//a:b`): the header is
+    the action's description, which spells `%{label}` canonically (only
+    Bazel's progress area uses the main repository's names, `@ext//a:b`)."""
     return any([
         (w.startswith("//") or (w.startswith("@") and "//" in w)) and w != label
         for w in message.partition(_BAZEL.failed)[0].split(" ")
