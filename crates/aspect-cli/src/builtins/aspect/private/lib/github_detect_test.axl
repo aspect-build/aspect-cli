@@ -1802,18 +1802,56 @@ def _test_git_error_summary():
     )
     if "\x1b" in git_error_summary_for_test("remote: \x1b[31mred\x1b[0m"):
         fail("git error summary - an escape sequence passed through raw")
+    _eq(
+        "git error summary - a query token removed",
+        git_error_summary_for_test("fatal: unable to access 'https://h:1/o/r?token=s3cret/': refused"),
+        "fatal: unable to access 'https://h:1/o/r': refused",
+    )
+    _eq(
+        "git error summary - the remote URL, token in its path, written as origin",
+        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", ["https://h/s3cret/o/r"]),
+        "fatal: unable to access 'origin/': refused",
+    )
+    _eq(
+        "git error summary - the remote URL git printed without its userinfo, written as origin",
+        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", ["https://u:pw@h/s3cret/o/r"]),
+        "fatal: unable to access 'origin/': refused",
+    )
+    _eq(
+        "git error summary - an @ after the URL ends is kept",
+        git_error_summary_for_test("fatal: https://h: denied for admin@corp"),
+        "fatal: https://h: denied for admin@corp",
+    )
+    _eq(
+        "git error summary - several URLs",
+        git_error_summary_for_test("https://a:1@x/p and https://b:2@y/q"),
+        "https://x/p and https://y/q",
+    )
+    _eq("git error summary - trailing period dropped", git_error_summary_for_test("fatal: no.\n"), "fatal: no")
     _eq("git error summary - empty stderr", git_error_summary_for_test(""), "no output")
     _eq("git error summary - capped", len(git_error_summary_for_test("x" * 1000)), 300)
 
 def _test_fetch_error_in_reason(ctx):
     """When base resolution fails, the reason ends with the fetch's own error,
-    so a remote the job can't reach says why."""
+    so a remote the job can't reach says why, and a token in the remote URL
+    stays out of it."""
     repo, _ = _init_repo(ctx)
     _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + repo + "/no-such-remote"])
     diff_base, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
     _eq("fetch error - no base", diff_base, "")
     if "none succeeded (`git fetch` said: fatal:" not in reason:
         fail("fetch error - expected git's fatal message in the reason, got %r" % reason)
+    ctx.std.fs.remove_dir_all(repo)
+
+    # A token in the remote URL's query never reaches the reason. The remote
+    # refuses at once: nothing listens on 127.0.0.1:1.
+    repo, _ = _init_repo(ctx)
+    _git_ok(ctx, repo, ["remote", "add", "origin", "https://127.0.0.1:1/o/r?token=s3cret"])
+    _, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
+    if "s3cret" in reason:
+        fail("fetch error - the remote URL's token leaked into the reason: %r" % reason)
+    if "`git fetch` said: fatal: unable to access 'origin/'" not in reason:
+        fail("fetch error - expected the remote URL written as origin, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 
 def _test_resolve_merge_base_integration(ctx):
