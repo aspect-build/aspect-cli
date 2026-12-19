@@ -2166,7 +2166,8 @@ def _align_task_timing_for_pre(entries, total_duration = ""):
 
     Returns {rows ({aligned_name, aligned_description, aligned_duration}),
     header, separator, total_separator (between phase rows and Total; "" when no
-    total), total_line ("" when no total)}.
+    total), total_line ("" when no total)}. Cells pad on the text as shown,
+    then are HTML-escaped, as `_align_for_pre`'s are.
     """
     if not entries:
         return {
@@ -2224,9 +2225,9 @@ def _align_task_timing_for_pre(entries, total_duration = ""):
         else:
             prefix = ""
         rows.append({
-            "aligned_name": _pad_right(prefix + (e.get("name", "") or ""), name_w),
-            "aligned_description": _pad_right(e.get("description", "") or "", desc_w),
-            "aligned_duration": _pad_right(e.get("duration", "") or "", dur_w),
+            "aligned_name": html_escape(_pad_right(prefix + (e.get("name", "") or ""), name_w)),
+            "aligned_description": html_escape(_pad_right(e.get("description", "") or "", desc_w)),
+            "aligned_duration": html_escape(_pad_right(e.get("duration", "") or "", dur_w)),
         })
 
     total_line = ""
@@ -2237,7 +2238,7 @@ def _align_task_timing_for_pre(entries, total_duration = ""):
         total_line = " | ".join([
             _pad_right(inactive_prefix + total_label, name_w),
             _pad_right("", desc_w),
-            _pad_right(total_duration, dur_w),
+            html_escape(_pad_right(total_duration, dur_w)),
         ])
 
     return {
@@ -2253,8 +2254,9 @@ def _render_counter_pre(counter, name_col, name_display = None, count_col = "Cou
 
     Sorted by count desc then name asc; at most `limit` rows plus a "…N more"
     footer. Each row shows comma-formatted count + percent of total.
-    `name_display` is an optional name -> display fn. Returns "" when empty
-    (no wrapping <pre> tags).
+    `name_display` is an optional name -> display fn. Cells pad on the text
+    as shown, then are HTML-escaped, as `_align_for_pre`'s are. Returns ""
+    when empty (no wrapping <pre> tags).
     """
     if not counter:
         return ""
@@ -2293,7 +2295,7 @@ def _render_counter_pre(counter, name_col, name_display = None, count_col = "Cou
     sep = "-" * name_w + "-+-" + "-" * count_w + "-+-" + "-" * pct_w
     lines = [header, sep]
     for r in formatted:
-        lines.append(_pad_right(r["name"], name_w) + " | " + _pad_right(r["count"], count_w) + " | " + _pad_right(r["pct"], pct_w))
+        lines.append(html_escape(_pad_right(r["name"], name_w)) + " | " + _pad_right(r["count"], count_w) + " | " + _pad_right(r["pct"], pct_w))
     if more_count > 0:
         lines.append("…" + str(more_count) + " more (" + format_int_comma(more_tally) + " actions)")
     return "\n".join(lines)
@@ -2331,7 +2333,8 @@ def _in_code_span(text):
 def target_failure_rows(data):
     """The targets the console's failure summary lists that failed with no
     failed action or test of their own, as the status surfaces show them,
-    in its order: `[{key, label, kind, verb, message, pattern}]` from
+    in its order: `[{key, label, kind, verb, message, pattern,
+    pattern_count}]` from
     `data["console_failures"]` (`target_failures`), leaving out a label
     that has a failed action (`_failed_action_labels`), whose own row
     stands for it. `key` is the label as Bazel gives it (the first of a
@@ -2341,7 +2344,8 @@ def target_failure_rows(data):
     one pattern, how many more failed with it; and the BUILD line the
     console ties it to); `message` Bazel's text; `pattern` True for a
     target pattern that failed to load, which is not a target and is
-    counted apart (`_failed_pattern_count`). Empty while
+    counted apart (`_failed_pattern_count`), and `pattern_count` how many
+    patterns the entry holds (0 for a target). Empty while
     `data["console_failures"]` is None."""
     kinds = data["bazel"].get("target_kinds") or {}
     actions = {l: True for l in _failed_action_labels(data)}
@@ -2362,14 +2366,20 @@ def target_failure_rows(data):
             "verb": verb,
             "message": t["message"],
             "pattern": t["cause"] == "pattern",
+            "pattern_count": max(len(t["patterns"]), 1) if t["cause"] == "pattern" else 0,
         })
     return rows
 
 def _failed_pattern_count(data):
-    """The target patterns that failed to load (`target_failure_rows`
-    with `pattern`): listed with the failures, counted apart from the
+    """The target patterns that failed to load, each pattern once (an
+    entry can hold several): listed with the failures (a row an entry,
+    `target_failure_rows` with `pattern`), counted apart from the
     targets."""
-    return len([r for r in target_failure_rows(data) if r["pattern"]])
+    n = 0
+    for r in target_failure_rows(data):
+        if r["pattern"]:
+            n += r["pattern_count"]
+    return n
 
 # Lines of Bazel's other errors a status surface quotes, and their bytes.
 _OTHER_ERRORS_MAX_LINES = 30
@@ -3372,17 +3382,19 @@ def invocation_state_counts(data, status):
     # subject named by the preceding clauses. `passed_test_total` rather than the
     # TEST_PASSED bucket: that bucket excludes cached passes, which would read as
     # though the cached tests had not passed.
+    # The failed target patterns come last of the failures, so no
+    # empty-noun clause follows them.
     clauses = [
         (counts.get(_BUCKET_FAILED_TO_BUILD, 0), "target", "failed to build"),
-        (_failed_pattern_count(data), "target pattern", "failed to load"),
         (counts.get(_BUCKET_TEST_FAILED, 0), "test", "failed"),
         (counts.get(_BUCKET_TEST_TIMEOUT, 0), "", "timed out"),
         (counts.get(_BUCKET_TEST_FLAKY, 0), "", "flaky"),
+        (_failed_pattern_count(data), "target pattern", "failed to load"),
         (bz.get("passed_test_total", 0) or 0, "test", "passed"),
         (counts.get(_BUCKET_SUCCESSFUL_BUILD, 0), "target", "built"),
         (counts.get(_BUCKET_SKIPPED, 0), "", "skipped"),
     ]
-    clauses = clauses[:5] if status == "failed" else clauses[4:]
+    clauses = clauses[:5] if status == "failed" else clauses[3:4] + clauses[5:]
 
     parts = []
     for (n, noun, verb) in clauses:
