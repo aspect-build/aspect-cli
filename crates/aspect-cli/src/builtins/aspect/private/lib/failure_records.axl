@@ -243,16 +243,15 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     run and shard counts, each run and shard's last attempt, and the most
     runs and shards it has been seen to have, `spread`). A summary
     the build announced but did not get to (`aborted`, an interrupt) has no
-    counts. An Aborted event of a root cause is a target's
-    failure record (`kind` `target`), once per label, its `description`
-    Bazel's (decoded, `repaired`): a `configured_label` with a failing
-    reason, any `unconfigured_label` (`unconfigured`), a pattern with a
-    failing reason and a description. Its `detail` is what its own reason
-    says (`_FAILED_ABORTS`), else "": then the reasons of the targets
-    naming it decide, once they are in (`aborted_detail`). A target's own
-    Aborted event
-    makes none: Bazel gives it no description, and its root causes decide
-    whether it is an entry or blocked (`note_blocked`)."""
+    counts. An Aborted event of a root cause is a target's failure record
+    (`kind` `target`), once per label, its `description` Bazel's (decoded,
+    `repaired`): a `configured_label` with a failing reason, any
+    `unconfigured_label` (`unconfigured`), a pattern with a failing reason
+    and a description. Its `detail` is what its own reason says
+    (`_FAILED_ABORTS`), else "": then the reasons of the targets naming it
+    decide, once they are in (`aborted_detail`). A target's own Aborted
+    event makes none: Bazel gives it no description, and its root causes
+    decide whether it is an entry or blocked (`note_blocked`)."""
     if kind == "progress":
         counts = bep_progress(str(bes_get(payload, "stderr", "") or ""))
         if counts:
@@ -460,7 +459,10 @@ def aborted_detail(state: dict, label: str) -> str:
 def _analysis_roots(state: dict) -> dict:
     """The root causes (`root_causes`) of the targets whose first Aborted
     reason is `ANALYSIS_FAILURE` (`count_aborted`), each once. Cached
-    until the root causes or the Aborted targets change."""
+    until the root causes or the Aborted targets change: within a build
+    both only gain labels, so their sizes tell; a new build clears the cache
+    (`analysis_roots_cache`) with them, since sizes say nothing across
+    builds."""
     causes = state.get("root_causes") or {}
     aborted = state["counts"]["aborted"]
     key = (len(causes), len(aborted))
@@ -582,6 +584,7 @@ def new_state(read = None, bb_root: str | None = None, ansi = None, root: str = 
         output_dirs = {},
         root_causes = {},
         blocked_cache = None,
+        analysis_roots_cache = None,
         entries_cache = None,
         own_cache = None,
         ties_cache = None,
