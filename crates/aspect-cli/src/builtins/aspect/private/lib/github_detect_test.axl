@@ -1785,32 +1785,56 @@ def _test_buildkite_merge_ref_offline(ctx):
 def _test_fetch_failure_cause():
     """A failed fetch's stderr becomes one fixed cause, so nothing git printed,
     such as a token in the remote URL, reaches the reason."""
+    no_creds = "the remote refused the credentials, or none were available"
+    not_found = "the remote repository wasn't found, or isn't visible with these credentials"
+    fallback = "run it by hand to see git's error"
     cases = [
-        ("no branch", "fatal: couldn't find remote ref nico/qwen36\n", "the remote has no such branch"),
+        ("no branch", "fatal: couldn't find remote ref nico/qwen36\nfatal: the remote end hung up unexpectedly\n", "the remote has no such branch"),
+        ("no branch wins over a later auth error", "fatal: couldn't find remote ref x\nfatal: Authentication failed for 'https://h/o/r/'\n", "the remote has no such branch"),
         (
             "no SSH key",
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
-            "the remote refused the job's SSH key, or the job has none",
+            "the remote refused the SSH key, or none was available",
         ),
         (
-            "credentials refused, raw credential in a redirect message",
-            "fatal: unable to update url base from redirection:\n  asked for: http://u:S'EC@h/r/info/refs?service=git-upload-pack\n   redirect: http://h/login\nfatal: Authentication failed for 'http://h/r/'\n",
-            "the remote refused the job's credentials, or the job has none",
+            "unknown SSH host key",
+            "No ED25519 host key is known for [127.0.0.1]:22966 and you have requested strict checking.\nHost key verification failed.\nfatal: Could not read from remote repository.\n",
+            "this machine doesn't trust the remote's SSH host key",
         ),
         (
-            "no credentials",
-            "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n",
-            "the remote refused the job's credentials, or the job has none",
+            "changed SSH host key",
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n",
+            "this machine doesn't trust the remote's SSH host key",
         ),
-        ("HTTP 403", "fatal: unable to access 'https://h/o/r/': The requested URL returned error: 403\n", "the remote refused the job's credentials, or the job has none"),
-        ("not found", "remote: Repository not found.\nfatal: repository 'https://h/o/r/' not found\n", "the remote repository wasn't found, or the job can't see it"),
-        ("not a repo", "fatal: '/x/no-such-remote' does not appear to be a git repository\n", "the remote repository wasn't found, or the job can't see it"),
+        ("HTTP 401", "fatal: Authentication failed for 'http://127.0.0.1:8/r/'\n", no_creds),
+        ("no credentials", "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", no_creds),
+        ("HTTP 403", "fatal: unable to access 'https://h/o/r/': The requested URL returned error: 403\n", no_creds),
+        ("GitHub not found", "remote: Repository not found.\nfatal: repository 'https://h/o/r/' not found\n", not_found),
+        ("plain HTTP 404", "fatal: repository 'http://127.0.0.1:8/r/' not found\n", not_found),
+        ("not a repo", "fatal: '/x/no-such-remote' does not appear to be a git repository\n", not_found),
         ("DNS", "fatal: unable to access 'https://nohost/': Could not resolve host: nohost\n", "the remote's host name didn't resolve"),
-        ("refused", "fatal: unable to access 'https://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n", "the remote refused the connection"),
-        ("timeout", "ssh: connect to host h port 22: Operation timed out\n", "the connection to the remote timed out"),
-        ("TLS", "fatal: unable to access 'https://h/': SSL certificate problem: self-signed certificate\n", "TLS verification with the remote failed"),
-        ("unknown", "fatal: something new\n", "run the same `git fetch` in the job to see git's error"),
-        ("empty", "", "run the same `git fetch` in the job to see git's error"),
+        ("ssh DNS", "ssh: Could not resolve hostname nohost: nodename nor servname provided, or not known\n", "the remote's host name didn't resolve"),
+        ("refused", "fatal: unable to access 'https://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n", "couldn't connect to the remote"),
+        (
+            "curl connect timeout without the words timed out",
+            "fatal: unable to access 'https://10.255.255.1/r/': Failed to connect to 10.255.255.1 port 443 after 75001 ms: Couldn't connect to server\n",
+            "couldn't connect to the remote",
+        ),
+        (
+            "curl connect timeout that says so wins over failed to connect",
+            "fatal: unable to access 'https://h/r/': Failed to connect to h port 443: Connection timed out\n",
+            "the connection to the remote timed out",
+        ),
+        ("ssh timeout", "ssh: connect to host h port 22: Operation timed out\n", "the connection to the remote timed out"),
+        ("TLS certificate", "fatal: unable to access 'https://h/': SSL certificate problem: self-signed certificate\n", "the TLS connection to the remote failed"),
+        ("TLS reset", "fatal: unable to access 'https://127.0.0.1:8/r/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to 127.0.0.1:8\n", "the TLS connection to the remote failed"),
+        (
+            "redirect to a login page, raw credential in it",
+            "fatal: unable to update url base from redirection:\n  asked for: http://u:S'EC@h/r/info/refs?service=git-upload-pack\n   redirect: http://h/login\n",
+            fallback,
+        ),
+        ("HTTP 500", "fatal: unable to access 'http://127.0.0.1:8/r/': The requested URL returned error: 500\n", fallback),
+        ("empty", "", fallback),
     ]
     for label, stderr, want in cases:
         _eq("fetch failure cause - " + label, fetch_failure_cause_for_test(stderr), want)
@@ -1823,7 +1847,7 @@ def _test_fetch_error_in_reason(ctx):
     _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + repo + "/no-such-remote"])
     diff_base, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
     _eq("fetch error - no base", diff_base, "")
-    if not reason.endswith("none succeeded (`git fetch` failed: the remote repository wasn't found, or the job can't see it)"):
+    if not reason.endswith("none succeeded (`git fetch` failed: the remote repository wasn't found, or isn't visible with these credentials)"):
         fail("fetch error - expected the not-found cause, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 
@@ -1834,7 +1858,7 @@ def _test_fetch_error_in_reason(ctx):
     _, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
     if "s3cret" in reason:
         fail("fetch error - the remote URL's token leaked into the reason: %r" % reason)
-    if not reason.endswith("(`git fetch` failed: the remote refused the connection)"):
+    if not reason.endswith("(`git fetch` failed: couldn't connect to the remote)"):
         fail("fetch error - expected the refused cause, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 

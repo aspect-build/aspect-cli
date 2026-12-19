@@ -1403,15 +1403,18 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
         reason += " (`git fetch` failed: %s)" % _fetch_failure_cause(fetch.stderr)
     return "", reason
 
-# `(cause, git stderr fragments)`, first match wins: a branch the remote
-# lacks is checked before the auth failures that can follow it.
+# `(cause, git stderr fragments)`, matched in order, first match wins: a
+# branch the remote lacks before the errors that follow it, an untrusted
+# host key before a refused key, and a timeout before curl's "couldn't
+# connect", which it also prints for timeouts.
 _FETCH_FAILURE_CAUSES = [
     ("the remote has no such branch", ["couldn't find remote ref"]),
-    ("the remote refused the job's SSH key, or the job has none", [
-        "permission denied (publickey",
+    ("this machine doesn't trust the remote's SSH host key", [
         "host key verification failed",
+        "remote host identification has changed",
     ]),
-    ("the remote refused the job's credentials, or the job has none", [
+    ("the remote refused the SSH key, or none was available", ["permission denied (publickey"]),
+    ("the remote refused the credentials, or none were available", [
         "authentication failed",
         "could not read username",
         "could not read password",
@@ -1420,21 +1423,20 @@ _FETCH_FAILURE_CAUSES = [
         "returned error: 401",
         "returned error: 403",
     ]),
-    ("the remote repository wasn't found, or the job can't see it", [
+    ("the remote repository wasn't found, or isn't visible with these credentials", [
         "repository not found",
         "does not appear to be a git repository",
-        "returned error: 404",
+        "' not found",
     ]),
     ("the remote's host name didn't resolve", [
         "could not resolve host",
-        "could not resolve hostname",
         "name or service not known",
         "nodename nor servname provided",
         "temporary failure in name resolution",
     ]),
-    ("the remote refused the connection", ["connection refused", "couldn't connect to server", "failed to connect"]),
     ("the connection to the remote timed out", ["timed out"]),
-    ("TLS verification with the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
+    ("couldn't connect to the remote", ["connection refused", "couldn't connect to server", "failed to connect"]),
+    ("the TLS connection to the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
 ]
 
 def _fetch_failure_cause(stderr):
@@ -1450,7 +1452,7 @@ def _fetch_failure_cause(stderr):
         for fragment in fragments:
             if fragment in text:
                 return cause
-    return "run the same `git fetch` in the job to see git's error"
+    return "run it by hand to see git's error"
 
 def fetch_failure_cause_for_test(stderr):
     """Test seam for `_fetch_failure_cause`."""
