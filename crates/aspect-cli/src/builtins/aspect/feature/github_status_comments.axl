@@ -1523,7 +1523,7 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     tip_rows = _collect_tip_rows(ctx, entries)
     build_snippets, test_snippets = _split_snippet_rows(snippet_rows or [])
 
-    def _render(quotes, quotes_note, state):
+    def _render(quotes, quotes_note, block):
         body = ctx.template.jinja2(body_template, data = {
             "marker": marker,
             "entries": entries,
@@ -1548,8 +1548,8 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
         })
         if not body.endswith("\n"):
             body = body + "\n"
-        if state != None:
-            body = body + _serialize_state(state) + "\n"
+        if block != None:
+            body = body + _serialize_state(block) + "\n"
         return body
 
     body = _render(quote_rows, _format_overflow_note(quote_overflow, "quote from Bazel", "quotes from Bazel"), state)
