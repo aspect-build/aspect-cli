@@ -148,19 +148,6 @@ def _test_subject_lines(ctx):
     state = dict(_ended(ctx, [failed], ""), bazel_exit = 1)
     _eq("no record, no line: no reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
 
-def _test_own_root_says(ctx):
-    # A target Bazel names as its own root cause with no description: its
-    # package has an error, unless a line of its own says what failed.
-    own = _event("target_configured", struct(label = "//a:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:b"))], aborted = True)
-    unloaded = _event("unconfigured_label", struct(label = "//a:b"), struct(), aborted = True)
-    for console, want in [
-        ("", ["its package has an error"]),
-        (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
-        (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
-    ]:
-        state = _ended(ctx, [own, unloaded], console)
-        _eq("own root, %r" % console, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], want)
-
 def _own_root(label: str) -> list:
     """The events of a target Bazel names as its own root cause with no
     description: a dependency cycle's member, a target whose package
@@ -174,6 +161,18 @@ def _cycle(subject: str, keys: list) -> str:
     """Bazel's line of a dependency cycle under `subject`, its lines
     `keys` as given."""
     return _error("/ws/a/BUILD:2:8: in genrule rule %s: cycle in dependency graph:" % subject) + "".join([k + "\n" for k in keys])
+
+def _test_own_root_says(ctx):
+    # A target Bazel names as its own root cause with no description: its
+    # package has an error, unless a line of its own says what failed or a
+    # cycle names it (`_test_cycle_member`).
+    for console, want in [
+        ("", ["its package has an error"]),
+        (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
+        (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
+    ]:
+        state = _ended(ctx, _own_root("//a:b"), console)
+        _eq("own root, %r" % console, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], want)
 
 def _test_cycle_member(ctx):
     # A target in a dependency cycle Bazel reported under another target
