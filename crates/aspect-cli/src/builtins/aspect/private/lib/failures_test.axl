@@ -623,10 +623,10 @@ def _test_no_events(ctx):
 
 def _test_external_location(ctx):
     """A location in an external repository's BUILD file is relative to
-    the exec root, as Bazel names such a file, where the exec root
-    `workspace_config` names gives the output base exactly; a workspace
-    one relative to the workspace; any other as Bazel wrote it. Lines
-    giving one location still tie as one."""
+    the output base, where the exec root `workspace_config` names gives
+    it exactly; a workspace one relative to the workspace; any other as
+    Bazel wrote it. Lines giving one location still tie as one, and lines
+    from two files that show alike do not."""
     started = _event("build_started", struct(), struct(workspace_directory = "/ws"))
 
     def located(exec_root, place):
