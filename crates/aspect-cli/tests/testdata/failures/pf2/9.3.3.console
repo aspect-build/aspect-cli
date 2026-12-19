@@ -1,0 +1,14 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[31m[1mERROR: [0mTarget //pf2:x was referenced as a platform, but does not provide PlatformInfo
+[32mAnalyzing:[0m target //pf2:x (0 packages loaded)
+[1A[K[32mINFO: [0mElapsed time: 0.090s, Critical Path: 0.00s
+[32mAnalyzing:[0m target //pf2:x (0 packages loaded)
+[1A[K[32mINFO: [0m0 processes.
+[32mAnalyzing:[0m target //pf2:x (0 packages loaded)
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

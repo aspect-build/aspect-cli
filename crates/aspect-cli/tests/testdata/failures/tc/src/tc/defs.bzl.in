@@ -1,0 +1,7 @@
+def _impl(ctx):
+    tc = ctx.toolchains["//tc:tt"]
+    o = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(o, str(tc))
+    return [DefaultInfo(files = depset([o]))]
+
+needs_tc = rule(implementation = _impl, toolchains = ["//tc:tt"])

@@ -1,0 +1,37 @@
+exit 1
+── Failures (2) ──
+✗ //sel:s  analysis · sel/BUILD.bazel:2:8
+  │ configurable attribute "srcs" in //sel:s doesn't match this configuration. Would a default
+  │   condition help?
+  │ Conditions checked:
+  │  //sel:never
+  │ To see a condition's definition, run: bazel query --output=build <condition label>.
+  │ This instance of //sel:s has configuration identifier 2d89340. To inspect its configuration,
+  │   run: bazel config 2d89340.
+  │ … 1 more line
+  ○ blocked: //sel:top
+
+✗ //sel:m  analysis · sel/BUILD.bazel:3:8
+  │ configurable attribute "srcs" in //sel:m doesn't match this configuration: sel needs
+  │   --define=fx_never=1
+  │ This instance of //sel:m has configuration identifier 2d89340. To inspect its configuration,
+  │   run: bazel config 2d89340.
+  │ For more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.
+0 built, 2 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
+--- Failures tab
+✗ //sel:s  analysis · sel/BUILD.bazel:2:8
+  │ configurable attribute "srcs" in //sel:s doesn't match this configuration. Would a default condition help?
+  │ Conditions checked:
+  │  //sel:never
+  │ To see a condition's definition, run: bazel query --output=build <condition label>.
+  │ This instance of //sel:s has configuration identifier 2d89340. To inspect its configuration, run: bazel config 2d89…
+✗ //sel:m  analysis · sel/BUILD.bazel:3:8
+  │ configurable attribute "srcs" in //sel:m doesn't match this configuration: sel needs --define=fx_never=1
+  │ This instance of //sel:m has configuration identifier 2d89340. To inspect its configuration, run: bazel config 2d89…
+  │ For more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.
+○ //sel:top  blocked by :s
+--- Report
+target_failures: {"cause":"analysis","label":"//sel:s","patterns":[],"location":"sel/BUILD.bazel:2:8","message":"configurable attribute \"srcs\" in //sel:s doesn't match this configuration. Would a default condition help?\nConditions checked:\n //sel:never\nTo see a condition's definition, run: bazel query --output=build <condition label>.\nThis instance of //sel:s has configuration identifier 2d89340. To inspect its configuration, run: bazel config 2d89340.\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.","root_causes":["//sel:s"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//sel:m","patterns":[],"location":"sel/BUILD.bazel:3:8","message":"configurable attribute \"srcs\" in //sel:m doesn't match this configuration: sel needs --define=fx_never=1\nThis instance of //sel:m has configuration identifier 2d89340. To inspect its configuration, run: bazel config 2d89340.\nFor more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.","root_causes":["//sel:m"],"failure_code":""}
+blocked_targets: {"label":"//sel:top","blocked_by":["//sel:s"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

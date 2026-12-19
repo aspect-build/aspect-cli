@@ -2602,6 +2602,19 @@ def _impl(ctx: TaskContext) -> int:
     on_key(stepping, "[", 10)
     _eq("[ steps back", stepping["view"]["title"], "Other error from Bazel")
 
+    # A failed target with no record of its own: its view shows the lines
+    # of its own error the console ties to it, titled with their location;
+    # with none, that Bazel's events give no reason.
+    subject = "\x1b[31m\x1b[1mERROR: \x1b[0m/ws/tc/BUILD:3:9: While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:\n  //tc:tt\n"
+    for console, want in [
+        (subject, ("//tc:x · /ws/tc/BUILD:3:9", ["While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:", "  //tc:tt"])),
+        ("", ("//tc:x", ["(Bazel's events give no reason; its error is in the console)"])),
+    ]:
+        bare = _screen(ctx, ["x"], building = False, ended = True, ansi = ctx.std.re.compile(ANSI), collected_errors = {"blocks": [_headed({"kind": "error", "text": console})] if console else [], "not_kept": 0, "stdout": False, "color": True})
+        bare["counts"]["failures"].append("//tc:x")
+        on_key(bare, "]", 10)
+        _eq("no record, %r: its view" % console[:12], (bare["view"]["title"], bare["view"]["lines"]), want)
+
     # Bazel's events carry UTF-8 as Latin-1: decoded back; other text kept.
     _eq("decoded", repaired("//ar2:usesl\u00d0\u00b5"), "//ar2:usesl\u0435")
     _eq("ASCII as it is", repaired("//a:b"), "//a:b")

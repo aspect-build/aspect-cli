@@ -1,0 +1,27 @@
+exit 1
+── Failures (1) ──
+✗ //nka2:bad  analysis · nka2/BUILD.bazel:2:7
+  │ in refuse rule //nka2:bad: 
+  │ Traceback (most recent call last):
+  │         File "nka2/defs.bzl", line 2, column 9, in _impl
+  │                 fail("refuse refuses " + ctx.label.name)
+  │ Error in fail: refuse refuses bad
+  ○ blocked: //nka2:top
+
+── Other errors from Bazel ──
+ERROR: Analysis of target '//nka2:top' failed; build aborted: Analysis failed
+0 built, 1 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
+--- Failures tab
+✗ //nka2:bad  analysis · nka2/BUILD.bazel:2:7
+  │ in refuse rule //nka2:bad:
+  │ Traceback (most recent call last):
+  │         File "nka2/defs.bzl", line 2, column 9, in _impl
+  │                 fail("refuse refuses " + ctx.label.name)
+  │ Error in fail: refuse refuses bad
+○ //nka2:top  blocked by :bad
+! Analysis of target '//nka2:top' failed; build aborted: Analysis failed
+--- Report
+target_failures: {"cause":"analysis","label":"//nka2:bad","patterns":[],"location":"nka2/BUILD.bazel:2:7","message":"in refuse rule //nka2:bad: \nTraceback (most recent call last):\n\tFile \"nka2/defs.bzl\", line 2, column 9, in _impl\n\t\tfail(\"refuse refuses \" + ctx.label.name)\nError in fail: refuse refuses bad","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//nka2:top","blocked_by":["//nka2:bad"]}
+other_errors: "Analysis of target '//nka2:top' failed; build aborted: Analysis failed"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"PARSING_FAILURE","failure_code":"CONFIGURED_VALUE_CREATION_FAILED","message":"Analysis of target '//nka2:top' failed; build aborted: in refuse rule //nka2:bad: \nTraceback (most recent call last):\n\tFile \"${WORKSPACE}/nka2/defs.bzl\", line 2, column 9, in _impl\n\t\tfail(\"refuse refuses \" + ctx.label.name)\nError in fail: refuse refuses bad","last_lines":[]}

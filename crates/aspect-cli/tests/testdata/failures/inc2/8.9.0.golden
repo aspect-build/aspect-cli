@@ -1,0 +1,11 @@
+exit 1
+── Failures (1) ──
+✗ //inc2:boom  Genrule · exit 1 · inc2/BUILD.bazel:5:8
+  │ boom broke
+  log ${OUTPUT_BASE}/execroot/_main/bazel-out/_tmp/actions/stderr-2
+0 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
+--- Failures tab
+✗ //inc2:boom  Genrule · exit 1 · inc2/BUILD.bazel:5:8
+  │ boom broke
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //inc2:boom) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''boom broke'\\'' >&2; exit 1'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

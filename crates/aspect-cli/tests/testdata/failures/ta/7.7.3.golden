@@ -1,0 +1,31 @@
+exit 1
+── Failures (2) ──
+✗ //ta:refuses  analysis · ta/BUILD.bazel:3:12
+  │ in script_test rule //ta:refuses: 
+  │ Traceback (most recent call last):
+  │         File "ta/defs.bzl", line 3, column 13, in _script_test
+  │                 fail("script_test refuses " + ctx.label.name)
+  │ Error in fail: script_test refuses refuses
+
+✗ //ta/none:x  analysis · ta/BUILD.bazel:4:12
+  │ no such package 'ta/none': BUILD file not found in any of the following directories. Add a
+  │   BUILD file to a directory to mark it as a package.
+  │  - ta/none
+  ○ blocked: //ta:nodata
+1 built, 2 failed, 1 blocked · 1 test passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
+--- Failures tab
+✗ //ta:refuses  analysis · ta/BUILD.bazel:3:12
+  │ in script_test rule //ta:refuses:
+  │ Traceback (most recent call last):
+  │         File "ta/defs.bzl", line 3, column 13, in _script_test
+  │                 fail("script_test refuses " + ctx.label.name)
+  │ Error in fail: script_test refuses refuses
+✗ //ta/none:x  analysis · ta/BUILD.bazel:4:12
+  │ no such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a director…
+  │  - ta/none
+○ //ta:nodata  blocked by //ta/none:x
+--- Report
+target_failures: {"cause":"analysis","label":"//ta:refuses","patterns":[],"location":"ta/BUILD.bazel:3:12","message":"in script_test rule //ta:refuses: \nTraceback (most recent call last):\n\tFile \"ta/defs.bzl\", line 3, column 13, in _script_test\n\t\tfail(\"script_test refuses \" + ctx.label.name)\nError in fail: script_test refuses refuses","root_causes":["//ta:refuses"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//ta/none:x","patterns":[],"location":"ta/BUILD.bazel:4:12","message":"no such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - ta/none","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//ta:nodata","blocked_by":["//ta/none:x"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"","message":"","last_lines":[]}

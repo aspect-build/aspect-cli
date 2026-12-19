@@ -1,11 +1,12 @@
-"""What of Bazel's console ties exactly to a failure record
-(`console_ties`): an action's relayed output, a target's location, and
-Bazel's other errors."""
+"""What of Bazel's console ties exactly to a failure record or a failed
+target (`console_ties`): an action's relayed output, a target's location
+and own error, and Bazel's other errors."""
 
 load("./bazel_results.axl", "bes_get")
 load("./failure_records.axl", "failure_records")
 
 _action_logs = failure_records.action_logs
+_blocked_targets = failure_records.blocked_targets
 _build_outcome = failure_records.build_outcome
 _own_labels = failure_records.own_labels
 _referrers = failure_records.referrers
@@ -29,6 +30,10 @@ _BAZEL = struct(
     not_created = "output '%s' was not created",
     package_errors = "package contains errors: ",
     analysis_of = "Analysis of target '%s' ",
+    analysis_aborted = "Analysis of target '%s' failed; build aborted",
+    subject_in = "in ",
+    subject_rule = " rule ",
+    subject_toolchains = "While resolving toolchains for target ",
     too_big = " exceeds maximum size of ",
     skipping_bytes = " bytes; skipping",
     skipping = "Skipping '%s': %s",
@@ -303,6 +308,22 @@ def _names_other_target(message: str, label: str) -> bool:
         for w in message.partition(_BAZEL.failed)[0].split(" ")
     ])
 
+def _subject(message: str) -> tuple:
+    """`(label, rest)` of a line of Bazel's about one target, which it
+    names as its subject before the first `: `: a rule's error, `in
+    <rule class> rule <label>: <rest>` (`in <attribute> attribute of …`
+    too), or `While resolving toolchains for target <label> (<config>):
+    <rest>`; `("", "")` for any other line."""
+    head, sep, rest = message.partition(": ")
+    label = ""
+    if head.startswith(_BAZEL.subject_in) and _BAZEL.subject_rule in head:
+        label = head.rpartition(_BAZEL.subject_rule)[2]
+    elif head.startswith(_BAZEL.subject_toolchains) and head.endswith(")"):
+        label = head[len(_BAZEL.subject_toolchains):].rpartition(" (")[0]
+    if not sep or not (label.startswith("//") or (label.startswith("@") and "//" in label)):
+        return ("", "")
+    return (label, rest)
+
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""
     words = text.split(" ")
@@ -383,9 +404,10 @@ def _index_headers(headers: list) -> dict:
     by the status after `failed: (`, the target a `rule target`/`(from
     target` names, the whole message, the plain line, the reason after
     ` failed: `, the label before it (`_failed_label`), the target an `and
-    referenced by` names, the text before the first `: `, and the output a
-    `declared output` names."""
-    by = {"status": {}, "target": {}, "message": {}, "plain": {}, "reason": {}, "failed": {}, "referrer": {}, "prefix": {}, "declared": {}}
+    referenced by` names, the text before the first `: `, the target a
+    line names as its subject (`_subject`), and the output a `declared
+    output` names."""
+    by = {"status": {}, "target": {}, "message": {}, "plain": {}, "reason": {}, "failed": {}, "referrer": {}, "prefix": {}, "subject": {}, "declared": {}}
     for k, h in enumerate(headers):
         message = h["message"]
         what, failed, reason = message.partition(_BAZEL.failed)
@@ -405,6 +427,9 @@ def _index_headers(headers: list) -> dict:
         if message.endswith("'") and _BAZEL.referenced_by in message:
             by["referrer"].setdefault(message.rpartition(_BAZEL.referenced_by)[2][:-1], []).append(k)
         by["prefix"].setdefault(message.partition(": ")[0], []).append(k)
+        subject = _subject(message)[0]
+        if subject:
+            by["subject"].setdefault(subject, []).append(k)
         if message.startswith(_BAZEL.declared_output) and _BAZEL.not_created_by_genrule in message:
             by["declared"].setdefault(message[len(_BAZEL.declared_output):].partition(_BAZEL.not_created_by_genrule)[0], []).append(k)
     return by
@@ -509,6 +534,11 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       claimed);
     - a target named by its own error (`<label>: …`, an attribute error):
       those lines, quoted, and their location when they all give one;
+    - a target a line names as its subject (`_subject`: `in genrule rule
+      <label>: cycle in dependency graph:`, `While resolving toolchains for
+      target <label> (<config>): …`): those lines with the lines Bazel
+      wrote with them, quoted, but for one saying the description's first
+      line again, and their location when they all give one;
     - a target that failed with no action of its own: the one line ending
       `<label> failed: <message>`, else the one ending `failed:
       <message>` that names no other target (a line naming another target
@@ -521,7 +551,10 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       every target naming it gives (a target referenced from two BUILD
       lines has none, since neither line is uniquely its own).
 
-    Each line tied, and each saying what a tie quotes, is `claimed`."""
+    A failed target with no record (`failure_entries`' entry of a target
+    no event says more of) is tied by its own and its subject's lines
+    alone. Each line tied, and each saying what a tie quotes, is
+    `claimed`."""
     targets = {}
     fails = state["fails"]
     referrers = _referrers(state)
@@ -542,12 +575,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
             k = _tie([k for k in found if headers[k]["location"]])
             if k != None:
                 out["location"] = headers[k]["location"]
-        own = by["prefix"].get(label, [])
-        for k in own:
-            claimed[k] = True
-            if headers[k]["message"] not in out["lines"]:
-                out["lines"].append(headers[k]["message"])
-        out["location"] = out["location"] or _common(headers, own)
+        _tie_own(headers, by, label, first, out, claimed)
         if rec["detail"] == "target" and first:
             k = _tie([k for k in by["failed"].get(label, []) if headers[k]["message"].endswith(_BAZEL.failed + first)])
             if k == None:
@@ -569,7 +597,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
             k = _tie(found)
             if k != None:
                 referenced.append(k)
-        if referenced and not out["location"] and not first and not own:
+        if referenced and not out["location"] and not first and not out["lines"]:
             out["location"] = _common(headers, referenced + elsewhere)
             for k in referenced:
                 line = headers[k]["message"].rpartition(_BAZEL.referenced_by)[0]
@@ -579,7 +607,36 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
             for k in by["message"].get(line, []):
                 claimed[k] = True
         targets[label] = out
+    own = _own_labels(state)
+    blocked = _blocked_targets(state)
+    for label in state["counts"]["failures"]:
+        if label not in own and label not in blocked and label not in targets:
+            out = {"location": "", "lines": []}
+            _tie_own(headers, by, label, "", out, claimed)
+            targets[label] = out
     return targets
+
+def _tie_own(headers: list, by: dict, label: str, first: str, out: dict, claimed: dict) -> None:
+    """Tie to `label` (`out`, its tie) the lines that are its own error: a
+    `<label>: …` line, quoted, and a line naming it as its subject
+    (`_subject`), quoted with the lines Bazel wrote with it, but for one
+    that says its description's first line (`first`) again; their location
+    where `out` has none and they all give one. Each is `claimed`."""
+    own = by["prefix"].get(label, [])
+    for k in own:
+        if headers[k]["message"] not in out["lines"]:
+            out["lines"].append(headers[k]["message"])
+    subject = by["subject"].get(label, [])
+    for k in subject:
+        h = headers[k]
+        if first and first in (h["message"], _subject(h["message"])[1]):
+            continue
+        for line in [h["message"]] + h["body"]:
+            if line not in out["lines"]:
+                out["lines"].append(line)
+    for k in own + subject:
+        claimed[k] = True
+    out["location"] = out["location"] or _common(headers, own + subject)
 
 def _package_of(label: str) -> str:
     """The package of `label` as Bazel's `package contains errors: <pkg>: `
@@ -590,7 +647,8 @@ def _package_of(label: str) -> str:
 def _claim_restated(state: dict, targets: dict, headers: list, claimed: dict) -> None:
     """Claim Bazel's `package contains errors: <pkg>: <text>` where an entry
     of that package quotes `<text>` (`targets`, the targets' ties), or, with
-    no text, where one says its package has an error."""
+    no text, where a target of that package is its own root cause with no
+    description."""
     fails = state["fails"]
     causes = state.get("root_causes") or {}
     quoted = {}
@@ -615,9 +673,13 @@ def _claim_restated(state: dict, targets: dict, headers: list, claimed: dict) ->
 def _claim_named_failures(state: dict, headers: list, by: dict, claimed: dict) -> None:
     """Claim each line naming a listed target as what failed: `Executing
     genrule //an:missing failed: 1 input file(s) do not exist`, `Analysis
-    of target '//vis:vis' (config: 2d89340) failed`."""
+    of target '//vis:vis' (config: 2d89340) failed`, and, with
+    `--nokeep_going`, `Analysis of target '//nka:bad' failed; build
+    aborted`."""
     for label in _own_labels(state).keys():
         for k in by["failed"].get(label, []):
+            claimed[k] = True
+        for k in by["message"].get(_BAZEL.analysis_aborted % label, []):
             claimed[k] = True
         for k, h in enumerate(headers):
             if h["message"].startswith(_BAZEL.analysis_of % label) and h["message"].endswith(" failed"):

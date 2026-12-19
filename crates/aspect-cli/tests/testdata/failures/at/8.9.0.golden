@@ -4,7 +4,6 @@ exit 1
   │ its package has an error
 
 ✗ //at:t  loading · at/BUILD.bazel:1:8
-  │ its package has an error
   │ //at:t: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got
   │   "notalist.txt" (string)
   │ //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
@@ -13,7 +12,6 @@ exit 1
 ✗ //at:ok  loading
   │ its package has an error
 ✗ //at:t  loading · at/BUILD.bazel:1:8
-  │ its package has an error
   │ //at:t: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got "notalist.txt" (string)
   │ //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
 --- Report

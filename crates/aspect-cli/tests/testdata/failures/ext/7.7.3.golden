@@ -1,7 +1,6 @@
 exit 1
 ── Failures (3) ──
 ✗ @@ext~//q:x  loading · ${OUTPUT_BASE}/external/ext~/q/BUILD.bazel:1:8
-  │ its package has an error
   │ @@ext~//q:x: no such attribute 'bogus' in 'genrule' rule
   ○ blocked: //d:d
 
@@ -29,7 +28,6 @@ ERROR: Traceback (most recent call last):
 0 built, 3 failed, 3 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ @@ext~//q:x  loading · ${OUTPUT_BASE}/external/ext~/q/BUILD.bazel:1:8
-  │ its package has an error
   │ @@ext~//q:x: no such attribute 'bogus' in 'genrule' rule
 ✗ @@ext~//s:z  loading · d/BUILD.bazel:3:8
   │ no such target '@@ext~//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext~/s/BUIL…

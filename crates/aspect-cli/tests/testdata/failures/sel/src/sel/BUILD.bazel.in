@@ -1,0 +1,4 @@
+config_setting(name = "never", define_values = {"fx_never": "1"})
+genrule(name = "s", srcs = select({":never": ["a.txt"]}), outs = ["s.txt"], cmd = "true")
+genrule(name = "m", srcs = select({":never": ["a.txt"]}, no_match_error = "sel needs --define=fx_never=1"), outs = ["m.txt"], cmd = "true")
+genrule(name = "top", srcs = [":s"], outs = ["top.txt"], cmd = "true")

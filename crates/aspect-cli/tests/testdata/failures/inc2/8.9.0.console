@@ -1,0 +1,28 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mAnalyzed 3 targets (0 packages loaded, 0 targets configured).
+[32m[1 / 2][0m Executing genrule //inc2:boom; 0s darwin-sandbox
+[1A[K[31m[1mERROR: [0m${WORKSPACE}/inc2/BUILD.bazel:5:8: Executing genrule //inc2:boom failed: (Exit 1): bash failed: error executing Genrule command (from target //inc2:boom) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\''boom broke'\'' >&2; exit 1'
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+boom broke
+[32m[1 / 2][0m Executing genrule //inc2:boom; 0s darwin-sandbox
+[1A[K[32mINFO: [0mBuild succeeded for only 2 of 3 top-level targets
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0mFound 3 targets...
+[32m[2 / 2][0m no actions running
+[1A[KUse --verbose_failures to see the command lines of failed build steps.
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0mElapsed time: 0.095s, Critical Path: 0.03s
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0m2 processes: 2 internal.
+[32m[2 / 2][0m no actions running
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m
