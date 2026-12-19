@@ -1822,6 +1822,16 @@ def _test_git_error_summary():
         "https://h/... and https://h/...",
     )
     _eq(
+        "git error summary - an unencoded / in the userinfo: no host shown",
+        git_error_summary_for_test("fatal: unable to access 'http://u:ab/s3cret@h:1/r/': URL rejected and http://ab/s3cret@h/r"),
+        "fatal: unable to access 'http://...': URL rejected and http://...",
+    )
+    _eq(
+        "git error summary - an IPv6 host kept",
+        git_error_summary_for_test("unable to access 'http://u:s3cret@[::1]:8/o/r/'"),
+        "unable to access 'http://[::1]:8/...'",
+    )
+    _eq(
         "git error summary - a host alone kept as is",
         git_error_summary_for_test("unable to look up https://h"),
         "unable to look up https://h",

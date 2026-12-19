@@ -1429,17 +1429,24 @@ def _url_hosts_only(text):
     `/...` in place of any path, query or fragment it had.
 
     A remote URL can carry a token in its userinfo, path, query or fragment,
-    and git prints it in several forms: without the userinfo, with the path
-    decoded and its slashes trimmed (credential prompts under
-    `credential.useHttpPath`), or as configured under `GIT_TRACE`. Keeping
-    only the host covers every form without matching any of them. A URL
-    ends at whitespace, a quote or `>`; its authority ends at the first `/`
-    and its host follows the last `@` in it, and stops at `?` or `#`."""
+    and git prints it in several forms: with or without the userinfo, with
+    its slashes trimmed (credential prompts under `credential.useHttpPath`),
+    or as configured (under `GIT_TRACE`, or when git can't parse it).
+    Keeping only the host covers every form without matching any of them.
+
+    A URL ends at whitespace, a quote or `>`; its authority ends at the
+    first `/`, and its host follows the last `@` in it and stops at `?` or
+    `#`. When an `@` also follows the authority, a credential may hold an
+    unencoded `/`, which ends the authority early, so the host can't be told
+    apart and the URL is cut to `scheme://...`."""
     parts = text.split("://")
     for i in range(1, len(parts)):
         part = parts[i]
         url_end = _first_of(part, _URL_ENDS, len(part))
         authority = part[:_first_of(part[:url_end], ["/"], url_end)]
+        if part.find("@", len(authority), url_end) >= 0:
+            parts[i] = "..." + part[url_end:]
+            continue
         host = authority[authority.rfind("@") + 1:]
         host_end = _first_of(host, ["?", "#"], len(host))
         dropped = url_end > len(authority) or host_end < len(host)
