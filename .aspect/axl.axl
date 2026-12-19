@@ -10,7 +10,7 @@ load(
     "version_gte",
     "version_tuple",
 )
-load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_summary_table = "testonly_summary_table")
+load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_add_target_output = "testonly_add_target_output", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_spawn_deliverable = "testonly_spawn_deliverable", delivery_summary_table = "testonly_summary_table")
 load("@aspect//delivery_state.axl", "delivery_api", "delivery_state", "deliveryd")
 load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute_warning", "result_cell_text", "results_subset", "terminal_post_withheld_error")
 load(
@@ -1972,6 +1972,60 @@ def test_delivery_metadata(ctx: TaskContext, tc: int, temp_dir: str) -> int:
     shared = delivery_delivered_dict(delivery_state.Delivery(label = "//other", build_url = "u", commit_sha = "c", at = "2026-11-01T00:00:00Z"))
     tc = test_case(tc, shared == {"label": "//other", "build_url": "u", "commit_sha": "c", "at": "2026-11-01T00:00:00Z"}, "delivered: names the delivering target (got %r)" % shared)
     tc = test_case(tc, delivery_delivered_dict(delivery_state.Delivery())["label"] == None, "delivered: an unknown label is None")
+    return tc
+
+def test_delivery_target_output(ctx: TaskContext, tc: int, temp_dir: str) -> int:
+    """A live deliverable's output lands in one log (none without
+    `keep_output`) and a parallel one's in a file per stream, and the
+    non-empty ones become entries of the output artifact, named apart even
+    when two labels sanitize alike. The live log's order across streams
+    depends on the host's stdout and stderr, so only each stream's own is
+    checked."""
+    script = "echo err-1 >&2; echo out-1; printf tail"
+    ep = struct(command = lambda env: ctx.std.process.command("sh").args(["-c", script]))
+
+    out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
+    entry = delivery_spawn_deliverable(ctx, False, True, True, out_dir, 1, "//a:b", ep, False, "sha")
+    entry[4].wait()
+    log = ctx.std.fs.read_to_string(entry[5])
+    tc = test_case(tc, entry[6] == None, "target output (live): one log, no stderr file")
+    tc = test_case(
+        tc,
+        log.count("err-1\n") == 1 and log.replace("err-1\n", "") == "out-1\ntail",
+        "target output (live): one log of both streams (got %r)" % log,
+    )
+
+    entry = delivery_spawn_deliverable(ctx, False, True, False, out_dir, 2, "//a:b", ep, False, "sha")
+    entry[4].wait()
+    tc = test_case(tc, entry[5] == None and entry[6] == None, "target output (live, not kept): no log")
+    tc = test_case(tc, len(ctx.std.fs.read_dir(out_dir)) == 1, "target output (live, not kept): nothing written")
+
+    out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
+    entry = delivery_spawn_deliverable(ctx, False, False, True, out_dir, 1, "//a:b", ep, False, "sha")
+    entry[4].wait()
+    stdout = ctx.std.fs.read_to_string(entry[5])
+    stderr = ctx.std.fs.read_to_string(entry[6])
+    tc = test_case(tc, stdout == "out-1\ntail", "target output (parallel): stdout file (got %r)" % stdout)
+    tc = test_case(tc, stderr == "err-1\n", "target output (parallel): stderr file (got %r)" % stderr)
+
+    out_dir = ctx.std.fs.mkdtemp(prefix = "delivery-output-", parent = temp_dir)
+    for name, content in [("1.log", "w"), ("2.stdout", "x"), ("2.stderr", ""), ("3.stdout", "y"), ("3.stderr", "z"), ("5.stdout", ""), ("5.stderr", "")]:
+        ctx.std.fs.write(out_dir + "/" + name, content)
+    entries = []
+    seen = {}
+    delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/1.log", None)
+    delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/2.stdout", out_dir + "/2.stderr")
+    delivery_add_target_output(ctx, entries, seen, "//a:b", out_dir + "/5.stdout", out_dir + "/5.stderr")
+    delivery_add_target_output(ctx, entries, seen, "//a/b", out_dir + "/3.stdout", out_dir + "/3.stderr")
+    delivery_add_target_output(ctx, entries, seen, "//gone", out_dir + "/4.stdout", out_dir + "/4.stderr")
+    got = [(e["src"].rsplit("/", 1)[-1], e["dest"], e["label"], e["name"]) for e in entries]
+    want = [
+        ("1.log", "__a_b.log", "//a:b", "log"),
+        ("2.stdout", "__a_b.1.stdout.log", "//a:b", "stdout.log"),
+        ("3.stdout", "__a_b.2.stdout.log", "//a/b", "stdout.log"),
+        ("3.stderr", "__a_b.2.stderr.log", "//a/b", "stderr.log"),
+    ]
+    tc = test_case(tc, got == want, "target output: empty and missing files skipped, colliding targets numbered before the extension, one number a target (got %r)" % got)
     return tc
 
 def test_delivery_default_backend(tc: int) -> int:
@@ -4518,6 +4572,7 @@ def impl(ctx: TaskContext) -> int:
     tc = test_delivery_should_upload_grpc_log(tc)
     tc = test_delivery_summary_table(tc)
     tc = test_delivery_metadata(ctx, tc, temp_dir)
+    tc = test_delivery_target_output(ctx, tc, temp_dir)
     tc = test_delivery_skip_policy(tc)
     tc = test_delivery_default_backend(tc)
     tc = test_delivery_count_unexplained_unresolved(tc)
