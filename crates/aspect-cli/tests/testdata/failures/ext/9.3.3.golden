@@ -6,7 +6,6 @@ exit 1
   ○ blocked: //d:f
 
 ✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
-  │ its package has an error
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
   ○ blocked: //d:d
 
@@ -31,7 +30,6 @@ ERROR: Traceback (most recent call last):
 ✗ @@ext+//s:z  loading · d/BUILD.bazel:3:8
   │ no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUIL…
 ✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
-  │ its package has an error
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
 ✗ @@ext+//r:y  loading · d/BUILD.bazel:2:8
   │ no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUIL…

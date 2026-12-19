@@ -5,23 +5,19 @@ exit 1
   ○ blocked: //q:on_at
 
 ✗ //at2:t1  loading · at2/BUILD.bazel:1:8
-  │ its package has an error
   │ //at2:t1: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got
   │   "a.txt" (string)
   │ //at2:t1: missing value for mandatory attribute 'outs' in 'genrule' rule
 
 ✗ //at2:t2  loading · at2/BUILD.bazel:2:8
-  │ its package has an error
   │ //at2:t2: expected value of type 'string' for attribute 'cmd' of 'genrule', but got 5 (int)
   ○ blocked: //q3:u2
 
 ✗ //at2:ok2  loading · q3/BUILD.bazel:3:8
-  │ its package has an error
   │ Target '//at2:ok2' contains an error and its package is in error
   ○ blocked: //q3:u3
 
-✗ //at2:ok  loading
-  │ its package has an error
+✗ //at2:ok  loading · q3/BUILD.bazel:1:8
   │ Target '//at2:ok' contains an error and its package is in error
   ○ blocked: //q3:u1, //q2:u
 
@@ -34,17 +30,13 @@ ERROR: at/BUILD.bazel:1:8: //at:t: missing value for mandatory attribute 'outs' 
 ✗ //at:ok  loading · q/BUILD.bazel:1:8
   │ Target '//at:ok' contains an error and its package is in error
 ✗ //at2:t1  loading · at2/BUILD.bazel:1:8
-  │ its package has an error
   │ //at2:t1: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got "a.txt" (string)
   │ //at2:t1: missing value for mandatory attribute 'outs' in 'genrule' rule
 ✗ //at2:t2  loading · at2/BUILD.bazel:2:8
-  │ its package has an error
   │ //at2:t2: expected value of type 'string' for attribute 'cmd' of 'genrule', but got 5 (int)
 ✗ //at2:ok2  loading · q3/BUILD.bazel:3:8
-  │ its package has an error
   │ Target '//at2:ok2' contains an error and its package is in error
-✗ //at2:ok  loading
-  │ its package has an error
+✗ //at2:ok  loading · q3/BUILD.bazel:1:8
   │ Target '//at2:ok' contains an error and its package is in error
 ○ //q:on_at  blocked by //at:ok
 ○ //q3:u1  blocked by //at2:ok
@@ -58,7 +50,7 @@ target_failures: {"cause":"analysis","label":"//at:ok","patterns":[],"location":
 target_failures: {"cause":"analysis","label":"//at2:t1","patterns":[],"location":"at2/BUILD.bazel:1:8","message":"//at2:t1: expected value of type 'list(output)' for attribute 'outs' of 'genrule', but got \"a.txt\" (string)\n//at2:t1: missing value for mandatory attribute 'outs' in 'genrule' rule","root_causes":["//at2:t1"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"//at2:t2","patterns":[],"location":"at2/BUILD.bazel:2:8","message":"//at2:t2: expected value of type 'string' for attribute 'cmd' of 'genrule', but got 5 (int)","root_causes":["//at2:t2"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"//at2:ok2","patterns":[],"location":"q3/BUILD.bazel:3:8","message":"Target '//at2:ok2' contains an error and its package is in error","root_causes":["//at2:ok2"],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//at2:ok","patterns":[],"location":"","message":"Target '//at2:ok' contains an error and its package is in error","root_causes":["//at2:ok"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//at2:ok","patterns":[],"location":"q3/BUILD.bazel:1:8","message":"Target '//at2:ok' contains an error and its package is in error","root_causes":["//at2:ok"],"failure_code":""}
 blocked_targets: {"label":"//q:on_at","blocked_by":["//at:ok"]}
 blocked_targets: {"label":"//q3:u1","blocked_by":["//at2:ok"]}
 blocked_targets: {"label":"//q2:u","blocked_by":["//at2:ok"]}

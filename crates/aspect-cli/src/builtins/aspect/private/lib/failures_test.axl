@@ -148,6 +148,19 @@ def _test_subject_lines(ctx):
     state = dict(_ended(ctx, [failed], ""), bazel_exit = 1)
     _eq("no record, no line: no reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
 
+def _test_own_root_says(ctx):
+    # A target Bazel names as its own root cause with no description: its
+    # package has an error, unless a line of its own says what failed.
+    own = _event("target_configured", struct(label = "//a:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:b"))], aborted = True)
+    unloaded = _event("unconfigured_label", struct(label = "//a:b"), struct(), aborted = True)
+    for console, want in [
+        ("", ["its package has an error"]),
+        (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
+        (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
+    ]:
+        state = _ended(ctx, [own, unloaded], console)
+        _eq("own root, %r" % console, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], want)
+
 def _test_nokeep_going_analysis(ctx):
     # `--nokeep_going` restates a listed target's analysis failure as the
     # build's end: its own, not another error.
@@ -595,6 +608,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_analysis_root(ctx)
     _test_label_prefix(ctx)
     _test_subject_lines(ctx)
+    _test_own_root_says(ctx)
     _test_nokeep_going_analysis(ctx)
     _test_missing_source(ctx)
     _test_package_errors_claim(ctx)

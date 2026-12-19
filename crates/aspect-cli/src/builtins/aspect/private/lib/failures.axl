@@ -518,10 +518,11 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     each once, paths under the workspace made relative, and the tie's
     location. For the `summary` its `Traceback` is cut as the console's
     recap cuts one (`_traceback_lines`), and a target Bazel names as its
-    own root cause with no description says its package has an error."""
+    own root cause with no description and no line of its own tied says
+    its package has an error."""
     tied = ties["targets"].get(label) or {"location": "", "lines": []}
     text = rec.get("description", "") if rec != None else ""
-    if summary and rec != None and not text and (state.get("root_causes") or {}).get(label) == [label]:
+    if summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
         text = "its package has an error"
     lines = [l for l in text.split("\n") if l.strip()]
     gaps = []
@@ -553,7 +554,8 @@ def entry_text(state: dict, e: dict) -> dict:
       excerpt; each other failed shard or run a line;
     - a target: `analysis` or `loading`, and Bazel's description of it (a
       `Traceback` cut as the console's recap cuts one); a target Bazel
-      names as its own root cause with none says its package has an error;
+      names as its own root cause with none, and with no line of its own
+      tied, says its package has an error;
       one that failed with no action of its own, what its `failure_detail`
       says (`missing input file '//a:b'`);
     - a failed target no event says more of: the lines of its own error

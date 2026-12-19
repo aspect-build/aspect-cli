@@ -1,12 +1,11 @@
 exit 1
 ── Failures (2) ──
 ✗ //cy:a  loading · cy/BUILD.bazel:1:8
-  │ its package has an error
   │ in genrule rule //cy:a: cycle in dependency graph:
   │     //cy:a (8e4ab22e89843aa348ba782be25eadb5bae40f2ae62dec3edd2cdaf809e8d7b1)
   │ .-> //cy:a (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
   │ |   //cy:b (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
-  │ … 1 more line
+  │ `-- //cy:a (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
   ○ blocked: //cy:top
 
 ✗ //cy:b  loading
@@ -14,11 +13,11 @@ exit 1
 1 built, 2 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ //cy:a  loading · cy/BUILD.bazel:1:8
-  │ its package has an error
   │ in genrule rule //cy:a: cycle in dependency graph:
   │     //cy:a (8e4ab22e89843aa348ba782be25eadb5bae40f2ae62dec3edd2cdaf809e8d7b1)
   │ .-> //cy:a (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
   │ |   //cy:b (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
+  │ `-- //cy:a (096dcc84165363e69a851ebe8131b032f5448c94ddc4951775429dc78e79f898)
 ✗ //cy:b  loading
   │ its package has an error
 ○ //cy:top  blocked by :a
