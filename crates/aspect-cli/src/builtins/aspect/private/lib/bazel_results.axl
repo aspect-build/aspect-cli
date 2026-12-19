@@ -306,8 +306,10 @@ def uri_to_path_under_root(uri, bb_root) -> str:
     """Convert a file:// or bytestream:// URI to a local path under an explicit
     bb_clientd root.
 
-    `file://` (disk-cache / local outputs) is returned verbatim; `bytestream://`
-    (remote cache) is resolved via the bb_clientd mount:
+    `file://` (disk-cache / local outputs) is the path it names
+    (`bazel.build_events.local_path`: `%XX` escapes decoded, and a non-ASCII
+    name in the spelling on disk); `bytestream://` (remote cache) is resolved
+    via the bb_clientd mount:
       bytestream://host:port/blobs/<hash>/<size>
       -> {bb_root}/cas/{host}/blobs/sha256/file/{hash}-{size}
     (a 5-part form with an explicit digest-function segment shifts hash/size
@@ -322,7 +324,7 @@ def uri_to_path_under_root(uri, bb_root) -> str:
     if type(uri) != "string" or not uri:
         return ""
     if uri.startswith("file://"):
-        return uri[len("file://"):]
+        return bazel.build_events.local_path(uri) or ""
     if uri.startswith("bytestream://"):
         if bb_root == None:
             return ""
