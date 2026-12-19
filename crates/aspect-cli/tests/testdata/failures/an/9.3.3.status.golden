@@ -1,0 +1,67 @@
+--- Title
+3 targets failed to build
+--- Details: default
+### Failures
+
+**`//nowhere:x`**: failed analysis · `an/BUILD.bazel:3:8`
+```text
+no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere
+```
+
+**`//an:missing`**: failed to build · `an/BUILD.bazel:1:8` (genrule)
+```text
+missing input file '//an:nope.txt'
+```
+
+**`//an:dep`**: failed to build (genrule)
+```text
+missing input file '//an:nope.txt'
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//an:badlabel` · blocked by `//nowhere:x`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (2)
+
+<details open>
+<summary>💥 3 Build Failures</summary>
+
+❌  `//nowhere:x` failed analysis · `an/BUILD.bazel:3:8`:
+```text
+no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere
+```
+
+❌ genrule `//an:missing` failed to build · `an/BUILD.bazel:1:8`:
+```text
+missing input file '//an:nope.txt'
+```
+
+❌ genrule `//an:dep` failed to build:
+```text
+missing input file '//an:nope.txt'
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label         | Target Type
+--------------+------------
+//an:badlabel |            </pre>
+
+</details>
+
+</details>
+
+--- PR comment snippets
+build - //nowhere:x failed analysis · `an/BUILD.bazel:3:8`
+  │ no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+  │  - nowhere
+build genrule //an:missing failed to build · `an/BUILD.bazel:1:8`
+  │ missing input file '//an:nope.txt'
+build genrule //an:dep failed to build
+  │ missing input file '//an:nope.txt'

@@ -1,0 +1,66 @@
+--- Title
+2 targets failed to build
+--- Details: default
+### Failures
+
+**`//dep/rf:x`**: failed analysis · `dep/rf/BUILD.bazel:2:2`
+```text
+in r rule //dep/rf:x:
+Traceback (most recent call last):
+	File "dep/rf/defs.bzl", line 2, column 9, in _impl
+		fail("impl refuses " + ctx.label.name)
+Error in fail: impl refuses x
+```
+
+**`//dep:bad`**: failed to build
+```text
+bad broke
+```
+
+<details><summary>2 more targets blocked by a failed dependency</summary>
+
+- `//dep:mid` · blocked by `//dep:bad`
+- `//dep:top` · blocked by `//dep/rf:x`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (1)
+
+<details open>
+<summary>💥 2 Build Failures</summary>
+
+❌  `//dep/rf:x` failed analysis · `dep/rf/BUILD.bazel:2:2`:
+```text
+in r rule //dep/rf:x:
+Traceback (most recent call last):
+	File "dep/rf/defs.bzl", line 2, column 9, in _impl
+		fail("impl refuses " + ctx.label.name)
+Error in fail: impl refuses x
+```
+
+❌  `//dep:bad` failed to build:
+```text
+bad broke
+```
+
+<details><summary>2 more targets blocked by a failed dependency</summary>
+
+<pre>Label     | Target Type
+----------+------------
+//dep:mid | genrule
+//dep:top |            </pre>
+
+</details>
+
+</details>
+
+--- PR comment snippets
+build - //dep/rf:x failed analysis · `dep/rf/BUILD.bazel:2:2`
+  │ in r rule //dep/rf:x: 
+  │ Traceback (most recent call last):
+  │ 	File "dep/rf/defs.bzl", line 2, column 9, in _impl
+  │ 		fail("impl refuses " + ctx.label.name)
+  │ Error in fail: impl refuses x
+build - //dep:bad -
+  │ bad broke

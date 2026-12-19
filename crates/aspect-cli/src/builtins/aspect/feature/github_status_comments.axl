@@ -1010,7 +1010,8 @@ def _select_snippets(entries, shown_keys):
     `entries` are merged per-task dicts (each may carry `failure_snippets`).
     `shown_keys` is the persisted list of dedup keys shown so
     far. Returns `(snippet_rows, new_shown_keys, overflow)` where snippet_rows are
-    render dicts `{label, kind, bucket, snippet, truncated, fence, task_names}` and
+    render dicts `{label, kind, bucket, verb, snippet, truncated, fence,
+    task_names}` and
     `overflow` is `{total, by_task}` over DISTINCT (deduped) failures not shown —
     `total` is the global count, `by_task` attributes the not-shown to the tasks
     that hold them (a hidden failure shared by N tasks counts once per task)."""
@@ -1035,6 +1036,8 @@ def _select_snippets(entries, shown_keys):
                     "label": label,
                     "kind": s.get("kind", ""),
                     "bucket": s.get("bucket", "test"),
+                    # A target failure's header text (`extract_failure_snippets`).
+                    "verb": s.get("verb", "") or "",
                     "duration_ms": s.get("duration_ms", 0) or 0,
                     # Per-failure repro commands [{command, description}] for this
                     # label; rendered inline under the snippet. First contributor
@@ -1093,16 +1096,17 @@ def _split_snippet_rows(rows):
     """Partition selected snippet rows into (build, test) groups, decorating each
     with the render fields the template needs:
 
-      `task_label` — `task_names` joined; rendered "in <task_noun> <task_label>"
+      `task_label` - `task_names` joined; rendered "in <task_noun> <task_label>"
                      small below the snippet.
-      `task_noun`  — "task" / "tasks" for the small-text line.
-      `verb`       — the header tail: "failed to build" (build), "failed" /
+      `task_noun`  - "task" / "tasks" for the small-text line.
+      `verb`       - the header tail: the row's own (a target failure's), else
+                     "failed to build" (build), "failed" /
                      "failed in <dur>" (test), "timed out" / "timed out after
                      <dur>" (timeout). Duration is omitted when 0 (build actions
                      have no reliable duration).
 
-    The "build" bucket is failed actions' output; "test"/"timeout" are test
-    failures."""
+    The "build" bucket is the failed targets' and actions' output;
+    "test"/"timeout" are test failures."""
     build_rows = []
     test_rows = []
     for r in rows:
@@ -1114,7 +1118,7 @@ def _split_snippet_rows(rows):
         dur_str = (" in " + format_duration_ms(dur)) if dur > 0 else ""
         bucket = r.get("bucket")
         if bucket == "build":
-            row["verb"] = "failed to build"
+            row["verb"] = r.get("verb") or "failed to build"
             build_rows.append(row)
         elif bucket == "timeout":
             row["verb"] = "timed out" + ((" after " + format_duration_ms(dur)) if dur > 0 else "")

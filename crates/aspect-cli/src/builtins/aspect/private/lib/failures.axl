@@ -1,6 +1,7 @@
 """The failure summary (`failure_summary`, `── Failures (N) ──`), its
 entries (`failure_entries`) and what `aspect-report.json` carries of them
-(`report_failures`), from the records `failure_records.axl` collects and
+(`report_failures`), which the CI status surfaces list too
+(`bazel_results.axl`), from the records `failure_records.axl` collects and
 the console text `failure_ties.axl` ties to them."""
 
 load("@aspect//bazel/console.axl", "RECAP_MAX")

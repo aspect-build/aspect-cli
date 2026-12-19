@@ -1,0 +1,79 @@
+--- Title
+10 targets failed to build
+--- Details: default
+### Failures
+
+**`//two:three`**: failed to build (three)
+```text
+step two broke: s2.c:2
+```
+
+**`//two:nolabel`**: failed to build (nolabel)
+```text
+first anon
+```
+
+**`//two:two`**: failed to build (two)
+```text
+error: beta.c:9: bad beta
+second line
+```
+
+### Failed to build
+
+- `//two:empty` (Genrule)
+- `//two:tabcjk` (Genrule)
+- `//two:tabs` (Genrule)
+- `//two:longline` (Genrule)
+- `//two:unicode` (Genrule)
+- `//two:nospace` (Genrule)
+- `//two:cjkspace` (Genrule)
+
+--- Details: full
+### 🎯 Bazel targets (10)
+
+<details open>
+<summary>💥 10 Build Failures</summary>
+
+❌ three `//two:three` failed to build:
+```text
+step two broke: s2.c:2
+```
+
+❌ nolabel `//two:nolabel` failed to build:
+```text
+first anon
+```
+
+❌ two `//two:two` failed to build:
+```text
+error: beta.c:9: bad beta
+second line
+```
+
+_+ 7 more failures, output not shown._
+
+<pre>Label          | Target Type | Mnemonic
+---------------+-------------+---------
+//two:empty    | genrule     | Genrule
+//two:tabcjk   | genrule     | Genrule
+//two:tabs     | genrule     | Genrule
+//two:longline | genrule     | Genrule
+//two:unicode  | genrule     | Genrule
+//two:nospace  | genrule     | Genrule
+//two:cjkspace | genrule     | Genrule </pre>
+
+</details>
+
+--- PR comment snippets
+build three //two:three -
+  │ step two broke: s2.c:2
+build nolabel //two:nolabel -
+  │ first anon
+build two //two:two -
+  │ error: beta.c:9: bad beta
+  │ second line
+build genrule //two:tabcjk -
+  │ 漢字	A	漢	BB	漢字漢字漢字	C
+build genrule //two:tabs -
+  │ E:	col1	col2	col3	col4	col5	col6	col7	col8	col9	col10	col11	col12	col13	col14	col15	col16	col17	col18	col19	col20
