@@ -1809,13 +1809,26 @@ def _test_git_error_summary():
     )
     _eq(
         "git error summary - the remote URL, token in its path, written as origin",
-        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", ["https://h/s3cret/o/r"]),
+        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", "https://h/s3cret/o/r"),
         "fatal: unable to access 'origin/': refused",
     )
     _eq(
         "git error summary - the remote URL git printed without its userinfo, written as origin",
-        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", ["https://u:pw@h/s3cret/o/r"]),
+        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", "https://u:pw@h/s3cret/o/r"),
         "fatal: unable to access 'origin/': refused",
+    )
+    _eq(
+        "git error summary - the remote URL with userinfo and a query token, written as origin",
+        git_error_summary_for_test(
+            "fatal: Authentication failed for 'http://h:1/o/r?token=s3cret/'",
+            "http://x-access-token:s3cret@h:1/o/r?token=s3cret",
+        ),
+        "fatal: Authentication failed for 'origin/'",
+    )
+    _eq(
+        "git error summary - a short scp-style remote is not replaced inside words",
+        git_error_summary_for_test("fatal: 'e' does not appear to be a git repository", "e"),
+        "fatal: 'e' does not appear to be a git repository",
     )
     _eq(
         "git error summary - an @ after the URL ends is kept",
