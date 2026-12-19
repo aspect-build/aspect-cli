@@ -3,32 +3,32 @@
 --- Details: default
 ### Failures
 
-**`//kgo/p11:x`**: failed analysis · `kgo/p11/BUILD.bazel:1:8`
+**`//kgo/p11:x`**: failed loading or analysis · `kgo/p11/BUILD.bazel:1:8`
 ```text
 //kgo/p11:x: no such attribute 'bogus_attr_11' in 'genrule' rule
 ```
 
-**`//kgo/p10:x`**: failed analysis · `kgo/p10/BUILD.bazel:1:8`
+**`//kgo/p10:x`**: failed loading or analysis · `kgo/p10/BUILD.bazel:1:8`
 ```text
 //kgo/p10:x: no such attribute 'bogus_attr_10' in 'genrule' rule
 ```
 
-**`//kgo/p00:x`**: failed analysis · `kgo/p00/BUILD.bazel:1:8`
+**`//kgo/p00:x`**: failed loading or analysis · `kgo/p00/BUILD.bazel:1:8`
 ```text
 //kgo/p00:x: no such attribute 'bogus_attr_0' in 'genrule' rule
 ```
 
 ### Failed to build
 
-- `//kgo/p01:x`
-- `//kgo/p04:x`
-- `//kgo/p02:x`
-- `//kgo/p03:x`
-- `//kgo/p09:x`
-- `//kgo/p08:x`
-- `//kgo/p07:x`
-- `//kgo/p05:x`
-- `//kgo/p06:x`
+- `//kgo/p01:x`: failed loading or analysis · `kgo/p01/BUILD.bazel:1:8`
+- `//kgo/p04:x`: failed loading or analysis · `kgo/p04/BUILD.bazel:1:8`
+- `//kgo/p02:x`: failed loading or analysis · `kgo/p02/BUILD.bazel:1:8`
+- `//kgo/p03:x`: failed loading or analysis · `kgo/p03/BUILD.bazel:1:8`
+- `//kgo/p09:x`: failed loading or analysis · `kgo/p09/BUILD.bazel:1:8`
+- `//kgo/p08:x`: failed loading or analysis · `kgo/p08/BUILD.bazel:1:8`
+- `//kgo/p07:x`: failed loading or analysis · `kgo/p07/BUILD.bazel:1:8`
+- `//kgo/p05:x`: failed loading or analysis · `kgo/p05/BUILD.bazel:1:8`
+- `//kgo/p06:x`: failed loading or analysis · `kgo/p06/BUILD.bazel:1:8`
 - `//kg:f05` (Genrule)
 - `//kg:f12` (Genrule)
 - `//kg:f06` (Genrule)
@@ -61,17 +61,17 @@
 <details open>
 <summary>💥 37 Build Failures</summary>
 
-❌  `//kgo/p11:x` failed analysis · `kgo/p11/BUILD.bazel:1:8`:
+❌  `//kgo/p11:x` failed loading or analysis · `kgo/p11/BUILD.bazel:1:8`:
 ```text
 //kgo/p11:x: no such attribute 'bogus_attr_11' in 'genrule' rule
 ```
 
-❌  `//kgo/p10:x` failed analysis · `kgo/p10/BUILD.bazel:1:8`:
+❌  `//kgo/p10:x` failed loading or analysis · `kgo/p10/BUILD.bazel:1:8`:
 ```text
 //kgo/p10:x: no such attribute 'bogus_attr_10' in 'genrule' rule
 ```
 
-❌  `//kgo/p00:x` failed analysis · `kgo/p00/BUILD.bazel:1:8`:
+❌  `//kgo/p00:x` failed loading or analysis · `kgo/p00/BUILD.bazel:1:8`:
 ```text
 //kgo/p00:x: no such attribute 'bogus_attr_0' in 'genrule' rule
 ```
@@ -118,13 +118,13 @@ _+ 34 more failures, output not shown._
 </details>
 
 --- PR comment snippets
-build - //kgo/p11:x failed analysis · `kgo/p11/BUILD.bazel:1:8`
+build - //kgo/p11:x failed loading or analysis · `kgo/p11/BUILD.bazel:1:8`
   │ //kgo/p11:x: no such attribute 'bogus_attr_11' in 'genrule' rule
-build - //kgo/p10:x failed analysis · `kgo/p10/BUILD.bazel:1:8`
+build - //kgo/p10:x failed loading or analysis · `kgo/p10/BUILD.bazel:1:8`
   │ //kgo/p10:x: no such attribute 'bogus_attr_10' in 'genrule' rule
-build - //kgo/p00:x failed analysis · `kgo/p00/BUILD.bazel:1:8`
+build - //kgo/p00:x failed loading or analysis · `kgo/p00/BUILD.bazel:1:8`
   │ //kgo/p00:x: no such attribute 'bogus_attr_0' in 'genrule' rule
-build - //kgo/p01:x failed analysis · `kgo/p01/BUILD.bazel:1:8`
+build - //kgo/p01:x failed loading or analysis · `kgo/p01/BUILD.bazel:1:8`
   │ //kgo/p01:x: no such attribute 'bogus_attr_1' in 'genrule' rule
-build - //kgo/p04:x failed analysis · `kgo/p04/BUILD.bazel:1:8`
+build - //kgo/p04:x failed loading or analysis · `kgo/p04/BUILD.bazel:1:8`
   │ //kgo/p04:x: no such attribute 'bogus_attr_4' in 'genrule' rule

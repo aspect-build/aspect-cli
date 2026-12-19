@@ -3,7 +3,7 @@
 --- Details: default
 ### Failures
 
-**`//rf:x`**: failed analysis · `rf/BUILD.bazel:2:2`
+**`//rf:x`**: failed loading or analysis · `rf/BUILD.bazel:2:2`
 ```text
 in r rule //rf:x:
 Traceback (most recent call last):
@@ -24,7 +24,7 @@ Error in fail: impl refuses x
 <details open>
 <summary>💥 1 Build Failure</summary>
 
-❌  `//rf:x` failed analysis · `rf/BUILD.bazel:2:2`:
+❌  `//rf:x` failed loading or analysis · `rf/BUILD.bazel:2:2`:
 ```text
 in r rule //rf:x:
 Traceback (most recent call last):
@@ -44,7 +44,7 @@ Error in fail: impl refuses x
 </details>
 
 --- PR comment snippets
-build - //rf:x failed analysis · `rf/BUILD.bazel:2:2`
+build - //rf:x failed loading or analysis · `rf/BUILD.bazel:2:2`
   │ in r rule //rf:x: 
   │ Traceback (most recent call last):
   │ 	File "rf/defs.bzl", line 2, column 9, in _impl

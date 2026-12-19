@@ -1096,17 +1096,17 @@ def _split_snippet_rows(rows):
     """Partition selected snippet rows into (build, test) groups, decorating each
     with the render fields the template needs:
 
-      `task_label` - `task_names` joined; rendered "in <task_noun> <task_label>"
+      `task_label` — `task_names` joined; rendered "in <task_noun> <task_label>"
                      small below the snippet.
-      `task_noun`  - "task" / "tasks" for the small-text line.
-      `verb`       - the header tail: the row's own (a target failure's), else
-                     "failed to build" (build), "failed" /
+      `task_noun`  — "task" / "tasks" for the small-text line.
+      `verb`       — the header tail: "failed to build" (build), "failed" /
                      "failed in <dur>" (test), "timed out" / "timed out after
                      <dur>" (timeout). Duration is omitted when 0 (build actions
                      have no reliable duration).
 
-    The "build" bucket is the failed targets' and actions' output;
-    "test"/"timeout" are test failures."""
+    The "build" bucket is the failed targets' and actions' output, a target
+    failure's with its own `verb`, which takes the place of "failed to
+    build"; "test"/"timeout" are test failures."""
     build_rows = []
     test_rows = []
     for r in rows:

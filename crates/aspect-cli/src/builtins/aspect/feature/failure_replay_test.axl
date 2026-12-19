@@ -56,7 +56,7 @@ _FIXTURES = "crates/aspect-cli/tests/testdata/failures"
 # The cases whose status surfaces the replay shows: target failures of each
 # cause, blocked targets, Bazel's other errors, failed actions beside them,
 # and more failures than a surface quotes.
-_STATUS_CASES = ["ad", "an", "dep", "kg", "le", "rf", "two", "vis"]
+_STATUS_CASES = ["ad", "an", "dep", "kg", "le", "lm", "rf", "two", "vis"]
 
 _STATUS_PREFIX = "9.3.3"
 

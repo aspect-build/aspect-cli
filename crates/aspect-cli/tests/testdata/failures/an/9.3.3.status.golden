@@ -3,7 +3,7 @@
 --- Details: default
 ### Failures
 
-**`//nowhere:x`**: failed analysis · `an/BUILD.bazel:3:8`
+**`//nowhere:x`**: failed loading or analysis · `an/BUILD.bazel:3:8`
 ```text
 no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
  - nowhere
@@ -31,7 +31,7 @@ missing input file '//an:nope.txt'
 <details open>
 <summary>💥 3 Build Failures</summary>
 
-❌  `//nowhere:x` failed analysis · `an/BUILD.bazel:3:8`:
+❌  `//nowhere:x` failed loading or analysis · `an/BUILD.bazel:3:8`:
 ```text
 no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
  - nowhere
@@ -58,7 +58,7 @@ missing input file '//an:nope.txt'
 </details>
 
 --- PR comment snippets
-build - //nowhere:x failed analysis · `an/BUILD.bazel:3:8`
+build - //nowhere:x failed loading or analysis · `an/BUILD.bazel:3:8`
   │ no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
   │  - nowhere
 build genrule //an:missing failed to build · `an/BUILD.bazel:1:8`

@@ -130,7 +130,7 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 {{ failures(build_failures_snippets) }}{{ failures(failed_tests_snippets) }}{{ failures(timeout_tests_snippets) }}
 {% endif %}{% if build_failures %}### Failed to build
 
-{% for t in build_failures %}- `{{ t.label }}`{% if t.mnemonic %} ({{ t.mnemonic }}){% endif %}
+{% for t in build_failures %}- `{{ t.label }}`{% if t.verb %}: {{ t.verb }}{% elif t.mnemonic %} ({{ t.mnemonic }}){% endif %}
 {% endfor %}
 {% endif %}{% if failed_tests and not failed_tests_snippets %}### Failed tests
 

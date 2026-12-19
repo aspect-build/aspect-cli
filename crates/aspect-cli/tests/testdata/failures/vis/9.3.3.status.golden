@@ -3,13 +3,13 @@
 --- Details: default
 ### Failures
 
-**`//nosuchpkg:x`**: failed analysis · `vis/BUILD.bazel:3:8`
+**`//nosuchpkg:x`**: failed loading or analysis · `vis/BUILD.bazel:3:8`
 ```text
 no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
  - nosuchpkg
 ```
 
-**`//vis:vis`**: failed analysis · `vis/BUILD.bazel:1:8`
+**`//vis:vis`**: failed loading or analysis · `vis/BUILD.bazel:1:8`
 ```text
 in genrule rule //vis:vis: Visibility error:
 target '//priv:priv' is not visible from
@@ -34,13 +34,13 @@ missing input file '//vis:nothere'
 <details open>
 <summary>💥 3 Build Failures</summary>
 
-❌  `//nosuchpkg:x` failed analysis · `vis/BUILD.bazel:3:8`:
+❌  `//nosuchpkg:x` failed loading or analysis · `vis/BUILD.bazel:3:8`:
 ```text
 no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
  - nosuchpkg
 ```
 
-❌  `//vis:vis` failed analysis · `vis/BUILD.bazel:1:8`:
+❌  `//vis:vis` failed loading or analysis · `vis/BUILD.bazel:1:8`:
 ```text
 in genrule rule //vis:vis: Visibility error:
 target '//priv:priv' is not visible from
@@ -64,10 +64,10 @@ missing input file '//vis:nothere'
 </details>
 
 --- PR comment snippets
-build - //nosuchpkg:x failed analysis · `vis/BUILD.bazel:3:8`
+build - //nosuchpkg:x failed loading or analysis · `vis/BUILD.bazel:3:8`
   │ no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
   │  - nosuchpkg
-build - //vis:vis failed analysis · `vis/BUILD.bazel:1:8`
+build - //vis:vis failed loading or analysis · `vis/BUILD.bazel:1:8`
   │ in genrule rule //vis:vis: Visibility error:
   │ target '//priv:priv' is not visible from
   │ target '//vis:vis'

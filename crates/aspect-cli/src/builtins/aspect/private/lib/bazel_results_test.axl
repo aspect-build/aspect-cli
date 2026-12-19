@@ -10,7 +10,7 @@ Two task implementations live here:
 """
 
 load("@aspect//bazel/trait.axl", "exit_codes")
-load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "extract_failure_snippets", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "other_errors_text", "overflow_note", "pick_status", "process_event", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "target_failure_rows", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
+load("./bazel_results.axl", "MAX_TEST_TARGETS", "RESULTS_KINDS", "STATUS_ICONS", "STATUS_LABELS", "aspect_web_ui_url", "bes_get", "build_details_data", "cached_tests_sentence", "collapse_repro_targets", "common_label_root", "compose_title", "compute_invocation_state", "conclusion", "distinct_bes_url", "extract_failure_snippets", "failed_labels_by_subcommand", "init_data", "invocation_state_counts", "local_output_path", "overflow_note", "pick_status", "process_event", "quoted_other_errors", "render_bes_url", "render_check_output", "render_details_or_fallback", "render_summary_or_fallback", "repro_by_target", "repro_targets", "summary_title", "summary_title_state", "target_failure_rows", "testlog_path", "testlogs_dir", "testonly_usable_root_of", "truncate_label")
 load("./check_dispatch.axl", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("./lifecycle.axl", "ReproFixCommand")
 load("./report.axl", "SCHEMA_VERSION", "build_report")
@@ -2507,7 +2507,7 @@ def _make_console_failures(ctx):
     r["console_failures"] = {
         "target_failures": [
             {"cause": "analysis", "label": "//pkg:rf", "patterns": [], "location": "pkg/BUILD.bazel:2:2", "message": "in r rule //pkg:rf:\nError in fail: refuses", "root_causes": ["//pkg:rf"], "failure_code": ""},
-            {"cause": "pattern", "label": "", "patterns": ["//nowhere/...", "//gone:x"], "location": "", "message": "no such package 'nowhere'", "root_causes": [], "failure_code": ""},
+            {"cause": "pattern", "label": "", "patterns": ["//nowhere/...", "//go`ne:x"], "location": "", "message": "no such package 'nowhere'", "root_causes": [], "failure_code": ""},
             {"cause": "missing_input", "label": "//pkg:missing", "patterns": [], "location": "", "message": "missing input file '//pkg:nope.txt'", "root_causes": ["//pkg:nope.txt"], "failure_code": "SOURCE_INPUT_MISSING"},
         ],
         "blocked_targets": [{"label": "//pkg:top", "blocked_by": ["//pkg:rf", "//pkg/broken:lib"]}],
@@ -2525,17 +2525,17 @@ def _test_status_surfaces_list_the_console_failures(ctx):
     events name as failed that the console says failed of its own is not
     called blocked."""
     data = _make_console_failures(ctx)
-    _eq("the rows, in the console's order", [(r["label"], r["kind"], r["verb"]) for r in target_failure_rows(data)], [
-        ("//pkg:rf", "", "failed analysis · `pkg/BUILD.bazel:2:2`"),
-        ("//nowhere/... //gone:x", "", "failed to load"),
-        ("//pkg:missing", "genrule", "failed to build"),
+    _eq("the rows, in the console's order", [(r["key"], r["label"], r["kind"], r["verb"]) for r in target_failure_rows(data)], [
+        ("//pkg:rf", "//pkg:rf", "", "failed loading or analysis · `pkg/BUILD.bazel:2:2`"),
+        ("//nowhere/...", "//nowhere/...", "", "failed to load as a target pattern, as did 1 more"),
+        ("//pkg:missing", "//pkg:missing", "genrule", "failed to build"),
     ])
     _eq("counted in the title", invocation_state_counts(data, "failed"), "4 targets failed to build")
     options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
     details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
     _eq("each failure quoted, the targets' first", [(r["label"], r["snippet_verb"], r["snippet"]) for r in details["build_failures_snippets"]], [
-        ("//pkg:rf", "failed analysis · `pkg/BUILD.bazel:2:2`", "in r rule //pkg:rf:\nError in fail: refuses"),
-        ("//nowhere/... //gone:x", "failed to load", "no such package 'nowhere'"),
+        ("//pkg:rf", "failed loading or analysis · `pkg/BUILD.bazel:2:2`", "in r rule //pkg:rf:\nError in fail: refuses"),
+        ("//nowhere/...", "failed to load as a target pattern, as did 1 more", "no such package 'nowhere'"),
         ("//pkg:missing", "failed to build", "missing input file '//pkg:nope.txt'"),
         ("//pkg/broken:lib", "failed to build", "pkg/broken/lib.cc:3:5: error: no member named 'compute'"),
     ])
@@ -2546,7 +2546,7 @@ def _test_status_surfaces_list_the_console_failures(ctx):
     _eq("Bazel's other errors", details["other_errors"], "ERROR: pkg/sub/BUILD.bazel:2:1: syntax error at 'newline': expected ,")
     default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
     for want in [
-        "**`//pkg:rf`**: failed analysis · `pkg/BUILD.bazel:2:2`",
+        "**`//pkg:rf`**: failed loading or analysis · `pkg/BUILD.bazel:2:2`",
         "Error in fail: refuses",
         "**`//pkg/broken:lib`**: failed to build (cc_library)",
         "- `//pkg:top` · blocked by `//pkg:rf`, `//pkg/broken:lib`",
@@ -2554,7 +2554,7 @@ def _test_status_surfaces_list_the_console_failures(ctx):
     ]:
         _eq("default lists " + repr(want), want in default, True)
     full = render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
-    _eq("full quotes the target failure", "❌  `//pkg:rf` failed analysis · `pkg/BUILD.bazel:2:2`:" in full, True)
+    _eq("full quotes the target failure", "❌  `//pkg:rf` failed loading or analysis · `pkg/BUILD.bazel:2:2`:" in full, True)
     _eq("full counts them", "💥 4 Build Failures" in full, True)
 
 def _test_target_failures_share_the_snippet_budget(ctx):
@@ -2567,16 +2567,21 @@ def _test_target_failures_share_the_snippet_budget(ctx):
     details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 1)
     _eq("one quoted", [r["label"] for r in details["build_failures_snippets"]], ["//pkg:rf"])
     _eq("the rest listed", [(r["label"], r["mnemonic"]) for r in details["build_failures"]], [
-        ("//nowhere/... //gone:x", ""),
+        ("//nowhere/...", ""),
         ("//pkg:missing", ""),
         ("//pkg/broken:lib", "CppCompile"),
     ])
     default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
-    _eq("default lists the failed action past the budget", "- `//pkg/broken:lib` (CppCompile)" in default, True)
+    for want in [
+        "- `//nowhere/...`: failed to load as a target pattern, as did 1 more\n",
+        "- `//pkg:missing`: failed to build\n",
+        "- `//pkg/broken:lib` (CppCompile)\n",
+    ]:
+        _eq("default lists past the budget " + repr(want), want in default, True)
     snippets = extract_failure_snippets(ctx.std, data, options, 2)
     _eq("PR comment snippets", [(s["label"], s["bucket"], s["verb"]) for s in snippets], [
-        ("//pkg:rf", "build", "failed analysis · `pkg/BUILD.bazel:2:2`"),
-        ("//nowhere/... //gone:x", "build", "failed to load"),
+        ("//pkg:rf", "build", "failed loading or analysis · `pkg/BUILD.bazel:2:2`"),
+        ("//nowhere/...", "build", "failed to load as a target pattern, as did 1 more"),
     ])
     snippets = extract_failure_snippets(ctx.std, data, options, 5)
     _eq("an action's snippet has no verb of its own", [(s["label"], s["verb"]) for s in snippets][-1], ("//pkg/broken:lib", ""))
@@ -2600,10 +2605,39 @@ def _test_status_surfaces_without_console_failures(ctx):
 
 def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
     """A label with a failed action and a console target entry is one
-    failed target."""
+    failed target, its action's row, on every surface."""
     data = _make_console_failures(ctx)
-    data["console_failures"]["target_failures"].append({"cause": "execution", "label": "//pkg/broken:lib", "patterns": [], "location": "", "message": "", "root_causes": [], "failure_code": ""})
+    data["console_failures"]["target_failures"].append({"cause": "execution", "label": "//pkg/broken:lib", "patterns": [], "location": "", "message": "it failed", "root_causes": [], "failure_code": ""})
     _eq("counted once", invocation_state_counts(data, "failed"), "4 targets failed to build")
+    options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
+    details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
+    _eq("listed once", [r["label"] for r in details["build_failures_snippets"]], ["//pkg:rf", "//nowhere/...", "//pkg:missing", "//pkg/broken:lib"])
+    _eq("its header counts it once", details["build_failures_header"], "4 Build Failures")
+    _eq("nothing left over", details["build_failures_overflow_note"], "")
+    snippets = extract_failure_snippets(ctx.std, data, options, 10)
+    _eq("one PR comment snippet", [s["label"] for s in snippets], ["//pkg:rf", "//nowhere/...", "//pkg:missing", "//pkg/broken:lib"])
+
+def _test_target_failure_labels_are_bounded_and_safe(ctx):
+    """A target failure's label is cut as any label on every surface, and a
+    backtick in a pattern Bazel could not parse cannot end the code span
+    it is shown in."""
+    data = init_data()
+    long = "//" + "a" * 200 + ":x"
+    data["console_failures"] = {
+        "target_failures": [
+            {"cause": "pattern", "label": "", "patterns": ["//bad`pat"], "location": "", "message": "bad pattern", "root_causes": [], "failure_code": ""},
+            {"cause": "analysis", "label": long, "patterns": [], "location": "", "message": "long one", "root_causes": [], "failure_code": ""},
+        ],
+        "blocked_targets": [],
+        "other_errors": [],
+        "bazel_failure": None,
+    }
+    _eq("labels", [(r["key"], r["label"]) for r in target_failure_rows(data)], [("//bad`pat", "//bad'pat"), (long, truncate_label(long))])
+    options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
+    _eq("the PR comment's too", [s["label"] for s in extract_failure_snippets(ctx.std, data, options, 5)], ["//bad'pat", truncate_label(long)])
+    details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 5)
+    default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
+    _eq("one code span", "**`//bad'pat`**: failed to load as a target pattern" in default, True)
 
 def _test_other_errors_are_capped(ctx):
     """Bazel's other errors are quoted to a line and a byte budget, whole
@@ -2611,16 +2645,17 @@ def _test_other_errors_are_capped(ctx):
     out counted."""
     data = init_data()
     data["console_failures"] = {"target_failures": [], "blocked_targets": [], "other_errors": ["a\nb", "c"], "bazel_failure": None}
-    _eq("all of them", other_errors_text(data), ("ERROR: a\nb\nERROR: c", 3, 3))
+    q = quoted_other_errors(data)
+    _eq("all of them", (q.text, q.lines, q.kept), ("ERROR: a\nb\nERROR: c", 3, 3))
     data["console_failures"]["other_errors"] = ["line %d" % i for i in range(40)]
-    text, total, kept = other_errors_text(data)
-    _eq("lines capped", (total, kept, text.split("\n")[-1]), (40, 30, "ERROR: line 29"))
+    q = quoted_other_errors(data)
+    _eq("lines capped", (q.lines, q.kept, q.text.split("\n")[-1]), (40, 30, "ERROR: line 29"))
     data["console_failures"]["other_errors"] = ["x" * 3000, "y" * 3000]
-    text, total, kept = other_errors_text(data)
-    _eq("bytes capped at whole lines", (total, kept, len(text)), (2, 1, 3007))
+    q = quoted_other_errors(data)
+    _eq("bytes capped at whole lines", (q.lines, q.kept, len(q.text)), (2, 1, 3007))
     data["console_failures"]["other_errors"] = ["z" * 9000]
-    text, total, kept = other_errors_text(data)
-    _eq("a first line over the bytes is cut", (total, kept, len(text)), (1, 1, 4096))
+    q = quoted_other_errors(data)
+    _eq("a first line over the bytes is cut", (q.lines, q.kept, len(q.text)), (1, 1, 4096))
     details = build_details_data(data, {}, status = "failed")
     _eq("its note", details["other_errors_overflow_note"], "")
     data["console_failures"]["other_errors"] = ["line %d" % i for i in range(40)]
@@ -2854,6 +2889,7 @@ _UNIT_TESTS = [
     _test_target_failures_share_the_snippet_budget,
     _test_status_surfaces_without_console_failures,
     _test_a_target_failure_with_a_failed_action_counts_once,
+    _test_target_failure_labels_are_bounded_and_safe,
     _test_other_errors_are_capped,
 ]
 

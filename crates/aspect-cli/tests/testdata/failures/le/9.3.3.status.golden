@@ -3,12 +3,12 @@
 --- Details: default
 ### Failures
 
-**`//le/sub:nothere`**: failed analysis · `q/BUILD.bazel:2:8`
+**`//le/sub:nothere`**: failed loading or analysis · `q/BUILD.bazel:2:8`
 ```text
 no such target '//le/sub:nothere': target 'nothere' not declared in package 'le/sub' defined by le/sub/BUILD.bazel
 ```
 
-**`//le:x`**: failed analysis · `q/BUILD.bazel:1:8`
+**`//le:x`**: failed loading or analysis · `q/BUILD.bazel:1:8`
 ```text
 no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
 ```
@@ -33,12 +33,12 @@ ERROR: package contains errors: le: syntax error at 'newline': expected ,
 <details open>
 <summary>💥 2 Build Failures</summary>
 
-❌  `//le/sub:nothere` failed analysis · `q/BUILD.bazel:2:8`:
+❌  `//le/sub:nothere` failed loading or analysis · `q/BUILD.bazel:2:8`:
 ```text
 no such target '//le/sub:nothere': target 'nothere' not declared in package 'le/sub' defined by le/sub/BUILD.bazel
 ```
 
-❌  `//le:x` failed analysis · `q/BUILD.bazel:1:8`:
+❌  `//le:x` failed loading or analysis · `q/BUILD.bazel:1:8`:
 ```text
 no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
 ```
@@ -55,7 +55,7 @@ no such target '//le:x': target 'x' not declared in package 'le' defined by le/B
 </details>
 
 --- PR comment snippets
-build - //le/sub:nothere failed analysis · `q/BUILD.bazel:2:8`
+build - //le/sub:nothere failed loading or analysis · `q/BUILD.bazel:2:8`
   │ no such target '//le/sub:nothere': target 'nothere' not declared in package 'le/sub' defined by le/sub/BUILD.bazel
-build - //le:x failed analysis · `q/BUILD.bazel:1:8`
+build - //le:x failed loading or analysis · `q/BUILD.bazel:1:8`
   │ no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel

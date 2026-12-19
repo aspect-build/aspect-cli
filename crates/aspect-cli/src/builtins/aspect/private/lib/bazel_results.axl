@@ -2298,31 +2298,48 @@ def _failed_action_labels(data):
             seen[lbl] = True
     return list(seen.keys())
 
-# What the status surfaces say a target the console lists failed of, by the
-# `cause` `report_failures` (failures.axl) gives it.
+# The header text after a target failure's label, by its `cause` in
+# `report_failures` (failures.axl). That folds a target whose loading failed
+# into `analysis`, as Bazel's ANALYSIS_FAILURE reason does.
 _TARGET_FAILURE_VERBS = {
-    "analysis": "failed analysis",
-    "pattern": "failed to load",
+    "analysis": "failed loading or analysis",
+    "pattern": "failed to load as a target pattern",
 }
+
+def _in_code_span(text):
+    """`text` for a status surface's one-backtick code span: its backticks,
+    which would end the span (a target pattern Bazel could not parse may
+    hold one), as `'`."""
+    return text.replace("`", "'")
 
 def target_failure_rows(data):
     """The targets the console's failure summary lists that failed with no
     failed action or test of their own, as the status surfaces show them,
-    in its order: `[{label, kind, verb, message}]` from
-    `data["console_failures"]` (`target_failures`), with `verb` the header
-    text after the label (`failed analysis`, `failed to load` for target
-    patterns, else `failed to build`, and the BUILD line the console ties
-    it to) and `message` Bazel's text. A pattern entry's `label` is its
-    patterns, joined. Empty while `data["console_failures"]` is None."""
+    in its order: `[{key, label, kind, verb, message}]` from
+    `data["console_failures"]` (`target_failures`), leaving out a label
+    that has a failed action (`_failed_action_labels`), whose own row
+    stands for it. `key` is the label as Bazel gives it (the first of a
+    failed pattern entry's patterns), `label` it as the surfaces show it
+    (`truncate_label`, `_in_code_span`); `verb` the header text after the
+    label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
+    one pattern, how many more failed with it; and the BUILD line the
+    console ties it to); `message` Bazel's text. Empty while
+    `data["console_failures"]` is None."""
     kinds = data["bazel"].get("target_kinds") or {}
+    actions = {l: True for l in _failed_action_labels(data)}
     rows = []
     for t in (data.get("console_failures") or {}).get("target_failures") or []:
-        label = t["label"] or " ".join(t["patterns"])
+        key = t["label"] or (t["patterns"][0] if t["patterns"] else "")
+        if key in actions:
+            continue
         verb = _TARGET_FAILURE_VERBS.get(t["cause"], "failed to build")
+        if not t["label"] and len(t["patterns"]) > 1:
+            verb += ", as did %s more" % format_int_comma(len(t["patterns"]) - 1)
         if t["location"]:
-            verb += " · `%s`" % t["location"]
+            verb += " · `%s`" % _in_code_span(t["location"])
         rows.append({
-            "label": label,
+            "key": key,
+            "label": _in_code_span(truncate_label(key)),
             "kind": kinds.get(t["label"], ""),
             "verb": verb,
             "message": t["message"],
@@ -2334,13 +2351,14 @@ _OTHER_ERRORS_MAX_LINES = 30
 
 _OTHER_ERRORS_MAX_BYTES = 4096
 
-def other_errors_text(data):
-    """`(text, total, kept)`: Bazel's `ERROR:` messages no failure accounts
-    for (`data["console_failures"]`'s `other_errors`), each with its
+def quoted_other_errors(data):
+    """Bazel's `ERROR:` messages no failure accounts for
+    (`data["console_failures"]`'s `other_errors`) as a status surface
+    quotes them: `struct(text, lines, kept)`, `text` each with its
     `ERROR: ` prefix back, as many whole lines as `_OTHER_ERRORS_MAX_LINES`
     and `_OTHER_ERRORS_MAX_BYTES` allow (the first line cut to the bytes
-    when it alone is more), with the counts of their lines and of those
-    kept."""
+    when it alone is more), `lines` the count of all their lines and
+    `kept` of those in `text`."""
     lines = []
     for e in (data.get("console_failures") or {}).get("other_errors") or []:
         lines += ("ERROR: " + e).split("\n")
@@ -2353,17 +2371,17 @@ def other_errors_text(data):
                 kept.append(l[:_OTHER_ERRORS_MAX_BYTES])
             break
         kept.append(l)
-    return ("\n".join(kept), len(lines), len(kept))
+    return struct(text = "\n".join(kept), lines = len(lines), kept = len(kept))
 
 def _failed_to_build_labels(data):
     """The targets that failed to build of their own failure, each once:
     those with a failed action and the console's target failures
-    (`target_failure_rows`); with no `data["console_failures"]`, those
-    with a failed action, else the failed targets the build events name."""
+    (`target_failure_rows`, a failed target pattern among them, as the
+    console counts it); with no `data["console_failures"]`, those with a
+    failed action, else the failed targets the build events name."""
     labels = _failed_action_labels(data)
     if data.get("console_failures") != None:
-        seen = {l: True for l in labels}
-        return labels + [r["label"] for r in target_failure_rows(data) if r["label"] not in seen]
+        return labels + [r["key"] for r in target_failure_rows(data)]
     return labels or [t.get("label", "") for t in data["bazel"].get("failed_targets", [])]
 
 def _compute_bucket_counts(data):
@@ -3742,7 +3760,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
     if len(derived_failures) > MAX_BUILT_TARGETS:
         derived_failures = derived_failures[:MAX_BUILT_TARGETS]
 
-    _other_errors, _other_errors_total, _other_errors_kept = other_errors_text(data)
+    _other_errors = quoted_other_errors(data)
 
     bucket_counts = _compute_bucket_counts(data)
     build_failure_count = bucket_counts.get(_BUCKET_FAILED_TO_BUILD, 0)
@@ -3827,16 +3845,17 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
 
     # Failures table: Label | Target Type | Mnemonic (comma-joined when a target
     # failed multiple actions), the console's target failures first, as it
-    # lists them, with no mnemonic and their own header verb. Build-failure
+    # lists them, with no mnemonic and their own `verb`. Build-failure
     # snippets are attached first so they win the shared budget over test
     # failures.
     _build_failures_rows = []
     for t in shown_target_rows:
         row = {
-            "label": truncate_label(t["label"]),
-            "_orig_label": t["label"],
+            "label": t["label"],
+            "_orig_label": t["key"],
             "kind": t["kind"],
             "mnemonic": "",
+            "verb": t["verb"],
             "snippet_verb": t["verb"],
         }
         if _snippets_enabled:
@@ -4016,11 +4035,11 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "derived_failures_overflow": str(derived_failures_overflow) if derived_failures_overflow > 0 else "",
         "derived_failures_overflow_note": overflow_note(derived_failures_count, len(derived_failures)),
         # Bazel's errors no failure accounts for, one block
-        # (`other_errors_text`); "" when none or before
+        # (`quoted_other_errors`); "" when none or before
         # `data["console_failures"]` is set.
-        "other_errors": _other_errors,
-        "other_errors_fence": code_fence_for(_other_errors),
-        "other_errors_overflow_note": overflow_note(_other_errors_total, _other_errors_kept, "line"),
+        "other_errors": _other_errors.text,
+        "other_errors_fence": code_fence_for(_other_errors.text),
+        "other_errors_overflow_note": overflow_note(_other_errors.lines, _other_errors.kept, "line"),
         "failed_tests": _failed_table["rows"],
         "failed_tests_table_head": _failed_table["header"],
         "failed_tests_table_sep": _failed_table["separator"],
@@ -4222,7 +4241,7 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
 
     out = []
 
-    def _take(label, kind, bucket, res, duration_ms = 0, verb = ""):
+    def _take(label, kind, bucket, res, duration_ms = 0, verb = "", repros_of = None):
         if not has_snippet(res):
             return
         out.append({
@@ -4237,7 +4256,7 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
             # Test wall time (ms); 0 for build actions (BES action timing is
             # unreliable and not captured). Rendered as "failed in <dur>".
             "duration_ms": duration_ms or 0,
-            "repros": _repros.get(label, []),
+            "repros": _repros.get(label if repros_of == None else repros_of, []),
         })
 
     # Target failures and build-action output first (precedence), then failed
@@ -4245,7 +4264,7 @@ def extract_failure_snippets(std, data, snippet_options, max_per_task):
     for t in target_failure_rows(data):
         if len(out) >= max_per_task:
             break
-        _take(t["label"], t["kind"], "build", extract_snippet_from_text(std, t["message"], False, snippet_options), verb = t["verb"])
+        _take(t["label"], t["kind"], "build", extract_snippet_from_text(std, t["message"], False, snippet_options), verb = t["verb"], repros_of = t["key"])
 
     for a in bz.get("failed_actions", []):
         if len(out) >= max_per_task:
