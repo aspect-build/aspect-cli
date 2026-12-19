@@ -978,11 +978,15 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
         tip; the first parent is the prior group's HEAD).
       - GitLab merged_result / merge_train: GitLab-controlled refs, so
         ≥2 parents is GitLab-made and parents[0] is the base.
-      - Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR number) with
-        `BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC=true`: the agent fetches
-        GitHub's `refs/pull/<n>/merge` and checks out `BUILDKITE_COMMIT`,
-        which is that merge. Trusted when `head_sha == BUILDKITE_COMMIT`, so
-        a custom checkout that leaves anything else at HEAD falls through.
+      - Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR number) on a
+        GitHub pipeline with `BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC=true`:
+        the agent fetches `refs/pull/<n>/merge` and checks out
+        `BUILDKITE_COMMIT`, which is that merge. Trusted when
+        `head_sha == BUILDKITE_COMMIT` and, when the agent was given
+        `BUILDKITE_PULL_REQUEST_HEAD_COMMIT`, `parents[1]` is that PR head
+        (the agent's own check on the fetched merge). Hooks can rewrite
+        these variables, so this is weaker than the `GITHUB_SHA` check; a
+        checkout that leaves anything else at HEAD falls through.
     """
     if len(parents) < 2:
         return False
@@ -997,9 +1001,12 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
             return base != "" and parents[0] == base
         return event_name == "merge_group"
     if env.var("BUILDKITE"):
+        pr_head = env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT") or ""
         return ((env.var("BUILDKITE_PULL_REQUEST") or "").isdigit() and
+                "github" in (env.var("BUILDKITE_PIPELINE_PROVIDER") or "") and
                 env.var("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC") == "true" and
-                head_sha == env.var("BUILDKITE_COMMIT"))
+                head_sha == env.var("BUILDKITE_COMMIT") and
+                (pr_head == "" or parents[1] == pr_head))
     return is_gitlab_synthesized_merge_pipeline(std)
 
 _CI_BASE_BRANCH_PROBES = [
