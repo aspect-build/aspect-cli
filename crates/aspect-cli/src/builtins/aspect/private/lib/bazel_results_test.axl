@@ -1507,7 +1507,8 @@ def _test_usable_bb_clientd_root_as_the_runtime(ctx):
 
 def _test_local_output_path(ctx):
     """`local_output_path` resolves bytestream URIs through bb_clientd only when
-    a mount is given, otherwise through the output tree; file:// is verbatim."""
+    a mount is given, otherwise through the output tree; a file:// one is
+    the path it names, its `%XX` escapes decoded."""
     bs = struct(
         file = "bytestream://cache.example:443/blobs/abc/12",
         path_prefix = ["bazel-out", "k8-fastbuild", "testlogs", "pkg", "a_test"],
@@ -1534,9 +1535,14 @@ def _test_local_output_path(ctx):
         "",
     )
     _eq(
-        "file uri is verbatim",
+        "file uri is its path",
         local_output_path(struct(file = "file:///out/test.log", path_prefix = [], name = "test.log"), None, "/ws"),
         "/out/test.log",
+    )
+    _eq(
+        "file uri escapes decoded",
+        local_output_path(struct(file = "file:///out/a%20b/%D1%82.log", path_prefix = [], name = "test.log"), None),
+        "/out/a b/\u0442.log",
     )
     _eq("missing file", local_output_path(None, None), "")
 
