@@ -64,7 +64,9 @@ fn calls(source: &str, name: &str) -> Vec<usize> {
 }
 
 /// The lines of `def finish_runs(`'s body in `source`, from the `def` to the
-/// next line at the top level: the close there is made for each caller.
+/// next line at the top level: the close there is made for each caller. An
+/// empty range where `source` defines no `finish_runs`.
+#[allow(clippy::reversed_empty_ranges)]
 fn finish_runs_body(source: &str) -> std::ops::RangeInclusive<usize> {
     let lines: Vec<&str> = source.lines().collect();
     let Some(start) = lines.iter().position(|l| l.starts_with("def finish_runs(")) else {

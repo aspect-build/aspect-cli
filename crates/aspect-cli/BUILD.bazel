@@ -466,6 +466,25 @@ rust_test(
     ],
 )
 
+# A build a remote cache eviction fails is retried by the CLI, against basil.
+rust_test(
+    name = "eviction_retry_test",
+    size = "medium",
+    srcs = ["tests/eviction_retry.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/eviction_retry.rs",
+    data = [
+        ":aspect-cli",
+        "//crates/basil",
+    ],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+        "BASIL_BIN": "$(rootpath //crates/basil)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//tempfile",
+    ],
+)
+
 # `aspect build` on Buildkite, against basil: the uploaded report lists the
 # console summary's failures, whatever the console's display.
 rust_test(
