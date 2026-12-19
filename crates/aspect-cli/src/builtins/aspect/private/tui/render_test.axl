@@ -1336,6 +1336,9 @@ def _target_kinds(ctx):
     new_build(watched, 1000)
     root_of(watched, "//p:y", "//q:other")
     _eq("the next build's root", kind(watched), ["analysis"])
+    watched["building"] = True
+    watched["picked_build"] = 0
+    _eq("the first build, picked again", kind(tui_run_view.build_view(watched)), ["analysis"])
 
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.

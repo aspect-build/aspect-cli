@@ -459,10 +459,11 @@ def aborted_detail(state: dict, label: str) -> str:
 def _analysis_roots(state: dict) -> dict:
     """The root causes (`root_causes`) of the targets whose first Aborted
     reason is `ANALYSIS_FAILURE` (`count_aborted`), each once. Cached
-    until the root causes or the Aborted targets change: within a build
-    both only gain labels, so their sizes tell; a new build clears the cache
-    (`analysis_roots_cache`) with them, since sizes say nothing across
-    builds."""
+    until the root causes or the Aborted targets change: within an attempt
+    both only gain labels, and Bazel names the same roots each time it
+    reports a label, so their sizes tell; a new build or a retried attempt
+    clears the cache (`analysis_roots_cache`) with them, since sizes say
+    nothing across attempts."""
     causes = state.get("root_causes") or {}
     aborted = state["counts"]["aborted"]
     key = (len(causes), len(aborted))
