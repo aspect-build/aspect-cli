@@ -355,11 +355,19 @@ pub struct Observations {
 /// what followed it before Bazel's next message or redraw, each `INFO:
 /// From …:` header of an action's output with its body's length and last
 /// line, and each record that may be an output's held last line
-/// ([`BlockKind::Tail`]); how many bytes of Bazel's own its caps left out
-/// (`not_kept`), and how many `INFO: From` blocks (`froms_not_kept`).
+/// ([`BlockKind::Tail`]); Bazel's warnings that a top-level target will
+/// not be built (`not_built`); how many bytes of Bazel's own its caps left
+/// out (`not_kept`), and how many `INFO: From` blocks (`froms_not_kept`).
 #[derive(Debug, Clone, Default)]
 pub struct CollectedErrors {
     pub blocks: Vec<Block>,
+    /// Each of Bazel's `WARNING: errors encountered while analyzing target
+    /// '<label>', it will not be built.` that came with lines of its own:
+    /// with `--keep_going`, Bazel writes the cause it gives a top-level
+    /// target's failed analysis (`SkyframeErrorProcessor`) under it in the
+    /// same message, the only place it says why an explicitly requested
+    /// target is incompatible. No other `WARNING:` is kept.
+    pub not_built: Vec<NotBuilt>,
     pub not_kept: u64,
     pub froms_not_kept: u64,
     /// Whether Bazel coloured its console: a line in its colours came, so
@@ -415,6 +423,56 @@ pub struct ErrorHeader {
     pub body: Vec<String>,
 }
 
+/// One of Bazel's warnings that a top-level target will not be built
+/// ([`CollectedErrors::not_built`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotBuilt {
+    /// Its text after `WARNING: `, read as an [`ErrorHeader`]'s is.
+    pub message: String,
+    /// The lines Bazel wrote with it, escape sequences left out; never
+    /// empty.
+    pub body: Vec<String>,
+}
+
+/// How Bazel's warning that a top-level target will not be built starts,
+/// after `WARNING: ` ([`CollectedErrors::not_built`]).
+pub const NOT_BUILT_START: &str = "errors encountered while analyzing target '";
+
+impl NotBuilt {
+    /// The warning `text` holds, its records as the collector kept them:
+    /// its line, then the lines Bazel wrote with it, up to the first blank
+    /// one, at most [`MAX_BODY_LINES`] (the collector ends them before
+    /// Bazel's next message, progress row or redraw: not
+    /// [`ErrorHeader::body`]'s rule, as Bazel's reason for an incompatible
+    /// target starts `Target `, as some of its own lines do). None for a
+    /// warning that does not start [`NOT_BUILT_START`] or has no lines of
+    /// its own.
+    pub fn read(text: &str) -> Option<NotBuilt> {
+        let message = first_message(text)
+            .strip_prefix("WARNING: ")
+            .filter(|m| m.starts_with(NOT_BUILT_START))?
+            .to_string();
+        let body: Vec<String> = text
+            .split('\n')
+            .skip(1)
+            .take(MAX_BODY_LINES)
+            .map(|raw| ansi::text(raw.strip_suffix('\r').unwrap_or(raw).as_bytes()))
+            .take_while(|line| !line.trim().is_empty())
+            .collect();
+        (!body.is_empty()).then_some(NotBuilt { message, body })
+    }
+}
+
+/// The message `text`'s first line says: escape sequences, what a carriage
+/// return wrote over and a `--show_timestamps` prefix left out.
+fn first_message(text: &str) -> String {
+    let line = text.split('\n').next().unwrap_or_default();
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let plain = ansi::text(line.as_bytes());
+    let plain = plain.rsplit('\r').next().unwrap_or_default();
+    super::line::message(plain).to_string()
+}
+
 /// The most lines an [`ErrorHeader`]'s body quotes.
 pub const MAX_BODY_LINES: usize = 200;
 
@@ -429,10 +487,8 @@ impl Block {
             return None;
         }
         let line = self.text.split('\n').next().unwrap_or_default();
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let plain = ansi::text(line.as_bytes());
-        let plain = plain.rsplit('\r').next().unwrap_or_default();
-        let said = super::line::message(plain).strip_prefix("ERROR: ")?;
+        let first = first_message(&self.text);
+        let said = first.strip_prefix("ERROR: ")?;
         let (location, message) = match said.split_once(": ") {
             Some((head, rest)) if is_location(head) => (head, rest),
             _ => ("", said),
@@ -447,7 +503,7 @@ impl Block {
     }
 }
 
-/// The lines after a block's first that its `ERROR:` header quotes
+/// The lines after a block's first that its header quotes
 /// ([`ErrorHeader::body`]).
 fn error_body(text: &str) -> Vec<String> {
     let mut out = vec![];

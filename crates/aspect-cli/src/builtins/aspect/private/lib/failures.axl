@@ -581,7 +581,9 @@ def entry_text(state: dict, e: dict) -> dict:
       says (`missing input file '//a:b'`);
     - a failed target no event says more of: the lines of its own error
       Bazel's console ties to it (`While resolving toolchains for target
-      <label> (…): …`), else `_NO_REASON`;
+      <label> (…): …`), else the reason it gives for not building it
+      (`Target <label> is incompatible and cannot be built, but was
+      explicitly requested.`), else `_NO_REASON`;
     - Bazel's exit code: its raw log's last `ERROR:` lines, else, a crashed
       server's, its last lines but progress (`_last_words`); `Bazel was
       interrupted (exit 8)` for an interrupted build's.
