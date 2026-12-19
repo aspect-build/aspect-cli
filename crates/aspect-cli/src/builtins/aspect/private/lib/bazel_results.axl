@@ -2380,24 +2380,24 @@ def _failed_pattern_count(data):
             n += r["pattern_count"]
     return n
 
-# Lines of Bazel's own text a status surface quotes, and their bytes.
+# Lines of Bazel's own text a status surface quotes, and their characters.
 _QUOTED_MAX_LINES = 30
 
-_QUOTED_MAX_BYTES = 4096
+_QUOTED_MAX_CHARS = 4096
 
 def _quoted_lines(lines):
     """Bazel's own `lines` as a status surface quotes them: `struct(text,
     lines, kept)`, `text` as many whole lines as `_QUOTED_MAX_LINES` and
-    `_QUOTED_MAX_BYTES` allow (the first line cut to the bytes when it
-    alone is more), `lines` the count of all of them and `kept` of those
-    in `text`."""
+    `_QUOTED_MAX_CHARS` allow (the first line cut to that many characters
+    when it alone is more), `lines` the count of all of them and `kept` of
+    those in `text`."""
     kept = []
     size = 0
     for l in lines[:_QUOTED_MAX_LINES]:
         size += len(l) + 1
-        if size > _QUOTED_MAX_BYTES:
+        if size > _QUOTED_MAX_CHARS:
             if not kept:
-                kept.append(l[:_QUOTED_MAX_BYTES])
+                kept.append(l[:_QUOTED_MAX_CHARS])
             break
         kept.append(l)
     return struct(text = "\n".join(kept), lines = len(lines), kept = len(kept))
