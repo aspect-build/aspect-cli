@@ -517,9 +517,9 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       outputs);
     - a root cause no line ties: for each target naming it alone, the one
       line ending `and referenced by '<target>'`, quoted without that end;
-      and the location every line ending `and referenced by '<target>'` of
-      a target naming it gives, when they give one (a target referenced
-      from two BUILD lines has none, neither line being its alone).
+      and, when such a line ties, the location that every such line of
+      every target naming it gives (a target referenced from two BUILD
+      lines has none, since neither line is uniquely its own).
 
     Each line tied, and each saying what a tie quotes, is `claimed`."""
     targets = {}
