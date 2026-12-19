@@ -546,7 +546,7 @@ def _test_impl(ctx):
     )
     _expect_head_synthesized(
         "Buildkite PR head checkout (no merge refspec) of a developer merge is rejected",
-        {"BUILDKITE": "true", "BUILDKITE_PULL_REQUEST": "42", "BUILDKITE_COMMIT": merge},
+        {k: v for k, v in bk_pr.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
         {},
         [prior_tip, head],
         False,
