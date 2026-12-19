@@ -1364,6 +1364,9 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
        `_ensure_local_sha` fetches the parent object on shallow checkouts.
     3. `git fetch --depth=1 origin <base_ref>` then retry merge-base; apply
        step-1 handling (single-parent HEAD^1 now safe — `head_on_base` confirmed).
+    When every step fails and the fetch did too, `reason` ends with why the
+    fetch failed (`_fetch_failure_cause`), such as a remote that refuses the
+    job's credentials.
     """
     process = ctx.std.process
     cwd = _git_cwd(ctx, cwd)
@@ -1409,7 +1412,65 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
                 if _ensure_local_sha(ctx, parent_sha, cwd = cwd):
                     return parent_sha, "git rev-parse HEAD^1 (HEAD on %s, confirmed after `git fetch origin %s`)" % (base_ref, remote_ref)
 
-    return "", "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    reason = "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    if not fetch.status.success:
+        reason += " (`git fetch` failed: %s)" % _fetch_failure_cause(fetch.stderr)
+    return "", reason
+
+# `(cause, git stderr fragments)`, matched in order, first match wins:
+# a missing `origin` before a missing repository, and a timeout before a
+# connect failure, since older curl prints "Failed to connect ... Connection
+# timed out". ssh prints "Host key verification failed." only when it
+# aborts on the host key; its "identification has changed" banner alone is
+# a warning before it goes on to authenticate, so the banner isn't matched.
+_FETCH_FAILURE_CAUSES = [
+    ("the remote has no such branch", ["couldn't find remote ref"]),
+    ("this checkout has no `origin` remote", ["'origin' does not appear to be a git repository"]),
+    ("this machine doesn't trust the remote's SSH host key", ["host key verification failed"]),
+    ("the remote refused the SSH key, or none was available", ["permission denied (publickey"]),
+    ("the remote refused the credentials, or none were available", [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+    ]),
+    ("the remote repository wasn't found, or isn't visible with these credentials", [
+        "repository not found",
+        "does not appear to be a git repository",
+        "' not found",
+    ]),
+    ("the remote's host name didn't resolve", [
+        "could not resolve host",
+        "name or service not known",
+        "nodename nor servname provided",
+        "temporary failure in name resolution",
+    ]),
+    ("the connection to the remote timed out", ["timed out"]),
+    ("couldn't connect to the remote (or its proxy)", ["connection refused", "couldn't connect to server", "failed to connect"]),
+    ("the TLS connection to the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
+]
+
+def _fetch_failure_cause(stderr):
+    """Why `git fetch` failed, as one of the fixed causes in
+    `_FETCH_FAILURE_CAUSES` matched against git's `stderr`, else a pointer
+    to run the fetch by hand.
+
+    The cause reaches PR comments and check runs, so none of git's own text
+    is quoted: git prints the remote URL, which can carry a token, in more
+    forms than a redactor can recognise."""
+    text = stderr.lower()
+    for cause, fragments in _FETCH_FAILURE_CAUSES:
+        for fragment in fragments:
+            if fragment in text:
+                return cause
+    return "run it by hand to see git's error"
+
+def fetch_failure_cause_for_test(stderr):
+    """Test seam for `_fetch_failure_cause`."""
+    return _fetch_failure_cause(stderr)
 
 def resolve_merge_base_for_test(ctx, base_ref, cwd):
     """Test seam for `_resolve_merge_base` against a scratch repo at `cwd`.
