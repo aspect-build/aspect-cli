@@ -274,6 +274,8 @@ def artifact_name(ci, task_kind, task_name, filename):
 
     Buildkite/CircleCI/GitLab group via path-style `task_kind/task_name/
     filename`; GitHub Actions needs flat `task_kind.task_name.filename`.
+    GitHub's names are unique across the workflow run, so its upload numbers
+    one another job or an earlier run of the task holds (`<name>-2`, ...).
     """
     if ci == "github":
         return task_kind + "." + task_name + "." + filename
@@ -934,6 +936,7 @@ def publish_group_artifacts(group, archive_kind, archive_name, file_kind, append
 # Exercise the real upload/publish path with a fake provider, without CI or S3.
 testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
+testonly_upload_archive = _upload_archive
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):
     """Optional per-task debug summary, when an exporter takes it

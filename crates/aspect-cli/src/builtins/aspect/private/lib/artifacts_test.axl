@@ -1,11 +1,13 @@
-"""Unit tests for artifact paths and CircleCI batch publication.
+"""Unit tests for artifact paths, CircleCI batch publication and GitHub's
+numbering of artifact names taken in the workflow run.
 
 Run with: aspect dev test-artifacts
 """
 
 load("@std//time.axl", "time")
-load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
+load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_archive", "testonly_upload_group_per_file", "upsert_artifact")
 load("./bazel_results.axl", "test_result_cached")
+load("./github.axl", "testonly_artifact_number_var", "testonly_create_artifact")
 
 def _eq(label, got, want):
     if got != want:
@@ -208,6 +210,131 @@ def _test_executed_skips_any_cache_hit(_ctx):
     _eq("local cache", test_result_cached(struct(cached_locally = True, execution_info = None)), True)
     _eq("remote cache", test_result_cached(struct(cached_locally = False, execution_info = struct(cached_remotely = True))), True)
 
+def _github_run(taken, fail = None):
+    """A fake GitHub workflow run: artifact names unique across it. `taken`
+    holds the names that exist; CreateArtifact answers 409 for one of them,
+    `fail` (a status) for any other when set, and takes a free one. Returns
+    `(create, calls)`, `calls` the names asked for in order."""
+    calls = []
+
+    def create(name):
+        calls.append(name)
+        if name in taken:
+            return (False, None, "HTTP 409: already exists", 409)
+        if fail:
+            return (False, None, "HTTP %d" % fail, fail)
+        taken.append(name)
+        return (True, {"signed_upload_url": "https://blob.test/" + name}, None, 200)
+
+    return create, calls
+
+def _with_fresh_number(ctx, fn):
+    """Run `fn()` with no remembered artifact number, then restore the
+    process's own: the number lives in the environment."""
+    env = ctx.std.env
+    saved = env.var(testonly_artifact_number_var)
+    env.remove_var(testonly_artifact_number_var)
+    fn()
+    if saved:
+        env.set_var(testonly_artifact_number_var, saved)
+    else:
+        env.remove_var(testonly_artifact_number_var)
+
+def _test_github_free_name_unchanged(ctx):
+    def run():
+        create, calls = _github_run(["other"])
+        name, ok, _, err = testonly_create_artifact(ctx, "test.test.report.json", create)
+        _eq("free: name", name, "test.test.report.json")
+        _eq("free: ok", (ok, err), (True, None))
+        _eq("free: one request", calls, ["test.test.report.json"])
+        _eq("free: nothing remembered", ctx.std.env.var(testonly_artifact_number_var), None)
+
+    _with_fresh_number(ctx, run)
+
+def _test_github_taken_name_numbered(ctx):
+    """Another matrix leg holds the name (and `-2`): this one is numbered past
+    them, and its later uploads start at that number."""
+
+    def run():
+        taken = ["r.json"]
+        create, calls = _github_run(taken)
+        name, ok, _, _ = testonly_create_artifact(ctx, "r.json", create)
+        _eq("one taken: name", (name, ok), ("r.json-2", True))
+        _eq("one taken: requests", calls, ["r.json", "r.json-2"])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        create, calls = _github_run(["logs", "logs-2"])
+        name, ok, _, _ = testonly_create_artifact(ctx, "logs", create)
+        _eq("two taken: name", (name, ok), ("logs-3", True))
+        _eq("two taken: requests", calls, ["logs", "logs-2", "logs-3"])
+        _eq("two taken: remembered", ctx.std.env.var(testonly_artifact_number_var), "3")
+
+        # A later upload in this run starts at the leg's number, even for a
+        # name no one holds yet.
+        create, calls = _github_run([])
+        name, _, _, _ = testonly_create_artifact(ctx, "profile.gz", create)
+        _eq("remembered: name", name, "profile.gz-3")
+        _eq("remembered: one request", calls, ["profile.gz-3"])
+
+    _with_fresh_number(ctx, run)
+
+def _test_github_other_failure_unchanged(ctx):
+    """A failure other than a taken name ends the upload as it did: the name
+    asked for, once, with the error."""
+
+    def run():
+        create, calls = _github_run([], fail = 403)
+        name, ok, body, err = testonly_create_artifact(ctx, "r.json", create)
+        _eq("403: result", (name, ok, body, err), ("r.json", False, None, "HTTP 403"))
+        _eq("403: one request", calls, ["r.json"])
+        _eq("403: nothing remembered", ctx.std.env.var(testonly_artifact_number_var), None)
+
+        taken = ["x"] + ["x-%d" % n for n in range(2, 101)]
+        create, calls = _github_run(taken)
+        name, ok, _, err = testonly_create_artifact(ctx, "x", create)
+        _eq("all taken: result", (name, ok), (None, False))
+        _eq("all taken: tries", len(calls), 100)
+        _eq("all taken: error", err, "every name from x to x-100 is taken in this workflow run")
+
+    _with_fresh_number(ctx, run)
+
+def _test_github_rolling_archive_beside_another_leg(ctx):
+    """The rolling `.partial.N` snapshots and the final archive, through the
+    real archive strategy, while another leg holds the same names: each
+    upload is numbered past them, and each replaced snapshot deleted is this
+    leg's own."""
+
+    def run():
+        other_leg = ["t.t.testlogs.partial.1", "t.t.testlogs.partial.2", "t.t.testlogs"]
+        taken = list(other_leg)
+        create, _ = _github_run(taken)
+        uploads = []
+        deletes = []
+
+        def upload_artifact(_ctx, _path, name):
+            used, ok, _, err = testonly_create_artifact(ctx, name, create)
+            uploads.append(used)
+            return {"success": ok, "artifact_ref": used, "download_url": "https://gh.test/" + str(used), "errors": [err] if err else []}
+
+        def delete_artifact(_ctx, name):
+            deletes.append(name)
+            taken.remove(name)
+            return {"success": True}
+
+        provider = struct(upload_artifact = upload_artifact, delete_artifact = delete_artifact)
+        group = testonly_new_upload_group()
+        entries = []
+        build = lambda _ctx, _path, _mtree: True
+        for final in [False, False, True]:
+            entries.append({"src": "/x/%d" % len(entries), "dest": "%d.log" % len(entries), "label": "//a", "name": "a"})
+            _eq("uploaded", testonly_upload_archive(ctx, provider, group, entries, "t.t.testlogs", ".zip", build, final), True)
+        _eq("uploads", uploads, ["t.t.testlogs.partial.1-2", "t.t.testlogs.partial.2-2", "t.t.testlogs-2"])
+        _eq("deletes are this leg's", deletes, ["t.t.testlogs.partial.1-2", "t.t.testlogs.partial.2-2"])
+        _eq("other leg untouched", [n for n in other_leg if n in taken], other_leg)
+        _eq("final link", group["download_url"], "https://gh.test/t.t.testlogs-2")
+
+    _with_fresh_number(ctx, run)
+
 _UNIT_TESTS = [
     _test_profile_flags,
     _test_executed_skips_any_cache_hit,
@@ -216,6 +343,10 @@ _UNIT_TESTS = [
     _test_circleci_incremental_links,
     _test_circleci_duplicate_and_archive,
     _test_circleci_permanent_and_transient_failures,
+    _test_github_free_name_unchanged,
+    _test_github_taken_name_numbered,
+    _test_github_other_failure_unchanged,
+    _test_github_rolling_archive_beside_another_leg,
 ]
 
 def _test_impl(ctx):

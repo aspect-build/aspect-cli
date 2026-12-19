@@ -2481,12 +2481,15 @@ def _github_twirp_once(ctx, url, headers, payload):
 # retry after partial success would duplicate / half-finalize.
 _TWIRP_IDEMPOTENT_METHODS = ["DeleteArtifact"]
 
-def _github_twirp(ctx, method, payload, quiet_failure_log = False):
+def _github_twirp(ctx, method, payload, quiet_failure_log = False, unlogged_status = None):
     """Twirp RPC to the GHA ArtifactService; retries transient failures
-    only for `_TWIRP_IDEMPOTENT_METHODS`. Returns `(ok, body_or_None, err)`.
+    only for `_TWIRP_IDEMPOTENT_METHODS`. Returns `(ok, body_or_None, err,
+    status)`, `status` 0 when no response came.
 
     `quiet_failure_log=True` logs failures at INFO not WARN — for benign
-    outcomes (e.g. a `DeleteArtifact` 404 in the eventual-consistency window)."""
+    outcomes (e.g. a `DeleteArtifact` 404 in the eventual-consistency window).
+    A failure with status `unlogged_status` is not logged at all: the caller
+    acts on it."""
     token = (ctx.std.env.var("ACTIONS_RUNTIME_TOKEN") or
              ctx.std.env.var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
 
@@ -2495,7 +2498,7 @@ def _github_twirp(ctx, method, payload, quiet_failure_log = False):
                    "https://results-receiver.actions.githubusercontent.com/")
     if not token:
         _emit_gha_tip(ctx, tip_add_id_token_permission)
-        return (False, None, _MISSING_TOKEN_MSG)
+        return (False, None, _MISSING_TOKEN_MSG, 0)
 
     if results_url.endswith("/"):
         results_url = results_url[:-1]
@@ -2514,18 +2517,66 @@ def _github_twirp(ctx, method, payload, quiet_failure_log = False):
         attempts = 1
 
     if not success:
-        if quiet_failure_log:
-            _info_http_failure(ctx, "GitHub Actions Twirp %s" % method, attempts, status, body_or_err)
-        else:
-            _warn_http_failure(ctx, "GitHub Actions Twirp %s" % method, attempts, status, body_or_err)
+        if status != unlogged_status:
+            log = _info_http_failure if quiet_failure_log else _warn_http_failure
+            log(ctx, "GitHub Actions Twirp %s" % method, attempts, status, body_or_err)
         if status == 0:
             err = body_or_err if type(body_or_err) == "string" else "transport error"
         else:
             err = "HTTP %d" % status
             if body_or_err:
                 err = err + ": " + str(body_or_err)
-        return (False, None, err)
-    return (True, body_or_err, None)
+        return (False, None, err, status)
+    return (True, body_or_err, None, status)
+
+# GitHub answers CreateArtifact with 409 when the name is taken anywhere in
+# the workflow run: by another job (a matrix leg running the same task) or by
+# an earlier run of the task in this job.
+_HTTP_CONFLICT = 409
+
+# Names `_create_artifact` tries for one upload: room for a large matrix.
+_ARTIFACT_NAME_TRIES = 100
+
+# The number the last taken name was resolved with, kept in the process
+# environment (as `warn_once` keeps what it said) so this run's later uploads,
+# and a nested `aspect` run's, start there instead of probing every taken name
+# again.
+_ARTIFACT_NUMBER_VAR = "ASPECT_GITHUB_ARTIFACT_NUMBER"
+
+def _numbered_artifact_name(name, n):
+    """`name` itself for 1, else `<name>-<n>`."""
+    return name if n == 1 else "%s-%d" % (name, n)
+
+def _create_artifact(ctx, name, create):
+    """CreateArtifact under `name`, or under `<name>-2`, `<name>-3`, ... while
+    GitHub answers that the name is taken in this workflow run: artifact names
+    are unique across the whole run, not per job. Tries
+    `_ARTIFACT_NAME_TRIES` names, starting from the number this process last
+    resolved a taken name with (`_ARTIFACT_NUMBER_VAR`), so one job's uploads
+    keep one number.
+
+    `create(name)` sends the request and returns `_github_twirp`'s tuple.
+    Returns `(name_used, ok, body, err)`; a taken name is not logged.
+    """
+    remembered = ctx.std.env.var(_ARTIFACT_NUMBER_VAR) or ""
+    start = int(remembered) if remembered.isdigit() and int(remembered) > 1 else 1
+    last = start + _ARTIFACT_NAME_TRIES - 1
+    for n in range(start, last + 1):
+        candidate = _numbered_artifact_name(name, n)
+        ok, body, err, status = create(candidate)
+        if status == _HTTP_CONFLICT:
+            continue
+        if ok and n != start:
+            ctx.std.env.set_var(_ARTIFACT_NUMBER_VAR, str(n))
+        return (candidate, ok, body, err)
+    return (None, False, None, "every name from %s to %s is taken in this workflow run" % (
+        _numbered_artifact_name(name, start),
+        _numbered_artifact_name(name, last),
+    ))
+
+# Exercise the taken-name numbering with a fake CreateArtifact.
+testonly_create_artifact = _create_artifact
+testonly_artifact_number_var = _ARTIFACT_NUMBER_VAR
 
 def _upload_artifact(ctx, path, name, expires_at = ""):
     """Upload a single file to GHA via the Twirp artifact API.
@@ -2534,8 +2585,11 @@ def _upload_artifact(ctx, path, name, expires_at = ""):
     `expires_at`: optional RFC 3339 UTC timestamp passed as `expiresAt` so
     GitHub auto-deletes ephemeral artifacts (status payloads).
 
-    Returns {success, artifact_ref (name; for rolling DeleteArtifact),
-    download_url (or "" when id/env unavailable), errors}.
+    `name` is taken as it is when it is free in the workflow run, else
+    numbered (`_create_artifact`).
+
+    Returns {success, artifact_ref (the name used; for rolling
+    DeleteArtifact), download_url (or "" when id/env unavailable), errors}.
     """
     token = (ctx.std.env.var("ACTIONS_RUNTIME_TOKEN") or
              ctx.std.env.var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
@@ -2547,15 +2601,18 @@ def _upload_artifact(ctx, path, name, expires_at = ""):
     if not run_id or not job_id:
         return {"success": False, "artifact_ref": None, "download_url": "", "errors": ["failed to decode backend IDs from token"]}
 
-    create_req = {
-        "workflowRunBackendId": run_id,
-        "workflowJobRunBackendId": job_id,
-        "name": name,
-        "version": 4,
-    }
-    if expires_at:
-        create_req["expiresAt"] = expires_at
-    ok, body, err = _github_twirp(ctx, "CreateArtifact", create_req)
+    def create(candidate):
+        req = {
+            "workflowRunBackendId": run_id,
+            "workflowJobRunBackendId": job_id,
+            "name": candidate,
+            "version": 4,
+        }
+        if expires_at:
+            req["expiresAt"] = expires_at
+        return _github_twirp(ctx, "CreateArtifact", req, unlogged_status = _HTTP_CONFLICT)
+
+    name, ok, body, err = _create_artifact(ctx, name, create)
     if not ok or not body:
         return {"success": False, "artifact_ref": None, "download_url": "", "errors": [err or "CreateArtifact failed"]}
 
@@ -2603,7 +2660,7 @@ def _upload_artifact(ctx, path, name, expires_at = ""):
         _warn_http_failure(ctx, "GitHub Actions artifact blob PUT", 1, upload_resp.status, upload_resp.body)
         return {"success": False, "artifact_ref": None, "download_url": "", "errors": ["blob upload: HTTP " + str(upload_resp.status)]}
 
-    ok, body, err = _github_twirp(ctx, "FinalizeArtifact", {
+    ok, body, err, _ = _github_twirp(ctx, "FinalizeArtifact", {
         "workflowRunBackendId": run_id,
         "workflowJobRunBackendId": job_id,
         "name": name,
@@ -2645,7 +2702,7 @@ def _delete_artifact(ctx, name, quiet_failure_log = False):
     if not run_id or not job_id:
         return {"success": False}
 
-    ok, body, err = _github_twirp(ctx, "DeleteArtifact", {
+    ok, _, _, _ = _github_twirp(ctx, "DeleteArtifact", {
         "workflowRunBackendId": run_id,
         "workflowJobRunBackendId": job_id,
         "name": name,
