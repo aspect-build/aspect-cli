@@ -3,17 +3,10 @@ exit 1
 ✗ //pf:x  analysis · pf/BUILD.bazel:1:8
   │ com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch':
   │   target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel
-
-── Other errors from Bazel ──
-ERROR: pf/BUILD.bazel:1:8: While resolving toolchains for target //pf:x (66da99d):
-         com.google.devtools.build.lib.packages.NoSuchTargetException: no such target
-         '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel
 0 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
 ✗ //pf:x  analysis · pf/BUILD.bazel:1:8
   │ com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not dec…
-! pf/BUILD.bazel:1:8: While resolving toolchains for target //pf:x (66da99d): c…n package 'pf' defined by pf/BUILD.bazel
 --- Report
 target_failures: {"cause":"analysis","label":"//pf:x","patterns":[],"location":"pf/BUILD.bazel:1:8","message":"com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel","root_causes":["//pf:x"],"failure_code":""}
-other_errors: "pf/BUILD.bazel:1:8: While resolving toolchains for target //pf:x (66da99d): com.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by pf/BUILD.bazel"
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

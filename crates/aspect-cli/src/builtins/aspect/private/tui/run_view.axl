@@ -210,7 +210,7 @@ def _open_unlogged(state: dict, i: int) -> None:
         title = "Other error from Bazel"
     else:
         text = _entry_text(state, item)
-        lines = text["lines"] if item.get("exited") != None else ["(" + _NO_REASON + ")"]
+        lines = ["(" + _NO_REASON + ")"] if text["lines"] == [_NO_REASON] else text["lines"]
         if item.get("exited") != None and not lines:
             # Nothing of Bazel's raw log to quote: none read (a past run's
             # the history did not keep, or refused), or none naming an error.

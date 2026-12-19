@@ -1,29 +1,29 @@
 exit 1
 ── Failures (2) ──
-✗ //cy:b  loading
+✗ //cy:b  loading · cy/BUILD.bazel:2:8
   │ its package has an error
+  │ in genrule rule //cy:b: cycle in dependency graph:
+  │     //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+  │ .-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ |   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ … 1 more line
 
 ✗ //cy:a  loading
   │ its package has an error
   ○ blocked: //cy:top
-
-── Other errors from Bazel ──
-ERROR: cy/BUILD.bazel:2:8: in genrule rule //cy:b: cycle in dependency graph:
+1 built, 2 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
+--- Failures tab
+✗ //cy:b  loading · cy/BUILD.bazel:2:8
+  │ its package has an error
+  │ in genrule rule //cy:b: cycle in dependency graph:
   │     //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
   │ .-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
   │ |   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
-  │ `-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
-1 built, 2 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
---- Failures tab
-✗ //cy:b  loading
-  │ its package has an error
 ✗ //cy:a  loading
   │ its package has an error
 ○ //cy:top  blocked by :a
-! cy/BUILD.bazel:2:8: in genrule rule //cy:b: cycle in dependency graph:
 --- Report
-target_failures: {"cause":"analysis","label":"//cy:b","patterns":[],"location":"","message":"","root_causes":["//cy:b"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//cy:b","patterns":[],"location":"cy/BUILD.bazel:2:8","message":"in genrule rule //cy:b: cycle in dependency graph:\n    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)\n.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)","root_causes":["//cy:b"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"//cy:a","patterns":[],"location":"","message":"","root_causes":["//cy:a"],"failure_code":""}
 blocked_targets: {"label":"//cy:top","blocked_by":["//cy:a"]}
-other_errors: "cy/BUILD.bazel:2:8: in genrule rule //cy:b: cycle in dependency graph:\n    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)\n.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)"
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}
