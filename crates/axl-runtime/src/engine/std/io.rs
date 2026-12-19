@@ -139,7 +139,8 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// shorter name of the file (`external/<repo>/BUILD.bazel:3:8`) opens it
     /// as its whole path would. `text` as it is where `linked` would not
     /// link `path`: where the CLI's own lines are not linked (as `linked`),
-    /// or a file that is not there. Pass the line holding it through
+    /// or a file that is not there; and for a relative `path`, which names
+    /// no one file. Pass the line holding it through
     /// `linked` or `print()`, which keep the link and, on the macOS
     /// Terminal, write its URL beside it.
     fn linked_to<'v>(

@@ -346,6 +346,17 @@ def _test_target_location(ctx):
     state = _ended(ctx, [action], _error("/ws/a/BUILD:3:8: " + line) + _redrawn(_error("/ws/a/BUILD:9:1: " + line)))
     _eq("target <label>): lines that disagree, no location", failure_ties.console_ties(state)["actions"][0]["location"], "")
 
+    # Its reason restated: claimed at its own place only, not at a file
+    # that shows alike (a workspace `external/` package).
+    events = [
+        _event("build_started", struct(), struct(workspace_directory = "/ws")),
+        _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")),
+        _failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", "something broke"),
+    ]
+    console = _error("/ob/external/r/BUILD:3:8: " + line) + _redrawn(_error("/ob/external/r/BUILD:3:8: Building x failed: something broke")) + _redrawn(_error("/ws/external/r/BUILD:3:8: Building y failed: something broke"))
+    ties = failure_ties.console_ties(_ended(ctx, events, console))
+    _eq("reason restated at a twin place: not claimed", (ties["actions"][0]["place"], [o["lines"][0] for o in ties["others"]]), ("/ob/external/r/BUILD:3:8", ["external/r/BUILD:3:8: Building y failed: something broke"]))
+
 def _test_missing_input_of_a_dependency(ctx):
     # A target that failed on its dependency's missing source: a line naming
     # another target, in any form, is not the target's; one naming no

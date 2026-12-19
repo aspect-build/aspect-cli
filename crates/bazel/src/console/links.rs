@@ -744,8 +744,12 @@ impl Linker {
     /// of the one link `path` gets, when it starts `path` (an absolute
     /// `path:line:col`, its path linked), in this linker's style, so a
     /// shorter name of a file opens it as its whole path does; None where
-    /// `path` gets no such link.
+    /// `path` gets no such link, and for a relative `path`, which would
+    /// name whatever file it reaches from this linker's directories.
     pub fn link_to(&mut self, shown: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+        if !path.starts_with(b"/") {
+            return None;
+        }
         match links_in(&self.link(path)).as_slice() {
             [one] if one.at == 0 => Some(self.made(&one.url, shown, b"")),
             _ => None,
@@ -1414,6 +1418,11 @@ mod tests {
             l.link_to(b"src/gone.cc:3:4", gone.as_bytes()),
             None,
             "nothing to open"
+        );
+        assert_eq!(
+            l.link_to(b"external/r/src/a.cc:3:4", b"src/a.cc:3:4"),
+            None,
+            "a relative path, though it reaches a file from the linker's directory"
         );
         l.set_format(LinkFormat::None);
         assert_eq!(
