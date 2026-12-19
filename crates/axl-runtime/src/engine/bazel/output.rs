@@ -664,14 +664,17 @@ pub(crate) fn pace_to_user(config: &mut Config, user_flags: &[String], command: 
 
 /// The errors `observations` collected for the failure summary, as AXL
 /// reads them (`build.output_collected_errors()`): `{"blocks": [{"kind",
-/// "text", "body_len", "last_line"}], "not_kept": n, "froms_not_kept": n,
-/// "stdout": bool, "color": bool, "relay_cap": n | None}`, each block whose
-/// first line is an `ERROR:` (an `error`, or a `tail` that is Bazel's next
-/// message) with that line's `location`, `message`, `coloured`,
-/// `boilerplate` and `body` too ([`ErrorHeader`]); None before the console
-/// has ended or without a `collect_errors()` stage.
+/// "text", "body_len", "last_line"}], "not_built": [{"message", "body"}],
+/// "not_kept": n, "froms_not_kept": n, "stdout": bool, "color": bool,
+/// "relay_cap": n | None}`, each block whose first line is an `ERROR:` (an
+/// `error`, or a `tail` that is Bazel's next message) with that line's
+/// `location`, `message`, `coloured`, `boilerplate` and `body` too
+/// ([`ErrorHeader`]), and each of Bazel's warnings that a top-level target
+/// will not be built that has lines of its own ([`NotBuilt`]); None before
+/// the console has ended or without a `collect_errors()` stage.
 ///
 /// [`ErrorHeader`]: bazel::console::processors::ErrorHeader
+/// [`NotBuilt`]: bazel::console::processors::NotBuilt
 pub(crate) fn collected_errors(
     observations: &bazel::console::processors::Observations,
 ) -> Option<serde_json::Value> {
@@ -691,8 +694,14 @@ pub(crate) fn collected_errors(
             block
         })
         .collect();
+    let not_built: Vec<serde_json::Value> = kept
+        .not_built
+        .iter()
+        .map(|w| serde_json::json!({"message": w.message, "body": w.body}))
+        .collect();
     Some(serde_json::json!({
         "blocks": blocks,
+        "not_built": not_built,
         "not_kept": kept.not_kept,
         "froms_not_kept": kept.froms_not_kept,
         "stdout": observations.stdout_shared(),
@@ -1075,9 +1084,10 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
 
     /// Collect, for the failure summary and the TUI, Bazel's own
     /// `ERROR:` messages and what may be an action's held last line, as
-    /// Bazel wrote them, and of each action's `INFO: From` output its header,
-    /// its body's length (`body_len`) and its last line (`last_line`):
-    /// `build.output_collected_errors()`. It writes nothing and changes
+    /// Bazel wrote them, of each action's `INFO: From` output its header,
+    /// its body's length (`body_len`) and its last line (`last_line`), and
+    /// Bazel's warnings that a top-level target will not be built with the
+    /// lines that say why (`not_built`): `build.output_collected_errors()`. It writes nothing and changes
     /// nothing shown; however many are added, one collects.
     fn collect_errors() -> anyhow::Result<OutputStage> {
         Ok(OutputStage {
@@ -2210,6 +2220,24 @@ b = r["blocks"][0]
         assert_eq!(
             got,
             r#"("error", "/ws/a/BUILD:1:2", "bad", True, False, True, 0, 0)"#
+        );
+    }
+
+    /// The collected errors carry each of Bazel's warnings that a target
+    /// will not be built with the lines that say why.
+    #[test]
+    fn collected_errors_carry_the_warnings_that_a_target_will_not_be_built() {
+        let got = crate::test::eval(
+            r#"
+r = bazel.output._collected_errors("\x1b[35mWARNING: \x1b[0merrors encountered while analyzing target '//a:b', it will not be built.\nTarget //a:b is incompatible\n\n")
+(r["blocks"], r["not_built"])
+"#,
+        )
+        .repr()
+        .unwrap();
+        assert_eq!(
+            got,
+            r#"([], [{"message": "errors encountered while analyzing target '//a:b', it will not be built.", "body": ["Target //a:b is incompatible"]}])"#
         );
     }
 

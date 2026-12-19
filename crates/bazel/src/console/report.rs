@@ -466,7 +466,12 @@ pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 /// - of each action's `INFO: From …:` output, the header, the body's
 ///   length and its last line (up to [`MAX_HELD_LINE_BYTES`]), never the
 ///   body, so a chatty build costs no more than its errors, within
-///   [`MAX_FROM_BYTES`].
+///   [`MAX_FROM_BYTES`];
+/// - apart from the blocks, each of Bazel's warnings that a top-level
+///   target will not be built that has lines of its own
+///   ([`CollectedErrors::not_built`]): those lines, up to a blank one or
+///   one shaped like Bazel's next message or progress row, within the
+///   same caps as Bazel's blocks. It changes nothing of the blocks.
 ///
 /// One of Bazel's blocks keeps at most what Bazel relays of an action's
 /// output ([`ErrorCollector::relaying`], [`BAZEL_UI_MAX_STDOUTERR_BYTES`] by
@@ -482,10 +487,14 @@ pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 /// [`BlockKind::Tail`]: super::processors::BlockKind::Tail
 /// [`CollectedErrors::not_kept`]: super::processors::CollectedErrors::not_kept
 /// [`CollectedErrors::froms_not_kept`]: super::processors::CollectedErrors::froms_not_kept
+/// [`CollectedErrors::not_built`]: super::processors::CollectedErrors::not_built
 pub struct ErrorCollector {
     given: Given,
     pty: bool,
     current: Option<Open>,
+    /// The text so far of Bazel's warning that a top-level target will not
+    /// be built, while its lines come.
+    not_built: Option<Vec<u8>>,
     kept: super::processors::CollectedErrors,
     bytes: usize,
     from_bytes: usize,
@@ -523,6 +532,7 @@ impl ErrorCollector {
             given: Given::default(),
             pty,
             current: None,
+            not_built: None,
             kept: Default::default(),
             bytes: 0,
             from_bytes: 0,
@@ -590,6 +600,26 @@ impl ErrorCollector {
     }
 }
 
+impl ErrorCollector {
+    /// End the open warning that a target will not be built, keeping it
+    /// within the caps where it has lines of its own.
+    fn close_not_built(&mut self) {
+        let Some(text) = self.not_built.take() else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let Some(warning) = super::processors::NotBuilt::read(&text) else {
+            return;
+        };
+        if self.bytes + text.len() > self.caps.1 {
+            self.kept.not_kept += text.len() as u64;
+            return;
+        }
+        self.bytes += text.len();
+        self.kept.not_built.push(warning);
+    }
+}
+
 impl LineProcessor for ErrorCollector {
     fn see(&mut self, line: &Line) {
         self.given.see(line);
@@ -613,6 +643,31 @@ impl LineProcessor for ErrorCollector {
         let bazels = line.kind == Kind::Header || (line.fresh && line.coloured) || !self.coloured;
         // Coloured by Bazel, not a plain `INFO:` the classifier calls one.
         self.coloured |= line.coloured && record.contains(&0x1b);
+        let body = matches!(line.kind, Kind::Other | Kind::Blank) && !line.drawn && !line.fresh;
+        let not_built = bazels
+            && text
+                .strip_prefix("WARNING: ")
+                .is_some_and(|m| m.starts_with(super::processors::NOT_BUILT_START));
+        if let Some(open) = self.not_built.as_mut() {
+            // Without colour Bazel's next message and progress row are no
+            // headers to the classifier: their shape ends it.
+            if not_built
+                || !body
+                || line.kind == Kind::Blank
+                || line::is_header_text(text)
+                || line::is_progress_text(text)
+            {
+                self.close_not_built();
+            } else if open.len() + record.len() + ending.len() > self.caps.0 {
+                self.kept.not_kept += (record.len() + ending.len()) as u64;
+            } else {
+                open.extend_from_slice(record);
+                open.extend_from_slice(ending);
+            }
+        }
+        if not_built {
+            self.not_built = Some([record, ending].concat());
+        }
         // A tool's held line with a bare `\r` in it, which Bazel writes after
         // its redraw: one record per `\r`, the line's until Bazel's newline.
         if let Some(open) = self.current.as_mut() {
@@ -652,7 +707,6 @@ impl LineProcessor for ErrorCollector {
                 returns: line.returns,
             });
         } else if let Some(open) = self.current.as_mut() {
-            let body = matches!(line.kind, Kind::Other | Kind::Blank) && !line.drawn && !line.fresh;
             if !body {
                 self.close();
                 self.after_block = true;
@@ -676,6 +730,7 @@ impl LineProcessor for ErrorCollector {
 
     fn finish(&mut self) -> Option<Vec<u8>> {
         self.close();
+        self.close_not_built();
         self.kept.color = self.coloured;
         self.kept.relay_cap = self.relay_cap;
         self.observations
@@ -1551,6 +1606,75 @@ mod tests {
             body("ERROR: x failed\nUse --sandbox_debug to see verbose messages\n"),
             Vec::<String>::new()
         );
+    }
+
+    /// Bazel's `--keep_going` warning that a top-level target will not be
+    /// built is kept, apart from the blocks, with the lines it came with
+    /// (Bazel 9.3.3's for an incompatible target, as it wrote them); one
+    /// with no lines of its own, and any other `WARNING:`, is not; the
+    /// blocks are what they are without them.
+    #[test]
+    fn a_not_built_warning_is_kept_with_its_lines() {
+        use super::super::processors::NotBuilt;
+        let warning = |label: &str| {
+            format!(
+                "\r\x1b[1A\x1b[K\x1b[35mWARNING: \x1b[0merrors encountered while analyzing target '{label}', it will not be built.\n"
+            )
+        };
+        let incompatible = "Target //inc:x is incompatible and cannot be built, but was explicitly requested.\n\
+             Dependency chain:\n    \
+             //inc:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never\n";
+        let error = "\r\x1b[1A\x1b[K\x1b[31m\x1b[1mERROR: \x1b[0mcommand succeeded, but not all targets were analyzed\n";
+        let input = [
+            "\x1b[32mINFO: \x1b[0mAnalyzed 2 targets.\n".to_string(),
+            warning("//inc:x"),
+            incompatible.to_string(),
+            "\n".to_string(),
+            warning("//tc:x"),
+            "\x1b[32m[1 / 1]\x1b[0m no actions running\n".to_string(),
+            "\r\x1b[1A\x1b[K\x1b[35mWARNING: \x1b[0msomething else\nwith a line\n\n".to_string(),
+            error.to_string(),
+        ]
+        .concat();
+        let kept = collected(&input, MAX_BLOCK_BYTES, MAX_BLOCKS_BYTES);
+        assert_eq!(
+            kept.not_built,
+            vec![NotBuilt {
+                message:
+                    "errors encountered while analyzing target '//inc:x', it will not be built."
+                        .into(),
+                body: incompatible.lines().map(String::from).collect(),
+            }]
+        );
+        assert_eq!(
+            kinds_and_texts(&kept),
+            vec![("error", error.trim_start_matches('\r'))]
+        );
+
+        // Without colour, through a pipe, with `--show_timestamps`: Bazel's
+        // next line ends it.
+        let observations = Arc::new(super::super::processors::Observations::default());
+        collect(
+            ErrorCollector::new(false, observations.clone()),
+            b"(12:00:01) WARNING: errors encountered while analyzing target '//a:b', it will not be built.\n\
+              Analysis failed\n\
+              (12:00:01) INFO: Found 1 target...\n"
+                .to_vec(),
+        );
+        let kept = observations.collected_errors().expect("kept");
+        assert_eq!(
+            kept.not_built,
+            vec![NotBuilt {
+                message: "errors encountered while analyzing target '//a:b', it will not be built."
+                    .into(),
+                body: vec!["Analysis failed".into()],
+            }]
+        );
+
+        // Past the caps, counted.
+        let kept = collected(&input, MAX_BLOCK_BYTES, error.len());
+        assert!(kept.not_built.is_empty());
+        assert!(kept.not_kept > 0);
     }
 
     /// Through a pipe, a `\r\n` is the tool's own and kept as written.

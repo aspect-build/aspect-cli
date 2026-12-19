@@ -167,6 +167,52 @@ def _test_nokeep_going_analysis(ctx):
     state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _error("Analysis of target '//a:b' failed; build aborted"))
     _eq("build aborted: claimed", failure_ties.console_ties(state)["others"], [])
 
+def _warning(text: str) -> str:
+    """One of Bazel's own `WARNING:` lines after its redraw, coloured as on
+    a terminal."""
+    return _redrawn("\x1b[35mWARNING: \x1b[0m" + text + "\n")
+
+def _test_not_built(ctx):
+    # A failed target no event says more of (an incompatible one): with
+    # `--keep_going` the reason is the lines of Bazel's warning that names
+    # it exactly; with `--nokeep_going`, what its `build aborted` line says.
+    failed = _event("target_configured", struct(label = "//inc:x"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//inc:x", configuration = _CFG))], aborted = True)
+    reason = ["Target //inc:x is incompatible and cannot be built, but was explicitly requested.", "Dependency chain:", "    //inc:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never"]
+    said = "\n".join(reason) + "\n\n"
+    header = "errors encountered while analyzing target '//inc:x', it will not be built."
+
+    def lines(console):
+        state = dict(_ended(ctx, [failed], console), bazel_exit = 1)
+        return failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"]
+
+    state = dict(_ended(ctx, [failed], _warning(header) + said), bazel_exit = 1)
+    _eq("not built: its reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], reason)
+    got = failures.report_failures(state)
+    _eq("not built: the report's", [f["message"] for f in got["target_failures"]], ["\n".join(reason)])
+    _eq("not built: no other error", got["other_errors"], [])
+    _eq("the same twice: its reason", lines(_warning(header) + said + _warning(header) + said), reason)
+    for what, console in [
+        ("no lines of its own", _warning(header) + "\n"),
+        ("another target's", _warning(header.replace("//inc:x", "//inc:y")) + said),
+        ("another warning's shape", _warning(header.replace("', it", "': it").rstrip(".")) + said),
+        ("two that differ", _warning(header) + said + _warning(header) + "Analysis failed\n\n"),
+    ]:
+        _eq("not built, " + what + ": no reason", lines(console), [failures.NO_REASON])
+
+    # Its own error comes first, alone.
+    own = _error("/ws/inc/BUILD:3:9: While resolving toolchains for target //inc:x (c1): no toolchain")
+    _eq("its own error first", lines(own + _warning(header) + said), ["While resolving toolchains for target //inc:x (c1): no toolchain"])
+
+    # A target with a record of its own says its own.
+    state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _warning(header.replace("//inc:x", "//a:b")) + "Analysis failed\n\n")
+    _eq("a record's: its own", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], ["in refuse rule //a:b: boom"])
+
+    # `--nokeep_going`: Bazel's error says it, claimed.
+    state = dict(_ended(ctx, [failed], _error("Analysis of target '//inc:x' failed; build aborted: " + said)), bazel_exit = 1)
+    _eq("build aborted: its reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], reason)
+    _eq("build aborted: no other error", failure_ties.console_ties(state)["others"], [])
+    _eq("build aborted, another target's: no reason", lines(_error("Analysis of target '//inc:y' failed; build aborted: " + said)), [failures.NO_REASON])
+
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending
     # `<label> failed: <message>`, an external one named canonically, as
@@ -683,6 +729,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_subject_lines(ctx)
     _test_own_root_says(ctx)
     _test_nokeep_going_analysis(ctx)
+    _test_not_built(ctx)
     _test_missing_source(ctx)
     _test_package_errors_claim(ctx)
     _test_restated_traceback(ctx)
