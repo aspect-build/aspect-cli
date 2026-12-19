@@ -49,9 +49,9 @@ missing input file '//an:nope.txt'
 
 <details><summary>1 more target blocked by a failed dependency</summary>
 
-<pre>Label         | Target Type
---------------+------------
-//an:badlabel |            </pre>
+<pre>Label         | Target Type | Blocked by
+--------------+-------------+------------
+//an:badlabel |             | //nowhere:x</pre>
 
 </details>
 

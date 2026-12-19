@@ -78,42 +78,43 @@
 
 _+ 34 more failures, output not shown._
 
-<pre>Label       | Target Type | Mnemonic
-------------+-------------+---------
-//kgo/p01:x |             |
-//kgo/p04:x |             |
-//kgo/p02:x |             |
-//kgo/p03:x |             |
-//kgo/p09:x |             |
-//kgo/p08:x |             |
-//kgo/p07:x |             |
-//kgo/p05:x |             |
-//kgo/p06:x |             |
-//kg:f05    | genrule     | Genrule
-//kg:f12    | genrule     | Genrule
-//kg:f06    | genrule     | Genrule
-//kg:f03    | genrule     | Genrule
-//kg:f11    | genrule     | Genrule
-//kg:f10    | genrule     | Genrule
-//kg:f04    | genrule     | Genrule
-//kg:f08    | genrule     | Genrule
-//kg:f07    | genrule     | Genrule
-//kg:f09    | genrule     | Genrule
-//kg:f02    | genrule     | Genrule
-//kg:f13    | genrule     | Genrule
-//kg:f14    | genrule     | Genrule
-//kg:f24    | genrule     | Genrule
-//kg:f00    | genrule     | Genrule
-//kg:f01    | genrule     | Genrule
-//kg:f16    | genrule     | Genrule
-//kg:f23    | genrule     | Genrule
-//kg:f19    | genrule     | Genrule
-//kg:f22    | genrule     | Genrule
-//kg:f18    | genrule     | Genrule
-//kg:f21    | genrule     | Genrule
-//kg:f20    | genrule     | Genrule
-//kg:f15    | genrule     | Genrule
-//kg:f17    | genrule     | Genrule </pre>
+- `//kgo/p01:x`: failed loading or analysis · `kgo/p01/BUILD.bazel:1:8`
+- `//kgo/p04:x`: failed loading or analysis · `kgo/p04/BUILD.bazel:1:8`
+- `//kgo/p02:x`: failed loading or analysis · `kgo/p02/BUILD.bazel:1:8`
+- `//kgo/p03:x`: failed loading or analysis · `kgo/p03/BUILD.bazel:1:8`
+- `//kgo/p09:x`: failed loading or analysis · `kgo/p09/BUILD.bazel:1:8`
+- `//kgo/p08:x`: failed loading or analysis · `kgo/p08/BUILD.bazel:1:8`
+- `//kgo/p07:x`: failed loading or analysis · `kgo/p07/BUILD.bazel:1:8`
+- `//kgo/p05:x`: failed loading or analysis · `kgo/p05/BUILD.bazel:1:8`
+- `//kgo/p06:x`: failed loading or analysis · `kgo/p06/BUILD.bazel:1:8`
+
+<pre>Label    | Target Type | Mnemonic
+---------+-------------+---------
+//kg:f05 | genrule     | Genrule
+//kg:f12 | genrule     | Genrule
+//kg:f06 | genrule     | Genrule
+//kg:f03 | genrule     | Genrule
+//kg:f11 | genrule     | Genrule
+//kg:f10 | genrule     | Genrule
+//kg:f04 | genrule     | Genrule
+//kg:f08 | genrule     | Genrule
+//kg:f07 | genrule     | Genrule
+//kg:f09 | genrule     | Genrule
+//kg:f02 | genrule     | Genrule
+//kg:f13 | genrule     | Genrule
+//kg:f14 | genrule     | Genrule
+//kg:f24 | genrule     | Genrule
+//kg:f00 | genrule     | Genrule
+//kg:f01 | genrule     | Genrule
+//kg:f16 | genrule     | Genrule
+//kg:f23 | genrule     | Genrule
+//kg:f19 | genrule     | Genrule
+//kg:f22 | genrule     | Genrule
+//kg:f18 | genrule     | Genrule
+//kg:f21 | genrule     | Genrule
+//kg:f20 | genrule     | Genrule
+//kg:f15 | genrule     | Genrule
+//kg:f17 | genrule     | Genrule </pre>
 
 </details>
 

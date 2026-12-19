@@ -55,9 +55,9 @@ missing input file '//vis:nothere'
 
 <details><summary>1 more target blocked by a failed dependency</summary>
 
-<pre>Label    | Target Type
----------+------------
-//vis:mp |            </pre>
+<pre>Label    | Target Type | Blocked by
+---------+-------------+--------------
+//vis:mp |             | //nosuchpkg:x</pre>
 
 </details>
 

@@ -1988,6 +1988,7 @@ _TABLE_HDR_KIND = "Target Type"
 _TABLE_HDR_DURATION = "Duration"
 _TABLE_HDR_ARTIFACTS = "Artifacts"
 _TABLE_HDR_MNEMONIC = "Mnemonic"
+_TABLE_HDR_BLOCKED_BY = "Blocked by"
 
 # Task-timing columns. Same `<pre>`-aligned shape as target/test tables.
 _TT_HDR_PHASE = "Phase"
@@ -2057,11 +2058,12 @@ def overflow_note(total, shown, noun = ""):
         return "_… %s more%s not shown._" % (format_int_comma(hidden), tail)
     return "_%s%s not shown._" % (format_int_comma(hidden), tail)
 
-def _align_for_pre(entries, has_duration = True, has_mnemonic = False):
+def _align_for_pre(entries, has_duration = True, has_mnemonic = False, has_blocked_by = False):
     """Build a column-aligned table for <pre> rendering.
 
     Columns: label, kind (always); duration (has_duration); artifacts (auto from
-    log_url/xml_url); mnemonic (has_mnemonic, build failures). Returns
+    log_url/xml_url); mnemonic (has_mnemonic, build failures); blocked by
+    (has_blocked_by, `blocked_by_text`, blocked targets). Returns
     {rows, header, separator} where rows carry aligned_* fields per present
     column. Columns pad to max(header, widest value); the artifacts column uses
     *visible* anchor width (not raw HTML) so <pre> alignment survives link rendering.
@@ -2073,6 +2075,7 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False):
     kind_w = len(_TABLE_HDR_KIND)
     dur_w = len(_TABLE_HDR_DURATION) if has_duration else 0
     mnemonic_w = len(_TABLE_HDR_MNEMONIC) if has_mnemonic else 0
+    blocked_w = len(_TABLE_HDR_BLOCKED_BY) if has_blocked_by else 0
     artifacts_w = 0
 
     # Pre-build artifact cells to use their visible width for alignment.
@@ -2102,12 +2105,18 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False):
             mn = e.get("mnemonic", "") or ""
             if len(mn) > mnemonic_w:
                 mnemonic_w = len(mn)
+        if has_blocked_by:
+            by = e.get("blocked_by_text", "") or ""
+            if len(by) > blocked_w:
+                blocked_w = len(by)
 
     hdr_cells = [_pad_right(_TABLE_HDR_LABEL, label_w), _pad_right(_TABLE_HDR_KIND, kind_w)]
     if has_duration:
         hdr_cells.append(_pad_right(_TABLE_HDR_DURATION, dur_w))
     if has_mnemonic:
         hdr_cells.append(_pad_right(_TABLE_HDR_MNEMONIC, mnemonic_w))
+    if has_blocked_by:
+        hdr_cells.append(_pad_right(_TABLE_HDR_BLOCKED_BY, blocked_w))
     if has_artifacts:
         hdr_cells.append(_pad_right(_TABLE_HDR_ARTIFACTS, artifacts_w))
     header = " | ".join(hdr_cells)
@@ -2118,6 +2127,8 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False):
         sep_cells.append("-" * dur_w)
     if has_mnemonic:
         sep_cells.append("-" * mnemonic_w)
+    if has_blocked_by:
+        sep_cells.append("-" * blocked_w)
     if has_artifacts:
         sep_cells.append("-" * artifacts_w)
     separator = "-+-".join(sep_cells)
@@ -2132,6 +2143,8 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False):
             row["aligned_duration"] = _pad_right(e.get("duration", "") or "", dur_w)
         if has_mnemonic:
             row["aligned_mnemonic"] = _pad_right(e.get("mnemonic", "") or "", mnemonic_w)
+        if has_blocked_by:
+            row["aligned_blocked_by"] = _pad_right(e.get("blocked_by_text", "") or "", blocked_w)
         if has_artifacts:
             html, vis_w = artifact_cells[i]
 
@@ -3738,13 +3751,14 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
                 "label": truncate_label(t["label"]),
                 "kind": target_kinds_map.get(t["label"], ""),
                 "blocked_by": ", ".join(["`%s`" % truncate_label(l) for l in t["blocked_by"]]),
+                "blocked_by_text": ", ".join([truncate_label(l) for l in t["blocked_by"]]),
             }
             for t in sorted(console_failures.get("blocked_targets") or [], key = lambda t: t["label"])
         ]
     else:
         failed_action_labels_set = {l: True for l in _failed_action_labels(data)}
         derived_failures = [
-            {"label": truncate_label(t["label"]), "kind": t.get("kind", ""), "blocked_by": ""}
+            {"label": truncate_label(t["label"]), "kind": t.get("kind", ""), "blocked_by": "", "blocked_by_text": ""}
             for t in sorted(
                 [
                     {"label": t.get("label", ""), "kind": t.get("kind", "")}
@@ -3875,10 +3889,19 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
             _attach_action_snippet(a, row)
         _build_failures_rows.append(row)
 
-    # Snippet rows render as blocks; the table lists only the rest.
+    # Snippet rows render as blocks; the table lists only the rest, and
+    # splits into the target failures (a `verb` each) and the failed
+    # actions' aligned table for layouts that show them apart.
     _build_failures_snippets = _with_snippet(_build_failures_rows)
+    _build_failures_unquoted = _without_snippet(_build_failures_rows)
     _build_failures_table = _align_for_pre(
-        _without_snippet(_build_failures_rows),
+        _build_failures_unquoted,
+        has_duration = False,
+        has_mnemonic = True,
+    )
+    _target_failures_unquoted = [r for r in _build_failures_unquoted if r.get("verb")]
+    _action_failures_table = _align_for_pre(
+        [r for r in _build_failures_unquoted if not r.get("verb")],
         has_duration = False,
         has_mnemonic = True,
     )
@@ -3895,7 +3918,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
     _passed_table = _align_for_pre(_with_duration(passed_executed), has_duration = True)
     _cached_table = _align_for_pre(_with_duration(passed_cached), has_duration = True)
     _built_table = _align_for_pre(built_non_test, has_duration = False)
-    _derived_table = _align_for_pre(derived_failures, has_duration = False)
+    _derived_table = _align_for_pre(derived_failures, has_duration = False, has_blocked_by = console_failures != None)
     _skipped_table = _align_for_pre(skipped_for_table, has_duration = False)
 
     # Failed/timeout buckets: rows with a snippet render as blocks, the rest fill
@@ -3970,7 +3993,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         cached_test_count > 0 or
         built_non_test_count > 0 or
         derived_failures_count > 0 or
-        skipped_count > 0
+        skipped_count > 0 or
+        _other_errors.text != ""
     )
 
     return {
@@ -3999,6 +4023,12 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # Bucket sections. Each *_header is "{count} {plural}"; empty lists let
         # template conditionals skip the section.
         "build_failures": _build_failures_table["rows"],
+        # The same rows apart: the target failures with their `verb`, and
+        # the failed actions' table.
+        "target_failures": _target_failures_unquoted,
+        "action_failures": _action_failures_table["rows"],
+        "action_failures_table_head": _action_failures_table["header"],
+        "action_failures_table_sep": _action_failures_table["separator"],
         "build_failures_table_head": _build_failures_table["header"],
         "build_failures_table_sep": _build_failures_table["separator"],
         # Rows that got an inline snippet — rendered as blocks, NOT in the table.

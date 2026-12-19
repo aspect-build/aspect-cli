@@ -75,8 +75,8 @@ because a `details` template is written against one renderer's data. So a
 under each task its renderer draws; in `templates` it would reach every task.
 
 Author a preset's templates as new strings, never by extracting fragments out
-of `full`'s: live configs `.replace()` against those behind their own
-load-time drift guards.
+of `full`'s, so an edit to one of `full`'s strings changes another preset only
+where that preset uses the whole template.
 """
 
 load("./bazel_results.axl", "PRESET_TEMPLATES_KEY")

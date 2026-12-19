@@ -35,9 +35,9 @@ Error in fail: impl refuses x
 
 <details><summary>1 more target blocked by a failed dependency</summary>
 
-<pre>Label    | Target Type
----------+------------
-//rf:dep |            </pre>
+<pre>Label    | Target Type | Blocked by
+---------+-------------+-----------
+//rf:dep |             | //rf:x    </pre>
 
 </details>
 

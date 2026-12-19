@@ -46,10 +46,10 @@ bad broke
 
 <details><summary>2 more targets blocked by a failed dependency</summary>
 
-<pre>Label     | Target Type
-----------+------------
-//dep:mid | genrule
-//dep:top |            </pre>
+<pre>Label     | Target Type | Blocked by
+----------+-------------+-----------
+//dep:mid | genrule     | //dep:bad
+//dep:top |             | //dep/rf:x</pre>
 
 </details>
 

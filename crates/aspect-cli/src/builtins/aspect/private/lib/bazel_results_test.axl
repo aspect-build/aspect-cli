@@ -2556,6 +2556,11 @@ def _test_status_surfaces_list_the_console_failures(ctx):
     full = render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
     _eq("full quotes the target failure", "❌  `//pkg:rf` failed loading or analysis · `pkg/BUILD.bazel:2:2`:" in full, True)
     _eq("full counts them", "💥 4 Build Failures" in full, True)
+    for want in [
+        "//pkg:top | genrule     | //pkg:rf, //pkg/broken:lib</pre>",
+        "<summary>⚠️ Other errors from Bazel</summary>\n\n```text\nERROR: pkg/sub/BUILD.bazel:2:1: syntax error",
+    ]:
+        _eq("full lists " + repr(want), want in full, True)
 
 def _test_target_failures_share_the_snippet_budget(ctx):
     """Target failures take inline output from the same budget as failed
@@ -2578,6 +2583,14 @@ def _test_target_failures_share_the_snippet_budget(ctx):
         "- `//pkg/broken:lib` (CppCompile)\n",
     ]:
         _eq("default lists past the budget " + repr(want), want in default, True)
+    full = render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
+    for want in [
+        "- `//nowhere/...`: failed to load as a target pattern, as did 1 more\n",
+        "- `//pkg:missing`: failed to build\n",
+        "//pkg/broken:lib | cc_library  | CppCompile</pre>",
+    ]:
+        _eq("full lists past the budget " + repr(want), want in full, True)
+    _eq("full's table holds only the failed actions", "//pkg:missing |" in full, False)
     snippets = extract_failure_snippets(ctx.std, data, options, 2)
     _eq("PR comment snippets", [(s["label"], s["bucket"], s["verb"]) for s in snippets], [
         ("//pkg:rf", "build", "failed loading or analysis · `pkg/BUILD.bazel:2:2`"),
@@ -2599,6 +2612,8 @@ def _test_status_surfaces_without_console_failures(ctx):
     _eq("the failed action listed", [r["label"] for r in details["build_failures"]], ["//pkg/broken:lib"])
     _eq("the others blocked", [(r["label"], r["blocked_by"]) for r in details["derived_failures"]], [("//pkg:missing", ""), ("//pkg:top", "")])
     _eq("no other errors", details["other_errors"], "")
+    full = render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
+    _eq("full's blocked table has no blocked-by column", "//pkg:top     |            </pre>" in full and "Blocked by" not in full, True)
     data["bazel"]["failed_actions"] = []
     data["bazel"]["failed_action_labels"] = []
     _eq("with no failed action, the failed targets counted", invocation_state_counts(data, "failed"), "3 targets failed to build")

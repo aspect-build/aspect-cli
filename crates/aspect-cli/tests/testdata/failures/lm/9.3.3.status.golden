@@ -37,9 +37,9 @@ error loading package 'lm': cannot load '//lm:nope.bzl': no such file
 
 <details><summary>1 more target blocked by a failed dependency</summary>
 
-<pre>Label     | Target Type
-----------+------------
-//q:on_lm |            </pre>
+<pre>Label     | Target Type | Blocked by
+----------+-------------+-----------
+//q:on_lm |             | //lm:x    </pre>
 
 </details>
 

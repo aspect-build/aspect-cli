@@ -5,10 +5,9 @@ registry that validates and exposes it lives in `template_presets.axl`; this fil
 is only the templates.
 
 Authored as new strings rather than assembled from `full`'s template constants
-(`template_preset_full.axl`): live configs `.replace()` fragments of those
-behind load-time `fail()` guards, so editing one is a config-load failure for
-them. Nothing here reads one of `full`'s templates, and this module loads
-nothing.
+(`template_preset_full.axl`), so an edit to one of `full`'s strings changes
+`default` only where `default` uses the whole template. Nothing here reads one
+of `full`'s templates, and this module loads nothing.
 
 `details` is keyed by renderer rather than task kind — each string is written
 against one renderer's data, and a task kind would miss every alias and custom
