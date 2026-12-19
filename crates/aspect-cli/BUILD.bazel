@@ -524,6 +524,7 @@ rust_test(
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
     deps = INTEGRATION_TEST_DEPS + [
+        "@crates//regex",
         "@crates//tempfile",
     ],
 )
