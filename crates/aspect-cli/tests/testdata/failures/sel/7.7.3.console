@@ -1,0 +1,51 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/sel/BUILD.bazel:2:8: configurable attribute "srcs" in //sel:s doesn't match this configuration. Would a default condition help?
+
+Conditions checked:
+ //sel:never
+
+To see a condition's definition, run: bazel query --output=build <condition label>.
+
+This instance of //sel:s has configuration identifier 096dcc8. To inspect its configuration, run: bazel config 096dcc8.
+
+For more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.
+
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/sel/BUILD.bazel:3:8: configurable attribute "srcs" in //sel:m doesn't match this configuration: sel needs --define=fx_never=1
+
+This instance of //sel:m has configuration identifier 096dcc8. To inspect its configuration, run: bazel config 096dcc8.
+
+For more help, see https://bazel.build/docs/configurable-attributes#faq-select-choose-condition.
+
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//sel:m', it will not be built.
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//sel:s', it will not be built.
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mAnalyzed 3 targets (0 packages loaded, 0 targets configured).
+
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//sel:top', it will not be built.
+Analysis failed
+
+[1A[K[32mINFO: [0mFound 0 targets...
+
+[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+
+[1A[K[32mINFO: [0mElapsed time: 0.067s, Critical Path: 0.00s
+
+[1A[K[32mINFO: [0m1 process: 1 internal.
+
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

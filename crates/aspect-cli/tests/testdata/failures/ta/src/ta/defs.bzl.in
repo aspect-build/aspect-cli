@@ -1,0 +1,12 @@
+def _script_test(ctx):
+    if ctx.attr.refuse:
+        fail("script_test refuses " + ctx.label.name)
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(script, "#!/bin/sh\n" + ctx.attr.body + "\n", is_executable = True)
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = ctx.files.data))]
+
+script_test = rule(
+    implementation = _script_test,
+    attrs = {"body": attr.string(), "refuse": attr.bool(), "data": attr.label_list(allow_files = True)},
+    test = True,
+)

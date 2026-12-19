@@ -1,0 +1,5 @@
+constraint_setting(name = "cs")
+constraint_value(name = "never", constraint_setting = ":cs")
+genrule(name = "x", outs = ["x.txt"], cmd = "true", target_compatible_with = [":never"])
+genrule(name = "top", srcs = [":x"], outs = ["top.txt"], cmd = "true")
+genrule(name = "boom", outs = ["boom.txt"], cmd = "echo 'boom broke' >&2; exit 1")

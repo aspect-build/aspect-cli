@@ -1,0 +1,23 @@
+exit 1
+── Failures (1) ──
+✗ //tc:x
+  │ Bazel's events give no reason; its error is in the console
+  ○ blocked: //tc:top
+
+── Other errors from Bazel ──
+ERROR: tc/BUILD.bazel:3:9: While resolving toolchains for target //tc:x (7f8856b): No matching
+         toolchains found for types:
+  │   //tc:tt
+  │ To debug, rerun with --toolchain_resolution_debug='//tc:tt'
+  │ For more information on platforms or toolchains see
+  │   https://bazel.build/concepts/platforms-intro.
+1 built, 1 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
+--- Failures tab
+✗ //tc:x  no log
+○ //tc:top  blocked by :x
+! tc/BUILD.bazel:3:9: While resolving toolchains for target //tc:x (7f8856b): No matching toolchains found for types:
+--- Report
+target_failures: {"cause":"unknown","label":"//tc:x","patterns":[],"location":"","message":"","root_causes":["//tc:x"],"failure_code":""}
+blocked_targets: {"label":"//tc:top","blocked_by":["//tc:x"]}
+other_errors: "tc/BUILD.bazel:3:9: While resolving toolchains for target //tc:x (7f8856b): No matching toolchains found for types:\n  //tc:tt\nTo debug, rerun with --toolchain_resolution_debug='//tc:tt'\nFor more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro."
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

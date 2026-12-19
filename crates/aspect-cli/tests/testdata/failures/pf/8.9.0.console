@@ -1,0 +1,14 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[31m[1mERROR: [0mcom.google.devtools.build.lib.packages.NoSuchTargetException: no such target '//pf:nosuch': target 'nosuch' not declared in package 'pf' defined by ${WORKSPACE}/pf/BUILD.bazel
+[32mAnalyzing:[0m target //pf:x (0 packages loaded)
+[1A[K[32mINFO: [0mElapsed time: 0.048s, Critical Path: 0.00s
+[32mAnalyzing:[0m target //pf:x (0 packages loaded)
+[1A[K[32mINFO: [0m0 processes.
+[32mAnalyzing:[0m target //pf:x (0 packages loaded)
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m
