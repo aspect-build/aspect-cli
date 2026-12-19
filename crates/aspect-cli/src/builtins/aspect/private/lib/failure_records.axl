@@ -307,7 +307,7 @@ def collect_event(state: dict, event) -> None:
     elif kind == "structured_command_line" and str(bes_get(payload, "command_line_label", "") or "") == "canonical":
         state["inv"]["canonical_command_line"] = payload
     elif kind == "pattern_expanded":
-        named = [str(p) for p in (bes_get(event_id, "pattern") or [])]
+        named = [_repaired(str(p)) for p in (bes_get(event_id, "pattern") or [])]
         if aborted:
             failed = state["inv"].get("patterns_aborted", [])
             state["inv"]["patterns_aborted"] = failed + [p for i, p in enumerate(named) if p not in failed and p not in named[:i]]

@@ -302,7 +302,7 @@ load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "repaired", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
 load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
@@ -503,7 +503,8 @@ def fmt_elapsed(secs):
         return "{}.{}s".format(int(secs), int(secs * 10) % 10)
     return "{}m{}s".format(int(secs) // 60, int(secs) % 60)
 
-def _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, expanded_flags, targets, forced_targets, mode, dry_run, track_state):
+def _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, expanded_flags, targets, forced_keys, mode, dry_run, track_state):
+    """Print what delivery will do; `forced_keys` is `_forced_keys`."""
     print(ansi.style("Delivery:", ansi.STRONG, color))
     mode_str = mode + (" (dry-run)" if dry_run else "")
     print("  {}: {}".format(ansi.style("Mode", ansi.STRONG, color), mode_str))
@@ -525,7 +526,7 @@ def _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_u
     print()
     print(ansi.style("Found {} to deliver:".format(pluralize(len(targets), "target")), ansi.STRONG, color))
     for t in targets:
-        forced_marker = ansi.style(" (forced)", ansi.WARNING, color) if t in forced_targets else ""
+        forced_marker = ansi.style(" (forced)", ansi.WARNING, color) if _label_key(t) in forced_keys else ""
         print("  - {}{}".format(t, forced_marker))
     print("")
 
@@ -690,11 +691,42 @@ def _resolve_skip_policy(delivery_trait, label: str, tags: list) -> str:
 
 def _label_key(label: str) -> str:
     """The key delivery matches a target by, whichever source names it:
-    `label` normalized (`normalize_label`) and decoded
-    (`bazel.build_events.repaired`). Build events, the gRPC log and a Bazel
-    7 query spell a non-ASCII label's UTF-8 bytes each as a Latin-1
-    character, and other sources spell it as meant."""
-    return normalize_label(bazel.build_events.repaired(label))
+    `label` normalized (`normalize_label`) and decoded (`repaired`). Build
+    events, phase 1's exec log and a Bazel 7 query spell a non-ASCII
+    label's UTF-8 bytes each as a Latin-1 character, a Bazel 8 or 9 query
+    and the command line spell it as meant, and the gRPC log's spelling is
+    matched either way."""
+    return normalize_label(repaired(label))
+
+def _forced_keys(forced_targets: list) -> dict:
+    """`{_label_key(t): True}` for the `--force-target` labels, as typed."""
+    return {_label_key(t): True for t in forced_targets}
+
+def _unmatched_forced(forced_targets: list, targets: list) -> list:
+    """The `forced_targets` that name none of `targets`, matched by
+    `_label_key`."""
+    keys = {_label_key(t): True for t in targets}
+    return [t for t in forced_targets if _label_key(t) not in keys]
+
+def drop_declared_opt_outs(misses_by_producer: dict, spawns: list) -> dict:
+    """`misses_by_producer` (`{label: [mnemonic]}`, keyed by `_label_key`)
+    less the misses on actions that declared a remote-cache opt-out
+    (`no-remote-cache`, `remote_cacheable = False`): those don't cause
+    delivery failures, and what is left are real key-drift symptoms
+    (transient or non-hermetic). `spawns` are phase 1's exec log spawns,
+    `(target_label, mnemonic, remote_cacheable)`, matched by `_label_key`;
+    a (target, mnemonic) the log names more than once reads as its last
+    spawn. Exported for unit testing."""
+    remote_cacheable = {}
+    for label, mnemonic, cacheable in spawns:
+        if label and mnemonic:
+            remote_cacheable[(_label_key(label), mnemonic)] = cacheable
+    out = {}
+    for producer, mnemonics in misses_by_producer.items():
+        for m in mnemonics:
+            if remote_cacheable.get((producer, m), True):
+                out.setdefault(producer, []).append(m)
+    return out
 
 def _resolve_skip_policies(delivery_trait, targets: list, target_tags: dict) -> dict:
     """`{label: skip policy}` for `targets`, from the tags phase 1's
@@ -1305,33 +1337,19 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
         for m in mnemonics:
             uncacheable_actions.append(UncacheableAction(label = producer, action = m))
 
-    # Filter to misses on actions that did NOT declare a remote-cache opt-out
-    # — real key-drift symptoms (transient/non-hermetic). Caller surfaces them
-    # inline on the failed row.
+    # Misses on actions that did not declare a remote-cache opt-out; the
+    # caller surfaces them inline on the failed row.
     non_hermetic_misses = {}
     if misses_by_producer:
-        action_meta = {}
+        spawns = []
         execlog_file = ctx.std.fs.open(phase1_execlog_path)
         for entry in bazel.build.execution_log.ExecLogEntry().parse_from_delimited(execlog_file):
             # The ExecLogEntry oneof surfaces as `entry.type` (active variant's
             # value, or None). Keep only spawn entries.
             spawn = entry.type
-            if spawn == None or type(spawn) != "spawn":
-                continue
-            if not spawn.target_label or not spawn.mnemonic:
-                continue
-            action_meta[(spawn.target_label, spawn.mnemonic)] = {
-                "remote_cacheable": spawn.remote_cacheable,
-                "cacheable": spawn.cacheable,
-            }
-        for producer, mnemonics in misses_by_producer.items():
-            for m in mnemonics:
-                meta = action_meta.get((producer, m))
-
-                # Skip declared opt-outs — they don't cause delivery failures.
-                if meta and not meta["remote_cacheable"]:
-                    continue
-                non_hermetic_misses.setdefault(producer, []).append(m)
+            if spawn != None and type(spawn) == "spawn":
+                spawns.append((spawn.target_label, spawn.mnemonic, spawn.remote_cacheable))
+        non_hermetic_misses = drop_declared_opt_outs(misses_by_producer, spawns)
     ctx.std.fs.remove_file(phase1_execlog_path)
 
     # Gate on `non_hermetic_misses` (post opt-out filter), not raw
@@ -1971,13 +1989,14 @@ def _delivery_impl(ctx):
     # Refuse forced labels not in the resolved set: force-target only flips
     # change detection, it doesn't add labels, so this catches typos before
     # anything is delivered.
-    unmatched_forced = [t for t in forced_targets if t not in targets]
+    unmatched_forced = _unmatched_forced(forced_targets, targets)
+    forced_keys = _forced_keys(forced_targets)
     if unmatched_forced:
         msg = "--force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS labels not in the resolved delivery set: " + ", ".join(unmatched_forced) + ". Force-target re-delivers labels already selected by --query or positional args; it does not add new labels. Either fix the typo or update --query / positional targets to include them."
         _emit_final(ph, exit_code = 1)
         ctx.std.process.exit(1, msg)
 
-    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, bazel.redact_flags([f[0] if type(f) == "tuple" else f for f in rc.expand(command = "build")]), targets, forced_targets, mode, dry_run, track_state)
+    _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, bazel.redact_flags([f[0] if type(f) == "tuple" else f for f in rc.expand(command = "build")]), targets, forced_keys, mode, dry_run, track_state)
 
     # Phase 3 builds the deliverables for running through `ctx.bazel.run_all`;
     # each one's `Runnable` lands here by normalized label as it settles, for the
@@ -2102,7 +2121,7 @@ def _delivery_impl(ctx):
             label
             for label in targets
             if output_shas.get(label) and (
-                label in forced_targets or
+                _label_key(label) in forced_keys or
                 label not in delivered
             )
         ]
@@ -2148,7 +2167,7 @@ def _delivery_impl(ctx):
     spawn_order = []
     for label in targets:
         # --mode=always behaves as if every target was --force-target'd.
-        is_forced = label in forced_targets or mode == "always"
+        is_forced = _label_key(label) in forced_keys or mode == "always"
         output_sha = output_shas.get(label)
 
         if not output_sha and phase_1_2_runs:
@@ -2693,6 +2712,8 @@ testonly_read_metadata_file = _read_metadata_file
 testonly_prior_deliveries = _prior_deliveries
 testonly_resolve_skip_policy = _resolve_skip_policy
 testonly_resolve_skip_policies = _resolve_skip_policies
+testonly_forced_keys = _forced_keys
+testonly_unmatched_forced = _unmatched_forced
 testonly_default_connect = _default_connect
 testonly_skip_delivery = _skip_delivery
 testonly_record_outcome = _record_outcome

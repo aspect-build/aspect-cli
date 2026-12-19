@@ -2,7 +2,7 @@
 target (`console_ties`): an action's relayed output, a target's location
 and own error, and Bazel's other errors."""
 
-load("./bazel_results.axl", "bes_get")
+load("./bazel_results.axl", "bes_get", _repaired = "repaired")
 load("./failure_records.axl", "failure_records")
 
 _action_logs = failure_records.action_logs
@@ -12,7 +12,6 @@ _own_labels = failure_records.own_labels
 _referrers = failure_records.referrers
 _workspace = failure_records.workspace
 _log_paths = failure_records.log_paths
-_repaired = bazel.build_events.repaired
 
 # Every string of Bazel's console a tie reads, by what it is. The fixtures
 # (crates/aspect-cli/tests/testdata/failures) pin each one per Bazel version:
