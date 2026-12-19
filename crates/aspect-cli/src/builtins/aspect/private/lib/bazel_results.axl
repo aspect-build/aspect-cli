@@ -2340,8 +2340,10 @@ def target_failure_rows(data):
     failed pattern entry's patterns), `label` it as the surfaces show it
     (`truncate_label`, `_in_code_span`); `verb` the header text after the
     label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
-    one pattern, how many more failed with it; and the BUILD line the
-    console ties it to); `message` Bazel's text; `pattern` True for a
+    one pattern, how many more failed with it; for a target in a
+    dependency cycle Bazel reported under another entry, that entry's
+    label (`cycle_reported_under`); and the BUILD line the console ties it
+    to); `message` Bazel's text; `pattern` True for a
     target pattern that failed to load, which is not a target and is
     counted apart (`_failed_pattern_count`), and `pattern_count` how many
     patterns the entry holds (0 for a target). Empty while
@@ -2356,6 +2358,8 @@ def target_failure_rows(data):
         verb = _TARGET_FAILURE_VERBS.get(t["cause"], "failed to build")
         if not t["label"] and len(t["patterns"]) > 1:
             verb += ", as did %s more" % format_int_comma(len(t["patterns"]) - 1)
+        if t["cycle_reported_under"]:
+            verb += ", in the dependency cycle reported under `%s`" % _in_code_span(truncate_label(t["cycle_reported_under"]))
         if t["location"]:
             verb += " · `%s`" % _in_code_span(t["location"])
         rows.append({

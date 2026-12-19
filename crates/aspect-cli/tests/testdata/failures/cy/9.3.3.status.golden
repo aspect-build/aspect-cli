@@ -1,0 +1,69 @@
+--- Title
+2 targets failed to build
+--- Details: default
+### Failures
+
+**`//cy:b`**: failed loading or analysis · `cy/BUILD.bazel:2:8`
+```text
+in genrule rule //cy:b: cycle in dependency graph:
+    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+```
+
+### Failed to build
+
+- `//cy:a`: failed loading or analysis, in the dependency cycle reported under `//cy:b`
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//cy:top` · blocked by `//cy:a`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (1)
+
+<details open>
+<summary>💥 2 Build Failures</summary>
+
+❌  `//cy:b` failed loading or analysis · `cy/BUILD.bazel:2:8`:
+```text
+in genrule rule //cy:b: cycle in dependency graph:
+    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+```
+
+_+ 1 more failure, output not shown._
+
+- `//cy:a`: failed loading or analysis, in the dependency cycle reported under `//cy:b`
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label    | Target Type | Blocked by
+---------+-------------+-----------
+//cy:top |             | //cy:a    </pre>
+
+</details>
+
+</details>
+
+<details>
+<summary>✅ 1 Target Built</summary>
+
+<pre>Label   | Target Type
+--------+------------
+//cy:ok | genrule    </pre>
+
+</details>
+
+--- PR comment snippets
+build - //cy:b failed loading or analysis · `cy/BUILD.bazel:2:8`
+  │ in genrule rule //cy:b: cycle in dependency graph:
+  │     //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+  │ .-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ |   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ `-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
