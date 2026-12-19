@@ -415,7 +415,9 @@ def _index_headers(headers: list) -> dict:
     line names as its subject (`_subject`), the output a `declared output`
     names, and each key of a target cycle's line (`cycle_keys`: a line
     naming a subject whose text after it is `_BAZEL.cycle`), each `(index,
-    subject, role)` in Bazel's order (`_cycle_role`)."""
+    subject, role)` in Bazel's order (`_cycle_role`), once per line: a key
+    both on the path to the cycle and in it, in another configuration, is
+    a `member`."""
     by = {"status": {}, "target": {}, "message": {}, "plain": {}, "reason": {}, "failed": {}, "referrer": {}, "prefix": {}, "subject": {}, "cycle_keys": {}, "declared": {}}
     for k, h in enumerate(headers):
         message = h["message"]
