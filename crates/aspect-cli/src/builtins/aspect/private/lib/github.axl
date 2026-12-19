@@ -51,7 +51,7 @@ load(
     "record_token_budget",
 )
 load("./tar.axl", "zip_create")
-load("./text.axl", "did_you_mean_then", "pluralize", "printable", "truncate_for_title")
+load("./text.axl", "did_you_mean_then", "pluralize")
 load(
     "./tips.axl",
     "AspectApiTokenHost",
@@ -1350,9 +1350,9 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
        `_ensure_local_sha` fetches the parent object on shallow checkouts.
     3. `git fetch --depth=1 origin <base_ref>` then retry merge-base; apply
        step-1 handling (single-parent HEAD^1 now safe — `head_on_base` confirmed).
-    When every step fails and the fetch did too, `reason` ends with git's
-    error (`_git_error_summary`), such as a remote that refuses the job's
-    credentials.
+    When every step fails and the fetch did too, `reason` ends with why the
+    fetch failed (`_fetch_failure_cause`), such as a remote that refuses the
+    job's credentials.
     """
     process = ctx.std.process
     cwd = _git_cwd(ctx, cwd)
@@ -1400,62 +1400,61 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
 
     reason = "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
     if not fetch.status.success:
-        reason += " (`git fetch` said: %s)" % _git_error_summary(fetch.stderr)
+        reason += " (`git fetch` failed: %s)" % _fetch_failure_cause(fetch.stderr)
     return "", reason
 
-_GIT_ERROR_SUMMARY_MAX = 300
+# `(cause, git stderr fragments)`, first match wins: a branch the remote
+# lacks is checked before the auth failures that can follow it.
+_FETCH_FAILURE_CAUSES = [
+    ("the remote has no such branch", ["couldn't find remote ref"]),
+    ("the remote refused the job's SSH key, or the job has none", [
+        "permission denied (publickey",
+        "host key verification failed",
+    ]),
+    ("the remote refused the job's credentials, or the job has none", [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+    ]),
+    ("the remote repository wasn't found, or the job can't see it", [
+        "repository not found",
+        "does not appear to be a git repository",
+        "returned error: 404",
+    ]),
+    ("the remote's host name didn't resolve", [
+        "could not resolve host",
+        "could not resolve hostname",
+        "name or service not known",
+        "nodename nor servname provided",
+        "temporary failure in name resolution",
+    ]),
+    ("the remote refused the connection", ["connection refused", "couldn't connect to server", "failed to connect"]),
+    ("the connection to the remote timed out", ["timed out"]),
+    ("TLS verification with the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
+]
 
-def _git_error_summary(stderr):
-    """git's error output on one line, for a warning and the status surfaces
-    the reason reaches: blank lines dropped and the rest joined by ` `, a
-    trailing `.` dropped, every `scheme://` URL cut to its scheme and host
-    (`_url_hosts_only`), unsafe characters escaped, and capped at
-    `_GIT_ERROR_SUMMARY_MAX` characters. `"no output"` when git printed
-    nothing."""
-    text = " ".join([line.strip() for line in stderr.split("\n") if line.strip()]).rstrip(".")
-    if not text:
-        return "no output"
-    return truncate_for_title(printable(_url_hosts_only(text)), _GIT_ERROR_SUMMARY_MAX)
+def _fetch_failure_cause(stderr):
+    """Why `git fetch` failed, as one of the fixed causes in
+    `_FETCH_FAILURE_CAUSES` matched against git's `stderr`, else a pointer
+    to run the fetch by hand.
 
-_URL_ENDS = [" ", "\t", "'", "\"", ">"]
+    The cause reaches PR comments and check runs, so none of git's own text
+    is quoted: git prints the remote URL, which can carry a token, in more
+    forms than a redactor can recognise."""
+    text = stderr.lower()
+    for cause, fragments in _FETCH_FAILURE_CAUSES:
+        for fragment in fragments:
+            if fragment in text:
+                return cause
+    return "run the same `git fetch` in the job to see git's error"
 
-def _first_of(text, stops, default):
-    """The index of the first of `stops` in `text`, else `default`."""
-    found = [text.find(stop) for stop in stops if text.find(stop) >= 0]
-    return min(found) if found else default
-
-def _url_hosts_only(text):
-    """`text` with each `scheme://` URL cut to `scheme://host[:port]`, and
-    `/...` in place of any path, query or fragment it had.
-
-    A remote URL can carry a token in its userinfo, path, query or fragment,
-    and git prints it in several forms: with or without the userinfo, with
-    its slashes trimmed (credential prompts under `credential.useHttpPath`),
-    or as configured (under `GIT_TRACE`, or when git can't parse it).
-    Keeping only the host covers every form without matching any of them.
-
-    A URL ends at whitespace, a quote or `>`; its authority ends at the
-    first `/`, and its host follows the last `@` in it and stops at `?` or
-    `#`. When an `@` also follows the authority, a credential may hold an
-    unencoded `/`, which ends the authority early, so the host can't be told
-    apart and the URL is cut to `scheme://...`."""
-    parts = text.split("://")
-    for i in range(1, len(parts)):
-        part = parts[i]
-        url_end = _first_of(part, _URL_ENDS, len(part))
-        authority = part[:_first_of(part[:url_end], ["/"], url_end)]
-        if part.find("@", len(authority), url_end) >= 0:
-            parts[i] = "..." + part[url_end:]
-            continue
-        host = authority[authority.rfind("@") + 1:]
-        host_end = _first_of(host, ["?", "#"], len(host))
-        dropped = url_end > len(authority) or host_end < len(host)
-        parts[i] = host[:host_end] + ("/..." if dropped else "") + part[url_end:]
-    return "://".join(parts)
-
-def git_error_summary_for_test(stderr):
-    """Test seam for `_git_error_summary`."""
-    return _git_error_summary(stderr)
+def fetch_failure_cause_for_test(stderr):
+    """Test seam for `_fetch_failure_cause`."""
+    return _fetch_failure_cause(stderr)
 
 def resolve_merge_base_for_test(ctx, base_ref, cwd):
     """Test seam for `_resolve_merge_base` against a scratch repo at `cwd`.
