@@ -1404,11 +1404,11 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
     return "", reason
 
 # `(cause, git stderr fragments)`, matched in order, first match wins:
-# a missing `origin` before a missing repository, and a timeout before
-# curl's "couldn't connect", which it also prints for some timeouts. ssh
-# prints "Host key verification failed." only when it aborts on the host
-# key; its "identification has changed" banner alone is a warning before it
-# goes on to authenticate, so the banner isn't matched.
+# a missing `origin` before a missing repository, and a timeout before a
+# connect failure, since older curl prints "Failed to connect ... Connection
+# timed out". ssh prints "Host key verification failed." only when it
+# aborts on the host key; its "identification has changed" banner alone is
+# a warning before it goes on to authenticate, so the banner isn't matched.
 _FETCH_FAILURE_CAUSES = [
     ("the remote has no such branch", ["couldn't find remote ref"]),
     ("this checkout has no `origin` remote", ["'origin' does not appear to be a git repository"]),
