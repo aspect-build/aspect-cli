@@ -489,6 +489,24 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(copied)
     }
 
+    /// Copies `from` to `to` redacted of the run's secrets, as the CLI's
+    /// own output is redacted, if `from` holds any, and returns whether it
+    /// did. When it returns False, `to` was not made and `from` is the
+    /// file to use: it holds none of the secrets, or the run has none, and
+    /// then `from` is not read. Bytes that are not UTF-8 are kept, except
+    /// in a line a secret is found in. `to` must not exist; the copy is
+    /// readable by its owner only.
+    fn copy_redacted<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] from: values::StringValue,
+        #[starlark(require = pos)] to: values::StringValue,
+    ) -> anyhow::Result<bool> {
+        io(crate::out::copy_redacted(
+            std::path::Path::new(from.as_str()),
+            std::path::Path::new(to.as_str()),
+        ))
+    }
+
     /// Creates a new, empty directory at the provided path.
     ///
     /// This function will return an error in the following situations, but is not limited to just these cases:

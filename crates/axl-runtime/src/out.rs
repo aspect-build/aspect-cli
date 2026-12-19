@@ -777,6 +777,7 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
+    redacted: bool,
 }
 
 impl Default for LogRedactor {
@@ -790,7 +791,13 @@ impl LogRedactor {
         LogRedactor {
             stream: Stream::default(),
             secrets,
+            redacted: false,
         }
+    }
+
+    /// Whether a secret was found in what was pushed so far.
+    pub fn redacted(&self) -> bool {
+        self.redacted
     }
 
     /// What of `bytes`, after what is held, can be written now.
@@ -817,12 +824,58 @@ impl LogRedactor {
         for line in bytes.split_inclusive(|&b| b == b'\n') {
             let text = String::from_utf8_lossy(line);
             match redact_shown(&text, &self.secrets) {
-                std::borrow::Cow::Owned(redacted) => out.extend_from_slice(redacted.as_bytes()),
+                std::borrow::Cow::Owned(redacted) => {
+                    self.redacted = true;
+                    out.extend_from_slice(redacted.as_bytes());
+                }
                 std::borrow::Cow::Borrowed(_) => out.extend_from_slice(line),
             }
         }
         out
     }
+}
+
+/// Copy `from` to `to` redacted of the run's [`secrets`] as a
+/// [`LogRedactor`] redacts a stream, if `from` holds any: whether it did.
+/// When it holds none, or the run has no secrets (then `from` is not even
+/// read), `to` is left uncreated and `from` is the file to use. `to` must
+/// not exist; it is made readable by its owner only, and is removed if the
+/// copy fails.
+pub fn copy_redacted(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<bool> {
+    copy_redacted_of(from, to, secrets())
+}
+
+fn copy_redacted_of(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    secrets: Vec<String>,
+) -> std::io::Result<bool> {
+    use std::io::{Read, Write};
+    if secrets.is_empty() {
+        return Ok(false);
+    }
+    let mut src = std::fs::File::open(from)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut dst = options.open(to)?;
+    let mut redactor = LogRedactor::with(secrets);
+    let copied = (|| -> std::io::Result<bool> {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&redactor.push(&buf[..n]))?;
+        }
+        dst.write_all(&redactor.finish())?;
+        Ok(redactor.redacted())
+    })();
+    if !matches!(copied, Ok(true)) {
+        let _ = std::fs::remove_file(to);
+    }
+    copied
 }
 
 /// `text` without its escape sequences, as a pipe shows it.
@@ -2831,6 +2884,39 @@ mod output_log_tests {
         let mut want = vec![b'x'; MAX_PENDING];
         want.extend_from_slice(b"<REDACTED>\n");
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn a_redacted_copy_is_made_only_of_a_file_with_a_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let secret = || vec!["s3cr3tvalue".to_string()];
+        let mut big = vec![b'x'; 200 * 1024];
+        big.extend_from_slice(b" s3cr3tvalue \xff\n");
+        std::fs::write(path("with"), &big).unwrap();
+        std::fs::write(path("without"), b"nothing here\n").unwrap();
+
+        assert!(super::copy_redacted_of(&path("with"), &path("with.r"), secret()).unwrap());
+        let mut want = vec![b'x'; 200 * 1024];
+        want.extend_from_slice(" <REDACTED> \u{FFFD}\n".as_bytes());
+        assert_eq!(std::fs::read(path("with.r")).unwrap(), want);
+        let mode = std::fs::metadata(path("with.r"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "readable by its owner only");
+
+        assert!(!super::copy_redacted_of(&path("without"), &path("without.r"), secret()).unwrap());
+        assert!(!path("without.r").exists(), "nothing to redact: no copy");
+        assert!(!super::copy_redacted_of(&path("missing"), &path("none.r"), vec![]).unwrap());
+        assert!(!path("none.r").exists(), "no secrets: nothing read or made");
+
+        let taken = super::copy_redacted_of(&path("with"), &path("without"), secret());
+        assert!(taken.is_err(), "an existing copy is not replaced");
+        assert_eq!(std::fs::read(path("without")).unwrap(), b"nothing here\n");
+        assert!(super::copy_redacted_of(&path("missing"), &path("m.r"), secret()).is_err());
+        assert!(!path("m.r").exists());
     }
 
     /// Its own log, not the process's, which other tests replace.

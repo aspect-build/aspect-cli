@@ -581,7 +581,13 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
     a parallel one's two, `<label>` its sanitized label. Two labels that
     sanitize alike are kept apart by a number before the extension, one
     for all of a target's files (`<label>.1.stdout.log` and
-    `<label>.1.stderr.log`); `seen` holds the stems taken."""
+    `<label>.1.stderr.log`); `seen` holds the stems taken.
+
+    A parallel target's files hold its output as it wrote it, so a file with
+    one of the run's secrets in it is added as a redacted copy beside it
+    (`artifacts.redacted_source`), and one that cannot be checked is left
+    out with a warning; a live target's log was redacted as it was
+    written."""
     if stdout_path == None:
         return
     if stderr_path == None:
@@ -599,7 +605,13 @@ def _add_target_output(ctx, entries, seen, label, stdout_path, stderr_path) -> N
         stem = "{}.{}".format(safe_label, n)
     seen[stem] = True
     for path, ext in files:
-        entries.append({"src": path, "dest": stem + "." + ext, "label": label, "name": ext})
+        src = path
+        if stderr_path != None:
+            src, err = artifacts.redacted_source(ctx, path, path + ".redacted")
+            if src == None:
+                warn(ctx.std, "{}: its {} is left out of the output artifact: it could not be checked for secrets ({}).".format(label, ext, err))
+                continue
+        entries.append({"src": src, "dest": stem + "." + ext, "label": label, "name": ext})
 
 def _upload_target_output(ctx, output) -> None:
     """Upload the files `_add_target_output` gathered in `output["entries"]`
@@ -826,8 +838,9 @@ _EXECLOG_PATH = "/tmp/aspect-delivery-execlog-{}.bin"
 # each deliverable's output (see `_spawn_deliverable`) and the metadata it
 # writes. Named `<spawn number>-<sanitized label>` with a `.log`, `.stdout`,
 # `.stderr` or `.metadata.json` extension. Output files are kept for the
-# output artifact under `--upload-target-output`, else deleted as their
-# target is reaped; the directory goes when the task ends.
+# output artifact under `--upload-target-output`, with a `.redacted` copy of
+# a parallel target's file that holds one of the run's secrets, else deleted
+# as their target is reaped; the directory goes when the task ends.
 _DELIVER_DIR_PREFIX = "aspect-delivery-deliver-"
 
 # Basename of the CI artifact holding every delivered target's output.
@@ -2656,7 +2669,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "upload_target_output": args.boolean(
             default = True,
-            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab; on Buildkite and CircleCI the name is a folder in the job's artifacts, holding each target's file as an artifact of its own. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log, redacted of the run's secrets), `<label>.stdout.log` and `<label>.stderr.log` above it (as the target wrote them). A run a Ctrl+C stops tries to upload it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
+            description = "Whether to upload every delivered target's output under one CI artifact name, `delivery-target-output`, after the deliveries and before the manifest and report: one zip on GitHub Actions, one tar.gz on GitLab; on Buildkite and CircleCI the name is a folder in the job's artifacts, holding each target's file as an artifact of its own. With `<label>` the target's label with characters other than letters, digits, `-`, `_` and `.` replaced by `_`, a target's output is `<label>.log` at --max-parallelization=1 (stdout and stderr in one file, in the order written where the CLI's stdout and stderr are one file, as in a CI log), `<label>.stdout.log` and `<label>.stderr.log` above it, either way redacted of the run's secrets. A run a Ctrl+C stops tries to upload it, the stopped targets' output included. Off-CI it is a no-op. Default true. Set to false (--upload-target-output=false) to skip it.",
         ),
         "upload_grpc_log": args.string(
             default = "auto",

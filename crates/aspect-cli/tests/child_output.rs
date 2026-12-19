@@ -659,6 +659,87 @@ fn an_output_log_keeps_the_order_of_merged_streams() {
     );
 }
 
+/// Files the run uploads that a program wrote: a delivered target's at
+/// `--max-parallelization` above 1, and a test's `test.log` and `test.xml`.
+const REDACTED_COPY_TASKS: &str = r#"
+load("@aspect//delivery.axl", add_target_output = "testonly_add_target_output")
+load("@aspect//private/lib/artifacts.axl", add_test_entry = "testonly_add_test_entry")
+
+def _redactedcopy(ctx):
+    dir = ctx.std.fs.mkdtemp(prefix = "redacted-copy-")
+    token = ctx.args.token
+
+    # What the CLI writes is redacted too: a secret left in shows as TOKEN.
+    def read(path):
+        return ctx.std.fs.read_to_string(path).replace(token, "TOKEN")
+    ctx.std.fs.write(dir + "/with", "key " + token + " end\n")
+    ctx.std.fs.write(dir + "/without", "nothing\n")
+    made = ctx.std.fs.copy_redacted(dir + "/with", dir + "/with.r")
+    ctx.std.io.stderr.write("COPY=%s %r\n" % (made, read(dir + "/with.r")))
+    made = ctx.std.fs.copy_redacted(dir + "/without", dir + "/without.r")
+    ctx.std.io.stderr.write("NOCOPY=%s %s\n" % (made, ctx.std.fs.exists(dir + "/without.r")))
+    ctx.std.io.stderr.write("TEXT=%r\n" % ctx.std.io.redact("a " + token + " b"))
+
+    entries = []
+    for name in ["1.stdout", "1.stderr", "2.log"]:
+        ctx.std.fs.write(dir + "/" + name, name + " " + token + "\n")
+    add_target_output(ctx, entries, {}, "//a:b", dir + "/1.stdout", dir + "/1.stderr")
+    add_target_output(ctx, entries, {}, "//c:d", dir + "/2.log", None)
+    ctx.std.io.stderr.write("DELIVERY=%s\n" % ["%s:%s" % (e["src"].rsplit("/", 1)[-1], read(e["src"]).strip()) for e in entries])
+
+    tests = []
+    skipped = []
+    for name in ["test.log", "outputs.zip"]:
+        ctx.std.fs.write(dir + "/" + name, token)
+        add_test_entry(ctx, tests, skipped, dir + "/scratch", "//t", dir + "/" + name, "t/run_1/" + name)
+    ctx.std.fs.write(dir + "/scratch/1-test.xml", "taken")
+    ctx.std.fs.write(dir + "/test.xml", token)
+    add_test_entry(ctx, tests, skipped, dir + "/scratch", "//t", dir + "/test.xml", "t/run_1/test.xml")
+    ctx.std.io.stderr.write("TESTS=%s\n" % ["%s:%s" % (e["dest"], read(e["src"])) for e in tests])
+    ctx.std.io.stderr.write("SKIPPED=%s\n" % [f["name"] for f in skipped])
+    ctx.std.fs.remove_dir_all(dir)
+    return 0
+
+redactedcopy = task(implementation = _redactedcopy, summary = "Redacted copies of files a program wrote.", args = {"token": args.string(secret = True)})
+"#;
+
+#[test]
+fn a_file_a_program_wrote_is_uploaded_redacted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("MODULE.aspect"), "").expect("MODULE.aspect");
+    let aspect = dir.path().join(".aspect");
+    std::fs::create_dir(&aspect).expect(".aspect");
+    std::fs::write(aspect.join("tasks.axl"), REDACTED_COPY_TASKS).expect("tasks.axl");
+    let output = common::aspect_command()
+        .arg("redactedcopy")
+        .arg("--token=SECRET123XYZ")
+        .current_dir(dir.path())
+        .env_clear()
+        .envs(base_env())
+        .env("ASPECT_CLI_CACHE", dir.path().join("cache"))
+        .env("ASPECT_HISTORY_DIR", dir.path().join("history"))
+        .env("HOME", dir.path().join("home"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("running `aspect redactedcopy`");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for want in [
+        r#"COPY=True "key <REDACTED> end\n""#,
+        "NOCOPY=False False",
+        r#"TEXT="a <REDACTED> b""#,
+        // A parallel target's files are copied redacted; a live one's log,
+        // redacted as it was written, is used as it is.
+        r#"DELIVERY=["1.stdout.redacted:1.stdout <REDACTED>", "1.stderr.redacted:1.stderr <REDACTED>", "2.log:2.log TOKEN"]"#,
+        // A test's log is copied redacted; its other outputs are not text.
+        r#"TESTS=["t/run_1/test.log:<REDACTED>", "t/run_1/outputs.zip:TOKEN"]"#,
+        // One whose copy cannot be made is left out, not uploaded as it is.
+        r#"SKIPPED=["t/run_1/test.xml"]"#,
+    ] {
+        assert!(text.contains(want), "{want}:\n{text}");
+    }
+}
+
 #[test]
 fn without_a_terminal_an_interactive_child_is_piped_and_unmarked() {
     let (output, log) = run("interactive");

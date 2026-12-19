@@ -117,6 +117,18 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
         Ok(crate::diag::debugging())
     }
 
+    /// `text` redacted of the run's secrets as the CLI's own output is:
+    /// each replaced by `<REDACTED>`, one a colour change splits found too.
+    /// The secrets are the values of its secret flags and of the variables
+    /// its command line was typed with.
+    fn redact<'v>(
+        this: values::Value,
+        #[starlark(require = pos)] text: &str,
+    ) -> anyhow::Result<String> {
+        this.downcast_ref_err::<Stdio>().into_anyhow_result()?;
+        Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
+    }
+
     /// `text` with its URLs and the paths to files that exist linked as the
     /// CLI's own lines on stderr are (`print()`'s): an OSC 8 link where the
     /// terminal takes one, its URL written beside it on the macOS Terminal,
