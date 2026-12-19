@@ -1,12 +1,13 @@
 //! `aspect build` uploads `aspect-report.json` with the failures the
 //! console's failure summary lists (`failures.target_failures` and the rest),
 //! which the Console feature hands it through `BazelTrait.last_build_failures`,
-//! whatever the console's display; with the Console feature off those
-//! fields are null.
+//! whatever the console's display, and its Buildkite annotation lists them
+//! too; with the Console feature off those fields are null, and the
+//! annotation lists the failed targets the build events name.
 //!
 //! The build is basil's `bin_fails_itself` scenario: `//pkg:bin` fails with no
 //! action of its own. The CI host is Buildkite, whose fake `buildkite-agent`
-//! keeps a copy of each file it is asked to upload.
+//! keeps a copy of each file it is asked to upload and of each annotation.
 
 #![cfg(unix)]
 
@@ -18,12 +19,43 @@ use std::path::Path;
 use common::{base_env, basil_bin};
 
 /// A `buildkite-agent` that copies the file an `artifact upload` names into
-/// `$UPLOADED` and accepts every other call.
-const FAKE_AGENT: &str = "#!/bin/sh\nif [ \"$1 $2\" = \"artifact upload\" ]; then cp \"$3\" \"$UPLOADED/\"; fi\ncat >/dev/null\nexit 0\n";
+/// `$UPLOADED`, appends each `annotate` body to `$UPLOADED/annotations` with
+/// an end marker, and accepts every other call.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1 $2" = "artifact upload" ]; then cp "$3" "$UPLOADED/"; fi
+if [ "$1" = "annotate" ]; then
+  cat >> "$UPLOADED/annotations"
+  echo "--- end annotate ---" >> "$UPLOADED/annotations"
+fi
+cat >/dev/null
+exit 0
+"#;
+
+/// The end of each annotation body the fake agent keeps.
+const ANNOTATION_END: &str = "--- end annotate ---\n";
 
 /// Runs `aspect build //... <args>` in a scratch workspace whose config.axl
 /// adds `config` to the scenario flag, and returns the uploaded report.
 fn report(config: &str, args: &[&str]) -> serde_json::Value {
+    build(config, args).0
+}
+
+/// The last Buildkite annotation of `aspect build //... <args>`, as
+/// `report` runs it.
+fn last_annotation(args: &[&str]) -> String {
+    let annotations = build("", args).1;
+    annotations
+        .split(ANNOTATION_END)
+        .filter(|a| !a.trim().is_empty())
+        .last()
+        .unwrap_or_else(|| panic!("no annotation:\n{annotations}"))
+        .to_string()
+}
+
+/// Runs `aspect build //... <args>` as `report` says, and returns the
+/// uploaded report and the annotation bodies, each ending in
+/// `ANNOTATION_END`.
+fn build(config: &str, args: &[&str]) -> (serde_json::Value, String) {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path();
     std::fs::write(root.join("MODULE.bazel"), "").expect("MODULE.bazel");
@@ -72,7 +104,11 @@ fn report(config: &str, args: &[&str]) -> serde_json::Value {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     let file =
         uploaded_report(&uploaded).unwrap_or_else(|| panic!("no report uploaded:\n{stderr}"));
-    serde_json::from_str(&std::fs::read_to_string(file).expect("report")).expect("report JSON")
+    let annotations = std::fs::read_to_string(uploaded.join("annotations")).unwrap_or_default();
+    (
+        serde_json::from_str(&std::fs::read_to_string(file).expect("report")).expect("report JSON"),
+        annotations,
+    )
 }
 
 /// The report among the files the fake agent copied.
@@ -123,4 +159,25 @@ fn the_fields_are_null_without_the_console_feature() {
     ] {
         assert!(failures[field].is_null(), "{field}: {failures:#}");
     }
+}
+
+#[test]
+fn the_annotation_lists_the_console_summary_failures() {
+    let annotation = last_annotation(&[]);
+    assert!(
+        annotation.contains("**`//pkg:bin`**: failed to build"),
+        "{annotation}"
+    );
+    assert!(
+        annotation.contains("missing input file '//pkg:bin.src'"),
+        "{annotation}"
+    );
+    assert!(!annotation.contains("blocked by"), "{annotation}");
+}
+
+#[test]
+fn without_the_console_feature_the_annotation_lists_the_failed_targets() {
+    let annotation = last_annotation(&["--console=false"]);
+    assert!(annotation.contains("`//pkg:bin`"), "{annotation}");
+    assert!(!annotation.contains("missing input file"), "{annotation}");
 }

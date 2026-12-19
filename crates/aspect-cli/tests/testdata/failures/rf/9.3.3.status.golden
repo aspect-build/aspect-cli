@@ -1,0 +1,52 @@
+--- Title
+1 target failed to build
+--- Details: default
+### Failures
+
+**`//rf:x`**: failed loading or analysis · `rf/BUILD.bazel:2:2`
+```text
+in r rule //rf:x:
+Traceback (most recent call last):
+	File "rf/defs.bzl", line 2, column 9, in _impl
+		fail("impl refuses " + ctx.label.name)
+Error in fail: impl refuses x
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//rf:dep` · blocked by `//rf:x`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (0)
+
+<details open>
+<summary>💥 1 Build Failure</summary>
+
+❌  `//rf:x` failed loading or analysis · `rf/BUILD.bazel:2:2`:
+```text
+in r rule //rf:x:
+Traceback (most recent call last):
+	File "rf/defs.bzl", line 2, column 9, in _impl
+		fail("impl refuses " + ctx.label.name)
+Error in fail: impl refuses x
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label    | Target Type | Blocked by
+---------+-------------+-----------
+//rf:dep |             | //rf:x    </pre>
+
+</details>
+
+</details>
+
+--- PR comment snippets
+build - //rf:x failed loading or analysis · `rf/BUILD.bazel:2:2`
+  │ in r rule //rf:x: 
+  │ Traceback (most recent call last):
+  │ 	File "rf/defs.bzl", line 2, column 9, in _impl
+  │ 		fail("impl refuses " + ctx.label.name)
+  │ Error in fail: impl refuses x

@@ -18,14 +18,23 @@ counts must agree on the failures and on Bazel's other errors, a passing
 build's too, and the actions' measured kinds and what was evaluated only
 must add up to Bazel's last `[n / m]` (the kinds past it only on Bazel 7
 and 8).
+For the cases in `_STATUS_CASES`, on Bazel 9 alone, the events also go
+through the status surfaces' accumulator (`process_event`) with the
+report's failures set as the task sets them (`data["console_failures"]`),
+and `<ver>.status.golden` holds what the surfaces say of the failures: the
+title's counts, the `default` and `full` details bodies' failure sections
+and the PR comment's failure snippets.
 Placeholders stand for the recording's paths: `${FIXTURE}` for the case's
 folder and `${OUTPUT_BASE}` for the files the events name, so the goldens
 hold no path of this machine. `--update` rewrites the
 goldens; review the diff.
 """
 
+load("../private/lib/bazel_results.axl", "build_details_data", "extract_failure_snippets", "init_data", "invocation_state_counts", "process_event", "render_details_or_fallback")
+load("../private/lib/check_dispatch.axl", "SURFACE_PR_COMMENT", "SURFACE_STATUS_CHECK", "resolve_templates", "snippet_budget_for")
 load("../private/lib/failure_records.axl", "failure_records")
 load("../private/lib/failures.axl", "failures")
+load("../private/lib/template_presets.axl", "template_presets")
 load("../private/lib/term_text.axl", "term_text")
 load("../private/lib/test_theme.axl", "test_theme")
 load("../private/tui/actions.axl", "tui_actions")
@@ -44,12 +53,21 @@ failure_rows = tui_render.testonly_failure_rows
 
 _FIXTURES = "crates/aspect-cli/tests/testdata/failures"
 
+# The cases whose status surfaces the replay shows: target failures of each
+# cause, blocked targets, Bazel's other errors, failed actions beside them,
+# and more failures than a surface quotes.
+_STATUS_CASES = ["ad", "an", "dep", "kg", "le", "lm", "rf", "two", "vis"]
+
+_STATUS_PREFIX = "9.3.3"
+
 def _plain(ansi, text: str) -> str:
     """`text` without its escape sequences."""
     return ansi.replace(text, "")
 
-def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
-    """What the summary and the Failures tab say of one recording."""
+def _replay(ctx: TaskContext, case: str, prefix: str) -> tuple:
+    """What the summary and the Failures tab say of one recording, and
+    what the status surfaces say of its failures (`_status_surfaces`) for
+    one of `_STATUS_CASES`, else None."""
     fs = ctx.std.fs
     folder = "%s/%s/%s" % (ctx.std.env.aspect_root_dir(), _FIXTURES, case)
     files = "%s/%s.files" % (folder, prefix)
@@ -66,6 +84,7 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
 
     ansi = ctx.std.re.compile(ANSI)
     state = new_state(read = read, ansi = ansi, excerpt = ctx.std.excerpt, building = True)
+    status = init_data() if case in _STATUS_CASES and prefix == _STATUS_PREFIX else None
     bep = folder + "/" + prefix + ".bep.json"
     if fs.exists(bep):
         # The events as the runtime reads a `--build_event_json_file`, each
@@ -76,6 +95,8 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
         events = bazel.build_events.read(copy, format = "json")
         for event in events:
             collect_event(state, event)
+            if status != None:
+                process_event(status, event, None, std = ctx.std)
         fs.remove_file(copy)
         if events.error != None:
             fail("%s/%s: %s" % (case, prefix, events.error))
@@ -109,6 +130,11 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
         lines.append("bazel_failure: " + json.encode(report["bazel_failure"]))
     if lines:
         out += ["--- Report"] + lines
+    surfaces = None
+    if status != None:
+        status["bazel_exit_code"] = code
+        status["console_failures"] = report
+        surfaces = "\n".join([l.replace(files, "${OUTPUT_BASE}") for l in _status_surfaces(ctx, status, "passed" if code == 0 else "failed")]) + "\n"
 
     # One count: the summary's heading, the Failures tab's ✗ rows and the
     # entries Results and the tab's badge count.
@@ -145,7 +171,40 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> str:
             fail("%s/%s: the actions' parts add up to %d of %d" % (case, prefix, parts, split["done"]))
         if tui_actions.evaluated_count(split) != (max(parts, split["done"]), parts > split["done"]):
             fail("%s/%s: %r evaluated for %d parts of %d" % (case, prefix, tui_actions.evaluated_count(split), parts, split["done"]))
-    return "\n".join([l.replace(files, "${OUTPUT_BASE}") for l in out]) + "\n"
+    return ("\n".join([l.replace(files, "${OUTPUT_BASE}") for l in out]) + "\n", surfaces)
+
+def _section(text: str, start: str, end: str) -> list:
+    """The lines of `text` from the first that starts with `start` up to the
+    next that starts with `end`, trailing spaces dropped."""
+    out = []
+    for line in text.split("\n"):
+        if out and end and line.startswith(end):
+            break
+        if out or line.startswith(start):
+            out.append(line.rstrip())
+    return out
+
+def _status_surfaces(ctx: TaskContext, data: dict, status: str) -> list:
+    """What the status surfaces say of a recording's failures: the title's
+    counts, the failure sections of the `default` and `full` details
+    bodies with a check run's inline output, and the PR comment's failure
+    snippets."""
+    options, most = snippet_budget_for(SURFACE_STATUS_CHECK)
+    out = ["--- Title", invocation_state_counts(data, status)]
+    for preset, start, end in (("default", "", "### Download"), ("full", "### 🎯 Bazel targets", "### 🧮 Bazel details")):
+        details = build_details_data(data, {}, status = status, std = ctx.std, include_bazel_targets = False, render_repro_in_targets = True, snippet_options = options, max_snippets = most)
+        template = resolve_templates(None, "build", base = template_presets.templates(preset), renderer_kind = "bazel_results")["details"]
+        text, ok = render_details_or_fallback(ctx, template, details, surface = "build/test")
+        if not ok:
+            fail("the %s details failed to render" % preset)
+        lines = _section(text.partition("<sub>Install")[0] if preset == "default" else text, start, end)
+        out += ["--- Details: " + preset] + [l for i, l in enumerate(lines) if l or (i > 0 and lines[i - 1])]
+    options, most = snippet_budget_for(SURFACE_PR_COMMENT)
+    out.append("--- PR comment snippets")
+    for s in extract_failure_snippets(ctx.std, data, options, most):
+        out.append("%s %s %s %s" % (s["bucket"], s["kind"] or "-", s["label"], s["verb"] or "-"))
+        out += ["  │ " + l for l in s["snippet"].split("\n")]
+    return out
 
 def _prefixes(names: list) -> list:
     """The recordings of a case's files: `9.3.3`, `9.3.3.noall`, …"""
@@ -165,15 +224,18 @@ def _impl(ctx: TaskContext) -> int:
             continue
         names = [e.path for e in fs.read_dir(root + "/" + entry)]
         for prefix in _prefixes(names):
-            count += 1
-            got = _replay(ctx, entry, prefix)
-            path = "%s/%s/%s.golden" % (root, entry, prefix)
-            if ctx.args.update:
-                fs.write(path, got)
-                continue
-            want = fs.read_to_string(path) if fs.exists(path) else None
-            if want == None or got != want:
-                stale.append((entry + "/" + prefix, got, want))
+            replayed, surfaces = _replay(ctx, entry, prefix)
+            for name, got in ((prefix, replayed), (prefix + ".status", surfaces)):
+                if got == None:
+                    continue
+                count += 1
+                path = "%s/%s/%s.golden" % (root, entry, name)
+                if ctx.args.update:
+                    fs.write(path, got)
+                    continue
+                want = fs.read_to_string(path) if fs.exists(path) else None
+                if want == None or got != want:
+                    stale.append((entry + "/" + name, got, want))
     for name, got, want in stale:
         print("replay %s differs (aspect dev test-failure-replay --update rewrites it):" % name)
         g, w = got.split("\n"), (want or "").split("\n")

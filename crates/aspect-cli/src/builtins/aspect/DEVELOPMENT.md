@@ -568,6 +568,10 @@ data = {
   │                                    # it exited; names a failed     │
   │                                    # run's cause                   │
   │                                    # (`_EXIT_CODE_LABELS`)         │
+  │ "console_failures":          None, # the console's failures        │
+  │                                    # (`last_build_failures`), set  │
+  │                                    # as the task concludes; the    │
+  │                                    # surfaces' failure lists       │
   └────────────────────────────────────────────────────────────────────┘
 
   ┌─ Bazel state (BES-derived) ────────────────────────────────────────┐

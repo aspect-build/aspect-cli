@@ -5,10 +5,9 @@ registry that validates and exposes it lives in `template_presets.axl`; this fil
 is only the templates.
 
 Authored as new strings rather than assembled from `full`'s template constants
-(`template_preset_full.axl`): live configs `.replace()` fragments of those
-behind load-time `fail()` guards, so editing one is a config-load failure for
-them. Nothing here reads one of `full`'s templates, and this module loads
-nothing.
+(`template_preset_full.axl`), so an edit to one of `full`'s strings changes
+`default` only where `default` uses the whole template. Nothing here reads one
+of `full`'s templates, and this module loads nothing.
 
 `details` is keyed by renderer rather than task kind — each string is written
 against one renderer's data, and a task kind would miss every alias and custom
@@ -128,9 +127,9 @@ _SUMMARY = """{{ status_icon }} **{{ status_label }}**{% if verdict_counts %} ·
 _BAZEL_DETAILS = _FAILURES_MACRO + """
 """ + _ABORT_NOTICE + _COMMANDS + """{% if build_failures_snippets or failed_tests_snippets or timeout_tests_snippets %}### Failures
 {{ failures(build_failures_snippets) }}{{ failures(failed_tests_snippets) }}{{ failures(timeout_tests_snippets) }}
-{% endif %}{% if build_failures and not build_failures_snippets %}### Failed to build
+{% endif %}{% if build_failures %}### Failed to build
 
-{% for t in build_failures %}- `{{ t.label }}`{% if t.mnemonic %} ({{ t.mnemonic }}){% endif %}
+{% for t in build_failures %}- `{{ t.label }}`{% if t.verb %}: {{ t.verb }}{% elif t.mnemonic %} ({{ t.mnemonic }}){% endif %}
 {% endfor %}
 {% endif %}{% if failed_tests and not failed_tests_snippets %}### Failed tests
 
@@ -148,11 +147,18 @@ _BAZEL_DETAILS = _FAILURES_MACRO + """
 {% endfor %}
 {% endif %}{% if derived_failures %}<details><summary>{{ derived_failures_count }} more target{{ derived_failures_plural }} blocked by a failed dependency</summary>
 
-{% for t in derived_failures %}- `{{ t.label }}`
+{% for t in derived_failures %}- `{{ t.label }}`{% if t.blocked_by %} · blocked by {{ t.blocked_by }}{% endif %}
 {% endfor %}
 </details>
 
-{% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
+{% endif %}{% if other_errors %}### Other errors from Bazel
+
+{{ other_errors_fence }}text
+{{ other_errors }}
+{{ other_errors_fence }}
+{% if other_errors_overflow_note %}{{ other_errors_overflow_note }}
+
+{% endif %}{% endif %}{% if is_terminal %}{% if not build_failures %}{% if not failed_tests %}{% if not timeout_tests %}{% if cached_tests_sentence %}{{ cached_tests_sentence }}
 
 {% endif %}{% endif %}{% endif %}{% endif %}{% endif %}""" + _DOWNLOAD + _FOOTER
 

@@ -22,11 +22,11 @@ renderer modules can re-export them. A new renderer's `details` ends with
 Artifacts / Task timing / Bazel targets / Bazel details tail as every other
 task.
 
-Live configs `.replace()` fragments of these strings, loaded through the
-aliases `bazel_results.TITLE_TEMPLATE`, each `*_results.SUMMARY_TEMPLATE` and
-`DETAILS_TEMPLATE`, and `github_status_comments.DEFAULT_BODY_TEMPLATE`, behind
-their own load-time `fail()` guards. Changing a byte here is a config-load
-failure for them.
+The strings are loadable through the aliases `bazel_results.TITLE_TEMPLATE`,
+each `*_results.SUMMARY_TEMPLATE` and `DETAILS_TEMPLATE`, and
+`github_status_comments.DEFAULT_BODY_TEMPLATE`. A config may `.replace()` a
+fragment of one; the text is not a stable interface, so such a config can need
+updating when a template here changes.
 """
 
 load("./links.axl", "INSTALL_LINK_MARKDOWN")
@@ -141,10 +141,16 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 {% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }}, output not shown._
 
 {% endif %}
-{%- if build_failures %}<pre>
-{{- build_failures_table_head }}
-{{ build_failures_table_sep }}
-{%- for t in build_failures %}
+{%- for t in target_failures %}
+- `{{ t.label }}`: {{ t.verb }}
+{%- if loop.last %}
+
+{% endif %}
+{%- endfor %}
+{%- if action_failures %}<pre>
+{{- action_failures_table_head }}
+{{ action_failures_table_sep }}
+{%- for t in action_failures %}
 {{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_mnemonic }}
 {%- endfor %}</pre>
 {% endif %}
@@ -158,12 +164,25 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 {{- derived_failures_table_head }}
 {{ derived_failures_table_sep }}
 {%- for t in derived_failures %}
-{{ t.aligned_label }} | {{ t.aligned_kind }}
+{{ t.aligned_label }} | {{ t.aligned_kind }}{% if t.aligned_blocked_by %} | {{ t.aligned_blocked_by }}{% endif %}
 {%- endfor %}</pre>
 {% if derived_failures_overflow_note %}
 {{ derived_failures_overflow_note }}
 {% endif %}
 </details>
+{% endif %}
+</details>
+
+{% endif %}
+{%- if other_errors %}
+<details open>
+<summary>⚠️ Other errors from Bazel</summary>
+
+{{ other_errors_fence }}text
+{{ other_errors }}
+{{ other_errors_fence }}
+{% if other_errors_overflow_note %}
+{{ other_errors_overflow_note }}
 {% endif %}
 </details>
 

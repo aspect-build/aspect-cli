@@ -1,0 +1,52 @@
+--- Title
+1 target failed to build, 1 target pattern failed to load
+--- Details: default
+### Failures
+
+**`//lm:all`**: failed to load as a target pattern
+```text
+while parsing '//lm:all': error loading package 'lm': cannot load '//lm:nope.bzl': no such file
+```
+
+**`//lm:x`**: failed loading or analysis
+```text
+error loading package 'lm': cannot load '//lm:nope.bzl': no such file
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//q:on_lm` · blocked by `//lm:x`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (0)
+
+<details open>
+<summary>💥 1 Build Failure, 1 Target Pattern Failed to Load</summary>
+
+❌  `//lm:all` failed to load as a target pattern:
+```text
+while parsing '//lm:all': error loading package 'lm': cannot load '//lm:nope.bzl': no such file
+```
+
+❌  `//lm:x` failed loading or analysis:
+```text
+error loading package 'lm': cannot load '//lm:nope.bzl': no such file
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label     | Target Type | Blocked by
+----------+-------------+-----------
+//q:on_lm |             | //lm:x    </pre>
+
+</details>
+
+</details>
+
+--- PR comment snippets
+build - //lm:all failed to load as a target pattern
+  │ while parsing '//lm:all': error loading package 'lm': cannot load '//lm:nope.bzl': no such file
+build - //lm:x failed loading or analysis
+  │ error loading package 'lm': cannot load '//lm:nope.bzl': no such file
