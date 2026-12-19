@@ -420,8 +420,23 @@ def test_group(state: dict, recs: list) -> dict:
 _NO_REASON = "Bazel's events give no reason; its error is in the console"
 
 # What an entry says of a target in a dependency cycle Bazel reported under
-# another target's entry, which it names.
+# another target's entry, which it names (`_cycle_reported_under`).
 _CYCLE_MEMBER = "part of the dependency cycle reported under %s"
+
+def _target_tie(ties: dict, label: str) -> dict:
+    """The console tie of the failed target `label` (`console_ties`), an
+    empty one where it has none."""
+    return ties["targets"].get(label) or {"location": "", "lines": [], "cycles": []}
+
+def _cycle_reported_under(rec: dict | None, tied: dict) -> str:
+    """The target whose entry quotes the dependency cycle a failed target
+    is in (its record `rec`, or None for one with none; its console tie
+    `tied`): with no description and no line of its own tied, the one
+    cycle naming it as one of its own keys, quoted under another target's
+    entry (the tie's `cycles`); else ""."""
+    if (rec != None and rec.get("description")) or tied["lines"] or len(tied["cycles"]) != 1:
+        return ""
+    return tied["cycles"][0]
 
 def _traceback_lines(state: dict, lines: list) -> tuple:
     """`(lines, gaps)`: `lines` with a Starlark `Traceback` in them cut as
@@ -539,22 +554,22 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     (`kind` `target`) or None for one with none: Bazel's description of
     it, then the lines its console tie quotes (`ties`, `console_ties`),
     each once, paths under the workspace made relative, and the tie's
-    location. With neither, a target that is in exactly one dependency
-    cycle Bazel reported, quoted under another target's entry (the tie's
-    `cycle`), says so, naming that entry (`_CYCLE_MEMBER`), with no
     location. For the `summary` its `Traceback` is cut as the console's
-    recap cuts one (`_traceback_lines`), and a target Bazel names as its
-    own root cause with neither says its package has an error, or
-    `_NO_REASON` where a cycle names it otherwise (on the path to it, one
-    of several, or quoted under no entry): Bazel's events say the same of
-    a target in a cycle as of one whose package failed."""
-    tied = ties["targets"].get(label) or {"location": "", "lines": [], "cycle": []}
+    recap cuts one (`_traceback_lines`); and, with neither, a target in a
+    dependency cycle Bazel reported under another target's entry names
+    that entry (`_CYCLE_MEMBER`, `_cycle_reported_under`), with no
+    location, and a target Bazel names as its own root cause says its
+    package has an error, or `_NO_REASON` where a cycle names it otherwise
+    (on the path to it, one of several, or quoted under no entry): Bazel's
+    events say the same of a target in a cycle as of one whose package
+    failed."""
+    tied = _target_tie(ties, label)
     text = rec.get("description", "") if rec != None else ""
-    if not text and not tied["lines"]:
-        if len(tied["cycle"]) == 1 and tied["cycle"][0]:
-            text = _CYCLE_MEMBER % tied["cycle"][0]
-        elif summary and rec != None and (state.get("root_causes") or {}).get(label) == [label]:
-            text = _NO_REASON if tied["cycle"] else "its package has an error"
+    under = _cycle_reported_under(rec, tied)
+    if summary and under:
+        text = _CYCLE_MEMBER % under
+    elif summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
+        text = _NO_REASON if tied["cycles"] else "its package has an error"
     lines = [l for l in text.split("\n") if l.strip()]
     gaps = []
     if summary and lines:
@@ -855,11 +870,11 @@ def report_failures(state: dict) -> dict:
     `bazel_exit` set): what the failure summary lists (`failure_entries`)
     but the failed actions and tests, which the report has of its own,
     with Bazel's whole text where the summary quotes an excerpt and none
-    of the summary's own words but `_CYCLE_MEMBER`.
+    of the summary's own words.
 
     - `target_failures`: the summary's target entries, in its order, each
       `{cause, label, patterns, location, message, root_causes,
-      failure_code}`. `cause` is `analysis` (a target whose loading or
+      failure_code, cycle_reported_under}`. `cause` is `analysis` (a target whose loading or
       analysis failed; Bazel's reason on the targets it fails is
       `ANALYSIS_FAILURE` whichever event names it), `pattern` (target
       patterns that failed to load, `patterns`, with `label` ""),
@@ -871,14 +886,14 @@ def report_failures(state: dict) -> dict:
       it, tied exactly (for a target or package that does not exist, the
       BUILD line referencing it, when every line referencing it gives the
       same one), else ""; `message` Bazel's description and the console
-      lines tied to it, or, with neither, for a target in a dependency
-      cycle Bazel reported under another target's entry, that entry's
-      label in `_CYCLE_MEMBER` (`_target_text`); `root_causes` the labels
-      Bazel names as its root causes (a missing input's source file; the
-      target itself where its package has an error or it is in a dependency
-      cycle); `failure_code` Bazel's code
-      for a target that failed with no failed action of its own
-      (`SOURCE_INPUT_MISSING`), else "".
+      lines tied to it (`_target_text`); `root_causes` the labels Bazel
+      names as its root causes (a missing input's source file; the target
+      itself where its package has an error, or for some members of a
+      dependency cycle); `failure_code` Bazel's code for a target that
+      failed with no failed action of its own (`SOURCE_INPUT_MISSING`),
+      else ""; `cycle_reported_under`, for a target with no `message` that
+      is in a dependency cycle Bazel reported under another entry, that
+      entry's label (`_cycle_reported_under`), else "".
     - `blocked_targets`: each requested target not built for others'
       failures, `{label, blocked_by}`, with every root cause Bazel names
       (`blocked_targets`).
@@ -917,6 +932,7 @@ def report_failures(state: dict) -> dict:
             "message": "\n".join(lines),
             "root_causes": list(root_causes.get(e["label"], [])),
             "failure_code": rec.get("failure_code", "").upper() if rec != None else "",
+            "cycle_reported_under": _cycle_reported_under(rec, _target_tie(ties, e["label"])),
         })
     inv = state.get("inv") or {}
     finished = inv.get("build_finished")

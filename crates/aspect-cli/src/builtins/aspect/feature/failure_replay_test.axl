@@ -54,9 +54,10 @@ failure_rows = tui_render.testonly_failure_rows
 _FIXTURES = "crates/aspect-cli/tests/testdata/failures"
 
 # The cases whose status surfaces the replay shows: target failures of each
-# cause, blocked targets, Bazel's other errors, failed actions beside them,
-# and more failures than a surface quotes.
-_STATUS_CASES = ["ad", "an", "dep", "kg", "le", "lm", "rf", "two", "vis"]
+# cause, a dependency cycle's members, blocked targets, Bazel's other
+# errors, failed actions beside them, and more failures than a surface
+# quotes.
+_STATUS_CASES = ["ad", "an", "cy", "dep", "kg", "le", "lm", "rf", "two", "vis"]
 
 _STATUS_PREFIX = "9.3.3"
 

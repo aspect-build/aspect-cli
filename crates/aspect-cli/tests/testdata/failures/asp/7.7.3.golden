@@ -15,5 +15,5 @@ exit 1
   │                 fail("aspect refuses " + str(target.label))
   │ Error in fail: aspect refuses @@//asp:x
 --- Report
-target_failures: {"cause":"analysis","label":"//asp:x","patterns":[],"location":"asp/BUILD.bazel:1:8","message":"in //asp:defs.bzl%bad_aspect aspect on genrule rule //asp:x: \nTraceback (most recent call last):\n\tFile \"asp/defs.bzl\", line 2, column 9, in _a\n\t\tfail(\"aspect refuses \" + str(target.label))\nError in fail: aspect refuses @@//asp:x","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//asp:x","patterns":[],"location":"asp/BUILD.bazel:1:8","message":"in //asp:defs.bzl%bad_aspect aspect on genrule rule //asp:x: \nTraceback (most recent call last):\n\tFile \"asp/defs.bzl\", line 2, column 9, in _a\n\t\tfail(\"aspect refuses \" + str(target.label))\nError in fail: aspect refuses @@//asp:x","root_causes":[],"failure_code":"","cycle_reported_under":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

@@ -12,6 +12,6 @@ exit 1
 ✗ //tc:x · tc/BUILD.bazel:3:9  no log
 ○ //tc:top  blocked by :x
 --- Report
-target_failures: {"cause":"unknown","label":"//tc:x","patterns":[],"location":"tc/BUILD.bazel:3:9","message":"While resolving toolchains for target //tc:x (096dcc8): No matching toolchains found for types //tc:tt.\nTo debug, rerun with --toolchain_resolution_debug='//tc:tt'\nIf platforms or toolchains are a new concept for you, we'd encourage reading https://bazel.build/concepts/platforms-intro.","root_causes":["//tc:x"],"failure_code":""}
+target_failures: {"cause":"unknown","label":"//tc:x","patterns":[],"location":"tc/BUILD.bazel:3:9","message":"While resolving toolchains for target //tc:x (096dcc8): No matching toolchains found for types //tc:tt.\nTo debug, rerun with --toolchain_resolution_debug='//tc:tt'\nIf platforms or toolchains are a new concept for you, we'd encourage reading https://bazel.build/concepts/platforms-intro.","root_causes":["//tc:x"],"failure_code":"","cycle_reported_under":""}
 blocked_targets: {"label":"//tc:top","blocked_by":["//tc:x"]}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

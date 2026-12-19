@@ -508,7 +508,7 @@ action's output (`_absorb_tails`, which needs every action's events).
 | A target a line names as its subject, a failed target with no record of its own too | Each `in <rule class> rule <label>: …` (a cycle, a rule's error) or `While resolving toolchains for target <label> (<config>): …` line, but one whose text is the target's description's first line again | The lines with the lines Bazel wrote with them, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
 | A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
-| A failed target no line ties | Each `in <rule class> rule <subject>: cycle in dependency graph:` line of another target whose lines name it as one of the cycle's own keys (`.-> `, `\|   ` or `` `-- `` then `<label> (<config>)` or `<label>`), or on the path to it (indented) | The cycle's subject where it is one of its keys and that subject's entry quotes the line (`cycle`); no location, nothing quoted |
+| A failed target no line ties | Each `in <rule class> rule <subject>: cycle in dependency graph:` line of another target whose lines name it as one of the cycle's own keys (`.-> `, `\|   ` or `` `-- `` then `<label> (<config>)` or `<label>`), or on the path to it (indented) | The cycle's subject where it is one of its keys and that subject's entry quotes the line (`cycles`); no location, nothing quoted |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;
