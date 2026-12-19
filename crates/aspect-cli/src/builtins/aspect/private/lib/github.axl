@@ -1403,16 +1403,16 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
         reason += " (`git fetch` failed: %s)" % _fetch_failure_cause(fetch.stderr)
     return "", reason
 
-# `(cause, git stderr fragments)`, matched in order, first match wins: a
-# branch the remote lacks before the errors that follow it, an untrusted
-# host key before a refused key, and a timeout before curl's "couldn't
-# connect", which it also prints for timeouts.
+# `(cause, git stderr fragments)`, matched in order, first match wins:
+# a missing `origin` before a missing repository, and a timeout before
+# curl's "couldn't connect", which it also prints for some timeouts. ssh
+# prints "Host key verification failed." only when it aborts on the host
+# key; its "identification has changed" banner alone is a warning before it
+# goes on to authenticate, so the banner isn't matched.
 _FETCH_FAILURE_CAUSES = [
     ("the remote has no such branch", ["couldn't find remote ref"]),
-    ("this machine doesn't trust the remote's SSH host key", [
-        "host key verification failed",
-        "remote host identification has changed",
-    ]),
+    ("this checkout has no `origin` remote", ["'origin' does not appear to be a git repository"]),
+    ("this machine doesn't trust the remote's SSH host key", ["host key verification failed"]),
     ("the remote refused the SSH key, or none was available", ["permission denied (publickey"]),
     ("the remote refused the credentials, or none were available", [
         "authentication failed",
@@ -1435,7 +1435,7 @@ _FETCH_FAILURE_CAUSES = [
         "temporary failure in name resolution",
     ]),
     ("the connection to the remote timed out", ["timed out"]),
-    ("couldn't connect to the remote", ["connection refused", "couldn't connect to server", "failed to connect"]),
+    ("couldn't connect to the remote (or its proxy)", ["connection refused", "couldn't connect to server", "failed to connect"]),
     ("the TLS connection to the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
 ]
 

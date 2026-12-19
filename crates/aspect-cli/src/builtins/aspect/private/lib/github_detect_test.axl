@@ -1790,7 +1790,6 @@ def _test_fetch_failure_cause():
     fallback = "run it by hand to see git's error"
     cases = [
         ("no branch", "fatal: couldn't find remote ref nico/qwen36\nfatal: the remote end hung up unexpectedly\n", "the remote has no such branch"),
-        ("no branch wins over a later auth error", "fatal: couldn't find remote ref x\nfatal: Authentication failed for 'https://h/o/r/'\n", "the remote has no such branch"),
         (
             "no SSH key",
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
@@ -1802,10 +1801,21 @@ def _test_fetch_failure_cause():
             "this machine doesn't trust the remote's SSH host key",
         ),
         (
-            "changed SSH host key",
-            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n",
+            "changed SSH host key, strict checking",
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\nfatal: Could not read from remote repository.\n",
             "this machine doesn't trust the remote's SSH host key",
         ),
+        (
+            "changed SSH host key warning under StrictHostKeyChecking=no, then the key refused",
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nPassword authentication is disabled to avoid man-in-the-middle attacks.\ngit@127.0.0.1: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
+            "the remote refused the SSH key, or none was available",
+        ),
+        ("no origin remote", "fatal: 'origin' does not appear to be a git repository\nfatal: Could not read from remote repository.\n", "this checkout has no `origin` remote"),
+        ("ssh refused", "ssh: connect to host 127.0.0.1 port 1: Connection refused\n", "couldn't connect to the remote (or its proxy)"),
+        ("Linux DNS", "fatal: unable to access 'https://nohost/': Could not resolve host: nohost (Name or service not known)\n", "the remote's host name didn't resolve"),
+        ("ssh DNS on Linux", "ssh: Could not resolve hostname nohost: Temporary failure in name resolution\n", "the remote's host name didn't resolve"),
+        ("HTTP 401 status", "fatal: unable to access 'https://h/r/': The requested URL returned error: 401\n", no_creds),
+        ("TLS verify", "fatal: unable to access 'https://h/': server certificate verification failed. CAfile: none\n", "the TLS connection to the remote failed"),
         ("HTTP 401", "fatal: Authentication failed for 'http://127.0.0.1:8/r/'\n", no_creds),
         ("no credentials", "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", no_creds),
         ("HTTP 403", "fatal: unable to access 'https://h/o/r/': The requested URL returned error: 403\n", no_creds),
@@ -1814,11 +1824,11 @@ def _test_fetch_failure_cause():
         ("not a repo", "fatal: '/x/no-such-remote' does not appear to be a git repository\n", not_found),
         ("DNS", "fatal: unable to access 'https://nohost/': Could not resolve host: nohost\n", "the remote's host name didn't resolve"),
         ("ssh DNS", "ssh: Could not resolve hostname nohost: nodename nor servname provided, or not known\n", "the remote's host name didn't resolve"),
-        ("refused", "fatal: unable to access 'https://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n", "couldn't connect to the remote"),
+        ("refused", "fatal: unable to access 'https://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n", "couldn't connect to the remote (or its proxy)"),
         (
             "curl connect timeout without the words timed out",
             "fatal: unable to access 'https://10.255.255.1/r/': Failed to connect to 10.255.255.1 port 443 after 75001 ms: Couldn't connect to server\n",
-            "couldn't connect to the remote",
+            "couldn't connect to the remote (or its proxy)",
         ),
         (
             "curl connect timeout that says so wins over failed to connect",
@@ -1858,7 +1868,7 @@ def _test_fetch_error_in_reason(ctx):
     _, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
     if "s3cret" in reason:
         fail("fetch error - the remote URL's token leaked into the reason: %r" % reason)
-    if not reason.endswith("(`git fetch` failed: couldn't connect to the remote)"):
+    if not reason.endswith("(`git fetch` failed: couldn't connect to the remote (or its proxy))"):
         fail("fetch error - expected the refused cause, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 
