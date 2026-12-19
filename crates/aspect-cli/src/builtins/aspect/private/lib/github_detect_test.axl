@@ -11,7 +11,7 @@ Covers:
   - `head_is_synthesized_merge` — the per-source gate that decides
     whether HEAD's first parent is a safe diff base, including the
     PR-head-checkout, base-advance-race, `pull_request_target`-base-merge,
-    and batched-merge_group cases.
+    batched-merge_group and Buildkite merge-ref cases.
   - Local `git diff --unified=0` parsing (`github.parse_local_diff`),
     including deleted files, header-shaped hunk content and quoted names.
   - `list_pull_request_files` auth fallback + rate-limit bucketing.
@@ -19,19 +19,24 @@ Covers:
     mint, `resolve_api_base` precedence, Enterprise repo detection, the
     github.com-only gate, and binding every token to the repository's host.
   - `changed_files_listing_lines`: every path in the listing `unlinked`.
+  - PR Files API bucketing (`bucket_pr_files_for_test`): a `modified` +0/-0
+    entry is a stale-diff suspect unless the file is binary at HEAD.
 
 Most cases are env- and event-file-driven, so they stub `std` with a
 fake env (dict-backed), a fake fs (path → content dict) and a process
 whose `origin` remote comes from the env dict (`_fake_process`). The
-integration section is the exception: it builds real scratch git repos
-with `git` subprocesses to exercise diff-base resolution end to end —
+exceptions build real scratch git repos with `git` subprocesses: the PR
+Files API binary check, and the integration section, which exercises
+diff-base resolution end to end —
 `_resolve_merge_base` (merge-base / HEAD^1, incl. the developer-merge
 under-scoping case and the stale-`origin/<base>` over-detection case on
 reused persistent-runner clones), the synthesized-merge-by-SHA path
 (`synthesized_merge_diff_for_test`), and the working-tree diff
 (`local_git_diff_for_test`) under git config and `GIT_DIFF_OPTS` that
 rewrite porcelain output, for names git C-quotes, and under the user's
-`diff.renames`.
+`diff.renames`. A Buildkite merge-ref checkout with an
+unreachable origin (`_test_buildkite_merge_ref_offline`) resolves its base
+from the merge's first parent alone.
 
 Run with:
   aspect dev test-github-detect
@@ -43,6 +48,7 @@ load("./auth_fakes.axl", "FAKE_ASPECT_CLOUD_DEPLOYMENT", "fake_auth")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 load(
     "./github.axl",
+    "bucket_pr_files_for_test",
     "changed_files_listing_lines",
     "detect_ci_base_ref",
     "detect_commit_sha",
@@ -474,6 +480,99 @@ def _test_impl(ctx):
         False,
     )
 
+    # Buildkite GitHub pipeline with BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC:
+    # the agent fetches refs/pull/<n>/merge and checks out BUILDKITE_COMMIT,
+    # which is that merge. HEAD must be BUILDKITE_COMMIT, and the merge's
+    # second parent the PR head when the agent was given it, so a custom
+    # checkout that leaves another commit at HEAD is rejected.
+    merge = "cccccccccccccccccccccccccccccccccccccccc"
+    bk_pr = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": merge,
+    }
+    _expect_head_synthesized(
+        "Buildkite PR merge ref checkout (HEAD == BUILDKITE_COMMIT) is trusted",
+        bk_pr,
+        {},
+        [base, head],
+        True,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref whose second parent is BUILDKITE_PULL_REQUEST_HEAD_COMMIT is trusted",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST_HEAD_COMMIT = head),
+        {},
+        [base, head],
+        True,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref whose second parent isn't BUILDKITE_PULL_REQUEST_HEAD_COMMIT is rejected",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST_HEAD_COMMIT = prior_tip),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite non-GitHub pipeline (the agent checks out the PR head) is rejected",
+        dict(bk_pr, BUILDKITE_PIPELINE_PROVIDER = "bitbucket"),
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite BUILDKITE_COMMIT=HEAD (never resolved) is rejected",
+        dict(bk_pr, BUILDKITE_COMMIT = "HEAD"),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref, HEAD is another merge (custom checkout) is rejected",
+        bk_pr,
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = "9999999999999999999999999999999999999999",
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref without head_sha is rejected",
+        bk_pr,
+        {},
+        [base, head],
+        False,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR head checkout (no merge refspec) of a developer merge is rejected",
+        {k: v for k, v in bk_pr.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite non-PR build (BUILDKITE_PULL_REQUEST=false) is rejected",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST = "false"),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref with a single-parent HEAD is rejected",
+        bk_pr,
+        {},
+        [base],
+        False,
+        head_sha = merge,
+    )
+
     # Non-PR, non-merge contexts never trust a 2-parent HEAD.
     _expect_head_synthesized(
         "push build: 2-parent HEAD is rejected",
@@ -766,14 +865,70 @@ def _test_impl(ctx):
     # ── pr_file_is_skipped bucketing decision ─────────────────────────
     _test_pr_file_is_skipped()
 
+    # ── PR Files API +0/-0 suspects vs binary files ───────────────────
+    _test_bucket_pr_files_binary(ctx)
+
     # ── local `git diff --unified=0` parsing ──────────────────────────
     _test_parse_local_diff()
 
     # ── _resolve_merge_base end-to-end against real scratch repos ─────
     _test_resolve_merge_base_integration(ctx)
 
+    # ── Buildkite merge ref, offline, end to end ──────────────────────
+    _test_buildkite_merge_ref_offline(ctx)
+
     print("github_detect.axl smoke: OK")
     return 0
+
+def _test_bucket_pr_files_binary(ctx):
+    """GitHub's PR Files API reports +0/-0 for a modified binary file, and
+    for a text file when its PR diff cache is stale. Only the text file is a
+    suspect (which makes format and lint report no change set); a binary,
+    by content or by a `binary` attribute, leaves the edited text file
+    scoped. Also run from a subdirectory, where the workspace prefix is
+    stripped but the binary check still sees git-root-relative paths."""
+    repo = ctx.std.fs.mkdtemp(prefix = "axl-github-detect-pr-files-binary-test-")
+    _git_ok(ctx, repo, ["init", "-q", "--initial-branch=main"])
+    ctx.std.fs.create_dir_all(repo + "/sub")
+    ctx.std.fs.write(repo + "/.gitattributes", "marked.dat binary\n")
+    ctx.std.fs.write(repo + "/sub/lib.so", "a\x00c")
+    ctx.std.fs.write(repo + "/marked.dat", "text, but marked binary\n")
+    ctx.std.fs.write(repo + "/stale.txt", "text\n")
+    ctx.std.fs.write(repo + "/sub/edited.bzl", "x = 2\n")
+    _git_ok(ctx, repo, ["add", "."])
+    _git_ok(ctx, repo, ["commit", "-q", "-m", "head"])
+
+    binaries = [
+        {"filename": "sub/lib.so", "status": "modified", "additions": 0, "deletions": 0},
+        {"filename": "marked.dat", "status": "modified", "additions": 0, "deletions": 0},
+    ]
+    edited = {"filename": "sub/edited.bzl", "status": "modified", "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@\n-x = 1\n+x = 2"}
+    stale = {"filename": "stale.txt", "status": "modified", "additions": 0, "deletions": 0}
+    missing = {"filename": "gone.txt", "status": "modified", "additions": 0, "deletions": 0}
+
+    files, skipped, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "", False, repo)
+    _eq("binary +0/-0 (format) - no suspects", suspects, [])
+    _eq("binary +0/-0 (format) - the edited text file is scoped", files, ["sub/edited.bzl"])
+    _eq("binary +0/-0 (format) - binaries are skipped", skipped, ["sub/lib.so", "marked.dat"])
+
+    files, skipped, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "", True, repo)
+    _eq("binary +0/-0 (lint) - no suspects", suspects, [])
+    _eq("binary +0/-0 (lint) - the edited text file is scoped", [(e["file"], e["lines"]) for e in files], [("sub/edited.bzl", [0])])
+
+    files, _, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "sub/", False, repo + "/sub")
+    _eq("binary +0/-0 (format, from sub/) - no suspects", suspects, [])
+    _eq("binary +0/-0 (format, from sub/) - prefix stripped", files, ["edited.bzl"])
+
+    _, _, suspects = bucket_pr_files_for_test(ctx, binaries + [edited, stale, missing], "", False, repo)
+    _eq(
+        "text +0/-0 - still a stale-diff suspect",
+        suspects,
+        [
+            "stale.txt: API says modified with +0/-0 (no line diff to operate on)",
+            "gone.txt: API says modified with +0/-0 (no line diff to operate on)",
+        ],
+    )
+    ctx.std.fs.remove_dir_all(repo)
 
 def _test_parse_local_diff():
     """`github.parse_local_diff` over hand-written `git diff --unified=0`
@@ -1542,6 +1697,85 @@ def _branch_off_and_checkout(ctx, repo, upstream, branch, name, content):
     _git_ok(ctx, repo, fetch + ["origin", pr_tip])
     _git_ok(ctx, repo, ["checkout", "-q", pr_tip])
     return pr_tip
+
+_CI_ENV_NAMES = [
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "BUILDKITE_PULL_REQUEST",
+    "BUILDKITE_PIPELINE_PROVIDER",
+    "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC",
+    "BUILDKITE_PULL_REQUEST_HEAD_COMMIT",
+    "BUILDKITE_COMMIT",
+]
+
+def _with_ci_env(ctx, values, fn):
+    """Run `fn()` with exactly `values` set among `_CI_ENV_NAMES` (the rest
+    unset, so the host CI running this suite can't steer the gate), then
+    restore the host's values. Returns `fn()`'s result."""
+    prior = {name: ctx.std.env.var(name) for name in _CI_ENV_NAMES}
+    for name in _CI_ENV_NAMES:
+        if name in values:
+            ctx.std.env.set_var(name, values[name])
+        else:
+            ctx.std.env.remove_var(name)
+    result = fn()
+    for name, value in prior.items():
+        if value == None:
+            ctx.std.env.remove_var(name)
+        else:
+            ctx.std.env.set_var(name, value)
+    return result
+
+def _test_buildkite_merge_ref_offline(ctx):
+    """A Buildkite PR build with the merge refspec: the agent fetches
+    `refs/pull/<n>/merge` with `--depth=2`, checks out `BUILDKITE_COMMIT`
+    (that merge), then drops its credentials, so every later fetch from
+    origin fails.
+    The base branch is another PR's branch (a stacked PR), so no
+    `origin/<base>` exists locally either. The merge's first parent is
+    still local, and the change set must come from it with no network:
+    the PR's own file, not the base branch's."""
+    upstream, _ = _init_repo(ctx)
+    _git_ok(ctx, upstream, ["checkout", "-q", "-b", "stack-03"])
+    stack_tip = _commit_file(ctx, upstream, "stack.txt", "stack\n", "the base PR's change")
+    _git_ok(ctx, upstream, ["checkout", "-q", "-b", "stack-04"])
+    pr_head = _commit_file(ctx, upstream, "pr.txt", "pr\n", "this PR's change")
+    _git_ok(ctx, upstream, ["checkout", "-q", "--detach", stack_tip])
+    _git_ok(ctx, upstream, ["merge", "-q", "--no-ff", "--no-edit", "stack-04"])
+    _git_ok(ctx, upstream, ["update-ref", "refs/pull/4/merge", "HEAD"])
+    _git_ok(ctx, upstream, ["checkout", "-q", "main"])
+
+    repo = ctx.std.fs.mkdtemp(prefix = "axl-github-detect-buildkite-merge-ref-test-")
+    _git_ok(ctx, repo, ["init", "-q"])
+    _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + upstream])
+    _git_ok(ctx, repo, ["fetch", "-q", "--depth=2", "origin", "refs/pull/4/merge"])
+    _git_ok(ctx, repo, ["checkout", "-q", "--detach", "FETCH_HEAD"])
+    _git_ok(ctx, repo, ["remote", "set-url", "origin", "file://" + repo + "/no-such-remote"])
+    merge = _git_ok(ctx, repo, ["rev-parse", "HEAD"])
+
+    bk_env = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": pr_head,
+        "BUILDKITE_PULL_REQUEST": "4",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": merge,
+    }
+    diff_base, source = _with_ci_env(ctx, bk_env, lambda: resolve_merge_base_for_test(ctx, "origin/stack-03", repo))
+    _eq("Buildkite merge ref - base is the merge's first parent", diff_base, stack_tip)
+    if "CI-synthesized merge" not in source:
+        fail("Buildkite merge ref - expected the synthesized-merge source, got %r" % source)
+    _eq("Buildkite merge ref - only the PR's own file", _changed_files(ctx, repo, diff_base), ["pr.txt"])
+
+    # Without the merge refspec the merge isn't trusted, and with origin
+    # unreachable nothing else resolves.
+    no_refspec = dict(bk_env)
+    no_refspec.pop("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC")
+    diff_base, _ = _with_ci_env(ctx, no_refspec, lambda: resolve_merge_base_for_test(ctx, "origin/stack-03", repo))
+    _eq("Buildkite without merge refspec - merge not trusted, no base", diff_base, "")
+    ctx.std.fs.remove_dir_all(repo)
+    ctx.std.fs.remove_dir_all(upstream)
 
 def _test_resolve_merge_base_integration(ctx):
     # (1) The reported bug: a developer's own merge of the base branch

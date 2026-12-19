@@ -1,4 +1,6 @@
 name: Publish Release
+# Only tag.yaml, dispatched from main, calls this: the release environment
+# admits only main, so a release run from any other ref cannot sign.
 on:
   workflow_call:
     inputs:
@@ -6,14 +8,14 @@ on:
         description: 'The tag name for the release (e.g., v2024.1.0)'
         required: true
         type: string
-  push:
-    tags:
-      - 'v202[0-9].[0-9]+.[0-9]+'
-      - 'v202[0-9].[0-9]+.[0-9]+-pre'
+    secrets:
+      # Checks only that the caller passes it; the release environment holds it.
+      ASPECT_CLI_SIGNING_KEY:
+        required: true
 env:
-  TAG: ${{ inputs.tag_name || github.ref_name }}
+  TAG: ${{ inputs.tag_name }}
   # The tag alone decides, so the release flag and the notes can't disagree.
-  PRERELEASE: ${{ endsWith(inputs.tag_name || github.ref_name, '-pre') }}
+  PRERELEASE: ${{ endsWith(inputs.tag_name, '-pre') }}
 permissions:
   id-token: write
   attestations: write
@@ -23,13 +25,45 @@ jobs:
     uses: ./.github/workflows/build_release_artifacts.yaml
     with:
       release: true
-    secrets: inherit
+    # No secrets: this job runs the build scripts of every dependency.
+  # Runs the new binary in a job of its own, since a process it starts would
+  # outlive its step and could read the signing key in the release job.
+  check_version:
+    name: Check the version the CLI binaries report
+    runs-on: ubuntu-latest
+    needs: build_release_artifacts
+    permissions:
+      contents: read
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: artifact
+      # The signature covers the version the binaries report: the tag without
+      # `v` or a trailing `-pre`.
+      - name: Compare the version with the tag
+        env:
+          DO_NOT_TRACK: "1"
+        run: |
+          set -o errexit -o nounset -o pipefail
+          expected="${TAG#v}"
+          expected="${expected%-pre}"
+          cli="${RUNNER_TEMP}/aspect-cli"
+          cp assets/aspect-cli-x86_64-unknown-linux-musl "${cli}"
+          chmod +x "${cli}"
+          version=$(cd "${RUNNER_TEMP}" && "${cli}" --version | awk 'NR == 1 {print $2}')
+          if [[ "${version}" != "${expected}" ]]; then
+            echo "::error::the binaries report version ${version}, not ${expected}"
+            exit 1
+          fi
   release:
     name: Build MacOS and Linux release artifacts
     runs-on: ubuntu-latest
-    needs: build_release_artifacts
+    needs: [build_release_artifacts, check_version]
+    # Holds ASPECT_CLI_SIGNING_KEY, readable only from main.
+    environment: release
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # Need the history and tags to find the previous release
           fetch-depth: 0
@@ -43,13 +77,52 @@ jobs:
           echo "Previous release: ${tag:-none found, GitHub chooses}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          merge-multiple: true
+          name: artifact
       - name: Display structure of downloaded files
         run: ls -R
       - name: Calculate shasum
         run: shasum -a 256 assets/* > sha256
+      # Signs `aspect-cli <version> <target> <sha256>` for each release binary,
+      # so a copy can be checked offline against
+      # release_keys/release-signing-1.pub. The version comes from the tag,
+      # never from check_version, which runs the binary. Debug binaries are not
+      # signed, so nothing that requires a signature runs one.
+      # Workflows runners run a CLI from their CI-writable warming bucket only
+      # with this signature (aspect_warming::stored_cli).
+      - name: Sign the CLI binaries
+        env:
+          SIGNING_KEY: ${{ secrets.ASPECT_CLI_SIGNING_KEY }}
+        run: |
+          set -o errexit -o nounset -o pipefail
+          if [[ -z "${SIGNING_KEY}" ]]; then
+            echo "::error::ASPECT_CLI_SIGNING_KEY is not set in the release environment"
+            exit 1
+          fi
+          version="${TAG#v}"
+          version="${version%-pre}"
+          key="${RUNNER_TEMP}/signing.pem"
+          trap 'rm -f "${key}"' EXIT
+          (umask 077 && printf '%s\n' "${SIGNING_KEY}" > "${key}")
+          signed=0
+          for binary in assets/aspect-cli-*; do
+            case "${binary}" in *.sha256 | *.sig | assets/aspect-cli-debug-*) continue ;; esac
+            target="${binary#assets/aspect-cli-}"
+            digest=$(sha256sum "${binary}" | cut -d ' ' -f 1)
+            message="${RUNNER_TEMP}/${target}.message"
+            printf 'aspect-cli %s %s %s' "${version}" "${target}" "${digest}" > "${message}"
+            openssl pkeyutl -sign -inkey "${key}" -rawin -in "${message}" -out "${binary}.sig"
+            # A key that does not match the published public key would ship
+            # signatures that nothing can verify.
+            openssl pkeyutl -verify -pubin -inkey release_keys/release-signing-1.pub \
+              -rawin -in "${message}" -sigfile "${binary}.sig"
+            signed=$((signed + 1))
+          done
+          if (( signed == 0 )); then
+            echo "::error::no release binary under assets/ to sign"
+            exit 1
+          fi
       - name: Prepare workspace snippet
         run: .github/workflows/install_snippet.sh > release_notes.txt
       - name: Create GitHub draft release and upload artifacts

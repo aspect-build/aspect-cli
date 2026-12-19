@@ -9,3 +9,5 @@ exit 1
 ✗ //ct:nlfail  Genrule · exit 2 · ct/BUILD.bazel:4:8
   │ fail out
   │ ERROR: held in failure
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from target //ct:nlfail) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''fail out'\\'' >&2; printf '\\''\\033[31m\\033[1mERROR: \\033[0mheld in failure'\\'' >&2; exit 2'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

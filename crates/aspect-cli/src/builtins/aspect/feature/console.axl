@@ -536,12 +536,17 @@ def _console_impl(ctx: FeatureContext):
     # shows failures in its own tab.
     summary = [None]
 
+    # The last ended build's records, whatever the display, for the report
+    # (`last_build_failures`); cleared as the next build starts.
+    ended = [None]
+
     def _fresh(task_ctx):
         return failure_records.new_state(task_ctx.std.fs.try_read_tail, bb_clientd_root(task_ctx.std.env), task_ctx.std.re.compile(term_text.ANSI), task_ctx.std.env.bazel_root_dir())
 
     def _collect(task_ctx, event):
         if event.kind == "build_started" or summary[0] == None:
             summary[0] = _fresh(task_ctx)
+            ended[0] = None
         failure_records.collect_event(summary[0], event)
 
     # The summary lists as many failures as the recap would repeat errors,
@@ -549,20 +554,24 @@ def _console_impl(ctx: FeatureContext):
     console_settings.set_recap_max(ctx, ctx.args.recap_max)
 
     def _summarize(task_ctx, build):
-        if trait.output_display == "none":
-            return
         hooked_events = summary[0] != None
         state = summary[0] or _fresh(task_ctx)
         state["build"] = build
         state["collected_errors"] = build.output_collected_errors()
         state["cancelling"] = task_ctx.cancellation.root.cancelled
+        state["bazel_exit"] = build.exit_code
+        state["log_path"] = build.output_log or ""
+        ended[0] = state
+        summary[0] = None
+        if trait.output_display == "none":
+            return
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
         for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), hooked_events = hooked_events):
             err.write(line + "\n")
-        summary[0] = None
 
     trait.build_event.append(_collect)
+    trait.last_build_failures = lambda _task_ctx: failures.report_failures(ended[0]) if ended[0] != None else None
 
     # Where the whole run is kept, said once as the task ends: deferred from
     # its first build's end, so it follows the post-task hooks and the

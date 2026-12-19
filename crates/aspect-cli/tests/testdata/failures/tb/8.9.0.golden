@@ -45,3 +45,6 @@ exit 1
   │ FAIL: inner says fail
   │ ERROR: inner error line
 ○ //tb:unbuilt  blocked by :brk
+--- Report
+blocked_targets: {"label":"//tb:unbuilt","blocked_by":["//tb:brk"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"","message":"","last_lines":[]}

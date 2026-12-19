@@ -289,6 +289,20 @@ def _failed_label(what: str) -> str:
         what = head
     return what.rpartition(" ")[2]
 
+def _names_other_target(message: str, label: str) -> bool:
+    """Whether a `… failed: ` header names a target other than `label`
+    anywhere before ` failed: ` (`Executing genrule //a:b [for tool]
+    failed: …`): such a line is that target's, whatever it says after. A
+    target is a word in a label's form, `//…` or `@…//…`; an npm package's
+    `@scope/pkg@1.2.3` is none. An external target's own line names it as
+    its records do, in the canonical form (`@@ext+//a:b`): the header is
+    the action's description, which spells `%{label}` canonically (only
+    Bazel's progress area uses the main repository's names, `@ext//a:b`)."""
+    return any([
+        (w.startswith("//") or (w.startswith("@") and "//" in w)) and w != label
+        for w in message.partition(_BAZEL.failed)[0].split(" ")
+    ])
+
 def _n_of_m(text: str) -> bool:
     """Whether `text` is a test's `shard 2 of 3` or `run 1 of 2`."""
     words = text.split(" ")
@@ -497,10 +511,15 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
       those lines, quoted, and their location when they all give one;
     - a target that failed with no action of its own: the one line ending
       `<label> failed: <message>`, else the one ending `failed:
-      <message>`;
-    - a root cause no line ties: the one line ending `and referenced by
-      '<target>'` of the first target naming it alone, quoted without that
-      end, and its location.
+      <message>` that names no other target (a line naming another target
+      is that target's: Bazel prints a missing input once, for the target
+      whose own action lacked it, and not for the targets that needed its
+      outputs);
+    - a root cause no line ties: for each target naming it alone, the one
+      line ending `and referenced by '<target>'`, quoted without that end;
+      and, when such a line ties, the location that every such line of
+      every target naming it gives (a target referenced from two BUILD
+      lines has none, since neither line is uniquely its own).
 
     Each line tied, and each saying what a tie quotes, is `claimed`."""
     targets = {}
@@ -532,20 +551,30 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
         if rec["detail"] == "target" and first:
             k = _tie([k for k in by["failed"].get(label, []) if headers[k]["message"].endswith(_BAZEL.failed + first)])
             if k == None:
-                k = _tie(by["reason"].get(first, []))
+                k = _tie([k for k in by["reason"].get(first, []) if not _names_other_target(headers[k]["message"], label)])
             if k != None:
                 claimed[k] = True
                 out["location"] = headers[k]["location"]
+        referenced = []
+        elsewhere = []
         for name in referrers.get(label, []):
-            if name == label or causes.get(name) != [label]:
+            if name == label:
                 continue
             found = by["referrer"].get(name, [])
+            if causes.get(name) != [label]:
+                elsewhere += found
+                continue
             for k in found:
                 claimed[k] = True
             k = _tie(found)
-            if k != None and not out["location"] and not first and not own:
-                out["location"] = headers[k]["location"]
-                out["lines"].append(headers[k]["message"].rpartition(_BAZEL.referenced_by)[0])
+            if k != None:
+                referenced.append(k)
+        if referenced and not out["location"] and not first and not own:
+            out["location"] = _common(headers, referenced + elsewhere)
+            for k in referenced:
+                line = headers[k]["message"].rpartition(_BAZEL.referenced_by)[0]
+                if line not in out["lines"]:
+                    out["lines"].append(line)
         for line in out["lines"]:
             for k in by["message"].get(line, []):
                 claimed[k] = True

@@ -201,16 +201,31 @@ def _upload_bundle(ctx, kind, name, entries):
         detail(ctx.std, "Uploaded %s." % name)
     return True
 
-def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = ""):
+def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = "", failures = None):
     """Encode and upload the structured task report, returning its URL or "".
 
     Call this before the task's terminal `phases.Update`: the rendered body links
     the artifact by looking it up in this registry, so a later upload would not
     appear in the check it describes.
 
+    `failures` is `BazelTrait.last_build_failures` for a task whose report
+    carries its last build's failures (`aspect build`, `aspect test`), else
+    None. It is called only on a CI host, where the report is uploaded; an
+    error in it leaves those fields null and warns, rather than failing the
+    task.
+
     Pretty-printed — the file is shallow, a person opening it should not have to
     reformat it first, and the extra bytes are immaterial next to a test log.
     """
+    if _create_uploader(ctx.std.env) == None:
+        _info_skip_no_ci_host(ctx, REPORT_ARTIFACT_NAME)
+        return ""
+    build_failures = None
+    if failures != None:
+        err, build_failures = catch(failures, ctx)
+        if err != None:
+            warn(ctx.std, "%s: the build's failures are left out: %s" % (REPORT_ARTIFACT_NAME, err))
+            build_failures = None
     return _upload(ctx, REPORT_ARTIFACT_KIND, REPORT_ARTIFACT_NAME, json.encode(
         build_report(
             data,
@@ -219,6 +234,7 @@ def _upload_report(ctx, data, status, command = "", targets = None, aspect_url =
             targets = targets,
             aspect_url = aspect_url,
             task = {"id": ctx.task.id, "name": ctx.task.name, "kind": ctx.task.kind},
+            failures = build_failures,
         ),
         indent = 2,
     ))

@@ -1,13 +1,16 @@
 """`aspect ci warming` — pre-populate Bazel caches on a CI runner.
 
-Runs the health checks, cleans the prior Bazel state under the runner's storage
-mount (`ASPECT_WORKFLOWS_RUNNER_STORAGE_PATH`), then runs `bazel build --nobuild`
-against the given targets so the repository, output, and bazel caches under that
-mount are populated and ready for the warming archive. On an Aspect Workflows
-runner it then runs the warming archiver
-(`ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER`, defaulting to
-`/etc/aspect/workflows/bin/warming_archive`) to upload the populated caches to
-the warming bucket — so a CI workflow only needs to call `aspect ci warming`.
+Runs the health checks, cleans the prior Bazel state from the directories the
+runner names (`_BAZEL_DIRS`), then runs `bazel build --nobuild` against the
+given targets so the repository, output, and bazel caches are populated and
+ready for the warming archive. On an Aspect Workflows runner it then runs the
+warming archiver to upload the populated caches to the warming bucket, so a CI
+workflow only needs to call `aspect ci warming`. The archiver is the CLI's own
+(`aspect __warming_archive`, see `_archiver`) when the runner publishes the
+environment it reads, else the runner's script
+(`ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER`). Runners that predate those
+variables get the paths they have always used (`_LEGACY_ARCHIVER_SCRIPT`,
+`_LEGACY_BAZEL_SUBDIRS`).
 
 Like every other task that calls Bazel, it resolves its flags through
 `phases.setup` (which folds in the Workflows runner metadata — the per-runner
@@ -33,14 +36,41 @@ load("@std//time.axl", "sleep_iter")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "now_ms", "process_event", "usable_bb_clientd_root")
 load("./private/lib/environment.axl", "error", "warn")
+load("./private/lib/fs_tree.axl", "remove_tree")
 load("./private/lib/lifecycle.axl", "phases")
 load("./private/lib/warming_results.axl", warming_conclusion = "conclusion", warming_init_data = "init_data")
 
-ASPECT_CLI_RELEASES_URL = "https://github.com/aspect-build/aspect-cli/releases"
+# The runner's warming archiver script, for runners whose environment the
+# native archiver cannot read.
+_ARCHIVER_SCRIPT_VAR = "ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER"
 
-# Path to the warming-archive uploader, overridable by the runner via
-# ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER; falls back to its default location.
-_DEFAULT_WARMING_ARCHIVER = "/etc/aspect/workflows/bin/warming_archive"
+# Where runners that do not publish _ARCHIVER_SCRIPT_VAR install the script.
+# Needed while supported runners predate that variable.
+_LEGACY_ARCHIVER_SCRIPT = "/etc/aspect/workflows/bin/warming_archive"
+
+# The native archiver needs all of these; runners that publish no standard
+# warming paths predate it.
+_NATIVE_ARCHIVER_VARS = [
+    "ASPECT_WORKFLOWS_RUNNER_WARMING_PATHS",
+    "ASPECT_WORKFLOWS_RUNNER_WARMING_BUCKET_URL",
+    "ASPECT_WORKFLOWS_RUNNER_STORAGE_PATH",
+]
+
+# The Bazel state cleaned before warming. The launcher's and CLI's caches stay:
+# this task runs from them.
+_BAZEL_DIRS = [
+    "ASPECT_WORKFLOWS_RUNNER_BAZEL_ROOT_DIR",
+    "ASPECT_WORKFLOWS_RUNNER_OUTPUT_ROOT_DIR",
+    "ASPECT_WORKFLOWS_RUNNER_REPOSITORY_CACHE_DIR",
+]
+
+# The same directories under the storage mount, for runners that name none of
+# _BAZEL_DIRS. Needed while supported runners predate those variables.
+_STORAGE_PATH_VAR = "ASPECT_WORKFLOWS_RUNNER_STORAGE_PATH"
+_LEGACY_BAZEL_SUBDIRS = ["bazel", "output", "caches/repository"]
+
+# The CLI's hidden native archiver command (crates/aspect-cli/src/warming_archive.rs).
+_NATIVE_ARCHIVER_COMMAND = "__warming_archive"
 
 _KIND = "warming_results"
 
@@ -81,21 +111,50 @@ def _emit_final(ph, exit_code):
         exit_code = exit_code,
     )
 
-def _clean_storage_mount(ctx, mount: str):
-    """Remove prior Bazel state under the runner storage `mount`. Match
-    rosetta's pre-warming cleanup. Best-effort throughout: bazel may have left
-    output dirs read-only, so chmod first; spawn errors are tolerated since the
-    dirs/server may not exist yet on a fresh runner."""
-    for sub in ["bazel", "output", "caches/repository"]:
-        d = mount + "/" + sub
-        ctx.std.process.command("find").args([d, "-type", "d", "-exec", "chmod", "u+w", "{}", "+"]).spawn().wait()
+def _cleanable(d: str) -> bool:
+    """A path the cleanup may empty: absolute, below `/`, and without `.` or
+    `..`. A relative one would resolve against the CI workspace."""
+    parts = [p for p in d.split("/") if p]
+    return d.startswith("/") and len(parts) > 0 and all([p != "." and p != ".." for p in parts])
 
-        # Remove the directories' *contents*, not the directories themselves:
-        # the storage-mount subdirs are created (and owned) by the runner
-        # bootstrap, so `rm -rf <dir>` fails with "Permission denied" on the
-        # mount entry while `rm -rf <dir>/*` clears what we actually need to.
-        # Use a shell so the glob expands.
-        ctx.std.process.command("sh").args(["-c", "rm -rf -- '%s'/* '%s'/.[!.]* 2>/dev/null || true" % (d, d)]).spawn().wait()
+def _bazel_dirs(env) -> list[str]:
+    """The Bazel directories the runner names, in `_BAZEL_DIRS` order, else
+    `_LEGACY_BAZEL_SUBDIRS` under its storage mount. Values `_cleanable`
+    refuses are skipped."""
+    named = [d for d in [(env.var(name) or "").strip() for name in _BAZEL_DIRS] if d]
+    if named:
+        return [d for d in named if _cleanable(d)]
+    mount = (env.var(_STORAGE_PATH_VAR) or "").strip()
+    if not _cleanable(mount):
+        return []
+    return [mount + "/" + sub for sub in _LEGACY_BAZEL_SUBDIRS]
+
+def _clean_bazel_dirs(std, dirs: list[str]):
+    """Remove prior Bazel state from `dirs`, matching rosetta's pre-warming
+    cleanup. Best-effort throughout, since the dirs may not exist yet on a
+    fresh runner.
+
+    Only the directories' *contents* go, dot files included: the runner
+    bootstrap creates (and owns) them, so removing one itself fails with
+    "Permission denied". `remove_tree` handles the read-only directories Bazel
+    leaves behind and never follows a symlink out."""
+    for d in dirs:
+        _err, entries = catch(std.fs.try_read_dir, d)
+        for entry in entries or []:
+            path = d + "/" + entry.path
+            if entry.is_dir:
+                remove_tree(std, path)
+            else:
+                catch(std.fs.remove_file, path)
+
+def _archiver(env) -> struct:
+    """The archive step's program and arguments: the CLI's own native
+    archiver when the runner publishes what it reads, else the runner's
+    archiver script."""
+    if all([(env.var(name) or "").strip() for name in _NATIVE_ARCHIVER_VARS]):
+        return struct(program = env.current_exe(), args = [_NATIVE_ARCHIVER_COMMAND], native = True)
+    script = (env.var(_ARCHIVER_SCRIPT_VAR) or "").strip() or _LEGACY_ARCHIVER_SCRIPT
+    return struct(program = script, args = [], native = False)
 
 def _impl(ctx: TaskContext) -> int | TaskConclusion:
     bazel_trait = ctx.traits[BazelTrait]
@@ -117,22 +176,15 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     announce_version, announce_command = bazel_announce.resolve(ctx)
     endpoint_auth_flags = bazel_rc.hook_flags(ctx, rc, "build")
 
-    # Clean the prior Bazel state under the runner storage mount AFTER
-    # `phases.setup` — the health check must run first (the Workflows
-    # `agent_health_check` validates the runner before warming touches its
-    # state). The health check (`ctx.bazel.health_check()`) starts/uses the
-    # Bazel server in the runner `--output_base` under this same mount, so
-    # `ctx.bazel.shutdown()` stops that server before wiping `<mount>/output/*`;
-    # otherwise the removal would race a live server and poison it. shutdown
-    # goes through the same launcher resolution as the health check (honoring
-    # BAZEL_REAL / the tools/bazel wrapper) and replays the startup flags
-    # of the rc set by use_rc, so it targets exactly that server. Best-effort throughout —
-    # logged for the CLI and recorded in `data["warming"]`, no surface emit.
-    mount = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_STORAGE_PATH")
-    if mount:
-        print("Cleaning prior Bazel state under " + mount + "...")
+    # Clean after `phases.setup`: the health check runs first and starts a Bazel
+    # server in the runner's output base, so stop that server before removing
+    # its state. `shutdown` resolves Bazel and replays the rc's startup flags as
+    # the health check did. Best effort: logged and recorded in `data["warming"]`.
+    dirs = _bazel_dirs(ctx.std.env)
+    if dirs:
+        print("Cleaning prior Bazel state in " + ", ".join(dirs) + "...")
         ctx.bazel.shutdown()
-        _clean_storage_mount(ctx, mount)
+        _clean_bazel_dirs(ctx.std, dirs)
         data["warming"]["cleaned"] = True
 
     # Populate phase: `bazel build --nobuild`. The local iterator drains BES
@@ -253,18 +305,20 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         phase = phases.Phase(name = "archive", description = "Upload warming archive", emoji = "📦", expanded = True),
     )
 
-    archiver = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_WARMING_ARCHIVER") or _DEFAULT_WARMING_ARCHIVER
-    data["warming"]["archiver_path"] = archiver
+    archiver = _archiver(ctx.std.env)
     data["warming"]["archive_attempted"] = True
-    if not ctx.std.fs.exists(archiver):
-        msg = "the warming archiver was not found at %s. Upgrade to the latest aspect-cli to enable warming: %s" % (archiver, ASPECT_CLI_RELEASES_URL)
+    data["warming"]["archiver_path"] = archiver.program
+    msg = None
+    if not archiver.native and not ctx.std.fs.exists(archiver.program):
+        msg = "the runner's warming archiver %s is missing" % archiver.program
+    if msg:
         error(ctx.std, "Cannot upload the warming archive: " + msg)
         data["warming"]["archive_error"] = msg
         return _emit_final(ph, 1)
 
     # Its stdout and stderr are passed on through the CLI as they come, so
     # the user sees its progress in real time, and copied to the task's output.
-    archive = ctx.std.process.command(archiver).spawn().wait()
+    archive = ctx.std.process.command(archiver.program).args(archiver.args).spawn().wait()
     if not archive.success:
         code = exit_code_of(archive)
         data["warming"]["archive_error"] = "the warming archiver exited with code %d" % code
@@ -277,7 +331,7 @@ warming = task(
     show_task_options = True,
     group = ["ci"],
     summary = "Pre-populate Bazel caches on a CI runner (and archive them on Aspect Workflows runners).",
-    description = "Cleans prior Bazel state under the runner's storage mount, then runs `bazel build --nobuild` against the given targets so subsequent jobs on the same runner pool start with hot caches. On an Aspect Workflows runner it then creates and uploads the warming archives to the warming bucket, so a warming pipeline only needs to call `aspect ci warming`. Off a Workflows runner the cache-populate step still runs and the archive step is skipped.",
+    description = "Cleans prior Bazel state from the runner's Bazel directories, then runs `bazel build --nobuild` against the given targets so subsequent jobs on the same runner pool start with hot caches. On an Aspect Workflows runner it then creates and uploads the warming archives to the warming bucket, so a warming pipeline only needs to call `aspect ci warming`. Off a Workflows runner the cache-populate step still runs and the archive step is skipped.",
     implementation = _impl,
     args = {
         "targets": args.positional(
@@ -288,3 +342,7 @@ warming = task(
         ),
     } | bazel_flags.args("the warming build") | bazel_announce.args("the warming build") | bes_args(),
 )
+
+testonly_archiver = _archiver
+testonly_bazel_dirs = _bazel_dirs
+testonly_clean_bazel_dirs = _clean_bazel_dirs
