@@ -7,7 +7,8 @@
 //! label; both test suites run the cases in `label_cases.json`.
 //! [`resolve_relative_label`] turns a label written relative to a working
 //! directory into an absolute one first, the way Bazel's command line does,
-//! and [`LabelResolver`] does both against a workspace on disk.
+//! and [`LabelResolver`] does both against a workspace on disk, decoding a
+//! label spelled in Latin-1 first ([`crate::bes::repaired`]).
 
 use std::path::{Path, PathBuf};
 

@@ -74,9 +74,9 @@ pub struct Outputs {
 }
 
 impl Outputs {
-    /// Follow `pending` (normalized, decoded labels: [`label_key`]). A target is ready once its default
-    /// group and `extra_group` are both complete; `workspace_name` stands
-    /// until the stream reports one.
+    /// Follow `pending` (normalized, decoded labels: [`label_key`]). A
+    /// target is ready once its default group and `extra_group` are both
+    /// complete; `workspace_name` stands until the stream reports one.
     pub fn new(
         pending: HashSet<String>,
         extra_group: &'static str,
