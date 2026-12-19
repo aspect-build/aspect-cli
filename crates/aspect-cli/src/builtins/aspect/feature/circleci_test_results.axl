@@ -10,7 +10,7 @@ on CircleCI.
 load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//helpers.axl", "file_uri_to_path")
 load("../private/lib/artifacts.axl", "should_collect_test", "testlog_dest_dir")
-load("../private/lib/bazel_results.axl", "bes_get", "test_result_cached")
+load("../private/lib/bazel_results.axl", "bes_get", "event_label", "test_result_cached")
 load("../private/lib/circleci.axl", "circleci")
 load("../private/lib/environment.axl", "detail", "detect_ci", "warn")
 load("../private/lib/tar.axl", "tar_create")
@@ -30,7 +30,7 @@ def collect_test_xml(ctx, event, strategy: str, entries: dict, upload_failed_att
     run = bes_get(event.id, "run", 1) or 1
     shard = bes_get(event.id, "shard", 1) or 1
     attempt = bes_get(event.id, "attempt", 1) or 1
-    dest_dir = testlog_dest_dir(event.id.label, run, shard, attempt if upload_failed_attempts else 1)
+    dest_dir = testlog_dest_dir(event_label(event.id), run, shard, attempt if upload_failed_attempts else 1)
 
     payload = event.payload
     status = bes_get(payload, "status", "") or ""

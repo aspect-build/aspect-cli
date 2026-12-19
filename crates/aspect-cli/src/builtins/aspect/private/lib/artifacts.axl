@@ -29,7 +29,7 @@ Consumer:
 
 load("@aspect//bazel.axl", "BazelTrait")
 load("./aspect_flags.axl", "publish_all_actions")
-load("./bazel_results.axl", "bes_get", "file_uri_to_path", "test_result_cached", "testlog_path", "testlogs_dir")
+load("./bazel_results.axl", "bes_get", "event_label", "file_uri_to_path", "repaired", "test_result_cached", "testlog_path", "testlogs_dir")
 load("./buildkite.axl", "buildkite")
 load("./ci.axl", "detect_artifacts_browse_url", "detect_ci_host")
 load("./circleci.axl", "circleci")
@@ -683,7 +683,8 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
     `bytestream://` URIs with no path_prefix even when they are on disk; those
     wait in `state` until the label's test_summary supplies the shard/run
     counts their testlogs path needs (`pending_testlogs`). workspace_config and
-    configuration events supply the exec root and output directory.
+    configuration events supply the exec root and output directory. Entries
+    are keyed by the label decoded (`event_label`), as the surfaces show it.
 
     A test_result event may carry the `aborted` payload variant (lacks
     `status` / `cached_locally` / `test_action_output`); all field reads
@@ -700,7 +701,7 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
             state["output_dirs"][config_id] = output_dir
         return
     if kind == "test_summary":
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
         for dest, src in pending_testlogs(
             state,
             label,
@@ -715,7 +716,7 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
     if kind != "test_result":
         return
 
-    label = event.id.label
+    label = event_label(event.id)
     run = bes_get(event.id, "run", 1) or 1
     shard = bes_get(event.id, "shard", 1) or 1
     attempt = bes_get(event.id, "attempt", 1) or 1
@@ -864,7 +865,9 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     positively shows each was checked. Dests are target-based
     (`build_log_relpath`), deduped so no two actions overwrite each other.
 
-    Field reads go through `bes_get`, so a schema mismatch no-ops.
+    Field reads go through `bes_get`, so a schema mismatch no-ops. The label
+    (`event_label`) and primary output (`repaired`) are read decoded, as
+    Bazel meant them.
     """
     if event.kind != "action_completed" or strategy not in ("failed", "all"):
         return
@@ -876,12 +879,12 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     if success == None or (success and strategy == "failed"):
         return
 
-    label = bes_get(event.id, "label", "") or ""
+    label = event_label(event.id)
     if not label:
         return
 
     label_dir = label.lstrip("/").replace(":", "/")
-    primary_output = bes_get(event.id, "primary_output", "") or ""
+    primary_output = repaired(str(bes_get(event.id, "primary_output", "") or ""))
     mnemonic = bes_get(payload, "type", "") or ""
 
     streams = [(s, bes_get(bes_get(payload, s, None), "file", None)) for s in ("stdout", "stderr")]
@@ -934,6 +937,7 @@ def publish_group_artifacts(group, archive_kind, archive_name, file_kind, append
 # Exercise the real upload/publish path with a fake provider, without CI or S3.
 testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
+testonly_collect_test_files = _collect_test_files
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):
     """Optional per-task debug summary, when an exporter takes it

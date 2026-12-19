@@ -54,6 +54,15 @@ pub struct Unsettled {
     pub has_default: bool,
 }
 
+/// The key a build event's `label` is followed by: normalized
+/// ([`normalize_label`]) and decoded ([`crate::bes::repaired`]), as Bazel's
+/// events spell a non-ASCII label's UTF-8 bytes each as a Latin-1
+/// character; the keys [`Outputs::new`] is given are spelled so too
+/// ([`crate::label::LabelResolver::normalize`]).
+pub fn label_key(label: &str) -> String {
+    normalize_label(crate::bes::repaired(label).as_deref().unwrap_or(label))
+}
+
 pub struct Outputs {
     extra_group: &'static str,
     filesets: HashMap<String, NamedSetOfFiles>,
@@ -65,9 +74,9 @@ pub struct Outputs {
 }
 
 impl Outputs {
-    /// Follow `pending` (normalized labels). A target is ready once its default
-    /// group and `extra_group` are both complete; `workspace_name` stands
-    /// until the stream reports one.
+    /// Follow `pending` (normalized, decoded labels: [`label_key`]). A
+    /// target is ready once its default group and `extra_group` are both
+    /// complete; `workspace_name` stands until the stream reports one.
     pub fn new(
         pending: HashSet<String>,
         extra_group: &'static str,
@@ -105,7 +114,7 @@ impl Outputs {
                     .collect()
             }
             (Some(Payload::Completed(tc)), Some(Id::TargetCompleted(tid))) => {
-                let key = normalize_label(&tid.label);
+                let key = label_key(&tid.label);
                 if !self.pending.contains(&key) {
                     return vec![];
                 }
@@ -122,7 +131,7 @@ impl Outputs {
                 self.check_ready(&key).into_iter().collect()
             }
             (Some(Payload::Aborted(_)), Some(Id::TargetCompleted(tid))) => {
-                let key = normalize_label(&tid.label);
+                let key = label_key(&tid.label);
                 if self.pending.contains(&key) {
                     self.targets.entry(key).or_default().failed = true;
                 }
@@ -389,6 +398,25 @@ mod tests {
             o.finish().1.is_empty(),
             "a ready target is no longer pending"
         );
+    }
+
+    /// Bazel's events spell `//uni:café` each UTF-8 byte as a Latin-1
+    /// character; the target followed as meant still becomes ready.
+    #[test]
+    fn a_non_ascii_target_is_followed_as_meant() {
+        let mut o = Outputs::new(
+            HashSet::from(["//uni:caf\u{e9}".to_owned()]),
+            "extra",
+            "_main".to_owned(),
+        );
+        o.handle(&workspace("/x/_main"));
+        o.handle(&named_set("1", &[(&["bin"], "tool")]));
+        let ready = o.handle(&completed(
+            "//uni:caf\u{c3}\u{a9}",
+            &[("default", "1"), ("extra", "1")],
+        ));
+        assert_eq!(ready.len(), 1, "followed by its decoded key");
+        assert_eq!(ready[0].key, "//uni:caf\u{e9}");
     }
 
     #[test]

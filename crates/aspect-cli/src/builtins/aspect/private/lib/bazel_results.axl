@@ -42,6 +42,10 @@ Payload fields used:
   Aborted.reason, .description — detail text only; the exit code decides the verdict
   event.id.label       — target label for all event types
 
+Labels (`event_label`) and `Aborted.description` are kept decoded
+(`repaired`): Bazel's build events spell a non-ASCII string's UTF-8 bytes
+each as a Latin-1 character.
+
 stderr CONTENTS are deliberately not held on the Starlark heap: BES can inline
 action stderr via the File.contents oneof (observed 40+ MB in the wild). We read
 only the File.uri and resolve it to a local path (failed_actions[].stdout_path
@@ -230,6 +234,16 @@ def bes_get(obj, field, default = None):
         return default
     return getattr(obj, field, default)
 
+# `text` from a build event as Bazel meant it: a non-ASCII string's UTF-8
+# bytes come each as a Latin-1 character.
+repaired = bazel.build_events.repaired
+
+def event_label(event_id) -> str:
+    """The label a build event's id names, decoded (`repaired`), else "":
+    the form every label-keyed map and list here holds, as the console's
+    failure records (`failure_records.axl`) do."""
+    return repaired(str(bes_get(event_id, "label", "") or ""))
+
 # Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
 # sign that anything of the build's own ran.
 _ALWAYS_RUN = ["BazelWorkspaceStatusAction"]
@@ -292,8 +306,10 @@ def uri_to_path_under_root(uri, bb_root) -> str:
     """Convert a file:// or bytestream:// URI to a local path under an explicit
     bb_clientd root.
 
-    `file://` (disk-cache / local outputs) is returned verbatim; `bytestream://`
-    (remote cache) is resolved via the bb_clientd mount:
+    `file://` (disk-cache / local outputs) is the path it names
+    (`bazel.build_events.local_path`: `%XX` escapes decoded, and a non-ASCII
+    name in the spelling on disk); `bytestream://` (remote cache) is resolved
+    via the bb_clientd mount:
       bytestream://host:port/blobs/<hash>/<size>
       -> {bb_root}/cas/{host}/blobs/sha256/file/{hash}-{size}
     (a 5-part form with an explicit digest-function segment shifts hash/size
@@ -308,7 +324,7 @@ def uri_to_path_under_root(uri, bb_root) -> str:
     if type(uri) != "string" or not uri:
         return ""
     if uri.startswith("file://"):
-        return uri[len("file://"):]
+        return bazel.build_events.local_path(uri) or ""
     if uri.startswith("bytestream://"):
         if bb_root == None:
             return ""
@@ -839,7 +855,7 @@ def process_event(data, event, bb_root, std = None):
     elif kind == "action_completed":
         payload = event.payload
         success = bes_get(payload, "success", None)
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
 
         # Mnemonic is small. Build-wide per-mnemonic totals come authoritatively
         # from build_metrics — counting here would under-report cached actions on
@@ -893,7 +909,7 @@ def process_event(data, event, bb_root, std = None):
         # in-scope target (incl. skyframe-resolved on incrementals), so the
         # tally stays accurate when build_metrics reports zero newly-configured.
         payload = event.payload
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
         target_kind = bes_get(payload, "target_kind", "") or ""
         if target_kind.endswith(" rule"):
             target_kind = target_kind[:-len(" rule")]
@@ -915,7 +931,7 @@ def process_event(data, event, bb_root, std = None):
     elif kind == "target_completed":
         data["bazel"]["targets_total"] += 1
         payload = event.payload
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
 
         target_kind = data["bazel"]["target_kinds"].get(label, "") if label else ""
 
@@ -931,7 +947,7 @@ def process_event(data, event, bb_root, std = None):
             # interrupt emits one of these per in-flight target, and the last
             # is as close to the abort as the first.
             data["bazel"]["abort_reason"] = abort_reason
-            data["bazel"]["abort_description"] = bes_get(payload, "description", "") or ""
+            data["bazel"]["abort_description"] = repaired(str(bes_get(payload, "description", "") or ""))
 
             data["bazel"]["skipped_targets_total"] += 1
             if len(data["bazel"]["skipped_targets"]) < MAX_BUILT_TARGETS:
@@ -955,7 +971,7 @@ def process_event(data, event, bb_root, std = None):
     elif kind == "test_result":
         # Fires once per shard/run/attempt. test_summary gives the authoritative
         # final outcome, and the shard/run counts the derived paths need.
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
         payload = event.payload
         log_file = None
         xml_file = None
@@ -995,7 +1011,7 @@ def process_event(data, event, bb_root, std = None):
     elif kind == "test_summary":
         payload = event.payload
         status = bes_get(payload, "overall_status", "") or ""
-        label = bes_get(event.id, "label", "") or ""
+        label = event_label(event.id)
         num_cached = bes_get(payload, "total_num_cached", 0) or 0
         _resolve_test_details(
             data,
@@ -2336,8 +2352,9 @@ def target_failure_rows(data):
     in its order: `[{key, label, kind, verb, message, pattern,
     pattern_count}]` from `data["console_failures"]` (`target_failures`),
     leaving out a label that has a failed action (`_failed_action_labels`),
-    whose own row stands for it. `key` is the label as Bazel gives it (the first of a
-    failed pattern entry's patterns), `label` it as the surfaces show it
+    whose own row stands for it. `key` is the label as the console names
+    it (or the first of a failed pattern entry's patterns), decoded as
+    every label here (`event_label`), `label` it as the surfaces show it
     (`truncate_label`, `_in_code_span`); `verb` the header text after the
     label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
     one pattern, how many more failed with it; and the BUILD line the

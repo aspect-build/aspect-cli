@@ -2,7 +2,7 @@
 counts, every failed action, test and target with its logs, and the root
 causes that block other targets."""
 
-load("./bazel_results.axl", "bes_get", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root")
+load("./bazel_results.axl", "bes_get", "event_label", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root", _repaired = "repaired")
 load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
 
@@ -35,14 +35,6 @@ def progress_counts(status: str) -> tuple | None:
         return None
     return (int(done), int(total))
 
-# `text` from a build event as Bazel meant it: a non-ASCII string's UTF-8
-# bytes come each as a Latin-1 character.
-_repaired = bazel.build_events.repaired
-
-def _label_of(event_id) -> str:
-    """The label a build event's id names, decoded (`repaired`)."""
-    return _repaired(str(bes_get(event_id, "label", "") or ""))
-
 def _config_id(event_id) -> str:
     """The id of the configuration a build event's id names, else ""."""
     return str(bes_get(bes_get(event_id, "configuration", None), "id", "") or "")
@@ -60,7 +52,7 @@ def failure_of(kind: str, event_id, payload) -> dict | None:
     stderr and stdout, or a test attempt that did not pass (`test_result`;
     flaky ones did not) with its `test.log`. Each log is a BES `File.file`: a
     URI, or the contents inline."""
-    label = _label_of(event_id)
+    label = event_label(event_id)
     if kind == "action_completed":
         if bes_get(payload, "success", False):
             return None
@@ -254,8 +246,8 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     if aborted:
         reason = str(bes_get(payload, "reason", "") or "").lower()
         pattern = kind == "pattern_expanded"
-        patterns = [str(p) for p in (bes_get(event_id, "pattern", None) or [])] if pattern else []
-        label = " ".join(patterns) if pattern else _label_of(event_id)
+        patterns = [_repaired(str(p)) for p in (bes_get(event_id, "pattern", None) or [])] if pattern else []
+        label = " ".join(patterns) if pattern else event_label(event_id)
         description = _repaired(str(bes_get(payload, "description", "") or ""))
         failing = reason in _FAILED_ABORTS
         detail = None
@@ -275,11 +267,11 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     elif kind == "configuration":
         state["output_dirs"][str(bes_get(event_id, "id", "") or "")] = str(bes_get(payload, "mnemonic", "") or "")
     elif kind == "test_summary":
-        key = (_label_of(event_id), _config_id(event_id))
+        key = (event_label(event_id), _config_id(event_id))
         state["test_counts"][key] = (bes_get(payload, "run_count", 0) or 0, bes_get(payload, "shard_count", 0) or 0)
     elif kind == "test_result":
         key = (
-            _label_of(event_id),
+            event_label(event_id),
             _config_id(event_id),
             bes_get(event_id, "run", 1) or 1,
             bes_get(event_id, "shard", 1) or 1,
@@ -315,7 +307,7 @@ def collect_event(state: dict, event) -> None:
     elif kind == "structured_command_line" and str(bes_get(payload, "command_line_label", "") or "") == "canonical":
         state["inv"]["canonical_command_line"] = payload
     elif kind == "pattern_expanded":
-        named = [str(p) for p in (bes_get(event_id, "pattern") or [])]
+        named = [_repaired(str(p)) for p in (bes_get(event_id, "pattern") or [])]
         if aborted:
             failed = state["inv"].get("patterns_aborted", [])
             state["inv"]["patterns_aborted"] = failed + [p for i, p in enumerate(named) if p not in failed and p not in named[:i]]
@@ -424,14 +416,14 @@ def note_blocked(state: dict, event) -> None:
         # A configured target's only child is its own completion; one
         # Aborted in analysis has its root causes.
         return
-    label = _label_of(event_id)
+    label = event_label(event_id)
     roots = []
     acted = False
     for child in bes_get(event, "children") or []:
         child_id = bes_get(child, "id")
         if bes_get(child_id, "primary_output", ""):
             acted = True
-        root = _repaired(str(bes_get(child_id, "label", "") or ""))
+        root = event_label(child_id)
         if root and root not in roots and (root != label or not bes_get(child_id, "primary_output", "")):
             roots.append(root)
     roots = [r for r in roots if r != label or len(roots) == 1]
@@ -709,7 +701,7 @@ def _blocked_by_others(label: str, payload, children) -> bool:
     failed action (another target's, as Bazel names it under a test it
     blocked) or the target says no failure of its own (a `failure_detail`
     message with no action under it is one: a missing source file)."""
-    roots = [_repaired(str(bes_get(bes_get(c, "id"), "label", "") or "")) for c in children or []]
+    roots = [event_label(bes_get(c, "id")) for c in children or []]
     if not roots or label in roots:
         return False
     acted = any([bes_get(bes_get(c, "id"), "primary_output", "") for c in children or []])
@@ -735,7 +727,7 @@ def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None
     says whether `payload` is an Aborted one, its type by default."""
     if aborted == None:
         aborted = type(payload) == "aborted"
-    label = _label_of(event_id)
+    label = event_label(event_id)
     if kind == "action_completed" and not aborted and bes_get(payload, "success", False):
         # Every action Bazel executed, with `--build_event_publish_all_actions`:
         # one that ran no spawn (internal) has no command line.
@@ -974,7 +966,7 @@ failure_records = namespace(
     READ_KINDS = READ_KINDS,
     ActionFailure = _ActionFailure,
     config_id = _config_id,
-    label_of = _label_of,
+    label_of = event_label,
     test_shape = test_shape,
     action_logs = _action_logs,
     bazel_line = bazel_line,
