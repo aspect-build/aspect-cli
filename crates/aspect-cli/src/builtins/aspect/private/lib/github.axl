@@ -909,10 +909,10 @@ def is_buildkite_merge_ref_build(env):
 def detect_commit_sha(std):
     """Detect commit SHA from CI env vars.
 
-    On GHA pull_request / pull_request_target, GITHUB_SHA is a synthetic
-    merge commit not in the PR's commit list — check runs / review
-    comments on it are silently hidden in the UI, so use the PR head SHA
-    from the event payload instead. A Buildkite merge-ref build
+    On GHA pull_request GITHUB_SHA is a synthetic merge commit not in the
+    PR's commit list, and on pull_request_target it is the base tip; check
+    runs and review comments on either are hidden on the PR, so use the PR
+    head SHA from the event payload instead. A Buildkite merge-ref build
     (`is_buildkite_merge_ref_build`) is the same: `BUILDKITE_COMMIT` is the
     merge, so `BUILDKITE_PULL_REQUEST_HEAD_COMMIT` is used when set.
     """

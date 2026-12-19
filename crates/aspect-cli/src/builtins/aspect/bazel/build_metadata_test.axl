@@ -156,6 +156,13 @@ def _test_merged_pr_head(ctx):
     _expect_pr_head("Buildkite merge-ref build: the PR head", bk_merge_ref, {}, _MERGE, _HEAD)
     _expect_pr_head("Buildkite merge-ref build, another commit built: no redirect", bk_merge_ref, {}, _OTHER, "")
     _expect_pr_head(
+        "Buildkite PR-head build (no merge refspec) with a head commit: no redirect",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
+        {},
+        _MERGE,
+        "",
+    )
+    _expect_pr_head(
         "Buildkite merge-ref build without BUILDKITE_PULL_REQUEST_HEAD_COMMIT: no head to redirect to",
         {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_HEAD_COMMIT"},
         {},
