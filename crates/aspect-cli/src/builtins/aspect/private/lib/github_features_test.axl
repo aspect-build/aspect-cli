@@ -264,6 +264,7 @@ probe = task(kind = "probe", summary = "Check GitHub feature startup.", implemen
 
 _STATUS_COMMENT_PROBE = """
 load("@std//base64.axl", "base64")
+load("@aspect//private/lib/bazel_results.axl", "init_data")
 load("@aspect//traits.axl", "Phases", "TaskUpdate")
 
 _API = "https://ghes.example.mil/api/v3/repos/fixture/repo/"
@@ -367,10 +368,19 @@ def _impl(ctx):
     ))
     proxy = struct(**fields)
 
+    final = TaskUpdate(status = "passed", priority = True, final = True, conclusion = "12/12 passed")
+
+    # A build whose console quotes Bazel's other errors.
+    other_errors = ctx.std.env.var("PROBE_OTHER_ERRORS") or ""
+    if other_errors:
+        data = init_data()
+        data["console_failures"] = {"target_failures": [], "blocked_targets": [], "other_errors": [other_errors], "bazel_failure": None}
+        final = TaskUpdate(kind = "bazel_results", status = "failed", priority = True, final = True, conclusion = "failed", data = data)
+
     first = []
     for update in [
         TaskUpdate(status = "running", priority = True),
-        TaskUpdate(status = "passed", priority = True, final = True, conclusion = "12/12 passed"),
+        final,
     ]:
         for handler in ctx.traits[Phases].task_update:
             handler(proxy, update)
@@ -434,13 +444,15 @@ _STRIPPED_ENV = [
     "GITLAB_CI",
 ]
 
-def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = ""):
+def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = "", other_errors = ""):
     """Run the status-comment probe on an Enterprise runner with only
     `ASPECT_GITHUB_TOKEN` for GitHub and no Aspect credentials, or with a
     non-zero `contribute_status`, credentials and every contribute answered
     with that status. `sibling` names a racing sibling job the fake GitHub
     plays (see `PROBE_SIBLING` in the probe); `seed` ("<head_sha>:<run_id>")
     pre-creates another push's comment (see `PROBE_SEED`).
+    `other_errors` ends the task with a failed build whose console quotes
+    it as Bazel's other errors (see `PROBE_OTHER_ERRORS`).
     Returns the probe's `result.json`."""
     root = ctx.std.fs.mkdtemp(prefix = "github-status-comments-")
     ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
@@ -457,6 +469,7 @@ def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sib
     cmd = cmd.env("PROBE_CONTRIBUTE_STATUS", str(contribute_status))
     cmd = cmd.env("PROBE_SIBLING", sibling)
     cmd = cmd.env("PROBE_SEED", seed)
+    cmd = cmd.env("PROBE_OTHER_ERRORS", other_errors)
     output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
     if not output.status.success:
         fail(output.stdout + output.stderr)
@@ -775,6 +788,17 @@ def _test_coordination_helpers():
         [("passed", "1")],
     )
 
+def _test_status_comment_quotes_bazel(ctx):
+    """A failed build's PR comment quotes Bazel's other errors, as its
+    check run does, and keeps them in its state block for the next writer."""
+    result = _run_status_comment_probe(ctx, other_errors = "/src/pkg/BUILD.bazel:3:1: syntax error at 'newline'")
+    body = result["comments"]["1"]
+    _eq("quotes Bazel's other errors", "⚠️ Other errors from Bazel:\n```text\nERROR: /src/pkg/BUILD.bazel:3:1: syntax error at 'newline'\n```\n<sub>in task " in body, True)
+    _eq("keeps them in the state block", [e.get("bazel_quotes", [{}])[0].get("kind") for e in parse_state(body)["entries"]], ["other_errors"])
+
+    body = _run_status_comment_probe(ctx)["comments"]["1"]
+    _eq("none without them", "Other errors from Bazel" in body or "bazel_quotes" in parse_state(body)["entries"][0], False)
+
 def _test_impl(ctx):
     # Early-fail concludes `failure` before the terminal update, so a broken
     # build turns the check red without waiting for build.wait().
@@ -812,6 +836,7 @@ def _test_impl(ctx):
     _test_status_comment_coordination(ctx)
     _test_status_comment_races(ctx)
     _test_status_comment_superseded(ctx)
+    _test_status_comment_quotes_bazel(ctx)
     _test_status_check_cancellation(ctx)
 
     print("github features test: OK")

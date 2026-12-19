@@ -47,8 +47,9 @@ holds each preset's, `["full"]["body"]` among them.
 ## Out of scope vs GH counterpart
 
 * No inline failure snippets: `build_snippets` and `test_snippets` stay
-  empty, so the note has the entries table, tips, and the fix and repro
-  sections.
+  empty, so the note has the entries table, the quotes of Bazel's text
+  (`bazel_quotes`, picked with nothing kept from earlier renders), tips,
+  and the fix and repro sections.
 * No per-task check-run deep link — the GitlabCommitStatuses feature
   doesn't publish a per-task page URL (commit_status `target_url` points
   at the CI job, not a per-status page). The `check_run_url` field on
