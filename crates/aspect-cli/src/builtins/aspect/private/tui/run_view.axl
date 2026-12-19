@@ -189,7 +189,8 @@ def _failure_total(state: dict) -> int:
 def _open_unlogged(state: dict, i: int) -> None:
     """Enter on a row of no record of its own (`_tab_extras`): a blocked
     target shows what blocks it (its first root cause's record, chosen in
-    the list); another shows what Bazel said of it."""
+    the list); another shows what Bazel said of it, titled as its row is
+    (`entry_text`'s details, a tied location)."""
     extras = _tab_extras(state)
     k = i - len(state["fails"])
     if k < 0 or k >= len(extras):
@@ -215,7 +216,7 @@ def _open_unlogged(state: dict, i: int) -> None:
             # Nothing of Bazel's raw log to quote: none read (a past run's
             # the history did not keep, or refused), or none naming an error.
             lines = ["(Bazel's raw log names no error)" if state.get("log_path") else "(Bazel's raw log was not kept in the history)"]
-        title = item["label"] or text["kind"]
+        title = " · ".join([item["label"] or text["kind"]] + text["details"])
     _show_failure_view(state, {"title": title, "lines": lines, "cut": False, "record": None})
 
 def listed_failures(state: dict) -> list:

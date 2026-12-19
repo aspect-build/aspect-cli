@@ -647,7 +647,8 @@ def _package_of(label: str) -> str:
 def _claim_restated(state: dict, targets: dict, headers: list, claimed: dict) -> None:
     """Claim Bazel's `package contains errors: <pkg>: <text>` where an entry
     of that package quotes `<text>` (`targets`, the targets' ties), or, with
-    no text, where one says its package has an error."""
+    no text, where a target of that package is its own root cause with no
+    description."""
     fails = state["fails"]
     causes = state.get("root_causes") or {}
     quoted = {}

@@ -423,7 +423,7 @@ Entries come from build events alone, never from guessing at text:
 | `TargetComplete` failed, with no failed action among its children and a `failure_detail` message | The target, its message quoted (`missing input file '//a:b'`) | target |
 | `ActionExecuted` failed | The action | action |
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
-| A failed target none of those is about and no root cause blocks | `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
+| A failed target none of those is about and no root cause blocks | The lines of its own error the console ties to it (Console ties), else `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
 | None of those, no other errors, and Bazel exited non-zero | `✗ Bazel exited N`, quoting the raw log's last `ERROR:` lines, else a crashed server's `FATAL:` lines, else its last lines but progress (`_last_words`) | target |
 | `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C), or none, the task cancelled and Bazel's client exiting 8, `INTERRUPTED`'s code (a Ctrl+C before Bazel published one, computing the main repo mapping) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
 
@@ -472,7 +472,8 @@ remote cache`.
   out, at most two lines of a timed-out one.
 - **a target's excerpt:** Bazel's description, a Starlark `Traceback` cut as
   the console's recap cuts one, then the lines its ties quote. A target that is
-  its own root cause with no description says `its package has an error`.
+  its own root cause with no description, and no line of its own tied, says
+  `its package has an error`.
 
 Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:
@@ -498,15 +499,18 @@ action's output (`_absorb_tails`, which needs every action's events).
 | Every action of a target | Every header naming `target <label>)`, where they all give one location | Location |
 | A root whose analysis or loading failed | The one header with a location whose text is its description's first line (also after `Skipping '<pattern>': ` and Bazel's `Failed to parse target pattern even though …: ` for a pattern) | Location |
 | A target named by its own error | Each `<label>: …` line (an attribute error) | The lines, quoted; location where they agree |
+| A target a line names as its subject, a failed target with no record of its own too | Each `in <rule class> rule <label>: …` (a cycle, a rule's error) or `While resolving toolchains for target <label> (<config>): …` line, but one whose text is the target's description's first line again | The lines with the lines Bazel wrote with them, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
 | A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;
 `package contains errors: <pkg>: <text>` where an entry of that package quotes
-`<text>`, or, with no text, says its package has an error;
-`… <label> failed: …` and `Analysis of target '<label>' … failed` for a listed
-label; `package contains errors: <pkg>: Traceback …` where a block listed or
+`<text>`, or, with no text, is its own root cause with no description;
+a line naming a target as its subject that says the target's description
+again; `… <label> failed: …`, `Analysis of target '<label>' … failed` and,
+with `--nokeep_going`, `Analysis of target '<label>' failed; build aborted`
+for a listed label; `package contains errors: <pkg>: Traceback …` where a block listed or
 quoted already has that `Traceback`; and, for an interrupted build, the one
 line whose text is `BuildFinished`'s `failure_detail` message (`ERROR: build
 interrupted`), Bazel restating the outcome the mark says (`_claim_interrupted`;
