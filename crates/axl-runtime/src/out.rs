@@ -923,19 +923,13 @@ fn redact_escaped<'a>(
         }
         i
     };
+    // An escape is at least its ESC and a text segment ends at one (or
+    // the end), so none is empty and they still tile `text`.
     let mut segments: Vec<(Range<usize>, bool)> = vec![];
     let mut offset = 0;
     for (escape, seg) in ansi::segments(text.as_bytes()) {
-        let range = floor(offset)..floor(offset + seg.len());
+        segments.push((floor(offset)..floor(offset + seg.len()), escape));
         offset += seg.len();
-        match segments.last_mut() {
-            _ if range.is_empty() => {}
-            Some((last, false)) if !escape => last.end = range.end,
-            _ => segments.push((range, escape)),
-        }
-    }
-    if let Some((last, _)) = segments.last_mut() {
-        last.end = text.len();
     }
     let mut visible = String::new();
     let mut at = vec![];
@@ -945,16 +939,19 @@ fn redact_escaped<'a>(
             at.extend(range.clone());
         }
     }
-    // The segment `i` is in, by its start: they are in order.
+    // The index of the segment that holds byte `i`.
     let segment_of = |i: usize| segments.partition_point(|(seg, _)| seg.end <= i);
     let mut written = redactions(text, secrets);
     let mut overlapped = vec![false; segments.len()];
     for hit in &mut written {
         let first = segment_of(hit.start);
+        // One that runs past its escape, or takes its introducer (which
+        // would leave the rest of it to be read as text), takes it all.
         if let Some((seg, true)) = segments.get(first)
-            && seg.end < hit.end
+            && (seg.end < hit.end || hit.start <= seg.start + 1)
         {
             hit.start = seg.start;
+            hit.end = hit.end.max(seg.end);
         }
         for (i, (seg, _)) in segments.iter().enumerate().skip(first) {
             if seg.start >= hit.end {
@@ -979,8 +976,10 @@ fn redact_escaped<'a>(
             _ => merged.push(hit),
         }
     }
+    // The line with each range replaced, and whether an escape was kept.
     let splice = |keep_escapes: bool| {
         let mut out = String::with_capacity(text.len());
+        let mut kept = false;
         let mut from = 0;
         for range in &merged {
             out.push_str(&text[from..range.start]);
@@ -998,19 +997,20 @@ fn redact_escaped<'a>(
                         && escape_ended(text[seg.clone()].as_bytes())
                     {
                         out.push_str(&text[seg.clone()]);
+                        kept = true;
                     }
                 }
             }
             from = range.end;
         }
         out.push_str(&text[from..]);
-        out
+        (out, kept)
     };
-    let out = splice(true);
-    if redactions(&out, secrets).is_empty() {
+    let (out, kept) = splice(true);
+    if !kept || redactions(&out, secrets).is_empty() {
         Cow::Owned(out)
     } else {
-        Cow::Owned(splice(false))
+        Cow::Owned(splice(false).0)
     }
 }
 
@@ -1240,9 +1240,16 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
     // shown byte begins in `out`. It starts past any escape it would cut,
     // and grows until it shows enough: a reference it cut reads as text,
     // so as much again as one takes.
+    // Its last line alone, as each line is redacted alone: an escape left
+    // open on one before would hide it.
+    let line = out.rfind('\n').map_or(0, |i| i + 1);
     let mut window = longest * MAX_REFERENCE + 4096;
     let (from, shown, starts) = loop {
-        let from = safe_start(out.as_bytes(), out.len().saturating_sub(window));
+        let from = line
+            + safe_start(
+                &out.as_bytes()[line..],
+                (out.len() - line).saturating_sub(window),
+            );
         let mut shown = String::new();
         let mut starts = vec![];
         let mut offset = from;
@@ -1264,7 +1271,7 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
             }
             offset += seg.len();
         }
-        if from == 0 || shown.len() >= longest + MAX_REFERENCE {
+        if from == line || shown.len() >= longest + MAX_REFERENCE {
             break (from, shown, starts);
         }
         window *= 2;
@@ -3444,6 +3451,12 @@ mod output_log_tests {
                 vec!["xy", "s3cr3tvalue"],
                 "<REDACTED>3cr3tvalue",
             ),
+            // A secret on an escape's introducer takes the escape whole.
+            (
+                "\x1b_Tok:abc\x1b[1mdef",
+                vec!["_Tok", "abcdef"],
+                "<REDACTED>\x1b[1mdef",
+            ),
         ] {
             let secrets: Vec<String> = secrets.into_iter().map(String::from).collect();
             assert_eq!(super::redact_line(text, &secrets, false), want, "{text:?}");
@@ -3475,6 +3488,15 @@ mod output_log_tests {
         }
         // The shown cut and the written one: the earlier.
         assert_eq!(super::redact_cut("tok s3\x1b[0m", &secret, false), "tok ");
+        // An escape left open on a line before does not hide the last.
+        assert_eq!(
+            super::redact_cut(
+                "\x1b]0;building\nexport TOKEN=s3cr3t\x1b[0mva",
+                &secret,
+                false
+            ),
+            "\x1b]0;building\nexport TOKEN="
+        );
         // The end of a whole escape is no secret's start.
         for (starting, text) in [
             ("mysecretvalue", "error: failed\x1b[0m"),
