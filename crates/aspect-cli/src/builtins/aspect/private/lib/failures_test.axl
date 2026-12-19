@@ -478,6 +478,25 @@ def _test_target_counts(ctx):
     ], "")
     _eq("built, failed, blocked", failures.target_counts(state), (1, 1, 1))
 
+def _test_failed_pattern_is_no_target(ctx):
+    # A target pattern that failed to load is a failure, listed and headed
+    # `target pattern` (a label alone, `//nope:x`, may not tell), but no
+    # target: the counts line, and a record's `targets_failed_own`, count
+    # the target that failed analysis alone; the record lists both.
+    state = _ended(ctx, [
+        _event("pattern_expanded", struct(pattern = ["//nope:x"]), struct(reason = "loading_failure", description = "no such package 'nope'"), aborted = True),
+        _event("configured_label", struct(label = "//a:b", configuration = _CFG), struct(reason = "analysis_failure", description = "error in rule"), aborted = True),
+    ], "")
+    entries = failures.failure_entries(state)["entries"]
+    _eq("both listed", [(e["label"], failures.entry_text(state, e)["kind"]) for e in entries], [("//nope:x", "target pattern"), ("//a:b", "analysis")])
+    _eq("one failed target", failures.target_counts(state), (0, 1, 0))
+    got = failures.failure_summary(state, "t-1", False)
+    _eq("the summary lists two, its counts line one target", (got[0], [l for l in got if l.startswith(_FAILED_MARK)], got[-1].split(" · ")[0]), ("── Failures (2) ──", [_FAILED_MARK + " //nope:x  target pattern", _FAILED_MARK + " //a:b  analysis"], "0 built, 1 failed"))
+    summary = failures.summary_of_build(state)
+    _eq("a record's own count", summary["targets_failed_own"], 1)
+    _eq("a record's failures", [(f["label"], f["detail"]) for f in summary["failures"]], [("//nope:x", "target pattern"), ("//a:b", "")])
+    _eq("the run's pair counts both failures", failures.build_pair(state), (2, 0))
+
 def _test_last_words(ctx):
     # A failed build no event explains: an entry of Bazel's exit code, its
     # raw log's last `ERROR:` lines.
@@ -639,6 +658,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_referenced_by(ctx)
     _test_referenced_by_several(ctx)
     _test_target_counts(ctx)
+    _test_failed_pattern_is_no_target(ctx)
     _test_last_words(ctx)
     _test_interrupted(ctx)
     _test_no_events(ctx)

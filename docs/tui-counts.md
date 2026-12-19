@@ -418,7 +418,7 @@ Entries come from build events alone, never from guessing at text:
 |---|---|---|
 | Aborted `unconfigured_label` | A root whose loading failed (`loading`), unless every target naming it as a root cause has an entry of its own, as each target of a missing source file does (`_target_entry`) | target |
 | Aborted `configured_label` with reason `analysis_failure` or `loading_failure` | A root whose analysis failed (`analysis`) | target |
-| Aborted `pattern_expanded` with a failing reason and a description | The pattern (`loading`) | target |
+| Aborted `pattern_expanded` with a failing reason and a description | The target patterns (`target pattern`) | target |
 | Aborted `target_configured` or `target_completed` (not an aspect's) with a failing reason and a description | The target (`analysis`) | target |
 | `TargetComplete` failed, with no failed action among its children and a `failure_detail` message | The target, its message quoted (`missing input file '//a:b'`) | target |
 | `ActionExecuted` failed | The action | action |
@@ -454,7 +454,8 @@ Each entry has a heading, `✗ <label>  <kind> · <details>`:
   `failed 2 of 2 attempts` and the time (from 0.1s), or
   `timed out after 5.0s`.
 - **a target:** `analysis` or `loading` and its location; a missing source's
-  has no kind.
+  has no kind; target patterns that failed say `target pattern`, since a
+  pattern can read as a label (`//nope:x` for a missing package).
 
 The first five entries (`_EXCERPTED`) get an excerpt behind `│`: at most five
 rows (`_EXCERPT_LINES`), each line at most 300 bytes and three rows, `│ …` where
@@ -535,7 +536,9 @@ the collector's caps left out is counted on a line of its own.
 ```
 
 `built` is each target whose `TargetComplete` succeeded; `failed` each label
-with an entry that is no test's; `blocked` the blocked targets;
+with an entry that is no test's and no target pattern's (a pattern is a
+failure, counted in `── Failures (N) ──` and the run's pair, but no target);
+`blocked` the blocked targets;
 the tests' counts are the Tests row's (`summary_counts`). On a terminal each
 count is tinted as the TUI's Targets and Tests rows tint it, through the same
 function (`term_text.tinted_count`): a non-zero built or passed count in
@@ -577,7 +580,8 @@ builds, each a record's build summary or a live build's
 (`failures.summary_of_build`), so a run read back says what it said live:
 
 - **Across builds, each label once.** `failed` is the distinct labels of the
-  rows the line lists with a failure of their own (`✗`); `blocked` the
+  rows the line lists with a failure of their own (`✗`, target patterns that
+  failed among them, which the counts line counts as no target); `blocked` the
   distinct labels of its blocked rows (`○`), a label failed in any build of
   the run counted failed, its `○` row dropped.
 - **The remainder.** Each build adds what it counted but named nowhere: its

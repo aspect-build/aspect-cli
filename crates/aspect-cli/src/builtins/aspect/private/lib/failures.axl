@@ -39,6 +39,11 @@ _console_ties = failure_ties.console_ties
 # What a flaky test's failed attempt says of it.
 FLAKY_NOTE = "flaky, passed on a later attempt"
 
+# What target patterns that failed are called: their entry's heading kind
+# and their `detail` in a record's failures (`build_failures`; the BES
+# summary's `PATTERN_DETAIL`).
+PATTERN_KIND = "target pattern"
+
 def _more_lines(n: int) -> str:
     """`… 3 more lines`: what an excerpt leaves out after its last row,
     counted."""
@@ -84,15 +89,16 @@ _GAP_ROW = "\x00gap"
 
 def target_counts(state: dict) -> tuple:
     """`(built, failed, blocked)` targets, from the failure entries: the
-    labels with an entry of their own that is no test's are failed (a
-    target pattern's and a label that failed loading among them, so every
-    `✗` row of a target counts), each once however many entries it has;
-    one that failed for a failed dependency (`blocked_targets`) is
-    blocked."""
+    labels with an entry of their own that is no test's and no target
+    pattern's are failed (a label that failed loading among them), each
+    once however many entries it has; one that failed for a failed
+    dependency (`blocked_targets`) is blocked. A target pattern that failed
+    is a failure (`── Failures (N) ──` lists it, `build_pair` counts it)
+    but no target."""
     found = failure_entries(state)
     failed = {}
     for e in found["entries"]:
-        if e["group"] != "test" and e["label"]:
+        if e["group"] != "test" and e["label"] and not e["pattern"]:
             failed[e["label"]] = True
     return (state["counts"]["built"], len(failed), len(_blocked_targets(state)))
 
@@ -122,8 +128,9 @@ def build_failures(state: dict) -> list:
     where the test passed in the end; then the targets the tab has an
     entry of (`failure_entries`: a root cause that failed analysis or
     loading, a target with no action of its own, one no other failure is
-    about); then each target blocked by others' failures, with those root
-    causes (`blocked_by`, `failure_records.blocked_targets`)."""
+    about; target patterns that failed, their `detail` `PATTERN_KIND`);
+    then each target blocked by others' failures, with those root causes
+    (`blocked_by`, `failure_records.blocked_targets`)."""
     counts = state.get("counts") or {}
     flaky = counts.get("flaky") or {}
     out = []
@@ -139,11 +146,11 @@ def build_failures(state: dict) -> list:
         explained[label] = True
     err, found = catch(lambda: failure_entries(state)) if state.get("fails") != None and state.get("counts") != None else (None, None)
     if err == None and found != None:
-        targets = [e["label"] for e in found["entries"] if e["group"] == "target" and e["label"]]
+        targets = [(e["label"], e["pattern"]) for e in found["entries"] if e["group"] == "target" and e["label"]]
     else:
-        targets = list(counts.get("failures") or [])
+        targets = [(l, False) for l in counts.get("failures") or []]
     blocked = failure_records.blocked_targets(state) if state.get("root_causes") else {}
-    out += [{"kind": "target", "label": l, "detail": ""} for l in targets if l not in explained and l not in blocked]
+    out += [{"kind": "target", "label": l, "detail": PATTERN_KIND if pattern else ""} for l, pattern in targets if l not in explained and l not in blocked]
     out += [{"kind": "target", "label": l, "detail": "", "blocked_by": roots} for l, roots in blocked.items()]
     return out
 
@@ -553,8 +560,10 @@ def entry_text(state: dict, e: dict) -> dict:
       for it`);
     - a test: `test_group`'s heading and its chosen attempt's `test.log`
       excerpt; each other failed shard or run a line;
-    - a target: `analysis` or `loading`, and Bazel's description of it (a
-      `Traceback` cut as the console's recap cuts one); a target Bazel
+    - a target: `analysis` or `loading` (`target pattern` for target
+      patterns that failed, which a label alone may not tell apart:
+      `//nope:x` given for a missing package), and Bazel's description of
+      it (a `Traceback` cut as the console's recap cuts one); a target Bazel
       names as its own root cause with none, and with no line of its own
       tied, says its package has an error;
       one that failed with no action of its own, what its `failure_detail`
@@ -617,7 +626,8 @@ def entry_text(state: dict, e: dict) -> dict:
                 out["extra"].append(what + " also failed" + (" · log " + other_path if other_path else ""))
     else:
         lines, gaps, location = _target_text(state, rec["label"], rec, ties, summary = True)
-        out.update(kind = rec["detail"] if rec["detail"] != "target" else "", details = [location] if location else [], lines = lines, gaps = gaps)
+        kind = PATTERN_KIND if rec["pattern"] else rec["detail"] if rec["detail"] != "target" else ""
+        out.update(kind = kind, details = [location] if location else [], lines = lines, gaps = gaps)
     if out["lines"] or ended:
         cache[key] = out
     return out
