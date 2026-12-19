@@ -510,7 +510,7 @@ line restating an action's message at its location;
 a line naming a target as its subject that says the target's description
 again; `… <label> failed: …`, `Analysis of target '<label>' … failed` and,
 with `--nokeep_going`, `Analysis of target '<label>' failed; build aborted`
-for a listed label; `package contains errors: <pkg>: Traceback …` where a block listed or
+for a label listed as a failure of its own; `package contains errors: <pkg>: Traceback …` where a block listed or
 quoted already has that `Traceback`; and, for an interrupted build, the one
 line whose text is `BuildFinished`'s `failure_detail` message (`ERROR: build
 interrupted`), Bazel restating the outcome the mark says (`_claim_interrupted`;

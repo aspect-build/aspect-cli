@@ -189,8 +189,9 @@ def _failure_total(state: dict) -> int:
 def _open_unlogged(state: dict, i: int) -> None:
     """Enter on a row of no record of its own (`_tab_extras`): a blocked
     target shows what blocks it (its first root cause's record, chosen in
-    the list); another shows what Bazel said of it, titled as its row is
-    (`entry_text`'s details, a tied location)."""
+    the list); a failed target or Bazel's exit code shows what Bazel said
+    of it, titled as its row is (`entry_text`'s details, a tied location);
+    another error from Bazel shows its lines."""
     extras = _tab_extras(state)
     k = i - len(state["fails"])
     if k < 0 or k >= len(extras):
