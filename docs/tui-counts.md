@@ -499,7 +499,7 @@ action's output (`_absorb_tails`, which needs every action's events).
 | A root whose analysis or loading failed | The one header with a location whose text is its description's first line (also after `Skipping '<pattern>': ` and Bazel's `Failed to parse target pattern even though …: ` for a pattern) | Location |
 | A target named by its own error | Each `<label>: …` line (an attribute error) | The lines, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
-| A root cause no line ties | The one line ending `and referenced by '<target>'` of the first target naming it alone | The line without that end, quoted; location |
+| A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;
