@@ -56,6 +56,7 @@ load(
     "detect_github_repo",
     "detect_merge_group_base_sha",
     "detect_synthesized_merge_sha",
+    "git_error_summary_for_test",
     "github",
     "head_is_synthesized_merge",
     "local_git_diff_for_test",
@@ -876,6 +877,10 @@ def _test_impl(ctx):
 
     # ── Buildkite merge ref, offline, end to end ──────────────────────
     _test_buildkite_merge_ref_offline(ctx)
+
+    # ── a failed fetch's error in the resolution failure reason ───────
+    _test_git_error_summary()
+    _test_fetch_error_in_reason(ctx)
 
     print("github_detect.axl smoke: OK")
     return 0
@@ -1776,6 +1781,40 @@ def _test_buildkite_merge_ref_offline(ctx):
     _eq("Buildkite without merge refspec - merge not trusted, no base", diff_base, "")
     ctx.std.fs.remove_dir_all(repo)
     ctx.std.fs.remove_dir_all(upstream)
+
+def _test_git_error_summary():
+    """A failed fetch's stderr on one line for the warning, with any token in
+    a remote URL removed and terminal escapes shown, not obeyed."""
+    _eq(
+        "git error summary - lines joined, blank lines dropped",
+        git_error_summary_for_test("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n"),
+        "git@github.com: Permission denied (publickey). fatal: Could not read from remote repository. Please make sure you have the correct access rights",
+    )
+    _eq(
+        "git error summary - URL userinfo removed",
+        git_error_summary_for_test("fatal: unable to access 'https://x-access-token:s3cret@github.com/o/r/': The requested URL returned error: 403\n"),
+        "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+    )
+    _eq(
+        "git error summary - an @ in the path is kept",
+        git_error_summary_for_test("fatal: https://github.com/o/r@v1 not found"),
+        "fatal: https://github.com/o/r@v1 not found",
+    )
+    if "\x1b" in git_error_summary_for_test("remote: \x1b[31mred\x1b[0m"):
+        fail("git error summary - an escape sequence passed through raw")
+    _eq("git error summary - empty stderr", git_error_summary_for_test(""), "no output")
+    _eq("git error summary - capped", len(git_error_summary_for_test("x" * 1000)), 300)
+
+def _test_fetch_error_in_reason(ctx):
+    """When base resolution fails, the reason ends with the fetch's own error,
+    so a remote the job can't reach says why."""
+    repo, _ = _init_repo(ctx)
+    _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + repo + "/no-such-remote"])
+    diff_base, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
+    _eq("fetch error - no base", diff_base, "")
+    if "none succeeded (`git fetch` said: fatal:" not in reason:
+        fail("fetch error - expected git's fatal message in the reason, got %r" % reason)
+    ctx.std.fs.remove_dir_all(repo)
 
 def _test_resolve_merge_base_integration(ctx):
     # (1) The reported bug: a developer's own merge of the base branch

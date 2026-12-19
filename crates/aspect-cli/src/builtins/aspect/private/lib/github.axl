@@ -51,7 +51,7 @@ load(
     "record_token_budget",
 )
 load("./tar.axl", "zip_create")
-load("./text.axl", "did_you_mean_then", "pluralize")
+load("./text.axl", "did_you_mean_then", "pluralize", "printable", "truncate_for_title")
 load(
     "./tips.axl",
     "AspectApiTokenHost",
@@ -1350,6 +1350,9 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
        `_ensure_local_sha` fetches the parent object on shallow checkouts.
     3. `git fetch --depth=1 origin <base_ref>` then retry merge-base; apply
        step-1 handling (single-parent HEAD^1 now safe — `head_on_base` confirmed).
+    When every step fails and the fetch did too, `reason` ends with git's
+    error (`_git_error_summary`), such as a remote that refuses the job's
+    credentials.
     """
     process = ctx.std.process
     cwd = _git_cwd(ctx, cwd)
@@ -1395,7 +1398,43 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
                 if _ensure_local_sha(ctx, parent_sha, cwd = cwd):
                     return parent_sha, "git rev-parse HEAD^1 (HEAD on %s, confirmed after `git fetch origin %s`)" % (base_ref, remote_ref)
 
-    return "", "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    reason = "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    if not fetch.status.success:
+        reason += " (`git fetch` said: %s)" % _git_error_summary(fetch.stderr)
+    return "", reason
+
+_GIT_ERROR_SUMMARY_MAX = 300
+
+def _git_error_summary(stderr):
+    """git's error output on one line, for a warning: blank lines dropped and
+    the rest joined by ` `, the userinfo of every `scheme://user:pass@host`
+    URL removed (a remote URL can carry a token), unsafe characters escaped,
+    and capped at `_GIT_ERROR_SUMMARY_MAX` characters. `"no output"` when
+    git printed nothing."""
+    text = " ".join([line.strip() for line in stderr.split("\n") if line.strip()])
+    if not text:
+        return "no output"
+    return truncate_for_title(printable(_without_url_userinfo(text)), _GIT_ERROR_SUMMARY_MAX)
+
+def _without_url_userinfo(text):
+    """`text` with the `user:pass@` part of each `scheme://` URL removed. A
+    URL's authority ends at the first `/`, whitespace or quote."""
+    parts = text.split("://")
+    for i in range(1, len(parts)):
+        part = parts[i]
+        end = len(part)
+        for stop in ["/", " ", "\t", "'", "\"", ">"]:
+            cut = part.find(stop)
+            if cut >= 0 and cut < end:
+                end = cut
+        at = part.rfind("@", 0, end)
+        if at >= 0:
+            parts[i] = part[at + 1:]
+    return "://".join(parts)
+
+def git_error_summary_for_test(stderr):
+    """Test seam for `_git_error_summary`."""
+    return _git_error_summary(stderr)
 
 def resolve_merge_base_for_test(ctx, base_ref, cwd):
     """Test seam for `_resolve_merge_base` against a scratch repo at `cwd`.
