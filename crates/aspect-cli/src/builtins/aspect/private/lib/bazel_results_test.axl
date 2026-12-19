@@ -2859,6 +2859,74 @@ def _test_target_failure_labels_are_bounded_and_safe(ctx):
     default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
     _eq("one code span", "**`//bad'pat`**: failed to load as a target pattern" in default, True)
 
+# Labels as Bazel's build events spell them, each UTF-8 byte a Latin-1
+# character, and as meant: `//uni:café` and `//uni:тест`.
+_CAFE_SENT = "//uni:caf\u00c3\u00a9"
+_CAFE = "//uni:caf\u00e9"
+_TEST_SENT = "//uni:\u00d1\u0082\u00d0\u00b5\u00d1\u0081\u00d1\u0082"
+_TEST = "//uni:\u0442\u0435\u0441\u0442"
+
+def _process_uni_events(ctx, data):
+    """`process_event` over a build whose `//uni:café` fails an action and
+    whose `//uni:тест` fails its test, each with a log and its label as
+    Bazel's events spell it."""
+    logs = ctx.std.fs.mkdtemp()
+    ctx.std.fs.write(logs + "/stderr", "cafe broke\n")
+    ctx.std.fs.write(logs + "/test.log", "test broke\n")
+    for kind, label, payload in [
+        ("target_configured", _CAFE_SENT, struct(target_kind = "genrule rule", tag = ["deliverable"])),
+        ("target_configured", _TEST_SENT, struct(target_kind = "cc_test rule", tag = [])),
+        ("action_completed", _CAFE_SENT, struct(success = False, type = "Genrule", stderr = struct(file = "file://" + logs + "/stderr"))),
+        ("target_completed", _CAFE_SENT, struct(success = False)),
+        ("test_result", _TEST_SENT, struct(status = "failed", test_action_output = [struct(name = "test.log", file = "file://" + logs + "/test.log")])),
+        ("test_summary", _TEST_SENT, struct(overall_status = "failed", total_num_cached = 0, total_run_duration_millis = 5)),
+    ]:
+        process_event(data, struct(kind = kind, id = struct(label = label), payload = payload), None)
+
+def _test_event_labels_are_kept_decoded(ctx):
+    """Every label the build events name, and an `Aborted` description, is
+    kept as Bazel meant it, so the label-keyed maps find what the console's
+    failure records name."""
+    data = init_data()
+    _process_uni_events(ctx, data)
+    process_event(data, struct(
+        kind = "target_completed",
+        id = struct(label = _TEST_SENT + "_lib"),
+        payload = struct(reason = "skipped", description = "skipped " + _TEST_SENT + "_lib"),
+    ), None)
+    bz = data["bazel"]
+    _eq("kinds", bz["target_kinds"], {_CAFE: "genrule", _TEST: "cc_test"})
+    _eq("tags", bz["target_tags"], {_CAFE: ["deliverable"], _TEST: []})
+    _eq("failed action labels", bz["failed_action_labels"], [_CAFE])
+    _eq("failed actions", [a["label"] for a in bz["failed_actions"]], [_CAFE])
+    _eq("failed targets", bz["failed_targets"], [{"label": _CAFE, "kind": "genrule"}])
+    _eq("failed tests", [(t["label"], t["kind"]) for t in bz["failed_tests"]], [(_TEST, "cc_test")])
+    _eq("test attempts and details", (list(bz["test_attempts"].keys()), list(bz["test_details"].keys())), ([_TEST], [_TEST]))
+    _eq("skipped targets", [t["label"] for t in bz["skipped_targets"]], [_TEST + "_lib"])
+    _eq("abort description", bz["abort_description"], "skipped " + _TEST + "_lib")
+
+def _test_a_non_ascii_target_failure_with_a_failed_action_counts_once(ctx):
+    """A non-ASCII label with a failed action and a console target entry
+    (which names it decoded) is one failed target, its action's row, shown
+    decoded with its kind on every surface."""
+    data = init_data()
+    _process_uni_events(ctx, data)
+    data["console_failures"] = {
+        "target_failures": [{"cause": "execution", "label": _CAFE, "patterns": [], "location": "", "message": "it failed", "root_causes": [], "failure_code": ""}],
+        "blocked_targets": [],
+        "other_errors": [],
+        "bazel_failure": None,
+    }
+    _eq("no row of its own", target_failure_rows(data), [])
+    _eq("counted once", invocation_state_counts(data, "failed"), "1 target failed to build, 1 test failed")
+    details = build_details_data(data, {}, status = "failed")
+    _eq("listed once, with its kind", [(r["label"], r["kind"]) for r in details["build_failures"]], [(_CAFE, "genrule")])
+    _eq("its header counts it once", details["build_failures_header"], "1 Build Failure")
+    default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
+    _eq("default shows it decoded", ("`%s`" % _CAFE in default, "`%s`" % _TEST in default, _CAFE_SENT in default), (True, True, False))
+    options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
+    _eq("one PR comment snippet each", [s["label"] for s in extract_failure_snippets(ctx.std, data, options, 10)], [_CAFE, _TEST])
+
 def _test_other_errors_are_capped(ctx):
     """Bazel's other errors are quoted to a line and a byte budget, whole
     lines but for a first line over the bytes alone, with the lines left
@@ -3155,6 +3223,8 @@ _UNIT_TESTS = [
     _test_full_escapes_its_table_cells,
     _test_a_target_failure_with_a_failed_action_counts_once,
     _test_target_failure_labels_are_bounded_and_safe,
+    _test_event_labels_are_kept_decoded,
+    _test_a_non_ascii_target_failure_with_a_failed_action_counts_once,
     _test_other_errors_are_capped,
     _test_bazel_last_lines_are_quoted,
 ]

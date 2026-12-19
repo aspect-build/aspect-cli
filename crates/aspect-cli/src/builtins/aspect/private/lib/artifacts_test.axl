@@ -4,7 +4,7 @@ Run with: aspect dev test-artifacts
 """
 
 load("@std//time.axl", "time")
-load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
+load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_collect_test_files", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
 load("./bazel_results.axl", "test_result_cached")
 
 def _eq(label, got, want):
@@ -201,6 +201,35 @@ def _test_build_action_logs_by_strategy(ctx):
         fail("all: %r" % every)
     _eq("none", _collect("none", events), [])
 
+def _test_logs_name_decoded_labels(ctx):
+    """A build action's and a test's logs are filed and keyed under the label
+    (and an action's under its output) as Bazel meant it, where its events
+    spell it each UTF-8 byte a Latin-1 character (`//p:caf\u00c3\u00a9` for
+    `//p:café`), so the surfaces find a test's log links by the label they
+    show."""
+    scratch = ctx.std.fs.mkdtemp()
+    log = scratch + "/test.log"
+    ctx.std.fs.write(log, "failed\n")
+    sent = "//p:caf\u00c3\u00a9"
+    meant = "//p:caf\u00e9"
+    builds = []
+    collect_build_action_logs(ctx, struct(
+        kind = "action_completed",
+        id = struct(label = sent, primary_output = "bazel-out/bin/p/caf\u00c3\u00a9.txt"),
+        payload = struct(success = False, type = "Genrule", stdout = None, stderr = None),
+    ), "failed", scratch + "/b", {}, builds)
+    _eq("build logs", sorted([(e["label"], e["dest"]) for e in builds]), [
+        (meant, "p/caf\u00e9/Genrule.caf\u00e9.txt.stderr.log"),
+        (meant, "p/caf\u00e9/Genrule.caf\u00e9.txt.stdout.log"),
+    ])
+    tests = []
+    testonly_collect_test_files(ctx, struct(
+        kind = "test_result",
+        id = struct(label = sent, run = 1, shard = 1, attempt = 1),
+        payload = struct(status = "failed", test_action_output = [struct(file = "file://" + log, name = "test.log", path_prefix = [])]),
+    ), "failed", tests, [], new_testlog_state())
+    _eq("test logs", [(e["label"], e["dest"]) for e in tests], [(meant, "p/caf\u00e9/test.log")])
+
 def _test_executed_skips_any_cache_hit(_ctx):
     _eq("ran", should_collect_test("executed", "passed", False), True)
     _eq("cached", should_collect_test("executed", "passed", True), False)
@@ -212,6 +241,7 @@ _UNIT_TESTS = [
     _test_profile_flags,
     _test_executed_skips_any_cache_hit,
     _test_build_action_logs_by_strategy,
+    _test_logs_name_decoded_labels,
     _test_pending_testlogs,
     _test_circleci_incremental_links,
     _test_circleci_duplicate_and_archive,
