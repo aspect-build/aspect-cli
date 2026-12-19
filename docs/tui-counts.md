@@ -472,9 +472,14 @@ remote cache`.
 - **a test's excerpt:** its chosen attempt's `test.log`, Bazel's preamble left
   out, at most two lines of a timed-out one.
 - **a target's excerpt:** Bazel's description, a Starlark `Traceback` cut as
-  the console's recap cuts one, then the lines its ties quote. A target that is
-  its own root cause with no description, and no line of its own tied, says
-  `its package has an error`.
+  the console's recap cuts one, then the lines its ties quote. With neither, a
+  target in exactly one dependency cycle Bazel reported under another target's
+  entry says `part of the dependency cycle reported under <label>`, with no
+  location; else one that is its own root cause says `its package has an
+  error`, or, where a cycle names it otherwise (on the path to it, one of
+  several, or listed under no entry), that Bazel's events give no reason: the
+  events say the same of a cycle's member as of a target whose package
+  failed.
 
 Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:
@@ -503,6 +508,7 @@ action's output (`_absorb_tails`, which needs every action's events).
 | A target a line names as its subject, a failed target with no record of its own too | Each `in <rule class> rule <label>: …` (a cycle, a rule's error) or `While resolving toolchains for target <label> (<config>): …` line, but one whose text is the target's description's first line again | The lines with the lines Bazel wrote with them, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
 | A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
+| A failed target no line ties | Each `in <rule class> rule <subject>: cycle in dependency graph:` line of another target whose lines name it as one of the cycle's own keys (`.-> `, `\|   ` or `` `-- `` then `<label> (<config>)` or `<label>`), or on the path to it (indented) | The cycle's subject where it is one of its keys and that subject's entry quotes the line (`cycle`); no location, nothing quoted |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;

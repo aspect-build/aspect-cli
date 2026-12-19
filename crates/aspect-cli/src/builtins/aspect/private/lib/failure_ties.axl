@@ -34,6 +34,12 @@ _BAZEL = struct(
     subject_in = "in ",
     subject_rule = " rule ",
     subject_toolchains = "While resolving toolchains for target ",
+    # A target cycle's line (`AbstractLabelCycleReporter`): its text after
+    # the subject, then a line per key, the path to the cycle's after
+    # `cycle_path`, the cycle's own after one of `cycle_lines`.
+    cycle = "cycle in dependency graph:",
+    cycle_path = "    ",
+    cycle_lines = (".-> ", "|   ", "`-- "),
     too_big = " exceeds maximum size of ",
     skipping_bytes = " bytes; skipping",
     skipping = "Skipping '%s': %s",
@@ -348,7 +354,8 @@ def console_ties(state: dict) -> dict:
     boilerplate is among `others` (`_other_errors`).
 
     Returns `{actions, targets, others, not_kept}`: each tie by record
-    index and by label, Bazel's other errors, and the bytes of Bazel's
+    index and by label (a target's `{location, lines, cycle}`,
+    `_tie_targets`), Bazel's other errors, and the bytes of Bazel's
     errors the stage's caps left out. Nothing before the build ends, or
     without the stage."""
     kept = state.get("collected_errors")
@@ -406,8 +413,10 @@ def _index_headers(headers: list) -> dict:
     ` failed: `, the label before it (`_failed_label`), the target an `and
     referenced by` names, the text before the first `: `, the target a
     line names as its subject (`_subject`), and the output a `declared
-    output` names."""
-    by = {"status": {}, "target": {}, "message": {}, "plain": {}, "reason": {}, "failed": {}, "referrer": {}, "prefix": {}, "subject": {}, "declared": {}}
+    output` names; and, in order, the target cycles' lines (`cycle`, a
+    subject's whose text after it is `_BAZEL.cycle`), each `(index,
+    subject)`."""
+    by = {"status": {}, "target": {}, "message": {}, "plain": {}, "reason": {}, "failed": {}, "referrer": {}, "prefix": {}, "subject": {}, "cycle": [], "declared": {}}
     for k, h in enumerate(headers):
         message = h["message"]
         what, failed, reason = message.partition(_BAZEL.failed)
@@ -427,9 +436,11 @@ def _index_headers(headers: list) -> dict:
         if message.endswith("'") and _BAZEL.referenced_by in message:
             by["referrer"].setdefault(message.rpartition(_BAZEL.referenced_by)[2][:-1], []).append(k)
         by["prefix"].setdefault(message.partition(": ")[0], []).append(k)
-        subject = _subject(message)[0]
+        subject, rest = _subject(message)
         if subject:
             by["subject"].setdefault(subject, []).append(k)
+        if subject and rest == _BAZEL.cycle:
+            by["cycle"].append((k, subject))
         if message.startswith(_BAZEL.declared_output) and _BAZEL.not_created_by_genrule in message:
             by["declared"].setdefault(message[len(_BAZEL.declared_output):].partition(_BAZEL.not_created_by_genrule)[0], []).append(k)
     return by
@@ -554,7 +565,10 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
     A failed target with no record (`failure_entries`' entry of a target
     no event says more of) is tied by its own and its subject's lines
     alone. Each line tied, and each saying what a tie quotes, is
-    `claimed`."""
+    `claimed`. A target no line is tied to gets the target cycles naming
+    it (`cycle`, `_tie_cycle_members`).
+
+    Each tie is `{location, lines, cycle}`."""
     targets = {}
     fails = state["fails"]
     referrers = _referrers(state)
@@ -563,7 +577,7 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
         if rec["kind"] != "target":
             continue
         label = rec["label"]
-        out = {"location": "", "lines": []}
+        out = {"location": "", "lines": [], "cycle": []}
         first = rec.get("description", "").partition("\n")[0]
         if first and rec["detail"] != "target":
             said = [first] + ([_BAZEL.skipping % (label, first), _BAZEL.reparsed % first] if rec["pattern"] else [])
@@ -611,10 +625,49 @@ def _tie_targets(state: dict, headers: list, by: dict, claimed: dict) -> dict:
     blocked = _blocked_targets(state)
     for label in state["counts"]["failures"]:
         if label not in own and label not in blocked and label not in targets:
-            out = {"location": "", "lines": []}
+            out = {"location": "", "lines": [], "cycle": []}
             _tie_own(headers, by, label, "", out, claimed)
             targets[label] = out
+    _tie_cycle_members(headers, by, targets)
     return targets
+
+def _cycle_key(line: str, label: str) -> str:
+    """How `line`, one Bazel wrote with a target cycle's line, names
+    `label`: `member` for one of the cycle's own keys
+    (`_BAZEL.cycle_lines`: `.-> <key>`, `|   <key>`, `` `-- <key> ``),
+    `path` for one on the path to it (indented), else "". The key is
+    `<label> (<config>)`, `<config>` a configuration's checksum or `null`,
+    or `<label>` alone."""
+    if line.startswith(_BAZEL.cycle_lines):
+        kind = "member"
+    elif line.startswith(_BAZEL.cycle_path):
+        kind = "path"
+    else:
+        return ""
+    key = line[len(_BAZEL.cycle_path):]
+    config = key[len(label) + 2:-1]
+    named = key == label or (key.startswith(label + " (") and key.endswith(")") and config != "" and " " not in config)
+    return kind if named else ""
+
+def _tie_cycle_members(headers: list, by: dict, targets: dict) -> None:
+    """Give each target tie with no lines (`targets`, by label) the target
+    cycles Bazel reported under another target that name it
+    (`_cycle_key`), in Bazel's order (`cycle`): each, where the target is
+    one of the cycle's own keys, the target whose tie quotes that cycle's
+    line (its subject), else "" (the target only on the path to it, or
+    the line quoted under no entry)."""
+    for label, out in targets.items():
+        if out["lines"]:
+            continue
+        for k, subject in by["cycle"]:
+            if subject == label:
+                continue
+            named = [_cycle_key(l, label) for l in headers[k]["body"]]
+            quoted = headers[k]["message"] in (targets.get(subject) or {}).get("lines", [])
+            if "member" in named:
+                out["cycle"].append(subject if quoted else "")
+            elif "path" in named:
+                out["cycle"].append("")
 
 def _tie_own(headers: list, by: dict, label: str, first: str, out: dict, claimed: dict) -> None:
     """Tie to `label` (`out`, its tie) the lines that are its own error: a
