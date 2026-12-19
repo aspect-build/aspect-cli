@@ -117,6 +117,34 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
         Ok(crate::diag::debugging())
     }
 
+    /// `text` redacted of the run's secrets as the CLI's own output is:
+    /// each replaced by `<REDACTED>`, one a colour change splits found too.
+    /// The secrets are the values of the task's arguments declared
+    /// `secret = True` and of the variables a command typed in the TUI
+    /// expands, found within an escape too. A line at a time, as an output
+    /// file is, so a secret that holds a newline is not found (with `cut`
+    /// it is). With `xml`, for XML, a secret is also found where character
+    /// references spell it, and is replaced by `(REDACTED)`, which is well
+    /// formed where `<REDACTED>` is not. With `cut`, for text cut short at
+    /// its end (a capped read), what of a secret its last bytes could begin
+    /// is dropped too, as no redaction would find it.
+    fn redact<'v>(
+        this: values::Value,
+        #[starlark(require = pos)] text: &str,
+        #[starlark(require = named, default = false)] cut: bool,
+        #[starlark(require = named, default = false)] xml: bool,
+    ) -> anyhow::Result<String> {
+        this.downcast_ref_err::<Stdio>().into_anyhow_result()?;
+        let secrets = crate::out::secrets();
+        Ok(if cut {
+            crate::out::redact_cut(text, &secrets, xml)
+        } else {
+            text.split_inclusive('\n')
+                .map(|line| crate::out::redact_line(line, &secrets, xml))
+                .collect()
+        })
+    }
+
     /// `text` with its URLs and the paths to files that exist linked as the
     /// CLI's own lines on stderr are (`print()`'s): an OSC 8 link where the
     /// terminal takes one, its URL written beside it on the macOS Terminal,

@@ -27,7 +27,8 @@ file's size says whether it was cut.
 The `*_from_text` functions take text rather than a path, so they are
 unit-testable without a filesystem; the wrappers read the path and degrade to
 `source = "none"` on any missing/unreadable path. Both take `std`
-(= `ctx.std`) for `std.excerpt`.
+(= `ctx.std`) for `std.excerpt`, and for `std.io.redact`: a snippet is
+redacted of the run's secrets.
 """
 
 SnippetOptions = record(
@@ -92,9 +93,11 @@ def code_fence_for(text):
 
 def _excerpt(std, text, options):
     """`text`'s lines as `std.excerpt` picks them, as `(lines, trunc_head,
-    trunc_tail, cut_between)`."""
+    trunc_tail, cut_between)`, redacted of the run's secrets first
+    (`std.io.redact`): a snippet goes to status surfaces others read, and a
+    cut could split a secret where no later redaction would find it."""
     picked = std.excerpt(
-        text,
+        std.io.redact(text),
         max_lines = options.max_lines,
         before = options.context_before,
         after = options.context_after,
@@ -285,14 +288,17 @@ def extract_junit_failure_from_text(std, xml, options):
         source = SnippetSource("xml"),
     )
 
-def _read_bounded(std, path, max_read_bytes):
+def _read_bounded(std, path, max_read_bytes, xml = False):
     """Read up to `max_read_bytes` bytes from `path`. Returns (text, hit_cap).
 
     Reads only the capped prefix into memory via `try_read_to_string_capped`
     (never the whole file), so a multi-MB log can't spike the heap — the very
     case this feature targets. `hit_cap` is whether the file is bigger than the
     cap, by its size in bytes: the text's length counts characters, which
-    is fewer for non-ASCII text. Missing / unreadable paths degrade to
+    is fewer for non-ASCII text. A capped read is redacted as cut
+    (`std.io.redact(..., cut = True)`, as XML with `xml`, so the marker
+    leaves its markup to parse), as the cut could split a secret that
+    redaction would then miss. Missing / unreadable paths degrade to
     `("", False)` rather than failing the task.
     """
     if not path:
@@ -301,6 +307,8 @@ def _read_bounded(std, path, max_read_bytes):
     if not text:
         return ("", False)
     hit_cap = std.fs.exists(path) and std.fs.metadata(path).size > max_read_bytes
+    if hit_cap:
+        text = std.io.redact(text, cut = True, xml = xml)
     return (text, hit_cap)
 
 def extract_snippet(std, path, options = None):
@@ -353,5 +361,5 @@ def extract_junit_failure(std, xml_path, options = None):
     """I/O wrapper: read a JUnit `test.xml` (bounded) and emit its first failure.
     `none` on missing path or parse miss — caller should then try the raw log."""
     opts = options or SnippetOptions()
-    text, _hit_cap = _read_bounded(std, xml_path, opts.max_read_bytes)
+    text, _hit_cap = _read_bounded(std, xml_path, opts.max_read_bytes, xml = True)
     return extract_junit_failure_from_text(std, text, opts)
