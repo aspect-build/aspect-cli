@@ -5,7 +5,7 @@ Run with: aspect dev test-artifacts
 """
 
 load("@std//time.axl", "time")
-load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_gitlab", "testonly_new_upload_group", "testonly_upload_archive", "testonly_upload_group_per_file", "testonly_uploaded_as", "upsert_artifact")
+load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_archive_failure_lines", "testonly_file_failure_lines", "testonly_gitlab", "testonly_new_upload_group", "testonly_upload_archive", "testonly_upload_group_per_file", "testonly_uploaded_as", "upsert_artifact")
 load("./bazel_results.axl", "test_result_cached")
 load("./github.axl", "testonly_all_taken_var", "testonly_artifact_number_var", "testonly_create_artifact", "testonly_upload_artifact")
 
@@ -343,15 +343,13 @@ def _test_uploaded_as(_ctx):
     ]:
         _eq("uploaded as %r" % artifact, testonly_uploaded_as("profile.gz", "t.t.profile.gz", artifact), want)
 
-def _test_gitlab_archive_names(ctx):
-    """GitLab's rolling snapshots and final archive through the real archive
-    strategy, with a stand-in for its HTTP: the `.partial.N` suffix joins the
-    name as it is, never numbered."""
-    urls = []
+def _gitlab_ctx(ctx, status, urls):
+    """`ctx` on a fake GitLab job whose package PUTs answer `status`,
+    recording each URL in `urls`; files, output and temp dirs are `ctx`'s."""
 
     def put(url, headers, data):
         urls.append(url)
-        return struct(catch = lambda: struct(block = lambda: (None, struct(status = 201, body = ""))))
+        return struct(catch = lambda: struct(block = lambda: (None, struct(status = status, body = ""))))
 
     gitlab_env = {
         "CI_JOB_TOKEN": "tok",
@@ -360,18 +358,31 @@ def _test_gitlab_archive_names(ctx):
         "CI_PIPELINE_ID": "11",
     }
     real_env = ctx.std.env
-    fake_ctx = struct(
+    return struct(
         std = struct(
             env = struct(var = lambda k: gitlab_env[k] if k in gitlab_env else real_env.var(k), temp_dir = real_env.temp_dir),
             fs = ctx.std.fs,
+            io = ctx.std.io,
         ),
         http = lambda: struct(put = put),
     )
 
+def _archive_writer(ctx):
+    """An archive builder that writes a stand-in file where the archive goes."""
+
     def build(_ctx, path, _mtree):
-        ctx.std.fs.write(path, "tar")
+        ctx.std.fs.write(path, "archive")
         return True
 
+    return build
+
+def _test_gitlab_archive_names(ctx):
+    """GitLab's rolling snapshots and final archive through the real archive
+    strategy, with a stand-in for its HTTP: the `.partial.N` suffix joins the
+    name as it is, never numbered."""
+    urls = []
+    fake_ctx = _gitlab_ctx(ctx, 201, urls)
+    build = _archive_writer(ctx)
     group = testonly_new_upload_group()
     entries = []
     for final in [False, False, True]:
@@ -508,6 +519,71 @@ def _test_github_upload_artifact_numbers_the_name(ctx):
     }, run)
     ctx.std.fs.remove_dir_all(root)
 
+def _recording(upload, results):
+    """`upload` (a provider's `upload_artifact`), recording each result."""
+
+    def record(c, path, name, name_suffix = ""):
+        result = upload(c, path, name, name_suffix = name_suffix)
+        results.append(result)
+        return result
+
+    return record
+
+def _test_upload_failure_lines(ctx):
+    """The warning a failed upload prints, from real uploads through the
+    archive strategy and `_upload_artifact`: it names a numbered GitHub
+    artifact, says the same thing each time every name is taken, and names a
+    GitLab snapshot as on main."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-artifacts-test-", parent = ctx.std.env.temp_dir())
+    path = root + "/profile.zip"
+    ctx.std.fs.write(path, "zip")
+    entry = {"src": "/x/0", "dest": "0.log", "label": "//a", "name": "a"}
+
+    def run():
+        # A snapshot numbered past another job's, then refused by the blob store.
+        io, _, _, _ = _fake_artifact_io(["t.t.testlogs.partial.1"], put_status = 503)
+        results = []
+        upload = lambda c, p, n, name_suffix = "": testonly_upload_artifact(c, p, n, name_suffix = name_suffix, io = io)
+        provider = struct(upload_artifact = _recording(upload, results), delete_artifact = lambda c, n: {"success": True})
+        _eq("github archive: fails", testonly_upload_archive(ctx, provider, testonly_new_upload_group(), [entry], "t.t.testlogs", ".zip", _archive_writer(ctx), False), False)
+        _eq("github archive: line", testonly_archive_failure_lines(results[-1], "t.t.testlogs.partial.1"), [
+            "Artifact upload failed for t.t.testlogs-2.partial.1: blob upload: HTTP 503",
+        ])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, _, _, _ = _fake_artifact_io(["t.t.profile.gz"], put_status = 503)
+        result = testonly_upload_artifact(ctx, path, "t.t.profile.gz", io = io)
+        _eq("github file: line", testonly_file_failure_lines("profile.gz", "t.t.profile.gz", result), [
+            "Artifact upload (profile.gz as t.t.profile.gz-2) failed: blob upload: HTTP 503",
+        ])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, sent, _, _ = _fake_artifact_io(["t.t.bep.binpb"] + ["t.t.bep.binpb-%d" % n for n in range(2, 101)])
+        want = ["Artifact upload (bep.binpb) failed: every name from t.t.bep.binpb to t.t.bep.binpb-100 is taken in this workflow run"]
+        for attempt in ["first", "again"]:
+            result = testonly_upload_artifact(ctx, path, "t.t.bep.binpb", io = io)
+            _eq("every name taken: line (%s)" % attempt, testonly_file_failure_lines("bep.binpb", "t.t.bep.binpb", result), want)
+        _eq("every name taken: asked once", len(sent), 100)
+
+        urls = []
+        gitlab_ctx = _gitlab_ctx(ctx, 403, urls)
+        results = []
+        provider = struct(upload_artifact = _recording(testonly_gitlab.upload_artifact, results), delete_artifact = testonly_gitlab.delete_artifact)
+        _eq("gitlab archive: fails", testonly_upload_archive(gitlab_ctx, provider, testonly_new_upload_group(), [entry], "test/t/testlogs", ".tar.gz", _archive_writer(ctx), False), False)
+        _eq("gitlab archive: line", testonly_archive_failure_lines(results[-1], "test/t/testlogs.partial.1"), [
+            "Artifact upload failed for test/t/testlogs.partial.1: HTTP 403",
+        ])
+
+    _with_env(ctx, {
+        "ACTIONS_RUNTIME_TOKEN": _FAKE_RUNTIME_TOKEN,
+        "ACTIONS_RESULTS_URL": "https://results.test/",
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "9",
+        testonly_all_taken_var("t.t.bep.binpb", ""): None,
+    }, run)
+    ctx.std.fs.remove_dir_all(root)
+
 _UNIT_TESTS = [
     _test_profile_flags,
     _test_executed_skips_any_cache_hit,
@@ -522,6 +598,7 @@ _UNIT_TESTS = [
     _test_github_every_name_taken,
     _test_uploaded_as,
     _test_gitlab_archive_names,
+    _test_upload_failure_lines,
     _test_github_rolling_archive_beside_another_leg,
     _test_github_upload_artifact_numbers_the_name,
 ]

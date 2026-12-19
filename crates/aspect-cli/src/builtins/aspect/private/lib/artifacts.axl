@@ -131,9 +131,8 @@ def _upload_file(ctx, kind, name, path):
     if result.get("skipped"):
         return ""
     if not result["success"]:
-        shown = _uploaded_as(name, full_name, result.get("name"))
-        for err in result.get("errors") or ["unknown error"]:
-            warn(ctx.std, "Artifact upload (%s) failed: %s" % (shown, err))
+        for line in _file_failure_lines(name, full_name, result):
+            warn(ctx.std, line)
         return ""
     url = result.get("download_url") or ""
     if not url.startswith("http"):
@@ -145,6 +144,12 @@ def _upload_file(ctx, kind, name, path):
     else:
         detail(ctx.std, "Uploaded %s (no stable URL on this CI host)." % shown)
     return url
+
+def _file_failure_lines(name, full_name, result):
+    """The warning lines for a failed `_upload_file` of `name`: one per error,
+    naming the artifact it failed on when that is not `full_name`."""
+    shown = _uploaded_as(name, full_name, result.get("name"))
+    return ["Artifact upload (%s) failed: %s" % (shown, err) for err in result.get("errors") or ["unknown error"]]
 
 def _uploaded_as(name, full_name, artifact):
     """`name` for an upload's log line, with the artifact it went up as (or
@@ -352,7 +357,11 @@ def _print_upload_error(ctx, what, err):
     Emitted inline at each failure, not summarized at build end — a tail
     summary can be truncated/unreached when the build is failing.
     """
-    warn(ctx.std, "Artifact upload failed for %s: %s" % (what, err))
+    warn(ctx.std, _upload_error_line(what, err))
+
+def _upload_error_line(what, err):
+    """`_print_upload_error`'s line."""
+    return "Artifact upload failed for %s: %s" % (what, err)
 
 def _build_mtree(entries):
     """Mtree spec for tar/zip create. One file per entry, src → dest."""
@@ -410,9 +419,15 @@ def _upload_archive(ctx, provider, group, entries, name, ext, build_archive, fin
 
     if not final:
         group["version"] -= 1
-    for err in result["errors"]:
-        _print_upload_error(ctx, result.get("name") or artifact, err)
+    for line in _archive_failure_lines(result, artifact):
+        warn(ctx.std, line)
     return False
+
+def _archive_failure_lines(result, artifact):
+    """The warning lines for a failed `_upload_archive` upload of `artifact`
+    (`<name><suffix>`): one per error, naming the artifact the provider
+    failed on when it says (a GitHub name, numbered)."""
+    return [_upload_error_line(result.get("name") or artifact, err) for err in result["errors"]]
 
 def _upload_group_tar(ctx, provider, group, entries, name, final = False):
     """Tar.gz strategy — GitLab. Single archive per upload, rolling-replace."""
@@ -955,6 +970,8 @@ testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
 testonly_upload_archive = _upload_archive
 testonly_uploaded_as = _uploaded_as
+testonly_file_failure_lines = _file_failure_lines
+testonly_archive_failure_lines = _archive_failure_lines
 testonly_gitlab = _gitlab
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):

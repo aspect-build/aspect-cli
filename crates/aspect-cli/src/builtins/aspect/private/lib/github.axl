@@ -2600,8 +2600,13 @@ def _create_artifact(ctx, base, suffix, create):
     numbered a name, a later name no one holds is numbered too
     (`profile.gz-3`).
 
+    Once every name for `base` with `suffix` has been taken, this process
+    fails a later upload of it at once, with the same error, without asking
+    GitHub again (`_all_taken_var`).
+
     `create(name)` sends the request and returns `_github_twirp`'s tuple.
-    Returns `(name_used, ok, body, err)`.
+    Returns `(name_used, ok, body, err)`: `name_used` the name the request
+    went out under, None when every name was taken.
     """
     env = ctx.std.env
     all_taken = _all_taken_var(base, suffix)
@@ -2640,22 +2645,22 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
 
     Returns {success, artifact_ref (the name used; for rolling
     DeleteArtifact), download_url (or "" when id/env unavailable), errors,
-    name (the name the upload last asked for, for its failure's warning)}.
+    name (on a failure, the artifact the upload failed on: the name it
+    created, else the one it last asked for, else `<name><name_suffix>`)}.
     """
-    tried = [name + name_suffix]
 
-    def failed(error):
-        return {"success": False, "artifact_ref": None, "download_url": "", "errors": [error], "name": tried[-1]}
+    def failed(error, artifact):
+        return {"success": False, "artifact_ref": None, "download_url": "", "errors": [error], "name": artifact}
 
     token = (ctx.std.env.var("ACTIONS_RUNTIME_TOKEN") or
              ctx.std.env.var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"))
     if not token:
         _emit_gha_tip(ctx, tip_add_id_token_permission)
-        return failed(_MISSING_TOKEN_MSG)
+        return failed(_MISSING_TOKEN_MSG, name + name_suffix)
 
     run_id, job_id = _decode_backend_ids(ctx, token)
     if not run_id or not job_id:
-        return failed("failed to decode backend IDs from token")
+        return failed("failed to decode backend IDs from token", name + name_suffix)
 
     def create(candidate):
         req = {
@@ -2666,16 +2671,16 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
         }
         if expires_at:
             req["expiresAt"] = expires_at
-        tried.append(candidate)
         return _github_twirp(ctx, "CreateArtifact", req, quiet_name_taken = True, io = io)
 
-    name, ok, body, err = _create_artifact(ctx, name, name_suffix, create)
+    used, ok, body, err = _create_artifact(ctx, name, name_suffix, create)
     if not ok or not body:
-        return failed(err or "CreateArtifact failed")
+        return failed(err or "CreateArtifact failed", used or name + name_suffix)
+    name = used
 
     signed_url = body.get("signed_upload_url", "")
     if not signed_url:
-        return failed("no signed_upload_url returned")
+        return failed("no signed_upload_url returned", name)
 
     # GHA's v2 artifact API requires a client-side ZIP blob (v1 server-side
     # wrapping was removed April 2024); raw bytes serve as an invalid .zip.
@@ -2689,7 +2694,7 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
         zip_path = path + ".upload.zip"
         mtree = "#mtree\n./" + basename + " type=file contents=" + path + "\n"
         if not zip_create(ctx, zip_path, mtree):
-            return failed("failed to create zip")
+            return failed("failed to create zip", name)
         owns_zip = True
 
     zip_size = ctx.std.fs.metadata(zip_path).size
@@ -2703,10 +2708,10 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
 
     if put_err:
         io.log_failure(ctx, "GitHub Actions artifact blob PUT", 1, 0, put_err, False)
-        return failed("blob upload transport error: " + put_err)
+        return failed("blob upload transport error: " + put_err, name)
     if put_status < 200 or put_status >= 300:
         io.log_failure(ctx, "GitHub Actions artifact blob PUT", 1, put_status, put_body, False)
-        return failed("blob upload: HTTP " + str(put_status))
+        return failed("blob upload: HTTP " + str(put_status), name)
 
     ok, body, err, _ = _github_twirp(ctx, "FinalizeArtifact", {
         "workflowRunBackendId": run_id,
@@ -2717,7 +2722,7 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
         "size": str(zip_size),
     }, io = io)
     if not ok:
-        return failed(err or "FinalizeArtifact failed")
+        return failed(err or "FinalizeArtifact failed", name)
 
     # FinalizeArtifact returns an id for the download link. Field is
     # `artifact_id`; also accept `artifactId` for future-proofing.
