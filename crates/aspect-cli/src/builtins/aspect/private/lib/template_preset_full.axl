@@ -785,9 +785,21 @@ Reproduce with:
 {%- endfor %}
 {% endif %}
 {% endmacro -%}
-{% if build_snippets %}
+{% macro quote_block(q) %}
+{{ q.icon }} {{ q.title }}:
+{{ q.fence }}text
+{{ q.text }}
+{{ q.fence }}
+{% if q.overflow_note %}{{ q.overflow_note }}
+
+{% endif %}{% if q.task_label %}<sub>in {{ q.task_noun }} {{ q.task_label }}</sub>
+{% endif %}
+{% endmacro -%}
+{% if build_snippets or bazel_quotes or bazel_quotes_overflow_note %}
 ## Build Failures
-{% for s in build_snippets %}{{ snippet_block(s) }}{% endfor %}
+{% for s in build_snippets %}{{ snippet_block(s) }}{% endfor %}{% for q in bazel_quotes %}{{ quote_block(q) }}{% endfor %}{% if bazel_quotes_overflow_note %}
+{{ bazel_quotes_overflow_note }}
+{% endif %}
 {% endif -%}
 {% if test_snippets %}
 ## Test Failures
