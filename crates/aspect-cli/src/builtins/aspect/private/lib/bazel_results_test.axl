@@ -2808,7 +2808,7 @@ def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
 
 def _test_target_failure_labels_are_bounded_and_safe(ctx):
     """A target failure's label, and the entry a dependency cycle was
-    reported under, are cut as any label on every surface, and a backtick
+    reported under in a row's verb, are cut as any label, and a backtick
     in a pattern Bazel could not parse cannot end the code span it is
     shown in."""
     data = init_data()
