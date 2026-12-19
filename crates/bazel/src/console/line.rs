@@ -99,7 +99,7 @@ pub fn is_progress_text(text: &str) -> bool {
 
 /// Whether `text` (escapes stripped) is shaped like a message's first line
 /// (`INFO: `, `WARNING: `…), after any timestamp.
-pub fn is_header_text(text: &str) -> bool {
+pub(crate) fn is_header_text(text: &str) -> bool {
     HEADER.is_match(message(text))
 }
 
