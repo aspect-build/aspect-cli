@@ -1403,6 +1403,15 @@ def _check_quote_keys(ctx):
         "quotes": {"k": {"kind": "other_errors", "title": 1, "text": "x"}},
     })
     _eq("malformed quote: left out", "bazel_quotes" in parse_state(block)["entries"][0], False)
+    block = serialize_state({
+        "head_sha": "abc",
+        "workflow_runs": [],
+        "entries": [{"job": "j", "kind": "build", "name": "n", "status": "failed", "bazel_quotes": ["k"]}],
+        "quotes": {"k": {"kind": [1], "title": "t", "text": "x"}},
+    })
+    parsed = parse_state(block)
+    _eq("malformed kind: left out", "bazel_quotes" in parsed["entries"][0], False)
+    _eq("malformed kind: selects nothing", select_bazel_quotes([{"status": "failed", "bazel_quotes": [{"kind": [1], "title": "t", "text": "x"}]}], [])[0], [])
 
 def _check_parse_state_takes_the_last_block(ctx):
     """Bazel's text a PR controls can spell a state block in a quote above
