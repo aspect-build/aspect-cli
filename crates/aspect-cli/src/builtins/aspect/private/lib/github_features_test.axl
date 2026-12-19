@@ -377,12 +377,14 @@ def _impl(ctx):
 
     final = TaskUpdate(status = "passed", priority = True, final = True, conclusion = "12/12 passed")
 
-    # A build whose console quotes Bazel's other errors.
+    # A build whose console quotes Bazel's other errors, failed unless
+    # PROBE_FINAL_STATUS says otherwise.
     other_errors = ctx.std.env.var("PROBE_OTHER_ERRORS") or ""
     if other_errors:
         data = init_data()
         data["console_failures"] = {"target_failures": [], "blocked_targets": [], "other_errors": [other_errors], "bazel_failure": None}
-        final = TaskUpdate(kind = "bazel_results", status = "failed", priority = True, final = True, conclusion = "failed", data = data)
+        status = ctx.std.env.var("PROBE_FINAL_STATUS") or "failed"
+        final = TaskUpdate(kind = "bazel_results", status = status, priority = True, final = True, conclusion = status, data = data)
 
     first = []
     for update in [
@@ -451,7 +453,7 @@ _STRIPPED_ENV = [
     "GITLAB_CI",
 ]
 
-def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = "", other_errors = "", seed_block = ""):
+def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sibling = "", seed = "", other_errors = "", final_status = "", seed_block = ""):
     """Run the status-comment probe on an Enterprise runner with only
     `ASPECT_GITHUB_TOKEN` for GitHub and no Aspect credentials, or with a
     non-zero `contribute_status`, credentials and every contribute answered
@@ -459,7 +461,8 @@ def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sib
     plays (see `PROBE_SIBLING` in the probe); `seed` ("<head_sha>:<run_id>")
     pre-creates another push's comment (see `PROBE_SEED`).
     `other_errors` ends the task with a failed build whose console quotes
-    it as Bazel's other errors (see `PROBE_OTHER_ERRORS`). `seed_block`
+    it as Bazel's other errors (see `PROBE_OTHER_ERRORS`), with
+    `final_status` in place of failed. `seed_block`
     pre-creates a comment with that state block (see `PROBE_SEED_BLOCK`).
     Returns the probe's `result.json`."""
     root = ctx.std.fs.mkdtemp(prefix = "github-status-comments-")
@@ -478,6 +481,7 @@ def _run_status_comment_probe(ctx, contribute_status = 0, coordinate = True, sib
     cmd = cmd.env("PROBE_SIBLING", sibling)
     cmd = cmd.env("PROBE_SEED", seed)
     cmd = cmd.env("PROBE_OTHER_ERRORS", other_errors)
+    cmd = cmd.env("PROBE_FINAL_STATUS", final_status)
     cmd = cmd.env("PROBE_SEED_BLOCK", seed_block)
     output = cmd.stdout("piped").stderr("piped").spawn().wait_with_output()
     if not output.status.success:
@@ -833,6 +837,15 @@ def _test_status_comment_quotes_bazel(ctx):
     body = _run_status_comment_probe(ctx)["comments"]["1"]
     _eq("none without them", "Other errors from Bazel" in body or "bazel_quotes" in parse_state(body)["entries"][0], False)
 
+def _test_status_comment_sends_failed_quotes_only(ctx):
+    """A task sends the Aspect API its quotes of Bazel's text only when it
+    failed: the console quotes unclaimed `ERROR:` lines on a passing build
+    too, which the PR comment does not show."""
+    for status, sent in [("failed", True), ("passed", False)]:
+        result = _run_status_comment_probe(ctx, contribute_status = 500, other_errors = "boom", final_status = status)
+        final = result["contributions"][-1]["entries"][0]
+        _eq("%s: quotes sent" % status, "bazel_quotes" in final, sent)
+
 def _test_impl(ctx):
     # Early-fail concludes `failure` before the terminal update, so a broken
     # build turns the check red without waiting for build.wait().
@@ -871,6 +884,7 @@ def _test_impl(ctx):
     _test_status_comment_races(ctx)
     _test_status_comment_superseded(ctx)
     _test_status_comment_quotes_bazel(ctx)
+    _test_status_comment_sends_failed_quotes_only(ctx)
     _test_status_check_cancellation(ctx)
 
     print("github features test: OK")

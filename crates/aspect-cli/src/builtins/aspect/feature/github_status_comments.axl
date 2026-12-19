@@ -1166,8 +1166,11 @@ def _quote_key(title, text, overflow_note = ""):
 
 def _is_quote(q):
     """Whether `q` is a quote of Bazel's text as `_bazel_quotes` ships it,
-    with a title and text, as a JSON round trip or a hand edit may not."""
-    return type(q) == "dict" and type(q.get("title")) == "string" and type(q.get("text")) == "string" and q["title"] != "" and q["text"] != "" and type(q.get("overflow_note", "")) == "string"
+    with a title and text and every field a string, as a JSON round trip
+    or a hand edit may not."""
+    if type(q) != "dict" or not q.get("title") or not q.get("text"):
+        return False
+    return all([type(q.get(f, "")) == "string" for f in ("kind", "title", "text", "overflow_note")])
 
 def _key_of(q):
     return _quote_key(q["title"], q["text"], q.get("overflow_note", ""))
@@ -1226,6 +1229,13 @@ def _select_bazel_quotes(entries, shown_keys):
         r["task_label"] = ", ".join(r["task_names"])
         r["task_noun"] = "task" if len(r["task_names"]) == 1 else "tasks"
     return (rows, new_shown, _by_task_overflow(dropped))
+
+def _with_shown_quotes(entry):
+    """`entry` without `bazel_quotes` unless the comment would show them
+    (`_quotes_of`), so a passing task sends the Aspect API none."""
+    if "bazel_quotes" not in entry or _quotes_of(entry):
+        return entry
+    return {k: v for k, v in entry.items() if k != "bazel_quotes"}
 
 def _pack_quotes(state, keep = None):
     """`state` as the comment's state block holds it: each distinct quote of
@@ -1979,7 +1989,7 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
         check_run_url = checkrun.url(ctx)
         if check_run_url:
             payload["check_run_url"] = check_run_url
-        return payload
+        return _with_shown_quotes(payload)
 
     def _upsert_comment(ctx, token, body, skippable = False):
         """PATCH the existing comment when its id is known, else POST a
@@ -2675,6 +2685,10 @@ def select_snippets(entries, shown_keys):
 def select_bazel_quotes(entries, shown_keys):
     """Public test hook; see `_select_bazel_quotes`."""
     return _select_bazel_quotes(entries, shown_keys)
+
+def with_shown_quotes(entry):
+    """Public hook for GitLab; see `_with_shown_quotes`."""
+    return _with_shown_quotes(entry)
 
 def quote_key(title, text, overflow_note = ""):
     """Public test hook; see `_quote_key`."""
