@@ -392,6 +392,11 @@ def _test_report_failures(ctx):
     passed = _event("build_finished", struct(), struct(exit_code = struct(name = "SUCCESS", code = 0)))
     _eq("none for a build that passed", failures.report_failures(dict(_ended(ctx, [passed], ""), bazel_exit = 0))["bazel_failure"], None)
 
+    # A pattern Bazel's events spell each UTF-8 byte as a Latin-1 character
+    # (`//p:café`) is reported as meant.
+    pattern = _event("pattern_expanded", struct(pattern = ["//p:caf\u00c3\u00a9"]), struct(reason = "loading_failure", description = "no such target"), aborted = True)
+    _eq("a non-ASCII pattern as meant", [f["patterns"] for f in failures.report_failures(dict(_ended(ctx, [pattern, finished], ""), bazel_exit = 1))["target_failures"]], [["//p:caf\u00e9"]])
+
     # A crashed server: no `BuildFinished`, and the summary's one entry is
     # Bazel's exit code with its raw log's last words.
     crashed = dict(_ended(ctx, [], "", logs = {"/log": "FATAL: bazel crashed due to an internal error\nServer terminated abruptly (error code: 14)\n"}), bazel_exit = 37, log_path = "/log")

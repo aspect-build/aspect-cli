@@ -29,7 +29,7 @@ Consumer:
 
 load("@aspect//bazel.axl", "BazelTrait")
 load("./aspect_flags.axl", "publish_all_actions")
-load("./bazel_results.axl", "bes_get", "event_label", "file_uri_to_path", "test_result_cached", "testlog_path", "testlogs_dir")
+load("./bazel_results.axl", "bes_get", "event_label", "file_uri_to_path", "repaired", "test_result_cached", "testlog_path", "testlogs_dir")
 load("./buildkite.axl", "buildkite")
 load("./ci.axl", "detect_artifacts_browse_url", "detect_ci_host")
 load("./circleci.axl", "circleci")
@@ -866,7 +866,8 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     (`build_log_relpath`), deduped so no two actions overwrite each other.
 
     Field reads go through `bes_get`, so a schema mismatch no-ops. The label
-    and primary output are read decoded (`event_label`), as Bazel meant them.
+    (`event_label`) and primary output (`repaired`) are read decoded, as
+    Bazel meant them.
     """
     if event.kind != "action_completed" or strategy not in ("failed", "all"):
         return
@@ -883,7 +884,7 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
         return
 
     label_dir = label.lstrip("/").replace(":", "/")
-    primary_output = bazel.build_events.repaired(str(bes_get(event.id, "primary_output", "") or ""))
+    primary_output = repaired(str(bes_get(event.id, "primary_output", "") or ""))
     mnemonic = bes_get(payload, "type", "") or ""
 
     streams = [(s, bes_get(bes_get(payload, s, None), "file", None)) for s in ("stdout", "stderr")]

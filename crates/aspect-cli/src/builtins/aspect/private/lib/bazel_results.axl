@@ -42,9 +42,9 @@ Payload fields used:
   Aborted.reason, .description — detail text only; the exit code decides the verdict
   event.id.label       — target label for all event types
 
-Labels and `Aborted.description` are kept decoded (`event_label`): Bazel's
-build events spell a non-ASCII string's UTF-8 bytes each as a Latin-1
-character.
+Labels (`event_label`) and `Aborted.description` are kept decoded
+(`repaired`): Bazel's build events spell a non-ASCII string's UTF-8 bytes
+each as a Latin-1 character.
 
 stderr CONTENTS are deliberately not held on the Starlark heap: BES can inline
 action stderr via the File.contents oneof (observed 40+ MB in the wild). We read
@@ -236,13 +236,13 @@ def bes_get(obj, field, default = None):
 
 # `text` from a build event as Bazel meant it: a non-ASCII string's UTF-8
 # bytes come each as a Latin-1 character.
-_repaired = bazel.build_events.repaired
+repaired = bazel.build_events.repaired
 
 def event_label(event_id) -> str:
     """The label a build event's id names, decoded (`repaired`), else "":
     the form every label-keyed map and list here holds, as the console's
     failure records (`failure_records.axl`) do."""
-    return _repaired(str(bes_get(event_id, "label", "") or ""))
+    return repaired(str(bes_get(event_id, "label", "") or ""))
 
 # Run on every build whatever is cached (`UNCONDITIONAL_EXECUTION`): not a
 # sign that anything of the build's own ran.
@@ -947,7 +947,7 @@ def process_event(data, event, bb_root, std = None):
             # interrupt emits one of these per in-flight target, and the last
             # is as close to the abort as the first.
             data["bazel"]["abort_reason"] = abort_reason
-            data["bazel"]["abort_description"] = _repaired(str(bes_get(payload, "description", "") or ""))
+            data["bazel"]["abort_description"] = repaired(str(bes_get(payload, "description", "") or ""))
 
             data["bazel"]["skipped_targets_total"] += 1
             if len(data["bazel"]["skipped_targets"]) < MAX_BUILT_TARGETS:
@@ -2353,8 +2353,8 @@ def target_failure_rows(data):
     pattern_count}]` from `data["console_failures"]` (`target_failures`),
     leaving out a label that has a failed action (`_failed_action_labels`),
     whose own row stands for it. `key` is the label as the console names
-    it, decoded as every label here (`event_label`; the first of a failed
-    pattern entry's patterns), `label` it as the surfaces show it
+    it (or the first of a failed pattern entry's patterns), decoded as
+    every label here (`event_label`), `label` it as the surfaces show it
     (`truncate_label`, `_in_code_span`); `verb` the header text after the
     label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
     one pattern, how many more failed with it; and the BUILD line the
