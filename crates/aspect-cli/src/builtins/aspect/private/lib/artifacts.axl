@@ -131,8 +131,9 @@ def _upload_file(ctx, kind, name, path):
     if result.get("skipped"):
         return ""
     if not result["success"]:
+        shown = _uploaded_as(name, full_name, result.get("name"))
         for err in result.get("errors") or ["unknown error"]:
-            warn(ctx.std, "Artifact upload (%s) failed: %s" % (name, err))
+            warn(ctx.std, "Artifact upload (%s) failed: %s" % (shown, err))
         return ""
     url = result.get("download_url") or ""
     if not url.startswith("http"):
@@ -145,11 +146,11 @@ def _upload_file(ctx, kind, name, path):
         detail(ctx.std, "Uploaded %s (no stable URL on this CI host)." % shown)
     return url
 
-def _uploaded_as(name, full_name, artifact_ref):
-    """`name` for an upload's log line, with the artifact it went up as when
-    that is not `full_name` (a GitHub name another job holds, numbered)."""
-    if artifact_ref and artifact_ref != full_name:
-        return "%s as %s" % (name, artifact_ref)
+def _uploaded_as(name, full_name, artifact):
+    """`name` for an upload's log line, with the artifact it went up as (or
+    last asked for) when that is not `full_name`: a GitHub name, numbered."""
+    if artifact and artifact != full_name:
+        return "%s as %s" % (name, artifact)
     return name
 
 def _upload(ctx, kind, name, content):
@@ -285,7 +286,8 @@ def artifact_name(ci, task_kind, task_name, filename):
     filename`; GitHub Actions needs flat `task_kind.task_name.filename`.
     GitHub's names are unique across the workflow run, so a name another job
     or an earlier run of the task holds is numbered (`<name>-2`, ...) on
-    upload.
+    upload, starting from the plain name or from the number this process
+    last needed.
     """
     if ci == "github":
         return task_kind + "." + task_name + "." + filename
@@ -409,7 +411,7 @@ def _upload_archive(ctx, provider, group, entries, name, ext, build_archive, fin
     if not final:
         group["version"] -= 1
     for err in result["errors"]:
-        _print_upload_error(ctx, artifact, err)
+        _print_upload_error(ctx, result.get("name") or artifact, err)
     return False
 
 def _upload_group_tar(ctx, provider, group, entries, name, final = False):
@@ -952,6 +954,8 @@ def publish_group_artifacts(group, archive_kind, archive_name, file_kind, append
 testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
 testonly_upload_archive = _upload_archive
+testonly_uploaded_as = _uploaded_as
+testonly_gitlab = _gitlab
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):
     """Optional per-task debug summary, when an exporter takes it
