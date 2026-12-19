@@ -853,7 +853,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
     not_built_not_kept = collected.get("not_built_not_kept", 0) or 0
     if not_built_not_kept:
-        out.append(muted + _counts("(%d of Bazel's warnings that a target will not be built not kept)", not_built_not_kept) + reset)
+        out.append(muted + _counts("(%d of Bazel's 'will not be built' warnings not kept)", not_built_not_kept) + reset)
     last = ([summary_counts(state, tty)] if hooked_events else []) + (["Bazel's raw log: " + log_path] if log_path and log_named else [])
     if last:
         out.append(" · ".join(last))

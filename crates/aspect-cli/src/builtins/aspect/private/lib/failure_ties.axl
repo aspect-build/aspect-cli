@@ -36,11 +36,12 @@ _BAZEL = struct(
     # failed (`SkyframeErrorProcessor`); the lines it writes with it are the
     # cause it gives.
     not_built = "errors encountered while analyzing target '%s', it will not be built.",
-    # The causes Bazel gives that say only that analysis or loading failed,
-    # the errors that say why being its root causes' (`DependencyResolver`,
-    # `AspectFunction`); `analysis_of_failed` and `config_failed` too, after
-    # `Analysis of target '<label>`, whatever the label holds. The console
-    # collector's `NotBuilt::placeholder` reads them by the same rule.
+    # Causes that say only that analysis or loading failed; Bazel reports
+    # why as the root causes' own ERRORs (`DependencyResolver`,
+    # `AspectFunction`, `ConfiguredTargetFunction`). `analysis_of_failed`
+    # and `config_failed` match `Analysis of target '<label>' [(config:
+    # <id>)] failed` whatever the label holds. The console collector's
+    # `NotBuilt::placeholder` reads them by the same rule.
     placeholders = ["Analysis failed", "Loading failed", "Cannot compute config conditions"],
     analysis_of_failed = "' failed",
     config_failed = (") failed", "' (config: "),

@@ -457,7 +457,7 @@ impl NotBuilt {
     /// (`ConfiguredTargetFunction`, `AspectFunction`), whatever `<label>`
     /// holds (a target's name may have `'` and spaces in it). The failure
     /// summary's `failure_ties.axl` reads `BuildFinished`'s reason by the
-    /// same rule (`_PLACEHOLDERS`).
+    /// same rule (`_placeholder`).
     pub(crate) fn placeholder(body: &[String]) -> bool {
         let [line] = body else {
             return false;

@@ -278,7 +278,7 @@ def _test_not_built(ctx):
     # The warnings past their budget are counted at the summary's end.
     state = dict(_ended(ctx, [failed], _warning(header) + said), bazel_exit = 1)
     state["collected_errors"] = dict(state["collected_errors"], not_built_not_kept = 2)
-    _eq("not built, not kept: counted", [l for l in failures.failure_summary(state, "t-1", False) if "not kept" in l], ["(2 of Bazel's warnings that a target will not be built not kept)"])
+    _eq("not built, not kept: counted", [l for l in failures.failure_summary(state, "t-1", False) if "not kept" in l], ["(2 of Bazel's 'will not be built' warnings not kept)"])
 
     # With an error of its own, that is its reason, and the `build aborted`
     # line stays among Bazel's other errors.
