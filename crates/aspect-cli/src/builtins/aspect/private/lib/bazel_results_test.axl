@@ -2488,6 +2488,88 @@ def _test_default_preset_renders_failure_snippets_with_repros(ctx):
     _eq("the build repro is inline", "aspect build -- //pkg/broken:lib" in text, True)
     _eq("the test repro is inline", "aspect test -- //pkg/a:test" in text, True)
 
+# `full`'s render of `_make_console_failures` with no console failures,
+# up to its footer (which names the CLI version), as it was before the
+# console's failures reached the surfaces.
+_FULL_WITHOUT_CONSOLE_FAILURES = "\n".join([
+    "",
+    "",
+    "### 🎯 Bazel targets (3)",
+    "",
+    "",
+    "<details open>",
+    "<summary>💥 1 Build Failure</summary>",
+    "",
+    "❌ cc_library `//pkg/broken:lib` failed to build:",
+    "```text",
+    "pkg/broken/lib.cc:3:5: error: no member named 'compute'",
+    "```",
+    "",
+    "",
+    "",
+    "",
+    "<details><summary>2 more targets blocked by a failed dependency</summary>",
+    "",
+    "<pre>Label         | Target Type",
+    "--------------+------------",
+    "//pkg:missing |            ",
+    "//pkg:top     |            </pre>",
+    "",
+    "</details>",
+    "",
+    "</details>",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "### 🎯 Bazel targets (3)",
+    "",
+    "",
+    "<details open>",
+    "<summary>💥 1 Build Failure</summary>",
+    "",
+    "❌ cc_library `//pkg/broken:lib` failed to build:",
+    "```text",
+    "pkg/broken/lib.cc:3:5: error: no member named 'compute'",
+    "```",
+    "",
+    "",
+    "",
+    "",
+    "<details><summary>2 more targets blocked by a failed dependency</summary>",
+    "",
+    "<pre>Label         | Target Type",
+    "--------------+------------",
+    "//pkg:missing |            ",
+    "//pkg:top     |            </pre>",
+    "",
+    "</details>",
+    "",
+    "</details>",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "### 🧮 Bazel details",
+    "",
+    "<details>",
+    "<summary>📦 Build graph</summary>",
+    "",
+    "- **Targets**: 3 targets (0 configured)",
+    "- **Packages**: 0 packages loaded",
+    "",
+    "</details>",
+    "",
+    "",
+    "",
+])
+
 def _make_console_failures(ctx):
     """A build the console lists five failures of: a target whose analysis
     failed, a target pattern that failed to load, a missing source file, a
@@ -2530,7 +2612,7 @@ def _test_status_surfaces_list_the_console_failures(ctx):
         ("//nowhere/...", "//nowhere/...", "", "failed to load as a target pattern, as did 1 more"),
         ("//pkg:missing", "//pkg:missing", "genrule", "failed to build"),
     ])
-    _eq("counted in the title", invocation_state_counts(data, "failed"), "4 targets failed to build")
+    _eq("counted in the title, the pattern apart", invocation_state_counts(data, "failed"), "3 targets failed to build, 1 target pattern failed to load")
     options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
     details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
     _eq("each failure quoted, the targets' first", [(r["label"], r["snippet_verb"], r["snippet"]) for r in details["build_failures_snippets"]], [
@@ -2539,7 +2621,7 @@ def _test_status_surfaces_list_the_console_failures(ctx):
         ("//pkg:missing", "failed to build", "missing input file '//pkg:nope.txt'"),
         ("//pkg/broken:lib", "failed to build", "pkg/broken/lib.cc:3:5: error: no member named 'compute'"),
     ])
-    _eq("the bucket counts them", details["build_failures_header"], "4 Build Failures")
+    _eq("the bucket counts them, the pattern apart", details["build_failures_header"], "3 Build Failures, 1 Target Pattern Failed to Load")
     _eq("only the blocked target is blocked", [(r["label"], r["kind"], r["blocked_by"]) for r in details["derived_failures"]], [
         ("//pkg:top", "genrule", "`//pkg:rf`, `//pkg/broken:lib`"),
     ])
@@ -2555,7 +2637,7 @@ def _test_status_surfaces_list_the_console_failures(ctx):
         _eq("default lists " + repr(want), want in default, True)
     full = render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
     _eq("full quotes the target failure", "❌  `//pkg:rf` failed loading or analysis · `pkg/BUILD.bazel:2:2`:" in full, True)
-    _eq("full counts them", "💥 4 Build Failures" in full, True)
+    _eq("full counts them", "💥 3 Build Failures, 1 Target Pattern Failed to Load" in full, True)
     for want in [
         "//pkg:top | genrule     | //pkg:rf, //pkg/broken:lib</pre>",
         "<summary>⚠️ Other errors from Bazel</summary>\n\n```text\nERROR: pkg/sub/BUILD.bazel:2:1: syntax error",
@@ -2590,7 +2672,7 @@ def _test_target_failures_share_the_snippet_budget(ctx):
         "//pkg/broken:lib | cc_library  | CppCompile</pre>",
     ]:
         _eq("full lists past the budget " + repr(want), want in full, True)
-    _eq("full's table holds only the failed actions", "//pkg:missing |" in full, False)
+    _eq("full's tables hold only the failed actions", [b for b in _pre_blocks(full) if "//pkg:missing" in b or "//nowhere/..." in b], [])
     snippets = extract_failure_snippets(ctx.std, data, options, 2)
     _eq("PR comment snippets", [(s["label"], s["bucket"], s["verb"]) for s in snippets], [
         ("//pkg:rf", "build", "failed loading or analysis · `pkg/BUILD.bazel:2:2`"),
@@ -2618,16 +2700,82 @@ def _test_status_surfaces_without_console_failures(ctx):
     data["bazel"]["failed_action_labels"] = []
     _eq("with no failed action, the failed targets counted", invocation_state_counts(data, "failed"), "3 targets failed to build")
 
+def _pre_blocks(text):
+    """The text of each `<pre>` block in `text`."""
+    return [part.split("</pre>")[0] for part in text.split("<pre>")[1:]]
+
+def _render_full(ctx, details):
+    return render_details_or_fallback(ctx, template_presets.templates("full")["bazel_results"]["details"], dict(details, include_bazel_targets = True), surface = "build/test")[0]
+
+def _test_full_without_console_failures_renders_as_before(ctx):
+    """With no `data["console_failures"]`, the `full` layout renders byte
+    for byte what it rendered before the console's failures reached the
+    surfaces, up to its footer."""
+    data = _make_console_failures(ctx)
+    data["console_failures"] = None
+    options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
+    details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
+    full = _render_full(ctx, details)
+    _eq("full, console off", full[:full.index("\n---\n\n<sub>")], _FULL_WITHOUT_CONSOLE_FAILURES)
+
+def _test_failed_patterns_are_not_counted_as_targets(ctx):
+    """A target pattern that failed to load is listed with the failures
+    under its own wording and counted apart from the targets, on every
+    surface, also when it is the only failure."""
+    data = _make_console_failures(ctx)
+    data["console_failures"]["target_failures"] = [data["console_failures"]["target_failures"][1]]
+    data["console_failures"]["blocked_targets"] = []
+    data["bazel"]["failed_actions"] = []
+    data["bazel"]["failed_action_labels"] = []
+    data["bazel"]["failed_targets"] = []
+    _eq("the title", invocation_state_counts(data, "failed"), "1 target pattern failed to load")
+    options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
+    details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
+    _eq("no target failed", details["build_failures_count"], 0)
+    _eq("full's header", details["build_failures_header"], "1 Target Pattern Failed to Load")
+    full = _render_full(ctx, details)
+    _eq("full lists it", "💥 1 Target Pattern Failed to Load</summary>" in full and "`//nowhere/...` failed to load as a target pattern, as did 1 more:" in full, True)
+    default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
+    _eq("default lists it", "**`//nowhere/...`**: failed to load as a target pattern, as did 1 more" in default, True)
+
+def _test_full_escapes_its_table_cells(ctx):
+    """Every text cell of `full`'s `<pre>` tables is HTML-escaped after
+    padding, so a label, kind, mnemonic or blocker with `<`, `&` or
+    `</pre>` in it neither ends the table nor shifts its columns."""
+    bad = "</pre>&<b>"
+    data = _make_console_failures(ctx)
+    data["console_failures"]["target_failures"] = []
+    data["bazel"]["target_kinds"] = {"//pkg/broken:lib" + bad: "cc" + bad, "//pkg:top" + bad: "gen" + bad}
+    data["bazel"]["failed_actions"] = [{"label": "//pkg/broken:lib" + bad, "mnemonics": ["Cpp" + bad], "stdout_path": "", "stderr_path": ""}]
+    data["bazel"]["failed_action_labels"] = ["//pkg/broken:lib" + bad]
+    data["bazel"]["failed_targets"] = [{"label": "//pkg/broken:lib" + bad}, {"label": "//pkg:top" + bad}, {"label": "//z"}]
+    data["console_failures"]["blocked_targets"] = [
+        {"label": "//pkg:top" + bad, "blocked_by": ["//pkg/broken:lib" + bad]},
+        {"label": "//z", "blocked_by": ["//y"]},
+    ]
+    full = _render_full(ctx, build_details_data(data, {}, status = "failed"))
+    esc = "&lt;/pre&gt;&amp;&lt;b&gt;"
+    blocks = _pre_blocks(full)
+    _eq("each table closed once", (len(blocks), full.count("<pre>"), full.count("</pre>")), (4, 4, 4))
+    _eq("the failed action's row", blocks[0].split("\n")[-1], "//pkg/broken:lib%s | cc%s | Cpp%s" % (esc, esc, esc))
+    _eq("the blocked targets' rows", blocks[1].split("\n")[-2:], [
+        "//pkg:top%s | gen%s | //pkg/broken:lib%s" % (esc, esc, esc),
+        "//z" + " " * 16 + " | " + " " * 13 + " | //y" + " " * 23,
+    ])
+    for b in blocks:
+        shown = [l.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") for l in b.split("\n")]
+        _eq("columns aligned as shown", len({l.replace("-+-", " | ").find(" | "): True for l in shown}), 1)
+
 def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
     """A label with a failed action and a console target entry is one
     failed target, its action's row, on every surface."""
     data = _make_console_failures(ctx)
     data["console_failures"]["target_failures"].append({"cause": "execution", "label": "//pkg/broken:lib", "patterns": [], "location": "", "message": "it failed", "root_causes": [], "failure_code": ""})
-    _eq("counted once", invocation_state_counts(data, "failed"), "4 targets failed to build")
+    _eq("counted once", invocation_state_counts(data, "failed"), "3 targets failed to build, 1 target pattern failed to load")
     options, _ = snippet_budget_for(SURFACE_STATUS_CHECK)
     details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 10)
     _eq("listed once", [r["label"] for r in details["build_failures_snippets"]], ["//pkg:rf", "//nowhere/...", "//pkg:missing", "//pkg/broken:lib"])
-    _eq("its header counts it once", details["build_failures_header"], "4 Build Failures")
+    _eq("its header counts it once", details["build_failures_header"], "3 Build Failures, 1 Target Pattern Failed to Load")
     _eq("nothing left over", details["build_failures_overflow_note"], "")
     snippets = extract_failure_snippets(ctx.std, data, options, 10)
     _eq("one PR comment snippet", [s["label"] for s in snippets], ["//pkg:rf", "//nowhere/...", "//pkg:missing", "//pkg/broken:lib"])
@@ -2903,6 +3051,9 @@ _UNIT_TESTS = [
     _test_status_surfaces_list_the_console_failures,
     _test_target_failures_share_the_snippet_budget,
     _test_status_surfaces_without_console_failures,
+    _test_full_without_console_failures_renders_as_before,
+    _test_failed_patterns_are_not_counted_as_targets,
+    _test_full_escapes_its_table_cells,
     _test_a_target_failure_with_a_failed_action_counts_once,
     _test_target_failure_labels_are_bounded_and_safe,
     _test_other_errors_are_capped,

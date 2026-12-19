@@ -1,5 +1,5 @@
 --- Title
-2 targets failed to build
+1 target failed to build, 1 target pattern failed to load
 --- Details: default
 ### Failures
 
@@ -23,7 +23,7 @@ error loading package 'lm': cannot load '//lm:nope.bzl': no such file
 ### 🎯 Bazel targets (0)
 
 <details open>
-<summary>💥 2 Build Failures</summary>
+<summary>💥 1 Build Failure, 1 Target Pattern Failed to Load</summary>
 
 ❌  `//lm:all` failed to load as a target pattern:
 ```text

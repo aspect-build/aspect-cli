@@ -2065,8 +2065,11 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False, has_block
     log_url/xml_url); mnemonic (has_mnemonic, build failures); blocked by
     (has_blocked_by, `blocked_by_text`, blocked targets). Returns
     {rows, header, separator} where rows carry aligned_* fields per present
-    column. Columns pad to max(header, widest value); the artifacts column uses
-    *visible* anchor width (not raw HTML) so <pre> alignment survives link rendering.
+    column. Columns pad to max(header, widest value) on the text as shown; each
+    text cell is HTML-escaped after padding, since `<pre>` holds HTML (a label
+    with `</pre>` in it would end the table). The artifacts column is HTML
+    already and pads on its *visible* anchor width (not raw HTML) so <pre>
+    alignment survives link rendering.
     """
     if not entries:
         return {"rows": [], "header": "", "separator": ""}
@@ -2137,14 +2140,14 @@ def _align_for_pre(entries, has_duration = True, has_mnemonic = False, has_block
     for i in range(len(entries)):
         e = entries[i]
         row = dict(e)
-        row["aligned_label"] = _pad_right(e.get("label", "") or "", label_w)
-        row["aligned_kind"] = _pad_right(e.get("kind", "") or "", kind_w)
+        row["aligned_label"] = html_escape(_pad_right(e.get("label", "") or "", label_w))
+        row["aligned_kind"] = html_escape(_pad_right(e.get("kind", "") or "", kind_w))
         if has_duration:
-            row["aligned_duration"] = _pad_right(e.get("duration", "") or "", dur_w)
+            row["aligned_duration"] = html_escape(_pad_right(e.get("duration", "") or "", dur_w))
         if has_mnemonic:
-            row["aligned_mnemonic"] = _pad_right(e.get("mnemonic", "") or "", mnemonic_w)
+            row["aligned_mnemonic"] = html_escape(_pad_right(e.get("mnemonic", "") or "", mnemonic_w))
         if has_blocked_by:
-            row["aligned_blocked_by"] = _pad_right(e.get("blocked_by_text", "") or "", blocked_w)
+            row["aligned_blocked_by"] = html_escape(_pad_right(e.get("blocked_by_text", "") or "", blocked_w))
         if has_artifacts:
             html, vis_w = artifact_cells[i]
 
@@ -2328,7 +2331,7 @@ def _in_code_span(text):
 def target_failure_rows(data):
     """The targets the console's failure summary lists that failed with no
     failed action or test of their own, as the status surfaces show them,
-    in its order: `[{key, label, kind, verb, message}]` from
+    in its order: `[{key, label, kind, verb, message, pattern}]` from
     `data["console_failures"]` (`target_failures`), leaving out a label
     that has a failed action (`_failed_action_labels`), whose own row
     stands for it. `key` is the label as Bazel gives it (the first of a
@@ -2336,7 +2339,9 @@ def target_failure_rows(data):
     (`truncate_label`, `_in_code_span`); `verb` the header text after the
     label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
     one pattern, how many more failed with it; and the BUILD line the
-    console ties it to); `message` Bazel's text. Empty while
+    console ties it to); `message` Bazel's text; `pattern` True for a
+    target pattern that failed to load, which is not a target and is
+    counted apart (`_failed_pattern_count`). Empty while
     `data["console_failures"]` is None."""
     kinds = data["bazel"].get("target_kinds") or {}
     actions = {l: True for l in _failed_action_labels(data)}
@@ -2356,8 +2361,15 @@ def target_failure_rows(data):
             "kind": kinds.get(t["label"], ""),
             "verb": verb,
             "message": t["message"],
+            "pattern": t["cause"] == "pattern",
         })
     return rows
+
+def _failed_pattern_count(data):
+    """The target patterns that failed to load (`target_failure_rows`
+    with `pattern`): listed with the failures, counted apart from the
+    targets."""
+    return len([r for r in target_failure_rows(data) if r["pattern"]])
 
 # Lines of Bazel's other errors a status surface quotes, and their bytes.
 _OTHER_ERRORS_MAX_LINES = 30
@@ -2389,12 +2401,12 @@ def quoted_other_errors(data):
 def _failed_to_build_labels(data):
     """The targets that failed to build of their own failure, each once:
     those with a failed action and the console's target failures
-    (`target_failure_rows`, a failed target pattern among them, as the
-    console counts it); with no `data["console_failures"]`, those with a
-    failed action, else the failed targets the build events name."""
+    (`target_failure_rows`, but for a failed target pattern, which is not
+    a target); with no `data["console_failures"]`, those with a failed
+    action, else the failed targets the build events name."""
     labels = _failed_action_labels(data)
     if data.get("console_failures") != None:
-        return labels + [r["key"] for r in target_failure_rows(data)]
+        return labels + [r["key"] for r in target_failure_rows(data) if not r["pattern"]]
     return labels or [t.get("label", "") for t in data["bazel"].get("failed_targets", [])]
 
 def _compute_bucket_counts(data):
@@ -3362,6 +3374,7 @@ def invocation_state_counts(data, status):
     # though the cached tests had not passed.
     clauses = [
         (counts.get(_BUCKET_FAILED_TO_BUILD, 0), "target", "failed to build"),
+        (_failed_pattern_count(data), "target pattern", "failed to load"),
         (counts.get(_BUCKET_TEST_FAILED, 0), "test", "failed"),
         (counts.get(_BUCKET_TEST_TIMEOUT, 0), "", "timed out"),
         (counts.get(_BUCKET_TEST_FLAKY, 0), "", "flaky"),
@@ -3369,7 +3382,7 @@ def invocation_state_counts(data, status):
         (counts.get(_BUCKET_SUCCESSFUL_BUILD, 0), "target", "built"),
         (counts.get(_BUCKET_SKIPPED, 0), "", "skipped"),
     ]
-    clauses = clauses[:4] if status == "failed" else clauses[3:]
+    clauses = clauses[:5] if status == "failed" else clauses[4:]
 
     parts = []
     for (n, noun, verb) in clauses:
@@ -3778,6 +3791,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
 
     bucket_counts = _compute_bucket_counts(data)
     build_failure_count = bucket_counts.get(_BUCKET_FAILED_TO_BUILD, 0)
+    failed_pattern_count = _failed_pattern_count(data)
     failed_test_count = len(failed_by_status["failed"])
     timeout_test_count = len(failed_by_status["timeout"])
     flaky_test_count = data["bazel"].get("flaky_test_total", 0)
@@ -3986,6 +4000,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
     # shows a "waiting for data" placeholder instead of a blank section.
     _has_targets_info = (
         build_failure_count > 0 or
+        failed_pattern_count > 0 or
         failed_test_count > 0 or
         timeout_test_count > 0 or
         flaky_test_count > 0 or
@@ -4034,7 +4049,12 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         # Rows that got an inline snippet — rendered as blocks, NOT in the table.
         "build_failures_snippets": _build_failures_snippets,
         "build_failures_count": build_failure_count,
-        "build_failures_header": _bucket_header(_BUCKET_FAILED_TO_BUILD, build_failure_count),
+        # The failed target patterns are listed with the build failures and
+        # counted apart from them.
+        "build_failures_header": ", ".join(
+            ([_bucket_header(_BUCKET_FAILED_TO_BUILD, build_failure_count)] if build_failure_count or not failed_pattern_count else []) +
+            ([pluralize(failed_pattern_count, "Target Pattern") + " Failed to Load"] if failed_pattern_count else []),
+        ),
         # Raw counts, for a config whose own template interpolates them;
         # `full`'s templates read the `*overflow_note` strings instead.
         "build_failures_overflow": str(failed_actions_overflow) if failed_actions_overflow > 0 else "",
