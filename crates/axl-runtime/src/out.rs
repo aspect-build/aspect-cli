@@ -883,6 +883,18 @@ pub fn redact_line<'a>(text: &'a str, secrets: &[String], xml: bool) -> std::bor
     } else {
         bazel::bes::redact::REDACTED
     };
+    // Its line end aside, so an escape left open is not taken to hold it.
+    if let Some(body) = text.strip_suffix('\n')
+        && body.contains('\x1b')
+    {
+        return match redact_line(body, secrets, xml) {
+            Cow::Borrowed(_) => Cow::Borrowed(text),
+            Cow::Owned(mut redacted) => {
+                redacted.push('\n');
+                Cow::Owned(redacted)
+            }
+        };
+    }
     let redacted = if text.contains('\x1b') {
         redact_escaped(text, secrets, marker)
     } else {
@@ -897,13 +909,36 @@ pub fn redact_line<'a>(text: &'a str, secrets: &[String], xml: bool) -> std::bor
     }
 }
 
+/// `text`'s runs of text (`false`) and escape sequences (`true`), as
+/// [`bazel::console::ansi::segments`] reads them but at character
+/// boundaries: an escape that took the first byte of a character (`ESC`
+/// and `é`) ends before it, and the character is text. An escape is at
+/// least its ESC and a run of text ends at one or at the end, so none is
+/// empty and they tile `text`.
+fn char_segments(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let floor = |mut i: usize| {
+        while !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let mut segments = vec![];
+    let mut offset = 0;
+    for (escape, seg) in bazel::console::ansi::segments(text.as_bytes()) {
+        segments.push((floor(offset)..floor(offset + seg.len()), escape));
+        offset += seg.len();
+    }
+    segments
+}
+
 /// `text`, which holds an escape, redacted of `secrets` as shown and as
 /// written at once. A file is read as it was written: a secret within an
 /// escape (a link's target, a window's title), or one an escape swallowed
 /// the start of, is not shown but is there. Both are found in `text` as it
 /// is, and each place either finds, overlaps merged, is replaced once by
 /// `marker`, so neither changes what the other reads. An escape a secret
-/// as written begins within and runs past goes with it; a whole one only
+/// as written begins on (its ESC or introducer) or within and runs past
+/// goes with it; a whole one only
 /// the shown text spans (a colour change) is kept, unless what it then
 /// meets would spell a secret.
 fn redact_escaped<'a>(
@@ -911,26 +946,9 @@ fn redact_escaped<'a>(
     secrets: &[String],
     marker: &str,
 ) -> std::borrow::Cow<'a, str> {
-    use bazel::console::ansi;
     use std::borrow::Cow;
     use std::ops::Range;
-    // Segments at character boundaries: an escape that took the first
-    // byte of a character (`ESC` and `é`) ends before it, and the
-    // character is text.
-    let floor = |mut i: usize| {
-        while !text.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    };
-    // An escape is at least its ESC and a text segment ends at one (or
-    // the end), so none is empty and they still tile `text`.
-    let mut segments: Vec<(Range<usize>, bool)> = vec![];
-    let mut offset = 0;
-    for (escape, seg) in ansi::segments(text.as_bytes()) {
-        segments.push((floor(offset)..floor(offset + seg.len()), escape));
-        offset += seg.len();
-    }
+    let segments = char_segments(text);
     let mut visible = String::new();
     let mut at = vec![];
     for (range, escape) in &segments {
@@ -1219,7 +1237,6 @@ pub fn redact_shown<'a>(text: &'a str, secrets: &[String]) -> std::borrow::Cow<'
 /// final byte alone; a reference the cut split, and a U+FFFD a split character
 /// became, are dropped first.
 pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
-    use bazel::console::ansi;
     let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(0);
     if longest == 0 {
         return text.to_string();
@@ -1227,7 +1244,7 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
     let mut text = text.trim_end_matches('\u{FFFD}');
     if xml
         && let Some(i) = text.rfind('&')
-        && !text[i..].contains(';')
+        && !text[i..].contains([';', '\n'])
         && text.len() - i < MAX_REFERENCE
     {
         text = &text[..i];
@@ -1236,12 +1253,11 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
         .split_inclusive('\n')
         .map(|line| redact_line(line, secrets, xml))
         .collect();
-    // The tail that could hold a secret's start as shown, with where each
-    // shown byte begins in `out`. It starts past any escape it would cut,
-    // and grows until it shows enough: a reference it cut reads as text,
-    // so as much again as one takes.
-    // Its last line alone, as each line is redacted alone: an escape left
-    // open on one before would hide it.
+    // The last line's tail that could hold a secret's start as shown (each
+    // line is redacted alone, and an escape left open on one before would
+    // hide it), with where each shown byte begins in `out`. It starts past
+    // any escape it would cut, and grows until it shows enough: a
+    // reference it cut reads as text, so as much again as one takes.
     let line = out.rfind('\n').map_or(0, |i| i + 1);
     let mut window = longest * MAX_REFERENCE + 4096;
     let (from, shown, starts) = loop {
@@ -1252,9 +1268,9 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
             );
         let mut shown = String::new();
         let mut starts = vec![];
-        let mut offset = from;
-        for (escape, seg) in ansi::segments(&out.as_bytes()[from..]) {
-            if !escape && let Ok(part) = std::str::from_utf8(seg) {
+        for (seg, escape) in char_segments(&out[from..]) {
+            if !escape {
+                let part = &out[from + seg.start..from + seg.end];
                 let mut at = 0;
                 while at < part.len() {
                     let (c, len) = xml
@@ -1265,11 +1281,10 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
                             (c, c.len_utf8())
                         });
                     shown.push(c);
-                    starts.extend(std::iter::repeat_n(offset + at, c.len_utf8()));
+                    starts.extend(std::iter::repeat_n(from + seg.start + at, c.len_utf8()));
                     at += len;
                 }
             }
-            offset += seg.len();
         }
         if from == line || shown.len() >= longest + MAX_REFERENCE {
             break (from, shown, starts);
@@ -1304,18 +1319,16 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
     let mut end = out.len();
     if written > 0 {
         let begins = out.len() - written;
-        let mut at = from;
-        for (escape, seg) in ansi::segments(&out.as_bytes()[from..]) {
-            let seg_end = at + seg.len();
+        for (seg, escape) in char_segments(&out[from..]) {
+            let (at, seg_end) = (from + seg.start, from + seg.end);
             if begins < seg_end {
-                end = match (escape, escape_ended(seg)) {
+                end = match (escape, escape_ended(out[at..seg_end].as_bytes())) {
                     (true, true) if seg_end == out.len() && begins + 1 == seg_end => out.len(),
                     (true, true) => at,
                     _ => begins,
                 };
                 break;
             }
-            at = seg_end;
         }
     }
     if begun > 0 {
@@ -3457,6 +3470,8 @@ mod output_log_tests {
                 vec!["_Tok", "abcdef"],
                 "<REDACTED>\x1b[1mdef",
             ),
+            // A line end stays when an escape left open goes.
+            ("\x1b_Tok:abc\n", vec!["_Tok"], "<REDACTED>\n"),
         ] {
             let secrets: Vec<String> = secrets.into_iter().map(String::from).collect();
             assert_eq!(super::redact_line(text, &secrets, false), want, "{text:?}");
@@ -3488,6 +3503,21 @@ mod output_log_tests {
         }
         // The shown cut and the written one: the earlier.
         assert_eq!(super::redact_cut("tok s3\x1b[0m", &secret, false), "tok ");
+        // A text cut after a stray escape took a character's first byte.
+        assert_eq!(
+            super::redact_cut("x\x1b\u{e9}s\x1b[0m3", &secret, false),
+            "x\x1b\u{e9}"
+        );
+        // Ending in a line end: nothing begun.
+        assert_eq!(
+            super::redact_cut("a s3cr3tvalue\n", &secret, false),
+            "a <REDACTED>\n"
+        );
+        // A reference begun on a line before is not cut at.
+        assert_eq!(
+            super::redact_cut("x &#x73\nab", &secret, true),
+            "x &#x73\nab"
+        );
         // An escape left open on a line before does not hide the last.
         assert_eq!(
             super::redact_cut(
