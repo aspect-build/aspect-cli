@@ -766,7 +766,7 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     cross = theme.mark("failed")
     bar = "│"
     show = (" · %s %s" % (history_command, task_id)) if task_id else ""
-    state = dict(state, log_path = log_path or state.get("log_path", ""), building = False, excerpt = excerpt or state.get("excerpt"), excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, bazel_exit = bazel_exit if bazel_exit != None else state.get("bazel_exit"))
+    state = dict(state, log_path = log_path or state.get("log_path", ""), building = False, excerpt = excerpt or state.get("excerpt"), excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, analysis_roots_cache = None, bazel_exit = bazel_exit if bazel_exit != None else state.get("bazel_exit"))
     found = failure_entries(state)
     entries = [e for e in found["entries"] if counted(e)]
     halted = [e for e in found["entries"] if e.get("interrupted")]
@@ -912,7 +912,7 @@ def report_failures(state: dict) -> dict:
       whole, else its last lines but progress; else `[]` (an interrupted
       build's `■ Bazel was interrupted` line quotes nothing). None for a
       build that succeeded."""
-    state = dict(state, building = False, excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, ties_cache = None)
+    state = dict(state, building = False, excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, ties_cache = None, analysis_roots_cache = None)
     ties = _console_ties(state)
     root_causes = state.get("root_causes") or {}
     targets = []
