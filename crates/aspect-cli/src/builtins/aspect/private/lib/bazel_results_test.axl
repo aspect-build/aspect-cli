@@ -2504,7 +2504,7 @@ def _make_console_failures(ctx):
     r["bazel"]["failed_action_labels"] = ["//pkg/broken:lib"]
     r["bazel"]["failed_actions_total"] = 1
     r["bazel"]["failed_targets"] = [{"label": "//pkg/broken:lib"}, {"label": "//pkg:missing"}, {"label": "//pkg:top"}]
-    r["failures"] = {
+    r["console_failures"] = {
         "target_failures": [
             {"cause": "analysis", "label": "//pkg:rf", "patterns": [], "location": "pkg/BUILD.bazel:2:2", "message": "in r rule //pkg:rf:\nError in fail: refuses", "root_causes": ["//pkg:rf"], "failure_code": ""},
             {"cause": "pattern", "label": "", "patterns": ["//nowhere/...", "//gone:x"], "location": "", "message": "no such package 'nowhere'", "root_causes": [], "failure_code": ""},
@@ -2517,11 +2517,11 @@ def _make_console_failures(ctx):
     return r
 
 def _test_status_surfaces_list_the_console_failures(ctx):
-    """With the console's failures set (`data["failures"]`), the status
-    surfaces list each target failure first, in its order, with Bazel's
-    text and what failed it, then the failed actions with their logs; the
-    targets the failures blocked with what blocked them; Bazel's other
-    errors; and count the target failures in the title. A target the
+    """With the console's failures set (`data["console_failures"]`), the
+    status surfaces list each target failure first, in its order, with
+    Bazel's text and what failed it, then the failed actions with their
+    logs; the targets the failures blocked with what blocked them; Bazel's
+    other errors; and count the target failures in the title. A target the
     events name as failed that the console says failed of its own is not
     called blocked."""
     data = _make_console_failures(ctx)
@@ -2582,11 +2582,12 @@ def _test_target_failures_share_the_snippet_budget(ctx):
     _eq("an action's snippet has no verb of its own", [(s["label"], s["verb"]) for s in snippets][-1], ("//pkg/broken:lib", ""))
 
 def _test_status_surfaces_without_console_failures(ctx):
-    """With no `data["failures"]` (the Console feature off, or mid-build),
-    the surfaces list what the build events name: the failed actions, and
-    the failed targets with no failed action of their own as blocked."""
+    """With no `data["console_failures"]` (the Console feature off, or
+    mid-build), the surfaces list what the build events name: the failed
+    actions, and the failed targets with no failed action of their own as
+    blocked."""
     data = _make_console_failures(ctx)
-    data["failures"] = None
+    data["console_failures"] = None
     _eq("no target failure rows", target_failure_rows(data), [])
     _eq("counted by failed action", invocation_state_counts(data, "failed"), "1 target failed to build")
     details = build_details_data(data, {}, status = "failed")
@@ -2601,7 +2602,7 @@ def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
     """A label with a failed action and a console target entry is one
     failed target."""
     data = _make_console_failures(ctx)
-    data["failures"]["target_failures"].append({"cause": "execution", "label": "//pkg/broken:lib", "patterns": [], "location": "", "message": "", "root_causes": [], "failure_code": ""})
+    data["console_failures"]["target_failures"].append({"cause": "execution", "label": "//pkg/broken:lib", "patterns": [], "location": "", "message": "", "root_causes": [], "failure_code": ""})
     _eq("counted once", invocation_state_counts(data, "failed"), "4 targets failed to build")
 
 def _test_other_errors_are_capped(ctx):
@@ -2609,20 +2610,20 @@ def _test_other_errors_are_capped(ctx):
     lines but for a first line over the bytes alone, with the lines left
     out counted."""
     data = init_data()
-    data["failures"] = {"target_failures": [], "blocked_targets": [], "other_errors": ["a\nb", "c"], "bazel_failure": None}
+    data["console_failures"] = {"target_failures": [], "blocked_targets": [], "other_errors": ["a\nb", "c"], "bazel_failure": None}
     _eq("all of them", other_errors_text(data), ("ERROR: a\nb\nERROR: c", 3, 3))
-    data["failures"]["other_errors"] = ["line %d" % i for i in range(40)]
+    data["console_failures"]["other_errors"] = ["line %d" % i for i in range(40)]
     text, total, kept = other_errors_text(data)
     _eq("lines capped", (total, kept, text.split("\n")[-1]), (40, 30, "ERROR: line 29"))
-    data["failures"]["other_errors"] = ["x" * 3000, "y" * 3000]
+    data["console_failures"]["other_errors"] = ["x" * 3000, "y" * 3000]
     text, total, kept = other_errors_text(data)
     _eq("bytes capped at whole lines", (total, kept, len(text)), (2, 1, 3007))
-    data["failures"]["other_errors"] = ["z" * 9000]
+    data["console_failures"]["other_errors"] = ["z" * 9000]
     text, total, kept = other_errors_text(data)
     _eq("a first line over the bytes is cut", (total, kept, len(text)), (1, 1, 4096))
     details = build_details_data(data, {}, status = "failed")
     _eq("its note", details["other_errors_overflow_note"], "")
-    data["failures"]["other_errors"] = ["line %d" % i for i in range(40)]
+    data["console_failures"]["other_errors"] = ["line %d" % i for i in range(40)]
     details = build_details_data(data, {}, status = "failed")
     _eq("the lines left out noted", details["other_errors_overflow_note"], "_… 10 more lines not shown._")
 

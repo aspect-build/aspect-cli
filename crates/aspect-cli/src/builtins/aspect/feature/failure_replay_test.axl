@@ -20,8 +20,8 @@ must add up to Bazel's last `[n / m]` (the kinds past it only on Bazel 7
 and 8).
 For the cases in `_STATUS_CASES`, on Bazel 9 alone, the events also go
 through the status surfaces' accumulator (`process_event`) with the
-report's failures set as the task sets them (`data["failures"]`), and
-`<ver>.status.golden` holds what the surfaces say of the failures: the
+report's failures set as the task sets them (`data["console_failures"]`),
+and `<ver>.status.golden` holds what the surfaces say of the failures: the
 title's counts, the `default` and `full` details bodies' failure sections
 and the PR comment's failure snippets.
 Placeholders stand for the recording's paths: `${FIXTURE}` for the case's
@@ -133,7 +133,7 @@ def _replay(ctx: TaskContext, case: str, prefix: str) -> tuple:
     surfaces = None
     if status != None:
         status["bazel_exit_code"] = code
-        status["failures"] = report
+        status["console_failures"] = report
         surfaces = "\n".join([l.replace(files, "${OUTPUT_BASE}") for l in _status_surfaces(ctx, status, "passed" if code == 0 else "failed")]) + "\n"
 
     # One count: the summary's heading, the Failures tab's ✗ rows and the
