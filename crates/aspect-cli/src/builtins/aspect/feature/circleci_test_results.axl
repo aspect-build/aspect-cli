@@ -3,8 +3,8 @@
 Collects Bazel JUnit `test.xml` from BES `test_result` events and uploads
 them to CircleCI's runner output test-results API (Tests tab + Insights) via
 `circleci.store_test_results`, redacted of the run's secrets. Separate from
-`ArtifactUpload` so it toggles independently. Opt-in (`upload_test_results = "none"` by default); only acts
-on CircleCI.
+`ArtifactUpload` so it toggles independently. Opt-in
+(`upload_test_results = "none"` by default); only acts on CircleCI.
 """
 
 load("@aspect//bazel.axl", "BazelTrait")
@@ -52,7 +52,7 @@ def _staged_archive_sources(ctx, entries: dict, staging: str, cached_as_skipped:
     XML holding one of the run's secrets is a redacted copy under
     `staging/redacted` (`artifacts.redacted_source`), and XML that cannot be
     checked is left out, with a warning; cached XML is rewritten to skipped
-    under `staging` when `cached_as_skipped`."""
+    under `staging/skipped` when `cached_as_skipped`."""
     sources = {}
     for dest, info in entries.items():
         src, err = artifacts.redacted_source(ctx, info["src"], staging + "/redacted/" + dest, xml = True)
@@ -62,7 +62,7 @@ def _staged_archive_sources(ctx, entries: dict, staging: str, cached_as_skipped:
         if cached_as_skipped and info["cached"]:
             xml = ctx.std.fs.try_read_to_string(src)
             if xml:
-                staged = staging + "/" + dest
+                staged = staging + "/skipped/" + dest
                 ctx.std.fs.create_dir_all(staged.rsplit("/", 1)[0])
                 ctx.std.fs.write(staged, circleci.mark_testcases_skipped(xml, "cached"))
                 src = staged

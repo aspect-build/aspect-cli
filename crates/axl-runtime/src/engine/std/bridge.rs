@@ -47,8 +47,8 @@
 //! redacted whole before the cut, the feed's lines are drained with the
 //! task's secrets, so one the feed cut ends short of a secret it split
 //! ([`Feed::drain_with`]), and `feature/bridge.axl` redacts a line
-//! (`ctx.std.io.redact`) before it cuts one. At the process's end [`finish`] sends what is
-//! left of the feed (`{"t": "cli", "lines": ..., "times": ...}`, split to
+//! (`ctx.std.io.redact`) before it cuts one. At the process's end
+//! [`finish`] sends what is left of the feed (`{"t": "cli", "lines": ..., "times": ...}`, split to
 //! stay under [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
 //! "cancelled": B, "closing_line_printed": C}`.
 //!

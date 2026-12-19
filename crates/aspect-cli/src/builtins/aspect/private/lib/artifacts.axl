@@ -695,11 +695,14 @@ _REDACTED_TEST_FILES = ["test.log", "test.xml"]
 def _add_test_entry(ctx, test_entries, skipped_files, scratch_dir, label, src, dest):
     """Append the test output `src` to `test_entries` as `dest`: a
     `_REDACTED_TEST_FILES` one that holds one of the run's secrets as a
-    redacted copy at `dest` under `scratch_dir`. One that cannot be checked
-    is left out, with a warning."""
+    redacted copy under `scratch_dir`, in a folder numbered by how many
+    files it was given before, so a dest Bazel reports twice (a retried
+    build) gets a copy of its own. One that cannot be checked is left out,
+    with a warning."""
     name = dest.rsplit("/", 1)[-1]
     if name in _REDACTED_TEST_FILES:
-        checked, err = _redacted_source(ctx, src, scratch_dir + "/" + dest, xml = name.endswith(".xml"))
+        copy = "%s/%d/%s" % (scratch_dir, len(test_entries) + len(skipped_files), dest)
+        checked, err = _redacted_source(ctx, src, copy, xml = name.endswith(".xml"))
         if checked == None:
             warn(ctx.std, "Test log %s of %s is left out of the upload: it could not be checked for secrets (%s)." % (name, label, err))
             skipped_files.append({"label": label, "name": dest, "reason": "not redacted: " + err, "raw": src})
@@ -854,7 +857,7 @@ def dedup_path(path, seen):
 # Cap on action-stream bytes materialized into an uploaded build log. Bounds
 # the Starlark-heap copy: BES stderr can be inlined at 40+ MB (see
 # lib/bazel_results.axl), and even on-disk logs can be large. Overflow is
-# truncated with a trailing marker.
+# truncated, at the last whole line, with a trailing marker.
 _MAX_BUILD_LOG_BYTES = 1048576
 
 def _build_log_body(ctx, raw):
@@ -877,7 +880,10 @@ def _build_log_body(ctx, raw):
     else:
         return ""
     if len(text) > _MAX_BUILD_LOG_BYTES:
-        return text[:_MAX_BUILD_LOG_BYTES] + "\n[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
+        # Whole lines only: the cut could split a secret, which redaction
+        # would then miss.
+        kept = text[:_MAX_BUILD_LOG_BYTES]
+        return kept[:kept.rfind("\n") + 1] + "[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
     return text
 
 def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, build_entries):
@@ -1007,7 +1013,7 @@ def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_pa
 _LogChannel = record(
     # (ctx, event) -> None: append this stream's entries for a BES event.
     collect = field(typing.Callable),
-    # (ctx) -> None: reap any scratch this stream staged. No-op for most.
+    # (ctx) -> None: reap any scratch this stream staged, as the task ends.
     cleanup = field(typing.Callable),
     # Shared entry list [{src, dest, label, name}] the collect closure fills.
     entries = field(list),
@@ -1184,6 +1190,8 @@ def _artifact_upload_impl(ctx: FeatureContext):
             channel.collect(ctx, event)
             _flush(ctx, channel, final = False)
 
+    scratch_reaped = [False]
+
     def _on_build_end(ctx, exit_code):
         if not is_local:
             reason = uploader.check(ctx)
@@ -1219,9 +1227,13 @@ def _artifact_upload_impl(ctx: FeatureContext):
         _trace_summary(ctx, items, channels, skipped_files, profile["path"], execlog_path, bep_path, not is_local)
 
         # Reap channel scratch unconditionally — even when check() skipped the
-        # upload, build events may have already staged log files.
-        for channel in channels:
-            channel.cleanup(ctx)
+        # upload, build events may have already staged log files — but as the
+        # task ends: each build's end re-archives every entry the task
+        # collected, its earlier builds' staged files too.
+        if not scratch_reaped[0]:
+            scratch_reaped[0] = True
+            for channel in channels:
+                ctx.defer(channel.cleanup, ctx)
 
     bazel_trait.build_event.append(_on_build_event)
     bazel_trait.build_end.append(_on_build_end)

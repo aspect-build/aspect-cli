@@ -697,9 +697,9 @@ def _redactedcopy(ctx):
     for name in ["test.log", "outputs.zip"]:
         ctx.std.fs.write(dir + "/" + name, token)
         add_test_entry(ctx, tests, skipped, dir + "/scratch", "//t", dir + "/" + name, "t/run_1/" + name)
-    ctx.std.fs.write(dir + "/scratch/t/run_1/test.xml", "taken")
-    ctx.std.fs.write(dir + "/test.xml", "<failure message=\"" + token + "\"/>")
-    add_test_entry(ctx, tests, skipped, dir + "/scratch", "//t", dir + "/test.xml", "t/run_1/test.xml")
+    # A test.xml that cannot be read: a folder.
+    ctx.std.fs.create_dir_all(dir + "/unreadable.xml")
+    add_test_entry(ctx, tests, skipped, dir + "/scratch", "//t", dir + "/unreadable.xml", "t/run_1/test.xml")
     ctx.std.io.stderr.write("TESTS=%s\n" % ["%s:%s" % (e["dest"], read(e["src"])) for e in tests])
     ctx.std.io.stderr.write("SKIPPED=%s\n" % [f["name"] for f in skipped])
 
@@ -757,12 +757,12 @@ fn a_file_a_program_wrote_is_uploaded_redacted() {
         r#"DELIVERY=["1.stdout.redacted:1.stdout <REDACTED>", "1.stderr.redacted:1.stderr <REDACTED>", "2.log:2.log TOKEN"]"#,
         // A test's log is copied redacted; its other outputs go as written.
         r#"TESTS=["t/run_1/test.log:<REDACTED>", "t/run_1/outputs.zip:TOKEN"]"#,
-        // One whose copy cannot be made is left out, not uploaded as it is.
+        // One that cannot be read is left out, not uploaded as it is.
         r#"SKIPPED=["t/run_1/test.xml"]"#,
         "is left out of the upload",
         r#"BUILD=["compiling with <REDACTED>"]"#,
         // XML stays well formed.
-        r#"JUNIT=["<failure message=\"[REDACTED]\"/>"]"#,
+        r#"JUNIT=["<failure message=\"(REDACTED)\"/>"]"#,
         r#"SNIPPET="error: <REDACTED>""#,
     ] {
         assert!(text.contains(want), "{want}:\n{text}");

@@ -295,8 +295,9 @@ def _read_bounded(std, path, max_read_bytes):
     (never the whole file), so a multi-MB log can't spike the heap — the very
     case this feature targets. `hit_cap` is whether the file is bigger than the
     cap, by its size in bytes: the text's length counts characters, which
-    is fewer for non-ASCII text. Missing / unreadable paths degrade to
-    `("", False)` rather than failing the task.
+    is fewer for non-ASCII text. A capped read keeps whole lines only, as
+    the cut could split a secret that redaction would then miss. Missing /
+    unreadable paths degrade to `("", False)` rather than failing the task.
     """
     if not path:
         return ("", False)
@@ -304,6 +305,8 @@ def _read_bounded(std, path, max_read_bytes):
     if not text:
         return ("", False)
     hit_cap = std.fs.exists(path) and std.fs.metadata(path).size > max_read_bytes
+    if hit_cap:
+        text = text[:text.rfind("\n") + 1]
     return (text, hit_cap)
 
 def extract_snippet(std, path, options = None):

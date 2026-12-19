@@ -980,18 +980,22 @@ def _surface_phase_stderr(ctx, phase, log_path):
     noisy-but-expected); callers gate this to genuine failures, where the file
     holds Bazel's own diagnosis, and with it the output of the actions that
     failed: it uploads redacted of the run's secrets, as it shows
-    (`artifacts.redacted_source`), and not when it cannot be checked. No-op
-    if the file is absent or off-CI."""
+    (`artifacts.redacted_source`, a copy in a folder of its own under the
+    job's temp dir), and not when it cannot be checked. Echoed only, off a
+    recognized CI host; nothing at all if the file is absent."""
     if not ctx.std.fs.exists(log_path):
         return
     ctx.std.io.stderr.write(ctx.std.fs.read_to_string(log_path))
-    copy_dir = ctx.std.fs.mkdtemp(prefix = "aspect-delivery-phase-log-")
+    if not artifacts.can_upload(ctx):
+        return
+    parent = ctx.std.env.var("ASPECT_WORKFLOWS_RUNNER_JOB_TMPDIR") or ctx.std.env.temp_dir()
+    copy_dir = ctx.std.fs.mkdtemp(prefix = "aspect-delivery-phase-log-", parent = parent)
+    ctx.defer(ctx.std.fs.remove_dir_all, copy_dir)
     src, err = artifacts.redacted_source(ctx, log_path, copy_dir + "/phase.log")
     if src == None:
         warn(ctx.std, "Phase {} stderr is not uploaded: it could not be checked for secrets ({}).".format(phase, err))
-    else:
-        artifacts.upload_file(ctx, "delivery_phase{}_log".format(phase), "phase{}-stderr.log".format(phase), src)
-    ctx.std.fs.remove_dir_all(copy_dir)
+        return
+    artifacts.upload_file(ctx, "delivery_phase{}_log".format(phase), "phase{}-stderr.log".format(phase), src)
 
 def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_executor_uri, color):
     """Run phase 1 (build) + phase 2 (digest extraction); return
