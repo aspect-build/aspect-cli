@@ -504,7 +504,8 @@ def fmt_elapsed(secs):
     return "{}m{}s".format(int(secs) // 60, int(secs) % 60)
 
 def _print_header(color, dd, ci_host, commit_sha, prefix, prefix_source, build_url, expanded_flags, targets, forced_keys, mode, dry_run, track_state):
-    """Print what delivery will do; `forced_keys` is `_forced_keys`."""
+    """Print what delivery will do; `forced_keys` (`_forced_keys`) marks the
+    forced rows."""
     print(ansi.style("Delivery:", ansi.STRONG, color))
     mode_str = mode + (" (dry-run)" if dry_run else "")
     print("  {}: {}".format(ansi.style("Mode", ansi.STRONG, color), mode_str))
@@ -697,6 +698,13 @@ def _label_key(label: str) -> str:
     and the command line spell it as meant, and the gRPC log's spelling is
     matched either way."""
     return normalize_label(repaired(label))
+
+def _relative_forced(forced_targets: list) -> list:
+    """The `--force-target` labels that are not absolute (start with
+    neither `//` nor `@`): `_label_key` would read `:x` as `//:x` from any
+    directory, and the CLI has no resolver of a label against the working
+    directory to read it as Bazel does, so these are refused."""
+    return [t for t in forced_targets if not t.startswith("//") and not t.startswith("@")]
 
 def _forced_keys(forced_targets: list) -> dict:
     """`{_label_key(t): True}` for the `--force-target` labels, as typed."""
@@ -1989,6 +1997,11 @@ def _delivery_impl(ctx):
     # Refuse forced labels not in the resolved set: force-target only flips
     # change detection, it doesn't add labels, so this catches typos before
     # anything is delivered.
+    relative_forced = _relative_forced(forced_targets)
+    if relative_forced:
+        msg = "--force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS labels must be absolute: " + ", ".join(relative_forced) + ". Give each one's full label, starting with // or @ (for example //pkg:target)."
+        _emit_final(ph, exit_code = 1)
+        ctx.std.process.exit(1, msg)
     unmatched_forced = _unmatched_forced(forced_targets, targets)
     forced_keys = _forced_keys(forced_targets)
     if unmatched_forced:
@@ -2653,7 +2666,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         "force_targets": args.string_list(
             long = "force-target",
             default = [],
-            description = "Re-deliver these targets even if their skip policy finds their digest already delivered. Use as a break-glass override when a previous delivery needs to be repeated. Each label must already be in the resolved delivery set (from --query or positional args): force-target only flips the change-detection skip, it does not add labels; an unmatched label hard-fails at startup so typos are caught early. The ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS env var (whitespace-separated labels) is merged in addition to this flag, which is convenient for CI parameter fields that don't easily template into a flag.",
+            description = "Re-deliver these targets even if their skip policy finds their digest already delivered. Use as a break-glass override when a previous delivery needs to be repeated. Each label must already be in the resolved delivery set (from --query or positional args): force-target only flips the change-detection skip, it does not add labels; an unmatched label hard-fails at startup so typos are caught early. A label must be absolute (`//pkg:name` or `@repo//pkg:name`) and is matched however it is spelled: `//svc` names `//svc:svc`. The ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS env var (whitespace-separated labels) is merged in addition to this flag, which is convenient for CI parameter fields that don't easily template into a flag.",
         ),
         "mode": args.string(
             default = "selective",
@@ -2714,6 +2727,7 @@ testonly_resolve_skip_policy = _resolve_skip_policy
 testonly_resolve_skip_policies = _resolve_skip_policies
 testonly_forced_keys = _forced_keys
 testonly_unmatched_forced = _unmatched_forced
+testonly_relative_forced = _relative_forced
 testonly_default_connect = _default_connect
 testonly_skip_delivery = _skip_delivery
 testonly_record_outcome = _record_outcome
