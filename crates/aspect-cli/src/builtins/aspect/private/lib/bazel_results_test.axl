@@ -2838,9 +2838,10 @@ def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
     _eq("one PR comment snippet", [s["label"] for s in snippets], ["//pkg:rf", "//nowhere/...", "//pkg:missing", "//pkg/broken:lib"])
 
 def _test_target_failure_labels_are_bounded_and_safe(ctx):
-    """A target failure's label is cut as any label on every surface, and a
-    backtick in a pattern Bazel could not parse cannot end the code span
-    it is shown in."""
+    """A target failure's label, and the entry a dependency cycle was
+    reported under, are cut as any label on every surface, and a backtick
+    in a pattern Bazel could not parse cannot end the code span it is
+    shown in."""
     data = init_data()
     long = "//" + "a" * 200 + ":x"
     data["console_failures"] = {
@@ -2858,6 +2859,16 @@ def _test_target_failure_labels_are_bounded_and_safe(ctx):
     details = build_details_data(data, {}, status = "failed", std = ctx.std, snippet_options = options, max_snippets = 5)
     default = render_details_or_fallback(ctx, template_presets.templates("default")["bazel_results"]["details"], details, surface = "build/test")[0]
     _eq("one code span", "**`//bad'pat`**: failed to load as a target pattern" in default, True)
+
+    # The entry a dependency cycle was reported under, in a row's verb.
+    data["console_failures"]["target_failures"] = [
+        {"cause": "analysis", "label": "//c:m1", "patterns": [], "location": "", "message": "", "root_causes": ["//c:m1"], "failure_code": "", "cycle_reported_under": long},
+        {"cause": "analysis", "label": "//c:m2", "patterns": [], "location": "", "message": "", "root_causes": ["//c:m2"], "failure_code": "", "cycle_reported_under": "//c:`q"},
+    ]
+    _eq("a cycle's entry, cut and safe", [r["verb"] for r in target_failure_rows(data)], [
+        "failed loading or analysis, in the dependency cycle reported under `%s`" % truncate_label(long),
+        "failed loading or analysis, in the dependency cycle reported under `//c:'q`",
+    ])
 
 def _test_other_errors_are_capped(ctx):
     """Bazel's other errors are quoted to a line and a byte budget, whole

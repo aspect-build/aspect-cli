@@ -902,19 +902,21 @@ def report_failures(state: dict) -> dict:
       exist), `execution` (a target that failed with no failed action of
       its own for another reason) or `unknown` (a failed target no event
       says what failed, its `message` only what Bazel's console ties to
-      it).
-      `location` is the BUILD line Bazel's console gives
-      it, tied exactly (for a target or package that does not exist, the
-      BUILD line referencing it, when every line referencing it gives the
-      same one), else ""; `message` Bazel's description and the console
-      lines tied to it (`_target_text`); `root_causes` the labels Bazel
-      names as its root causes (a missing input's source file; the target
-      itself where its package has an error, or for some members of a
-      dependency cycle); `failure_code` Bazel's code for a target that
-      failed with no failed action of its own (`SOURCE_INPUT_MISSING`),
-      else ""; `cycle_reported_under`, for a target with no `message` that
-      is in a dependency cycle Bazel reported under another entry, that
-      entry's label (`_cycle_reported_under`), else "".
+      it). `location` is the BUILD line Bazel's console gives it, tied
+      exactly (for a target or package that does not exist, the BUILD line
+      referencing it, when every line referencing it gives the same one),
+      else ""; `message` Bazel's description and the console lines tied to
+      it (`_target_text`); `root_causes` the labels Bazel names as its root
+      causes (a missing input's source file; the target itself where its
+      package has an error, and for a requested member of a dependency
+      cycle in the requested configuration, while a requested member
+      reached in the cycle only through another configuration, such as an
+      exec tool's, names the requested target it was reached from);
+      `failure_code` Bazel's code for a target that failed with no failed
+      action of its own (`SOURCE_INPUT_MISSING`), else "";
+      `cycle_reported_under`, for a target with no `message` that is in a
+      dependency cycle Bazel reported under another entry, that entry's
+      label (`_cycle_reported_under`), else "".
     - `blocked_targets`: each requested target not built for others'
       failures, `{label, blocked_by}`, with every root cause Bazel names
       (`blocked_targets`).
