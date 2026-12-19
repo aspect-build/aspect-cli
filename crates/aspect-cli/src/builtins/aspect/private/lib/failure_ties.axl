@@ -35,8 +35,8 @@ _BAZEL = struct(
     subject_rule = " rule ",
     subject_toolchains = "While resolving toolchains for target ",
     # A target cycle's line (`AbstractLabelCycleReporter`): its text after
-    # the subject, then a line per key, the path to the cycle's after
-    # `cycle_path`, the cycle's own after one of `cycle_lines`.
+    # the subject, then a line per key, one on the path to the cycle after
+    # `cycle_path`, one of the cycle's own after one of `cycle_lines`.
     cycle = "cycle in dependency graph:",
     cycle_path = "    ",
     cycle_lines = (".-> ", "|   ", "`-- "),
