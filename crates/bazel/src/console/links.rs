@@ -740,6 +740,18 @@ impl Linker {
         self.link_with(record, &[])
     }
 
+    /// `shown` linked to where `target` links ([`Linker::link`]): the URL of
+    /// the one link `target` gets, when it starts `target` (an absolute
+    /// `path:line:col`, its path linked), in this linker's style, so a
+    /// shorter name of a file opens it as its whole path does; None where
+    /// `target` gets no such link.
+    pub fn link_as(&mut self, shown: &[u8], target: &[u8]) -> Option<Vec<u8>> {
+        match links_in(&self.link(target)).as_slice() {
+            [one] if one.at == 0 => Some(self.made(&one.url, shown, b"")),
+            _ => None,
+        }
+    }
+
     /// [`Linker::link`], with `known` links put back where they were: each
     /// at its byte offset among `record`'s text (its escapes not counted),
     /// whatever its text would otherwise link to, but a `file:` one,
@@ -1382,6 +1394,33 @@ mod tests {
             "\x1b]8;;edit://{}/{rel}\x1b\\{shown}\x1b]8;;\x1b\\",
             dir.display()
         )
+    }
+
+    #[test]
+    fn a_shorter_name_links_where_its_whole_path_does() {
+        let (dir, mut l) = linker();
+        let target = format!("{}/src/a.cc:3:4", dir.path().display());
+        let linked = l.link_as(b"external/r/src/a.cc:3:4", target.as_bytes());
+        assert_eq!(
+            linked.map(|b| String::from_utf8(b).unwrap()),
+            Some(format!(
+                "\x1b]8;;edit://{}/src/a.cc\x1b\\external/r/src/a.cc:3:4\x1b]8;;\x1b\\",
+                dir.path().display()
+            )),
+            "the whole text, to the whole path's URL"
+        );
+        let gone = format!("{}/src/gone.cc:3:4", dir.path().display());
+        assert_eq!(
+            l.link_as(b"src/gone.cc:3:4", gone.as_bytes()),
+            None,
+            "nothing to open"
+        );
+        l.set_format(LinkFormat::None);
+        assert_eq!(
+            l.link_as(b"src/a.cc:3:4", target.as_bytes()),
+            None,
+            "files not linked"
+        );
     }
 
     #[test]

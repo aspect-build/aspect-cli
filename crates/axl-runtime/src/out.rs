@@ -2186,6 +2186,21 @@ pub(crate) fn linked(line: &str) -> String {
     }
 }
 
+/// `text` linked where `target` links as [`linked`] links it
+/// ([`bazel::console::links::Linker::link_as`]): where the CLI's own lines
+/// link and `target` names a file to open; else `text` as it is.
+pub(crate) fn linked_as(text: &str, target: &str) -> String {
+    let made = PRINT_LINKER
+        .as_ref()
+        .and_then(|l| l.lock().ok())
+        .and_then(|mut linker| {
+            set_print_links(&mut linker);
+            linker.link_as(text.as_bytes(), target.as_bytes())
+        });
+    made.and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_else(|| text.to_string())
+}
+
 impl starlark::PrintHandler for TolerantPrintHandler {
     /// `text` on stderr, linked where [`terminal_links`] holds; its copy
     /// keeps `unlinked`'s markers, for a dump that links it again.

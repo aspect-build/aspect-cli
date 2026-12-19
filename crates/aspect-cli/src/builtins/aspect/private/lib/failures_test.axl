@@ -652,6 +652,42 @@ def _test_external_location(ctx):
     console = "".join([_error("/ob/external/ext+/a/BUILD.bazel:2:8: %s and referenced by '%s'" % (line, name)) for name in ("@@ext+//a:u1", "@@ext+//a:u2")])
     _eq("referenced from one external line", failure_ties.console_ties(_ended(ctx, events, console))["targets"]["//b:x"], {"location": "external/ext+/a/BUILD.bazel:2:8", "lines": [line]})
 
+def _test_location_links(ctx):
+    """The summary links an entry's location, shown relative, as Bazel's
+    own location for it links (`linked_as`): an external one to its file
+    under the output base, a workspace one to its file in the workspace;
+    none where two of Bazel's locations show alike, or without
+    `linked_as`."""
+    events = [
+        _event("build_started", struct(), struct(workspace_directory = "/ws")),
+        _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")),
+        _aborted("configured_label", "@@ext+//q:x", ""),
+        _aborted("configured_label", "//w:y", ""),
+    ]
+    console = _error("/ob/external/ext+/q/BUILD.bazel:1:8: @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule") + _redrawn(_error("/ws/w/BUILD.bazel:2:8: //w:y: no such attribute 'bogus' in 'genrule' rule"))
+
+    def headings(state, **kwargs):
+        return [l for l in failures.failure_summary(dict(state, bazel_exit = 1), "", False, **kwargs) if l.startswith(_FAILED_MARK)]
+
+    state = _ended(ctx, events, console)
+    fake = lambda text, target: "<%s|%s>" % (text, target)
+    _eq("each location linked as Bazel's own", headings(state, linked_as = fake), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · <external/ext+/q/BUILD.bazel:1:8|/ob/external/ext+/q/BUILD.bazel:1:8>",
+        _FAILED_MARK + " //w:y  analysis · <w/BUILD.bazel:2:8|/ws/w/BUILD.bazel:2:8>",
+    ])
+    _eq("without linked_as, as shown", headings(state), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · external/ext+/q/BUILD.bazel:1:8",
+        _FAILED_MARK + " //w:y  analysis · w/BUILD.bazel:2:8",
+    ])
+
+    # A workspace `external/` package whose location shows as an external
+    # repository's: neither is known to be the file, so neither links.
+    twin = console.replace("/ws/w/BUILD.bazel:2:8", "/ws/external/ext+/q/BUILD.bazel:1:8")
+    _eq("two files shown alike: no link", headings(_ended(ctx, events, twin), linked_as = fake), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · external/ext+/q/BUILD.bazel:1:8",
+        _FAILED_MARK + " //w:y  analysis · external/ext+/q/BUILD.bazel:1:8",
+    ])
+
 def _test_history_command(ctx):
     """A run's pointers name `open` (the TUI's run view) where the TUI could
     open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
@@ -695,6 +731,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_interrupted(ctx)
     _test_no_events(ctx)
     _test_external_location(ctx)
+    _test_location_links(ctx)
     _test_history_command(ctx)
     _test_christmas_marks(ctx)
     print("failures_test.axl: OK")
