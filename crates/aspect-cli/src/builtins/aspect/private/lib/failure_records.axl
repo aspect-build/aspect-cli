@@ -2,7 +2,7 @@
 counts, every failed action, test and target with its logs, and the root
 causes that block other targets."""
 
-load("./bazel_results.axl", "bes_get", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root")
+load("./bazel_results.axl", "bes_get", "event_label", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root")
 load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
 
@@ -39,9 +39,7 @@ def progress_counts(status: str) -> tuple | None:
 # bytes come each as a Latin-1 character.
 _repaired = bazel.build_events.repaired
 
-def _label_of(event_id) -> str:
-    """The label a build event's id names, decoded (`repaired`)."""
-    return _repaired(str(bes_get(event_id, "label", "") or ""))
+_label_of = event_label
 
 def _config_id(event_id) -> str:
     """The id of the configuration a build event's id names, else ""."""

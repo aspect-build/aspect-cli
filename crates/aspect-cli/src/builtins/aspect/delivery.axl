@@ -302,7 +302,7 @@ load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "event_label", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
 load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
@@ -1227,7 +1227,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
             mnemonic = bes_get(event.payload, "type", "") or ""
             if mnemonic == _DELIVERY_HASH_MNEMONIC:
                 continue
-            label = normalize_label(bes_get(event.id, "label", "") or "")
+            label = normalize_label(event_label(event.id))
             if not label or label in seen_uncacheable:
                 continue
             seen_uncacheable[label] = True
