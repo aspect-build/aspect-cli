@@ -925,6 +925,14 @@ def _workspace(state: dict) -> str:
     started = (state.get("inv") or {}).get("build_started")
     return str(bes_get(started, "workspace_directory", "") or state.get("root") or "")
 
+def _output_base(state: dict) -> str:
+    """Bazel's output base: the exec root `workspace_config` names
+    (`exec_root`, `<output_base>/execroot/<workspace name>`) without its
+    last two parts, else "" (no such event yet, or an exec root not laid
+    out so)."""
+    base, _, name = state.get("exec_root", "").rpartition("/execroot/")
+    return base if base and name and "/" not in name else ""
+
 def _referrers(state: dict) -> dict:
     """Each root cause Bazel names (`root_causes`) with the targets that
     name it, in their order."""
@@ -1006,6 +1014,7 @@ failure_records = namespace(
     note_spawn_time = note_spawn_time,
     SLOWEST_KEPT = SLOWEST_KEPT,
     testonly_output_of = output_of,
+    output_base = _output_base,
     own_labels = _own_labels,
     plain_text = _plain_text,
     progress_counts = progress_counts,

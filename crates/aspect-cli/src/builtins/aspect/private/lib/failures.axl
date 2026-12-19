@@ -855,7 +855,8 @@ def report_failures(state: dict) -> dict:
       `location` is the BUILD line Bazel's console gives
       it, tied exactly (for a target or package that does not exist, the
       BUILD line referencing it, when every line referencing it gives the
-      same one), else ""; `message` Bazel's description and the console
+      same one), relative to the workspace or, in an external repository,
+      to the exec root (`external/<repo>/...`), else ""; `message` Bazel's description and the console
       lines tied to it (`_target_text`); `root_causes` the labels Bazel
       names as its root causes (a missing input's source file; the target
       itself where its package has an error); `failure_code` Bazel's code

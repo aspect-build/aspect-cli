@@ -10,6 +10,7 @@ _blocked_targets = failure_records.blocked_targets
 _build_outcome = failure_records.build_outcome
 _own_labels = failure_records.own_labels
 _referrers = failure_records.referrers
+_output_base = failure_records.output_base
 _workspace = failure_records.workspace
 _log_paths = failure_records.log_paths
 _repaired = bazel.build_events.repaired
@@ -54,11 +55,11 @@ def _bazel_headers(state: dict, blocks: list, bounds: list, text: str) -> list:
     wrote over and a `--show_timestamps` prefix left out). Each is
     `{start, end, plain, location, message, boilerplate, body}`: where its
     line starts and ends in `text` (`bounds`, each block's), what it says
-    after `ERROR: `, its location made relative to the workspace
-    (`pkg/BUILD.bazel:3:8`), what it says after that, and the lines Bazel
-    wrote with it. Where Bazel coloured its own, an uncoloured one is a
-    tool's and left out."""
+    after `ERROR: `, its location (`_relative_location`), what it says
+    after that, and the lines Bazel wrote with it. Where Bazel coloured
+    its own, an uncoloured one is a tool's and left out."""
     workspace = _workspace(state)
+    output_base = _output_base(state)
     found = []
     for b, (start, stop, _) in zip(blocks, bounds):
         if b.get("message") == None:
@@ -69,7 +70,7 @@ def _bazel_headers(state: dict, blocks: list, bounds: list, text: str) -> list:
             "start": start,
             "end": end if end >= 0 else stop,
             "plain": place + ": " + b["message"] if place else b["message"],
-            "location": place[len(workspace) + 1:] if workspace and place.startswith(workspace + "/") else place,
+            "location": _relative_location(place, workspace, output_base),
             "message": b["message"],
             "coloured": b["coloured"],
             "boilerplate": b["boilerplate"],
@@ -78,6 +79,18 @@ def _bazel_headers(state: dict, blocks: list, bounds: list, text: str) -> list:
     if [h for h in found if h["coloured"]]:
         found = [h for h in found if h["coloured"]]
     return found
+
+def _relative_location(place: str, workspace: str, output_base: str) -> str:
+    """`place`, the location an `ERROR:` line gives, without this machine's
+    directories: in an external repository (under `output_base`'s
+    `external/`), from the exec root, as Bazel names such a file
+    (`external/<repo>/pkg/BUILD.bazel:3:8`); in `workspace`, from it
+    (`pkg/BUILD.bazel:3:8`); else as Bazel wrote it."""
+    if output_base and place.startswith(output_base + "/external/"):
+        return place[len(output_base) + 1:]
+    if workspace and place.startswith(workspace + "/"):
+        return place[len(workspace) + 1:]
+    return place
 
 def _relay_pieces(state: dict, rec: dict, stdout: bool, plain: bool, room: int) -> list | None:
     """An action's output as Bazel relays it to the console, from its logs

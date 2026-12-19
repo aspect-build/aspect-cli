@@ -620,6 +620,38 @@ def _test_no_events(ctx):
     got = failures.failure_summary(ended([started], "/elsewhere"), "t-1", False, log_path = "/log", bazel_exit = 1)
     _eq("events: their workspace, the counts", got[-2:], ["ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'", "0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /log"])
 
+def _test_external_location(ctx):
+    """A location in an external repository's BUILD file is relative to
+    the exec root, as Bazel names such a file, where the exec root
+    `workspace_config` names gives the output base exactly; a workspace
+    one relative to the workspace; any other as Bazel wrote it. Lines
+    giving one location still tie as one."""
+    started = _event("build_started", struct(), struct(workspace_directory = "/ws"))
+
+    def located(exec_root, place):
+        events = [started] + ([_event("workspace_config", struct(), struct(local_exec_root = exec_root))] if exec_root != None else [])
+        state = dict(_ended(ctx, events + [_aborted("configured_label", "@@ext+//q:x", "")], _error(place + ": @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule")), bazel_exit = 1)
+        return (failure_ties.console_ties(state)["targets"]["@@ext+//q:x"]["location"], failures.report_failures(state)["target_failures"][0]["location"])
+
+    for exec_root, place, want in [
+        ("/ob/execroot/_main", "/ob/external/ext+/q/BUILD.bazel:1:8", "external/ext+/q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/ws/q/BUILD.bazel:1:8", "q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/ob/externals/q/BUILD.bazel:1:8", "/ob/externals/q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/other/external/ext+/q/BUILD.bazel:1:8", "/other/external/ext+/q/BUILD.bazel:1:8"),
+        (None, "/ob/external/ext+/q/BUILD.bazel:1:8", "/ob/external/ext+/q/BUILD.bazel:1:8"),
+        ("/ob/elsewhere/_main", "/ob/external/ext+/q/BUILD.bazel:1:8", "/ob/external/ext+/q/BUILD.bazel:1:8"),
+        ("/ws/.ob/execroot/_main", "/ws/.ob/external/ext+/q/BUILD.bazel:1:8", "external/ext+/q/BUILD.bazel:1:8"),
+    ]:
+        _eq("exec root %r, %s" % (exec_root, place), located(exec_root, place), (want, want))
+
+    # A root cause two targets reference from one external BUILD line.
+    line = "no such target '//b:x': target 'x' not declared in package 'b'"
+    events = [started, _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")), _event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True)]
+    for name in ("@@ext+//a:u1", "@@ext+//a:u2"):
+        events.append(_event("target_completed", struct(label = name, configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]))
+    console = "".join([_error("/ob/external/ext+/a/BUILD.bazel:2:8: %s and referenced by '%s'" % (line, name)) for name in ("@@ext+//a:u1", "@@ext+//a:u2")])
+    _eq("referenced from one external line", failure_ties.console_ties(_ended(ctx, events, console))["targets"]["//b:x"], {"location": "external/ext+/a/BUILD.bazel:2:8", "lines": [line]})
+
 def _test_history_command(ctx):
     """A run's pointers name `open` (the TUI's run view) where the TUI could
     open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
@@ -662,6 +694,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_last_words(ctx)
     _test_interrupted(ctx)
     _test_no_events(ctx)
+    _test_external_location(ctx)
     _test_history_command(ctx)
     _test_christmas_marks(ctx)
     print("failures_test.axl: OK")
