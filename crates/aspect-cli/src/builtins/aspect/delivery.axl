@@ -302,7 +302,7 @@ load("@std//time.axl", "sleep_iter", "time")
 load("./private/lib/ansi.axl", "ansi")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
-load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "event_label", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
+load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
 load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
@@ -688,12 +688,21 @@ def _resolve_skip_policy(delivery_trait, label: str, tags: list) -> str:
         fail("DeliveryTrait.skip_policy must return one of {} or None, got {!r} for {}".format(SKIP_POLICIES, chosen, label))
     return chosen
 
+def _label_key(label: str) -> str:
+    """The key delivery matches a target by, whichever source names it:
+    `label` normalized (`normalize_label`) and decoded
+    (`bazel.build_events.repaired`). Build events, the gRPC log and a Bazel
+    7 query spell a non-ASCII label's UTF-8 bytes each as a Latin-1
+    character, and other sources spell it as meant."""
+    return normalize_label(bazel.build_events.repaired(label))
+
 def _resolve_skip_policies(delivery_trait, targets: list, target_tags: dict) -> dict:
     """`{label: skip policy}` for `targets`, from the tags phase 1's
-    `target_configured` events carried (`target_tags`)."""
-    tags_by_label = {normalize_label(k): v for k, v in target_tags.items()}
+    `target_configured` events carried (`target_tags`), matched by
+    `_label_key`."""
+    tags_by_label = {_label_key(k): v for k, v in target_tags.items()}
     return {
-        label: _resolve_skip_policy(delivery_trait, label, tags_by_label.get(normalize_label(label), []))
+        label: _resolve_skip_policy(delivery_trait, label, tags_by_label.get(_label_key(label), []))
         for label in targets
     }
 
@@ -863,7 +872,7 @@ UncacheableAction = record(
 
 def collect_blocking_culprits(uncacheable_actions: list, non_hermetic_misses: dict, targets: list) -> dict:
     """Shared uncacheable actions that blocked change-detection hashing, keyed
-    by normalized label → list of action/mnemonic hints.
+    by `_label_key` → list of action/mnemonic hints.
 
     Combines the BES-reported uncacheable actions (ground truth) with any
     gRPC-log non-cacheable producers that are not themselves deliverables —
@@ -871,16 +880,16 @@ def collect_blocking_culprits(uncacheable_actions: list, non_hermetic_misses: di
     matches deliverable labels, so a shared dependency poisoning many
     deliverables would go unnamed. A deliverable's own miss is left out here
     (its per-row message already carries it). Exported for unit testing."""
-    deliverables = {normalize_label(t): True for t in targets}
+    deliverables = {_label_key(t): True for t in targets}
     culprits = {}
     for a in uncacheable_actions:
-        hints = culprits.setdefault(normalize_label(a.label), [])
+        hints = culprits.setdefault(_label_key(a.label), [])
         if a.action and a.action not in hints:
             hints.append(a.action)
     for producer, mnemonics in non_hermetic_misses.items():
-        if producer in deliverables:
+        if _label_key(producer) in deliverables:
             continue
-        hints = culprits.setdefault(producer, [])
+        hints = culprits.setdefault(_label_key(producer), [])
         for m in mnemonics:
             if m not in hints:
                 hints.append(m)
@@ -922,7 +931,7 @@ def should_upload_grpc_log(setting: str, unresolved: int) -> bool:
 def count_unexplained_unresolved(targets: list, output_shas: dict, non_hermetic_misses: dict) -> int:
     """Count delivery targets whose digest is missing for an unexplained reason.
 
-    Unresolved = no entry in `output_shas`; explained = its normalized label is
+    Unresolved = no entry in `output_shas`; explained = its `_label_key` is
     in `non_hermetic_misses` (the post-opt-out set driving the WARN rows).
     Targets with no such entry (own DeliveryHash lookup non-OK, or only a
     declared opt-out) get the generic message and count as unexplained.
@@ -930,7 +939,7 @@ def count_unexplained_unresolved(targets: list, output_shas: dict, non_hermetic_
     return len([
         label
         for label in targets
-        if label not in output_shas and normalize_label(label) not in non_hermetic_misses
+        if label not in output_shas and _label_key(label) not in non_hermetic_misses
     ])
 
 def should_surface_phase2_stderr(unexplained_unresolved: int, getactionresult_count: int) -> bool:
@@ -1227,7 +1236,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
             mnemonic = bes_get(event.payload, "type", "") or ""
             if mnemonic == _DELIVERY_HASH_MNEMONIC:
                 continue
-            label = normalize_label(event_label(event.id))
+            label = _label_key(bes_get(event.id, "label", "") or "")
             if not label or label in seen_uncacheable:
                 continue
             seen_uncacheable[label] = True
@@ -1247,9 +1256,9 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
     if dummy:
         stop_dummy_executor(dummy)
 
-    # Normalize targets to match the gRPC log's labels, which may use
-    # canonical (`@@module+//`) or apparent (`@module//`) repository names.
-    normalized_targets = {normalize_label(t): t for t in targets}
+    # Key targets to match the gRPC log's labels, which may use canonical
+    # (`@@module+//`) or apparent (`@module//`) repository names.
+    normalized_targets = {_label_key(t): t for t in targets}
 
     # output_shas: DeliveryHash digest per target (hit or miss).
     # misses_by_producer: non-OK entries for any other mnemonic, keyed by the
@@ -1272,7 +1281,7 @@ def _get_output_shas(bazel_trait, ph, build_events, targets, rc, user_remote_exe
             continue
         getactionresult_count += 1
         debug(ctx.std, str(entry))
-        entry_label = normalize_label(entry.metadata.target_id)
+        entry_label = _label_key(entry.metadata.target_id)
         mnemonic = entry.metadata.action_mnemonic
         if mnemonic == _DELIVERY_HASH_MNEMONIC:
             if entry_label in normalized_targets:
@@ -2149,7 +2158,7 @@ def _delivery_impl(ctx):
             #    by default; --warn-unresolved-digest downgrades to a warning.
             #  - No uncacheable action at all — it just isn't in the gRPC log
             #    (alias / transitioned / filtered). Keep the historical warning.
-            mnemonics = non_hermetic_misses.get(normalize_label(label), [])
+            mnemonics = non_hermetic_misses.get(_label_key(label), [])
             blocked = bool(blocking_culprits)
             if mnemonics:
                 reason = "uncacheable action(s) on this target ({})".format(", ".join(mnemonics))

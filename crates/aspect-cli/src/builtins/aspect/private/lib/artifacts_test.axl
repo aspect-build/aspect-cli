@@ -204,7 +204,7 @@ def _test_build_action_logs_by_strategy(ctx):
 def _test_logs_name_decoded_labels(ctx):
     """A build action's and a test's logs are filed and keyed under the label
     (and an action's under its output) as Bazel meant it, where its events
-    spell it each UTF-8 byte a Latin-1 character (`//p:caf\u00c3\u00a9` for
+    spell each UTF-8 byte as a Latin-1 character (`//p:caf\u00c3\u00a9` for
     `//p:café`), so the surfaces find a test's log links by the label they
     show."""
     scratch = ctx.std.fs.mkdtemp()
