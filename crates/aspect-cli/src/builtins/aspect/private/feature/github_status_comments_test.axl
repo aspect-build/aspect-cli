@@ -1321,40 +1321,88 @@ def _check_bazel_quotes_state_block(ctx):
     _eq("parsed: shown keys", parsed["shown_snippets"], [key])
 
 def _check_bazel_quotes_size_limit(ctx):
-    """Past the SCM's limit on a comment, the quotes' text leaves the state
-    block first, keeping their keys, and leaves the comment only if it is
-    still past it, with a note naming the SCM's limit."""
+    """Past the SCM's limit on a comment, the state block keeps the text of
+    the shown quotes only, so the next writer shows the same ones; the
+    quotes leave the comment only if that brings it within the limit, with
+    a note naming the SCM's limit."""
 
     # 30 distinct quotes of ~2,000 characters: past GitHub's limit in the
-    # state block alone, within it once the block keeps only their keys.
+    # state block alone, within it once the block keeps only the 4 shown.
     entries = [
         _quoted_entry("t%d" % i, other_errors = [("%d " % i) + "x" * 1990], last_lines = [("%d " % i) + "y" * 1990], workflow_run_id = "100")
         for i in range(15)
     ]
-    keys = [quote_key(q["title"], q["text"]) for e in entries for q in e["bazel_quotes"]]
-    body = _render_quotes(ctx, entries, state = _quotes_state(entries, keys[:4]))
+    rows, shown, overflow = select_bazel_quotes(entries, [])
+    texts = [r["text"] for r in rows]
+    body = _render_quotes(ctx, entries, state = _quotes_state(entries, shown), quote_rows = rows, quote_overflow = overflow)
     _eq("state block over: within the limit", len(body) <= 65536, True)
-    _eq("state block over: the rows stay", body.count("Other errors from Bazel:"), 4)
+    _eq("state block over: the rows stay", [("```text\n" + t + "\n```") in body for t in texts], [True] * 4)
     parsed = parse_state(body)
-    _eq("state block over: no text in it", [e for e in parsed["entries"] if "bazel_quotes" in e], [])
-    _eq("state block over: shown keys kept", parsed["shown_snippets"], keys[:4])
+    _eq("state block over: only the shown quotes' text kept", sorted([q["text"] for e in parsed["entries"] for q in e.get("bazel_quotes", [])]), sorted(texts))
+    _eq("state block over: shown keys kept", parsed["shown_snippets"], shown)
     _eq("state block over: entries kept", len(parsed["entries"]), 15)
 
-    # A comment past the limit without its state block: the rows go too.
-    big = _entry_with_snippets("t0", [_snip("//pkg:big", "build", "z" * 70000)])
-    entries = [_quoted_entry("t0", other_errors = [_SYNTAX_ERROR], workflow_run_id = "100")]
-    prepared = prepare_for_render(entries)
-    snip_rows, _, _ = select_snippets([big], [])
+    # A sibling writing next from that block shows the same quotes.
+    sibling = _quoted_entry("sibling", job = "sibling", workflow_run_id = "100")
+    merged = merge_comment_only_state(parsed, "abc", "100", "ci", [sibling])
+    merged["shown_snippets"] = parsed["shown_snippets"]
+    rows2, _, overflow2 = select_bazel_quotes(prepare_for_render(merged["entries"]), merged["shown_snippets"])
+    body = _render_quotes(ctx, merged["entries"], state = merged, quote_rows = rows2, quote_overflow = overflow2)
+    _eq("next writer: the same quotes shown", [("```text\n" + t + "\n```") in body for t in texts], [True] * 4)
 
-    def _render(scm):
+    # A comment past the limit with its quotes, within it without them: they
+    # go, with a note naming the SCM's limit.
+    entries = [
+        _quoted_entry("t%d" % i, other_errors = [("%d " % i) + "x" * 1990], last_lines = [("%d " % i) + "y" * 1990], workflow_run_id = "100")
+        for i in range(2)
+    ]
+    prepared = prepare_for_render(entries)
+
+    def _render(scm, snippet_chars):
+        snip_rows, _, _ = select_snippets([_entry_with_snippets("t0", [_snip("//pkg:big", "build", "z" * snippet_chars)])], [])
         return render_body(ctx, MARKER_FMT % 1, prepared, "", DEFAULT_BODY_TEMPLATE, DEFAULT_STATUS_BADGES, bucket_entries(prepared), state = _quotes_state(entries), snippet_rows = snip_rows, scm = scm)
 
-    body = _render("github")
+    body = _render("github", 58000)
+    _eq("comment over: within the limit", len(body) <= 65536, True)
     _eq("comment over: noted with GitHub's limit", "_Quotes from Bazel left out: they would take this comment past GitHub's 65,536-character limit._" in body, True)
     _eq("comment over: none quoted", "Other errors from Bazel:" in body, False)
-    _eq("comment over: keys kept", parse_state(body)["entries"][0].get("bazel_quotes"), None)
-    body = _render("gitlab")
+    _eq("comment over: no quote's text in the block", [e for e in parse_state(body)["entries"] if "bazel_quotes" in e], [])
+    body = _render("gitlab", 58000)
     _eq("a GitLab note: within its limit, quoted", "Other errors from Bazel:" in body and "left out" not in body, True)
+
+    # Past the limit without them too: leaving them out would not help, so
+    # they stay and no note blames them.
+    body = _render("github", 70000)
+    _eq("over without them: still quoted", body.count("Other errors from Bazel:"), 2)
+    _eq("over without them: no note", "left out" in body, False)
+
+def _check_bazel_quotes_failed_tasks_only(ctx):
+    """A passing build's console may quote Bazel's unclaimed `ERROR:`
+    lines too; the comment shows and keeps a failed or aborted task's
+    only."""
+    passed = _quoted_entry("build", other_errors = [_SYNTAX_ERROR], workflow_run_id = "100")
+    passed["status"] = "passed"
+    body = _render_quotes(ctx, [passed], state = _quotes_state([passed]))
+    _eq("passed: no section", "## Build Failures" in body or "Other errors from Bazel" in body, False)
+    _eq("passed: none in the block", "bazel_quotes" in parse_state(body)["entries"][0], False)
+    aborted = dict(passed, status = "aborted")
+    _eq("aborted: quoted", len(select_bazel_quotes([aborted], [])[0]), 1)
+
+def _check_quote_keys(ctx):
+    """Quotes showing the same lines of different totals stay apart, and a
+    hand-edited block with a malformed quote parses without it."""
+    _eq("the note is in the key", quote_key("t", "x", "_… 1 more line not shown._") != quote_key("t", "x", "_… 2 more lines not shown._"), True)
+    a = _quoted_entry("a", other_errors = ["line %d" % i for i in range(31)])
+    b = _quoted_entry("b", other_errors = ["line %d" % i for i in range(32)])
+    _eq("different totals: two rows", len(select_bazel_quotes([a, b], [])[0]), 2)
+
+    block = serialize_state({
+        "head_sha": "abc",
+        "workflow_runs": [],
+        "entries": [{"job": "j", "kind": "build", "name": "n", "status": "failed", "bazel_quotes": ["k", "bazel_quote:missing"]}],
+        "quotes": {"k": {"kind": "other_errors", "title": 1, "text": "x"}},
+    })
+    _eq("malformed quote: left out", "bazel_quotes" in parse_state(block)["entries"][0], False)
 
 def _check_parse_state_takes_the_last_block(ctx):
     """Bazel's text a PR controls can spell a state block in a quote above
@@ -2702,6 +2750,8 @@ def _test_impl(ctx):
     _check_bazel_quotes_across_runs(ctx)
     _check_bazel_quotes_state_block(ctx)
     _check_bazel_quotes_size_limit(ctx)
+    _check_bazel_quotes_failed_tasks_only(ctx)
+    _check_quote_keys(ctx)
     _check_parse_state_takes_the_last_block(ctx)
     _check_select_sticky()
     _check_by_task_overflow()
