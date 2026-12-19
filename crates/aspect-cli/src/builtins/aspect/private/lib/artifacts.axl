@@ -357,10 +357,11 @@ def _print_upload_error(ctx, what, err):
     Emitted inline at each failure, not summarized at build end — a tail
     summary can be truncated/unreached when the build is failing.
     """
-    warn(ctx.std, _upload_error_line(what, err))
+    warn(ctx.std, _failure_line(what, err))
 
-def _upload_error_line(what, err):
-    """`_print_upload_error`'s line."""
+def _failure_line(what, err):
+    """The warning line for a failed upload of `what` (an artifact name or a
+    per-file dest): `Artifact upload failed for <what>: <err>`."""
     return "Artifact upload failed for %s: %s" % (what, err)
 
 def _build_mtree(entries):
@@ -427,7 +428,7 @@ def _archive_failure_lines(result, artifact):
     """The warning lines for a failed `_upload_archive` upload of `artifact`
     (`<name><suffix>`): one per error, naming the artifact the provider
     failed on when it says (a GitHub name, numbered)."""
-    return [_upload_error_line(result.get("name") or artifact, err) for err in result["errors"]]
+    return [_failure_line(result.get("name") or artifact, err) for err in result["errors"]]
 
 def _upload_group_tar(ctx, provider, group, entries, name, final = False):
     """Tar.gz strategy — GitLab. Single archive per upload, rolling-replace."""

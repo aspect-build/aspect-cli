@@ -2646,7 +2646,8 @@ def _upload_artifact(ctx, path, name, expires_at = "", name_suffix = "", io = _A
     Returns {success, artifact_ref (the name used; for rolling
     DeleteArtifact), download_url (or "" when id/env unavailable), errors,
     name (on a failure, the artifact the upload failed on: the name it
-    created, else the one it last asked for, else `<name><name_suffix>`)}.
+    created, else the name CreateArtifact failed on, else (before
+    CreateArtifact, or when every name is taken) `<name><name_suffix>`)}.
     """
 
     def failed(error, artifact):

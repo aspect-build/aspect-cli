@@ -530,10 +530,12 @@ def _recording(upload, results):
     return record
 
 def _test_upload_failure_lines(ctx):
-    """The warning a failed upload prints, from real uploads through the
-    archive strategy and `_upload_artifact`: it names a numbered GitHub
-    artifact, says the same thing each time every name is taken, and names a
-    GitLab snapshot as on main."""
+    """The warning lines for failed uploads, built by the same builders the
+    upload code calls, from the results of real uploads through the archive
+    strategy and `_upload_artifact` (what `warn` prints is not captured: it
+    goes through `print()`). They name a numbered GitHub artifact, say the
+    same thing each time every name is taken, and name a GitLab snapshot as
+    on main."""
     root = ctx.std.fs.mkdtemp(prefix = "aspect-artifacts-test-", parent = ctx.std.env.temp_dir())
     path = root + "/profile.zip"
     ctx.std.fs.write(path, "zip")
@@ -555,6 +557,15 @@ def _test_upload_failure_lines(ctx):
         result = testonly_upload_artifact(ctx, path, "t.t.profile.gz", io = io)
         _eq("github file: line", testonly_file_failure_lines("profile.gz", "t.t.profile.gz", result), [
             "Artifact upload (profile.gz as t.t.profile.gz-2) failed: blob upload: HTTP 503",
+        ])
+
+        # A failure other than a taken name, on a numbered name.
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, _, _, _ = _fake_artifact_io(["t.t.x"], create_failure = (500, None))
+        result = testonly_upload_artifact(ctx, path, "t.t.x", io = io)
+        _eq("github create fails: name", result["name"], "t.t.x-2")
+        _eq("github create fails: line", testonly_file_failure_lines("x", "t.t.x", result), [
+            "Artifact upload (x as t.t.x-2) failed: HTTP 500",
         ])
 
         ctx.std.env.remove_var(testonly_artifact_number_var)
