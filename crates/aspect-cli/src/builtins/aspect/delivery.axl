@@ -2503,7 +2503,7 @@ Delivery state is kept in the runner's deliveryd on an Aspect Workflows runner, 
         ),
         "commit_sha": args.string(
             default = "",
-            description = "Git commit SHA being delivered, recorded with each delivery (deliveryd v1 also keys its state by it). Auto-detected from CI env vars (GITHUB_SHA / BUILDKITE_COMMIT / CIRCLE_SHA1 / CI_COMMIT_SHA, with PR-head resolution for GitHub Actions pull_request events) when unset or empty; pass a non-empty value to override.",
+            description = "Git commit SHA being delivered, recorded with each delivery (deliveryd v1 also keys its state by it). Auto-detected from CI env vars (GITHUB_SHA / BUILDKITE_COMMIT / CIRCLE_SHA1 / CI_COMMIT_SHA, with PR-head resolution for GitHub Actions pull_request events and Buildkite merge-ref builds) when unset or empty; pass a non-empty value to override.",
         ),
         "build_url": args.string(
             default = "",

@@ -8,6 +8,7 @@ Covers:
     falls back to local `git diff`).
   - `detect_synthesized_merge_sha` — `GITHUB_SHA` on `pull_request`, `""`
     elsewhere (notably `pull_request_target`, where it's the base tip).
+  - `detect_commit_sha` on GitHub Actions and on Buildkite merge-ref builds.
   - `head_is_synthesized_merge` — the per-source gate that decides
     whether HEAD's first parent is a safe diff base, including the
     PR-head-checkout, base-advance-race, `pull_request_target`-base-merge,
@@ -625,6 +626,47 @@ def _test_impl(ctx):
         push_vars,
         push_files,
         "3333333333333333333333333333333333333333",
+    )
+
+    # Buildkite merge-ref build: BUILDKITE_COMMIT is GitHub's merge, which
+    # the PR's checks don't show, so the PR head is reported instead.
+    bk_merge_ref = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": "4444444444444444444444444444444444444444",
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": "5555555555555555555555555555555555555555",
+    }
+    _expect_commit_sha(
+        "Buildkite merge-ref build: detect_commit_sha is BUILDKITE_PULL_REQUEST_HEAD_COMMIT",
+        bk_merge_ref,
+        {},
+        "5555555555555555555555555555555555555555",
+    )
+    _expect_commit_sha(
+        "Buildkite merge-ref build without BUILDKITE_PULL_REQUEST_HEAD_COMMIT: detect_commit_sha is BUILDKITE_COMMIT",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_HEAD_COMMIT"},
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite PR-head build (no merge refspec): detect_commit_sha is BUILDKITE_COMMIT",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite non-GitHub pipeline: detect_commit_sha is BUILDKITE_COMMIT",
+        dict(bk_merge_ref, BUILDKITE_PIPELINE_PROVIDER = "bitbucket"),
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite non-PR build: detect_commit_sha is BUILDKITE_COMMIT",
+        dict(bk_merge_ref, BUILDKITE_PULL_REQUEST = "false"),
+        {},
+        "4444444444444444444444444444444444444444",
     )
 
     # ── read_github_event edge cases ────────────────────────────────
