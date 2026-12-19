@@ -448,27 +448,41 @@ pub(crate) const NOT_BUILT_START: &str = "errors encountered while analyzing tar
 
 impl NotBuilt {
     /// Whether `body`, a warning's lines, is only a placeholder cause, one
-    /// that says just that analysis failed (the errors that say why are
-    /// Bazel's `ERROR:`s): `ConfiguredValueCreationException`'s `Analysis
-    /// failed` (`DependencyResolver`), and `Analysis of target '<label>'
-    /// failed` (Bazel 7) or `Analysis of target '<label>' (config: <id>)
-    /// failed` (8 and 9) (`ConfiguredTargetFunction`, `AspectFunction`).
+    /// that says just that analysis failed, the errors that say why being
+    /// Bazel's `ERROR:`s (its root causes), on Bazel 7.7.3, 8.9.0 and
+    /// 9.3.3: `Analysis failed` and `Cannot compute config conditions`
+    /// (`DependencyResolver`), `Loading failed` (`AspectFunction`), and
+    /// `Analysis of target '<label>' failed` (Bazel 7) or `Analysis of
+    /// target '<label>' (config: <id>) failed` (8 and 9)
+    /// (`ConfiguredTargetFunction`, `AspectFunction`), whatever `<label>`
+    /// holds (a target's name may have `'` and spaces in it). The failure
+    /// summary's `failure_ties.axl` reads `BuildFinished`'s reason by the
+    /// same rule (`_PLACEHOLDERS`).
     pub(crate) fn placeholder(body: &[String]) -> bool {
         let [line] = body else {
             return false;
         };
-        if line == "Analysis failed" {
+        if PLACEHOLDERS.contains(&line.as_str()) {
             return true;
         }
-        let Some((_, after)) = line
-            .strip_prefix("Analysis of target '")
-            .and_then(|rest| rest.split_once('\''))
-        else {
+        let Some(rest) = line.strip_prefix("Analysis of target '") else {
             return false;
         };
-        after == " failed" || (after.starts_with(" (config: ") && after.ends_with(") failed"))
+        rest.ends_with("' failed")
+            || rest
+                .strip_suffix(") failed")
+                .and_then(|r| r.rsplit_once("' (config: "))
+                .is_some_and(|(_, id)| !id.contains(')'))
     }
 }
+
+/// The causes Bazel gives that say only that analysis or loading failed
+/// ([`NotBuilt::placeholder`]).
+const PLACEHOLDERS: &[&str] = &[
+    "Analysis failed",
+    "Loading failed",
+    "Cannot compute config conditions",
+];
 
 /// The most lines an [`ErrorHeader`]'s body quotes, and a [`NotBuilt`]'s
 /// keeps (its last among them).

@@ -471,9 +471,10 @@ pub const MAX_FROM_BYTES: usize = 16 * 1024 * 1024;
 ///   target will not be built that has lines of its own other than a
 ///   placeholder cause ([`CollectedErrors::not_built`]): those lines, up
 ///   to a blank one or one shaped like Bazel's next message or progress
-///   row, at most [`MAX_BODY_LINES`] (its last always among them) and a
-///   block's bytes, all of them within [`MAX_NOT_BUILT_BYTES`]. They have
-///   a budget and a count of their own, and change nothing of the blocks.
+///   row, at most [`MAX_BODY_LINES`]: its first lines, within a block's
+///   bytes, and its last, always (bounded by the budget alone), the lines
+///   between them counted. All of them are within [`MAX_NOT_BUILT_BYTES`],
+///   a budget with a count of its own; they change nothing of the blocks.
 ///
 /// One of Bazel's blocks keeps at most what Bazel relays of an action's
 /// output ([`ErrorCollector::relaying`], [`BAZEL_UI_MAX_STDOUTERR_BYTES`] by
@@ -520,14 +521,14 @@ pub struct ErrorCollector {
     observations: std::sync::Arc<super::processors::Observations>,
 }
 
-/// The most every warning a [`ErrorCollector`] keeps that a target will not
+/// The most every warning an [`ErrorCollector`] keeps that a target will not
 /// be built costs together (its text and lines); past it one is counted
 /// ([`CollectedErrors::not_built_not_kept`]), not kept.
 ///
 /// [`CollectedErrors::not_built_not_kept`]: super::processors::CollectedErrors::not_built_not_kept
 pub const MAX_NOT_BUILT_BYTES: usize = 4 * 1024 * 1024;
 
-/// The warning that a target will not be built a [`ErrorCollector`] has
+/// The warning that a target will not be built an [`ErrorCollector`] has
 /// open: its text after `WARNING: `, its first lines (`head`, within
 /// [`MAX_BODY_LINES`] but one and a block's bytes), its latest line past
 /// those (`last`), and how many lines came between them (`left_out`).
@@ -1809,6 +1810,52 @@ mod tests {
         assert_eq!((w.body.len(), w.left_out), (5, 3), "{:?}", w.body);
         assert_eq!(w.body[3], "    //a:t1 (2d8934)");
         assert!(w.body[4].contains("<--"));
+
+        // Exactly `MAX_BODY_LINES` lines are kept whole; one more leaves
+        // one out before the last. (`chain(n)` has `n + 3` lines.)
+        for (n, left_out) in [(MAX_BODY_LINES - 3, 0), (MAX_BODY_LINES - 2, 1)] {
+            let kept = collected(&chain(n), MAX_BLOCK_BYTES, MAX_BLOCKS_BYTES);
+            let w = &kept.not_built[0];
+            assert_eq!(
+                (w.body.len(), w.left_out),
+                (MAX_BODY_LINES, left_out),
+                "{} lines",
+                n + 3
+            );
+            assert!(w.body.last().unwrap().contains("<--"));
+        }
+    }
+
+    /// A placeholder cause is told by its whole shape, whatever the label
+    /// holds; anything more is a reason.
+    #[test]
+    fn placeholder_causes_are_told_by_their_whole_shape() {
+        use super::super::processors::NotBuilt;
+        let placeholder = |line: &str| NotBuilt::placeholder(&[line.to_string()]);
+        for line in [
+            "Analysis failed",
+            "Loading failed",
+            "Cannot compute config conditions",
+            "Analysis of target '//a:b' failed",
+            "Analysis of target '//a:b' (config: 2d89340) failed",
+            "Analysis of target '//a:it's' (config: 2d89340) failed",
+            "Analysis of target '//a:it's' failed",
+            "Analysis of target '//a:with spaces' (config: 2d89340) failed",
+        ] {
+            assert!(placeholder(line), "{line}");
+        }
+        for line in [
+            "Target //a:b is incompatible and cannot be built, but was explicitly requested.",
+            "Analysis of target '//a:b' (config: 2d89340) failed: why",
+            "Analysis of target '//a:b' (config: (x)) failed",
+            "Analysis failed.",
+        ] {
+            assert!(!placeholder(line), "{line}");
+        }
+        assert!(!NotBuilt::placeholder(&[
+            "Analysis failed".to_string(),
+            "and why".to_string()
+        ]));
     }
 
     /// Through a pipe, a `\r\n` is the tool's own and kept as written.
