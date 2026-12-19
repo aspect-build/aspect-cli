@@ -1,15 +1,15 @@
 exit 1
 ── Failures (2) ──
-✗ //inc:x
+✗ //inc:x  analysis
   │ Bazel's events give no reason; its error is in the console
 
-✗ //inc:top
+✗ //inc:top  analysis
   │ Bazel's events give no reason; its error is in the console
 0 built, 2 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
-✗ //inc:x  no log
-✗ //inc:top  no log
+✗ //inc:x · analysis  no log
+✗ //inc:top · analysis  no log
 --- Report
-target_failures: {"cause":"unknown","label":"//inc:x","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
-target_failures: {"cause":"unknown","label":"//inc:top","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//inc:x","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//inc:top","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}
