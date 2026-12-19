@@ -62,19 +62,20 @@ pub struct Summary {
     /// label that only failed loading (a missing package) counts where it
     /// is an entry; target patterns that failed are listed (their detail
     /// [`PATTERN_DETAIL`]) and counted apart
-    /// ([`Summary::target_patterns_failed`]), as no target. Unlike `targets_failed`, a
-    /// target blocked by another's failure never counts. None in an older
-    /// CLI's summary, as `tests_failed_to_build`; an older CLI's counts a
-    /// failed target pattern too.
+    /// ([`Summary::target_pattern_failures`]), as no target. Unlike
+    /// `targets_failed`, a target blocked by another's failure never
+    /// counts. None in an older CLI's summary, as `tests_failed_to_build`;
+    /// an older CLI's counts a failed target pattern too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_failed_own: Option<u64>,
-    /// The target patterns that failed, each once, listed (or past the
-    /// list): failures of their own that `targets_failed_own` leaves out,
-    /// which a run's failure count takes in (`history_query.failure_pair`).
-    /// None in an older CLI's summary, whose `targets_failed_own` counts
-    /// them.
+    /// The failed target pattern entries, listed (or past the list): one
+    /// per pattern event Bazel aborted, whose label joins the patterns it
+    /// names, so an event naming several counts once: failures of their
+    /// own that `targets_failed_own` leaves out, which a run's failure
+    /// count takes in (`history_query.failure_pair`). None in an older
+    /// CLI's summary, whose `targets_failed_own` counts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_patterns_failed: Option<u64>,
+    pub target_pattern_failures: Option<u64>,
     /// The targets not built for another's failure (those with
     /// `blocked_by`, listed or not). None in an older CLI's summary, as
     /// `tests_failed_to_build`.
@@ -201,7 +202,7 @@ pub struct Tally {
     blocked: HashSet<String>,
     /// The labels of the failures pushed that count in `targets_failed_own`
     /// (target patterns' left out), and the target patterns'
-    /// ([`Summary::target_patterns_failed`]).
+    /// ([`Summary::target_pattern_failures`]).
     own_targets: HashSet<String>,
     own_patterns: HashSet<String>,
     /// The labels of the failures past the list that are their own and no
@@ -598,7 +599,7 @@ impl Tally {
             self.push(target(label, roots));
         }
         self.summary.targets_failed_own = Some(self.own_targets.len() as u64);
-        self.summary.target_patterns_failed = Some(self.own_patterns.len() as u64);
+        self.summary.target_pattern_failures = Some(self.own_patterns.len() as u64);
         let mut unlisted = std::mem::take(&mut self.unlisted_failed);
         unlisted.extend(std::mem::take(&mut self.unlisted_tests));
         self.summary.unlisted_failed = unlisted.into_iter().collect();
@@ -892,7 +893,7 @@ mod tests {
             (
                 s.targets_failed,
                 s.targets_failed_own,
-                s.target_patterns_failed
+                s.target_pattern_failures
             ),
             (1, Some(1), Some(2))
         );
@@ -1070,12 +1071,12 @@ mod tests {
                     .map(|f| f.label.as_str())
                     .collect();
                 if patterns != want_patterns
-                    || summary.target_patterns_failed != Some(want_patterns.len() as u64)
+                    || summary.target_pattern_failures != Some(want_patterns.len() as u64)
                 {
                     wrong.push(format!(
                         "{}/{prefix}: summary target patterns {patterns:?} ({:?} counted), the tab's {want_patterns:?}",
                         case.file_name().unwrap().to_string_lossy(),
-                        summary.target_patterns_failed
+                        summary.target_pattern_failures
                     ));
                 }
             }

@@ -163,7 +163,7 @@ def fold_build(state: dict, now_ms: int) -> None:
 
 # What a dropped build's summary adds to the run's sums
 # (`builds_dropped_summary`), as a record's `dropped` sums them.
-_DROPPED_SUMS = ["targets_failed_own", "target_patterns_failed", "targets_blocked", "tests_failed", "tests_failed_to_build"]
+_DROPPED_SUMS = ["targets_failed_own", "target_pattern_failures", "targets_blocked", "tests_failed", "tests_failed_to_build"]
 
 # What a folded build keeps for its tabs.
 _BUILD_KEYS = ["option_origins", "counts", "inv", "slowest", "spawn_slowest", "critical", "pages", "fails", "outputs", "test_counts", "last_attempts", "spread", "root_causes", "bes_base", "bazel_uuid", "exec_log_read", "done_total", "bep_done_total", "log_path", "profile_path", "collected_errors"]

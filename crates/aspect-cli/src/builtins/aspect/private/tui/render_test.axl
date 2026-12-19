@@ -3663,7 +3663,7 @@ def _impl(ctx: TaskContext) -> int:
         fold_build(patterned, i * 1000 + 500)
     patterned.update(building = False, ended = True)
     summed = patterned["builds_dropped_summary"]
-    _eq("a dropped pattern summed apart", (summed["targets_failed_own"], summed["target_patterns_failed"], failures.run_pair(patterned)), (0, 1, (1, 0)))
+    _eq("a dropped pattern summed apart", (summed["targets_failed_own"], summed["target_pattern_failures"], failures.run_pair(patterned)), (0, 1, (1, 0)))
 
     # An older build picked: the links row and the left pane, both click
     # targets, are its own (its results pages, its slowest), never the

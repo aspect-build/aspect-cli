@@ -295,11 +295,11 @@ pub struct DroppedBuilds {
     /// `targets_failed` (`history_query.failure_pair`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets_failed_own: Option<u64>,
-    /// Their summaries' target patterns that failed
-    /// ([`Summary::target_patterns_failed`], 0 for one that has none),
+    /// Their summaries' failed target pattern entries
+    /// ([`Summary::target_pattern_failures`], 0 for one that has none),
     /// added up, as `targets_failed_own`; None for none summed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_patterns_failed: Option<u64>,
+    pub target_pattern_failures: Option<u64>,
     /// Their summaries' targets blocked by others' failures, added up; None
     /// as `targets_failed_own`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,8 +363,8 @@ impl DroppedBuilds {
             s.targets_failed_own.unwrap_or(s.targets_failed),
         );
         add(
-            &mut self.target_patterns_failed,
-            s.target_patterns_failed.unwrap_or_default(),
+            &mut self.target_pattern_failures,
+            s.target_pattern_failures.unwrap_or_default(),
         );
         add(
             &mut self.targets_blocked,

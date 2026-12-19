@@ -3197,7 +3197,7 @@ mod tests {
                 (s.targets_built, s.tests_failed) = (2, 1);
                 s.targets_skipped = 4;
                 s.targets_failed_own = Some(3);
-                s.target_patterns_failed = Some(n % 2);
+                s.target_pattern_failures = Some(n % 2);
                 s.targets_blocked = Some(5);
                 s.tests_failed_to_build = Some(1);
             });
@@ -3229,7 +3229,7 @@ mod tests {
             "what a run's failure count takes of them, summed"
         );
         assert_eq!(
-            d.target_patterns_failed,
+            d.target_pattern_failures,
             Some(6),
             "the odd builds of 1 to 11 each failed a pattern"
         );

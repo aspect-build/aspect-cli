@@ -124,7 +124,7 @@ def summary_of_build(state: dict) -> dict:
         own, patterns, blocked = c.get("failed", 0), 0, 0
     return {
         "targets_failed_own": own,
-        "target_patterns_failed": patterns,
+        "target_pattern_failures": patterns,
         "targets_blocked": blocked,
         "tests_failed": c.get("tests_failed", 0),
         "tests_failed_to_build": len(c.get("tests_failed_to_build") or {}),
