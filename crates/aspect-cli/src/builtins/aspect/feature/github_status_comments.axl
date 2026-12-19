@@ -71,11 +71,12 @@ exited with nothing else to say why, ships them in `bazel_quotes` (see
 `_bazel_quotes`), with the caps its check run quotes them with. The renderer
 shows them under "Build Failures" after the snippets, deduped across tasks,
 sticky and capped like them (`_select_bazel_quotes`, `_MAX_COMMENT_QUOTES`).
-The state block holds each distinct quote once and entries refer to it by a
-short digest, which is also its sticky key (`_pack_quotes`, `_quote_key`). A
-body past the SCM's limit (`_COMMENT_LIMITS`) is rendered with the quotes'
-text left out of the state block, then, if still past it, out of the comment
-too, with a note.
+Only failed and aborted tasks' quotes show (`_quotes_of`). The state block
+holds each distinct quote once and entries refer to it by a short digest,
+which is also its sticky key (`_pack_quotes`, `_quote_key`). A body past the
+SCM's limit (`_COMMENT_LIMITS`) is rendered with only the shown quotes' text
+in the state block, then, if still past it and that helps, with none in the
+comment either, and a note.
 
 The repro / fix command sections use the same selection (`_select_sticky` over
 deduped, deterministically-sorted rows, capped at `_MAX_COMMENT_REPROS` /
@@ -195,8 +196,9 @@ _MARKER_FMT = "<!-- aspect-ci-status:pr-%d -->"
 # The Aspect API is the source of truth for cross-job coordination, but the
 # rendered comment still embeds the merged state as base64 JSON in an HTML
 # comment (`workflow_runs` slots, per-task `entries` snapshot, `head_sha`,
-# `last_upsert_epoch_s`, and the sticky selection sets `shown_snippets` /
-# `shown_repros` / `shown_fixes`). That block is the fallback coordination
+# `last_upsert_epoch_s`, the sticky selection sets `shown_snippets` /
+# `shown_repros` / `shown_fixes`, and `quotes`, each distinct quote of Bazel's
+# text the entries refer to by key). That block is the fallback coordination
 # store when the API is unreachable. base64 keeps the literal `-->`
 # terminator out of the payload.
 _STATE_BLOCK_OPEN = "<!-- aspect-ci-status-state-v1:"
@@ -1151,21 +1153,41 @@ _QUOTE_KIND_RANK = {"other_errors": 0, "last_lines": 1}
 # keys; no target label starts with it.
 _QUOTE_KEY_PREFIX = "bazel_quote:"
 
-def _quote_key(title, text):
+def _quote_key(title, text, overflow_note = ""):
     """Stable dedup identity for a quote of Bazel's text across tasks and
-    PATCHes: a digest of its title and text, short so that it costs little
-    in `shown_snippets` (see `_select_bazel_quotes`) and in the state
-    block, where entries refer to their quotes by it (`_pack_quotes`)."""
+    PATCHes: a digest of its title, text and overflow note (two quotes
+    that show the same lines of different totals stay apart), short so
+    that it costs little in `shown_snippets` (see `_select_bazel_quotes`)
+    and in the state block, where entries refer to their quotes by it
+    (`_pack_quotes`)."""
     h = sha256()
-    h.update(title + "\x00" + text)
+    h.update(title + "\x00" + text + "\x00" + overflow_note)
     return _QUOTE_KEY_PREFIX + h.hexdigest()[:16]
+
+def _is_quote(q):
+    """Whether `q` is a quote of Bazel's text as `_bazel_quotes` ships it,
+    with a title and text, as a JSON round trip or a hand edit may not."""
+    return type(q) == "dict" and type(q.get("title")) == "string" and type(q.get("text")) == "string" and q["title"] != "" and q["text"] != "" and type(q.get("overflow_note", "")) == "string"
+
+def _key_of(q):
+    return _quote_key(q["title"], q["text"], q.get("overflow_note", ""))
+
+def _quotes_of(entry):
+    """`entry`'s quotes of Bazel's text the comment shows: a failed or
+    aborted task's, as the console quotes Bazel's unclaimed `ERROR:`
+    lines on a passing build too."""
+    if entry.get("status") not in ("failed", "aborted"):
+        return []
+    quotes = entry.get("bazel_quotes")
+    return quotes if type(quotes) == "list" else []
 
 def _select_bazel_quotes(entries, shown_keys):
     """Pick which quotes of Bazel's own text (`entry.bazel_quotes`) the
     comment shows, the way `_select_snippets` picks snippets: the same
     quote from several tasks is one row attributed to all of them, rows
     already shown stay, the rest fill in (other errors before last lines,
-    then by title and text) up to `_MAX_COMMENT_QUOTES`.
+    then by title and text) up to `_MAX_COMMENT_QUOTES`. Only failed and
+    aborted tasks' quotes count (`_quotes_of`).
 
     Their keys (`_quote_key`) share `shown_snippets` with the snippets',
     which the Aspect API keeps; each selection skips the other's keys.
@@ -1176,10 +1198,10 @@ def _select_bazel_quotes(entries, shown_keys):
     order = []
     for e in entries:
         task_name = e.get("name", "") or e.get("kind", "")
-        for q in e.get("bazel_quotes", []) or []:
-            if type(q) != "dict" or not q.get("title") or not q.get("text"):
+        for q in _quotes_of(e):
+            if not _is_quote(q):
                 continue
-            key = _quote_key(q["title"], q["text"])
+            key = _key_of(q)
             slot = available.get(key)
             if slot == None:
                 available[key] = {
@@ -1205,52 +1227,54 @@ def _select_bazel_quotes(entries, shown_keys):
         r["task_noun"] = "task" if len(r["task_names"]) == 1 else "tasks"
     return (rows, new_shown, _by_task_overflow(dropped))
 
-def _pack_quotes(state, bodies = True):
+def _pack_quotes(state, keep = None):
     """`state` as the comment's state block holds it: each distinct quote of
     Bazel's text once, in `quotes` (`{key: {kind, title, text,
     overflow_note}}`, keyed by `_quote_key`), and each entry's
-    `bazel_quotes` the keys of its own; with `bodies = False`, the keys
-    only. A state already packed keeps its keys and `quotes`; a malformed
-    one is written as it is, for `_parse_state` to reject.
-    `_unpack_quotes` reverses it."""
+    `bazel_quotes` the keys of its own (none for a task that did not fail,
+    `_quotes_of`). With `keep`, a dict of keys, `quotes` holds only those.
+    A state already packed keeps its keys and `quotes`; one whose `entries`
+    is not a list is written as it is, which `_parse_state` reads as no
+    entries. `_unpack_quotes` reverses it."""
     if type(state.get("entries")) != "list":
         return state
-    quotes = {}
+    quotes = dict(state.get("quotes") or {})
     entries = []
     for e in state["entries"]:
-        if type(e) != "dict" or type(e.get("bazel_quotes")) != "list":
+        if type(e) != "dict" or "bazel_quotes" not in e:
             entries.append(e)
             continue
         keys = []
-        for q in e["bazel_quotes"]:
+        for q in _quotes_of(e):
             if type(q) == "string":
                 keys.append(q)
-                continue
-            if type(q) != "dict" or not q.get("title") or not q.get("text"):
-                continue
-            k = _quote_key(q["title"], q["text"])
-            if bodies and k not in quotes:
-                quotes[k] = {f: q.get(f, "") for f in ("kind", "title", "text", "overflow_note")}
-            keys.append(k)
-        entries.append(dict(e, bazel_quotes = keys))
+            elif _is_quote(q):
+                k = _key_of(q)
+                if k not in quotes:
+                    quotes[k] = {f: q.get(f, "") for f in ("kind", "title", "text", "overflow_note")}
+                keys.append(k)
+        if keys:
+            entries.append(dict(e, bazel_quotes = keys))
+        else:
+            entries.append({k: v for k, v in e.items() if k != "bazel_quotes"})
     out = dict(state, entries = entries)
-    if not bodies:
-        out.pop("quotes", None)
-    elif quotes:
-        out["quotes"] = (state.get("quotes") or {}) | quotes
+    out.pop("quotes", None)
+    kept = {k: q for k, q in quotes.items() if keep == None or k in keep}
+    if kept:
+        out["quotes"] = kept
     return out
 
 def _unpack_quotes(entries, quotes):
     """Give each of a parsed state block's `entries` its quotes of Bazel's
     text back from the block's `quotes` (`_pack_quotes`), in place, leaving
-    out keys whose quote the block does not hold."""
+    out keys whose quote the block does not hold whole."""
     if type(quotes) != "dict":
         quotes = {}
     for e in entries:
         keys = e.get("bazel_quotes")
         if keys == None:
             continue
-        found = [dict(quotes[k]) for k in (keys if type(keys) == "list" else []) if type(k) == "string" and type(quotes.get(k)) == "dict"]
+        found = [dict(quotes[k]) for k in (keys if type(keys) == "list" else []) if type(k) == "string" and _is_quote(quotes.get(k))]
         if found:
             e["bazel_quotes"] = found
         else:
@@ -1571,9 +1595,11 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     (snapshot tests / non-merge callers).
 
     A body past `scm`'s limit (`_COMMENT_LIMITS`) is rendered again with
-    the quotes of Bazel's text left out of its state block but their keys
-    (`_pack_quotes`), and, if it is still past it, out of the comment too,
-    with a note in their place."""
+    the state block keeping the text of the shown quotes of Bazel's text
+    only, the rest by key (`_pack_quotes`), so a writer reading it back
+    shows the same ones; if it is still past it, with no quote's text,
+    in the block or the comment, and a note in their place, when that
+    brings it within the limit."""
     if repro_rows == None and fix_rows == None:
         repro_rows, fix_rows = _collect_repro_fix_rows(sections)
         _finalize_command_rows(repro_rows)
@@ -1615,16 +1641,19 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     noun, scm_name, max_chars = _COMMENT_LIMITS[scm]
     quotes_note = _format_overflow_note(quote_overflow, "quote from Bazel", "quotes from Bazel")
     body = _render(quote_rows, quotes_note, state)
-    if len(body) > max_chars and state != None and any([e.get("bazel_quotes") for e in state.get("entries", []) or []]):
-        state = _pack_quotes(state, bodies = False)
-        body = _render(quote_rows, quotes_note, state)
-    if len(body) > max_chars and quote_rows:
-        body = _render(
-            [],
-            "_Quotes from Bazel left out: they would take this %s past %s's %s-character limit._" % (noun, scm_name, format_int_comma(max_chars)),
-            state,
-        )
-    return body
+    if len(body) <= max_chars or state == None:
+        return body
+    state = _pack_quotes(state, keep = {r["_key"]: True for r in quote_rows})
+    body = _render(quote_rows, quotes_note, state)
+    if len(body) <= max_chars or not quote_rows:
+        return body
+    state = _pack_quotes(state, keep = {})
+    without = _render(
+        [],
+        "_Quotes from Bazel left out: they would take this %s past %s's %s-character limit._" % (noun, scm_name, format_int_comma(max_chars)),
+        state,
+    )
+    return without if len(without) <= max_chars else body
 
 def _serialize_state(state):
     """Encode the cross-workflow state as a single-line HTML comment, each
@@ -1632,8 +1661,8 @@ def _serialize_state(state):
     already packed). base64-wraps the JSON so the literal `-->` terminator
     can't appear inside. Round-tripped via `_parse_state`. `state`: `head_sha`,
     `last_upsert_epoch_s`, `workflow_runs` (`[{run_id, workflow_name}]`),
-    `entries` (snapshots; TTL/race fallback), and the sticky selection sets
-    `shown_snippets` / `shown_repros` / `shown_fixes`."""
+    `entries` (snapshots; TTL/race fallback), the sticky selection sets
+    `shown_snippets` / `shown_repros` / `shown_fixes`, and `quotes`."""
     encoded = base64.encode(json.encode(_pack_quotes(state)))
     return _STATE_BLOCK_OPEN + encoded + _STATE_BLOCK_CLOSE
 
@@ -2647,9 +2676,9 @@ def select_bazel_quotes(entries, shown_keys):
     """Public test hook; see `_select_bazel_quotes`."""
     return _select_bazel_quotes(entries, shown_keys)
 
-def quote_key(title, text):
+def quote_key(title, text, overflow_note = ""):
     """Public test hook; see `_quote_key`."""
-    return _quote_key(title, text)
+    return _quote_key(title, text, overflow_note)
 
 def snippet_key(label, snippet):
     """Public test hook; see `_snippet_key`."""
