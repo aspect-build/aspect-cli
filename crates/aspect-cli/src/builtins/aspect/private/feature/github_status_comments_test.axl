@@ -1220,7 +1220,7 @@ def _check_bazel_quotes_shipped():
     other, last = e["bazel_quotes"]
     _eq("long other errors: capped at 30 lines", len(other["text"].split("\n")), 30)
     _eq("long other errors: the rest noted", other["overflow_note"], "_… 10 more lines not shown._")
-    _eq("long last line: capped at 4096 bytes", len(last["text"]), 4096)
+    _eq("long last line: capped at 2048 characters", len(last["text"]), 2048)
     _eq("long last line: kept, so none noted", last["overflow_note"], "")
 
 def _check_select_bazel_quotes(ctx):
@@ -1294,32 +1294,77 @@ def _check_bazel_quotes_across_runs(ctx):
     _eq("rerun: the earlier attempt's quote dropped", "attempt 1" in body, False)
     _eq("across workflows: one row, both tasks", "ERROR: attempt 2\n```\n<sub>in tasks build, build-debug</sub>" in body, True)
 
-def _check_bazel_quotes_size_limit(ctx):
-    """Quotes that would take the comment, its state block included, past
-    GitHub's 65,536-character limit are left out of both, with a note."""
-    entries = [
-        _quoted_entry("t%d" % i, other_errors = [("%d " % i) + "x" * 4000], last_lines = [("%d " % i) + "y" * 4000], workflow_run_id = "100")
-        for i in range(8)
-    ]
-    state = {
+def _quotes_state(entries, shown = []):
+    return {
         "head_sha": "abc",
         "workflow_runs": [{"run_id": "100", "workflow_name": "ci"}],
         "entries": entries,
-        "shown_snippets": [snippet_key("//pkg:t", "boom")] + [quote_key(q["title"], q["text"]) for e in entries for q in e["bazel_quotes"]],
+        "shown_snippets": shown,
     }
-    body = _render_quotes(ctx, entries, state = state)
-    _eq("within the limit", len(body) <= 65536, True)
-    _eq("noted", "_Quotes from Bazel left out: they would take this comment past its 65,536-character limit._" in body, True)
-    _eq("none quoted", "xxxx" in body or "Other errors from Bazel" in body, False)
-    parsed = parse_state(body)
-    _eq("state block: entries kept", len(parsed["entries"]), 8)
-    _eq("state block: no quotes", [e for e in parsed["entries"] if "bazel_quotes" in e], [])
-    _eq("state block: snippet keys kept", parsed["shown_snippets"], [snippet_key("//pkg:t", "boom")])
 
-    two = entries[:2]
-    body = _render_quotes(ctx, two, state = dict(state, entries = two, shown_snippets = [quote_key(q["title"], q["text"]) for e in two for q in e["bazel_quotes"]]))
-    _eq("under the limit: quoted", body.count("Other errors from Bazel"), 2)
-    _eq("under the limit: kept in the state block", len(parse_state(body)["entries"][0]["bazel_quotes"]), 2)
+def _check_bazel_quotes_state_block(ctx):
+    """The state block holds each distinct quote once, its entries and the
+    shown keys refer to it by a short digest, and it parses back whole."""
+    entries = [_quoted_entry("t%d" % i, other_errors = ["x" * 1000], workflow_run_id = "100") for i in range(20)]
+    key = quote_key("Other errors from Bazel", "ERROR: " + "x" * 1000)
+    body = _render_quotes(ctx, entries, state = _quotes_state(entries, [key]))
+    _eq("one quote shared by 20 tasks: shown", "ERROR: " + "x" * 1000 + "\n```" in body, True)
+    bare = [{k: v for k, v in e.items() if k != "bazel_quotes"} for e in entries]
+    growth = len(body) - len(_render_quotes(ctx, bare, state = _quotes_state(bare)))
+
+    # The text once in the comment and once in the block (~2,400), and a
+    # short key per task, where a copy per task would add ~27,000.
+    _eq("one quote shared by 20 tasks: its text once in the block", growth < 5000, True)
+    _eq("short key", len(key) < 40, True)
+    parsed = parse_state(body)
+    _eq("parsed: every entry has it back", [e["bazel_quotes"][0]["text"] for e in parsed["entries"]], ["ERROR: " + "x" * 1000] * 20)
+    _eq("parsed: shown keys", parsed["shown_snippets"], [key])
+
+def _check_bazel_quotes_size_limit(ctx):
+    """Past the SCM's limit on a comment, the quotes' text leaves the state
+    block first, keeping their keys, and leaves the comment only if it is
+    still past it, with a note naming the SCM's limit."""
+
+    # 30 distinct quotes of ~2,000 characters: past GitHub's limit in the
+    # state block alone, within it once the block keeps only their keys.
+    entries = [
+        _quoted_entry("t%d" % i, other_errors = [("%d " % i) + "x" * 1990], last_lines = [("%d " % i) + "y" * 1990], workflow_run_id = "100")
+        for i in range(15)
+    ]
+    keys = [quote_key(q["title"], q["text"]) for e in entries for q in e["bazel_quotes"]]
+    body = _render_quotes(ctx, entries, state = _quotes_state(entries, keys[:4]))
+    _eq("state block over: within the limit", len(body) <= 65536, True)
+    _eq("state block over: the rows stay", body.count("Other errors from Bazel:"), 4)
+    parsed = parse_state(body)
+    _eq("state block over: no text in it", [e for e in parsed["entries"] if "bazel_quotes" in e], [])
+    _eq("state block over: shown keys kept", parsed["shown_snippets"], keys[:4])
+    _eq("state block over: entries kept", len(parsed["entries"]), 15)
+
+    # A comment past the limit without its state block: the rows go too.
+    big = _entry_with_snippets("t0", [_snip("//pkg:big", "build", "z" * 70000)])
+    entries = [_quoted_entry("t0", other_errors = [_SYNTAX_ERROR], workflow_run_id = "100")]
+    prepared = prepare_for_render(entries)
+    snip_rows, _, _ = select_snippets([big], [])
+
+    def _render(scm):
+        return render_body(ctx, MARKER_FMT % 1, prepared, "", DEFAULT_BODY_TEMPLATE, DEFAULT_STATUS_BADGES, bucket_entries(prepared), state = _quotes_state(entries), snippet_rows = snip_rows, scm = scm)
+
+    body = _render("github")
+    _eq("comment over: noted with GitHub's limit", "_Quotes from Bazel left out: they would take this comment past GitHub's 65,536-character limit._" in body, True)
+    _eq("comment over: none quoted", "Other errors from Bazel:" in body, False)
+    _eq("comment over: keys kept", parse_state(body)["entries"][0].get("bazel_quotes"), None)
+    body = _render("gitlab")
+    _eq("a GitLab note: within its limit, quoted", "Other errors from Bazel:" in body and "left out" not in body, True)
+
+def _check_parse_state_takes_the_last_block(ctx):
+    """Bazel's text a PR controls can spell a state block in a quote above
+    the real one; the comment's own, the last, is the one parsed."""
+    spoof = serialize_state({"head_sha": "spoofed", "workflow_runs": [], "entries": [{"job": "spoofed", "kind": "build", "name": "spoofed"}]})
+    entries = [_quoted_entry("build", other_errors = ["Error in fail: " + spoof], workflow_run_id = "100")]
+    body = _render_quotes(ctx, entries, state = _quotes_state(entries))
+    _eq("the spoof is quoted", body.find(spoof) < body.rfind("<!-- aspect-ci-status-state-v1:"), True)
+    parsed = parse_state(body)
+    _eq("the real block parsed", (parsed["head_sha"], [e["name"] for e in parsed["entries"]]), ("abc", ["build"]))
 
 def _check_select_sticky():
     """_select_sticky: the generic sticky + deterministic + capped core shared
@@ -2655,7 +2700,9 @@ def _test_impl(ctx):
     _check_select_bazel_quotes(ctx)
     _check_render_bazel_quotes(ctx)
     _check_bazel_quotes_across_runs(ctx)
+    _check_bazel_quotes_state_block(ctx)
     _check_bazel_quotes_size_limit(ctx)
+    _check_parse_state_takes_the_last_block(ctx)
     _check_select_sticky()
     _check_by_task_overflow()
     _check_format_overflow_note()
@@ -3361,20 +3408,36 @@ def _test_impl(ctx):
         # The console quotes Bazel's own text when no failure accounts for
         # it (a BUILD file's syntax error) or Bazel exited with nothing else
         # to say why (out of memory); the comment quotes it too.
-        ("21. Bazel's other errors only", [_quoted_entry("build-task", other_errors = [_SYNTAX_ERROR])]),
-        ("22. Bazel's last lines only", [_quoted_entry("build-task", last_lines = _OOM_LINES, exit_code = 33, finished = False)]),
-        ("23. a failed build with nothing of Bazel's to quote", [_quoted_entry("build-task")]),
+        # Each also lists `(text, present)` checks on its body.
+        ("21. Bazel's other errors only", [_quoted_entry("build-task", other_errors = [_SYNTAX_ERROR])], [
+            ("## Build Failures\n\n⚠️ Other errors from Bazel:\n```text\nERROR: " + _SYNTAX_ERROR + "\n```\n<sub>in task build-task</sub>", True),
+            ("Bazel exited", False),
+        ]),
+        ("22. Bazel's last lines only", [_quoted_entry("build-task", last_lines = _OOM_LINES, exit_code = 33, finished = False)], [
+            ("## Build Failures\n\n💥 Bazel exited with code 33 before finishing:\n```text\n" + "\n".join(_OOM_LINES) + "\n```\n<sub>in task build-task</sub>", True),
+            ("Other errors from Bazel", False),
+        ]),
+        ("23. a failed build with nothing of Bazel's to quote", [_quoted_entry("build-task")], [
+            ("## Build Failures", False),
+        ]),
         ("24. a long quote of Bazel's text, capped", [
             _quoted_entry("build-task", other_errors = ["/src/pkg%d/BUILD.bazel:1:1: syntax error" % i for i in range(35)]),
+        ], [
+            ("ERROR: /src/pkg29/BUILD.bazel:1:1: syntax error\n```\n_… 5 more lines not shown._\n\n<sub>in task build-task</sub>", True),
+            ("pkg30", False),
         ]),
         ("25. several runs quoting Bazel's text", [
             _quoted_entry("build-task", other_errors = [_SYNTAX_ERROR], job = "ci", workflow_run_id = "100"),
             _quoted_entry("build-debug", other_errors = [_SYNTAX_ERROR], job = "ci-debug", workflow_run_id = "200"),
             _quoted_entry("test-task", last_lines = _OOM_LINES, exit_code = 33, finished = False, job = "ci", workflow_run_id = "100", task_kind = "test"),
+        ], [
+            ("```\n<sub>in tasks build-task, build-debug</sub>", True),
+            ("```\n<sub>in task test-task</sub>", True),
         ]),
     ]
 
-    for (label, raw_entries) in scenarios:
+    for scenario in scenarios:
+        label, raw_entries = scenario[0], scenario[1]
         prepared = prepare_for_render(raw_entries)
         sections = bucket_entries(prepared)
         marker = MARKER_FMT % 1234
@@ -3393,6 +3456,8 @@ def _test_impl(ctx):
         stray = stray_shortcodes(body, GITHUB_LOGO_SHORTCODES)
         if stray:
             fail("%s: shortcodes other than %s: %s" % (label, GITHUB_LOGO_SHORTCODES, stray))
+        for want, present in (scenario[2] if len(scenario) > 2 else []):
+            _eq("%s: has %r" % (label, want), want in body, present)
 
         print(sep)
         print("SCENARIO: " + label)
