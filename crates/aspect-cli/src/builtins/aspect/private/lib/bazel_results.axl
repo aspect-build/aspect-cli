@@ -2334,10 +2334,9 @@ def target_failure_rows(data):
     """The targets the console's failure summary lists that failed with no
     failed action or test of their own, as the status surfaces show them,
     in its order: `[{key, label, kind, verb, message, pattern,
-    pattern_count}]` from
-    `data["console_failures"]` (`target_failures`), leaving out a label
-    that has a failed action (`_failed_action_labels`), whose own row
-    stands for it. `key` is the label as Bazel gives it (the first of a
+    pattern_count}]` from `data["console_failures"]` (`target_failures`),
+    leaving out a label that has a failed action (`_failed_action_labels`),
+    whose own row stands for it. `key` is the label as Bazel gives it (the first of a
     failed pattern entry's patterns), `label` it as the surfaces show it
     (`truncate_label`, `_in_code_span`); `verb` the header text after the
     label (`_TARGET_FAILURE_VERBS`, else `failed to build`; for more than
@@ -2372,7 +2371,7 @@ def target_failure_rows(data):
 
 def _failed_pattern_count(data):
     """The target patterns that failed to load, each pattern once (an
-    entry can hold several): listed with the failures (a row an entry,
+    entry can hold several): listed with the failures (one row per entry,
     `target_failure_rows` with `pattern`), counted apart from the
     targets."""
     n = 0

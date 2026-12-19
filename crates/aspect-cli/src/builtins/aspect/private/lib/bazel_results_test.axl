@@ -2769,16 +2769,28 @@ def _test_full_escapes_its_table_cells(ctx):
         shown = [l.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") for l in b.split("\n")]
         _eq("columns aligned as shown", len({l.replace("-+-", " | ").find(" | "): True for l in shown}), 1)
 
-    # The task timing and the per-mnemonic and per-runner tables too.
-    data["bazel"]["action_mnemonics"] = {"Mn" + bad: 3, "Genrule": 1}
-    data["bazel"]["runner_counts"] = {"run" + bad: 2}
-    phase = struct(name = "build", display_name = "Ph" + bad, description = "desc" + bad, duration_ms = 5000, interrupted = False)
-    full = _render_full(ctx, build_details_data(data, {}, status = "failed", task_phases = [phase]))
+    # The task timing and the per-mnemonic and per-runner tables too, each
+    # with a short cell to escape under a longer one that needs none, so
+    # padding after escaping would show.
+    short = "<&"
+    long = "a-long-plain-cell-wider-than-the-escaped-ones"
+    data["bazel"]["action_mnemonics"] = {"Mn" + bad: 3, short: 2, long: 1}
+    data["bazel"]["runner_counts"] = {"run" + bad: 3, short: 2, long: 1}
+    phases = [
+        struct(name = "build", display_name = "Ph" + bad, description = "desc" + bad, duration_ms = 5000, interrupted = False),
+        struct(name = "test", display_name = short, description = short, duration_ms = 2000, interrupted = False),
+        struct(name = "deliver", display_name = long, description = long, duration_ms = 1000, interrupted = False),
+    ]
+    full = _render_full(ctx, build_details_data(data, {}, status = "failed", task_phases = phases))
     blocks = _pre_blocks(full)
     _eq("every table closed once", (full.count("<pre>"), full.count("</pre>")), (len(blocks), len(blocks)))
     _eq("no cell unescaped", bad in full, False)
-    for want in ["Ph" + esc + " | desc" + esc + " | 5s", "Mn" + esc + " | 3     | 75.0%", "run" + esc + " | 2     | 100.0%"]:
-        _eq("escaped " + repr(want), len([b for b in blocks if want in b]), 1)
+    for first in ["Phase", "Mnemonic", "Runner"]:
+        b = [b for b in blocks if b.strip().startswith(first + " ")]
+        _eq("the %s table has the escaped short cell" % first, len(b) == 1 and ("\n&lt;&amp; " in b[0]), True)
+    for b in blocks:
+        shown = [l.replace("-+-", " | ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") for l in b.strip("\n").split("\n")]
+        _eq("every column aligned as shown in " + repr(shown[0]), len({str([i for i in range(len(l)) if l[i] == "|"]): True for l in shown}), 1)
 
 def _test_a_target_failure_with_a_failed_action_counts_once(ctx):
     """A label with a failed action and a console target entry is one
