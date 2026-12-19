@@ -1783,52 +1783,48 @@ def _test_buildkite_merge_ref_offline(ctx):
     ctx.std.fs.remove_dir_all(upstream)
 
 def _test_git_error_summary():
-    """A failed fetch's stderr on one line for the warning, with any token in
-    a remote URL removed and terminal escapes shown, not obeyed."""
+    """A failed fetch's stderr on one line for the warning, with every URL cut
+    to its host, so no token in it survives, and terminal escapes shown, not
+    obeyed."""
     _eq(
         "git error summary - lines joined, blank lines dropped",
         git_error_summary_for_test("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n"),
         "git@github.com: Permission denied (publickey). fatal: Could not read from remote repository. Please make sure you have the correct access rights",
     )
     _eq(
-        "git error summary - URL userinfo removed",
+        "git error summary - userinfo and path removed",
         git_error_summary_for_test("fatal: unable to access 'https://x-access-token:s3cret@github.com/o/r/': The requested URL returned error: 403\n"),
-        "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
+        "fatal: unable to access 'https://github.com/...': The requested URL returned error: 403",
     )
     _eq(
-        "git error summary - an @ in the path is kept",
-        git_error_summary_for_test("fatal: https://github.com/o/r@v1 not found"),
-        "fatal: https://github.com/o/r@v1 not found",
+        "git error summary - a path token removed (credential.useHttpPath prompt)",
+        git_error_summary_for_test("fatal: could not read Username for 'http://127.0.0.1:8/s3cret/o/r': terminal prompts disabled"),
+        "fatal: could not read Username for 'http://127.0.0.1:8/...': terminal prompts disabled",
     )
-    if "\x1b" in git_error_summary_for_test("remote: \x1b[31mred\x1b[0m"):
-        fail("git error summary - an escape sequence passed through raw")
     _eq(
         "git error summary - a query token removed",
-        git_error_summary_for_test("fatal: unable to access 'https://h:1/o/r?token=s3cret/': refused"),
-        "fatal: unable to access 'https://h:1/o/r': refused",
+        git_error_summary_for_test("fatal: unable to access 'https://h:1?token=s3cret/': refused"),
+        "fatal: unable to access 'https://h:1/...': refused",
     )
     _eq(
-        "git error summary - the remote URL, token in its path, written as origin",
-        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", "https://h/s3cret/o/r"),
-        "fatal: unable to access 'origin/': refused",
+        "git error summary - a fragment removed",
+        git_error_summary_for_test("see https://h#s3cret"),
+        "see https://h/...",
     )
     _eq(
-        "git error summary - the remote URL git printed without its userinfo, written as origin",
-        git_error_summary_for_test("fatal: unable to access 'https://h/s3cret/o/r/': refused", "https://u:pw@h/s3cret/o/r"),
-        "fatal: unable to access 'origin/': refused",
+        "git error summary - a token as the username removed",
+        git_error_summary_for_test("fatal: could not read Password for 'https://s3cret@h': terminal prompts disabled"),
+        "fatal: could not read Password for 'https://h': terminal prompts disabled",
     )
     _eq(
-        "git error summary - the remote URL with userinfo and a query token, written as origin",
-        git_error_summary_for_test(
-            "fatal: Authentication failed for 'http://h:1/o/r?token=s3cret/'",
-            "http://x-access-token:s3cret@h:1/o/r?token=s3cret",
-        ),
-        "fatal: Authentication failed for 'origin/'",
+        "git error summary - an unencoded @ or ? in the password removed",
+        git_error_summary_for_test("https://u:p@s3cret@h/o and https://u:s3?cret@h/o"),
+        "https://h/... and https://h/...",
     )
     _eq(
-        "git error summary - a short scp-style remote is not replaced inside words",
-        git_error_summary_for_test("fatal: 'e' does not appear to be a git repository", "e"),
-        "fatal: 'e' does not appear to be a git repository",
+        "git error summary - a host alone kept as is",
+        git_error_summary_for_test("unable to look up https://h"),
+        "unable to look up https://h",
     )
     _eq(
         "git error summary - an @ after the URL ends is kept",
@@ -1838,8 +1834,10 @@ def _test_git_error_summary():
     _eq(
         "git error summary - several URLs",
         git_error_summary_for_test("https://a:1@x/p and https://b:2@y/q"),
-        "https://x/p and https://y/q",
+        "https://x/... and https://y/...",
     )
+    if "\x1b" in git_error_summary_for_test("remote: \x1b[31mred\x1b[0m"):
+        fail("git error summary - an escape sequence passed through raw")
     _eq("git error summary - trailing period dropped", git_error_summary_for_test("fatal: no.\n"), "fatal: no")
     _eq("git error summary - empty stderr", git_error_summary_for_test(""), "no output")
     _eq("git error summary - capped", len(git_error_summary_for_test("x" * 1000)), 300)
@@ -1856,15 +1854,15 @@ def _test_fetch_error_in_reason(ctx):
         fail("fetch error - expected git's fatal message in the reason, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 
-    # A token in the remote URL's query never reaches the reason. The remote
-    # refuses at once: nothing listens on 127.0.0.1:1.
+    # A token in the remote URL's userinfo, path or query never reaches the
+    # reason. The remote refuses at once: nothing listens on 127.0.0.1:1.
     repo, _ = _init_repo(ctx)
-    _git_ok(ctx, repo, ["remote", "add", "origin", "https://127.0.0.1:1/o/r?token=s3cret"])
+    _git_ok(ctx, repo, ["remote", "add", "origin", "https://u:s3cret@127.0.0.1:1/s3cret/o/r?token=s3cret"])
     _, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
     if "s3cret" in reason:
         fail("fetch error - the remote URL's token leaked into the reason: %r" % reason)
-    if "`git fetch` said: fatal: unable to access 'origin/'" not in reason:
-        fail("fetch error - expected the remote URL written as origin, got %r" % reason)
+    if "`git fetch` said: fatal: unable to access 'https://127.0.0.1:1/...'" not in reason:
+        fail("fetch error - expected the remote URL cut to its host, got %r" % reason)
     ctx.std.fs.remove_dir_all(repo)
 
 def _test_resolve_merge_base_integration(ctx):

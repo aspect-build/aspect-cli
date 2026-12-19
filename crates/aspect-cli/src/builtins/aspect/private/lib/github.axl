@@ -1400,33 +1400,22 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
 
     reason = "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
     if not fetch.status.success:
-        reason += " (`git fetch` said: %s)" % _git_error_summary(fetch.stderr, _origin_url(ctx.std, cwd))
+        reason += " (`git fetch` said: %s)" % _git_error_summary(fetch.stderr)
     return "", reason
 
 _GIT_ERROR_SUMMARY_MAX = 300
 
-def _git_error_summary(stderr, remote_url = ""):
+def _git_error_summary(stderr):
     """git's error output on one line, for a warning and the status surfaces
     the reason reaches: blank lines dropped and the rest joined by ` `, a
-    trailing `.` dropped, `remote_url` written as `origin`, then every other
-    `scheme://` URL's userinfo and query removed, unsafe characters escaped,
-    and capped at `_GIT_ERROR_SUMMARY_MAX` characters. `"no output"` when git
-    printed nothing.
-
-    A remote URL can carry a token in its userinfo, path or query. git
-    prints it without the userinfo but with the rest, so both that spelling
-    and the full URL are replaced. Only a `scheme://` URL is replaced, so a
-    short scp-style or path remote can't match inside other words; git
-    prints only the host of an scp-style remote. The userinfo and query
-    stripping covers URLs git prints for other reasons, such as under
-    `GIT_TRACE`."""
+    trailing `.` dropped, every `scheme://` URL cut to its scheme and host
+    (`_url_hosts_only`), unsafe characters escaped, and capped at
+    `_GIT_ERROR_SUMMARY_MAX` characters. `"no output"` when git printed
+    nothing."""
     text = " ".join([line.strip() for line in stderr.split("\n") if line.strip()]).rstrip(".")
     if not text:
         return "no output"
-    if "://" in remote_url:
-        for spelling in [remote_url, _redact_urls(remote_url, query = False)]:
-            text = text.replace(spelling, "origin")
-    return truncate_for_title(printable(_redact_urls(text)), _GIT_ERROR_SUMMARY_MAX)
+    return truncate_for_title(printable(_url_hosts_only(text)), _GIT_ERROR_SUMMARY_MAX)
 
 _URL_ENDS = [" ", "\t", "'", "\"", ">"]
 
@@ -1435,28 +1424,31 @@ def _first_of(text, stops, default):
     found = [text.find(stop) for stop in stops if text.find(stop) >= 0]
     return min(found) if found else default
 
-def _redact_urls(text, query = True):
-    """`text` with the userinfo, and the query unless `query` is False, of
-    each `scheme://` URL removed, either of which can carry a token. A URL
-    ends at whitespace, a quote or `>`; its authority ends at the first `/`,
-    `?` or `#` in it."""
+def _url_hosts_only(text):
+    """`text` with each `scheme://` URL cut to `scheme://host[:port]`, and
+    `/...` in place of any path, query or fragment it had.
+
+    A remote URL can carry a token in its userinfo, path, query or fragment,
+    and git prints it in several forms: without the userinfo, with the path
+    decoded and its slashes trimmed (credential prompts under
+    `credential.useHttpPath`), or as configured under `GIT_TRACE`. Keeping
+    only the host covers every form without matching any of them. A URL
+    ends at whitespace, a quote or `>`; its authority ends at the first `/`
+    and its host follows the last `@` in it, and stops at `?` or `#`."""
     parts = text.split("://")
     for i in range(1, len(parts)):
         part = parts[i]
         url_end = _first_of(part, _URL_ENDS, len(part))
-        at = part.rfind("@", 0, _first_of(part[:url_end], ["/", "?", "#"], url_end))
-        if at >= 0:
-            part = part[at + 1:]
-            url_end -= at + 1
-        query_at = part.find("?", 0, url_end) if query else -1
-        if query_at >= 0:
-            part = part[:query_at] + part[url_end:]
-        parts[i] = part
+        authority = part[:_first_of(part[:url_end], ["/"], url_end)]
+        host = authority[authority.rfind("@") + 1:]
+        host_end = _first_of(host, ["?", "#"], len(host))
+        dropped = url_end > len(authority) or host_end < len(host)
+        parts[i] = host[:host_end] + ("/..." if dropped else "") + part[url_end:]
     return "://".join(parts)
 
-def git_error_summary_for_test(stderr, remote_url = ""):
+def git_error_summary_for_test(stderr):
     """Test seam for `_git_error_summary`."""
-    return _git_error_summary(stderr, remote_url)
+    return _git_error_summary(stderr)
 
 def resolve_merge_base_for_test(ctx, base_ref, cwd):
     """Test seam for `_resolve_merge_base` against a scratch repo at `cwd`.
@@ -2053,13 +2045,9 @@ def _is_public_github_url(url):
 
 _ORIGIN_SOURCE = "the origin remote"
 
-def _origin_url(std, cwd = None):
-    """`git remote get-url origin` (with `insteadOf` applied) in `cwd`, or
-    the current directory when `None`; "" when there is none."""
-    cmd = std.process.command("git").args(["remote", "get-url", "origin"]).stdout("piped").stderr("piped")
-    if cwd:
-        cmd = cmd.current_dir(cwd)
-    result = cmd.spawn().wait_with_output()
+def _origin_url(std):
+    """`git remote get-url origin`, or "" when there is none."""
+    result = std.process.command("git").args(["remote", "get-url", "origin"]).stdout("piped").stderr("piped").spawn().wait_with_output()
     if result.status.code != 0:
         return ""
     return result.stdout.strip()
