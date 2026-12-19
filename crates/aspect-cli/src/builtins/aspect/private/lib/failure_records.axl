@@ -248,8 +248,9 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     Bazel's (decoded, `repaired`): a `configured_label` with a failing
     reason, any `unconfigured_label` (`unconfigured`), a pattern with a
     failing reason and a description. Its `detail` is what its own reason
-    says (`_FAILED_ABORTS`), else "", for the failure summary to ask
-    `aborted_detail` once more events are in. A target's own Aborted event
+    says (`_FAILED_ABORTS`), else "": then the reasons of the targets
+    naming it decide, once they are in (`aborted_detail`). A target's own
+    Aborted event
     makes none: Bazel gives it no description, and its root causes decide
     whether it is an entry or blocked (`note_blocked`)."""
     if kind == "progress":
@@ -407,8 +408,9 @@ def note_blocked(state: dict, event) -> None:
     gives every failed target, in its `target_completed` or, failed in
     analysis, its Aborted `target_configured`), itself among them where
     Bazel names it (an attribute error's target, one whose package is in
-    error, one in a dependency cycle), for `blocked_targets` and `failure_entries` to decide from the
-    build's failures as they end up, whatever came first. A target that
+    error, one in a dependency cycle), for `blocked_targets`,
+    `failure_entries` and `aborted_detail` to decide from the build's
+    failures as they end up, whatever came first. A target that
     failed with no failed action among its causes (a missing source file)
     is a failure record of its own (`kind` `target`, `detail` `target`),
     its `failure_detail`'s message its description."""
