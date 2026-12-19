@@ -116,8 +116,8 @@ def _test_label_prefix(ctx):
 
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending
-    # `<label> failed: <message>`, an external one's naming it canonically
-    # as its records do.
+    # `<label> failed: <message>`, an external one named canonically, as
+    # its records name it.
     for label in ("//a:m", "@@ext+//a:m"):
         message = "missing input file '%s'" % label.replace(":m", ":x.txt")
         state = _ended(ctx, [_event("target_completed", struct(label = label, configuration = _CFG), struct(success = False, failure_detail = struct(message = message)))], _error("/ws/a/BUILD:4:8: Executing genrule %s failed: %s" % (label, message)))
@@ -306,6 +306,15 @@ def _test_missing_input_of_a_dependency(ctx):
     for header in ("Building", "Extracting npm package @scope/pkg@1.2.3", "Working on //a:dep in a worker", "Executing genrule //a:dep [for tool]"):
         state = _ended(ctx, [completed], _error("/ws/a/BUILD:2:8: %s failed: missing input file '//a:nope.txt'" % header))
         _eq("%s: a line naming no other target ties" % header, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "/ws/a/BUILD:2:8")
+
+    # An external target's own line names it canonically, as its records
+    # do, before ` failed: ` but not last.
+    external = _event("target_completed", struct(label = "@@ext+//a:dep", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "missing input file '@@ext+//a:nope.txt'"),
+    ), children = [struct(id = struct(label = "@@ext+//a:nope.txt"))])
+    state = _ended(ctx, [external], _error("/ws/a/BUILD:2:8: Executing genrule @@ext+//a:dep [for tool] failed: missing input file '@@ext+//a:nope.txt'"))
+    _eq("an external target's own line ties", failure_ties.console_ties(state)["targets"]["@@ext+//a:dep"]["location"], "/ws/a/BUILD:2:8")
 
 def _test_report_failures(ctx):
     # What the report says of the failures no recording has: a target that
