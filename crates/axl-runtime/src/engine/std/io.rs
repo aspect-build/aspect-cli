@@ -122,12 +122,12 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// secrets are the values of the task's arguments declared `secret = True`
     /// and of the variables a command typed in the TUI expands, found within an
     /// escape too, or where one swallowed its start. A line at a time, as an
-    /// output file is, so a secret that holds a newline is not found (with
-    /// `cut` it is). With `xml`, for XML, a secret is also found where
-    /// character references spell it, and is replaced by `(REDACTED)`, which is
-    /// well formed where `<REDACTED>` is not. With `cut`, for text cut short at
-    /// its end (a capped read), what of a secret its last bytes could begin is
-    /// dropped too, as no redaction would find it.
+    /// output file is, so a secret that holds a newline is not found. With
+    /// `xml`, for XML, a secret is also found where character references spell
+    /// it, and is replaced by `(REDACTED)`, which is well formed where
+    /// `<REDACTED>` is not. With `cut`, for text cut short at its end (a capped
+    /// read), what of a secret its last bytes could begin is dropped too, as no
+    /// redaction would find it.
     fn redact<'v>(
         this: values::Value,
         #[starlark(require = pos)] text: &str,

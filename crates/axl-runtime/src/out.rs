@@ -784,13 +784,13 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 }
 
 /// One stream's bytes on their way to a file of their own
-/// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the
-/// output files are ([`redact_line`]). With no secrets they pass through
-/// as they come; with some, a line is held until it ends (past
-/// [`MAX_PENDING`], all but what could begin a secret), so one split across
-/// reads is found whole. A line is searched as written and, its escapes
-/// skipped, as shown; one with a byte that is not UTF-8 is searched with each such byte as
-/// U+FFFD, and written so only if a secret is found in it.
+/// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the output
+/// files are ([`redact_line`]). With no secrets they pass through as they come;
+/// with some, a line is held until it ends (past [`MAX_PENDING`], all but what
+/// could begin a secret), so one split across reads is found whole. A line is
+/// searched as written and, its escapes skipped, as shown; one with a byte that
+/// is not UTF-8 is searched with each such byte as U+FFFD, and written so only
+/// if a secret is found in it.
 ///
 /// For XML ([`LogRedactor::xml`]), a secret is also found where XML's
 /// character references spell it (`&amp;`, `&#39;`, `&#x27;`, in any mix),
@@ -903,8 +903,9 @@ pub fn redact_line<'a>(text: &'a str, secrets: &[String], xml: bool) -> std::bor
 /// the start of, is not shown but is there. Both are found in `text` as it
 /// is, and each place either finds, overlaps merged, is replaced once by
 /// `marker`, so neither changes what the other reads. An escape a secret
-/// as written begins within goes with it; one only the shown text spans
-/// (a colour change) is kept.
+/// as written begins within and runs past goes with it; a whole one only
+/// the shown text spans (a colour change) is kept, unless what it then
+/// meets would spell a secret.
 fn redact_escaped<'a>(
     text: &'a str,
     secrets: &[String],
@@ -912,33 +913,57 @@ fn redact_escaped<'a>(
 ) -> std::borrow::Cow<'a, str> {
     use bazel::console::ansi;
     use std::borrow::Cow;
-    let mut segments = vec![];
-    let mut visible = String::new();
-    let mut at = vec![];
+    use std::ops::Range;
+    // Segments at character boundaries: an escape that took the first
+    // byte of a character (`ESC` and `é`) ends before it, and the
+    // character is text.
+    let floor = |mut i: usize| {
+        while !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let mut segments: Vec<(Range<usize>, bool)> = vec![];
     let mut offset = 0;
     for (escape, seg) in ansi::segments(text.as_bytes()) {
-        if !escape {
-            // A byte that is not UTF-8 (a split character): searched as
-            // written, which finds a secret split by none.
-            let Ok(part) = std::str::from_utf8(seg) else {
-                return redact_shown_as(text, secrets, marker);
-            };
-            visible.push_str(part);
-            at.extend(offset..offset + seg.len());
-        }
-        segments.push((offset..offset + seg.len(), escape));
+        let range = floor(offset)..floor(offset + seg.len());
         offset += seg.len();
+        match segments.last_mut() {
+            _ if range.is_empty() => {}
+            Some((last, false)) if !escape => last.end = range.end,
+            _ => segments.push((range, escape)),
+        }
     }
+    if let Some((last, _)) = segments.last_mut() {
+        last.end = text.len();
+    }
+    let mut visible = String::new();
+    let mut at = vec![];
+    for (range, escape) in &segments {
+        if !escape {
+            visible.push_str(&text[range.clone()]);
+            at.extend(range.clone());
+        }
+    }
+    // The segment `i` is in, by its start: they are in order.
+    let segment_of = |i: usize| segments.partition_point(|(seg, _)| seg.end <= i);
     let mut written = redactions(text, secrets);
+    let mut overlapped = vec![false; segments.len()];
     for hit in &mut written {
-        if let Some((seg, _)) = segments
-            .iter()
-            .find(|(seg, escape)| *escape && seg.contains(&hit.start) && seg.end < hit.end)
+        let first = segment_of(hit.start);
+        if let Some((seg, true)) = segments.get(first)
+            && seg.end < hit.end
         {
             hit.start = seg.start;
         }
+        for (i, (seg, _)) in segments.iter().enumerate().skip(first) {
+            if seg.start >= hit.end {
+                break;
+            }
+            overlapped[i] = true;
+        }
     }
-    let mut hits: Vec<std::ops::Range<usize>> = redactions(&visible, secrets)
+    let mut hits: Vec<Range<usize>> = redactions(&visible, secrets)
         .into_iter()
         .map(|r| at[r.start]..at[r.end - 1] + 1)
         .chain(written.iter().cloned())
@@ -947,33 +972,46 @@ fn redact_escaped<'a>(
         return Cow::Borrowed(text);
     }
     hits.sort_by_key(|r| r.start);
-    let mut merged: Vec<std::ops::Range<usize>> = vec![];
+    let mut merged: Vec<Range<usize>> = vec![];
     for hit in hits {
         match merged.last_mut() {
             Some(last) if hit.start <= last.end => last.end = last.end.max(hit.end),
             _ => merged.push(hit),
         }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    for range in merged {
-        out.push_str(&text[from..range.start]);
-        out.push_str(marker);
-        for (seg, escape) in &segments {
-            if *escape
-                && range.start <= seg.start
-                && seg.end <= range.end
-                && !written
-                    .iter()
-                    .any(|w| w.start < seg.end && seg.start < w.end)
-            {
-                out.push_str(&text[seg.clone()]);
+    let splice = |keep_escapes: bool| {
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for range in &merged {
+            out.push_str(&text[from..range.start]);
+            out.push_str(marker);
+            if keep_escapes {
+                for (i, (seg, escape)) in segments.iter().enumerate().skip(segment_of(range.start))
+                {
+                    if seg.start >= range.end {
+                        break;
+                    }
+                    if *escape
+                        && range.start <= seg.start
+                        && seg.end <= range.end
+                        && !overlapped[i]
+                        && escape_ended(text[seg.clone()].as_bytes())
+                    {
+                        out.push_str(&text[seg.clone()]);
+                    }
+                }
             }
+            from = range.end;
         }
-        from = range.end;
+        out.push_str(&text[from..]);
+        out
+    };
+    let out = splice(true);
+    if redactions(&out, secrets).is_empty() {
+        Cow::Owned(out)
+    } else {
+        Cow::Owned(splice(false))
     }
-    out.push_str(&text[from..]);
-    Cow::Owned(out)
 }
 
 /// At least as many bytes as the longest character reference
@@ -1172,15 +1210,14 @@ pub fn redact_shown<'a>(text: &'a str, secrets: &[String]) -> std::borrow::Cow<'
     redact_shown_as(text, secrets, bazel::bes::redact::REDACTED)
 }
 
-/// [`redact_line`] of text cut at its end: what of a secret its last
-/// bytes could begin is dropped too, as the rest of the secret is gone and
-/// what is left would no longer be found. That is looked for in the text
-/// as shown (its escapes, a cut one too, skipped, and with `xml` its
-/// character references read), and as written, within an escape the cut
-/// left open or one that swallowed a secret's first bytes (dropped too),
-/// but not as a whole escape's final byte alone; a reference the cut
-/// split, and a
-/// U+FFFD a split character became, are dropped first.
+/// [`redact_line`] of text cut at its end: what of a secret its last bytes
+/// could begin is dropped too, as the rest of the secret is gone and what is
+/// left would no longer be found. That is looked for in the text as shown (its
+/// escapes, a cut one too, skipped, and with `xml` its character references
+/// read), and as written, within an escape the cut left open or one that
+/// swallowed a secret's first bytes (dropped too), but not as a whole escape's
+/// final byte alone; a reference the cut split, and a U+FFFD a split character
+/// became, are dropped first.
 pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
     use bazel::console::ansi;
     let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(0);
@@ -1195,7 +1232,10 @@ pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
     {
         text = &text[..i];
     }
-    let mut out = redact_line(text, secrets, xml).into_owned();
+    let mut out: String = text
+        .split_inclusive('\n')
+        .map(|line| redact_line(line, secrets, xml))
+        .collect();
     // The tail that could hold a secret's start as shown, with where each
     // shown byte begins in `out`. It starts past any escape it would cut,
     // and grows until it shows enough: a reference it cut reads as text,
@@ -3368,6 +3408,41 @@ mod output_log_tests {
                 "a\x1b[31mb s3\x1b[1mcr3tvalue c",
                 vec!["s3cr3tvalue"],
                 "a\x1b[31mb <REDACTED>\x1b[1m c",
+            ),
+            // Touching ranges are one; kept escapes in order, once each.
+            ("ab\x1b[1mcdwxyz", vec!["abcd", "wxyz"], "<REDACTED>\x1b[1m"),
+            (
+                "ab\x1b[1m cd\x1b[2m wx\x1b[3m yz",
+                vec!["ab cd wx yz"],
+                "<REDACTED>\x1b[1m\x1b[2m\x1b[3m",
+            ),
+            // A widened hit over one within the same escape.
+            (
+                "\x1b[1234s3cr3tvalue",
+                vec!["1234", "s3cr3tvalue"],
+                "<REDACTED>",
+            ),
+            // An escape that took a character's first byte.
+            (
+                "a \x1b\u{e9} \x1b]0;abcdef12ghij\x07",
+                vec!["abcdef12", "f12ghij"],
+                "a \x1b\u{e9} \x1b]0;<REDACTED>\x07",
+            ),
+            (
+                "a \x1b\u{e9} s3\x1b[1mcr3tvalue",
+                vec!["s3cr3tvalue"],
+                "a \x1b\u{e9} <REDACTED>\x1b[1m",
+            ),
+            // A kept escape that would make what follows spell a secret.
+            (
+                "hun\x1b[1mter2onkey",
+                vec!["hunter2", "monkey"],
+                "<REDACTED>onkey",
+            ),
+            (
+                "x\x1bsy3cr3tvalue",
+                vec!["xy", "s3cr3tvalue"],
+                "<REDACTED>3cr3tvalue",
             ),
         ] {
             let secrets: Vec<String> = secrets.into_iter().map(String::from).collect();
