@@ -406,10 +406,9 @@ def _test_report_failures(ctx):
 
 def _test_aborted_cause(ctx):
     # A failed target with no record, whose own Aborted event says its
-    # analysis failed with no description: the summary's heading, the
-    # Failures list's row and the report all say `analysis`. One it blocks
-    # stays blocked; a failed target no event says what failed stays
-    # `unknown`.
+    # analysis failed with no description: its entry's heading (the
+    # summary's, and the Failures list row's) and the report both say
+    # `analysis`. A target it blocks stays blocked.
     no_toolchain = [
         _event("target_configured", struct(label = "//tc:x"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = "//tc:x", configuration = _CFG))], aborted = True),
         _event("target_configured", struct(label = "//tc:top"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = "//tc:x", configuration = _CFG))], aborted = True),
@@ -436,7 +435,8 @@ def _test_aborted_cause(ctx):
     _eq("incompatible: the headings", [(e["label"], failures.entry_text(state, e)["kind"], failures.entry_text(state, e)["lines"]) for e in entries], [("//inc:x", "analysis", [failures.NO_REASON]), ("//inc:top", "analysis", [failures.NO_REASON])])
     _eq("incompatible: the report's causes", [(f["cause"], f["label"]) for f in failures.report_failures(state)["target_failures"]], [("analysis", "//inc:x"), ("analysis", "//inc:top")])
 
-    # Skipped for another reason, then failed: what failed it is not said.
+    # A skipped target is no entry; a failed one no Aborted event names
+    # has no kind and stays `unknown`.
     skipped = [
         _event("target_configured", struct(label = "//s:x"), struct(reason = "SKIPPED"), aborted = True),
         _event("target_completed", struct(label = "//a:bare", configuration = _CFG), struct(success = False)),
