@@ -318,7 +318,7 @@ struct Stream {
 
 impl Stream {
     /// What of `pending` can be written: its whole lines, or all of it with
-    /// `all`, or, past [`MAX_PENDING`], all but its last `keep` bytes
+    /// `all`, or, past [`MAX_PENDING`] and `keep`, all but its last `keep` bytes
     /// (`unlinked`'s markers not counted), a secret, an escape or a
     /// character it would split held back too.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
@@ -872,20 +872,41 @@ impl LogRedactor {
     }
 }
 
-/// `text` redacted of `secrets`: as [`redact_shown`] redacts it, or for
-/// XML with `xml`, each secret also where character references spell it,
-/// and each replaced by [`XML_REDACTED`]. Borrowed when there is nothing
+/// `text` redacted of `secrets`: as [`redact_shown`] redacts it, and
+/// within an escape too, or for XML with `xml`, each secret also where
+/// character references spell it, and each replaced by [`XML_REDACTED`]. Borrowed when there is nothing
 /// to redact.
 pub fn redact_line<'a>(text: &'a str, secrets: &[String], xml: bool) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
-    if !xml {
-        return redact_shown(text, secrets);
+    let marker = if xml {
+        XML_REDACTED
+    } else {
+        bazel::bes::redact::REDACTED
+    };
+    let shown = redact_shown_as(text, secrets, marker);
+    let shown = if xml {
+        match redact_xml_references(&shown, secrets) {
+            Cow::Owned(more) => Cow::Owned(more),
+            Cow::Borrowed(_) => shown,
+        }
+    } else {
+        shown
+    };
+    // A secret within an escape (a link's target, a window's title) is
+    // not shown, but a file is read as it was written.
+    let mut within: Vec<&String> = secrets
+        .iter()
+        .filter(|s| !s.is_empty() && shown.contains(s.as_str()))
+        .collect();
+    if within.is_empty() {
+        return shown;
     }
-    let shown = redact_shown_as(text, secrets, XML_REDACTED);
-    match redact_xml_references(&shown, secrets) {
-        Cow::Owned(more) => Cow::Owned(more),
-        Cow::Borrowed(_) => shown,
+    within.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = shown.into_owned();
+    for secret in within {
+        out = out.replace(secret.as_str(), marker);
     }
+    Cow::Owned(out)
 }
 
 /// At least as many bytes as the longest character reference
@@ -3159,6 +3180,31 @@ mod output_log_tests {
         let mut want = vec![b'x'; before];
         want.extend_from_slice(b"<REDACTED>\n");
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn a_secret_within_an_escape_is_redacted_in_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("log"), dir.path().join("log.r"));
+        std::fs::write(
+            &from,
+            "\x1b]8;;https://h/?t=s3cr3tvalue\x1b\\link\x1b]8;;\x1b\\\n\
+             \x1b]0;Bearer s3cr3tvalue\x07title\n\
+             \x1b]2;never ended s3cr3tvalue\n",
+        )
+        .unwrap();
+        let secret = vec!["s3cr3tvalue".to_string()];
+        assert!(super::copy_redacted_with(&from, &to, false, secret.clone()).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&to).unwrap(),
+            "\x1b]8;;https://h/?t=<REDACTED>\x1b\\link\x1b]8;;\x1b\\\n\
+             \x1b]0;Bearer <REDACTED>\x07title\n\
+             \x1b]2;never ended <REDACTED>\n"
+        );
+        assert_eq!(
+            super::redact_line("\x1b]0;s3cr3tvalue\x07", &secret, true),
+            "\x1b]0;(REDACTED)\x07"
+        );
     }
 
     #[test]

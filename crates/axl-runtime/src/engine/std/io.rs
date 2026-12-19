@@ -121,8 +121,9 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// each replaced by `<REDACTED>`, one a colour change splits found too.
     /// The secrets are the values of the task's arguments declared
     /// `secret = True` and of the variables a command typed in the TUI
-    /// expands. A line at a time, as an output file is, so a secret that
-    /// holds a newline is not found. With `xml`, for XML, a secret is also found where character
+    /// expands, found within an escape too. A line at a time, as an output
+    /// file is, so a secret that holds a newline is not found (with `cut`
+    /// it is). With `xml`, for XML, a secret is also found where character
     /// references spell it, and is replaced by `(REDACTED)`, which is well
     /// formed where `<REDACTED>` is not. With `cut`, for text cut short at
     /// its end (a capped read), what of a secret its last bytes could begin

@@ -511,8 +511,8 @@ file of its own is redacted alike by `ctx.std.fs.redacted_path(from, to)`
 (`xml = True` for XML), which gives `to`, a redacted copy, when `from` holds
 a secret and `from` itself when it holds none; text in hand, by
 `ctx.std.io.redact(text)` (`xml = True` for XML, `cut = True` for text a
-capped read cut short, which drops what of a secret its end could begin). A child marked
-`command(...).interactive(True)` gets the terminal instead, when there is one,
+capped read cut short, which drops what of a secret its end could begin).
+A child marked `command(...).interactive(True)` gets the terminal instead, when there is one,
 in the CLI's own process group (so it takes no `process_group(...)`): mark a
 spawn interactive if it may prompt. A process that should outlive the
 CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
