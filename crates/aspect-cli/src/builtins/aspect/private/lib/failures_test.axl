@@ -149,12 +149,13 @@ def _test_subject_lines(ctx):
     _eq("no record, no line: no reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
 
 def _test_own_root_says(ctx):
-    # A target Bazel names as its own root cause with no description: its
-    # package has an error, unless a line of its own says what failed.
+    # A target Bazel names as its own root cause with no description: no
+    # reason, as Bazel's events say the same of a package error and of a
+    # dependency cycle, unless a line of its own says what failed.
     own = _event("target_configured", struct(label = "//a:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:b"))], aborted = True)
     unloaded = _event("unconfigured_label", struct(label = "//a:b"), struct(), aborted = True)
     for console, want in [
-        ("", ["its package has an error"]),
+        ("", [failures.NO_REASON]),
         (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
         (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
     ]:
@@ -397,8 +398,9 @@ def _test_report_failures(ctx):
     crashed = dict(_ended(ctx, [], "", logs = {"/log": "FATAL: bazel crashed due to an internal error\nServer terminated abruptly (error code: 14)\n"}), bazel_exit = 37, log_path = "/log")
     _eq("a crash says what Bazel's log says", failures.report_failures(crashed)["bazel_failure"], {"exit_code": 37, "finished": False, "exit_code_name": "", "failure_code": "", "message": "", "last_lines": ["FATAL: bazel crashed due to an internal error", "Server terminated abruptly (error code: 14)"]})
 
-    # A target that is its own root cause (its package has an error) says
-    # so as its root cause, not in words of the summary's.
+    # A target that is its own root cause (its package has an error, or it
+    # is in a dependency cycle) says so as its root cause, not in words of
+    # the summary's.
     own = _event("target_configured", struct(label = "//a:own"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:own"))], aborted = True)
     unloaded = _event("unconfigured_label", struct(label = "//a:own"), struct(), aborted = True)
     got = failures.report_failures(dict(_ended(ctx, [own, unloaded], ""), bazel_exit = 1))["target_failures"]
@@ -444,6 +446,50 @@ def _test_aborted_cause(ctx):
     state = dict(_ended(ctx, skipped, ""), bazel_exit = 1)
     _eq("no reason: no kind", [(e["label"], failures.entry_text(state, e)["kind"]) for e in failures.failure_entries(state)["entries"]], [("//a:bare", "")])
     _eq("no reason: unknown", [f["cause"] for f in failures.report_failures(state)["target_failures"]], ["unknown"])
+
+def _test_kind_from_reason(ctx):
+    # What failed a target is what Bazel's Aborted reasons say, the same in
+    # the heading, a failure's view and the report: Bazel tells loading
+    # from analysis apart for no target.
+    def kinds(state):
+        entries = failures.failure_entries(state)["entries"]
+        causes = {f["label"]: f["cause"] for f in failures.report_failures(state)["target_failures"]}
+        return [(e["label"], failures.entry_text(state, e)["kind"], causes.get(e["label"])) for e in entries]
+
+    # A root Bazel names by its label alone, which its own Aborted event
+    # gives no reason, is `analysis` where a dependent's ANALYSIS_FAILURE
+    # names it, whichever event comes first.
+    root = _event("unconfigured_label", struct(label = "//p:x"), struct(), aborted = True)
+    dependent = _event("target_configured", struct(label = "//q:uses"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = "//p:x"))], aborted = True)
+    for events in ([root, dependent], [dependent, root]):
+        state = dict(_ended(ctx, events, ""), bazel_exit = 1)
+        _eq("a dependent's reason, %s first" % events[0].kind, kinds(state), [("//p:x", "analysis", "analysis")])
+        _eq("a dependent's reason: the view's", failures.failure_detail(state, state["fails"][0]), "analysis")
+
+    # A repository that failed to fetch is the one root Bazel says failed
+    # loading; the targets it fails still say ANALYSIS_FAILURE.
+    repo = "//external:+bad_repo+badrepo"
+    fetch = _event("unconfigured_label", struct(label = repo), struct(reason = "LOADING_FAILURE", description = "com.example.RepositoryFetchException: bad_repo refuses to fetch"), aborted = True)
+    uses = _event("target_configured", struct(label = "//r:x"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = repo))], aborted = True)
+    state = dict(_ended(ctx, [fetch, uses], ""), bazel_exit = 1)
+    _eq("a repository fetch: loading", kinds(state), [(repo, "loading", "loading")])
+    _eq("a repository fetch: its target blocked", failures.report_failures(state)["blocked_targets"], [{"label": "//r:x", "blocked_by": [repo]}])
+
+    # A root nothing gives a failing reason (only Bazel's INCOMPLETE filler
+    # for an event it announced): no kind, and `unknown`.
+    filler = _event("unconfigured_label", struct(label = "//p:x"), struct(reason = "INCOMPLETE"), aborted = True)
+    state = dict(_ended(ctx, [filler], ""), bazel_exit = 1)
+    _eq("an INCOMPLETE filler alone: no kind", kinds(state), [("//p:x", "", "unknown")])
+
+    # A missing source file, a root Bazel names by its label alone, is no
+    # entry while each target naming it has one of its own.
+    missing = _event("unconfigured_label", struct(label = "//a:nope.txt"), struct(), aborted = True)
+    completed = _event("target_completed", struct(label = "//a:m", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "missing input file '//a:nope.txt'", category = struct(code = "SOURCE_INPUT_MISSING")),
+    ), children = [struct(id = struct(label = "//a:nope.txt"))])
+    state = dict(_ended(ctx, [missing, completed], ""), bazel_exit = 1)
+    _eq("a missing source: its target alone", [e["label"] for e in failures.failure_entries(state)["entries"]], ["//a:m"])
 
 def _test_ambiguous_tie(ctx):
     # Two actions failing alike, each line's message and output fitting
@@ -696,6 +742,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_ambiguous_tie(ctx)
     _test_report_failures(ctx)
     _test_aborted_cause(ctx)
+    _test_kind_from_reason(ctx)
     _test_missing_input_of_a_dependency(ctx)
     _test_referenced_by(ctx)
     _test_referenced_by_several(ctx)

@@ -416,10 +416,9 @@ Entries come from build events alone, never from guessing at text:
 
 | Event | Entry | Group |
 |---|---|---|
-| Aborted `unconfigured_label` | A root whose loading failed (`loading`), unless every target naming it as a root cause has an entry of its own, as each target of a missing source file does (`_target_entry`) | target |
-| Aborted `configured_label` with reason `analysis_failure` or `loading_failure` | A root whose analysis failed (`analysis`) | target |
+| Aborted `unconfigured_label` | A root cause Bazel names by its label alone (a package in error, a dependency cycle, a missing source file, a repository that failed to fetch), unless every target naming it as a root cause has an entry of its own, as each target of a missing source file does (`_target_entry`) | target |
+| Aborted `configured_label` with reason `analysis_failure` or `loading_failure` | A root cause that failed (a missing package, a rule's error) | target |
 | Aborted `pattern_expanded` with a failing reason and a description | The target patterns (`target pattern`) | target |
-| Aborted `target_configured` or `target_completed` (not an aspect's) with a failing reason and a description | The target (`analysis`) | target |
 | `TargetComplete` failed, with no failed action among its children and a `failure_detail` message | The target, its message quoted (`missing input file '//a:b'`) | target |
 | `ActionExecuted` failed | The action | action |
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
@@ -453,9 +452,16 @@ Each entry has a heading, `✗ <label>  <kind> · <details>`:
 - **a test:** `test`, its shard and run where it has more than one, then
   `failed 2 of 2 attempts` and the time (from 0.1s), or
   `timed out after 5.0s`.
-- **a target:** `analysis` or `loading` and its location; a missing source's
-  has no kind; target patterns that failed say `target pattern`, since a
-  pattern can read as a label (`//nope:x` for a missing package).
+- **a target:** what Bazel's Aborted reasons say failed it, and its location
+  (`_target_detail`). Bazel tells loading from analysis apart for no target:
+  every target a failed package, a cycle or a failed analysis stops gets
+  `ANALYSIS_FAILURE`, so a target is `analysis` where its own reason or the
+  reason of a target naming it as a root cause says so; `loading` only where
+  Bazel's reason is `LOADING_FAILURE`, which on a label is a repository that
+  failed to fetch (`//external:<canonical name>`); no kind where no reason
+  says (a missing source's, or one only Bazel's `INCOMPLETE` filler names).
+  Target patterns that failed say `target pattern`, since a pattern can read
+  as a label (`//nope:x` for a missing package).
 
 The first five entries (`_EXCERPTED`) get an excerpt behind `│`: at most five
 rows (`_EXCERPT_LINES`), each line at most 300 bytes and three rows, `│ …` where
@@ -474,7 +480,8 @@ remote cache`.
 - **a target's excerpt:** Bazel's description, a Starlark `Traceback` cut as
   the console's recap cuts one, then the lines its ties quote. A target that is
   its own root cause with no description, and no line of its own tied, says
-  `its package has an error`.
+  `_NO_REASON`: Bazel's events say the same of a target whose package has an
+  error as of one in a dependency cycle.
 
 Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:

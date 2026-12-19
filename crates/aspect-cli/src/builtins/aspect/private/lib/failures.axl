@@ -54,7 +54,10 @@ def failure_detail(state: dict, record: dict, flaky_note: bool = True) -> str:
     mnemonic; a test attempt's number, after its shard and run when the
     test has (its summary's counts) or has been seen to have (`spread`, the
     highest of each its results named) more than one, and that the test was
-    flaky, but where `flaky_note` is false (under a heading that says so)."""
+    flaky, but where `flaky_note` is false (under a heading that says so);
+    a target's, what failed it (`_target_detail`)."""
+    if record["kind"] == "target":
+        return _target_detail(state, record["label"], record)
     if record["kind"] != "test":
         return record["detail"]
     detail = record["detail"]
@@ -101,7 +104,7 @@ def _own_failed(state: dict) -> tuple:
 def target_counts(state: dict) -> tuple:
     """`(built, failed, blocked)` targets, from the failure entries: the
     labels with an entry of their own that is no test's and no target
-    pattern's are failed (a label that failed loading among them), each
+    pattern's are failed (a root cause no one asked for among them), each
     once however many entries it has; one that failed for a failed
     dependency (`blocked_targets`) is blocked. A target pattern that failed
     is a failure (`── Failures (N) ──` lists it, `build_pair` counts it)
@@ -538,11 +541,12 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     location. For the `summary` its `Traceback` is cut as the console's
     recap cuts one (`_traceback_lines`), and a target Bazel names as its
     own root cause with no description and no line of its own tied says
-    its package has an error."""
+    `_NO_REASON`: Bazel's events say the same of one whose package has an
+    error as of one in a dependency cycle."""
     tied = ties["targets"].get(label) or {"location": "", "lines": []}
     text = rec.get("description", "") if rec != None else ""
     if summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
-        text = "its package has an error"
+        text = _NO_REASON
     lines = [l for l in text.split("\n") if l.strip()]
     gaps = []
     if summary and lines:
@@ -554,15 +558,20 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     return (lines, gaps, tied["location"])
 
 def _target_detail(state: dict, label: str, rec: dict | None) -> str:
-    """What failed the target entry `label` (its record `rec`, or None),
-    named as a target record's `detail` names it: the record's (`loading`,
-    `analysis`, `target` for one that failed with no action of its own),
-    else what its Aborted event's reason says (`aborted_detail`:
-    `analysis` for a target whose analysis failed with no description,
-    such as one with no matching toolchain), else "". The failure
-    summary's heading (`entry_text`) and the report's `cause` (`_cause`)
-    both read it."""
-    return rec["detail"] if rec != None else failure_records.aborted_detail(state, label)
+    """What failed the target `label` (its record `rec`, or None), named
+    as a target record's `detail` names it, from Bazel's Aborted reasons
+    alone, as Bazel tells loading from analysis apart for no target: the
+    record's (`analysis` or `loading` as its own reason says, `target` for
+    one that failed with no action of its own), else what the reasons of
+    the events naming it say (`aborted_detail`: `analysis` for one whose
+    own reason or a dependent's naming it as a root cause is
+    `ANALYSIS_FAILURE`, such as one with no matching toolchain, one whose
+    package has an error, or one in a dependency cycle), else "". The
+    failure summary's heading (`entry_text`), a failure's view
+    (`failure_detail`) and the report's `cause` (`_cause`) all read it."""
+    if rec != None and rec["detail"]:
+        return rec["detail"]
+    return failure_records.aborted_detail(state, label)
 
 def entry_text(state: dict, e: dict) -> dict:
     """An entry's heading and excerpt (`kind`, `details`, `lines`, `gaps`,
@@ -582,16 +591,18 @@ def entry_text(state: dict, e: dict) -> dict:
       for it`);
     - a test: `test_group`'s heading and its chosen attempt's `test.log`
       excerpt; each other failed shard or run a line;
-    - a target: `analysis` or `loading` (`target pattern` for target
+    - a target: what Bazel's Aborted reasons say failed it
+      (`_target_detail`: `analysis`, `loading` for a repository that failed
+      to fetch, none where no reason says; `target pattern` for target
       patterns that failed, which a label alone may not tell apart:
       `//nope:x` given for a missing package), and Bazel's description of
       it (a `Traceback` cut as the console's recap cuts one); a target Bazel
       names as its own root cause with none, and with no line of its own
-      tied, says its package has an error;
+      tied, says `_NO_REASON`;
       one that failed with no action of its own, what its `failure_detail`
       says (`missing input file '//a:b'`);
-    - a failed target with no record: what its Aborted event's reason
-      says failed it (`_target_detail`: `analysis`), and the lines of its
+    - a failed target with no record: what Bazel's Aborted reasons say
+      failed it (`_target_detail`: `analysis`), and the lines of its
       own error Bazel's console ties to it (`While resolving toolchains
       for target <label> (…): …`), else `_NO_REASON`;
     - Bazel's exit code: its raw log's last `ERROR:` lines, else, a crashed
@@ -842,14 +853,14 @@ def _cause(state: dict, label: str, rec: dict | None) -> str:
     as the report names it (`report_failures`): `pattern` for a target
     pattern's record; for a target, from the kind `_target_detail` gives
     it, `missing_input` or `execution` for a target's own failure
-    (`target`), `analysis` for one whose loading or analysis failed, and
-    `unknown` where neither its record nor its Aborted event says."""
+    (`target`), `analysis` or `loading` as Bazel's Aborted reasons say,
+    and `unknown` where none says."""
     if rec != None and rec["pattern"]:
         return "pattern"
     detail = _target_detail(state, label, rec)
     if detail == "target":
         return "missing_input" if rec.get("failure_code") == "source_input_missing" else "execution"
-    return "analysis" if detail else "unknown"
+    return detail or "unknown"
 
 def report_failures(state: dict) -> dict:
     """A build's failures as `aspect-report.json` carries them, once the
@@ -863,15 +874,17 @@ def report_failures(state: dict) -> dict:
     - `target_failures`: the summary's target entries, in its order, each
       `{cause, label, patterns, location, message, root_causes,
       failure_code}`. `cause` is what failed it as the summary's heading
-      names it (`_cause`): `analysis` (a target whose loading or analysis
-      failed, by its record or, with none, by its Aborted event's reason;
-      Bazel's reason on the targets it fails is `ANALYSIS_FAILURE`
-      whichever event names it), `pattern` (target patterns that failed
-      to load, `patterns`, with `label` ""), `missing_input` (a target
-      that needed a source file that does not exist), `execution` (a
-      target that failed with no failed action of its own for another
-      reason) or `unknown` (a failed target no event says what failed,
-      its `message` only what Bazel's console ties to it).
+      names it (`_cause`): `analysis` (a target Bazel's Aborted reason
+      `ANALYSIS_FAILURE` names, its own or a dependent's naming it as a
+      root cause: whatever failed it, its package or its analysis, as
+      Bazel tells the two apart for no target), `loading` (a repository
+      that failed to fetch, `//external:<canonical name>`, which Bazel's
+      reason `LOADING_FAILURE` names), `pattern` (target patterns that
+      failed to load, `patterns`, with `label` ""), `missing_input` (a
+      target that needed a source file that does not exist), `execution`
+      (a target that failed with no failed action of its own for another
+      reason) or `unknown` (a failed target no Aborted reason names, its
+      `message` only what Bazel's console ties to it).
       `location` is the BUILD line Bazel's console gives
       it, tied exactly (for a target or package that does not exist, the
       BUILD line referencing it, when every line referencing it gives the

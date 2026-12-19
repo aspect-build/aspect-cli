@@ -1,0 +1,4 @@
+genrule(name = "a", srcs = [":b"], outs = ["a.txt"], cmd = "cat $< > $@")
+genrule(name = "b", srcs = [":a"], outs = ["b.txt"], cmd = "cat $< > $@")
+genrule(name = "top", srcs = [":a"], outs = ["top.txt"], cmd = "cat $< > $@")
+genrule(name = "ok", outs = ["ok.txt"], cmd = "echo ok > $@")

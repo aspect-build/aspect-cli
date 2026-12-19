@@ -1,0 +1,4 @@
+def _impl(rctx):
+    fail("bad_repo refuses to fetch")
+
+bad_repo = repository_rule(implementation = _impl)

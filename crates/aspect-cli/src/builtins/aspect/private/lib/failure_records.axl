@@ -245,12 +245,13 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     the build announced but did not get to (`aborted`, an interrupt) has no
     counts. An Aborted event of a root cause is a target's
     failure record (`kind` `target`), once per label, its `description`
-    Bazel's (decoded, `repaired`): one that failed analysis (a
-    `configured_label`, or a target's own with a description) or loading
-    (an `unconfigured_label`, a pattern with a description). A target's
-    own with no description makes none, as its root causes decide whether
-    it is an entry or blocked (`note_blocked`); what failed it is
-    `aborted_detail`'s."""
+    Bazel's (decoded, `repaired`): a `configured_label` with a failing
+    reason, any `unconfigured_label` (`unconfigured`), a pattern with a
+    failing reason and a description. Its `detail` is what its own reason
+    says (`_FAILED_ABORTS`), else "", for the failure summary to ask
+    `aborted_detail` once more events are in. A target's own Aborted event
+    makes none: Bazel gives it no description, and its root causes decide
+    whether it is an entry or blocked (`note_blocked`)."""
     if kind == "progress":
         counts = bep_progress(str(bes_get(payload, "stderr", "") or ""))
         if counts:
@@ -262,17 +263,10 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
         label = " ".join(patterns) if pattern else _label_of(event_id)
         description = _repaired(str(bes_get(payload, "description", "") or ""))
         failing = reason in _FAILED_ABORTS
-        detail = None
-        if kind == "unconfigured_label":
-            detail = "loading"
-        elif kind == "configured_label" and failing:
-            detail = "analysis"
-        elif pattern and failing and description:
-            detail = "loading"
-        elif kind in ("target_configured", "target_completed") and failing and description and not bes_get(event_id, "aspect", ""):
-            detail = "analysis"
-        if detail != None and label and not _has_target_record(state, label):
-            _add_failure(state, _target_record(label, detail, description, patterns, event_id))
+        unconfigured = kind == "unconfigured_label"
+        root = unconfigured or (kind == "configured_label" and failing) or (pattern and failing and description)
+        if root and label and not _has_target_record(state, label):
+            _add_failure(state, _target_record(label, _FAILED_ABORTS.get(reason, ""), description, patterns, event_id, unconfigured = unconfigured))
         return
     if kind == "workspace_config":
         state["exec_root"] = str(bes_get(payload, "local_exec_root", "") or "")
@@ -413,7 +407,7 @@ def note_blocked(state: dict, event) -> None:
     gives every failed target, in its `target_completed` or, failed in
     analysis, its Aborted `target_configured`), itself among them where
     Bazel names it (an attribute error's target, one whose package is in
-    error), for `blocked_targets` and `failure_entries` to decide from the
+    error, one in a dependency cycle), for `blocked_targets` and `failure_entries` to decide from the
     build's failures as they end up, whatever came first. A target that
     failed with no failed action among its causes (a missing source file)
     is a failure record of its own (`kind` `target`, `detail` `target`),
@@ -448,23 +442,50 @@ def note_blocked(state: dict, event) -> None:
         _add_failure(state, _target_record(label, "target", message, [], event_id, failure_category(payload)[1]))
 
 def aborted_detail(state: dict, label: str) -> str:
-    """What failed `label` as its first Aborted target event says
+    """What failed `label` as Bazel's Aborted reasons say, named as a
+    target record's `detail` names it: its first Aborted target event's
     (`count_aborted`: its own `target_configured` or `target_completed`, or
-    a `configured_label` root's), named as a target record's `detail`
-    names it: `analysis` or `loading` for a failing reason
-    (`_FAILED_ABORTS`), else ""."""
-    return _FAILED_ABORTS.get(state["counts"]["aborted"].get(label, ""), "")
+    a `configured_label` root's), `analysis` or `loading` for a failing
+    reason (`_FAILED_ABORTS`); else `analysis` where a target whose own
+    Aborted reason is `ANALYSIS_FAILURE` names it as a root cause
+    (`_analysis_roots`: an `unconfigured_label` root, whose own Aborted
+    event gives no reason); else ""."""
+    own = _FAILED_ABORTS.get(state["counts"]["aborted"].get(label, ""), "")
+    if own:
+        return own
+    return "analysis" if label in _analysis_roots(state) else ""
+
+def _analysis_roots(state: dict) -> dict:
+    """The root causes (`root_causes`) of the targets whose first Aborted
+    reason is `ANALYSIS_FAILURE` (`count_aborted`), each once. Cached
+    until the root causes or the Aborted targets change."""
+    causes = state.get("root_causes") or {}
+    aborted = state["counts"]["aborted"]
+    key = (len(causes), len(aborted))
+    cached = state.get("analysis_roots_cache")
+    if cached != None and cached[0] == key:
+        return cached[1]
+    roots = {}
+    for label, named in causes.items():
+        if aborted.get(label) == "analysis_failure":
+            for r in named:
+                roots[r] = True
+    state["analysis_roots_cache"] = (key, roots)
+    return roots
 
 def _has_target_record(state: dict, label: str) -> bool:
     """Whether `label` has a target's failure record already."""
     return any([r["kind"] == "target" and r["label"] == label for r in state["fails"]])
 
-def _target_record(label: str, detail: str, description: str, patterns: list, event_id, failure_code: str = "") -> dict:
+def _target_record(label: str, detail: str, description: str, patterns: list, event_id, failure_code: str = "", unconfigured: bool = False) -> dict:
     """A target's failure record (`kind` `target`): what failed it
-    (`detail`: `loading`, `analysis` or `target`), Bazel's `description`
-    of it as its one log, whether `label` names target patterns
-    (`pattern`; `label` joins the event's `patterns` with spaces), and,
-    for a target that failed with no action of its own, its
+    (`detail`: `analysis` or `loading` as its Aborted reason says, ""
+    where it gives none, `target` for a target that failed with no action
+    of its own), Bazel's `description` of it as its one log, whether
+    `label` names target patterns (`pattern`; `label` joins the event's
+    `patterns` with spaces), whether Bazel named it by an
+    `unconfigured_label` (`unconfigured`, which `_target_entry` decides
+    by), and, for a target that failed with no action of its own, its
     `failure_detail`'s code (`failure_code`, `source_input_missing`, from
     `failure_category`)."""
     return {
@@ -475,6 +496,7 @@ def _target_record(label: str, detail: str, description: str, patterns: list, ev
         "pattern": bool(patterns),
         "patterns": patterns,
         "failure_code": failure_code,
+        "unconfigured": unconfigured,
         "files": [("error", (description, False))] if description else [],
         "output": "",
         "config": _config_id(event_id),
@@ -704,7 +726,7 @@ def count_aborted_test(counts: dict, label: str, reason: str, config: str = "") 
 
 def count_aborted(counts: dict, label: str, reason: str) -> None:
     """Tally a target that did not build, its Aborted `reason` given: failed
-    when its loading or analysis did (`_FAILED_ABORTS`), else skipped; once
+    for a failing reason (`_FAILED_ABORTS`), else skipped; once
     per label, as Bazel can report one under two ids, the first reason
     kept (`aborted`, lowercase) for `aborted_detail`."""
     if not label or label in counts["aborted"]:
@@ -784,9 +806,10 @@ def count_event(counts: dict, kind: str, event_id, payload, aborted: bool | None
             counts["failed_roots"][label] = True
             count_aborted(counts, label, reason)
         elif kind == "unconfigured_label" and label and label not in counts["failed_roots"]:
-            # One that failed loading (its package broken, or a source file
-            # missing): Bazel gives no reason, but it is a root cause all
-            # the same; a label no one asked for, it counts as no target.
+            # A root cause Bazel names by its label alone (a package in
+            # error, a dependency cycle, a missing source file, a repository
+            # that failed to fetch), mostly with no reason; a label no one
+            # asked for, it counts as no target.
             counts["failed_roots"][label] = True
         return
     if kind == "target_configured":
@@ -950,10 +973,10 @@ def _referrers(state: dict) -> dict:
 def _target_entry(state: dict, rec: dict, referrers: dict, own: dict) -> bool:
     """Whether a target's record (`kind` `target`: an Aborted root cause, a
     target that failed with no action of its own) is an entry: always, but
-    for a label that failed loading (an Aborted `unconfigured_label`) every
-    target naming which is an entry itself (a missing source file, whose
-    targets each say so)."""
-    if rec["detail"] != "loading" or rec["pattern"]:
+    for a root Bazel named by an Aborted `unconfigured_label`
+    (`unconfigured`) every target naming which is an entry itself (a
+    missing source file, whose targets each say so)."""
+    if not rec.get("unconfigured"):
         return True
     names = referrers.get(rec["label"], [])
     return not names or [n for n in names if n not in own or n == rec["label"]] != []
@@ -961,19 +984,20 @@ def _target_entry(state: dict, rec: dict, referrers: dict, own: dict) -> bool:
 def _own_labels(state: dict) -> dict:
     """The labels a failure record of their own makes an entry of, before
     any root cause decides: a failed action's, a test's, a target's that
-    failed with no action of its own, an analysis root's; a label that only
-    failed loading is decided by `_target_entry`."""
+    failed with no action of its own, a `configured_label` root's, a
+    target pattern's; a root Bazel named by an `unconfigured_label` is
+    decided by `_target_entry`."""
     key = len(state["fails"])
     cached = state.get("own_cache")
     if cached != None and cached[0] == key:
         return cached[1]
     own = {}
     for rec in state["fails"]:
-        if rec["kind"] in ("action", "test") or (rec["kind"] == "target" and rec["detail"] != "loading"):
+        if rec["kind"] in ("action", "test") or (rec["kind"] == "target" and not rec.get("unconfigured")):
             own[rec["label"]] = True
     referrers = _referrers(state)
     for rec in state["fails"]:
-        if rec["kind"] == "target" and rec["detail"] == "loading" and _target_entry(state, rec, referrers, own):
+        if rec["kind"] == "target" and rec.get("unconfigured") and _target_entry(state, rec, referrers, own):
             own[rec["label"]] = True
     state["own_cache"] = (key, own)
     return own
