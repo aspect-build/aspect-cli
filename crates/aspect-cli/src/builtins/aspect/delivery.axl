@@ -236,6 +236,11 @@ Failure modes
     delivery set (from --query / positional)      concludes the surface,
                                                   then exit 1, once the
                                                   query has resolved
+  --force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS
+    contains a relative label (starts with
+    neither // nor @)                             concludes the surface,
+                                                  then exit 1, once the
+                                                  query has resolved
   No --remote_cache configured (most modes)       graceful return 1 with error
   No --remote_cache configured for the
     --mode=always --dry-run --track-state=false   prints NOTE; continues
@@ -702,8 +707,9 @@ def _label_key(label: str) -> str:
 def _relative_forced(forced_targets: list) -> list:
     """The `--force-target` labels that are not absolute (start with
     neither `//` nor `@`): `_label_key` would read `:x` as `//:x` from any
-    directory, and the CLI has no resolver of a label against the working
-    directory to read it as Bazel does, so these are refused."""
+    directory, and AXL has no binding for resolving a label against the
+    working directory as Bazel does (`LabelResolver`), so these are
+    refused."""
     return [t for t in forced_targets if not t.startswith("//") and not t.startswith("@")]
 
 def _forced_keys(forced_targets: list) -> dict:
@@ -1994,9 +2000,9 @@ def _delivery_impl(ctx):
         info(ctx.std, "No targets to deliver")
         return _emit_final(ph, exit_code = 0)
 
-    # Refuse forced labels not in the resolved set: force-target only flips
-    # change detection, it doesn't add labels, so this catches typos before
-    # anything is delivered.
+    # Refuse relative forced labels, then those not in the resolved set:
+    # force-target only flips change detection, it doesn't add labels, so
+    # this catches typos before anything is delivered.
     relative_forced = _relative_forced(forced_targets)
     if relative_forced:
         msg = "--force-target / ASPECT_WORKFLOWS_DELIVERY_FORCE_TARGETS labels must be absolute: " + ", ".join(relative_forced) + ". Give each one's full label, starting with // or @ (for example //pkg:target)."
