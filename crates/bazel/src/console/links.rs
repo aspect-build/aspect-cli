@@ -740,13 +740,13 @@ impl Linker {
         self.link_with(record, &[])
     }
 
-    /// `shown` linked to where `target` links ([`Linker::link`]): the URL of
-    /// the one link `target` gets, when it starts `target` (an absolute
+    /// `shown` linked to the file `path` names ([`Linker::link`]): the URL
+    /// of the one link `path` gets, when it starts `path` (an absolute
     /// `path:line:col`, its path linked), in this linker's style, so a
     /// shorter name of a file opens it as its whole path does; None where
-    /// `target` gets no such link.
-    pub fn link_as(&mut self, shown: &[u8], target: &[u8]) -> Option<Vec<u8>> {
-        match links_in(&self.link(target)).as_slice() {
+    /// `path` gets no such link.
+    pub fn link_to(&mut self, shown: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+        match links_in(&self.link(path)).as_slice() {
             [one] if one.at == 0 => Some(self.made(&one.url, shown, b"")),
             _ => None,
         }
@@ -1400,7 +1400,7 @@ mod tests {
     fn a_shorter_name_links_where_its_whole_path_does() {
         let (dir, mut l) = linker();
         let target = format!("{}/src/a.cc:3:4", dir.path().display());
-        let linked = l.link_as(b"external/r/src/a.cc:3:4", target.as_bytes());
+        let linked = l.link_to(b"external/r/src/a.cc:3:4", target.as_bytes());
         assert_eq!(
             linked.map(|b| String::from_utf8(b).unwrap()),
             Some(format!(
@@ -1411,13 +1411,13 @@ mod tests {
         );
         let gone = format!("{}/src/gone.cc:3:4", dir.path().display());
         assert_eq!(
-            l.link_as(b"src/gone.cc:3:4", gone.as_bytes()),
+            l.link_to(b"src/gone.cc:3:4", gone.as_bytes()),
             None,
             "nothing to open"
         );
         l.set_format(LinkFormat::None);
         assert_eq!(
-            l.link_as(b"src/a.cc:3:4", target.as_bytes()),
+            l.link_to(b"src/a.cc:3:4", target.as_bytes()),
             None,
             "files not linked"
         );

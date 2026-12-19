@@ -134,20 +134,21 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
             .join("\n"))
     }
 
-    /// `text` linked to where `target`, a path `linked` would link (an
-    /// absolute `path:line:col`), links: to that link's URL, in its style, so
-    /// a shorter name of a file (`external/<repo>/BUILD.bazel:3:8`) opens it
-    /// as its whole path would. `text` as it is where `target` links nothing:
-    /// off a terminal, with links off, or a file that is not there.
-    /// `linked` keeps the link, and writes its URL beside it on the macOS
-    /// Terminal.
-    fn linked_as<'v>(
+    /// `text` linked to the file `path` names (an absolute `path:line:col`)
+    /// with the link `linked` would give `path`: its URL, in its style, so a
+    /// shorter name of the file (`external/<repo>/BUILD.bazel:3:8`) opens it
+    /// as its whole path would. `text` as it is where `linked` would not
+    /// link `path`: where the CLI's own lines are not linked (as `linked`),
+    /// or a file that is not there. Pass the line holding it through
+    /// `linked` or `print()`, which keep the link and, on the macOS
+    /// Terminal, write its URL beside it.
+    fn linked_to<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] text: &str,
-        #[starlark(require = pos)] target: &str,
+        #[starlark(require = pos)] path: &str,
     ) -> anyhow::Result<String> {
         this.downcast_ref_err::<Stdio>().into_anyhow_result()?;
-        Ok(crate::out::linked_as(text, target))
+        Ok(crate::out::linked_to(text, path))
     }
 
     /// The editor a link to a file opens in, as the console makes them
