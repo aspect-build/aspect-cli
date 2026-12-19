@@ -288,7 +288,7 @@ def extract_junit_failure_from_text(std, xml, options):
         source = SnippetSource("xml"),
     )
 
-def _read_bounded(std, path, max_read_bytes):
+def _read_bounded(std, path, max_read_bytes, xml = False):
     """Read up to `max_read_bytes` bytes from `path`. Returns (text, hit_cap).
 
     Reads only the capped prefix into memory via `try_read_to_string_capped`
@@ -296,8 +296,9 @@ def _read_bounded(std, path, max_read_bytes):
     case this feature targets. `hit_cap` is whether the file is bigger than the
     cap, by its size in bytes: the text's length counts characters, which
     is fewer for non-ASCII text. A capped read is redacted as cut
-    (`std.io.redact(..., cut = True)`), as the cut could split a secret
-    that redaction would then miss. Missing / unreadable paths degrade to
+    (`std.io.redact(..., cut = True)`, as XML with `xml`, so the marker
+    leaves its markup to parse), as the cut could split a secret that
+    redaction would then miss. Missing / unreadable paths degrade to
     `("", False)` rather than failing the task.
     """
     if not path:
@@ -307,7 +308,7 @@ def _read_bounded(std, path, max_read_bytes):
         return ("", False)
     hit_cap = std.fs.exists(path) and std.fs.metadata(path).size > max_read_bytes
     if hit_cap:
-        text = std.io.redact(text, cut = True)
+        text = std.io.redact(text, cut = True, xml = xml)
     return (text, hit_cap)
 
 def extract_snippet(std, path, options = None):
@@ -360,5 +361,5 @@ def extract_junit_failure(std, xml_path, options = None):
     """I/O wrapper: read a JUnit `test.xml` (bounded) and emit its first failure.
     `none` on missing path or parse miss — caller should then try the raw log."""
     opts = options or SnippetOptions()
-    text, _hit_cap = _read_bounded(std, xml_path, opts.max_read_bytes)
+    text, _hit_cap = _read_bounded(std, xml_path, opts.max_read_bytes, xml = True)
     return extract_junit_failure_from_text(std, text, opts)

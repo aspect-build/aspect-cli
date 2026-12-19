@@ -322,16 +322,23 @@ impl Stream {
     /// (`unlinked`'s markers not counted), a secret, an escape or a
     /// character it would split held back too.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
-        self.take_past(secrets, all, MAX_PENDING)
+        self.take_with(secrets, all, false)
     }
 
-    /// [`Stream::take`] with an unended line held whole up to `max_pending`.
-    fn take_past(&mut self, secrets: &[String], all: bool, max_pending: usize) -> Option<Vec<u8>> {
+    /// [`Stream::take`], for XML with `xml`: a secret is held back too
+    /// where character references spell it ([`xml_hits`]), each of its
+    /// bytes as many as [`MAX_REFERENCE`].
+    fn take_with(&mut self, secrets: &[String], all: bool, xml: bool) -> Option<Vec<u8>> {
         let end = match self.pending.iter().rposition(|&b| b == b'\n') {
             _ if all => self.pending.len(),
             Some(i) => i + 1,
-            None if self.pending.len() > max_pending => {
-                let keep = secrets.iter().map(|s| s.len()).max().unwrap_or(1) - 1;
+            None if self.pending.len() > MAX_PENDING => {
+                let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(1);
+                let keep = if xml {
+                    longest * MAX_REFERENCE
+                } else {
+                    longest
+                } - 1;
                 let mut at = safe_cut(&self.pending, before_unmarked(&self.pending, keep));
                 for secret in secrets.iter().map(|s| s.as_bytes()) {
                     let window = at.saturating_sub(secret.len() - 1);
@@ -342,6 +349,9 @@ impl Stream {
                     {
                         at = at.min(window + i);
                     }
+                }
+                if xml {
+                    at = before_xml_hit(&self.pending, at, keep, secrets);
                 }
                 if at == 0 { self.pending.len() } else { at }
             }
@@ -783,17 +793,13 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// For XML ([`LogRedactor::xml`]), a secret is also found where XML's
 /// character references spell it (`&amp;`, `&#39;`, `&#x27;`, in any mix),
 /// and each is replaced by [`XML_REDACTED`], well formed in an attribute,
-/// in text and in CDATA. A line is held whole up to [`XML_MAX_PENDING`], as
-/// what could begin a secret so spelled is not known by its length.
+/// in text and in CDATA.
 pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
     xml: bool,
     redacted: bool,
 }
-
-/// How long an unended XML line may grow before it is written in parts.
-const XML_MAX_PENDING: usize = 16 * 1024 * 1024;
 
 /// What a secret in XML is replaced by: `<REDACTED>` would not be well
 /// formed in an attribute or in text, and a marker ending in `]` could
@@ -844,34 +850,15 @@ impl LogRedactor {
     }
 
     fn take(&mut self, all: bool) -> Vec<u8> {
-        let max_pending = if self.xml {
-            XML_MAX_PENDING
-        } else {
-            MAX_PENDING
-        };
-        let Some(bytes) = self.stream.take_past(&self.secrets, all, max_pending) else {
+        let Some(bytes) = self.stream.take_with(&self.secrets, all, self.xml) else {
             return Vec::new();
-        };
-        let marker = if self.xml {
-            XML_REDACTED
-        } else {
-            bazel::bes::redact::REDACTED
         };
         // A line at a time, so a byte that is not UTF-8 changes no other
         // line.
         let mut out = Vec::with_capacity(bytes.len());
         for line in bytes.split_inclusive(|&b| b == b'\n') {
             let text = String::from_utf8_lossy(line);
-            let shown = redact_shown_as(&text, &self.secrets, marker);
-            let redacted = if self.xml {
-                match redact_xml_references(&shown, &self.secrets) {
-                    std::borrow::Cow::Owned(more) => std::borrow::Cow::Owned(more),
-                    std::borrow::Cow::Borrowed(_) => shown,
-                }
-            } else {
-                shown
-            };
-            match redacted {
+            match redact_line(&text, &self.secrets, self.xml) {
                 std::borrow::Cow::Owned(redacted) => {
                     self.redacted = true;
                     out.extend_from_slice(redacted.as_bytes());
@@ -883,42 +870,101 @@ impl LogRedactor {
     }
 }
 
-/// `text` with each secret that XML's character references spell (the
-/// five named ones, decimal and hex) replaced, references and all, by
-/// [`XML_REDACTED`]; Borrowed when there is none.
+/// `text` redacted of `secrets`: as [`redact_shown`] redacts it, or for
+/// XML with `xml`, each secret also where character references spell it,
+/// and each replaced by [`XML_REDACTED`]. Borrowed when there is nothing
+/// to redact.
+pub fn redact_line<'a>(text: &'a str, secrets: &[String], xml: bool) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    if !xml {
+        return redact_shown(text, secrets);
+    }
+    let shown = redact_shown_as(text, secrets, XML_REDACTED);
+    match redact_xml_references(&shown, secrets) {
+        Cow::Owned(more) => Cow::Owned(more),
+        Cow::Borrowed(_) => shown,
+    }
+}
+
+/// The most bytes a character reference [`xml_reference`] reads takes.
+const MAX_REFERENCE: usize = 12;
+
+/// `text` with each secret that XML's character references spell
+/// ([`xml_hits`]) replaced, references and all, by [`XML_REDACTED`];
+/// Borrowed when there is none.
 fn redact_xml_references<'a>(text: &'a str, secrets: &[String]) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
-    if !text.contains('&') {
-        return Cow::Borrowed(text);
-    }
-    // The text as XML reads it, and for each of its bytes, the span of
-    // `text` it came from.
-    let mut read = String::with_capacity(text.len());
-    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        let (c, len) = xml_reference(&text[at..]).unwrap_or_else(|| {
-            let c = text[at..].chars().next().unwrap_or_default();
-            (c, c.len_utf8())
-        });
-        read.push(c);
-        spans.extend(std::iter::repeat_n((at, at + len), c.len_utf8()));
-        at += len;
-    }
-    let hidden = redactions(&read, secrets);
-    if hidden.is_empty() {
+    let hits = xml_hits(text, secrets);
+    if hits.is_empty() {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    for range in hidden {
-        let (start, end) = (spans[range.start].0, spans[range.end - 1].1);
-        out.push_str(&text[from..start]);
+    for hit in hits {
+        out.push_str(&text[from..hit.start]);
         out.push_str(XML_REDACTED);
-        from = end;
+        from = hit.end;
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
+}
+
+/// Where in `text` a secret is as XML reads it, its character references
+/// (the five named ones, decimal and hex) read: sorted ranges of `text`
+/// that do not overlap. Where each of its bytes came from is worked out
+/// only when there is one.
+fn xml_hits(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
+    if !text.contains('&') {
+        return vec![];
+    }
+    let read = |spans: Option<&mut Vec<(usize, usize)>>| {
+        let mut spans = spans;
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        while at < text.len() {
+            let (c, len) = xml_reference(&text[at..]).unwrap_or_else(|| {
+                let c = text[at..].chars().next().unwrap_or_default();
+                (c, c.len_utf8())
+            });
+            out.push(c);
+            if let Some(spans) = spans.as_deref_mut() {
+                spans.extend(std::iter::repeat_n((at, at + len), c.len_utf8()));
+            }
+            at += len;
+        }
+        out
+    };
+    if redactions(&read(None), secrets).is_empty() {
+        return vec![];
+    }
+    let mut spans = Vec::with_capacity(text.len());
+    let shown = read(Some(&mut spans));
+    redactions(&shown, secrets)
+        .into_iter()
+        .map(|r| spans[r.start].0..spans[r.end - 1].1)
+        .collect()
+}
+
+/// `at`, a cut in `b`, moved back to where a secret that references spell
+/// across it begins, looked for in the `keep` bytes either side of it.
+fn before_xml_hit(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> usize {
+    let is_continuation = |i: usize| i < b.len() && b[i] & 0xC0 == 0x80;
+    let mut from = at.saturating_sub(keep);
+    while from < at && is_continuation(from) {
+        from += 1;
+    }
+    let mut to = (at + keep).min(b.len());
+    while to > at && is_continuation(to) {
+        to -= 1;
+    }
+    let Ok(window) = std::str::from_utf8(&b[from..to]) else {
+        return at;
+    };
+    xml_hits(window, secrets)
+        .into_iter()
+        .filter(|hit| from + hit.start < at && at < from + hit.end)
+        .map(|hit| from + hit.start)
+        .fold(at, usize::min)
 }
 
 /// The character the reference at the start of `text` stands for, and the
@@ -982,21 +1028,31 @@ fn copy_redacted_with(
         }
     };
     // Through `write` with what is redacted: whether a secret was found.
-    let stream = |write: &mut dyn FnMut(&[u8]) -> std::io::Result<()>| -> std::io::Result<bool> {
-        let mut src = std::fs::File::open(from)?;
-        let mut r = redactor();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = src.read(&mut buf)?;
-            if n == 0 {
-                break;
+    // Only looking (no `write`), it stops at the first.
+    let stream =
+        |mut write: Option<&mut dyn FnMut(&[u8]) -> std::io::Result<()>>| -> std::io::Result<bool> {
+            let mut src = std::fs::File::open(from)?;
+            let mut r = redactor();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = src.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                let out = r.push(&buf[..n]);
+                match write.as_deref_mut() {
+                    Some(write) => write(&out)?,
+                    None if r.redacted() => return Ok(true),
+                    None => {}
+                }
             }
-            write(&r.push(&buf[..n]))?;
-        }
-        write(&r.finish())?;
-        Ok(r.redacted())
-    };
-    if !stream(&mut |_| Ok(()))? {
+            let out = r.finish();
+            if let Some(write) = write.as_deref_mut() {
+                write(&out)?;
+            }
+            Ok(r.redacted())
+        };
+    if !stream(None)? {
         return Ok(false);
     }
     if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1006,7 +1062,7 @@ fn copy_redacted_with(
     options.write(true).create_new(true);
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut dst = options.open(to)?;
-    let copied = stream(&mut |bytes| dst.write_all(bytes));
+    let copied = stream(Some(&mut |bytes| dst.write_all(bytes)));
     if copied.is_err() {
         let _ = std::fs::remove_file(to);
     }
@@ -1028,11 +1084,54 @@ pub fn redact_shown<'a>(text: &'a str, secrets: &[String]) -> std::borrow::Cow<'
     redact_shown_as(text, secrets, bazel::bes::redact::REDACTED)
 }
 
-/// [`redact_shown`] of text cut at its end: what of a secret its last
+/// [`redact_line`] of text cut at its end: what of a secret its last
 /// bytes could begin is dropped too, as the rest of the secret is gone and
-/// what is left would no longer be found.
-pub fn redact_cut(text: &str, secrets: &[String]) -> String {
-    let mut out = redact_shown(text, secrets).into_owned();
+/// what is left would no longer be found. That is looked for in the text
+/// as shown (its escapes, a cut one too, skipped, and with `xml` its
+/// character references read); a reference the cut split, and a U+FFFD a
+/// split character became, are dropped first.
+pub fn redact_cut(text: &str, secrets: &[String], xml: bool) -> String {
+    use bazel::console::ansi;
+    let mut text = text.trim_end_matches('\u{FFFD}');
+    if xml
+        && let Some(i) = text.rfind('&')
+        && !text[i..].contains(';')
+        && text.len() - i < MAX_REFERENCE
+    {
+        text = &text[..i];
+    }
+    let mut out = redact_line(text, secrets, xml).into_owned();
+    let longest = secrets.iter().map(|s| s.len()).max().unwrap_or(0);
+    if longest == 0 {
+        return out;
+    }
+    // The tail that could hold a secret's start, escapes and references
+    // allowed for, as shown, with where each shown byte begins in `out`.
+    let mut from = out.len().saturating_sub(longest * MAX_REFERENCE + 4096);
+    while !out.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut shown = String::new();
+    let mut starts = vec![];
+    let mut offset = from;
+    for (escape, seg) in ansi::segments(&out.as_bytes()[from..]) {
+        if !escape && let Ok(part) = std::str::from_utf8(seg) {
+            let mut at = 0;
+            while at < part.len() {
+                let (c, len) = xml
+                    .then(|| xml_reference(&part[at..]))
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        let c = part[at..].chars().next().unwrap_or_default();
+                        (c, c.len_utf8())
+                    });
+                shown.push(c);
+                starts.extend(std::iter::repeat_n(offset + at, c.len_utf8()));
+                at += len;
+            }
+        }
+        offset += seg.len();
+    }
     let begun = secrets
         .iter()
         .flat_map(|s| {
@@ -1040,11 +1139,13 @@ pub fn redact_cut(text: &str, secrets: &[String]) -> String {
                 .filter(move |&k| s.is_char_boundary(k))
                 .map(move |k| &s[..k])
         })
-        .filter(|start| out.ends_with(start))
+        .filter(|start| shown.ends_with(start))
         .map(str::len)
         .max()
         .unwrap_or(0);
-    out.truncate(out.len() - begun);
+    if begun > 0 {
+        out.truncate(starts[shown.len() - begun]);
+    }
     out
 }
 
@@ -3139,33 +3240,55 @@ mod output_log_tests {
     #[test]
     fn text_cut_short_drops_what_could_begin_a_secret() {
         let secrets = vec!["s3cr3tvalue".to_string(), "caf\u{e9}key".to_string()];
-        assert_eq!(
-            super::redact_cut("a s3cr3tvalue b s3cr3", &secrets),
-            "a <REDACTED> b "
-        );
-        assert_eq!(super::redact_cut("x caf\u{e9}", &secrets), "x ");
-        assert_eq!(super::redact_cut("nothing here", &secrets), "nothing here");
-        assert_eq!(super::redact_cut("s3cr3tvalue", &secrets), "<REDACTED>");
+        let cut = |text: &str| super::redact_cut(text, &secrets, false);
+        assert_eq!(cut("a s3cr3tvalue b s3cr3"), "a <REDACTED> b ");
+        assert_eq!(cut("x caf\u{e9}"), "x ");
+        assert_eq!(cut("nothing here"), "nothing here");
+        assert_eq!(cut("s3cr3tvalue"), "<REDACTED>");
+        // An escape at the end, within the secret's start, or cut itself.
+        assert_eq!(cut("x s3cr\x1b[1m"), "x ");
+        assert_eq!(cut("x s3cr\x1b[1m3t"), "x ");
+        assert_eq!(cut("x s3cr\x1b[1"), "x ");
+        // A character the cut split, decoded as U+FFFD.
+        assert_eq!(cut("x caf\u{FFFD}"), "x ");
+        // XML: references read, and one the cut split dropped.
+        let xml = |text: &str| super::redact_cut(text, &secrets, true);
+        assert_eq!(xml("<a m=\"s3&#99;r3\">"), "<a m=\"s3&#99;r3\">");
+        assert_eq!(xml("<a m=\"s3&#99;r3"), "<a m=\"");
+        assert_eq!(xml("<a m=\"s3&#9"), "<a m=\"");
+        assert_eq!(xml("<a m=\"s3&#99;r3tvalue\">"), "<a m=\"(REDACTED)\">");
     }
 
     #[test]
     fn a_long_xml_line_keeps_a_secret_its_references_spell_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
-        let secret = || vec!["caf\u{e9}&Z\u{1F600}".to_string()];
-        let mut line = "x".repeat(131_040);
-        line.push_str("caf&#xE9;&#x26;Z&#x1F600;");
-        line.push_str(&"y".repeat(80_000));
-        line.push('\n');
-        std::fs::write(path("test.xml"), &line).unwrap();
-        assert!(
-            super::copy_redacted_with(&path("test.xml"), &path("x.r"), true, secret()).unwrap()
-        );
-        let copied = std::fs::read_to_string(path("x.r")).unwrap();
-        assert!(
-            copied.contains("x(REDACTED)y"),
-            "the reference-spelled secret is found across reads"
-        );
+        let secret = || vec!["s3cr3tvalue".to_string()];
+        let spelled: String = "s3cr3tvalue"
+            .chars()
+            .map(|c| format!("&#{};", c as u32))
+            .collect();
+        // The spelled secret at every offset near the first cut: the
+        // second 64 KiB read makes the line longer than `MAX_PENDING`, and
+        // all but what could hold a secret's start is written.
+        for before in (2 * super::MAX_PENDING - 260..2 * super::MAX_PENDING - 60).step_by(3) {
+            let mut line = "x".repeat(before);
+            line.push_str(&spelled);
+            line.push_str(&"y".repeat(super::MAX_PENDING));
+            line.push('\n');
+            let (from, to) = (path("t.xml"), path("t.r"));
+            std::fs::write(&from, &line).unwrap();
+            let _ = std::fs::remove_file(&to);
+            assert!(
+                super::copy_redacted_with(&from, &to, true, secret()).unwrap(),
+                "{before}"
+            );
+            let copied = std::fs::read_to_string(&to).unwrap();
+            assert!(
+                copied.contains("x(REDACTED)y"),
+                "the spelled secret at {before} is found"
+            );
+        }
     }
 
     /// Its own log, not the process's, which other tests replace.

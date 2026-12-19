@@ -121,20 +121,25 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// each replaced by `<REDACTED>`, one a colour change splits found too.
     /// The secrets are the values of the task's arguments declared
     /// `secret = True` and of the variables a command typed in the TUI
-    /// expands. With `cut`, for text cut short at its end (a capped read),
-    /// what of a secret its last bytes could begin is dropped too, as no
-    /// redaction would find it.
+    /// expands. With `xml`, for XML, a secret is also found where character
+    /// references spell it, and is replaced by `(REDACTED)`, which is well
+    /// formed where `<REDACTED>` is not. With `cut`, for text cut short at
+    /// its end (a capped read), what of a secret its last bytes could begin
+    /// is dropped too, as no redaction would find it.
     fn redact<'v>(
         this: values::Value,
         #[starlark(require = pos)] text: &str,
         #[starlark(require = named, default = false)] cut: bool,
+        #[starlark(require = named, default = false)] xml: bool,
     ) -> anyhow::Result<String> {
         this.downcast_ref_err::<Stdio>().into_anyhow_result()?;
         let secrets = crate::out::secrets();
         Ok(if cut {
-            crate::out::redact_cut(text, &secrets)
+            crate::out::redact_cut(text, &secrets, xml)
         } else {
-            crate::out::redact_shown(text, &secrets).into_owned()
+            text.split_inclusive('\n')
+                .map(|line| crate::out::redact_line(line, &secrets, xml))
+                .collect()
         })
     }
 
