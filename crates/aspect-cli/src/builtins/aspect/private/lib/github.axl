@@ -1591,8 +1591,8 @@ def _binary_paths_at_head(ctx, paths, cwd = None):
     attribute, as GitHub does when it reports +0/-0. Only HEAD is checked,
     since the base blob is usually missing from the shallow checkouts that
     reach the API fallback, so a file binary only at the base reads as
-    text. HEAD's blobs are already in any checkout. Empty when git
-    fails."""
+    text. A checkout usually holds HEAD's blobs; a blobless partial clone
+    fetches the ones it lacks. Empty when git fails."""
     if not paths:
         return {}
     cwd = _git_cwd(ctx, cwd)
@@ -1621,8 +1621,7 @@ def _bucket_pr_files(ctx, api_files, prefix, line_level, cwd = None):
     `_binary_paths_at_head`): GitHub's PR diff cache is likely stale
     (common after a rebase). A binary file gets +0/-0 for any edit, so it
     is not a suspect; `added` and `removed` +0/-0 entries are legitimate
-    empty files. `cwd` is any directory in the
-    checkout."""
+    empty files. `cwd` is any directory in the checkout."""
     files = []
     skipped = []
     zero_count_modified = []
@@ -1797,7 +1796,7 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 prefix = git_out.stdout.strip() if git_out.status.success else ""
                 files, skipped, suspects = _bucket_pr_files(ctx, result["files"], prefix, line_level, cwd = ctx.std.env.aspect_root_dir())
 
-                # Local git already exhausted (step 4). Visible-broken
+                # Local git is exhausted (steps 1-5). Visible-broken
                 # entries are a canary for silently-omitted ones, so report
                 # no change set rather than ship a partial list.
                 if suspects:
@@ -1865,8 +1864,8 @@ def changed_files_listing_lines(detect_result: dict, color: bool) -> list:
           path/to/baz.txt [-9] (deleted)
 
     Renames split into `(deleted)` old + `(added)` new rows so they sort
-    naturally. Sort spans `files` + `skipped` so rebase-stale `[+0/-0]`
-    entries surface inline.
+    naturally. Sort spans `files` + `skipped` so `[+0/-0]` entries (binary
+    or empty files) surface inline.
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
     counts; False bare filenames, no brackets). When `unscoped`, only the
