@@ -1,15 +1,15 @@
 exit 1
 ── Failures (3) ──
-✗ @@ext+//s:z  loading · d/BUILD.bazel:3:8
+✗ @@ext+//s:z  analysis · d/BUILD.bazel:3:8
   │ no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by
   │   ${OUTPUT_BASE}/external/ext+/s/BUILD.bazel
   ○ blocked: //d:f
 
-✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
+✗ @@ext+//q:x  analysis · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
   ○ blocked: //d:d
 
-✗ @@ext+//r:y  loading · d/BUILD.bazel:2:8
+✗ @@ext+//r:y  analysis · d/BUILD.bazel:2:8
   │ no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by
   │   ${OUTPUT_BASE}/external/ext+/r/BUILD.bazel
   ○ blocked: //d:e
@@ -27,11 +27,11 @@ ERROR: Traceback (most recent call last):
   │ Error in fail: ext macro refuses y
 0 built, 3 failed, 3 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
-✗ @@ext+//s:z  loading · d/BUILD.bazel:3:8
+✗ @@ext+//s:z  analysis · d/BUILD.bazel:3:8
   │ no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUIL…
-✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
+✗ @@ext+//q:x  analysis · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
-✗ @@ext+//r:y  loading · d/BUILD.bazel:2:8
+✗ @@ext+//r:y  analysis · d/BUILD.bazel:2:8
   │ no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUIL…
 ○ //d:e  blocked by @@ext+//r:y
 ○ //d:d  blocked by @@ext+//q:x

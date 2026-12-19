@@ -1,0 +1,80 @@
+--- Title
+1 target failed to build
+--- Details: default
+### Failures
+
+**`//external:+bad_repo+badrepo`**: failed loading
+```text
+com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException$AlreadyReportedRepositoryAccessException: bad_repo refuses to fetch
+```
+
+<details><summary>2 more targets blocked by a failed dependency</summary>
+
+- `//r:x` · blocked by `//external:+bad_repo+badrepo`
+- `//r:y` · blocked by `//external:+bad_repo+badrepo`
+
+</details>
+
+### Other errors from Bazel
+
+```text
+ERROR: repo.bzl:2:9: An error occurred during the fetch of repository '+bad_repo+badrepo':
+   Traceback (most recent call last):
+	File "repo.bzl", line 2, column 9, in _impl
+		fail("bad_repo refuses to fetch")
+Error in fail: bad_repo refuses to fetch
+ERROR: no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:2:8: //r:y depends on @@+bad_repo+badrepo//:f in repository @@+bad_repo+badrepo which failed to fetch. no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:1:8: //r:x depends on @@+bad_repo+badrepo//:f in repository @@+bad_repo+badrepo which failed to fetch. no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+```
+
+--- Details: full
+### 🎯 Bazel targets (1)
+
+<details open>
+<summary>💥 1 Build Failure</summary>
+
+❌  `//external:+bad_repo+badrepo` failed loading:
+```text
+com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException$AlreadyReportedRepositoryAccessException: bad_repo refuses to fetch
+```
+
+<details><summary>2 more targets blocked by a failed dependency</summary>
+
+<pre>Label | Target Type | Blocked by
+------+-------------+-----------------------------
+//r:x |             | //external:+bad_repo+badrepo
+//r:y |             | //external:+bad_repo+badrepo</pre>
+
+</details>
+
+</details>
+
+<details open>
+<summary>⚠️ Other errors from Bazel</summary>
+
+```text
+ERROR: repo.bzl:2:9: An error occurred during the fetch of repository '+bad_repo+badrepo':
+   Traceback (most recent call last):
+	File "repo.bzl", line 2, column 9, in _impl
+		fail("bad_repo refuses to fetch")
+Error in fail: bad_repo refuses to fetch
+ERROR: no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:2:8: //r:y depends on @@+bad_repo+badrepo//:f in repository @@+bad_repo+badrepo which failed to fetch. no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:1:8: //r:x depends on @@+bad_repo+badrepo//:f in repository @@+bad_repo+badrepo which failed to fetch. no such package '@@+bad_repo+badrepo//': bad_repo refuses to fetch
+```
+
+</details>
+
+<details>
+<summary>✅ 1 Target Built</summary>
+
+<pre>Label  | Target Type
+-------+------------
+//r:ok | genrule    </pre>
+
+</details>
+
+--- PR comment snippets
+build - //external:+bad_repo+badrepo failed loading
+  │ com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException$AlreadyReportedRepositoryAccessException: bad_repo refuses to fetch

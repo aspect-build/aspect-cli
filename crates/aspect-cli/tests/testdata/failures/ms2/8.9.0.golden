@@ -12,7 +12,7 @@ exit 1
 ✗ //ms2:a  ms2/BUILD.bazel:1:8
   │ missing input file '//ms2:shared_missing.txt'
 
-✗ //other:file.txt  loading · ms2/BUILD.bazel:3:8
+✗ //other:file.txt  analysis · ms2/BUILD.bazel:3:8
   │ no such target '//other:file.txt': target 'file.txt' not declared in package 'other' defined by
   │   other/BUILD.bazel (did you mean here.txt?)
   ○ blocked: //ms2:c
@@ -28,7 +28,7 @@ exit 1
   │ missing input file '//ms2:shared_missing.txt'
 ✗ //ms2:a  ms2/BUILD.bazel:1:8
   │ missing input file '//ms2:shared_missing.txt'
-✗ //other:file.txt  loading · ms2/BUILD.bazel:3:8
+✗ //other:file.txt  analysis · ms2/BUILD.bazel:3:8
   │ no such target '//other:file.txt': target 'file.txt' not declared in package 'other' defined by other/BUILD.bazel (…
 ✗ //ms2:e  Genrule · exit 3 · ms2/BUILD.bazel:5:8
   │ e broke

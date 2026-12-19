@@ -1,55 +1,55 @@
 exit 1
 ── Failures (first 10 of 37) ──
-✗ //kgo/p02:x  loading · kgo/p02/BUILD.bazel:1:8
+✗ //kgo/p02:x  analysis · kgo/p02/BUILD.bazel:1:8
   │ //kgo/p02:x: no such attribute 'bogus_attr_2' in 'genrule' rule
 
-✗ //kgo/p01:x  loading · kgo/p01/BUILD.bazel:1:8
+✗ //kgo/p01:x  analysis · kgo/p01/BUILD.bazel:1:8
   │ //kgo/p01:x: no such attribute 'bogus_attr_1' in 'genrule' rule
 
-✗ //kgo/p04:x  loading · kgo/p04/BUILD.bazel:1:8
+✗ //kgo/p04:x  analysis · kgo/p04/BUILD.bazel:1:8
   │ //kgo/p04:x: no such attribute 'bogus_attr_4' in 'genrule' rule
 
-✗ //kgo/p03:x  loading · kgo/p03/BUILD.bazel:1:8
+✗ //kgo/p03:x  analysis · kgo/p03/BUILD.bazel:1:8
   │ //kgo/p03:x: no such attribute 'bogus_attr_3' in 'genrule' rule
 
-✗ //kgo/p07:x  loading · kgo/p07/BUILD.bazel:1:8
+✗ //kgo/p07:x  analysis · kgo/p07/BUILD.bazel:1:8
   │ //kgo/p07:x: no such attribute 'bogus_attr_7' in 'genrule' rule
 
-✗ //kgo/p05:x  loading · kgo/p05/BUILD.bazel:1:8
+✗ //kgo/p05:x  analysis · kgo/p05/BUILD.bazel:1:8
 
-✗ //kgo/p00:x  loading · kgo/p00/BUILD.bazel:1:8
+✗ //kgo/p00:x  analysis · kgo/p00/BUILD.bazel:1:8
 
-✗ //kgo/p06:x  loading · kgo/p06/BUILD.bazel:1:8
+✗ //kgo/p06:x  analysis · kgo/p06/BUILD.bazel:1:8
 
-✗ //kgo/p11:x  loading · kgo/p11/BUILD.bazel:1:8
+✗ //kgo/p11:x  analysis · kgo/p11/BUILD.bazel:1:8
 
-✗ //kgo/p10:x  loading · kgo/p10/BUILD.bazel:1:8
+✗ //kgo/p10:x  analysis · kgo/p10/BUILD.bazel:1:8
 … and 27 more failures · aspect history info t-replay
 0 built, 37 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
 --- Failures tab
-✗ //kgo/p02:x  loading · kgo/p02/BUILD.bazel:1:8
+✗ //kgo/p02:x  analysis · kgo/p02/BUILD.bazel:1:8
   │ //kgo/p02:x: no such attribute 'bogus_attr_2' in 'genrule' rule
-✗ //kgo/p01:x  loading · kgo/p01/BUILD.bazel:1:8
+✗ //kgo/p01:x  analysis · kgo/p01/BUILD.bazel:1:8
   │ //kgo/p01:x: no such attribute 'bogus_attr_1' in 'genrule' rule
-✗ //kgo/p04:x  loading · kgo/p04/BUILD.bazel:1:8
+✗ //kgo/p04:x  analysis · kgo/p04/BUILD.bazel:1:8
   │ //kgo/p04:x: no such attribute 'bogus_attr_4' in 'genrule' rule
-✗ //kgo/p03:x  loading · kgo/p03/BUILD.bazel:1:8
+✗ //kgo/p03:x  analysis · kgo/p03/BUILD.bazel:1:8
   │ //kgo/p03:x: no such attribute 'bogus_attr_3' in 'genrule' rule
-✗ //kgo/p07:x  loading · kgo/p07/BUILD.bazel:1:8
+✗ //kgo/p07:x  analysis · kgo/p07/BUILD.bazel:1:8
   │ //kgo/p07:x: no such attribute 'bogus_attr_7' in 'genrule' rule
-✗ //kgo/p05:x  loading · kgo/p05/BUILD.bazel:1:8
+✗ //kgo/p05:x  analysis · kgo/p05/BUILD.bazel:1:8
   │ //kgo/p05:x: no such attribute 'bogus_attr_5' in 'genrule' rule
-✗ //kgo/p00:x  loading · kgo/p00/BUILD.bazel:1:8
+✗ //kgo/p00:x  analysis · kgo/p00/BUILD.bazel:1:8
   │ //kgo/p00:x: no such attribute 'bogus_attr_0' in 'genrule' rule
-✗ //kgo/p06:x  loading · kgo/p06/BUILD.bazel:1:8
+✗ //kgo/p06:x  analysis · kgo/p06/BUILD.bazel:1:8
   │ //kgo/p06:x: no such attribute 'bogus_attr_6' in 'genrule' rule
-✗ //kgo/p11:x  loading · kgo/p11/BUILD.bazel:1:8
+✗ //kgo/p11:x  analysis · kgo/p11/BUILD.bazel:1:8
   │ //kgo/p11:x: no such attribute 'bogus_attr_11' in 'genrule' rule
-✗ //kgo/p10:x  loading · kgo/p10/BUILD.bazel:1:8
+✗ //kgo/p10:x  analysis · kgo/p10/BUILD.bazel:1:8
   │ //kgo/p10:x: no such attribute 'bogus_attr_10' in 'genrule' rule
-✗ //kgo/p08:x  loading · kgo/p08/BUILD.bazel:1:8
+✗ //kgo/p08:x  analysis · kgo/p08/BUILD.bazel:1:8
   │ //kgo/p08:x: no such attribute 'bogus_attr_8' in 'genrule' rule
-✗ //kgo/p09:x  loading · kgo/p09/BUILD.bazel:1:8
+✗ //kgo/p09:x  analysis · kgo/p09/BUILD.bazel:1:8
   │ //kgo/p09:x: no such attribute 'bogus_attr_9' in 'genrule' rule
 ✗ //kg:f10  Genrule · exit 4 · kg/BUILD.bazel:11:8
   │ failure 10 here
