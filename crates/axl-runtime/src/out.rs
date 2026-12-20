@@ -931,15 +931,14 @@ fn char_segments(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
     segments
 }
 
-/// `text`, which holds an escape, redacted of `secrets` as shown and as
-/// written at once. A file is read as it was written: a secret within an
-/// escape (a link's target, a window's title), or one an escape swallowed
-/// the start of, is not shown but is there. Both are found in `text` as it
-/// is, and each place either finds, overlaps merged, is replaced once by
-/// `marker`, so neither changes what the other reads. An escape a secret
-/// as written begins on (its ESC or introducer) or within and runs past
-/// goes with it; a whole one only
-/// the shown text spans (a colour change) is kept, unless what it then
+/// `text`, which holds an escape, redacted of `secrets` as shown and as written
+/// at once. A file is read as it was written: a secret within an escape (a
+/// link's target, a window's title), or one an escape swallowed the start of,
+/// is not shown but is there. Both are found in `text` as it is, and each place
+/// either finds, overlaps merged, is replaced once by `marker`, so neither
+/// changes what the other reads. An escape a secret as written begins on (its
+/// ESC or introducer), or begins within and runs past, goes with it; a whole
+/// one only the shown text spans (a colour change) is kept, unless what it then
 /// meets would spell a secret.
 fn redact_escaped<'a>(
     text: &'a str,
@@ -3363,6 +3362,11 @@ mod output_log_tests {
              \x1b]0;Bearer <REDACTED>\x07title\n\
              \x1b]2;never ended <REDACTED>\n"
         );
+        // A coloured line with no secret, its line end aside, is as it was.
+        assert!(matches!(
+            super::redact_line("\x1b[1mok\x1b[0m\n", &secret, false),
+            std::borrow::Cow::Borrowed("\x1b[1mok\x1b[0m\n")
+        ));
         assert_eq!(
             super::redact_line("\x1b]0;s3cr3tvalue\x07", &secret, true),
             "\x1b]0;(REDACTED)\x07"
