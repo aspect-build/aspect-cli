@@ -2380,32 +2380,51 @@ def _failed_pattern_count(data):
             n += r["pattern_count"]
     return n
 
-# Lines of Bazel's other errors a status surface quotes, and their bytes.
-_OTHER_ERRORS_MAX_LINES = 30
+# Lines of Bazel's own text a status surface quotes, and their characters.
+_QUOTED_MAX_LINES = 30
 
-_OTHER_ERRORS_MAX_BYTES = 4096
+_QUOTED_MAX_CHARS = 4096
+
+def _quoted_lines(lines):
+    """Bazel's own `lines` as a status surface quotes them: `struct(text,
+    lines, kept)`, `text` as many whole lines as `_QUOTED_MAX_LINES` and
+    `_QUOTED_MAX_CHARS` allow (the first line cut to that many characters
+    when it alone is more), `lines` the count of all of them and `kept` of
+    those in `text`."""
+    kept = []
+    size = 0
+    for l in lines[:_QUOTED_MAX_LINES]:
+        size += len(l) + 1
+        if size > _QUOTED_MAX_CHARS:
+            if not kept:
+                kept.append(l[:_QUOTED_MAX_CHARS])
+            break
+        kept.append(l)
+    return struct(text = "\n".join(kept), lines = len(lines), kept = len(kept))
 
 def quoted_other_errors(data):
     """Bazel's `ERROR:` messages no failure accounts for
     (`data["console_failures"]`'s `other_errors`) as a status surface
-    quotes them: `struct(text, lines, kept)`, `text` each with its
-    `ERROR: ` prefix back, as many whole lines as `_OTHER_ERRORS_MAX_LINES`
-    and `_OTHER_ERRORS_MAX_BYTES` allow (the first line cut to the bytes
-    when it alone is more), `lines` the count of all their lines and
-    `kept` of those in `text`."""
+    quotes them (`_quoted_lines`), each with its `ERROR: ` prefix back."""
     lines = []
     for e in (data.get("console_failures") or {}).get("other_errors") or []:
         lines += ("ERROR: " + e).split("\n")
-    kept = []
-    size = 0
-    for l in lines[:_OTHER_ERRORS_MAX_LINES]:
-        size += len(l) + 1
-        if size > _OTHER_ERRORS_MAX_BYTES:
-            if not kept:
-                kept.append(l[:_OTHER_ERRORS_MAX_BYTES])
-            break
-        kept.append(l)
-    return struct(text = "\n".join(kept), lines = len(lines), kept = len(kept))
+    return _quoted_lines(lines)
+
+def quoted_bazel_last_lines(data):
+    """The last lines of Bazel's raw log that the console's `Bazel exited N`
+    entry quotes, for a failed build with nothing else to say why
+    (`data["console_failures"]`'s `bazel_failure.last_lines`, empty for an
+    interrupted build), as a status surface quotes them (`_quoted_lines`):
+    `struct(header, text, lines, kept)`, `header` `Bazel exited with code
+    N`, with ` before finishing` where Bazel sent no `BuildFinished`, and
+    "" with no lines."""
+    failure = (data.get("console_failures") or {}).get("bazel_failure") or {}
+    quoted = _quoted_lines(failure.get("last_lines") or [])
+    header = ""
+    if quoted.text:
+        header = "Bazel exited with code %d%s" % (failure["exit_code"], "" if failure["finished"] else " before finishing")
+    return struct(header = header, text = quoted.text, lines = quoted.lines, kept = quoted.kept)
 
 def _failed_to_build_labels(data):
     """The targets that failed to build of their own failure, each once:
@@ -3799,6 +3818,7 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         derived_failures = derived_failures[:MAX_BUILT_TARGETS]
 
     _other_errors = quoted_other_errors(data)
+    _bazel_last_lines = quoted_bazel_last_lines(data)
 
     bucket_counts = _compute_bucket_counts(data)
     build_failure_count = bucket_counts.get(_BUCKET_FAILED_TO_BUILD, 0)
@@ -4020,7 +4040,8 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         built_non_test_count > 0 or
         derived_failures_count > 0 or
         skipped_count > 0 or
-        _other_errors.text != ""
+        _other_errors.text != "" or
+        _bazel_last_lines.text != ""
     )
 
     return {
@@ -4101,6 +4122,13 @@ def build_details_data(data, links, render_ctx = None, status = "", start_date =
         "other_errors": _other_errors.text,
         "other_errors_fence": code_fence_for(_other_errors.text),
         "other_errors_overflow_note": overflow_note(_other_errors.lines, _other_errors.kept, "line"),
+        # The last lines of Bazel's raw log for a failed build with nothing
+        # else to say why (`quoted_bazel_last_lines`); "" when none or
+        # before `data["console_failures"]` is set.
+        "bazel_last_lines": _bazel_last_lines.text,
+        "bazel_last_lines_header": _bazel_last_lines.header,
+        "bazel_last_lines_fence": code_fence_for(_bazel_last_lines.text),
+        "bazel_last_lines_overflow_note": overflow_note(_bazel_last_lines.lines, _bazel_last_lines.kept, "line"),
         "failed_tests": _failed_table["rows"],
         "failed_tests_table_head": _failed_table["header"],
         "failed_tests_table_sep": _failed_table["separator"],
