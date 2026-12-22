@@ -17,9 +17,10 @@ _MAX_LOG_BYTES = 1024 * 1024
 # not.
 _FAILED_TEST_STATUSES = ["failed", "timeout", "failed_to_build", "remote_failure", "tool_halted_before_testing"]
 
-# The Aborted reasons a target counts as failed for: the rest (skipped, an
+# The Aborted reasons a target counts as failed for, each with what failed
+# it as a target record's `detail` names it: the rest (skipped, an
 # interrupt) are skipped.
-_FAILED_ABORTS = ["analysis_failure", "loading_failure"]
+_FAILED_ABORTS = {"analysis_failure": "analysis", "loading_failure": "loading"}
 
 def progress_counts(status: str) -> tuple | None:
     """`(done, total)` from Bazel's status line (`[5,619 / 13,381] …`), or
@@ -246,7 +247,10 @@ def note_event(state: dict, kind: str, event_id, payload, aborted: bool) -> None
     failure record (`kind` `target`), once per label, its `description`
     Bazel's (decoded, `repaired`): one that failed analysis (a
     `configured_label`, or a target's own with a description) or loading
-    (an `unconfigured_label`, a pattern with a description)."""
+    (an `unconfigured_label`, a pattern with a description). A target's
+    own with no description makes none, as its root causes decide whether
+    it is an entry or blocked (`note_blocked`); what failed it is
+    `aborted_detail`'s."""
     if kind == "progress":
         counts = bep_progress(str(bes_get(payload, "stderr", "") or ""))
         if counts:
@@ -442,6 +446,14 @@ def note_blocked(state: dict, event) -> None:
     message = _repaired(str(bes_get(bes_get(payload, "failure_detail", None), "message", "") or ""))
     if kind == "target_completed" and label and message and not acted and not _has_target_record(state, label):
         _add_failure(state, _target_record(label, "target", message, [], event_id, failure_category(payload)[1]))
+
+def aborted_detail(state: dict, label: str) -> str:
+    """What failed `label` as its first Aborted target event says
+    (`count_aborted`: its own `target_configured` or `target_completed`, or
+    a `configured_label` root's), named as a target record's `detail`
+    names it: `analysis` or `loading` for a failing reason
+    (`_FAILED_ABORTS`), else ""."""
+    return _FAILED_ABORTS.get(state["counts"]["aborted"].get(label, ""), "")
 
 def _has_target_record(state: dict, label: str) -> bool:
     """Whether `label` has a target's failure record already."""
@@ -693,10 +705,11 @@ def count_aborted_test(counts: dict, label: str, reason: str, config: str = "") 
 def count_aborted(counts: dict, label: str, reason: str) -> None:
     """Tally a target that did not build, its Aborted `reason` given: failed
     when its loading or analysis did (`_FAILED_ABORTS`), else skipped; once
-    per label, as Bazel can report one under two ids."""
+    per label, as Bazel can report one under two ids, the first reason
+    kept (`aborted`, lowercase) for `aborted_detail`."""
     if not label or label in counts["aborted"]:
         return
-    counts["aborted"][label] = True
+    counts["aborted"][label] = reason.lower()
     if reason.lower() in _FAILED_ABORTS:
         _fail(counts, label)
     else:
@@ -981,6 +994,7 @@ failure_records = namespace(
     testonly_bep_progress = bep_progress,
     blocked_targets = blocked_targets,
     blocked_text = blocked_text,
+    aborted_detail = aborted_detail,
     testonly_bounded_log = bounded_log,
     build_outcome = build_outcome,
     build_succeeded = build_succeeded,

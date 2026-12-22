@@ -553,6 +553,17 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
         lines = [l.replace(workspace + "/", "") for l in lines]
     return (lines, gaps, tied["location"])
 
+def _target_detail(state: dict, label: str, rec: dict | None) -> str:
+    """What failed the target entry `label` (its record `rec`, or None),
+    named as a target record's `detail` names it: the record's (`loading`,
+    `analysis`, `target` for one that failed with no action of its own),
+    else what its Aborted event's reason says (`aborted_detail`:
+    `analysis` for a target whose analysis failed with no description,
+    such as one with no matching toolchain), else "". The failure
+    summary's heading (`entry_text`) and the report's `cause` (`_cause`)
+    both read it."""
+    return rec["detail"] if rec != None else failure_records.aborted_detail(state, label)
+
 def entry_text(state: dict, e: dict) -> dict:
     """An entry's heading and excerpt (`kind`, `details`, `lines`, `gaps`,
     `log`, `extra`: `gaps` where lines are left out between two of
@@ -579,9 +590,10 @@ def entry_text(state: dict, e: dict) -> dict:
       tied, says its package has an error;
       one that failed with no action of its own, what its `failure_detail`
       says (`missing input file '//a:b'`);
-    - a failed target no event says more of: the lines of its own error
-      Bazel's console ties to it (`While resolving toolchains for target
-      <label> (…): …`), else `_NO_REASON`;
+    - a failed target with no record: what its Aborted event's reason
+      says failed it (`_target_detail`: `analysis`), and the lines of its
+      own error Bazel's console ties to it (`While resolving toolchains
+      for target <label> (…): …`), else `_NO_REASON`;
     - Bazel's exit code: its raw log's last `ERROR:` lines, else, a crashed
       server's, its last lines but progress (`_last_words`); `Bazel was
       interrupted (exit 8)` for an interrupted build's.
@@ -605,7 +617,7 @@ def entry_text(state: dict, e: dict) -> dict:
         out.update(kind = kind, lines = _last_words(state), log = state.get("log_path", ""))
     elif rec == None:
         lines, _, location = _target_text(state, e["label"], None, ties, summary = True)
-        out.update(details = [location] if location else [], lines = lines or [_NO_REASON])
+        out.update(kind = _target_detail(state, e["label"], None), details = [location] if location else [], lines = lines or [_NO_REASON])
     elif rec["kind"] == "action":
         details, lines, gaps, log = own_excerpt(state, rec, state.get("excerpt"))
         tied = ties["actions"].get(e["index"]) or {"location": "", "status": "", "lines": []}
@@ -637,7 +649,8 @@ def entry_text(state: dict, e: dict) -> dict:
                 out["extra"].append(what + " also failed" + (" · log " + other_path if other_path else ""))
     else:
         lines, gaps, location = _target_text(state, rec["label"], rec, ties, summary = True)
-        kind = PATTERN_KIND if rec["pattern"] else rec["detail"] if rec["detail"] != "target" else ""
+        detail = _target_detail(state, rec["label"], rec)
+        kind = PATTERN_KIND if rec["pattern"] else detail if detail != "target" else ""
         out.update(kind = kind, details = [location] if location else [], lines = lines, gaps = gaps)
     if out["lines"] or ended:
         cache[key] = out
@@ -824,14 +837,19 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
         out.append(" · ".join(last))
     return [linked(l) for l in out] if linked else out
 
-def _cause(rec: dict | None) -> str:
-    """What a target entry's record says failed it, as the report names it
-    (`report_failures`)."""
-    if rec == None:
-        return "unknown"
-    if rec["detail"] != "target":
-        return "pattern" if rec["pattern"] else "analysis"
-    return "missing_input" if rec.get("failure_code") == "source_input_missing" else "execution"
+def _cause(state: dict, label: str, rec: dict | None) -> str:
+    """What failed the target entry `label` (its record `rec`, or None),
+    as the report names it (`report_failures`): `pattern` for a target
+    pattern's record; for a target, from the kind `_target_detail` gives
+    it, `missing_input` or `execution` for a target's own failure
+    (`target`), `analysis` for one whose loading or analysis failed, and
+    `unknown` where neither its record nor its Aborted event says."""
+    if rec != None and rec["pattern"]:
+        return "pattern"
+    detail = _target_detail(state, label, rec)
+    if detail == "target":
+        return "missing_input" if rec.get("failure_code") == "source_input_missing" else "execution"
+    return "analysis" if detail else "unknown"
 
 def report_failures(state: dict) -> dict:
     """A build's failures as `aspect-report.json` carries them, once the
@@ -844,14 +862,16 @@ def report_failures(state: dict) -> dict:
 
     - `target_failures`: the summary's target entries, in its order, each
       `{cause, label, patterns, location, message, root_causes,
-      failure_code}`. `cause` is `analysis` (a target whose loading or
-      analysis failed; Bazel's reason on the targets it fails is
-      `ANALYSIS_FAILURE` whichever event names it), `pattern` (target
-      patterns that failed to load, `patterns`, with `label` ""),
-      `missing_input` (a target that needed a source file that does not
-      exist), `execution` (a target that failed with no failed action of
-      its own for another reason) or `unknown` (a failed target no event
-      says more of, its `message` only what Bazel's console ties to it).
+      failure_code}`. `cause` is what failed it as the summary's heading
+      names it (`_cause`): `analysis` (a target whose loading or analysis
+      failed, by its record or, with none, by its Aborted event's reason;
+      Bazel's reason on the targets it fails is `ANALYSIS_FAILURE`
+      whichever event names it), `pattern` (target patterns that failed
+      to load, `patterns`, with `label` ""), `missing_input` (a target
+      that needed a source file that does not exist), `execution` (a
+      target that failed with no failed action of its own for another
+      reason) or `unknown` (a failed target no event says what failed,
+      its `message` only what Bazel's console ties to it).
       `location` is the BUILD line Bazel's console gives
       it, tied exactly (for a target or package that does not exist, the
       BUILD line referencing it, when every line referencing it gives the
@@ -892,7 +912,7 @@ def report_failures(state: dict) -> dict:
             continue
         rec = state["fails"][e["index"]] if e["index"] != None else None
         lines, _, location = _target_text(state, e["label"], rec, ties, summary = False)
-        cause = _cause(rec)
+        cause = _cause(state, e["label"], rec)
         targets.append({
             "cause": cause,
             "label": "" if cause == "pattern" else e["label"],
