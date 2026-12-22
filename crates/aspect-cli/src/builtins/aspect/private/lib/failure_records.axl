@@ -2,6 +2,7 @@
 counts, every failed action, test and target with its logs, and the root
 causes that block other targets."""
 
+load("./bazel_paths.axl", "output_base_of_exec_root")
 load("./bazel_results.axl", "bes_get", "testlog_path", "testlogs_dir", "testlogs_rel", "uri_to_path_under_root")
 load("./history_query.axl", "history_query")
 load("./term_text.axl", "term_text")
@@ -938,6 +939,11 @@ def _workspace(state: dict) -> str:
     started = (state.get("inv") or {}).get("build_started")
     return str(bes_get(started, "workspace_directory", "") or state.get("root") or "")
 
+def _output_base(state: dict) -> str:
+    """Bazel's output base, from the exec root `workspace_config` names
+    (`exec_root`, `output_base_of_exec_root`); "" before that event."""
+    return output_base_of_exec_root(state.get("exec_root") or "")
+
 def _referrers(state: dict) -> dict:
     """Each root cause Bazel names (`root_causes`) with the targets that
     name it, in their order."""
@@ -1020,6 +1026,7 @@ failure_records = namespace(
     note_spawn_time = note_spawn_time,
     SLOWEST_KEPT = SLOWEST_KEPT,
     testonly_output_of = output_of,
+    output_base = _output_base,
     own_labels = _own_labels,
     plain_text = _plain_text,
     progress_counts = progress_counts,

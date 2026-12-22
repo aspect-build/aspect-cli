@@ -10,6 +10,7 @@ Run with:
 """
 
 load("@std//theme.axl", "theme")
+load("./ansi.axl", "ansi")
 load("./failure_records.axl", "failure_records")
 load("./failure_ties.axl", "failure_ties")
 load("./failures.axl", "failures")
@@ -122,16 +123,16 @@ def _test_subject_lines(ctx):
     unloaded = _event("unconfigured_label", struct(label = "//cy:b"), struct(), aborted = True)
     cycle = _error("/ws/cy/BUILD:2:8: in genrule rule //cy:b: cycle in dependency graph:") + ".-> //cy:b (c1)\n`-- //cy:a (c1)\n"
     ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle))
-    _eq("a rule's error: quoted with its lines, located", ties["targets"]["//cy:b"], {"location": "/ws/cy/BUILD:2:8", "lines": ["in genrule rule //cy:b: cycle in dependency graph:", ".-> //cy:b (c1)", "`-- //cy:a (c1)"]})
+    _eq("a rule's error: quoted with its lines, located", ties["targets"]["//cy:b"], {"location": "/ws/cy/BUILD:2:8", "place": "/ws/cy/BUILD:2:8", "lines": ["in genrule rule //cy:b: cycle in dependency graph:", ".-> //cy:b (c1)", "`-- //cy:a (c1)"]})
     _eq("a rule's error: no other error", ties["others"], [])
     ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle.replace("rule //cy:b:", "rule //cy:c:")))
-    _eq("another target's: not tied", (ties["targets"]["//cy:b"], len(ties["others"])), ({"location": "", "lines": []}, 1))
+    _eq("another target's: not tied", (ties["targets"]["//cy:b"], len(ties["others"])), ({"location": "", "place": "", "lines": []}, 1))
 
     # One saying the target's description again is claimed, not quoted.
     said = "Target //pf:x was referenced as a platform, but does not provide PlatformInfo"
     state = _ended(ctx, [_aborted("configured_label", "//pf:x", said)], _error("/ws/pf/BUILD:1:8: While resolving toolchains for target //pf:x (5f14b13): " + said) + _error("/ws/pf/BUILD:1:8: " + said))
     ties = failure_ties.console_ties(state)
-    _eq("a restatement: located, nothing quoted", ties["targets"]["//pf:x"], {"location": "/ws/pf/BUILD:1:8", "lines": []})
+    _eq("a restatement: located, nothing quoted", ties["targets"]["//pf:x"], {"location": "/ws/pf/BUILD:1:8", "place": "/ws/pf/BUILD:1:8", "lines": []})
     _eq("a restatement: no other error", ties["others"], [])
 
     # A failed target with no record of its own (no event describes a
@@ -317,7 +318,7 @@ def _test_sandboxed_relay(ctx):
     header = _error("/ws/a/BUILD:3:8: Executing genrule //a:g failed: (Exit 1): " + message)
     action = _failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", message, stderr = "/out/e")
     state = _ended(ctx, [action], header + "boom\n", logs = {"/out/e": "boom\n"})
-    _eq("sandboxed: located, its status", failure_ties.console_ties(state)["actions"][0], {"location": "/ws/a/BUILD:3:8", "status": "Exit 1", "lines": []})
+    _eq("sandboxed: located, its status", failure_ties.console_ties(state)["actions"][0], {"location": "/ws/a/BUILD:3:8", "place": "/ws/a/BUILD:3:8", "status": "Exit 1", "lines": []})
     state = _ended(ctx, [action], header + "boom\n", logs = {"/out/e": "bang\n"})
     _eq("sandboxed: another output, no tie", failure_ties.console_ties(state)["actions"][0]["status"], "")
     other = _failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", "bash failed: error executing Genrule command\n\nUse --sandbox_debug to see verbose MESSAGES", stderr = "/out/e")
@@ -331,7 +332,7 @@ def _test_local_exit(ctx):
     line = _error("/ws/a/BUILD:3:8: Executing genrule //a:g failed: (Exit 2): bash failed: error executing Genrule command (from genrule rule target //a:g) /bin/bash -c 'x'")
     action = _failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", "local spawn failed for Genrule", exit_code = 2, stderr = "/out/e")
     state = _ended(ctx, [action], line + "boom\n", logs = {"/out/e": "boom\n"})
-    _eq("local: located, its exit", failure_ties.console_ties(state)["actions"][0], {"location": "/ws/a/BUILD:3:8", "status": "Exit 2", "lines": []})
+    _eq("local: located, its exit", failure_ties.console_ties(state)["actions"][0], {"location": "/ws/a/BUILD:3:8", "place": "/ws/a/BUILD:3:8", "status": "Exit 2", "lines": []})
     state = _ended(ctx, [_failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", "local spawn failed for Genrule", exit_code = 3, stderr = "/out/e")], line + "boom\n", logs = {"/out/e": "boom\n"})
     _eq("local: another exit code, no status", failure_ties.console_ties(state)["actions"][0]["status"], "")
 
@@ -344,6 +345,17 @@ def _test_target_location(ctx):
     _eq("target <label>): located", failure_ties.console_ties(state)["actions"][0]["location"], "/ws/a/BUILD:3:8")
     state = _ended(ctx, [action], _error("/ws/a/BUILD:3:8: " + line) + _redrawn(_error("/ws/a/BUILD:9:1: " + line)))
     _eq("target <label>): lines that disagree, no location", failure_ties.console_ties(state)["actions"][0]["location"], "")
+
+    # Its reason restated: claimed at its own place only, not at a file
+    # that shows alike (a workspace `external/` package).
+    events = [
+        _event("build_started", struct(), struct(workspace_directory = "/ws")),
+        _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")),
+        _failed_action("//a:g", "bazel-out/k8-fastbuild/bin/a/g.out", "something broke"),
+    ]
+    console = _error("/ob/external/r/BUILD:3:8: " + line) + _redrawn(_error("/ob/external/r/BUILD:3:8: Building x failed: something broke")) + _redrawn(_error("/ws/external/r/BUILD:3:8: Building y failed: something broke"))
+    ties = failure_ties.console_ties(_ended(ctx, events, console))
+    _eq("reason restated at a twin place: not claimed", (ties["actions"][0]["place"], [o["lines"][0] for o in ties["others"]]), ("/ob/external/r/BUILD:3:8", ["external/r/BUILD:3:8: Building y failed: something broke"]))
 
 def _test_missing_input_of_a_dependency(ctx):
     # A target that failed on its dependency's missing source: a line naming
@@ -467,7 +479,7 @@ def _test_referenced_by(ctx):
         _event("target_completed", struct(label = "//a:uses", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]),
     ], _error("/ws/a/BUILD:2:8: no such target '//b:x': target 'x' not declared in package 'b' and referenced by '//a:uses'"))
     ties = failure_ties.console_ties(state)
-    _eq("referenced by: quoted, located", ties["targets"]["//b:x"], {"location": "/ws/a/BUILD:2:8", "lines": ["no such target '//b:x': target 'x' not declared in package 'b'"]})
+    _eq("referenced by: quoted, located", ties["targets"]["//b:x"], {"location": "/ws/a/BUILD:2:8", "place": "/ws/a/BUILD:2:8", "lines": ["no such target '//b:x': target 'x' not declared in package 'b'"]})
     _eq("referenced by: nothing else", ties["others"], [])
 
 def _test_referenced_by_several(ctx):
@@ -481,7 +493,7 @@ def _test_referenced_by_several(ctx):
                 events.append(_event("target_completed", struct(label = name, configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]))
             console = "".join([_error("%s: %s and referenced by '%s'" % (place, line, name)) for place, name in zip(places, ["//a:u1", "//a:u2"])])
             ties = failure_ties.console_ties(_ended(ctx, events, console))
-            _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "lines": [line]})
+            _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "place": want, "lines": [line]})
             _eq("referenced by several: nothing else", ties["others"], [])
 
     # A target naming two root causes is quoted for neither, but its line
@@ -494,7 +506,7 @@ def _test_referenced_by_several(ctx):
     ]
     console = _error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line) + _error("/ws/c/BUILD:1:8: %s and referenced by '//a:both'" % line)
     ties = failure_ties.console_ties(_ended(ctx, events, console))
-    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "lines": [line]})
+    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "place": "", "lines": [line]})
 
     # A root cause whose own lines say what failed, at two places, is
     # located by neither and quoted by them alone, not by its referrer.
@@ -505,7 +517,7 @@ def _test_referenced_by_several(ctx):
     ]
     console = _error("/ws/b/BUILD:1:8: " + own[0]) + _redrawn(_error("/ws/b/BUILD:3:8: " + own[1])) + _redrawn(_error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line))
     ties = failure_ties.console_ties(_ended(ctx, events, console))
-    _eq("its own lines, not its referrer's", ties["targets"]["//b:x"], {"location": "", "lines": own})
+    _eq("its own lines, not its referrer's", ties["targets"]["//b:x"], {"location": "", "place": "", "lines": own})
 
 def _test_target_counts(ctx):
     # Built from the events; failed, the targets with an entry of their own;
@@ -663,6 +675,88 @@ def _test_no_events(ctx):
     got = failures.failure_summary(ended([started], "/elsewhere"), "t-1", False, log_path = "/log", bazel_exit = 1)
     _eq("events: their workspace, the counts", got[-2:], ["ERROR: pkg/BUILD.bazel:1:8: missing input file '//pkg:missing.txt'", "0 built, 0 failed · 0 tests passed, 0 failed · Bazel's raw log: /log"])
 
+def _test_external_location(ctx):
+    """A location in an external repository's BUILD file is relative to
+    the output base, where the exec root `workspace_config` names gives
+    it exactly; a workspace one relative to the workspace; any other as
+    Bazel wrote it. Lines giving one location still tie as one, and lines
+    from two files that show alike do not."""
+    started = _event("build_started", struct(), struct(workspace_directory = "/ws"))
+
+    def located(exec_root, place):
+        events = [started] + ([_event("workspace_config", struct(), struct(local_exec_root = exec_root))] if exec_root != None else [])
+        state = dict(_ended(ctx, events + [_aborted("configured_label", "@@ext+//q:x", "")], _error(place + ": @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule")), bazel_exit = 1)
+        return (failure_ties.console_ties(state)["targets"]["@@ext+//q:x"]["location"], failures.report_failures(state)["target_failures"][0]["location"])
+
+    for exec_root, place, want in [
+        ("/ob/execroot/_main", "/ob/external/ext+/q/BUILD.bazel:1:8", "external/ext+/q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/ws/q/BUILD.bazel:1:8", "q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/ob/externals/q/BUILD.bazel:1:8", "/ob/externals/q/BUILD.bazel:1:8"),
+        ("/ob/execroot/_main", "/other/external/ext+/q/BUILD.bazel:1:8", "/other/external/ext+/q/BUILD.bazel:1:8"),
+        (None, "/ob/external/ext+/q/BUILD.bazel:1:8", "/ob/external/ext+/q/BUILD.bazel:1:8"),
+        ("/ob/elsewhere/_main", "/ob/external/ext+/q/BUILD.bazel:1:8", "/ob/external/ext+/q/BUILD.bazel:1:8"),
+        ("/ws/.ob/execroot/_main", "/ws/.ob/external/ext+/q/BUILD.bazel:1:8", "external/ext+/q/BUILD.bazel:1:8"),
+    ]:
+        _eq("exec root %r, %s" % (exec_root, place), located(exec_root, place), (want, want))
+
+    # A root cause two targets reference from one external BUILD line.
+    line = "no such target '//b:x': target 'x' not declared in package 'b'"
+    events = [started, _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")), _event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True)]
+    for name in ("@@ext+//a:u1", "@@ext+//a:u2"):
+        events.append(_event("target_completed", struct(label = name, configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]))
+    console = "".join([_error("/ob/external/ext+/a/BUILD.bazel:2:8: %s and referenced by '%s'" % (line, name)) for name in ("@@ext+//a:u1", "@@ext+//a:u2")])
+    _eq("referenced from one external line", failure_ties.console_ties(_ended(ctx, events, console))["targets"]["//b:x"], {"location": "external/ext+/a/BUILD.bazel:2:8", "place": "/ob/external/ext+/a/BUILD.bazel:2:8", "lines": [line]})
+
+    # From two files that show alike (a workspace `external/` package): not
+    # one location.
+    twin = console.replace("/ob/external/ext+/a/BUILD.bazel:2:8: %s and referenced by '@@ext+//a:u2'" % line, "/ws/external/ext+/a/BUILD.bazel:2:8: %s and referenced by '@@ext+//a:u2'" % line)
+    _eq("referenced from two files shown alike", failure_ties.console_ties(_ended(ctx, events, twin))["targets"]["//b:x"], {"location": "", "place": "", "lines": [line]})
+
+def _test_location_links(ctx):
+    """With `linked_to`, the summary links an entry's location, shown
+    relative, to the file Bazel's own location for it names: an external
+    one under the output base, a workspace one in the workspace, each its
+    own where two show alike. One `linked_to` does not link is never
+    linked by what its shown text would name from the current directory
+    (`ansi.unlinked`). Without `linked_to`, as on any line."""
+    events = [
+        _event("build_started", struct(), struct(workspace_directory = "/ws")),
+        _event("workspace_config", struct(), struct(local_exec_root = "/ob/execroot/_main")),
+        _aborted("configured_label", "@@ext+//q:x", ""),
+        _aborted("configured_label", "//w:y", ""),
+    ]
+    console = _error("/ob/external/ext+/q/BUILD.bazel:1:8: @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule") + _redrawn(_error("/ws/w/BUILD.bazel:2:8: //w:y: no such attribute 'bogus' in 'genrule' rule"))
+
+    def headings(state, **kwargs):
+        return [l for l in failures.failure_summary(dict(state, bazel_exit = 1), "", False, **kwargs) if l.startswith(_FAILED_MARK)]
+
+    state = _ended(ctx, events, console)
+    fake = lambda text, path: "<%s|%s>" % (text, path)
+    _eq("each location linked to Bazel's own", headings(state, linked_to = fake), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · <external/ext+/q/BUILD.bazel:1:8|/ob/external/ext+/q/BUILD.bazel:1:8>",
+        _FAILED_MARK + " //w:y  analysis · <w/BUILD.bazel:2:8|/ws/w/BUILD.bazel:2:8>",
+    ])
+    _eq("without linked_to, as shown", headings(state), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · external/ext+/q/BUILD.bazel:1:8",
+        _FAILED_MARK + " //w:y  analysis · w/BUILD.bazel:2:8",
+    ])
+
+    # A workspace `external/` package whose location shows as an external
+    # repository's: each links its own file.
+    twin = console.replace("/ws/w/BUILD.bazel:2:8", "/ws/external/ext+/q/BUILD.bazel:1:8")
+    _eq("two files shown alike: each its own", headings(_ended(ctx, events, twin), linked_to = fake), [
+        _FAILED_MARK + " @@ext+//q:x  analysis · <external/ext+/q/BUILD.bazel:1:8|/ob/external/ext+/q/BUILD.bazel:1:8>",
+        _FAILED_MARK + " //w:y  analysis · <external/ext+/q/BUILD.bazel:1:8|/ws/external/ext+/q/BUILD.bazel:1:8>",
+    ])
+
+    # Nothing to link (`linked_to` gives the text back): the line still
+    # goes through `linked`, which must not link the shown text.
+    lines = failures.failure_summary(dict(_ended(ctx, events, twin), bazel_exit = 1), "", False, linked = lambda l: "[" + l + "]", linked_to = lambda text, path: text)
+    _eq("not linked: unlinked, through linked", [l for l in lines if _FAILED_MARK in l], [
+        "[" + _FAILED_MARK + " @@ext+//q:x  analysis · " + ansi.unlinked("external/ext+/q/BUILD.bazel:1:8") + "]",
+        "[" + _FAILED_MARK + " //w:y  analysis · " + ansi.unlinked("external/ext+/q/BUILD.bazel:1:8") + "]",
+    ])
+
 def _test_history_command(ctx):
     """A run's pointers name `open` (the TUI's run view) where the TUI could
     open, as the CLI judged it (`std.term.tui_can_open`), `info` anywhere
@@ -706,6 +800,8 @@ def _impl(ctx: TaskContext) -> int:
     _test_last_words(ctx)
     _test_interrupted(ctx)
     _test_no_events(ctx)
+    _test_external_location(ctx)
+    _test_location_links(ctx)
     _test_history_command(ctx)
     _test_christmas_marks(ctx)
     print("failures_test.axl: OK")

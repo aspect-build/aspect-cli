@@ -3,8 +3,16 @@
 Locations Bazel derives rather than publishes, for the tasks that have to find
 them without starting a server to ask: `aspect gc` and `aspect output-bases` to
 know what they are looking at, `aspect worktree` to find the base a slot's path
-derives to.
+derives to, and a build's output base from the exec root its events name.
 """
+
+def output_base_of_exec_root(exec_root: str) -> str:
+    """The output base of `exec_root`, the exec root a build's
+    `workspace_config` event names (`local_exec_root`,
+    `<output_base>/execroot/<workspace name>`): it without its last two
+    parts; "" for one not laid out so."""
+    base, _, name = exec_root.rpartition("/execroot/")
+    return base if base and name and "/" not in name else ""
 
 def output_user_root(std) -> str:
     """Bazel's default output user root for this platform.

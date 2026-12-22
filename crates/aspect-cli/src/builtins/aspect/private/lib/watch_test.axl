@@ -602,6 +602,8 @@ def _test_repositories_are_listed_once_the_output_base_is_known_and_as_each_buil
     listing.build_start(None)
     listing.build_end(None, 0)
     _eq("nothing before the output base is known", (updates, listing.output_base()), ([], None))
+    listing.build_event(None, struct(kind = "workspace_config", payload = struct(local_exec_root = "/ob/not-an-exec-root")))
+    _eq("nor from an exec root not laid out as Bazel's", (updates, listing.output_base()), ([], None))
     listing.build_event(None, struct(kind = "workspace_config", payload = struct(local_exec_root = "/ob/execroot/_main")))
     listing.build_event(None, struct(kind = "workspace_config", payload = struct(local_exec_root = "/elsewhere/execroot/_main")))
     _eq("output base", listing.output_base(), "/ob")
