@@ -65,6 +65,19 @@ Failures" / "❌ Test Failures" (by bucket), each with a Repro/Fix-style header
 marks a head/tail-truncated log. `_split_snippet_rows` does the grouping +
 decoration.
 
+Quotes of Bazel's own text: a bazel task whose console quotes Bazel's
+`ERROR:` messages no failure accounts for, or the last lines of a Bazel that
+exited with nothing else to say why, ships them in `bazel_quotes` (see
+`_bazel_quotes`), with the caps its check run quotes them with. The renderer
+shows them under "Build Failures" after the snippets, deduped across tasks,
+sticky and capped like them (`_select_bazel_quotes`, `_MAX_COMMENT_QUOTES`).
+Only failed and aborted tasks' quotes show (`_quotes_of`). The state block
+holds each distinct quote once and entries refer to it by a short digest,
+which is also its sticky key (`_pack_quotes`, `_quote_key`). A body past the
+SCM's limit (`_COMMENT_LIMITS`) is rendered with only the shown quotes' text
+in the state block, then, if still past it and that helps, with none in the
+comment either, and a note.
+
 The repro / fix command sections use the same selection (`_select_sticky` over
 deduped, deterministically-sorted rows, capped at `_MAX_COMMENT_REPROS` /
 `_MAX_COMMENT_FIXES`, persisted as `shown_repros` / `shown_fixes`). Each capped
@@ -98,6 +111,10 @@ Body-template variables:
     sections       - `entries` bucketed by status (see `_bucket_entries`);
                      count one with `sections.failed|length`.
     build_snippets / test_snippets / repro_rows / fix_rows - selected items per section.
+    bazel_quotes   - selected quotes of Bazel's text, each `{icon, title,
+                     text, fence, overflow_note, task_label, task_noun}`;
+                     `bazel_quotes_overflow_note` also says when the
+                     comment's size limit left them all out.
     tip_rows       - decorated tips.
     *_overflow_note - "N more not shown" line for each capped section.
     cli_version    - footer attribution.
@@ -113,6 +130,7 @@ to `.replace()` a fragment of. `GitlabStatusComments` renders the same body.
 """
 
 load("@std//base64.axl", "base64")
+load("@std//hash.axl", "sha256")
 load("@std//time.axl", "monotonic", "sleep")
 load("../private/lib/aspect_cloud_api.axl", "aspect_cloud_credentials")
 load(
@@ -122,6 +140,9 @@ load(
     "format_run_date",
     "init_data",
     "now_ms",
+    "overflow_note",
+    "quoted_bazel_last_lines",
+    "quoted_other_errors",
     "render_bes_url",
     "resolve_aspect_url",
 )
@@ -146,7 +167,7 @@ load(
 load("../private/lib/repro_commands.axl", "dedup_and_attribute", "rehydrate_commands", "whole_run_commands")
 load("../private/lib/result_text.axl", "severity_for_status", "verdict_status")
 load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
-load("../private/lib/text.axl", "did_you_mean_then", "truncate_for_title")
+load("../private/lib/text.axl", "did_you_mean_then", "format_int_comma", "truncate_for_title")
 load(
     "../private/lib/tips.axl",
     "SURFACE_GITHUB_PR_SUMMARY",
@@ -175,8 +196,9 @@ _MARKER_FMT = "<!-- aspect-ci-status:pr-%d -->"
 # The Aspect API is the source of truth for cross-job coordination, but the
 # rendered comment still embeds the merged state as base64 JSON in an HTML
 # comment (`workflow_runs` slots, per-task `entries` snapshot, `head_sha`,
-# `last_upsert_epoch_s`, and the sticky selection sets `shown_snippets` /
-# `shown_repros` / `shown_fixes`). That block is the fallback coordination
+# `last_upsert_epoch_s`, the sticky selection sets `shown_snippets` /
+# `shown_repros` / `shown_fixes`, and `quotes`, each distinct quote of Bazel's
+# text the entries refer to by key). That block is the fallback coordination
 # store when the API is unreachable. base64 keeps the literal `-->`
 # terminator out of the payload.
 _STATE_BLOCK_OPEN = "<!-- aspect-ci-status-state-v1:"
@@ -894,7 +916,9 @@ def _results_subset(
     sticky-selects against the global budget.
 
     A delivery task's subset also carries `delivery` (see `_delivery_subset`),
-    with per-target metadata limited to `delivery_metadata_keys`."""
+    with per-target metadata limited to `delivery_metadata_keys`, and a
+    task whose console quotes Bazel's own text carries `bazel_quotes` (see
+    `_bazel_quotes`)."""
     bz = data.get("bazel", {})
     subset = {
         "elapsed_ms": elapsed_ms,
@@ -921,7 +945,42 @@ def _results_subset(
     delivery = _delivery_subset(data, delivery_metadata_keys or [])
     if delivery != None:
         subset["delivery"] = delivery
+    quotes = _bazel_quotes(data)
+    if quotes:
+        subset["bazel_quotes"] = quotes
     return subset
+
+# Characters of one quote of Bazel's text in the comment: half the check
+# run's, as the comment holds several tasks' quotes and their state.
+_COMMENT_QUOTE_MAX_CHARS = 2048
+
+def _bazel_quotes(data):
+    """The quotes of Bazel's own text the task's check run shows, as
+    `entry.bazel_quotes` ships them: Bazel's `ERROR:` messages no failure
+    accounts for (`quoted_other_errors`), then the last lines of a Bazel that
+    exited with nothing else to say why (`quoted_bazel_last_lines`), each
+    `{kind, title, text, overflow_note}` with `kind` "other_errors" or
+    "last_lines", within the check run's cap on lines and
+    `_COMMENT_QUOTE_MAX_CHARS`. Empty until the task concludes and while the
+    Console feature is off."""
+    quotes = []
+    other = quoted_other_errors(data, _COMMENT_QUOTE_MAX_CHARS)
+    if other.text:
+        quotes.append({
+            "kind": "other_errors",
+            "title": "Other errors from Bazel",
+            "text": other.text,
+            "overflow_note": overflow_note(other.lines, other.kept, "line"),
+        })
+    last = quoted_bazel_last_lines(data, _COMMENT_QUOTE_MAX_CHARS)
+    if last.text:
+        quotes.append({
+            "kind": "last_lines",
+            "title": last.header,
+            "text": last.text,
+            "overflow_note": overflow_note(last.lines, last.kept, "line"),
+        })
+    return quotes
 
 # Global cap on inline failure snippets shown in the whole PR comment, across
 # all tasks. The per-task producer cap (SURFACE_PR_COMMENT) bounds what each job
@@ -1074,6 +1133,162 @@ def _select_snippets(entries, shown_keys):
     # them (a dropped failure shared by N tasks counts once per task).
     overflow = _by_task_overflow(dropped)
     return (rows, new_shown, overflow)
+
+# Global cap on the quotes of Bazel's own text the comment shows, across all
+# tasks: one task's two (`_bazel_quotes`) plus another's.
+_MAX_COMMENT_QUOTES = 4
+
+# Per SCM: what its PR/MR comment is called, the SCM's name and its limit on
+# a comment's body, in characters.
+_COMMENT_LIMITS = {
+    "github": ("comment", "GitHub", 65536),
+    "gitlab": ("note", "GitLab", 1000000),
+}
+
+_QUOTE_ICONS = {"other_errors": "⚠️", "last_lines": "💥"}
+
+_QUOTE_KIND_RANK = {"other_errors": 0, "last_lines": 1}
+
+# Leads a quote's sticky key, which shares `shown_snippets` with the snippets'
+# keys; no target label starts with it.
+_QUOTE_KEY_PREFIX = "bazel_quote:"
+
+def _quote_key(title, text, overflow_note = ""):
+    """Stable dedup identity for a quote of Bazel's text across tasks and
+    PATCHes: a digest of its title, text and overflow note (two quotes
+    that show the same lines of different totals stay apart), short so
+    that it costs little in `shown_snippets` (see `_select_bazel_quotes`)
+    and in the state block, where entries refer to their quotes by it
+    (`_pack_quotes`)."""
+    h = sha256()
+    h.update(title + "\x00" + text + "\x00" + overflow_note)
+    return _QUOTE_KEY_PREFIX + h.hexdigest()[:16]
+
+def _is_quote(q):
+    """Whether `q` is a quote of Bazel's text as `_bazel_quotes` ships it,
+    with a title and text and every field a string, as a JSON round trip
+    or a hand edit may not."""
+    if type(q) != "dict" or not q.get("title") or not q.get("text"):
+        return False
+    return all([type(q.get(f, "")) == "string" for f in ("kind", "title", "text", "overflow_note")])
+
+def _key_of(q):
+    return _quote_key(q["title"], q["text"], q.get("overflow_note", ""))
+
+def _quotes_of(entry):
+    """`entry`'s quotes of Bazel's text the comment shows: a failed or
+    aborted task's, as the console quotes Bazel's unclaimed `ERROR:`
+    lines on a passing build too."""
+    if entry.get("status") not in ("failed", "aborted"):
+        return []
+    quotes = entry.get("bazel_quotes")
+    return quotes if type(quotes) == "list" else []
+
+def _select_bazel_quotes(entries, shown_keys):
+    """Pick which quotes of Bazel's own text (`entry.bazel_quotes`) the
+    comment shows, the way `_select_snippets` picks snippets: the same
+    quote from several tasks is one row attributed to all of them, rows
+    already shown stay, the rest fill in (other errors before last lines,
+    then by title and text) up to `_MAX_COMMENT_QUOTES`. Only failed and
+    aborted tasks' quotes count (`_quotes_of`).
+
+    Their keys (`_quote_key`) share `shown_snippets` with the snippets',
+    which the Aspect API keeps; each selection skips the other's keys.
+    Returns `(rows, new_shown_keys, overflow)`, rows `{kind, title, text,
+    overflow_note, icon, fence, task_names, task_label, task_noun}` and
+    `overflow` as `_by_task_overflow` gives it."""
+    available = {}
+    order = []
+    for e in entries:
+        task_name = e.get("name", "") or e.get("kind", "")
+        for q in _quotes_of(e):
+            if not _is_quote(q):
+                continue
+            key = _key_of(q)
+            slot = available.get(key)
+            if slot == None:
+                available[key] = {
+                    "kind": q.get("kind", ""),
+                    "title": q["title"],
+                    "text": q["text"],
+                    "overflow_note": q.get("overflow_note", "") or "",
+                    "icon": _QUOTE_ICONS.get(q.get("kind", ""), "❌"),
+                    "fence": code_fence_for(q["text"]),
+                    "task_names": [task_name] if task_name else [],
+                    "_key": key,
+                }
+                order.append(key)
+            elif task_name and task_name not in slot["task_names"]:
+                slot["task_names"].append(task_name)
+    candidates = sorted(
+        [available[k] for k in order],
+        key = lambda v: (_QUOTE_KIND_RANK.get(v["kind"], 9), v["title"], v["text"]),
+    )
+    rows, new_shown, dropped = _select_sticky(candidates, shown_keys, _MAX_COMMENT_QUOTES, lambda v: v["_key"])
+    for r in rows:
+        r["task_label"] = ", ".join(r["task_names"])
+        r["task_noun"] = "task" if len(r["task_names"]) == 1 else "tasks"
+    return (rows, new_shown, _by_task_overflow(dropped))
+
+def _with_shown_quotes(entry):
+    """`entry` without `bazel_quotes` unless the comment would show them
+    (`_quotes_of`), so a task that did not fail or abort sends none."""
+    if "bazel_quotes" not in entry or _quotes_of(entry):
+        return entry
+    return {k: v for k, v in entry.items() if k != "bazel_quotes"}
+
+def _pack_quotes(state, keep = None):
+    """`state` as the comment's state block holds it: each distinct quote of
+    Bazel's text once, in `quotes` (`{key: {kind, title, text,
+    overflow_note}}`, keyed by `_quote_key`), and each entry's
+    `bazel_quotes` the keys of its own (none for a task that did not fail,
+    `_quotes_of`). With `keep`, a dict of keys, `quotes` holds only those.
+    A state already packed keeps its keys and `quotes`; one whose `entries`
+    is not a list is written as it is, which `_parse_state` reads as no
+    entries. `_unpack_quotes` reverses it."""
+    if type(state.get("entries")) != "list":
+        return state
+    quotes = dict(state.get("quotes") or {})
+    entries = []
+    for e in state["entries"]:
+        if type(e) != "dict" or "bazel_quotes" not in e:
+            entries.append(e)
+            continue
+        keys = []
+        for q in _quotes_of(e):
+            if type(q) == "string":
+                keys.append(q)
+            elif _is_quote(q):
+                k = _key_of(q)
+                if k not in quotes:
+                    quotes[k] = {f: q.get(f, "") for f in ("kind", "title", "text", "overflow_note")}
+                keys.append(k)
+        if keys:
+            entries.append(dict(e, bazel_quotes = keys))
+        else:
+            entries.append({k: v for k, v in e.items() if k != "bazel_quotes"})
+    out = dict(state, entries = entries)
+    out.pop("quotes", None)
+    kept = {k: q for k, q in quotes.items() if keep == None or k in keep}
+    if kept:
+        out["quotes"] = kept
+    return out
+
+def _unpack_quotes(entries, quotes):
+    """Give each of a parsed state block's `entries` its quotes of Bazel's
+    text back from the block's `quotes` (`_pack_quotes`), in place, leaving
+    out keys whose quote the block does not hold whole."""
+    if type(quotes) != "dict":
+        quotes = {}
+    for e in entries:
+        keys = e.get("bazel_quotes")
+        if keys == None:
+            continue
+        found = [dict(quotes[k]) for k in (keys if type(keys) == "list" else []) if type(k) == "string" and _is_quote(quotes.get(k))]
+        if found:
+            e["bazel_quotes"] = found
+        else:
+            e.pop("bazel_quotes")
 
 def _by_task_overflow(dropped):
     """Build `{total, tasks}` for dropped rows that each carry `task_names`.
@@ -1366,7 +1581,7 @@ def _format_overflow_note(overflow, noun_singular, noun_plural):
     suffix = " (across %s)" % ", ".join(["`%s`" % tk for tk in tasks]) if tasks else ""
     return "_+ %d more %s, not shown%s._" % (total, noun, suffix)
 
-def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None):
+def _render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, last_updated_at = "", api_usage = "", state = None, snippet_rows = None, snippet_overflow = None, repro_rows = None, fix_rows = None, repro_overflow = None, fix_overflow = None, quote_rows = None, quote_overflow = None, scm = "github"):
     """Render the comment body via the (possibly overridden) Jinja2 template.
 
     `entries` must be `_prepare_for_render`-d so the template is a pure
@@ -1381,51 +1596,84 @@ def _render_body(ctx, marker, entries, started_at, body_template, status_badges,
     `repro_rows` / `fix_rows` are the sticky-selected + finalized command rows
     (with `*_overflow` notes); when `None` they're computed unselected from
     `sections` (snapshot tests / non-merge callers that don't carry state).
+    `quote_rows` (with `quote_overflow`) are `_select_bazel_quotes`'s rows,
+    likewise picked from `entries` with nothing shown before when `None`.
     `tip_rows` is `_collect_tip_rows`'s output.
 
     `state` — when set, appends the cross-workflow state block (the
     canonical source of truth across PR workflows). `None` omits it
-    (snapshot tests / non-merge callers)."""
+    (snapshot tests / non-merge callers).
+
+    A body past `scm`'s limit (`_COMMENT_LIMITS`) is rendered again with
+    the state block keeping the text of the shown quotes of Bazel's text
+    only, the rest by key (`_pack_quotes`), so a writer reading it back
+    shows the same ones; if it is still past it, with no quote's text,
+    in the block or the comment, and a note in their place, when that
+    brings it within the limit."""
     if repro_rows == None and fix_rows == None:
         repro_rows, fix_rows = _collect_repro_fix_rows(sections)
         _finalize_command_rows(repro_rows)
         _finalize_command_rows(fix_rows)
+    if quote_rows == None:
+        quote_rows, _, quote_overflow = _select_bazel_quotes(entries, [])
     tip_rows = _collect_tip_rows(ctx, entries)
     build_snippets, test_snippets = _split_snippet_rows(snippet_rows or [])
-    body = ctx.template.jinja2(body_template, data = {
-        "marker": marker,
-        "entries": entries,
-        "started_at": started_at,
-        "status_badges": status_badges,
-        "sections": sections,
-        "repro_rows": repro_rows,
-        "fix_rows": fix_rows,
-        "repro_overflow_note": _format_overflow_note(repro_overflow, "reproduce command", "reproduce commands"),
-        "fix_overflow_note": _format_overflow_note(fix_overflow, "fix command", "fix commands"),
-        "tip_rows": tip_rows,
-        # Snippets grouped by bucket so the template renders a "Build Failures" /
-        # "Test Failures" section; each row decorated with `task_label` + `verb`.
-        "build_snippets": build_snippets,
-        "test_snippets": test_snippets,
-        "snippet_overflow_note": _format_overflow_note(snippet_overflow, "failure", "failures"),
-        "api_usage": api_usage,
-        "last_updated_at": last_updated_at,
-        "cli_version": ctx.std.env.aspect_cli_version(),
-    })
-    if not body.endswith("\n"):
-        body = body + "\n"
-    if state != None:
-        body = body + _serialize_state(state) + "\n"
-    return body
+
+    def _render(quotes, quotes_note, block):
+        body = ctx.template.jinja2(body_template, data = {
+            "marker": marker,
+            "entries": entries,
+            "started_at": started_at,
+            "status_badges": status_badges,
+            "sections": sections,
+            "repro_rows": repro_rows,
+            "fix_rows": fix_rows,
+            "repro_overflow_note": _format_overflow_note(repro_overflow, "reproduce command", "reproduce commands"),
+            "fix_overflow_note": _format_overflow_note(fix_overflow, "fix command", "fix commands"),
+            "tip_rows": tip_rows,
+            # Snippets grouped by bucket so the template renders a "Build Failures" /
+            # "Test Failures" section; each row decorated with `task_label` + `verb`.
+            "build_snippets": build_snippets,
+            "test_snippets": test_snippets,
+            "snippet_overflow_note": _format_overflow_note(snippet_overflow, "failure", "failures"),
+            "bazel_quotes": quotes,
+            "bazel_quotes_overflow_note": quotes_note,
+            "api_usage": api_usage,
+            "last_updated_at": last_updated_at,
+            "cli_version": ctx.std.env.aspect_cli_version(),
+        })
+        if not body.endswith("\n"):
+            body = body + "\n"
+        if block != None:
+            body = body + _serialize_state(block) + "\n"
+        return body
+
+    noun, scm_name, max_chars = _COMMENT_LIMITS[scm]
+    quotes_note = _format_overflow_note(quote_overflow, "quote from Bazel", "quotes from Bazel")
+    body = _render(quote_rows, quotes_note, state)
+    if len(body) <= max_chars or state == None:
+        return body
+    state = _pack_quotes(state, keep = {r["_key"]: True for r in quote_rows})
+    body = _render(quote_rows, quotes_note, state)
+    if len(body) <= max_chars or not quote_rows:
+        return body
+    state = _pack_quotes(state, keep = {})
+    without = _render(
+        [],
+        "_Quotes from Bazel left out: they would take this %s past %s's %s-character limit._" % (noun, scm_name, format_int_comma(max_chars)),
+        state,
+    )
+    return without if len(without) <= max_chars else body
 
 def _serialize_state(state):
-    """Encode the cross-workflow state as a single-line HTML comment.
-    base64-wraps the JSON so the literal `-->` terminator can't appear
-    inside. Round-tripped via `_parse_state`. `state`: `head_sha`,
+    """Encode the cross-workflow state as a single-line HTML comment, each
+    distinct quote of Bazel's text once (`_pack_quotes`, a no-op on a state
+    already packed). base64-wraps the JSON so the literal `-->` terminator
+    can't appear inside. Round-tripped via `_parse_state`. `state`: `head_sha`,
     `last_upsert_epoch_s`, `workflow_runs` (`[{run_id, workflow_name}]`),
-    `entries` (snapshots; TTL/race fallback), and the sticky selection sets
-    `shown_snippets` / `shown_repros` / `shown_fixes`."""
-    encoded = base64.encode(json.encode(state))
+    `entries` (snapshots; TTL/race fallback), the sticky selection sets
+    `shown_snippets` / `shown_repros` / `shown_fixes`, and `quotes`."""
+    encoded = base64.encode(json.encode(_pack_quotes(state)))
     return _STATE_BLOCK_OPEN + encoded + _STATE_BLOCK_CLOSE
 
 _BASE64_ALPHABET = {c: True for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=".elems()}
@@ -1452,16 +1700,19 @@ def _rehydrate_entries(entries):
             e["fix_commands"] = rehydrate_commands(e["fix_commands"])
 
 def _parse_state(body):
-    """Extract the cross-workflow state block from a comment body.
+    """Extract the cross-workflow state block from a comment body: the last
+    one, as the body ends with it and Bazel's text quoted above it may
+    spell one too.
 
     Returns `{head_sha, last_upsert_epoch_s, workflow_runs, entries,
     shown_snippets, shown_repros, shown_fixes}`, or `None` when absent/malformed
-    (caller falls back to current-workflow-only). Wrong-typed fields (e.g. after
+    (caller falls back to current-workflow-only). Entries get their quotes of
+    Bazel's text back (`_unpack_quotes`). Wrong-typed fields (e.g. after
     a manual edit) normalize to defaults; list fields drop non-dict / non-string
     elements so downstream can assume well-typed rows."""
     if not body:
         return None
-    start = body.find(_STATE_BLOCK_OPEN)
+    start = body.rfind(_STATE_BLOCK_OPEN)
     if start < 0:
         return None
     payload_start = start + len(_STATE_BLOCK_OPEN)
@@ -1484,6 +1735,7 @@ def _parse_state(body):
         return [k for k in v if type(k) == "string"] if type(v) == "list" else []
 
     _rehydrate_entries(parsed_entries)
+    _unpack_quotes(parsed_entries, decoded.get("quotes"))
     return {
         "head_sha": head_sha if type(head_sha) == "string" else "",
         "last_upsert_epoch_s": epoch if type(epoch) == "int" else 0,
@@ -1737,7 +1989,7 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
         check_run_url = checkrun.url(ctx)
         if check_run_url:
             payload["check_run_url"] = check_run_url
-        return payload
+        return _with_shown_quotes(payload)
 
     def _upsert_comment(ctx, token, body, skippable = False):
         """PATCH the existing comment when its id is known, else POST a
@@ -1879,6 +2131,7 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
             return [k for k in (state.get(key) or []) if type(k) == "string"]
 
         snippet_rows, shown_snippets, snippet_overflow = _select_snippets(prepared, _prior("shown_snippets"))
+        quote_rows, shown_quotes, quote_overflow = _select_bazel_quotes(prepared, _prior("shown_snippets"))
 
         all_repro_rows, all_fix_rows = _collect_repro_fix_rows(sections)
         repro_rows, shown_repros, repro_dropped = _select_sticky(
@@ -1900,11 +2153,13 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
             "sections": sections,
             "snippet_rows": snippet_rows,
             "snippet_overflow": snippet_overflow,
+            "quote_rows": quote_rows,
+            "quote_overflow": quote_overflow,
             "repro_rows": repro_rows,
             "repro_overflow": _by_task_overflow(repro_dropped),
             "fix_rows": fix_rows,
             "fix_overflow": _by_task_overflow(fix_dropped),
-            "shown_snippets": shown_snippets,
+            "shown_snippets": shown_snippets + shown_quotes,
             "shown_repros": shown_repros,
             "shown_fixes": shown_fixes,
         }
@@ -1948,6 +2203,8 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
                 fix_rows = sel["fix_rows"],
                 repro_overflow = sel["repro_overflow"],
                 fix_overflow = sel["fix_overflow"],
+                quote_rows = sel["quote_rows"],
+                quote_overflow = sel["quote_overflow"],
             )
 
         return (_body(True), _body(False))
@@ -2425,6 +2682,18 @@ def select_snippets(entries, shown_keys):
     """Public test hook; see `_select_snippets`."""
     return _select_snippets(entries, shown_keys)
 
+def select_bazel_quotes(entries, shown_keys):
+    """Public test hook; see `_select_bazel_quotes`."""
+    return _select_bazel_quotes(entries, shown_keys)
+
+def with_shown_quotes(entry):
+    """Public shared helper for GitLab; see `_with_shown_quotes`."""
+    return _with_shown_quotes(entry)
+
+def quote_key(title, text, overflow_note = ""):
+    """Public test hook; see `_quote_key`."""
+    return _quote_key(title, text, overflow_note)
+
 def snippet_key(label, snippet):
     """Public test hook; see `_snippet_key`."""
     return _snippet_key(label, snippet)
@@ -2449,7 +2718,7 @@ def dedup_for_display(entries):
     """Public test hook; see `_dedup_for_display`."""
     return _dedup_for_display(entries)
 
-def render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, state = None, snippet_rows = None, snippet_overflow = None):
+def render_body(ctx, marker, entries, started_at, body_template, status_badges, sections, state = None, snippet_rows = None, snippet_overflow = None, quote_rows = None, quote_overflow = None, scm = "github"):
     """Public test hook; see `_render_body`."""
     return _render_body(
         ctx,
@@ -2462,6 +2731,9 @@ def render_body(ctx, marker, entries, started_at, body_template, status_badges, 
         state = state,
         snippet_rows = snippet_rows,
         snippet_overflow = snippet_overflow,
+        quote_rows = quote_rows,
+        quote_overflow = quote_overflow,
+        scm = scm,
     )
 
 def serialize_state(state):

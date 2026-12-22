@@ -2385,42 +2385,44 @@ _QUOTED_MAX_LINES = 30
 
 _QUOTED_MAX_CHARS = 4096
 
-def _quoted_lines(lines):
+def _quoted_lines(lines, max_chars = _QUOTED_MAX_CHARS):
     """Bazel's own `lines` as a status surface quotes them: `struct(text,
     lines, kept)`, `text` as many whole lines as `_QUOTED_MAX_LINES` and
-    `_QUOTED_MAX_CHARS` allow (the first line cut to that many characters
-    when it alone is more), `lines` the count of all of them and `kept` of
-    those in `text`."""
+    `max_chars` allow (the first line cut to `max_chars` characters when it
+    alone is more), `lines` the count of all of them and `kept` of those in
+    `text`."""
     kept = []
     size = 0
     for l in lines[:_QUOTED_MAX_LINES]:
         size += len(l) + 1
-        if size > _QUOTED_MAX_CHARS:
+        if size > max_chars:
             if not kept:
-                kept.append(l[:_QUOTED_MAX_CHARS])
+                kept.append(l[:max_chars])
             break
         kept.append(l)
     return struct(text = "\n".join(kept), lines = len(lines), kept = len(kept))
 
-def quoted_other_errors(data):
+def quoted_other_errors(data, max_chars = _QUOTED_MAX_CHARS):
     """Bazel's `ERROR:` messages no failure accounts for
     (`data["console_failures"]`'s `other_errors`) as a status surface
-    quotes them (`_quoted_lines`), each with its `ERROR: ` prefix back."""
+    quotes them (`_quoted_lines`, within `max_chars`), each with its
+    `ERROR: ` prefix back."""
     lines = []
     for e in (data.get("console_failures") or {}).get("other_errors") or []:
         lines += ("ERROR: " + e).split("\n")
-    return _quoted_lines(lines)
+    return _quoted_lines(lines, max_chars)
 
-def quoted_bazel_last_lines(data):
+def quoted_bazel_last_lines(data, max_chars = _QUOTED_MAX_CHARS):
     """The last lines of Bazel's raw log that the console's `Bazel exited N`
     entry quotes, for a failed build with nothing else to say why
     (`data["console_failures"]`'s `bazel_failure.last_lines`, empty for an
-    interrupted build), as a status surface quotes them (`_quoted_lines`):
+    interrupted build), as a status surface quotes them (`_quoted_lines`,
+    within `max_chars`):
     `struct(header, text, lines, kept)`, `header` `Bazel exited with code
     N`, with ` before finishing` where Bazel sent no `BuildFinished`, and
     "" with no lines."""
     failure = (data.get("console_failures") or {}).get("bazel_failure") or {}
-    quoted = _quoted_lines(failure.get("last_lines") or [])
+    quoted = _quoted_lines(failure.get("last_lines") or [], max_chars)
     header = ""
     if quoted.text:
         header = "Bazel exited with code %d%s" % (failure["exit_code"], "" if failure["finished"] else " before finishing")

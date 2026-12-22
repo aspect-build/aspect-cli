@@ -47,8 +47,9 @@ holds each preset's, `["full"]["body"]` among them.
 ## Out of scope vs GH counterpart
 
 * No inline failure snippets: `build_snippets` and `test_snippets` stay
-  empty, so the note has the entries table, tips, and the fix and repro
-  sections.
+  empty, so the note has the entries table, the quotes of Bazel's text
+  (`bazel_quotes`, picked with nothing kept from earlier renders), tips,
+  and the fix and repro sections.
 * No per-task check-run deep link — the GitlabCommitStatuses feature
   doesn't publish a per-task page URL (commit_status `target_url` points
   at the CI job, not a per-status page). The `check_run_url` field on
@@ -76,6 +77,7 @@ load(
     "should_create_fallback",
     "superseded",
     "uncoordinated_interval_s",
+    "with_shown_quotes",
     status_badges_for = "status_badges",
 )
 load("@std//time.axl", "monotonic", "sleep")
@@ -129,7 +131,8 @@ def _own_entry(ctx, _state, run_id, run_attempt, job_name):
     """Snapshot this task's current state as an entry dict shaped for
     `merge_comment_only_state` / `render_body`. Caller refreshes on each
     publish so `check_run_url` (published asynchronously by
-    GitlabCommitStatuses) and live phase info flow through.
+    GitlabCommitStatuses) and live phase info flow through. Carries
+    `bazel_quotes` only for a failed or aborted task (`with_shown_quotes`).
     """
     base = _state.get("_own_base", {})
     snapshot = dict(base)
@@ -142,7 +145,7 @@ def _own_entry(ctx, _state, run_id, run_attempt, job_name):
     snapshot["workflow_name"] = _state.get("_workflow_name", "")
     snapshot["job"] = job_name
     snapshot["run_attempt"] = run_attempt
-    return snapshot
+    return with_shown_quotes(snapshot)
 
 def _gitlab_status_comments(ctx: FeatureContext):
     lifecycle = ctx.traits[Phases]
@@ -407,7 +410,7 @@ def _start_for_task(ctx: FeatureContext, body_template, status_badges):
         def _body(stable):
             s = dict(state)
             s["last_upsert_epoch_s"] = 0 if stable else now_epoch
-            return render_body(ctx, marker, prepared, started_at, body_template, status_badges, sections, state = s)
+            return render_body(ctx, marker, prepared, started_at, body_template, status_badges, sections, state = s, scm = "gitlab")
 
         return (_body(True), _body(False))
 
