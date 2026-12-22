@@ -54,10 +54,12 @@ failure_rows = tui_render.testonly_failure_rows
 _FIXTURES = "crates/aspect-cli/tests/testdata/failures"
 
 # The cases whose status surfaces the replay shows: target failures of each
-# cause, blocked targets, Bazel's other errors, failed actions beside them,
-# more failures than a surface quotes, Bazel's last lines as it ran out of
-# memory, and an interrupted build, which quotes none.
-_STATUS_CASES = ["ad", "an", "dep", "int", "kg", "le", "lm", "oom", "rf", "two", "vis"]
+# cause (a repository that failed to fetch, `rpf`, is `loading`), blocked
+# targets, Bazel's other errors, failed actions beside them, a build
+# `--nokeep_going` ended on a dependency cycle (`cyn`), more failures than a
+# surface quotes, Bazel's last lines as it ran out of memory, and an
+# interrupted build, which quotes none.
+_STATUS_CASES = ["ad", "an", "cyn", "dep", "int", "kg", "le", "lm", "oom", "rf", "rpf", "two", "vis"]
 
 _STATUS_PREFIX = "9.3.3"
 

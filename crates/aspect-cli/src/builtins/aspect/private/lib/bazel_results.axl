@@ -2318,9 +2318,11 @@ def _failed_action_labels(data):
 
 # The header text after a target failure's label, by its `cause` in
 # `report_failures` (failures.axl), whose `analysis` covers a target whose
-# loading failed too, as Bazel's ANALYSIS_FAILURE reason does.
+# package failed to load too, as Bazel's ANALYSIS_FAILURE reason does, and
+# whose `loading` is a repository that failed to fetch.
 _TARGET_FAILURE_VERBS = {
     "analysis": "failed loading or analysis",
+    "loading": "failed loading",
     "pattern": "failed to load as a target pattern",
 }
 

@@ -1,0 +1,3 @@
+genrule(name = "x", srcs = ["@badrepo//:f"], outs = ["x.txt"], cmd = "cat $< > $@")
+genrule(name = "y", srcs = ["@badrepo//:f"], outs = ["y.txt"], cmd = "cat $< > $@")
+genrule(name = "ok", outs = ["ok.txt"], cmd = "echo ok > $@")

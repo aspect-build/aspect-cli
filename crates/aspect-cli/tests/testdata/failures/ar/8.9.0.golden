@@ -6,7 +6,7 @@ exit 1
   │  - nowhere
   ○ blocked: //ar:badlabel, //ar2:badlabel
 
-✗ //le:x  loading · ar2/BUILD.bazel:4:8
+✗ //le:x  analysis · ar2/BUILD.bazel:4:8
   │ no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
   ○ blocked: //ar2:useslе
 
@@ -29,7 +29,7 @@ ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ✗ //nowhere:x  analysis
   │ no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a director…
   │  - nowhere
-✗ //le:x  loading · ar2/BUILD.bazel:4:8
+✗ //le:x  analysis · ar2/BUILD.bazel:4:8
   │ no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
 ✗ //ar2:boom1  Genrule · exit 1 · ar2/BUILD.bazel:1:8
   │ boom1 broke

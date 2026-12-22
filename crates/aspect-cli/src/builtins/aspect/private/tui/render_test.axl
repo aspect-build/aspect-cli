@@ -1299,11 +1299,53 @@ def _pane_and_stop(ctx):
     tui_app.testonly_alt_key(stopped, "ctrl-c", 10, None)
     _eq("Ctrl+C just after a stop: nothing", (stopped["mode"], tui_runs.screen_name(stopped)), ("run", "run_view"))
 
+def _target_kinds(ctx):
+    """What failed a target root, as Bazel's Aborted reasons say
+    (`failures.failure_detail`): a root an ANALYSIS_FAILURE dependent names
+    is `analysis` in its failure view's title and crumb, and in each build
+    of a run anew; one only an INCOMPLETE filler names has no kind, and no
+    separator."""
+
+    def root_of(state, root, dependent, reason = ""):
+        failure_records.collect_event(state, struct(kind = "unconfigured_label", id = struct(label = root), payload = struct(reason = reason), payload_kind = "aborted", children = []))
+        if dependent:
+            failure_records.collect_event(state, struct(kind = "target_configured", id = struct(label = dependent), payload = struct(reason = "ANALYSIS_FAILURE"), payload_kind = "aborted", children = [struct(id = struct(label = root))]))
+
+    def kind(state):
+        return [failures.entry_text(state, e)["kind"] for e in failures.failure_entries(state)["entries"]]
+
+    def opened(state):
+        state.update(building = False, ended = True)
+        on_key(state, "]", 10)
+        return (state["view"]["title"], crumbs(state))
+
+    io = dict(fs = ctx.std.fs, syntax = None, page_h = 10, env = _NO_ENV, read = lambda p, c: None, ansi = ctx.std.re.compile(ANSI), controls = ctx.std.re.compile(CONTROLS))
+    named = _screen(ctx, ["ERROR: x"], **io)
+    root_of(named, "//p:x", "//q:uses")
+    _eq("named by an ANALYSIS_FAILURE dependent: titled and crumbed analysis", opened(named), ("//p:x · analysis", ["//p:x ▹ analysis"]))
+    filler = _screen(ctx, ["ERROR: x"], **io)
+    root_of(filler, "//p:x", None, reason = "INCOMPLETE")
+    _eq("an INCOMPLETE filler alone: no kind, no separator", opened(filler), ("//p:x", ["//p:x"]))
+
+    # A run's next build works out its roots afresh, never from the last's.
+    watched = _screen(ctx, ["x"], task = "build", **io)
+    new_build(watched, 0)
+    root_of(watched, "//p:x", "//q:uses")
+    _eq("the first build's root", kind(watched), ["analysis"])
+    end_build(watched, 500)
+    new_build(watched, 1000)
+    root_of(watched, "//p:y", "//q:other")
+    _eq("the next build's root", kind(watched), ["analysis"])
+    watched["building"] = True
+    watched["picked_build"] = 0
+    _eq("the first build, picked again", kind(tui_run_view.build_view(watched)), ["analysis"])
+
 def _impl(ctx: TaskContext) -> int:
     # The glyphs these compare are the default theme's, whatever the caller's.
     rerun = test_theme.rerun_in_default_theme(ctx, ["dev", "test-tui"] + (["--update"] if ctx.args.update else []))
     if rerun != None:
         return rerun
+    _target_kinds(ctx)
     _eq("rows under the status", running_actions(["[1 / 9] 2 actions running", "    a.cc; 1s", "    b.cc; 2s"]), ["a.cc; 1s", "b.cc; 2s"])
     _eq("one action in the status", running_actions(["[18,401 / 18,434] Compiling Rust rlib axl-proto (2 files); 11s darwin-sandbox"]), ["Compiling Rust rlib axl-proto (2 files); 11s darwin-sandbox"])
     _eq("a count, no rows", running_actions(["[5 / 9] 3 actions, 1 running"]), [])
