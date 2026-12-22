@@ -292,11 +292,11 @@ async fn falls_back_to_the_previous_archive_then_cold() {
             .count(),
         0
     );
-    assert_eq!(fs::read_dir(env.dst.join("opt/extra")).unwrap().count(), 0);
+    assert!(fs::symlink_metadata(env.dst.join("opt/extra")).is_err());
 }
 
 #[test]
-fn clearing_keeps_an_additional_directory_and_empties_it() {
+fn clearing_removes_an_additional_directory() {
     let scratch = Scratch::new();
     let layout = layout(scratch.path());
     let extra = scratch.path().join(&layout.additional_paths()[0]);
@@ -305,8 +305,8 @@ fn clearing_keeps_an_additional_directory_and_empties_it() {
     fs::write(extra.join(".hidden"), b"x").unwrap();
 
     crate::restore::clear_warming_paths(&layout).unwrap();
-    assert!(extra.is_dir());
-    assert_eq!(fs::read_dir(&extra).unwrap().count(), 0);
+    assert!(fs::symlink_metadata(&extra).is_err());
+    assert!(extra.parent().unwrap().is_dir());
 }
 
 #[test]

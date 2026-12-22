@@ -330,9 +330,8 @@ pub async fn restore_version<S: Store>(
     Ok(report)
 }
 
-/// Empties the standard warming paths and the additional paths that are
-/// directories, and removes additional paths that are anything else, such as
-/// a symlink, without following it. A restore starts from empty paths.
+/// Empties the standard warming paths and removes the additional paths, without
+/// following a symlink. A restore starts from empty paths.
 pub fn clear_warming_paths(layout: &WarmingLayout) -> Result<()> {
     // Clearing the outer of two nested paths clears the inner, and the inner's
     // ancestors may not be followed.
@@ -353,19 +352,14 @@ pub fn clear_warming_paths(layout: &WarmingLayout) -> Result<()> {
         }
         fsutil::clear_dir(&abs).map_err(Error::fs("clear", &abs))?;
     }
-    // An additional path can be a mount point, which cannot be removed, so a
-    // directory keeps itself and loses its contents.
+    // A failed restore leaves these directories owned by root with mode 0700, so
+    // keeping them would lock CI jobs out. `remove_any` keeps a mount point, emptied.
     for path in layout.additional_paths() {
         if nested(path) {
             continue;
         }
         let abs = layout.root().join(path);
-        let is_dir = fs::symlink_metadata(&abs).is_ok_and(|m| m.is_dir());
-        if is_dir {
-            fsutil::clear_dir(&abs).map_err(Error::fs("clear", &abs))?;
-        } else {
-            fsutil::remove_any(&abs).map_err(Error::fs("remove", &abs))?;
-        }
+        fsutil::remove_any(&abs).map_err(Error::fs("remove", &abs))?;
     }
     Ok(())
 }
