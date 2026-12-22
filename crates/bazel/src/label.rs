@@ -7,7 +7,8 @@
 //! label; both test suites run the cases in `label_cases.json`.
 //! [`resolve_relative_label`] turns a label written relative to a working
 //! directory into an absolute one first, the way Bazel's command line does,
-//! and [`LabelResolver`] does both against a workspace on disk.
+//! and [`LabelResolver`] does both against a workspace on disk, decoding a
+//! label spelled in Latin-1 first ([`crate::bes::repaired`]).
 
 use std::path::{Path, PathBuf};
 
@@ -133,9 +134,13 @@ impl LabelResolver {
         })
     }
 
-    /// [`normalize_label`] of [`Self::resolve`].
+    /// [`normalize_label`] of [`Self::resolve`], of `label` as Bazel meant
+    /// it ([`crate::bes::repaired`]): a Bazel 7 query spells a non-ASCII
+    /// label's UTF-8 bytes each as a Latin-1 character, as build events do
+    /// ([`crate::bes::outputs::label_key`]).
     pub fn normalize(&self, label: &str) -> String {
-        normalize_label(&self.resolve(label))
+        let meant = crate::bes::repaired(label);
+        normalize_label(&self.resolve(meant.as_deref().unwrap_or(label)))
     }
 }
 
@@ -290,6 +295,11 @@ mod tests {
         assert_eq!(
             LabelResolver::new(root, root).normalize("@@//foo"),
             "//foo:foo"
+        );
+        assert_eq!(
+            LabelResolver::new(root, root).normalize("//uni:caf\u{c3}\u{a9}"),
+            "//uni:caf\u{e9}",
+            "a label spelled in Latin-1 reads as meant"
         );
     }
 

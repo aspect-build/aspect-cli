@@ -335,7 +335,8 @@ pub type OnSettled = Box<dyn FnOnce(Result<&Runnable, &Failure>) + Send>;
 
 /// What the tracker thread does with each target the BES stream settles.
 pub struct Tracker {
-    /// Normalized label → label as the caller wrote it.
+    /// Normalized, decoded label ([`crate::bes::outputs::label_key`]) →
+    /// label as the caller wrote it.
     given: HashMap<String, String>,
     outputs: Outputs,
     senders: HashMap<String, oneshot::Sender<Outcome>>,
@@ -345,9 +346,10 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Follow `keys` (normalized labels), settling each one's slot in `senders`
-    /// and announcing it on `completed`. `on_settled`, when given, is called
-    /// for the first target to settle.
+    /// Follow `keys` (normalized, decoded labels:
+    /// [`crate::bes::outputs::label_key`]), settling each one's slot in
+    /// `senders` and announcing it on `completed`. `on_settled`, when given,
+    /// is called for the first target to settle.
     pub fn new(
         given: HashMap<String, String>,
         keys: impl IntoIterator<Item = String>,
