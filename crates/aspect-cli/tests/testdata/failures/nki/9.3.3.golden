@@ -1,13 +1,13 @@
 exit 1
 ── Failures (1) ──
-✗ //nki:x
+✗ //nki:x  analysis
   │ Target //nki:x is incompatible and cannot be built, but was explicitly requested.
   │ Dependency chain:
   │     //nki:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint
   │   //nki:never
 0 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
-✗ //nki:x  no log
+✗ //nki:x · analysis  no log
 --- Report
-target_failures: {"cause":"unknown","label":"//nki:x","patterns":[],"location":"","message":"Target //nki:x is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //nki:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //nki:never","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//nki:x","patterns":[],"location":"","message":"Target //nki:x is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //nki:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //nki:never","root_causes":[],"failure_code":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"PARSING_FAILURE","failure_code":"INCOMPATIBLE_TARGET_REQUESTED","message":"Analysis of target '//nki:x' failed; build aborted: Target //nki:x is incompatible and cannot be built, but was explicitly requested.\nDependency chain:\n    //nki:x (2d8934)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //nki:never","last_lines":[]}
