@@ -8,7 +8,7 @@ exit 1
   │ `-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
 
 ✗ //cy:a  loading
-  │ its package has an error
+  │ part of the dependency cycle reported under //cy:b
   ○ blocked: //cy:top
 1 built, 2 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
@@ -19,10 +19,10 @@ exit 1
   │ |   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
   │ `-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
 ✗ //cy:a  loading
-  │ its package has an error
+  │ part of the dependency cycle reported under //cy:b
 ○ //cy:top  blocked by :a
 --- Report
-target_failures: {"cause":"analysis","label":"//cy:b","patterns":[],"location":"cy/BUILD.bazel:2:8","message":"in genrule rule //cy:b: cycle in dependency graph:\n    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)\n.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)","root_causes":["//cy:b"],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//cy:a","patterns":[],"location":"","message":"","root_causes":["//cy:a"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//cy:b","patterns":[],"location":"cy/BUILD.bazel:2:8","message":"in genrule rule //cy:b: cycle in dependency graph:\n    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)\n.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)","root_causes":["//cy:b"],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"//cy:a","patterns":[],"location":"","message":"","root_causes":["//cy:a"],"failure_code":"","cycle_reported_under":"//cy:b"}
 blocked_targets: {"label":"//cy:top","blocked_by":["//cy:a"]}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

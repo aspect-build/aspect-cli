@@ -39,9 +39,9 @@ ERROR: Traceback (most recent call last):
 ! Traceback (most recent call last):
 ! Traceback (most recent call last):
 --- Report
-target_failures: {"cause":"analysis","label":"@@ext+//s:z","patterns":[],"location":"d/BUILD.bazel:3:8","message":"no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUILD.bazel","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8","message":"@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":["@@ext+//q:x"],"failure_code":""}
-target_failures: {"cause":"analysis","label":"@@ext+//r:y","patterns":[],"location":"d/BUILD.bazel:2:8","message":"no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUILD.bazel","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"@@ext+//s:z","patterns":[],"location":"d/BUILD.bazel:3:8","message":"no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUILD.bazel","root_causes":[],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8","message":"@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":["@@ext+//q:x"],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"@@ext+//r:y","patterns":[],"location":"d/BUILD.bazel:2:8","message":"no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUILD.bazel","root_causes":[],"failure_code":"","cycle_reported_under":""}
 blocked_targets: {"label":"//d:e","blocked_by":["@@ext+//r:y"]}
 blocked_targets: {"label":"//d:d","blocked_by":["@@ext+//q:x"]}
 blocked_targets: {"label":"//d:f","blocked_by":["@@ext+//s:z"]}

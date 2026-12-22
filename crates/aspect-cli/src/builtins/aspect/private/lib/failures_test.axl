@@ -122,16 +122,16 @@ def _test_subject_lines(ctx):
     unloaded = _event("unconfigured_label", struct(label = "//cy:b"), struct(), aborted = True)
     cycle = _error("/ws/cy/BUILD:2:8: in genrule rule //cy:b: cycle in dependency graph:") + ".-> //cy:b (c1)\n`-- //cy:a (c1)\n"
     ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle))
-    _eq("a rule's error: quoted with its lines, located", ties["targets"]["//cy:b"], {"location": "/ws/cy/BUILD:2:8", "lines": ["in genrule rule //cy:b: cycle in dependency graph:", ".-> //cy:b (c1)", "`-- //cy:a (c1)"]})
+    _eq("a rule's error: quoted with its lines, located", ties["targets"]["//cy:b"], {"location": "/ws/cy/BUILD:2:8", "lines": ["in genrule rule //cy:b: cycle in dependency graph:", ".-> //cy:b (c1)", "`-- //cy:a (c1)"], "cycles": []})
     _eq("a rule's error: no other error", ties["others"], [])
     ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle.replace("rule //cy:b:", "rule //cy:c:")))
-    _eq("another target's: not tied", (ties["targets"]["//cy:b"], len(ties["others"])), ({"location": "", "lines": []}, 1))
+    _eq("another target's: not tied", (ties["targets"]["//cy:b"], len(ties["others"])), ({"location": "", "lines": [], "cycles": [""]}, 1))
 
     # One saying the target's description again is claimed, not quoted.
     said = "Target //pf:x was referenced as a platform, but does not provide PlatformInfo"
     state = _ended(ctx, [_aborted("configured_label", "//pf:x", said)], _error("/ws/pf/BUILD:1:8: While resolving toolchains for target //pf:x (5f14b13): " + said) + _error("/ws/pf/BUILD:1:8: " + said))
     ties = failure_ties.console_ties(state)
-    _eq("a restatement: located, nothing quoted", ties["targets"]["//pf:x"], {"location": "/ws/pf/BUILD:1:8", "lines": []})
+    _eq("a restatement: located, nothing quoted", ties["targets"]["//pf:x"], {"location": "/ws/pf/BUILD:1:8", "lines": [], "cycles": []})
     _eq("a restatement: no other error", ties["others"], [])
 
     # A failed target with no record of its own (no event describes a
@@ -148,18 +148,75 @@ def _test_subject_lines(ctx):
     state = dict(_ended(ctx, [failed], ""), bazel_exit = 1)
     _eq("no record, no line: no reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
 
+def _own_root(label: str) -> list:
+    """The events of a target Bazel names as its own root cause with no
+    description: a dependency cycle's member, a target whose package
+    failed."""
+    return [
+        _event("target_configured", struct(label = label), struct(reason = "analysis_failure"), children = [struct(id = struct(label = label))], aborted = True),
+        _event("unconfigured_label", struct(label = label), struct(), aborted = True),
+    ]
+
+def _cycle(subject: str, keys: list) -> str:
+    """Bazel's line of a dependency cycle under `subject`, its lines
+    `keys` as given."""
+    return _error("/ws/a/BUILD:2:8: in genrule rule %s: cycle in dependency graph:" % subject) + "".join([k + "\n" for k in keys])
+
 def _test_own_root_says(ctx):
     # A target Bazel names as its own root cause with no description: its
-    # package has an error, unless a line of its own says what failed.
-    own = _event("target_configured", struct(label = "//a:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:b"))], aborted = True)
-    unloaded = _event("unconfigured_label", struct(label = "//a:b"), struct(), aborted = True)
+    # package has an error, unless a line of its own says what failed or a
+    # cycle names it (`_test_cycle_member`).
     for console, want in [
         ("", ["its package has an error"]),
         (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
         (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
     ]:
-        state = _ended(ctx, [own, unloaded], console)
+        state = _ended(ctx, _own_root("//a:b"), console)
         _eq("own root, %r" % console, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], want)
+
+def _test_cycle_member(ctx):
+    # A target in a dependency cycle Bazel reported under another target
+    # names that target's entry in the summary, without its location, and
+    # the report says so as data, its message Bazel's text alone; where a
+    # cycle names it otherwise, no package error is claimed.
+    head = _cycle("//a:b", ["    //a:b (c0)", ".-> //a:b (c1)", "|   //a:c (c1)", "`-- //a:b (c1)"])
+    state = dict(_ended(ctx, _own_root("//a:b") + _own_root("//a:c"), head), bazel_exit = 1)
+    texts = {e["label"]: failures.entry_text(state, e) for e in failures.failure_entries(state)["entries"]}
+    _eq("cycle: the head's lines, located", (texts["//a:b"]["details"], texts["//a:b"]["lines"]), (["/ws/a/BUILD:2:8"], ["in genrule rule //a:b: cycle in dependency graph:", "    //a:b (c0)", ".-> //a:b (c1)", "|   //a:c (c1)", "`-- //a:b (c1)"]))
+    _eq("cycle: a member names the head", (texts["//a:c"]["details"], texts["//a:c"]["lines"]), ([], ["part of the dependency cycle reported under //a:b"]))
+    report = failures.report_failures(state)
+    got = {f["label"]: f for f in report["target_failures"]}
+    _eq("cycle: the report's member", (got["//a:c"]["location"], got["//a:c"]["message"], got["//a:c"]["cycle_reported_under"]), ("", "", "//a:b"))
+    _eq("cycle: the report's head", got["//a:b"]["cycle_reported_under"], "")
+    _eq("cycle: no other error", report["other_errors"], [])
+
+    package = "its package has an error"
+    member = "part of the dependency cycle reported under //a:b"
+    own_line = "in genrule rule //a:c: cycle in dependency graph: target depends on an already-reported cycle"
+    for name, console, labels, want, under in [
+        ("a key with no configuration", _cycle("//a:b", [".-> //a:b", "|   //a:c", "`-- //a:b"]), [], [member], "//a:b"),
+        ("a null configuration", _cycle("//a:b", [".-> //a:b (null)", "|   //a:c (null)", "`-- //a:b (null)"]), [], [member], "//a:b"),
+        ("first and last", _cycle("//a:b", ["    //a:b (c0)", ".-> //a:c (c1)", "|   //a:b (c1)", "`-- //a:c (c1)"]), [], [member], "//a:b"),
+        ("on the path and in the cycle", _cycle("//a:b", ["    //a:c (c0)", ".-> //a:b (c1)", "|   //a:c (c1)", "`-- //a:b (c1)"]), [], [member], "//a:b"),
+        ("in the cycle and on the path", _cycle("//a:b", [".-> //a:b (c1)", "|   //a:c (c1)", "`-- //a:b (c1)", "    //a:c (c0)"]), [], [member], "//a:b"),
+        ("a longer label", _cycle("//a:b", [".-> //a:b (c1)", "|   //a:cc (c1)", "`-- //a:b (c1)"]), [], [package], ""),
+        ("an empty configuration", _cycle("//a:b", [".-> //a:b (c1)", "|   //a:c ()", "`-- //a:b (c1)"]), [], [package], ""),
+        ("no configuration's words", _cycle("//a:b", [".-> //a:b (c1)", "|   //a:c (not a checksum)", "`-- //a:b (c1)"]), [], [package], ""),
+        ("an aspect's key", _cycle("//a:b", [".-> //a:b (c1)", "|   //a:c with aspect //x:y.bzl%asp (c1)", "`-- //a:b (c1)"]), [], [package], ""),
+        ("only on the path", _cycle("//a:b", ["    //a:c (c0)", ".-> //a:b (c1)", "|   //a:d (c1)", "`-- //a:b (c1)"]), [], [failures.NO_REASON], ""),
+        ("on the path to a self-edge", _cycle("//a:b", ["    //a:c (c0)", ".-> //a:b (c1) [self-edge]", "`--"]), [], [failures.NO_REASON], ""),
+        ("two cycles", head + _cycle("//a:d", [".-> //a:d (c1)", "|   //a:c (c1)", "`-- //a:d (c1)"]), ["//a:d"], [failures.NO_REASON], ""),
+        ("under no entry", _cycle("//x:y", [".-> //x:y (c1)", "|   //a:c (c1)", "`-- //x:y (c1)"]), [], [failures.NO_REASON], ""),
+        ("its own line", head + _error("/ws/a/BUILD:3:8: " + own_line), [], [own_line], ""),
+    ]:
+        events = _own_root("//a:b") + _own_root("//a:c")
+        for label in labels:
+            events += _own_root(label)
+        state = dict(_ended(ctx, events, console), bazel_exit = 1)
+        texts = {e["label"]: failures.entry_text(state, e) for e in failures.failure_entries(state)["entries"]}
+        _eq("cycle, %s" % name, texts["//a:c"]["lines"], want)
+        got = {f["label"]: f for f in failures.report_failures(state)["target_failures"]}
+        _eq("cycle, %s: the report's" % name, (got["//a:c"]["message"], got["//a:c"]["cycle_reported_under"]), (own_line if want == [own_line] else "", under))
 
 def _test_nokeep_going_analysis(ctx):
     # `--nokeep_going` restates a listed target's analysis failure as the
@@ -467,7 +524,7 @@ def _test_referenced_by(ctx):
         _event("target_completed", struct(label = "//a:uses", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]),
     ], _error("/ws/a/BUILD:2:8: no such target '//b:x': target 'x' not declared in package 'b' and referenced by '//a:uses'"))
     ties = failure_ties.console_ties(state)
-    _eq("referenced by: quoted, located", ties["targets"]["//b:x"], {"location": "/ws/a/BUILD:2:8", "lines": ["no such target '//b:x': target 'x' not declared in package 'b'"]})
+    _eq("referenced by: quoted, located", ties["targets"]["//b:x"], {"location": "/ws/a/BUILD:2:8", "lines": ["no such target '//b:x': target 'x' not declared in package 'b'"], "cycles": []})
     _eq("referenced by: nothing else", ties["others"], [])
 
 def _test_referenced_by_several(ctx):
@@ -481,7 +538,7 @@ def _test_referenced_by_several(ctx):
                 events.append(_event("target_completed", struct(label = name, configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]))
             console = "".join([_error("%s: %s and referenced by '%s'" % (place, line, name)) for place, name in zip(places, ["//a:u1", "//a:u2"])])
             ties = failure_ties.console_ties(_ended(ctx, events, console))
-            _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "lines": [line]})
+            _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "lines": [line], "cycles": []})
             _eq("referenced by several: nothing else", ties["others"], [])
 
     # A target naming two root causes is quoted for neither, but its line
@@ -494,7 +551,7 @@ def _test_referenced_by_several(ctx):
     ]
     console = _error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line) + _error("/ws/c/BUILD:1:8: %s and referenced by '//a:both'" % line)
     ties = failure_ties.console_ties(_ended(ctx, events, console))
-    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "lines": [line]})
+    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "lines": [line], "cycles": []})
 
     # A root cause whose own lines say what failed, at two places, is
     # located by neither and quoted by them alone, not by its referrer.
@@ -505,7 +562,7 @@ def _test_referenced_by_several(ctx):
     ]
     console = _error("/ws/b/BUILD:1:8: " + own[0]) + _redrawn(_error("/ws/b/BUILD:3:8: " + own[1])) + _redrawn(_error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line))
     ties = failure_ties.console_ties(_ended(ctx, events, console))
-    _eq("its own lines, not its referrer's", ties["targets"]["//b:x"], {"location": "", "lines": own})
+    _eq("its own lines, not its referrer's", ties["targets"]["//b:x"], {"location": "", "lines": own, "cycles": []})
 
 def _test_target_counts(ctx):
     # Built from the events; failed, the targets with an entry of their own;
@@ -682,6 +739,7 @@ def _impl(ctx: TaskContext) -> int:
     _test_label_prefix(ctx)
     _test_subject_lines(ctx)
     _test_own_root_says(ctx)
+    _test_cycle_member(ctx)
     _test_nokeep_going_analysis(ctx)
     _test_missing_source(ctx)
     _test_package_errors_claim(ctx)

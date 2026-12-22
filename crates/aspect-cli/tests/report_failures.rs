@@ -129,6 +129,7 @@ fn bin_entries() -> serde_json::Value {
         "message": "missing input file '//pkg:bin.src'",
         "root_causes": [],
         "failure_code": "",
+        "cycle_reported_under": "",
     }])
 }
 

@@ -10,6 +10,6 @@ exit 1
 ✗ //inc:x · analysis  no log
 ✗ //inc:top · analysis  no log
 --- Report
-target_failures: {"cause":"analysis","label":"//inc:x","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//inc:top","patterns":[],"location":"","message":"","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//inc:x","patterns":[],"location":"","message":"","root_causes":[],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"//inc:top","patterns":[],"location":"","message":"","root_causes":[],"failure_code":"","cycle_reported_under":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}
