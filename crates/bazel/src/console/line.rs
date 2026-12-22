@@ -97,6 +97,12 @@ pub fn is_progress_text(text: &str) -> bool {
     PROGRESS.is_match(TIMESTAMP.replace(text, "").as_ref())
 }
 
+/// Whether `text` (escapes stripped) is shaped like a message's first line
+/// (`INFO: `, `WARNING: `…), after any timestamp.
+pub(crate) fn is_header_text(text: &str) -> bool {
+    HEADER.is_match(message(text))
+}
+
 /// Whether `raw` is that line as Bazel colours it: told from a tool's line
 /// of the same shape.
 pub fn is_bazel_progress(raw: &[u8]) -> bool {
