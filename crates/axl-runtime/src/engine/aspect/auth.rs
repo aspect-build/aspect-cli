@@ -835,44 +835,101 @@ fn login_scopes(advertised: &[String]) -> Vec<String> {
     }
 }
 
-/// How long a discovery fetch may take before the CLI gives up and uses what it
-/// already has. Both fetches sit in front of an interactive login, and both have a
-/// working fallback, so a slow answer is worth less than a prompt one: without a
-/// bound, a black-holed host does not fail fast — it stalls on the OS connect
-/// timeout, which is minutes on macOS.
-const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// A client for the discovery fetches, bounded by [`DISCOVERY_TIMEOUT`]. Falls
-/// back to an unbounded client if one cannot be built, which cannot happen for a
-/// timeout-only config.
-fn discovery_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(DISCOVERY_TIMEOUT)
-        .build()
-        .unwrap_or_default()
+/// The client for auth requests. It has no timeout of its own: every request
+/// sets the one its caller can afford. That is [`DISCOVERY_TIMEOUT`] for a lookup
+/// that has a fallback, [`REFRESH_TIMEOUT`] or [`API_TOKEN_EXCHANGE_TIMEOUT`]
+/// inside Bazel's credential helper, and [`CODE_EXCHANGE_TIMEOUT`] for a user
+/// waiting on the last step of a login.
+///
+/// Building a client loads the system's root certificates, which no request
+/// timeout covers: about 0.1s on an idle machine, and over a second on a loaded
+/// one. So a flow that sends several requests builds one client and sends them
+/// all with it, which also lets those to one host share a connection.
+///
+/// Tests bypass proxies and load no root certificates, which their loopback
+/// servers do not need: a proxy set on the host never stands between a test and
+/// its server, and the suite's parallel tests, which would each take seconds
+/// loading the host's certificates at once, stay inside their deadlines.
+fn auth_client() -> reqwest::Client {
+    let builder = reqwest::Client::builder();
+    let builder = if cfg!(test) {
+        builder.no_proxy().tls_built_in_root_certs(false)
+    } else {
+        builder
+    };
+    builder.build().unwrap_or_default()
 }
 
+/// How long a lookup that has a fallback may take before the CLI gives up and
+/// uses what it already has: the discovery fetches, and the organization list.
+/// Each has a working fallback, so a slow answer is worth less than a prompt one:
+/// without a bound, a black-holed host does not fail fast; it stalls on the OS
+/// connect timeout, which is minutes on macOS. A refresh gives discovery at
+/// most what its grant leaves spare ([`REFRESH_DEADLINE`]), and none at all
+/// once the credential remembers what discovery found ([`refresh_route`]).
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How long one request of a token refresh (the grant, or a tenant switch) may
-/// take. A refresh runs under the credential store's lock ([`renew_stored`]),
+/// take. A refresh runs under the credential's renewal lock ([`renew_stored`]),
 /// so an unbounded request at a provider that stopped answering would hold
-/// every other caller on the machine for the OS connect timeout, minutes on
-/// macOS. With discovery's [`DISCOVERY_TIMEOUT`] before it, it stays inside
-/// Bazel's default `--credential_helper_timeout` of 10s, so a stalled provider
-/// fails with its own error rather than a killed helper. As much of that as
-/// allows a second to spare, for a token proxy in a busy deployment.
+/// every other caller renewing that credential for the OS connect timeout,
+/// minutes on macOS.
+///
+/// A grant is sent only with this much of the renewal's [`REFRESH_DEADLINE`]
+/// left ([`time_for_grant`]), and nothing ends it sooner: the issuer may rotate
+/// the refresh token as it answers, and a grant given up on after that loses
+/// the session.
+///
+/// Tests use 1s, so one against a stalled provider waits out its requests
+/// quickly.
 const REFRESH_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
     Duration::from_secs(6)
 };
 
-/// A client for a token refresh's requests, bounded by [`REFRESH_TIMEOUT`].
-fn refresh_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(REFRESH_TIMEOUT)
-        .build()
-        .unwrap_or_default()
-}
+/// How long renewing a stored credential may take ([`renew_stored`]), from the
+/// moment a caller asks: waiting for the credential's renewal lock, which
+/// another caller's refresh may hold, then its own refresh
+/// ([`refresh_access_token`]) if it still needs one, from building its client
+/// to any tenant restore. A renewal runs in Bazel's credential helper, which
+/// Bazel kills after `--credential_helper_timeout`, 10s by default, reporting
+/// only that the helper timed out. Within this deadline a stalled provider
+/// fails the renewal with its own error instead, for each of the helpers Bazel
+/// runs in parallel, and the 3s left cover the helper's start and its config
+/// and keychain reads on a loaded machine.
+///
+/// Every grant needs [`REFRESH_TIMEOUT`] of it, so the requests before a grant
+/// (discovery, a tenant switch) share the rest: 1s, of which a renewal that
+/// waited for the lock has had some already. That is too little for a slow
+/// issuer's discovery, so a credential remembers the token endpoint discovery
+/// found, at its login or its first refresh that got a document, and its
+/// refreshes send no discovery request ([`CredentialsEntry::issuer_token_endpoint`]).
+///
+/// Tests use 3.5s: room for a refresh against a loopback issuer on a loaded
+/// machine, with 2.5s for the requests before a grant.
+const REFRESH_DEADLINE: Duration = if cfg!(test) {
+    Duration::from_millis(3500)
+} else {
+    Duration::from_secs(7)
+};
+
+/// How long the API-token exchange may take ([`exchange_api_token`]). CI's API
+/// token is exchanged in Bazel's credential helper, so the exchange gets the
+/// bound of one refresh request ([`REFRESH_TIMEOUT`]): with its client built
+/// first, it ends inside Bazel's default `--credential_helper_timeout` of 10s.
+const API_TOKEN_EXCHANGE_TIMEOUT: Duration = REFRESH_TIMEOUT;
+
+/// How long the login's code exchange may take ([`exchange_code`]). The user is
+/// at the terminal, having just approved the login in the browser, so a slow
+/// issuer is worth waiting for longer than a credential helper can; a stalled
+/// one ends the login with an error they can retry, rather than a hang. Tests
+/// use 1s.
+const CODE_EXCHANGE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(30)
+};
 
 /// Path of the discovery document a deployment serves (RFC 9728, OAuth 2.0
 /// Protected Resource Metadata). Both the remote-cache and BES edges serve it.
@@ -1099,7 +1156,12 @@ async fn probe_protected_resource(host: &str) -> Discovery {
         host.trim_end_matches('/'),
         PROTECTED_RESOURCE_PATH
     );
-    let resp = match discovery_client().get(&url).send().await {
+    let resp = match auth_client()
+        .get(&url)
+        .timeout(DISCOVERY_TIMEOUT)
+        .send()
+        .await
+    {
         Ok(resp) => resp,
         // A transport-level failure (DNS, connect, TLS, timeout): can't tell
         // whether it's a deployment, so report unreachable with a terse reason.
@@ -1731,10 +1793,11 @@ struct CredentialsEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prefer_id_token: bool,
     /// What kind of issuer minted this credential, read off the discovery
-    /// response at login and again on every refresh ([`IssuerKind::or`] keeps a
-    /// detection once made). An issuer with the tenant API can list the user's
-    /// organizations and switch between them at login. Defaulted so entries
-    /// written before this field existed load as plain OIDC sessions.
+    /// response at login and again on each refresh that runs discovery
+    /// ([`refresh_route`]); [`IssuerKind::or`] keeps a detection once made. An
+    /// issuer with the tenant API can list the user's organizations and switch
+    /// between them at login. Defaulted so entries written before this field
+    /// existed load as plain OIDC sessions.
     #[serde(default, skip_serializing_if = "IssuerKind::is_oidc")]
     issuer_kind: IssuerKind,
     /// The token endpoint the login exchanged its code at when the deployment
@@ -1745,9 +1808,30 @@ struct CredentialsEntry {
     /// the deployment the credential is filed under advertises now
     /// ([`CredentialsEntry::recorded_token_endpoint`]). Absent for every other
     /// credential, including those written before this field existed, which
-    /// refresh at the discovered endpoint as they always have.
+    /// refresh at the issuer's own endpoint, remembered
+    /// ([`CredentialsEntry::issuer_token_endpoint`]) or discovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth_token_endpoint: Option<String>,
+    /// The token endpoint the issuer's OIDC discovery document (at
+    /// `auth_domain`) named when the login, or a later refresh, read it
+    /// ([`resolve_oidc_endpoints`]), so a refresh posts its grant there without
+    /// asking again. A refresh runs in Bazel's credential helper and gives
+    /// discovery only what its grant leaves spare ([`REFRESH_DEADLINE`]), too
+    /// little for a slow issuer, whose conventional fallback endpoint may not
+    /// exist. Recorded only from a document the issuer served, never from that
+    /// fallback, so it also says `issuer_kind` was read off a discovery response,
+    /// and a refresh of a credential that records it sends no discovery request
+    /// ([`refresh_route`]).
+    ///
+    /// Kept apart from [`CredentialsEntry::auth_token_endpoint`]: that one names
+    /// a deployment's own endpoint in front of the issuer, is checked against the
+    /// deployment on every refresh, and takes precedence over this one. This one
+    /// is the issuer's own, trusted as far as `auth_domain` is, since it is what
+    /// discovery there answered; a login records it afresh with the rest of the
+    /// entry. Absent for a credential whose discovery got no document, which
+    /// discovers on each refresh and records the endpoint once one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer_token_endpoint: Option<String>,
 }
 
 /// What an issuer offers beyond OAuth, as far as the CLI can tell.
@@ -1846,12 +1930,13 @@ impl CredentialsEntry {
             prefer_id_token,
             issuer_kind,
             auth_token_endpoint: None,
+            issuer_token_endpoint: None,
         })
     }
 
     /// This credential re-minted from `token_resp`: the same issuer, client,
-    /// bearer kind and provider, with the rotated refresh token when one came
-    /// back ([`merged_refresh_token`]).
+    /// bearer kind, provider and token endpoints, with the rotated refresh token
+    /// when one came back ([`merged_refresh_token`]).
     fn renewed(&self, token_resp: TokenResponse) -> anyhow::Result<CredentialsEntry> {
         let refresh_token = merged_refresh_token(&self.refresh_token, &token_resp.refresh_token);
         let mut renewed = CredentialsEntry::from_bearer(
@@ -1863,6 +1948,7 @@ impl CredentialsEntry {
             self.issuer_kind,
         )?;
         renewed.auth_token_endpoint = self.auth_token_endpoint.clone();
+        renewed.issuer_token_endpoint = self.issuer_token_endpoint.clone();
         Ok(renewed)
     }
 
@@ -1988,21 +2074,120 @@ fn lock_store(store: &CredentialStore) -> StoreLock {
     let thread = THREADS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let file = store
-        .lock_anchor()
+    StoreLock {
+        _file: lock_beside(store.lock_anchor(), crate::user_config::lock),
+        _thread: thread,
+    }
+}
+
+/// `lock` applied to `anchor`, creating its directory first. `None` (traced)
+/// when no lock can be taken there, and the caller goes on without one.
+fn lock_beside<T>(
+    anchor: anyhow::Result<PathBuf>,
+    lock: impl FnOnce(&std::path::Path) -> Result<T, String>,
+) -> Option<T> {
+    anchor
         .map_err(|e| e.to_string())
         .and_then(|anchor| {
             if let Some(dir) = anchor.parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
-            crate::user_config::lock(&anchor)
+            lock(&anchor)
         })
         .inspect_err(|e| crate::trace!("credential store used without a lock: {e}"))
-        .ok();
-    StoreLock {
-        _file: file,
-        _thread: thread,
+        .ok()
+}
+
+/// A stored credential's renewal lock ([`lock_renewal_by`]), held until dropped:
+/// its key in a process-wide set, then an exclusive `flock` of a file of its own
+/// beside the store's ([`renewal_lock_anchor`]) for every other process. It
+/// serializes the renewals of one credential, which hold it over their requests
+/// to its provider, and no others: a renewal stalled at one deployment's
+/// provider holds up none of another's. Writes to the store still take
+/// [`StoreLock`].
+///
+/// The set serializes this process's threads where no `flock` can be taken, as
+/// the mutex in [`StoreLock`] does.
+struct RenewalLock {
+    key: RenewalKey,
+    file: Option<crate::user_config::FileLock>,
+}
+
+/// A credential's place: the store's lock anchor, its profile and deployment.
+type RenewalKey = (PathBuf, String, String);
+
+/// The credentials this process is renewing ([`RenewalLock`]).
+static RENEWING: Mutex<std::collections::BTreeSet<RenewalKey>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+fn renewing() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<RenewalKey>> {
+    RENEWING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Drop for RenewalLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        renewing().remove(&self.key);
     }
+}
+
+/// Take `(profile, deployment)`'s [`RenewalLock`] in `store`, giving up at
+/// `deadline`: `None` when another renewal of it held the lock until then.
+/// Polls, since neither the set nor `flock` takes a timeout.
+///
+/// Its file, `.<store>.renewal-<hash>.lock` beside the store's lock anchor
+/// ([`renewal_lock_anchor`]), is empty and is never deleted, so one stays for
+/// every `(profile, deployment)` whose credential was ever locked. Deleting it
+/// is not safe: a process holding the lock keeps it on the unlinked file, and
+/// the next caller creates and locks a new file under the same name, so two
+/// renewals of one credential run at once.
+fn lock_renewal_by(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    deadline: Instant,
+) -> Option<RenewalLock> {
+    const POLL: Duration = Duration::from_millis(20);
+    let key = (
+        store.lock_anchor().unwrap_or_default(),
+        profile.to_string(),
+        deployment.to_string(),
+    );
+    loop {
+        if renewing().insert(key.clone()) {
+            let anchor = store
+                .lock_anchor()
+                .map(|anchor| renewal_lock_anchor(&anchor, profile, deployment));
+            match lock_beside(anchor, crate::user_config::try_lock) {
+                Some(None) => {
+                    renewing().remove(&key);
+                }
+                file => {
+                    return Some(RenewalLock {
+                        key,
+                        file: file.flatten(),
+                    });
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The file whose lock serializes renewals of `(profile, deployment)`'s
+/// credential in the store locked at `anchor`: one beside `anchor`, named for
+/// the pair by a digest, which keeps whatever characters the names hold out of
+/// the path.
+fn renewal_lock_anchor(anchor: &std::path::Path, profile: &str, deployment: &str) -> PathBuf {
+    let digest = Sha256::digest(format!("{profile}\0{deployment}").as_bytes());
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name = anchor.file_name().unwrap_or_default().to_string_lossy();
+    anchor.with_file_name(format!("{name}.renewal-{id}"))
 }
 
 /// The credentials filed under `profile`, empty when it holds none.
@@ -2535,6 +2720,8 @@ fn personal_token_pair(token: &str) -> Option<(&str, &str)> {
         .then_some((client_id, secret))
 }
 
+/// Exchange an API token's `client_id`/`secret` pair for a bearer at `env`'s
+/// tenant API, within [`API_TOKEN_EXCHANGE_TIMEOUT`].
 async fn exchange_api_token(
     client_id: &str,
     secret: &str,
@@ -2547,8 +2734,9 @@ async fn exchange_api_token(
         access_token: String,
     }
     let data: ApiTokenResponse = send_json(
-        reqwest::Client::new()
+        auth_client()
             .post(tenant_api_url(&env.domain, shape.exchange_path()))
+            .timeout(API_TOKEN_EXCHANGE_TIMEOUT)
             .json(&serde_json::json!({ "clientId": client_id, "secret": secret })),
         "API token exchange",
     )
@@ -2734,19 +2922,10 @@ impl TokenResponse {
     }
 }
 
-/// POST an `application/x-www-form-urlencoded` body to a token/exchange endpoint
-/// and deserialize the JSON response ([`send_json`]).
-async fn post_form<T: serde::de::DeserializeOwned>(
-    url: &str,
-    form: &[(&str, &str)],
-    what: &str,
-) -> anyhow::Result<T> {
-    send_json(reqwest::Client::new().post(url).form(form), what).await
-}
-
 /// Send `request` and deserialize its JSON body. Every failure names `what`: a
-/// transport error, a non-2xx status (with the body the server sent, which is
-/// where an IdP explains a refusal), or an unparseable body.
+/// timeout ([`RequestTimedOut`], the body's included), another transport error,
+/// a non-2xx status (with the body the server sent, which is where an IdP
+/// explains a refusal), or an unparseable body.
 async fn send_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     what: &str,
@@ -2755,7 +2934,13 @@ async fn send_json<T: serde::de::DeserializeOwned>(
         .await?
         .json::<T>()
         .await
-        .map_err(|e| anyhow::anyhow!("failed to parse {what} response: {e}"))
+        .map_err(|e| {
+            if e.is_timeout() {
+                request_timed_out(what)
+            } else {
+                anyhow::anyhow!("failed to parse {what} response: {e}")
+            }
+        })
 }
 
 /// Send `request`, requiring a 2xx answer; a refusal is an [`HttpRefusal`].
@@ -2763,10 +2948,13 @@ async fn send_ok(
     request: reqwest::RequestBuilder,
     what: &str,
 ) -> anyhow::Result<reqwest::Response> {
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{what} request failed: {e}"))?;
+    let resp = request.send().await.map_err(|e| {
+        if e.is_timeout() {
+            request_timed_out(what)
+        } else {
+            anyhow::anyhow!("{what} request failed: {e}")
+        }
+    })?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -2778,6 +2966,20 @@ async fn send_ok(
         .into());
     }
     Ok(resp)
+}
+
+/// No whole answer to the request named `what` within its timeout.
+#[derive(Debug, thiserror::Error)]
+#[error("{what} request timed out")]
+struct RequestTimedOut {
+    what: String,
+}
+
+fn request_timed_out(what: &str) -> anyhow::Error {
+    RequestTimedOut {
+        what: what.to_owned(),
+    }
+    .into()
 }
 
 /// A non-2xx answer to the request named `what`, with the body the server
@@ -2831,22 +3033,26 @@ impl HttpRefusal {
 /// Exchange an authorization `code` for tokens at `token_url` (PKCE — sends
 /// `code_verifier`, no client secret). The caller picks the bearer from the
 /// response (`id_token` for self-hosted edges, `access_token` for Aspect cloud).
+/// Sent with `client` within [`CODE_EXCHANGE_TIMEOUT`].
 async fn exchange_code(
+    client: &reqwest::Client,
     token_url: &str,
     client_id: &str,
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
 ) -> anyhow::Result<TokenResponse> {
-    post_form(
-        token_url,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("client_id", client_id),
-            ("code_verifier", code_verifier),
-        ],
+    send_json(
+        client
+            .post(token_url)
+            .timeout(CODE_EXCHANGE_TIMEOUT)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id),
+                ("code_verifier", code_verifier),
+            ]),
         "token exchange",
     )
     .await
@@ -2858,24 +3064,37 @@ struct OidcEndpoints {
     authorize: String,
     token: String,
     issuer_kind: IssuerKind,
+    /// Whether the endpoints came from the issuer's discovery document rather
+    /// than the conventional fallback ([`oidc_endpoints_fallback`]): only then
+    /// is `token` worth remembering
+    /// ([`CredentialsEntry::issuer_token_endpoint`]).
+    discovered: bool,
 }
 
 /// Resolve an issuer's authorize + token endpoints, preferring OIDC discovery
 /// (`{issuer}/.well-known/openid-configuration`) so a self-hosted provider works
 /// without assuming a URL layout, falling back to the conventional
-/// `{issuer}/oauth/{authorize,token}` when no discovery document is served. The
-/// discovery response's headers also identify the provider
+/// `{issuer}/oauth/{authorize,token}` when no usable discovery document is
+/// served or the request fails, which [`OidcEndpoints::discovered`] tells
+/// apart. The discovery response's headers also identify the provider
 /// ([`IssuerKind::from_response_headers`]) whatever its status or body says; a
-/// request that gets no response at all leaves it [`IssuerKind::Oidc`].
-async fn resolve_oidc_endpoints(issuer: &str) -> OidcEndpoints {
+/// request that gets no response at all leaves it [`IssuerKind::Oidc`]. Sent
+/// with `client` within `timeout`: [`DISCOVERY_TIMEOUT`], or less for a refresh
+/// that needs the rest of its time for its grant ([`refresh_route`]).
+async fn resolve_oidc_endpoints(
+    client: &reqwest::Client,
+    issuer: &str,
+    timeout: Duration,
+) -> OidcEndpoints {
     let issuer = issuer.trim_end_matches('/');
     #[derive(Deserialize)]
     struct Discovery {
         authorization_endpoint: String,
         token_endpoint: String,
     }
-    let Ok(resp) = discovery_client()
+    let Ok(resp) = client
         .get(format!("{issuer}/.well-known/openid-configuration"))
+        .timeout(timeout)
         .send()
         .await
     else {
@@ -2889,11 +3108,14 @@ async fn resolve_oidc_endpoints(issuer: &str) -> OidcEndpoints {
             // both endpoints — never POST the code over http or to a downgraded
             // endpoint. A non-https endpoint falls back to the conventional
             // https-derived one rather than trusting it.
-            if is_https(&d.authorization_endpoint) && is_https(&d.token_endpoint) {
+            if is_https_or_test_loopback(&d.authorization_endpoint)
+                && is_https_or_test_loopback(&d.token_endpoint)
+            {
                 return OidcEndpoints {
                     authorize: d.authorization_endpoint,
                     token: d.token_endpoint,
                     issuer_kind,
+                    discovered: true,
                 };
             }
         }
@@ -2910,6 +3132,20 @@ fn is_https(url: &str) -> bool {
     url[..scheme_end].eq_ignore_ascii_case("https")
 }
 
+/// Whether `url` is the plaintext loopback a test build serves its issuer on,
+/// which a test build takes where an `https` URL is otherwise required.
+fn is_test_loopback(url: &url::Url) -> bool {
+    cfg!(test)
+        && url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+}
+
+/// Whether `url` may be an OIDC endpoint the authorization code or a refresh
+/// token is sent to: [`is_https`], or a test's loopback ([`is_test_loopback`]).
+fn is_https_or_test_loopback(url: &str) -> bool {
+    is_https(url) || url::Url::parse(url).is_ok_and(|u| is_test_loopback(&u))
+}
+
 /// The conventional `{issuer}/oauth/{authorize,token}` endpoints, used when the
 /// issuer serves no OIDC discovery document (`issuer` is already trimmed of a
 /// trailing slash by [`resolve_oidc_endpoints`]).
@@ -2918,6 +3154,7 @@ fn oidc_endpoints_fallback(issuer: &str) -> OidcEndpoints {
         authorize: format!("{issuer}/oauth/authorize"),
         token: format!("{issuer}/oauth/token"),
         issuer_kind: IssuerKind::Oidc,
+        discovered: false,
     }
 }
 
@@ -3186,9 +3423,7 @@ fn token_endpoint_host(endpoint: &str) -> Result<String, String> {
         .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
         .filter(|h| !h.is_empty())
         .ok_or_else(|| "it names no host".to_string())?;
-    let test_loopback =
-        cfg!(test) && url.scheme() == "http" && matches!(host.as_str(), "127.0.0.1" | "localhost");
-    if url.scheme() != "https" && !test_loopback {
+    if url.scheme() != "https" && !is_test_loopback(&url) {
         return Err("it is not https".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -3286,7 +3521,11 @@ fn build_login_session(
     let code_verifier = generate_code_verifier();
     let code_challenge = generate_code_challenge(&code_verifier);
     let state = login_state(&generate_code_verifier(), port);
-    let endpoints = block_on(resolve_oidc_endpoints(&env.domain));
+    let endpoints = block_on(resolve_oidc_endpoints(
+        &auth_client(),
+        &env.domain,
+        DISCOVERY_TIMEOUT,
+    ));
     let authorize_url = build_authorize_url(
         &endpoints.authorize,
         &env.client_id,
@@ -3325,6 +3564,16 @@ enum RefreshFailure {
     /// the network put it, which the message shows beside the login that fixes
     /// it.
     Failed(String),
+    /// The renewal ran out of time, for the reason it carries: its
+    /// [`REFRESH_DEADLINE`] ran out waiting for another caller's renewal of the
+    /// credential, or left too little for a grant's [`REFRESH_TIMEOUT`]
+    /// ([`time_for_grant`]) or a tenant switch before one, or a grant timed out
+    /// on its own. Also a credential that other logins replaced twice while it
+    /// was renewed ([`renew_stored`]), which the next try renews at once. The
+    /// store holds the latest refresh token the renewal got, so the message asks
+    /// for another try before a login; a grant that timed out may still have
+    /// spent it, which that try reports.
+    OutOfTime(String),
     /// The credential records a token endpoint it may not use
     /// ([`CredentialsEntry::recorded_token_endpoint`]), so nothing was sent.
     TokenEndpoint(String),
@@ -3342,6 +3591,11 @@ impl RefreshFailure {
                 "session expired, and renewing it failed: {why}\n\nRun `{}` to re-authenticate.",
                 login_hint(deployment)
             ),
+            RefreshFailure::OutOfTime(why) => format!(
+                "session expired, and renewing it ran out of time: {why}\n\nTry again; if \
+                 renewing it is then refused, run `{}` to re-authenticate.",
+                login_hint(deployment)
+            ),
             RefreshFailure::TokenEndpoint(why) => format!(
                 "the stored session cannot be refreshed: {why}\n\nRun `{}` to re-authenticate.",
                 login_hint(deployment)
@@ -3357,42 +3611,166 @@ impl RefreshFailure {
 /// have moved since login. When the result is for another tenant and the issuer
 /// has the tenant API, the default is set back and the grant re-run
 /// ([`restore_default_tenant`]); otherwise, or when that fails, the credential is
-/// refused ([`RefreshFailure::TenantChanged`]). The issuer is looked at again on
-/// the way ([`resolve_oidc_endpoints`]), so a credential whose login missed the
-/// tenant API is upgraded to it here and persisted that way by the caller.
+/// refused ([`RefreshFailure::TenantChanged`]). The grant goes to the token
+/// endpoint [`refresh_route`] picks, which runs discovery only when the
+/// credential does not record both a token endpoint and its issuer's kind. What
+/// discovery learns, the tenant API a login missed and the issuer's token
+/// endpoint ([`CredentialsEntry::issuer_token_endpoint`]), is recorded on the
+/// returned credential for the caller to persist, so the next refresh need not
+/// ask.
 ///
 /// `owner` is the deployment `entry` is filed under ([`token_endpoint_owner`]),
-/// whose token endpoint a recorded one must be.
+/// whose token endpoint a recorded one must be. A credential that cannot be
+/// refreshed at all fails for that before any time check, however little time
+/// is left.
+///
+/// `save_rotated` is handed the refresh token of every grant once a tenant
+/// restore is needed: the first grant's, when it lands in another tenant, and
+/// each restore grant's. The issuer may have rotated it, which spends the one
+/// stored, so the caller saves it at once ([`renew_stored`]); a restore that
+/// ends early then leaves a live token for the next try.
+///
+/// It ends by `deadline` (a [`renew_stored`] caller's, [`REFRESH_DEADLINE`]
+/// after it asked). Each grant is sent only with its whole [`REFRESH_TIMEOUT`]
+/// before `deadline` ([`time_for_grant`]) and never cut short, so a grant the
+/// issuer answers in time always counts; the requests before a grant
+/// (discovery, a tenant switch) get only what is left over. A refresh that
+/// cannot send a grant, or whose first grant times out, runs out of time
+/// ([`RefreshFailure::OutOfTime`]), which asks for another try. Discovery that
+/// times out falls back to the conventional endpoints instead
+/// ([`resolve_oidc_endpoints`]), and a tenant restore whose grant or tenant
+/// switch fails, by its own timeout too, goes on to its next attempt
+/// ([`restore_default_tenant`]).
+///
+/// Its requests share one client, built here once: building one loads the
+/// system's root certificates, which no request's timeout covers
+/// ([`auth_client`]).
 async fn refresh_access_token(
     entry: &CredentialsEntry,
     owner: Option<&Deployment>,
+    deadline: Instant,
+    save_rotated: &dyn Fn(&str),
 ) -> Result<CredentialsEntry, RefreshFailure> {
-    let failed = |cause: anyhow::Error| {
-        crate::trace!("refreshing the stored credential failed: {cause:#}");
-        RefreshFailure::Failed(refresh_failure_reason(&cause))
-    };
-    let (auth_domain, client_id) = entry.refresh_target().map_err(failed)?;
+    let (auth_domain, client_id) = entry.refresh_target().map_err(refresh_failure)?;
     let recorded = entry
         .recorded_token_endpoint(owner)
         .map_err(RefreshFailure::TokenEndpoint)?;
-    let endpoints = resolve_oidc_endpoints(auth_domain).await;
-    let issuer_kind = entry.issuer_kind.or(endpoints.issuer_kind);
-    let token_url = recorded.unwrap_or(&endpoints.token);
-    let mut refreshed = refresh_with_grant(entry, token_url, client_id)
+    time_for_grant(deadline).map_err(out_of_time)?;
+    let client = auth_client();
+    let spare = time_for_grant(deadline).map_err(out_of_time)?;
+    let route = refresh_route(
+        &client,
+        entry,
+        auth_domain,
+        recorded,
+        spare.min(DISCOVERY_TIMEOUT),
+    )
+    .await;
+    let mut refreshed = refresh_with_grant(&client, entry, &route.token_url, client_id)
         .await
-        .map_err(failed)?;
+        .map_err(refresh_failure)?;
     if let Some(now) = tenant_moved(entry, &refreshed) {
-        if issuer_kind != IssuerKind::TenantApi {
+        save_rotated(&refreshed.refresh_token);
+        if route.issuer_kind != IssuerKind::TenantApi {
             return Err(RefreshFailure::TenantChanged {
                 was: entry.tenant_id.clone(),
                 now,
             });
         }
-        refreshed =
-            restore_default_tenant(entry, refreshed, auth_domain, token_url, client_id).await?;
+        refreshed = restore_default_tenant(
+            &client,
+            entry,
+            refreshed,
+            auth_domain,
+            &route.token_url,
+            client_id,
+            deadline,
+            save_rotated,
+        )
+        .await?;
     }
-    refreshed.issuer_kind = issuer_kind;
+    route.record(&mut refreshed);
     Ok(refreshed)
+}
+
+/// Where a refresh sends its grants, and what it learned about the issuer on
+/// the way ([`refresh_route`]).
+struct RefreshRoute {
+    token_url: String,
+    issuer_kind: IssuerKind,
+    /// The token endpoint discovery found in the issuer's document, when the
+    /// refresh ran discovery and got one.
+    discovered_token_endpoint: Option<String>,
+}
+
+impl RefreshRoute {
+    /// Record what the route learned on `refreshed`, the credential the refresh
+    /// minted, for the caller to persist: the issuer's kind, and the token
+    /// endpoint discovery found, so the next refresh skips discovery.
+    fn record(self, refreshed: &mut CredentialsEntry) {
+        refreshed.issuer_kind = self.issuer_kind;
+        if self.discovered_token_endpoint.is_some() {
+            refreshed.issuer_token_endpoint = self.discovered_token_endpoint;
+        }
+    }
+}
+
+/// The token endpoint a refresh of `entry` sends its grants to, and its
+/// issuer's kind. The endpoint is the one `recorded` names
+/// ([`CredentialsEntry::recorded_token_endpoint`]), else the one the
+/// credential remembers from discovery
+/// ([`CredentialsEntry::issuer_token_endpoint`]), else what discovery at
+/// `auth_domain` finds now within `timeout` ([`resolve_oidc_endpoints`]), which
+/// may be the conventional fallback.
+///
+/// Discovery is skipped when both are known already: the endpoint, and the
+/// kind, which is known once it is the tenant API ([`IssuerKind::or`] keeps
+/// that) or when the credential remembers a discovered endpoint, read off the
+/// same response as its kind. Otherwise it runs, so a credential whose login
+/// missed the tenant API is upgraded to it, and one whose discovery got no
+/// document remembers the endpoint once a document answers.
+async fn refresh_route(
+    client: &reqwest::Client,
+    entry: &CredentialsEntry,
+    auth_domain: &str,
+    recorded: Option<&str>,
+    timeout: Duration,
+) -> RefreshRoute {
+    let remembered = entry
+        .issuer_token_endpoint
+        .as_deref()
+        .filter(|endpoint| is_https_or_test_loopback(endpoint));
+    let kind_known = entry.issuer_kind == IssuerKind::TenantApi || remembered.is_some();
+    if let Some(token_url) = recorded.or(remembered).filter(|_| kind_known) {
+        return RefreshRoute {
+            token_url: token_url.to_owned(),
+            issuer_kind: entry.issuer_kind,
+            discovered_token_endpoint: None,
+        };
+    }
+    let endpoints = resolve_oidc_endpoints(client, auth_domain, timeout).await;
+    let discovered_token_endpoint = endpoints.discovered.then(|| endpoints.token.clone());
+    RefreshRoute {
+        token_url: recorded.map_or(endpoints.token, str::to_owned),
+        issuer_kind: entry.issuer_kind.or(endpoints.issuer_kind),
+        discovered_token_endpoint,
+    }
+}
+
+/// A refresh that ran out of time for `why` ([`RefreshFailure::OutOfTime`]).
+fn out_of_time(why: String) -> RefreshFailure {
+    crate::trace!("renewing the stored credential ran out of time: {why}");
+    RefreshFailure::OutOfTime(why)
+}
+
+/// A refresh that failed for `cause`: out of time when a request timed out
+/// ([`RequestTimedOut`]), and otherwise failed.
+fn refresh_failure(cause: anyhow::Error) -> RefreshFailure {
+    if cause.is::<RequestTimedOut>() {
+        return out_of_time(cause.to_string());
+    }
+    crate::trace!("refreshing the stored credential failed: {cause:#}");
+    RefreshFailure::Failed(refresh_failure_reason(&cause))
 }
 
 /// Why a refresh failed, for its message, which reaches CI logs: for a refusal,
@@ -3416,16 +3794,25 @@ fn refresh_failure_reason(cause: &anyhow::Error) -> String {
 }
 
 /// Refresh `entry`, filed under `deployment`, against the token endpoint that
-/// deployment vouches for ([`token_endpoint_owner`]). Worked out from the entry
-/// being refreshed, which under [`renew_stored`]'s lock may be a newer one than
-/// the caller first read.
+/// deployment vouches for ([`token_endpoint_owner`]), by `deadline`, handing
+/// `save_rotated` each refresh token it must not lose
+/// ([`refresh_access_token`]). Worked out from the entry being refreshed,
+/// which under [`renew_stored`]'s lock may be a newer one than the caller first
+/// read.
 fn refresh_filed(
     entry: &CredentialsEntry,
     deployment: &str,
+    deadline: Instant,
+    save_rotated: &dyn Fn(&str),
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let owner = token_endpoint_owner(entry, deployment)
         .map_err(|e| RefreshFailure::Failed(refresh_failure_reason(&e)))?;
-    block_on(refresh_access_token(entry, owner.as_ref()))
+    block_on(refresh_access_token(
+        entry,
+        owner.as_ref(),
+        deadline,
+        save_rotated,
+    ))
 }
 
 /// Renew `(profile, deployment)`'s expired credential in `store` once, however
@@ -3436,49 +3823,122 @@ fn refresh_filed(
 /// expired and each spent the same refresh token would all but one fail, and
 /// report a session that is in fact fine as expired. That is the first build
 /// after expiry, whose credential helpers Bazel runs in parallel, and an MCP
-/// server's parallel tool calls. So this holds the store's lock
-/// ([`lock_store`]) and reads the credential again under it: when another caller
-/// renewed it meanwhile, that credential is the answer and nothing is sent.
+/// server's parallel tool calls. So this holds the credential's renewal lock
+/// ([`lock_renewal_by`]) and reads the credential again under it: when another
+/// caller renewed it meanwhile, that credential is the answer and nothing is
+/// sent. The store's lock ([`lock_store`]) is held only to read and write the
+/// store, never over a request, so renewals of other credentials go on.
 ///
-/// A refused grant is checked against the store once more before it counts: a
-/// writer that takes no lock (an older CLI) may have spent the token, and stored
-/// its successor, first. A successor still current is used; one that has expired
-/// too is refreshed, once.
+/// A refresh token `refresh` hands to its `save_rotated` (a tenant restore's,
+/// see [`refresh_access_token`]) is saved at once, over the stored credential's
+/// refresh token alone: its access token and tenant stay as they were, so
+/// nothing minted for another organization is stored. Then a restore that runs
+/// out of time, or a helper Bazel kills during one, leaves a refresh token the
+/// next try can use.
+///
+/// What the refresh got is written back only over the credential it refreshed,
+/// that is while the store holds the refresh token this renewal last sent or
+/// saved: one replaced meanwhile (a login) is newer, and is kept, and used when
+/// current; one that has expired too is refreshed in its turn, rather than
+/// answered with a credential minted from the one it replaced. A refused grant
+/// is checked against the store once more before it counts: a writer that
+/// takes no lock (an older CLI) may have spent the token, and stored its
+/// successor, first. A successor still current is used; one that has expired
+/// too is refreshed. At most two refreshes run.
+///
+/// All of it, the wait for the renewal lock included, ends at
+/// [`REFRESH_DEADLINE`] from the call, which `refresh` is given to end by. So
+/// when a refresh against a stalled provider fails at its deadline, the callers
+/// queued behind it have spent theirs too, and fail rather than each run a
+/// refresh of its own.
 ///
 /// `None` when the credential is gone (logged out meanwhile).
 fn renew_stored(
     store: &CredentialStore,
     profile: &str,
     deployment: &str,
-    refresh: impl Fn(&CredentialsEntry) -> Result<CredentialsEntry, RefreshFailure>,
+    refresh: impl Fn(
+        &CredentialsEntry,
+        Instant,
+        &dyn Fn(&str),
+    ) -> Result<CredentialsEntry, RefreshFailure>,
 ) -> anyhow::Result<Option<Result<CredentialsEntry, RefreshFailure>>> {
-    let _lock = lock_store(store);
-    let Some(current) = credential_in(store, profile, deployment)? else {
+    let started = Instant::now();
+    let deadline = started + REFRESH_DEADLINE;
+    let Some(_renewing) = lock_renewal_by(store, profile, deployment, deadline) else {
+        return Ok(Some(Err(out_of_time(format!(
+            "another caller was still renewing it after {:?}",
+            whole_millis(started.elapsed())
+        )))));
+    };
+    let stored = || {
+        let _lock = lock_store(store);
+        credential_in(store, profile, deployment)
+    };
+    let Some(current) = stored()? else {
         return Ok(None);
     };
     match classify_token(&current) {
         TokenAction::Use => return Ok(Some(Ok(current))),
-        TokenAction::Expired => {
-            return Ok(Some(Err(RefreshFailure::Failed(
-                "this login holds no refresh token".to_string(),
-            ))));
-        }
+        TokenAction::Expired => return Ok(Some(Err(no_refresh_token()))),
         TokenAction::Refresh => {}
     }
     let mut attempt = current;
     for retried in [false, true] {
-        let failure = match refresh(&attempt) {
-            Ok(fresh) => {
-                store_credential_in(store, profile, deployment, fresh.clone())?;
-                return Ok(Some(Ok(fresh)));
+        let latest = std::cell::RefCell::new(attempt.refresh_token.clone());
+        let save_rotated = |rotated: &str| {
+            if *latest.borrow() == rotated {
+                return;
             }
-            Err(failure @ RefreshFailure::Failed(_)) if !retried => failure,
+            let _lock = lock_store(store);
+            match credential_in(store, profile, deployment) {
+                Ok(Some(mut now)) if now.refresh_token == *latest.borrow() => {
+                    now.refresh_token = rotated.to_string();
+                    match store_credential_in(store, profile, deployment, now) {
+                        Ok(()) => *latest.borrow_mut() = rotated.to_string(),
+                        Err(e) => crate::trace!("could not save a rotated refresh token: {e:#}"),
+                    }
+                }
+                Ok(_) => crate::trace!("the credential was replaced while it was renewed"),
+                Err(e) => crate::trace!("could not save a rotated refresh token: {e:#}"),
+            }
+        };
+        let failure = match refresh(&attempt, deadline, &save_rotated) {
+            Ok(fresh) => {
+                let _lock = lock_store(store);
+                let Some(now) = credential_in(store, profile, deployment)? else {
+                    return Ok(None);
+                };
+                if now.refresh_token == *latest.borrow() {
+                    store_credential_in(store, profile, deployment, fresh.clone())?;
+                    return Ok(Some(Ok(fresh)));
+                }
+                crate::trace!("the credential was replaced while it was renewed");
+                match classify_token(&now) {
+                    TokenAction::Use => return Ok(Some(Ok(now))),
+                    TokenAction::Refresh if !retried => {
+                        attempt = now;
+                        continue;
+                    }
+                    TokenAction::Refresh => {
+                        return Ok(Some(Err(out_of_time(
+                            "it was replaced again while it was renewed".to_string(),
+                        ))));
+                    }
+                    TokenAction::Expired => return Ok(Some(Err(no_refresh_token()))),
+                }
+            }
+            Err(failure @ (RefreshFailure::Failed(_) | RefreshFailure::OutOfTime(_)))
+                if !retried =>
+            {
+                failure
+            }
             Err(failure) => return Ok(Some(Err(failure))),
         };
-        let Some(now) = credential_in(store, profile, deployment)? else {
+        let Some(now) = stored()? else {
             return Ok(None);
         };
-        if now.refresh_token == attempt.refresh_token {
+        if now.refresh_token == *latest.borrow() {
             return Ok(Some(Err(failure)));
         }
         crate::trace!("the refresh token was spent outside this lock; using its successor");
@@ -3491,6 +3951,17 @@ fn renew_stored(
     unreachable!("the second attempt always returns")
 }
 
+/// The failure for a login that holds no refresh token, whose expiry only a new
+/// login cures.
+fn no_refresh_token() -> RefreshFailure {
+    RefreshFailure::Failed("this login holds no refresh token".to_string())
+}
+
+/// `d` cut to whole milliseconds, for a message.
+fn whole_millis(d: Duration) -> Duration {
+    Duration::from_millis(d.as_millis().try_into().unwrap_or(u64::MAX))
+}
+
 /// How many times a refresh that landed in another tenant sets the default back
 /// and tries again before giving up. The default can move again under us (a
 /// browser switching organizations at the same moment), so one try is not
@@ -3499,23 +3970,51 @@ const RESTORE_DEFAULT_ATTEMPTS: usize = 3;
 
 /// Bring a refresh that landed in another tenant back to `wanted`'s: the token
 /// just minted is valid, if for the wrong tenant, so it can set the account's
-/// default back ([`switch_and_refresh`]), after which the grant mints for
+/// default back ([`set_default_tenant`]), after which the grant mints for
 /// `wanted`'s tenant again. `current` is the credential the grant minted; each
 /// attempt continues from the latest one, since the grant rotates the refresh
-/// token. Gives up after [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a
-/// re-login rather than run against another organization.
+/// token, and hands its refresh token to `save_rotated`. Gives up after
+/// [`RESTORE_DEFAULT_ATTEMPTS`] so the caller asks for a re-login rather than
+/// run against another organization. An attempt whose request fails, by its
+/// own timeout too, is traced and followed by the next.
+///
+/// An attempt starts only while a grant sent now would have its whole timeout
+/// before `deadline` ([`time_for_grant`]), and its tenant switch gets only the
+/// time to spare, so the grant after it does too: the restore runs out of time
+/// otherwise. The switch rotates nothing, so cutting it short loses nothing.
+#[allow(clippy::too_many_arguments)]
 async fn restore_default_tenant(
+    client: &reqwest::Client,
     wanted: &CredentialsEntry,
     mut current: CredentialsEntry,
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
+    deadline: Instant,
+    save_rotated: &dyn Fn(&str),
 ) -> Result<CredentialsEntry, RefreshFailure> {
     let was = wanted.tenant_id.as_str();
     for attempt in 1..=RESTORE_DEFAULT_ATTEMPTS {
-        match switch_and_refresh(&current, was, auth_domain, token_url, client_id).await {
-            Ok(restored) if restored.tenant_id == was => return Ok(restored),
+        let spare = time_for_grant(deadline).map_err(out_of_time)?;
+        let switch = set_default_tenant(client, auth_domain, &current.access_token, was);
+        let restore = match tokio::time::timeout(spare, switch).await {
+            Err(_) => {
+                return Err(out_of_time(format!(
+                    "setting the default organization back to {was} took longer than the {:?} \
+                     it had",
+                    whole_millis(spare)
+                )));
+            }
+            Ok(Ok(())) => refresh_with_grant(client, &current, token_url, client_id).await,
+            Ok(Err(e)) => Err(e),
+        };
+        match restore {
+            Ok(restored) if restored.tenant_id == was => {
+                save_rotated(&restored.refresh_token);
+                return Ok(restored);
+            }
             Ok(minted) => {
+                save_rotated(&minted.refresh_token);
                 crate::trace!(
                     "attempt {attempt}: set the default organization back to {was} but the grant minted for {}",
                     minted.tenant_id
@@ -3545,10 +4044,10 @@ fn tenant_moved(prior: &CredentialsEntry, fresh: &CredentialsEntry) -> Option<St
     moved.then(|| fresh.tenant_id.clone())
 }
 
-/// The standard OAuth refresh grant against `token_url`: the issuer's token
-/// endpoint as [`resolve_oidc_endpoints`] found it, or the one the credential's
-/// login recorded ([`CredentialsEntry::recorded_token_endpoint`]).
+/// The standard OAuth refresh grant against `token_url`, the one
+/// [`refresh_route`] picked. Sent with `client` within [`REFRESH_TIMEOUT`].
 async fn refresh_with_grant(
+    client: &reqwest::Client,
     entry: &CredentialsEntry,
     token_url: &str,
     client_id: &str,
@@ -3559,25 +4058,42 @@ async fn refresh_with_grant(
         ("client_id", client_id),
     ];
     let token_resp: TokenResponse = send_json(
-        refresh_client().post(token_url).form(&form),
+        client.post(token_url).timeout(REFRESH_TIMEOUT).form(&form),
         "token refresh",
     )
     .await?;
     entry.renewed(token_resp)
 }
 
+/// Whether a refresh grant sent now has its whole [`REFRESH_TIMEOUT`] before
+/// `deadline`: `Ok` with the time to spare, which the requests a grant waits on
+/// may take ([`refresh_access_token`]), and an error, for it not to be sent,
+/// when it does not.
+fn time_for_grant(deadline: Instant) -> Result<Duration, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    left.checked_sub(REFRESH_TIMEOUT).ok_or_else(|| {
+        format!(
+            "token refresh not sent: {:?} was left, and it may take {REFRESH_TIMEOUT:?}",
+            whole_millis(left)
+        )
+    })
+}
+
 /// Set the user's default tenant at the issuer, the one its login and refresh
 /// grants mint for from now on. What the provider's tenant-switch SDK call does,
 /// and what a web session's organization switcher does; every client of this
-/// user picks it up on its next login or refresh.
+/// user picks it up on its next login or refresh. Sent with `client` within
+/// [`REFRESH_TIMEOUT`].
 async fn set_default_tenant(
+    client: &reqwest::Client,
     auth_domain: &str,
     bearer: &str,
     tenant_id: &str,
 ) -> anyhow::Result<()> {
     send_ok(
-        refresh_client()
+        client
             .put(tenant_api_url(auth_domain, TENANT_API_SWITCH_PATH))
+            .timeout(REFRESH_TIMEOUT)
             .bearer_auth(bearer)
             .json(&serde_json::json!({ "tenantId": tenant_id })),
         "setting the default organization",
@@ -3590,20 +4106,23 @@ async fn set_default_tenant(
 /// refresh grant, which now mints for it. The caller checks the result's tenant:
 /// the default can move again between the two calls.
 async fn switch_and_refresh(
+    client: &reqwest::Client,
     current: &CredentialsEntry,
     tenant_id: &str,
     auth_domain: &str,
     token_url: &str,
     client_id: &str,
 ) -> anyhow::Result<CredentialsEntry> {
-    set_default_tenant(auth_domain, &current.access_token, tenant_id).await?;
-    refresh_with_grant(current, token_url, client_id).await
+    set_default_tenant(client, auth_domain, &current.access_token, tenant_id).await?;
+    refresh_with_grant(client, current, token_url, client_id).await
 }
 
 /// Re-mint `entry` for `tenant_id`, one of its user's organizations, by making
 /// it the user's default tenant at the issuer and re-running the refresh grant
-/// ([`switch_and_refresh`]). Errors unless the result is for `tenant_id`.
-/// `owner` is as for [`refresh_access_token`].
+/// ([`switch_and_refresh`]) at the token endpoint a refresh would use
+/// ([`refresh_route`]), giving discovery its full [`DISCOVERY_TIMEOUT`] since a
+/// user at a login waits on this, not a credential helper. Errors unless the
+/// result is for `tenant_id`. `owner` is as for [`refresh_access_token`].
 async fn select_tenant(
     entry: &CredentialsEntry,
     tenant_id: &str,
@@ -3616,16 +4135,51 @@ async fn select_tenant(
     let recorded = entry
         .recorded_token_endpoint(owner)
         .map_err(|why| anyhow::anyhow!("the stored session cannot be refreshed: {why}"))?;
-    let endpoints = resolve_oidc_endpoints(auth_domain).await;
-    let token_url = recorded.unwrap_or(&endpoints.token);
-    let refreshed = switch_and_refresh(entry, tenant_id, auth_domain, token_url, client_id).await?;
+    let client = auth_client();
+    let route = refresh_route(&client, entry, auth_domain, recorded, DISCOVERY_TIMEOUT).await;
+    let mut refreshed = switch_and_refresh(
+        &client,
+        entry,
+        tenant_id,
+        auth_domain,
+        &route.token_url,
+        client_id,
+    )
+    .await?;
     if refreshed.tenant_id != tenant_id {
         return Err(anyhow::anyhow!(
             "the issuer minted a token for organization {} instead",
             refreshed.tenant_id
         ));
     }
+    route.record(&mut refreshed);
     Ok(refreshed)
+}
+
+/// [`select_tenant`] under the renewal lock ([`lock_renewal_by`]) of the
+/// credential `entry` will be filed as: `profile`'s for `deployment` in `store`.
+/// While the tenant switch and its grant run, no renewal of that stored
+/// credential ([`renew_stored`]) sends a grant or a tenant switch of its own:
+/// it would spend the same refresh token when `entry` is the stored
+/// credential, and could move the account's default organization between this
+/// switch and its grant. Waits up to `lock_wait` for a renewal under way, and
+/// sends nothing when one still holds the lock then.
+fn select_tenant_filed(
+    store: &CredentialStore,
+    profile: &str,
+    deployment: &str,
+    entry: &CredentialsEntry,
+    tenant_id: &str,
+    owner: Option<&Deployment>,
+    lock_wait: Duration,
+) -> anyhow::Result<CredentialsEntry> {
+    let Some(_renewing) = lock_renewal_by(store, profile, deployment, Instant::now() + lock_wait)
+    else {
+        return Err(anyhow::anyhow!(
+            "the stored session was still being renewed after {lock_wait:?}; try again"
+        ));
+    };
+    block_on(select_tenant(entry, tenant_id, owner))
 }
 
 /// The refresh token to persist after a refresh: the newly-issued `fresh` one, or
@@ -3787,9 +4341,12 @@ pub fn resolve_access_token(profile: &str, deployment: &str) -> anyhow::Result<O
         TokenAction::Use => Ok(Some(entry.access_token)),
         TokenAction::Expired => Err(anyhow::anyhow!(session_expired_message(deployment))),
         TokenAction::Refresh => {
-            let renewed = renew_stored(&CredentialStore::resolve()?, profile, deployment, |e| {
-                refresh_filed(e, deployment)
-            })?;
+            let renewed = renew_stored(
+                &CredentialStore::resolve()?,
+                profile,
+                deployment,
+                |e, deadline, save| refresh_filed(e, deployment, deadline, save),
+            )?;
             match renewed {
                 None => Ok(None),
                 Some(Ok(fresh)) => Ok(Some(fresh.access_token)),
@@ -3814,6 +4371,7 @@ pub struct AuthCredentials {
     pub(crate) prefer_id_token: bool,
     pub(crate) issuer_kind: IssuerKind,
     pub(crate) auth_token_endpoint: Option<String>,
+    pub(crate) issuer_token_endpoint: Option<String>,
 }
 
 starlark_simple_value!(AuthCredentials);
@@ -3893,11 +4451,16 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
     ///
     /// `deployment` names the deployment this login is for, as `login` and
     /// `persist` take it (omitted means Aspect Cloud); a token endpoint the
-    /// credential records must be that deployment's.
+    /// credential records must be that deployment's. `profile` names who it
+    /// will be filed under, as `persist` takes it: the switch runs under the
+    /// renewal lock of that profile's credential for the deployment
+    /// ([`select_tenant_filed`]), waiting for a renewal under way as long as
+    /// one may take ([`REFRESH_DEADLINE`]).
     fn with_organization<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] org: &str,
         #[starlark(require = named, default = NoneOr::None)] deployment: NoneOr<String>,
+        #[starlark(require = named, default = NoneOr::None)] profile: NoneOr<String>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
         let creds = this
@@ -3910,20 +4473,26 @@ fn auth_credentials_methods(registry: &mut MethodsBuilder) {
         if chosen.id == entry.tenant_id {
             return Ok(heap.alloc(creds.clone()));
         }
-        let owner = match entry.auth_token_endpoint {
-            Some(_) => Some(select_aspect_cloud_or_deployment(
-                &load_deployments()?,
-                deployment.into_option().as_deref(),
-            )?),
-            None => None,
-        };
-        let selected =
-            block_on(select_tenant(&entry, &chosen.id, owner.as_ref())).map_err(|e| {
-                TaskExit::error(format!(
-                    "could not log in to organization {} ({}): {e}",
-                    chosen.name, chosen.id
-                ))
-            })?;
+        let filed = select_aspect_cloud_or_deployment(
+            &load_deployments()?,
+            deployment.into_option().as_deref(),
+        )?;
+        let owner = entry.auth_token_endpoint.as_ref().map(|_| &filed);
+        let selected = select_tenant_filed(
+            &CredentialStore::resolve()?,
+            &resolve_profile(profile.into_option().as_deref()),
+            &filed.name,
+            &entry,
+            &chosen.id,
+            owner,
+            REFRESH_DEADLINE,
+        )
+        .map_err(|e| {
+            TaskExit::error(format!(
+                "could not log in to organization {} ({}): {e}",
+                chosen.name, chosen.id
+            ))
+        })?;
         Ok(heap.alloc(AuthCredentials::from_entry(&selected)))
     }
 
@@ -3949,6 +4518,7 @@ impl AuthCredentials {
             prefer_id_token: entry.prefer_id_token,
             issuer_kind: entry.issuer_kind,
             auth_token_endpoint: entry.auth_token_endpoint.clone(),
+            issuer_token_endpoint: entry.issuer_token_endpoint.clone(),
         }
     }
 
@@ -3964,6 +4534,7 @@ impl AuthCredentials {
             prefer_id_token: self.prefer_id_token,
             issuer_kind: self.issuer_kind,
             auth_token_endpoint: self.auth_token_endpoint.clone(),
+            issuer_token_endpoint: self.issuer_token_endpoint.clone(),
         }
     }
 }
@@ -4041,7 +4612,7 @@ async fn list_organizations(entry: &CredentialsEntry) -> Vec<Organization> {
 }
 
 /// Every tenant the bearer's user belongs to, from the tenant API's tenants
-/// endpoint.
+/// endpoint, within [`DISCOVERY_TIMEOUT`].
 async fn fetch_tenants(auth_domain: &str, bearer: &str) -> anyhow::Result<Vec<Organization>> {
     #[derive(Deserialize)]
     struct Tenant {
@@ -4056,8 +4627,9 @@ async fn fetch_tenants(auth_domain: &str, bearer: &str) -> anyhow::Result<Vec<Or
         tenants: Vec<Tenant>,
     }
     let tenants: Tenants = send_json(
-        discovery_client()
+        auth_client()
             .get(tenant_api_url(auth_domain, TENANT_API_TENANTS_PATH))
+            .timeout(DISCOVERY_TIMEOUT)
             .bearer_auth(bearer),
         "listing organizations",
     )
@@ -4140,8 +4712,10 @@ impl AuthSessionInner {
         if !callback_state_matches(&self.expected_state, state.as_deref(), require_state) {
             return Err(anyhow::anyhow!("callback state did not match"));
         }
-        let endpoints = resolve_oidc_endpoints(&self.env.domain).await;
+        let client = auth_client();
+        let endpoints = resolve_oidc_endpoints(&client, &self.env.domain, DISCOVERY_TIMEOUT).await;
         let token_resp = exchange_code(
+            &client,
             self.env.login_token_endpoint().unwrap_or(&endpoints.token),
             &self.env.client_id,
             &self.redirect_uri,
@@ -4166,6 +4740,7 @@ impl AuthSessionInner {
         )?;
         // The refresh token goes back to where it came from.
         entry.auth_token_endpoint = self.env.login_token_endpoint().map(str::to_string);
+        entry.issuer_token_endpoint = endpoints.discovered.then_some(endpoints.token);
         Ok(entry)
     }
 }
@@ -4945,6 +5520,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
                 prefer_id_token: false,
                 issuer_kind: IssuerKind::Oidc,
                 auth_token_endpoint: None,
+                issuer_token_endpoint: None,
             };
             return Ok(heap.alloc(AuthCredentials::from_entry(&entry)));
         }
@@ -5161,9 +5737,12 @@ fn auth_methods(registry: &mut MethodsBuilder) {
             TokenAction::Use => entry,
             TokenAction::Refresh => {
                 let renewed = best_effort(
-                    renew_stored(&CredentialStore::resolve()?, &profile, &deployment, |e| {
-                        refresh_filed(e, &deployment)
-                    }),
+                    renew_stored(
+                        &CredentialStore::resolve()?,
+                        &profile,
+                        &deployment,
+                        |e, deadline, save| refresh_filed(e, &deployment, deadline, save),
+                    ),
                     required,
                     || None,
                 )?;
@@ -5403,6 +5982,7 @@ mod tests {
             prefer_id_token: false,
             issuer_kind: IssuerKind::Oidc,
             auth_token_endpoint: None,
+            issuer_token_endpoint: None,
         }
     }
 
@@ -8342,6 +8922,17 @@ mod tests {
             msg.contains("`aspect auth login --deployment acme`"),
             "{msg}"
         );
+        // Running out of time leaves the stored session as it was, so it asks
+        // for another try before a login.
+        let msg = RefreshFailure::OutOfTime("it did not finish within 7s".into()).message("acme");
+        assert!(
+            msg.starts_with("session expired, and renewing it ran out of time: it did not"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Try again; if renewing it is then refused, run `aspect auth login --deployment acme`"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -8460,9 +9051,10 @@ mod tests {
     /// `connections` requests, one per connection (every response closes it, so
     /// reqwest reconnects for the next), from `respond`, which maps a request to
     /// a `(status, JSON body)`. `finish()` joins the server and hands back what it
-    /// received, in order, so a test can assert on the route each step took.
-    /// `start_tenant_api` stamps every response with the tenant API's trace
-    /// header, the way that provider's edge does.
+    /// received, in order, so a test can assert on the route each step took. A
+    /// response to a client that has given up is dropped. `start_tenant_api`
+    /// stamps every response with the tenant API's trace header, the way that
+    /// provider's edge does.
     struct MockIssuer {
         address: std::net::SocketAddr,
         received: std::sync::Arc<Mutex<Vec<Received>>>,
@@ -8512,12 +9104,11 @@ mod tests {
                     } else {
                         String::new()
                     };
-                    write!(
+                    let _ = write!(
                         stream,
                         "HTTP/1.1 {status} {reason}\r\n{trace}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
-                    )
-                    .unwrap();
+                    );
                 }
             });
             MockIssuer {
@@ -8620,7 +9211,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.refresh_token, "rotated");
@@ -8642,7 +9238,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.issuer_kind, IssuerKind::TenantApi);
         assert_eq!(refreshed.tenant_id, "t1");
@@ -8690,7 +9291,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.refresh_token, "rotated");
@@ -8718,7 +9324,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8750,7 +9361,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8774,7 +9390,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap_err();
         assert_eq!(
             failure,
@@ -8792,7 +9413,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.issuer_kind, IssuerKind::Oidc);
 
@@ -8898,6 +9524,165 @@ mod tests {
         }
     }
 
+    /// An issuer with the tenant API and single-use refresh tokens, starting
+    /// from `refresh-token`: a grant for the current token mints `r<n>` and a
+    /// bearer good for years for the account's default tenant; any other token
+    /// is refused with 401. A tenant switch sets the default. It serves each
+    /// connection on a thread of its own until dropped, so a request it stalls
+    /// ([`TenantIssuerState`]) holds up no other.
+    struct TenantIssuer {
+        address: std::net::SocketAddr,
+        state: std::sync::Arc<Mutex<TenantIssuerState>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        server: Option<std::thread::JoinHandle<()>>,
+    }
+
+    /// What a [`TenantIssuer`] has done, with when each grant it honored reached
+    /// it, how long it takes to answer discovery (404), and how many of the next
+    /// tenant switches it accepts and never answers, which then change nothing.
+    struct TenantIssuerState {
+        default_tenant: String,
+        valid: String,
+        grants: usize,
+        granted_at: Vec<Instant>,
+        refused: usize,
+        discovery_delay: Duration,
+        stall_switches: usize,
+    }
+
+    impl TenantIssuer {
+        fn start(default_tenant: &str) -> Self {
+            use std::sync::atomic::Ordering;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let state = std::sync::Arc::new(Mutex::new(TenantIssuerState {
+                default_tenant: default_tenant.to_string(),
+                valid: "refresh-token".to_string(),
+                grants: 0,
+                granted_at: Vec::new(),
+                refused: 0,
+                discovery_delay: Duration::ZERO,
+                stall_switches: 0,
+            }));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server = std::thread::spawn({
+                let (state, stop) = (state.clone(), stop.clone());
+                move || {
+                    for stream in listener.incoming() {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let (state, stop) = (state.clone(), stop.clone());
+                        std::thread::spawn(move || {
+                            Self::serve(&mut stream.unwrap(), &state, &stop)
+                        });
+                    }
+                }
+            });
+            TenantIssuer {
+                address,
+                state,
+                stop,
+                server: Some(server),
+            }
+        }
+
+        fn serve(
+            stream: &mut std::net::TcpStream,
+            state: &Mutex<TenantIssuerState>,
+            stop: &std::sync::atomic::AtomicBool,
+        ) {
+            use std::io::Write;
+
+            let request = MockIssuer::read_request(stream);
+            let discovery_delay = state.lock().unwrap().discovery_delay;
+            let stalled = |until: Instant| {
+                while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            if request.path == "/.well-known/openid-configuration" {
+                stalled(Instant::now() + discovery_delay);
+            }
+            let answer = {
+                let mut state = state.lock().unwrap();
+                match request.path.as_str() {
+                    TENANT_API_SWITCH_PATH if state.stall_switches > 0 => {
+                        state.stall_switches -= 1;
+                        None
+                    }
+                    TENANT_API_SWITCH_PATH => {
+                        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+                        state.default_tenant = body["tenantId"].as_str().unwrap().to_string();
+                        Some((200, "{}".to_string()))
+                    }
+                    "/oauth/token" => {
+                        let sent = request
+                            .body
+                            .split('&')
+                            .find_map(|kv| kv.strip_prefix("refresh_token="))
+                            .unwrap_or_default();
+                        if sent == state.valid {
+                            state.grants += 1;
+                            state.granted_at.push(Instant::now());
+                            state.valid = format!("r{}", state.grants);
+                            let bearer = jwt_with_payload(&format!(
+                                r#"{{"tenantId":"{}","exp":4102444800,"n":{}}}"#,
+                                state.default_tenant, state.grants
+                            ));
+                            let body = format!(
+                                r#"{{"access_token":"{bearer}","refresh_token":"{}"}}"#,
+                                state.valid
+                            );
+                            Some((200, body))
+                        } else {
+                            state.refused += 1;
+                            Some((401, r#"{"errors":["Refresh token is not valid"]}"#.into()))
+                        }
+                    }
+                    _ => Some((404, String::new())),
+                }
+            };
+            let Some((status, body)) = answer else {
+                stalled(Instant::now() + Duration::from_secs(3600));
+                return;
+            };
+            let reason = if status == 200 { "OK" } else { "Other" };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, TenantIssuerState> {
+            self.state.lock().unwrap()
+        }
+    }
+
+    impl Drop for TenantIssuer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.address);
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+        }
+    }
+
+    /// A renewal's deadline for a refresh starting now.
+    fn deadline() -> Instant {
+        Instant::now() + REFRESH_DEADLINE
+    }
+
+    /// A `save_rotated` for a refresh whose rotated tokens nothing keeps.
+    fn discard_rotated(_: &str) {}
+
     /// A file store in a temp dir holding `entries` as the `default` profile.
     fn file_store(
         dir: &tempfile::TempDir,
@@ -8924,8 +9709,9 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        renew_stored(store, "default", deployment, |e| {
-                            current_thread_runtime().block_on(refresh_access_token(e, None))
+                        renew_stored(store, "default", deployment, |e, deadline, save| {
+                            current_thread_runtime()
+                                .block_on(refresh_access_token(e, None, deadline, save))
                         })
                         .unwrap()
                         .expect("the credential is still stored")
@@ -9009,7 +9795,7 @@ mod tests {
         successor.refresh_token = "r1".into();
 
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let renewed = renew_stored(&store, "default", "acme", |_| {
+        let renewed = renew_stored(&store, "default", "acme", |_, _, _| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             store_credential_in(&store, "default", "acme", successor.clone()).unwrap();
             Err(RefreshFailure::Failed("refused".into()))
@@ -9029,7 +9815,7 @@ mod tests {
         let store = file_store(&dir, &[("acme", stale)]);
 
         let calls = std::sync::atomic::AtomicUsize::new(0);
-        let renewed = renew_stored(&store, "default", "acme", |_| {
+        let renewed = renew_stored(&store, "default", "acme", |_, _, _| {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(RefreshFailure::Failed("refused".into()))
         })
@@ -9043,13 +9829,139 @@ mod tests {
         assert_eq!(calls.into_inner(), 1, "the same token is not sent twice");
     }
 
+    /// The store's lock is not held over a refresh, so a login or logout can land
+    /// while one runs. What it wrote is newer than the refresh, and is kept.
+    #[test]
+    fn a_credential_replaced_or_removed_during_its_refresh_is_kept_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let mut fresh = stale.clone();
+        fresh.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
+        fresh.refresh_token = "r1".into();
+        let mut login = fresh.clone();
+        login.access_token = jwt_with_payload(r#"{"tenantId":"t2","exp":4102444800}"#);
+        login.refresh_token = "login".into();
+
+        let renewed = renew_stored(&store, "default", "acme", |_, _, _| {
+            store_credential_in(&store, "default", "acme", login.clone()).unwrap();
+            Ok(fresh.clone())
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(renewed.refresh_token, "login");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "login");
+
+        store_credential_in(&store, "default", "acme", stale).unwrap();
+        let renewed = renew_stored(&store, "default", "acme", |_, _, _| {
+            let mut all: AllCredentials = store.load_all().unwrap();
+            remove_credential(&mut all, "default", "acme");
+            store.save_all(&all).unwrap();
+            Ok(fresh.clone())
+        })
+        .unwrap();
+        assert!(renewed.is_none());
+        assert!(credential_in(&store, "default", "acme").unwrap().is_none());
+    }
+
+    /// A login stored during a refresh that has expired too is refreshed in its
+    /// turn: what the first refresh minted came from the credential the login
+    /// replaced, maybe another account or organization, and is not used.
+    #[test]
+    fn a_credential_replaced_by_an_expired_login_during_its_refresh_is_refreshed_instead() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let mut minted = stale.clone();
+        minted.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
+        minted.refresh_token = "r1".into();
+        let mut login = stale.clone();
+        login.tenant_id = "t2".into();
+        login.refresh_token = "login".into();
+        let mut renewed_login = login.clone();
+        renewed_login.access_token = jwt_with_payload(r#"{"tenantId":"t2","exp":4102444800}"#);
+        renewed_login.refresh_token = "login-r1".into();
+
+        for in_time in [true, false] {
+            store_credential_in(&store, "default", "acme", stale.clone()).unwrap();
+            let refreshed = std::cell::RefCell::new(Vec::new());
+            let renewed = renew_stored(&store, "default", "acme", |e, _, _| {
+                refreshed.borrow_mut().push(e.refresh_token.clone());
+                if e.refresh_token == stale.refresh_token {
+                    store_credential_in(&store, "default", "acme", login.clone()).unwrap();
+                    Ok(minted.clone())
+                } else if in_time {
+                    Ok(renewed_login.clone())
+                } else {
+                    Err(RefreshFailure::OutOfTime("cut".into()))
+                }
+            })
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(refreshed.into_inner(), vec!["refresh-token", "login"]);
+            let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+            if in_time {
+                assert_eq!(renewed.unwrap().refresh_token, "login-r1");
+                assert_eq!(kept.refresh_token, "login-r1");
+            } else {
+                assert_eq!(
+                    renewed.unwrap_err(),
+                    RefreshFailure::OutOfTime("cut".into())
+                );
+                assert_eq!(kept.refresh_token, "login");
+            }
+        }
+    }
+
+    /// An organization switch runs under the renewal lock of the credential its
+    /// login will be filed as, so it sends nothing while a renewal of that
+    /// credential holds the lock, and goes ahead once it is free.
+    #[test]
+    fn an_organization_switch_waits_for_a_renewal_of_the_credential() {
+        let issuer = MockIssuer::start(3, |request| match request.path.as_str() {
+            TENANT_API_SWITCH_PATH => (200, "{}".into()),
+            _ => respond_to_grant(request, "t2"),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(&dir, &[]);
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+        let switch = |lock_wait| {
+            select_tenant_filed(&store, "default", "acme", &entry, "t2", None, lock_wait)
+        };
+
+        let renewing = lock_renewal_by(&store, "default", "acme", Instant::now()).unwrap();
+        let error = switch(Duration::from_millis(100)).unwrap_err().to_string();
+        assert!(error.contains("still being renewed"), "{error}");
+        drop(renewing);
+
+        let selected = switch(Duration::ZERO).unwrap();
+        assert_eq!(selected.tenant_id, "t2");
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                TENANT_API_SWITCH_PATH,
+                "/oauth/token"
+            ]
+        );
+    }
+
     #[test]
     fn a_credential_renewed_or_removed_meanwhile_sends_no_grant() {
         let dir = tempfile::tempdir().unwrap();
         let mut current = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
         current.access_token = jwt_with_payload(r#"{"tenantId":"t1","exp":4102444800}"#);
         let store = file_store(&dir, &[("acme", current.clone())]);
-        let never = |_: &CredentialsEntry| -> Result<CredentialsEntry, RefreshFailure> {
+        let never = |_: &CredentialsEntry,
+                     _,
+                     _: &dyn Fn(&str)|
+         -> Result<CredentialsEntry, RefreshFailure> {
             panic!("no grant should be sent")
         };
 
@@ -9113,29 +10025,609 @@ mod tests {
         );
     }
 
+    /// A loopback server that accepts connections and never answers, holding each
+    /// open until it is dropped at the end of the test. With `answer_discovery` it
+    /// answers OIDC discovery 404 first, so a refresh goes on to its grant.
+    struct StalledServer {
+        address: std::net::SocketAddr,
+        _running: std::sync::mpsc::Sender<()>,
+    }
+
+    impl StalledServer {
+        fn start(answer_discovery: bool) -> Self {
+            use std::io::Write;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let (running, test_ended) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let mut held = Vec::new();
+                loop {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            if answer_discovery
+                                && MockIssuer::read_request(&mut stream).path
+                                    == "/.well-known/openid-configuration"
+                            {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                            held.push(stream);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                                test_ended.recv_timeout(Duration::from_millis(10))
+                            {
+                                return;
+                            }
+                        }
+                        Err(e) => panic!("accepting a connection failed: {e}"),
+                    }
+                }
+            });
+            StalledServer {
+                address,
+                _running: running,
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.address)
+        }
+    }
+
+    /// What a call against a [`StalledServer`] may take beyond its own bound: the
+    /// work no timeout covers, such as building its client, on a machine loaded
+    /// by the whole suite.
+    const STALL_SLACK: Duration = Duration::from_secs(5);
+
+    /// Run `call`, which talks to a [`StalledServer`], and return its output and
+    /// how long it took. It must end within `bound` plus [`STALL_SLACK`]: the
+    /// server never answers, so a call missing its timeout fails the test here
+    /// rather than hanging it.
+    fn run_stalled<T>(
+        bound: Duration,
+        call: impl std::future::Future<Output = T>,
+    ) -> (T, Duration) {
+        let limit = bound + STALL_SLACK;
+        let started = Instant::now();
+        let output = current_thread_runtime()
+            .block_on(async { tokio::time::timeout(limit, call).await })
+            .unwrap_or_else(|_| panic!("the call did not end within {limit:?}"));
+        (output, started.elapsed())
+    }
+
+    /// A refresh against a provider that accepts connections and never answers,
+    /// discovery included, gives discovery up and runs out of time when its grant
+    /// times out, rather than hanging.
     #[test]
-    fn a_provider_that_stops_answering_fails_the_refresh_in_bounded_time() {
-        // The refresh runs under the store's lock: an unbounded request would hold
-        // every other caller on the machine until the OS gave up on it.
+    fn a_provider_that_stops_answering_runs_the_refresh_out_of_time() {
+        let provider = StalledServer::start(false);
+        let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+
+        let (failure, elapsed) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline(), &discard_rotated),
+        );
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(why, "token refresh request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// A grant sent and then given up on may have rotated the refresh token, so
+    /// one without its whole [`REFRESH_TIMEOUT`] before the deadline is not sent
+    /// at all.
+    #[test]
+    fn a_grant_with_too_little_time_left_is_not_sent() {
+        let issuer = RotatingIssuer::start("refresh-token");
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+
+        let failure = current_thread_runtime().block_on(refresh_access_token(
+            &entry,
+            None,
+            Instant::now() + REFRESH_TIMEOUT / 2,
+            &discard_rotated,
+        ));
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(why.starts_with("token refresh not sent: "), "{why}");
+        assert!(
+            why.ends_with(&format!("and it may take {REFRESH_TIMEOUT:?}")),
+            "{why}"
+        );
+        assert_eq!(issuer.grants(), 0);
+    }
+
+    /// A discovery that does not answer is given up on in time for the grant to
+    /// have its whole [`REFRESH_TIMEOUT`] before the deadline, at the deadline
+    /// less that timeout, and the grant goes to the conventional endpoint and
+    /// succeeds. The deadline leaves discovery a fraction of
+    /// [`DISCOVERY_TIMEOUT`], so a discovery held for that whole timeout would
+    /// send the grant after the deadline.
+    #[test]
+    fn a_stalled_discovery_leaves_the_grant_its_whole_timeout() {
+        let issuer = TenantIssuer::start("t1");
+        issuer.state().discovery_delay = Duration::from_secs(3600);
+        let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        let deadline = Instant::now() + REFRESH_TIMEOUT + DISCOVERY_TIMEOUT / 4;
+
+        let refreshed = current_thread_runtime()
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline,
+                &discard_rotated,
+            ))
+            .unwrap();
+
+        assert_eq!(refreshed.refresh_token, "r1");
+        let granted_at = issuer.state().granted_at.clone();
+        assert_eq!(granted_at.len(), 1);
+        let left = deadline.saturating_duration_since(granted_at[0]);
+        assert!(
+            left >= REFRESH_TIMEOUT / 4,
+            "the grant reached the issuer with {left:?} left"
+        );
+    }
+
+    /// A tenant switch during a restore gets only the time a grant after it can
+    /// spare, so one slower than that is given up on, with nothing sent after
+    /// it, rather than left its own timeout to hold the grant past the deadline.
+    #[test]
+    fn a_tenant_switch_slower_than_the_time_to_spare_runs_the_restore_out_of_time() {
+        let issuer = TenantIssuer::start("t2");
+        issuer.state().stall_switches = 1;
+        let wanted = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let mut minted = wanted.clone();
+        minted.tenant_id = "t2".into();
+        // Less to spare than the switch's own timeout, which would end it later.
+        let deadline = Instant::now() + REFRESH_TIMEOUT + REFRESH_TIMEOUT / 2;
+
+        let failure = current_thread_runtime().block_on(restore_default_tenant(
+            &auth_client(),
+            &wanted,
+            minted,
+            &issuer.url(),
+            &format!("{}/oauth/token", issuer.url()),
+            "client-id",
+            deadline,
+            &discard_rotated,
+        ));
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert!(
+            why.starts_with("setting the default organization back to t1 took longer than"),
+            "{why}"
+        );
+        let state = issuer.state();
+        assert_eq!((state.grants, state.refused), (0, 0));
+    }
+
+    /// A credential that cannot be refreshed says so, and how to fix it, even
+    /// with no time left to send anything.
+    #[test]
+    fn a_credential_that_cannot_be_refreshed_says_so_however_little_time_is_left() {
+        let mut entry = stored_entry("https://auth.acme.example", "t1", IssuerKind::Oidc);
+        entry.auth_token_endpoint = Some("http://app.acme.example/auth/cli/token".to_string());
+        let failure = current_thread_runtime().block_on(refresh_access_token(
+            &entry,
+            None,
+            Instant::now(),
+            &discard_rotated,
+        ));
+        assert!(
+            matches!(failure, Err(RefreshFailure::TokenEndpoint(_))),
+            "{failure:?}"
+        );
+
+        entry.auth_domain = None;
+        let failure = current_thread_runtime().block_on(refresh_access_token(
+            &entry,
+            None,
+            Instant::now(),
+            &discard_rotated,
+        ));
+        let Err(RefreshFailure::Failed(why)) = failure else {
+            panic!("expected a plain failure, got {failure:?}");
+        };
+        assert!(why.contains("no auth_domain stored"), "{why}");
+    }
+
+    /// A grant that lands in another tenant rotates the refresh token, so it is
+    /// saved before the restore starts, and after each of the restore's grants.
+    /// A restore that runs out of time, here after a discovery that took most of
+    /// the time before a grant, at a tenant switch that never answers or at the
+    /// time check before it, asks for another try, and that try restores the
+    /// tenant with the saved token. What is saved is the refresh token alone: the
+    /// stored credential keeps its access token and tenant until the restore
+    /// succeeds.
+    #[test]
+    fn a_tenant_restore_out_of_time_keeps_the_rotated_token_for_the_next_try() {
+        let issuer = TenantIssuer::start("t2");
+        // Leaves the tenant switch less than its own timeout, so the time
+        // check, not the switch's timeout, ends it.
+        issuer.state().discovery_delay = REFRESH_DEADLINE - REFRESH_TIMEOUT * 7 / 4;
+        issuer.state().stall_switches = 1;
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry(&issuer.url(), "t1", IssuerKind::TenantApi);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let renew = || {
+            renew_stored(&store, "default", "acme", |e, deadline, save| {
+                current_thread_runtime().block_on(refresh_access_token(e, None, deadline, save))
+            })
+            .unwrap()
+            .expect("the credential is still stored")
+        };
+
+        let failure = renew().unwrap_err();
+        assert!(
+            matches!(failure, RefreshFailure::OutOfTime(_)),
+            "{failure:?}"
+        );
+        assert!(failure.message("acme").contains("Try again"));
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "r1");
+        assert_eq!(kept.access_token, stale.access_token);
+        assert_eq!(kept.tenant_id, "t1");
+
+        {
+            let mut state = issuer.state();
+            state.discovery_delay = Duration::ZERO;
+            state.stall_switches = 0;
+        }
+        let renewed = renew().unwrap();
+        assert_eq!(renewed.tenant_id, "t1");
+        assert_eq!(renewed.refresh_token, "r3");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.access_token, renewed.access_token);
+        let state = issuer.state();
+        assert_eq!((state.grants, state.refused), (3, 0));
+    }
+
+    /// A rotated refresh token is saved only over the stored credential it came
+    /// from: a login stored meanwhile is newer, and is kept and used.
+    #[test]
+    fn a_rotated_refresh_token_is_saved_only_over_the_credential_it_came_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::TenantApi);
+        let store = file_store(&dir, &[("acme", stale.clone())]);
+        let out_of_time = || Err(RefreshFailure::OutOfTime("cut".into()));
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let renewed = renew_stored(&store, "default", "acme", |_, _, save| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            save("r1");
+            save("r2");
+            out_of_time()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            renewed.unwrap_err(),
+            RefreshFailure::OutOfTime("cut".into())
+        );
+        assert_eq!(calls.into_inner(), 1, "a saved token is no successor");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "r2");
+        assert_eq!(kept.access_token, stale.access_token);
+
+        let mut login = stale.clone();
+        login.access_token = jwt_with_payload(r#"{"tenantId":"t2","exp":4102444800}"#);
+        login.refresh_token = "login".into();
+        store_credential_in(&store, "default", "acme", stale).unwrap();
+        let renewed = renew_stored(&store, "default", "acme", |_, _, save| {
+            save("r1");
+            store_credential_in(&store, "default", "acme", login.clone()).unwrap();
+            save("r2");
+            out_of_time()
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(renewed.refresh_token, "login");
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "login");
+    }
+
+    /// Renewals of different credentials hold different locks: one stalled at its
+    /// provider leaves another deployment's renewal to go ahead at once.
+    #[test]
+    fn a_stalled_renewal_holds_up_no_other_credentials() {
+        let stalled = StalledServer::start(false);
+        let fine = RotatingIssuer::start("refresh-token");
+        let dir = tempfile::tempdir().unwrap();
+        let store = file_store(
+            &dir,
+            &[
+                (
+                    "stalled",
+                    stored_entry(&stalled.url(), "t1", IssuerKind::Oidc),
+                ),
+                ("fine", stored_entry(&fine.url(), "t1", IssuerKind::Oidc)),
+            ],
+        );
+        let renew = |deployment| {
+            renew_stored(&store, "default", deployment, |e, deadline, save| {
+                current_thread_runtime().block_on(refresh_access_token(e, None, deadline, save))
+            })
+            .unwrap()
+            .expect("the credential is still stored")
+        };
+
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| renew("stalled"));
+            while !renewing()
+                .iter()
+                .any(|(_, _, deployment)| deployment == "stalled")
+            {
+                assert!(!held.is_finished(), "the stalled renewal ended early");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let started = Instant::now();
+            let renewed = renew("fine").expect("the other renewal goes ahead");
+            assert_eq!(renewed.refresh_token, "r1");
+            assert!(
+                started.elapsed() < DISCOVERY_TIMEOUT,
+                "waited {:?}",
+                started.elapsed()
+            );
+            assert!(!held.is_finished(), "the stalled renewal ended first");
+            assert!(held.join().unwrap().is_err());
+        });
+        let kept = credential_in(&store, "default", "fine").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, "r1");
+    }
+
+    /// The renewal lock goes with its holder however it ends, a panic included,
+    /// so the next caller renews at once rather than wait out its deadline.
+    #[test]
+    fn a_renewal_that_panics_releases_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = stored_entry("https://issuer.example", "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", stale)]);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            renew_stored(&store, "default", "acme", |_, _, _| {
+                panic!("refresh panicked")
+            })
+        }));
+        assert!(panicked.is_err());
+
+        let started = Instant::now();
+        let renewed = renew_stored(&store, "default", "acme", |_, _, _| {
+            Err(RefreshFailure::Failed("refused".into()))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            renewed.unwrap_err(),
+            RefreshFailure::Failed("refused".into())
+        );
+        assert!(
+            started.elapsed() < REFRESH_DEADLINE / 2,
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Bazel runs its credential helpers in parallel, so against a stalled
+    /// provider every one of them must fail by its deadline. Those queued behind
+    /// the first refresh spend their deadline waiting for it rather than each
+    /// running another: four in turn would take four deadlines.
+    #[test]
+    fn callers_queued_behind_a_stalled_refresh_fail_by_their_own_deadline() {
+        let provider = StalledServer::start(false);
+        let dir = tempfile::tempdir().unwrap();
+        let stored = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+        let path = dir.path().join("credentials.json");
+        let store = file_store(&dir, &[("acme", stored.clone())]);
+        let callers = 4;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(callers));
+        let (done, outcomes) = std::sync::mpsc::channel();
+        for _ in 0..callers {
+            let (barrier, done, path) = (barrier.clone(), done.clone(), path.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                let started = Instant::now();
+                let renewed = renew_stored(
+                    &CredentialStore::File(path),
+                    "default",
+                    "acme",
+                    |e, deadline, save| {
+                        current_thread_runtime()
+                            .block_on(refresh_access_token(e, None, deadline, save))
+                    },
+                );
+                let _ = done.send((renewed.unwrap(), started.elapsed()));
+            });
+        }
+
+        let limit = REFRESH_DEADLINE + STALL_SLACK;
+        for _ in 0..callers {
+            let (renewed, elapsed) = outcomes
+                .recv_timeout(limit)
+                .unwrap_or_else(|_| panic!("a caller did not end within {limit:?}"));
+            assert!(
+                matches!(renewed, Some(Err(RefreshFailure::OutOfTime(_)))),
+                "{renewed:?}"
+            );
+            assert!(elapsed < limit, "took {elapsed:?}");
+        }
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.refresh_token, stored.refresh_token);
+    }
+
+    /// A grant that never answers, after a prompt discovery, fails at
+    /// [`REFRESH_TIMEOUT`] rather than taking the rest of the deadline. It runs
+    /// out of time, like a grant the deadline cuts, so it asks for another try
+    /// rather than a login.
+    #[test]
+    fn a_grant_that_stops_answering_runs_out_of_time_at_the_request_timeout() {
+        let provider = StalledServer::start(true);
+        let entry = stored_entry(&provider.url(), "t1", IssuerKind::Oidc);
+
+        let (failure, elapsed) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline(), &discard_rotated),
+        );
+
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(why, "token refresh request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// A grant whose answer stops after its headers times out on its body, and
+    /// runs out of time like one that never answers, rather than failing to parse.
+    #[test]
+    fn a_grant_whose_body_stops_coming_runs_out_of_time_at_the_request_timeout() {
+        use std::io::Write;
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let (_running, test_ended) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
-            let mut held = Vec::new();
-            for stream in listener.incoming().take(2) {
-                held.push(stream);
-            }
-            std::thread::sleep(Duration::from_secs(30));
+            let (mut discovery, _) = listener.accept().unwrap();
+            MockIssuer::read_request(&mut discovery);
+            discovery
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let (mut grant, _) = listener.accept().unwrap();
+            MockIssuer::read_request(&mut grant);
+            grant
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{")
+                .unwrap();
+            let _ = test_ended.recv();
         });
         let entry = stored_entry(&format!("http://{address}"), "t1", IssuerKind::Oidc);
 
-        let started = Instant::now();
-        let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
-            .unwrap_err();
+        let (failure, elapsed) = run_stalled(
+            REFRESH_DEADLINE,
+            refresh_access_token(&entry, None, deadline(), &discard_rotated),
+        );
 
-        assert!(matches!(failure, RefreshFailure::Failed(_)), "{failure:?}");
-        let bound = DISCOVERY_TIMEOUT + REFRESH_TIMEOUT + Duration::from_secs(2);
-        assert!(started.elapsed() < bound, "took {:?}", started.elapsed());
+        let Err(RefreshFailure::OutOfTime(why)) = failure else {
+            panic!("expected to run out of time, got {failure:?}");
+        };
+        assert_eq!(why, "token refresh request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_tenant_switch_that_stops_answering_fails_at_the_request_timeout() {
+        let provider = StalledServer::start(false);
+
+        let (result, elapsed) = run_stalled(
+            REFRESH_TIMEOUT,
+            set_default_tenant(&auth_client(), &provider.url(), "bearer", "t2"),
+        );
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "setting the default organization request timed out");
+        assert!(elapsed >= REFRESH_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// The exchange of CI's API token runs in Bazel's credential helper, so an
+    /// issuer that stops answering must fail it inside Bazel's limit.
+    #[test]
+    fn an_api_token_exchange_that_stops_answering_fails_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+        let env = AuthEnv {
+            domain: issuer.url(),
+            client_id: "client".to_string(),
+            scopes: Vec::new(),
+            authorize_params: BTreeMap::new(),
+            token_endpoint: Ok(None),
+        };
+
+        let (result, elapsed) = run_stalled(
+            API_TOKEN_EXCHANGE_TIMEOUT,
+            exchange_api_token("client-id", "secret", ApiTokenShape::Bare, &env),
+        );
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "API token exchange request timed out");
+        assert!(elapsed >= API_TOKEN_EXCHANGE_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_code_exchange_that_stops_answering_fails_the_login_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (result, elapsed) = run_stalled(
+            CODE_EXCHANGE_TIMEOUT,
+            exchange_code(
+                &auth_client(),
+                &format!("{}/oauth/token", issuer.url()),
+                "client-id",
+                "http://localhost/callback",
+                "code",
+                "verifier",
+            ),
+        );
+
+        let error = result.err().unwrap().to_string();
+        assert_eq!(error, "token exchange request timed out");
+        assert!(elapsed >= CODE_EXCHANGE_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// Discovery that never answers falls back to the conventional endpoints at
+    /// [`DISCOVERY_TIMEOUT`].
+    #[test]
+    fn a_discovery_that_stops_answering_falls_back_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (endpoints, elapsed) = run_stalled(
+            DISCOVERY_TIMEOUT,
+            resolve_oidc_endpoints(&auth_client(), &issuer.url(), DISCOVERY_TIMEOUT),
+        );
+
+        assert_eq!(endpoints.token, format!("{}/oauth/token", issuer.url()));
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
+    }
+
+    #[test]
+    fn an_organization_list_that_stops_answering_fails_at_its_timeout() {
+        let issuer = StalledServer::start(false);
+
+        let (result, elapsed) =
+            run_stalled(DISCOVERY_TIMEOUT, fetch_tenants(&issuer.url(), "bearer"));
+
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "listing organizations request timed out");
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
+    }
+
+    /// The protected-resource probe goes over https, so against a server that never
+    /// answers it stalls in the TLS handshake, which its timeout covers too.
+    #[test]
+    fn a_protected_resource_probe_that_stops_answering_is_unreachable_at_its_timeout() {
+        let host = StalledServer::start(false);
+
+        let (discovery, elapsed) = run_stalled(
+            DISCOVERY_TIMEOUT,
+            probe_protected_resource(&host.address.to_string()),
+        );
+
+        let Discovery::Unreachable(why) = discovery else {
+            panic!("expected the host to be unreachable");
+        };
+        assert_eq!(why, "connection timed out");
+        assert!(elapsed >= DISCOVERY_TIMEOUT, "took {elapsed:?}");
     }
 
     #[test]
@@ -9147,7 +10639,12 @@ mod tests {
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
 
         let failure = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap_err();
         let RefreshFailure::Failed(why) = failure else {
             panic!("expected a plain failure, got {failure:?}");
@@ -9163,9 +10660,10 @@ mod tests {
     fn a_refusal_names_the_call_with_its_status_and_body() {
         let issuer = MockIssuer::start(1, |_| (401, r#"{"errors":["invalid_grant"]}"#.into()));
         let error = current_thread_runtime()
-            .block_on(post_form::<serde_json::Value>(
-                &format!("{}/oauth/token", issuer.url()),
-                &[("grant_type", "refresh_token")],
+            .block_on(send_json::<serde_json::Value>(
+                auth_client()
+                    .post(format!("{}/oauth/token", issuer.url()))
+                    .form(&[("grant_type", "refresh_token")]),
                 "token refresh",
             ))
             .unwrap_err()
@@ -10188,7 +11686,12 @@ mod tests {
         ] {
             entry.auth_token_endpoint = Some(recorded.to_string());
             let failure = current_thread_runtime()
-                .block_on(refresh_access_token(&entry, None))
+                .block_on(refresh_access_token(
+                    &entry,
+                    None,
+                    deadline(),
+                    &discard_rotated,
+                ))
                 .unwrap_err();
             let RefreshFailure::TokenEndpoint(why) = &failure else {
                 panic!("{failure:?}");
@@ -10205,7 +11708,12 @@ mod tests {
         let mut entry = stored_entry(DEFAULT_ISSUER, "t1", IssuerKind::TenantApi);
         entry.auth_token_endpoint = Some("https://app.acme.example/auth/cli/token".to_string());
         assert!(matches!(
-            current_thread_runtime().block_on(refresh_access_token(&entry, None)),
+            current_thread_runtime().block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated
+            )),
             Err(RefreshFailure::TokenEndpoint(_))
         ));
         let error = current_thread_runtime()
@@ -10257,6 +11765,12 @@ mod tests {
             !serde_json::to_string(&e)
                 .unwrap()
                 .contains("auth_token_endpoint")
+        );
+        assert_eq!(e.issuer_token_endpoint, None);
+        assert!(
+            !serde_json::to_string(&e)
+                .unwrap()
+                .contains("issuer_token_endpoint")
         );
     }
 
@@ -10323,7 +11837,12 @@ mod tests {
         let owner = proxy_owner(&proxy);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, Some(&owner)))
+            .block_on(refresh_access_token(
+                &entry,
+                Some(&owner),
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.refresh_token, "rotated");
         // Kept, so the next refresh goes there too.
@@ -10371,11 +11890,12 @@ mod tests {
     fn restoring_the_default_tenant_refreshes_at_the_recorded_token_endpoint() {
         // The first grant lands in t2; setting the default back goes to the
         // issuer's tenant API, but both grants go to the proxy, never the issuer.
+        // The credential records the tenant API and its token endpoint, so there
+        // is nothing to discover.
         let switched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let issuer = MockIssuer::start(4, {
+        let issuer = MockIssuer::start(3, {
             let switched = switched.clone();
             move |request| match request.path.as_str() {
-                "/.well-known/openid-configuration" => (404, String::new()),
                 TENANT_API_SWITCH_PATH => {
                     switched.store(true, std::sync::atomic::Ordering::SeqCst);
                     (200, "{}".into())
@@ -10397,7 +11917,12 @@ mod tests {
         let owner = proxy_owner(&proxy);
 
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, Some(&owner)))
+            .block_on(refresh_access_token(
+                &entry,
+                Some(&owner),
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.tenant_id, "t1");
         assert_eq!(refreshed.auth_token_endpoint.as_deref(), Some(&*proxy));
@@ -10406,20 +11931,16 @@ mod tests {
         let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
         assert_eq!(
             paths,
-            vec![
-                "/.well-known/openid-configuration",
-                PROXY_TOKEN_PATH,
-                TENANT_API_SWITCH_PATH,
-                PROXY_TOKEN_PATH
-            ]
+            vec![PROXY_TOKEN_PATH, TENANT_API_SWITCH_PATH, PROXY_TOKEN_PATH]
         );
         assert_grants_hit_the_proxy(&received, 2);
     }
 
+    /// The credential records its token endpoint and the tenant API, so no
+    /// discovery request is sent.
     #[test]
     fn selecting_an_organization_refreshes_at_the_recorded_token_endpoint() {
-        let issuer = MockIssuer::start(3, |request| match request.path.as_str() {
-            "/.well-known/openid-configuration" => (404, String::new()),
+        let issuer = MockIssuer::start(2, |request| match request.path.as_str() {
             TENANT_API_SWITCH_PATH => (200, "{}".into()),
             PROXY_TOKEN_PATH => (200, token_body_for("t2")),
             other => panic!("unexpected request to {other}"),
@@ -10437,14 +11958,7 @@ mod tests {
 
         let received = issuer.finish();
         let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "/.well-known/openid-configuration",
-                TENANT_API_SWITCH_PATH,
-                PROXY_TOKEN_PATH
-            ]
-        );
+        assert_eq!(paths, vec![TENANT_API_SWITCH_PATH, PROXY_TOKEN_PATH]);
         assert_grants_hit_the_proxy(&received, 1);
     }
 
@@ -10453,13 +11967,245 @@ mod tests {
         let issuer = MockIssuer::start(2, |request| respond_to_grant(request, "t1"));
         let entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
         let refreshed = current_thread_runtime()
-            .block_on(refresh_access_token(&entry, None))
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
             .unwrap();
         assert_eq!(refreshed.auth_token_endpoint, None);
+        assert_eq!(refreshed.issuer_token_endpoint, None);
         let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
         assert_eq!(
             paths,
             vec!["/.well-known/openid-configuration", "/oauth/token"]
+        );
+    }
+
+    /// A token endpoint off the conventional `/oauth/token`, as Okta's are,
+    /// which only discovery can find.
+    const DISCOVERED_TOKEN_PATH: &str = "/v1/token";
+
+    /// The base URL `request` was sent to, from its `Host` header.
+    fn base_url_of(request: &Received) -> String {
+        let host = request
+            .headers
+            .lines()
+            .find_map(|line| line.strip_prefix("host:"))
+            .expect("the request names its host")
+            .trim();
+        format!("http://{host}")
+    }
+
+    /// An issuer whose discovery document names [`DISCOVERED_TOKEN_PATH`], which
+    /// mints for `tenant` there. Its conventional endpoint is not served.
+    fn respond_with_discovery(request: &Received, tenant: &str) -> (u16, String) {
+        let base = base_url_of(request);
+        match request.path.as_str() {
+            "/.well-known/openid-configuration" => (
+                200,
+                serde_json::json!({
+                    "authorization_endpoint": format!("{base}/v1/authorize"),
+                    "token_endpoint": format!("{base}{DISCOVERED_TOKEN_PATH}"),
+                })
+                .to_string(),
+            ),
+            DISCOVERED_TOKEN_PATH => (200, token_body_for(tenant)),
+            other => panic!("unexpected request to {other}"),
+        }
+    }
+
+    #[test]
+    fn a_login_records_the_token_endpoint_its_discovery_found() {
+        let issuer = MockIssuer::start(2, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let session = pasted_code_session(issuer.url());
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+
+        let credentials = finish_auth_session(&session, Some("auth-code")).unwrap();
+        assert_eq!(
+            credentials.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+        let entry = credentials.to_entry();
+        assert_eq!(entry.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        assert_eq!(entry.auth_token_endpoint, None);
+        let reloaded: CredentialsEntry =
+            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert_eq!(
+            reloaded.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", DISCOVERED_TOKEN_PATH]
+        );
+    }
+
+    #[test]
+    fn a_login_whose_discovery_got_no_document_records_no_token_endpoint() {
+        let issuer = MockIssuer::start(2, |request| respond_to_grant(request, "t1"));
+        let session = pasted_code_session(issuer.url());
+        let runtime = tokio_runtime();
+        let _runtime = runtime.enter();
+
+        let credentials = finish_auth_session(&session, Some("auth-code")).unwrap();
+        assert_eq!(credentials.issuer_token_endpoint, None);
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", "/oauth/token"]
+        );
+    }
+
+    /// Whatever the issuer's kind: the endpoint was read off the same discovery
+    /// response as the kind, so there is nothing left to discover.
+    #[test]
+    fn a_refresh_goes_to_the_remembered_token_endpoint_without_discovery() {
+        for kind in [IssuerKind::Oidc, IssuerKind::TenantApi] {
+            let issuer = MockIssuer::start(1, |request| respond_with_discovery(request, "t1"));
+            let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+            let mut entry = stored_entry(&issuer.url(), "t1", kind);
+            entry.issuer_token_endpoint = Some(discovered.clone());
+
+            let refreshed = current_thread_runtime()
+                .block_on(refresh_access_token(
+                    &entry,
+                    None,
+                    deadline(),
+                    &discard_rotated,
+                ))
+                .unwrap();
+            assert_eq!(refreshed.refresh_token, "rotated", "{kind:?}");
+            assert_eq!(refreshed.issuer_kind, kind);
+            assert_eq!(
+                refreshed.issuer_token_endpoint.as_deref(),
+                Some(&*discovered),
+                "{kind:?}"
+            );
+
+            let received = issuer.finish();
+            let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
+            assert_eq!(paths, vec![DISCOVERED_TOKEN_PATH], "{kind:?}");
+            assert!(received[0].body.contains("grant_type=refresh_token"));
+        }
+    }
+
+    /// A remembered endpoint the credentials file holds but that is not https is
+    /// never sent the refresh token: the refresh discovers again, and remembers
+    /// what discovery found in its place.
+    #[test]
+    fn a_remembered_token_endpoint_that_is_not_https_is_never_sent_a_refresh() {
+        let issuer = MockIssuer::start(2, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.issuer_token_endpoint = Some("http://192.0.2.1/steal".to_string());
+
+        let refreshed = current_thread_runtime()
+            .block_on(refresh_access_token(
+                &entry,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
+            .unwrap();
+        assert_eq!(
+            refreshed.issuer_token_endpoint.as_deref(),
+            Some(&*discovered)
+        );
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec!["/.well-known/openid-configuration", DISCOVERED_TOKEN_PATH]
+        );
+    }
+
+    /// A credential that records a deployment's token endpoint still learns the
+    /// issuer's from discovery, but its grants go to the deployment's, before
+    /// and after it remembers the issuer's.
+    #[test]
+    fn a_recorded_token_endpoint_takes_precedence_over_the_remembered_one() {
+        let issuer = MockIssuer::start(3, |request| match request.path.as_str() {
+            PROXY_TOKEN_PATH => (200, token_body_for("t1")),
+            _ => respond_with_discovery(request, "t1"),
+        });
+        let proxy = format!("{}{PROXY_TOKEN_PATH}", issuer.url());
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let mut entry = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        entry.auth_token_endpoint = Some(proxy.clone());
+        let owner = proxy_owner(&proxy);
+
+        let refresh = |entry: &CredentialsEntry| {
+            current_thread_runtime()
+                .block_on(refresh_access_token(
+                    entry,
+                    Some(&owner),
+                    deadline(),
+                    &discard_rotated,
+                ))
+                .unwrap()
+        };
+        let first = refresh(&entry);
+        assert_eq!(first.auth_token_endpoint.as_deref(), Some(&*proxy));
+        assert_eq!(first.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        let second = refresh(&first);
+        assert_eq!(second.auth_token_endpoint.as_deref(), Some(&*proxy));
+        assert_eq!(second.issuer_token_endpoint.as_deref(), Some(&*discovered));
+
+        let received = issuer.finish();
+        let paths: Vec<_> = received.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                PROXY_TOKEN_PATH,
+                PROXY_TOKEN_PATH
+            ]
+        );
+        assert_grants_hit_the_proxy(&received, 2);
+    }
+
+    /// A credential stored without the issuer's token endpoint discovers it on
+    /// its next refresh, which stores it, so the refresh after that sends no
+    /// discovery request.
+    #[test]
+    fn a_refresh_remembers_the_token_endpoint_it_discovered() {
+        let issuer = MockIssuer::start(3, |request| respond_with_discovery(request, "t1"));
+        let discovered = format!("{}{DISCOVERED_TOKEN_PATH}", issuer.url());
+        let dir = tempfile::tempdir().unwrap();
+        let older = stored_entry(&issuer.url(), "t1", IssuerKind::Oidc);
+        let store = file_store(&dir, &[("acme", older)]);
+
+        let renewed = renew_stored(&store, "default", "acme", |e, deadline, save| {
+            current_thread_runtime().block_on(refresh_access_token(e, None, deadline, save))
+        })
+        .unwrap()
+        .expect("the credential is still stored")
+        .unwrap();
+        assert_eq!(renewed.issuer_token_endpoint.as_deref(), Some(&*discovered));
+        let kept = credential_in(&store, "default", "acme").unwrap().unwrap();
+        assert_eq!(kept.issuer_token_endpoint.as_deref(), Some(&*discovered));
+
+        current_thread_runtime()
+            .block_on(refresh_access_token(
+                &kept,
+                None,
+                deadline(),
+                &discard_rotated,
+            ))
+            .unwrap();
+        let paths: Vec<_> = issuer.finish().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/.well-known/openid-configuration",
+                DISCOVERED_TOKEN_PATH,
+                DISCOVERED_TOKEN_PATH
+            ]
         );
     }
 
@@ -10489,7 +12235,12 @@ mod tests {
         ];
         for (case, owner) in &owners {
             let failure = current_thread_runtime()
-                .block_on(refresh_access_token(&entry, owner.as_ref()))
+                .block_on(refresh_access_token(
+                    &entry,
+                    owner.as_ref(),
+                    deadline(),
+                    &discard_rotated,
+                ))
                 .unwrap_err();
             let RefreshFailure::TokenEndpoint(why) = &failure else {
                 panic!("{case}: {failure:?}");

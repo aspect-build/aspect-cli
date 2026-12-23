@@ -288,6 +288,36 @@ pub(crate) type FileLock = ();
 /// even from threads of one process, not only across processes.
 #[cfg(unix)]
 pub(crate) fn lock(path: &Path) -> Result<FileLock, String> {
+    nix::fcntl::Flock::lock(open_lock_file(path)?, nix::fcntl::FlockArg::LockExclusive)
+        .map_err(|(_, e)| e.to_string())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn lock(_path: &Path) -> Result<FileLock, String> {
+    Ok(())
+}
+
+/// [`lock`] without waiting: `None` while another holder has it.
+#[cfg(unix)]
+pub(crate) fn try_lock(path: &Path) -> Result<Option<FileLock>, String> {
+    match nix::fcntl::Flock::lock(
+        open_lock_file(path)?,
+        nix::fcntl::FlockArg::LockExclusiveNonblock,
+    ) {
+        Ok(held) => Ok(Some(held)),
+        Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
+        Err((_, e)) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn try_lock(_path: &Path) -> Result<Option<FileLock>, String> {
+    Ok(Some(()))
+}
+
+/// [`lock_path`] of `path`, opened for [`lock`].
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> Result<fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .read(true)
@@ -297,15 +327,6 @@ pub(crate) fn lock(path: &Path) -> Result<FileLock, String> {
         .mode(0o600)
         .open(lock_path(path))
         .map_err(|e| e.to_string())
-        .and_then(|file| {
-            nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusive)
-                .map_err(|(_, e)| e.to_string())
-        })
-}
-
-#[cfg(not(unix))]
-pub(crate) fn lock(_path: &Path) -> Result<FileLock, String> {
-    Ok(())
 }
 
 /// Replace `path` whole with `bytes` through a temp file in its directory,
