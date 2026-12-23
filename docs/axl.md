@@ -506,17 +506,23 @@ history's `output.log` (for a task that keeps one, any but one declared
 `task(keep_history = False)`) and passed on. To keep a child's output as
 well as show it, `command(...).output_log(path)` has the CLI write what it
 passes on to `path` too, redacted of the run's secrets, in the order written
-where the CLI's stdout and stderr are one file. A child marked
-`command(...).interactive(True)` gets the terminal instead, when there is one,
-in the CLI's own process group (so it takes no `process_group(...)`): mark a
-spawn interactive if it may prompt. A process that should outlive the
-CLI chooses its own stdout and stderr (a file from `ctx.std.fs.create(...)`
-for output worth keeping, `"null"`, or `"inherit"`), leads its own group
-with `process_group(0)`, so a Ctrl+C on the CLI does not reach it, and is
-bound to `cancellation = ctx.cancellation.new()`, so neither a stop nor the
-CLI's exit stops it. One backgrounded by an unmarked child keeps that child's
-pipe: at exit the CLI waits a bounded time for it, and then it dies when it
-next writes.
+where the CLI's stdout and stderr are one file. Output a child wrote to a
+file of its own is redacted alike by `ctx.std.fs.redacted_path(from, to)`
+(`xml = True` for XML), which gives `to`, a redacted copy, when `from` holds
+a secret and `from` itself when it holds none; text in hand, by
+`ctx.std.io.redact(text)` (`xml = True` for XML, `cut = True` for text a
+capped read cut short, which drops what of a secret its end could begin).
+A child marked `command(...).interactive(True)` gets the terminal instead,
+when there is one, in the CLI's own process group (so it takes no
+`process_group(...)`): mark a spawn interactive if it may prompt. A process
+that should outlive the CLI chooses its own stdout and stderr (a file from
+`ctx.std.fs.create(...)` for output worth keeping, `"null"`, or
+`"inherit"`), leads its own group with `process_group(0)`, so a Ctrl+C on
+the CLI does not reach it, and is bound to
+`cancellation = ctx.cancellation.new()`, so neither a stop nor the CLI's
+exit stops it. One
+backgrounded by an unmarked child keeps that child's pipe: at exit the CLI
+waits a bounded time for it, and then it dies when it next writes.
 
 **§18 Commands and their help.** What you type is a command. Every command
 is a task you can program, except the built-in commands (`describe`,

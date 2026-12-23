@@ -489,6 +489,31 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
         Ok(copied)
     }
 
+    /// The path to read `from` at, redacted of the run's secrets as the
+    /// CLI's own output is: `to`, a copy made redacted, when `from` holds
+    /// one of them, else `from` itself. `from` is read to look (not at all
+    /// when the run has no secrets), and a second time to copy it only if a
+    /// secret is found. With `xml`, for an XML file, a secret is also found
+    /// where character references spell it (`&amp;`, `&#39;`, ...), and is
+    /// replaced by `(REDACTED)`, well formed where `<REDACTED>` is not. A
+    /// byte that is not UTF-8 is kept, unless a secret is found in its line:
+    /// there it becomes U+FFFD. Other encodings of a secret (JSON, URL) are
+    /// not found. `to` must not exist; its missing parents are made, and the
+    /// copy is readable by its owner only.
+    fn redacted_path<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+        #[starlark(require = pos)] from: values::StringValue<'v>,
+        #[starlark(require = pos)] to: values::StringValue<'v>,
+        #[starlark(require = named, default = false)] xml: bool,
+    ) -> anyhow::Result<values::StringValue<'v>> {
+        let copied = io(crate::out::copy_redacted(
+            std::path::Path::new(from.as_str()),
+            std::path::Path::new(to.as_str()),
+            xml,
+        ))?;
+        Ok(if copied { to } else { from })
+    }
+
     /// Creates a new, empty directory at the provided path.
     ///
     /// This function will return an error in the following situations, but is not limited to just these cases:
