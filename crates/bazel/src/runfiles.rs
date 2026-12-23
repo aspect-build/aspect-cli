@@ -26,9 +26,11 @@
 //! number of filesystem operations and far less code, and it only runs when
 //! the target's runfiles actually changed.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
 
@@ -153,6 +155,11 @@ fn sibling(executable: &Path, ext: &str) -> PathBuf {
 /// runfiles support (nothing to build) or manifests are disabled, which the
 /// caller refuses up front. A tree whose `MANIFEST` already matches the input
 /// manifest, whether Bazel built it or an earlier call did, is left alone.
+///
+/// Calls for one tree take turns: two targets that run one executable, such
+/// as a target and an alias of it in one `run_all`, resolve at once, and two
+/// builds of one tree would remove each other's entries. The second finds
+/// the tree the first built up to date.
 pub fn materialize(
     executable: &Path,
     workspace_name: &str,
@@ -162,6 +169,8 @@ pub fn materialize(
         return Ok(None);
     };
     let dir = runfiles_dir(executable);
+    let lock = tree_lock(&dir);
+    let _turn = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let text = fs::read_to_string(&manifest)?;
     if up_to_date(&dir, &text) {
         ensure_dir(&dir.join(workspace_name))?;
@@ -169,6 +178,19 @@ pub fn materialize(
     }
     build_tree(&dir, &text, workspace_name, mode)?;
     Ok(Some(dir))
+}
+
+/// The lock [`materialize`] holds while it checks and builds `dir`, one per
+/// tree for the life of the process.
+fn tree_lock(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(dir.to_path_buf())
+        .or_default()
+        .clone()
 }
 
 fn up_to_date(dir: &Path, input_manifest: &str) -> bool {
@@ -317,6 +339,40 @@ mod tests {
             sibling(exe, INPUT_MANIFEST_EXT),
             PathBuf::from("/out/bin/pkg/tool.sh.runfiles_manifest")
         );
+    }
+
+    /// Two resolutions of one executable at once, as a target and an alias
+    /// of it get, both succeed and leave one whole tree.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_tree_both_succeed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let exe = root.join("bin").join("tool");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        let mut manifest = String::new();
+        for i in 0..200 {
+            let data = root.join(format!("data{i}.txt"));
+            fs::write(&data, "x").unwrap();
+            manifest.push_str(&format!("_main/data{i}.txt {}\n", data.display()));
+        }
+        fs::write(root.join("bin").join("tool.runfiles_manifest"), &manifest).unwrap();
+
+        for _ in 0..5 {
+            let _ = fs::remove_dir_all(runfiles_dir(&exe));
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..4)
+                    .map(|_| scope.spawn(|| materialize(&exe, "_main", SymlinksMode::Create)))
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for result in results {
+                result.expect("every concurrent build succeeds");
+            }
+            assert!(up_to_date(&runfiles_dir(&exe), &manifest));
+            assert!(runfiles_dir(&exe).join("_main/data199.txt").exists());
+        }
     }
 
     #[cfg(unix)]

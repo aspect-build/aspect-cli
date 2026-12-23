@@ -4,7 +4,7 @@ load("./environment.axl", "warn")
 load("./ibazel_strategy.axl", "ibazel_strategy")
 load("./incremental_build_protocol_host.axl", "incremental_build_protocol_host")
 
-def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, try_new_host = None):
+def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, try_new_host = None, name = ""):
     """A `candidate_factory` for the watch supervisor.
 
     `tags` returns the target's tags as the last successful build left them.
@@ -12,7 +12,9 @@ def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, t
     tagged for both IBP and ibazel whose IBP socket cannot be created gets
     ibazel notifications for the rest of the watch. `supported` (default:
     this platform's IBP support) and `try_new_host` (default:
-    `incremental_build_protocol_host.try_new`) are test seams.
+    `incremental_build_protocol_host.try_new`) are test seams. `name`, the
+    watched target, starts each warning and the fatal error, so that a
+    watch of several targets says which one they are about.
     """
     host = incremental_build_protocol_host
     supported = host.is_supported(ctx.std) if supported == None else supported
@@ -26,7 +28,7 @@ def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, t
     def warn_once(message: str) -> None:
         if not state["warned"]:
             state["warned"] = True
-            warn(ctx.std, message)
+            warn(ctx.std, name + ": " + message if name else message)
 
     def candidates() -> list:
         current_tags = tags()
@@ -51,7 +53,7 @@ def _new(ctx: TaskContext, tags, runfiles_baseline, sources, supported = None, t
             warn_once("the incremental build protocol host is unavailable; using ibazel notifications for the rest of the watch: %s" % err)
             return [fallback()]
         if required:
-            fail("target is tagged `%s`, but the incremental build protocol host is unavailable: %s" % (host.SUPPORT_TAG, err))
+            fail("%s is tagged `%s`, but the incremental build protocol host is unavailable: %s" % (name or "target", host.SUPPORT_TAG, err))
         if host.is_expected(current_tags) and not supported:
             warn_once("target is tagged `%s`, but the incremental build protocol is unavailable on Windows; using process restarts" % host.SUPPORT_TAG)
         return []

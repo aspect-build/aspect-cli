@@ -15,7 +15,7 @@ Every command is a task you can program, except the built-in commands (`describe
 | [lint](#lint)   | `bazel build` + lint aspects | `aspect lint --aspect=//tools/lint:linters.bzl%shellcheck`  | `lint_results`       |
 | [format](#format) | `bazel run` of a `format_multirun` | `aspect format [--scope=changed\|git\|all]`                  | `format_results`     |
 | [gazelle](#gazelle) | `bazel run` of a `gazelle()` / `aspect_gazelle()` target | `aspect gazelle [--check]`                                   | `gazelle_results`    |
-| [run](run.axl)  | `bazel build` + run the binary | `aspect run //pkg:bin [-- args]`                            | `bazel_results`      |
+| [run](run.axl)  | `bazel build` + run the binaries | `aspect run //pkg:bin [-- args]`, `aspect run //a //b`      | `bazel_results`      |
 | [delivery](#delivery) | Multi-phase delivery flow | `aspect delivery //pkg/foo:release //pkg/bar:release`        | `delivery_results`   |
 
 Every task:
