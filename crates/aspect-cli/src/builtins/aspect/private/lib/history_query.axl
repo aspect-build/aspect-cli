@@ -551,10 +551,10 @@ def resolve(history, id: str) -> dict:
     given); and, but for a record, `error`, the line the CLI prints, an
     ambiguous start's naming `_MATCHES_SHOWN` of its matches at most."""
     if not id.strip():
-        return {"found": "empty", "error": "give a run's task ID, or the start of one"}
+        return {"found": "empty", "error": "Give a run's task ID, or the start of one"}
     got = history.get(id)
     if got == None:
-        return {"found": "none", "error": "no run %s in the history at %s." % (id, history.root())}
+        return {"found": "none", "error": "No run %s in the history at %s." % (id, history.root())}
     if got.get("ambiguous"):
         matches = got["matches"]
         named = ", ".join(matches[:_MATCHES_SHOWN])
@@ -563,9 +563,9 @@ def resolve(history, id: str) -> dict:
         return {"found": "ambiguous", "matches": matches, "error": "%s is the start of %d runs' IDs; give more of one: %s" % (id, len(matches), named)}
     if got.get("newer"):
         version = (" (%s)" % got["cli_version"]) if got.get("cli_version") else ""
-        return {"found": "newer", "dir": got.get("dir", ""), "cli_version": got.get("cli_version", ""), "error": "run %s was written by a newer aspect%s; upgrade to read it · files: %s" % (id, version, got.get("dir", ""))}
+        return {"found": "newer", "dir": got.get("dir", ""), "cli_version": got.get("cli_version", ""), "error": "Run %s was written by a newer aspect%s; upgrade to read it · files: %s" % (id, version, got.get("dir", ""))}
     if got.get("unreadable"):
-        return {"found": "unreadable", "dir": got.get("dir", ""), "error": "run %s's record does not read (task.json damaged, or not written yet) · files: %s" % (id, got.get("dir", ""))}
+        return {"found": "unreadable", "dir": got.get("dir", ""), "error": "Run %s's record does not read (task.json damaged, or not written yet) · files: %s" % (id, got.get("dir", ""))}
     return {"found": "record", "record": got}
 
 def _endings(roots: list) -> dict:

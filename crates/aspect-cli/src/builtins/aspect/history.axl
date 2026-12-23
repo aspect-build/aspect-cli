@@ -53,6 +53,7 @@ False`.
 """
 
 load("@std//time.axl", "now_ms")
+load("./private/lib/environment.axl", "error")
 load("./private/lib/history_query.axl", "history_query")
 load("./private/lib/history_records.axl", "kept_reader", "list_lines", "show_lines")
 load("./private/lib/history_settings.axl", "history_settings")
@@ -114,7 +115,7 @@ def _reader(ctx: TaskContext):
 def _info_impl(ctx: TaskContext) -> int:
     found = history_query.resolve(ctx.std.history, ctx.args.id[0])
     if found["found"] != "record":
-        print("error: " + found["error"])
+        error(ctx.std, found["error"])
         return 1
     record = found["record"]
     out = ctx.std.io.stdout
@@ -194,7 +195,7 @@ _OPEN_VAR = "ASPECT_TUI_OPEN"
 def _open_impl(ctx: TaskContext) -> int:
     found = history_query.resolve(ctx.std.history, ctx.args.id[0])
     if found["found"] != "record":
-        print("error: " + found["error"])
+        error(ctx.std, found["error"])
         return 1
     id = found["record"].get("task", {}).get("id", "")
     refused = ctx.std.history.open_refusal(id)

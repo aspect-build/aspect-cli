@@ -10,6 +10,7 @@ a child that keeps its own.
 The app is `private/tui/app.axl`'s.
 """
 
+load("../lib/environment.axl", "error")
 load("../tui/app.axl", "tui_app")
 
 def _tui_impl(ctx: TaskContext) -> int:
@@ -17,7 +18,7 @@ def _tui_impl(ctx: TaskContext) -> int:
     # changed since (resized under 40x12) is refused.
     why, detail = tui_app.refusal_reason(ctx.std)
     if why or not ctx.std.io.stdin.is_tty:
-        ctx.std.io.stderr.write("error: the Aspect terminal UI needs an interactive terminal of at least 40x12%s; aspect --help lists the tasks\n" % ((" (" + detail + ")") if detail else ""))
+        error(ctx.std, "The Aspect terminal UI needs an interactive terminal of at least 40x12%s; aspect --help lists the tasks" % ((" (" + detail + ")") if detail else ""))
         return 1
     return tui_app.run_app(ctx, list(ctx.args.command), command_words = [w for w in ctx.args.command_words.split(" ") if w], open = ctx.args.open)
 
