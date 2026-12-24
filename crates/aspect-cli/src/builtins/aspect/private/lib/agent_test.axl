@@ -28,6 +28,7 @@ load(
     "session_state",
     "testonly_binaries",
     "testonly_env_detectors",
+    "testonly_harness",
     "testonly_harnesses",
     "testonly_hosts_sessions",
     "under_agent",
@@ -632,6 +633,24 @@ def _test_a_bridge_is_told_apart_by_its_subcommand(ctx):
     _eq("the word as an argument", testonly_hosts_sessions("claude --resume remote-control"), False)
     _eq("the alias as an argument", testonly_hosts_sessions("claude --resume rc"), False)
 
+def _test_a_versioned_binary_is_its_harness(ctx):
+    """Claude Code run by its versioned path is named for the version, so its
+    command line says what it is. The path as an argument of another program
+    does not."""
+    versions = "/home/u/.local/share/claude/versions/"
+    _eq("by name", testonly_harness("claude", "claude --resume x").kind, "claude-code")
+    _eq("by versioned path", testonly_harness("2.1.302", versions + "2.1.302 --print").kind, "claude-code")
+    _eq("with no arguments", testonly_harness("2.1.302", versions + "2.1.302").kind, "claude-code")
+    _eq("under a home with a space", testonly_harness("2.1.302", "/Users/A B/.local/share/claude/versions/2.1.302 -p").kind, "claude-code")
+    _eq("a program given the path", testonly_harness("sha256sum", "sha256sum " + versions + "2.1.302").kind, "")
+    _eq("a longer version", testonly_harness("2.1.30", versions + "2.1.302").kind, "")
+    _eq("another tool's versions", testonly_harness("2.1.302", "/opt/node/versions/2.1.302 x").kind, "")
+    _eq("a shell", testonly_harness("sh", "sh -c true").kind, "")
+    for home in ["/home/u", "/Users/A B"]:
+        path = home + "/.local/share/claude/versions/2.1.302"
+        _eq("a daemon's subcommand, " + home, testonly_harness("2.1.302", path + " daemon").args, "claude daemon")
+        _eq("a bridge, " + home, testonly_hosts_sessions(testonly_harness("2.1.302", path + " remote-control").args), True)
+
 def _test_a_lease_taken_in_a_bridge_keeps_its_pid_and_names_the_bridge(ctx):
     """A hook a bridge runs, before the session it is for exists, sees the
     bridge as its harness. The pid is kept, so liveness reads the bridge, and
@@ -660,6 +679,7 @@ def _test_a_lease_taken_in_a_bridge_keeps_its_pid_and_names_the_bridge(ctx):
     _eq("its pid is its own", in_session.get("pid"), ctx.std.process.id())
 
 _UNIT_TESTS = [
+    _test_a_versioned_binary_is_its_harness,
     _test_a_flag_and_the_environment_combine,
     _test_the_neutral_contract_keeps_the_detected_process,
     _test_a_pasted_line_is_one_shell_word_per_value,
