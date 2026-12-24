@@ -304,6 +304,30 @@ cd "$ROOT"
 check "outside a clone, --all refuses" "$(outcome "$A" "$A_PID" release --all)" "not_a_repository"
 cd "$ROOT/repo"
 
+section "a session its bridge started by versioned path, with no CLAUDE_PID"
+# Shells named as Claude Code names its processes: the bridge is `claude`, and
+# the session it starts is named for its version.
+mkdir -p "$ROOT/bin" "$ROOT/claude/versions" "$ROOT/bridge"
+ln -s "$BASH" "$ROOT/bin/claude"
+ln -s "$BASH" "$ROOT/claude/versions/9.9.9"
+cat >"$ROOT/session" <<'EOF'
+echo "$$" >"$ROOT/session.pid"
+export CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=bridged-session
+"$CLI" worktree inspect --agent-id=bridge-1 --output=json >"$ROOT/inspect.json"
+"$CLI" worktree release --output=json >"$ROOT/release.json"
+exit 0
+EOF
+cat >"$ROOT/bridge/remote-control" <<'EOF'
+cd "$ROOT/repo"
+cd "$("$CLI" worktree add bridged --create=origin/main --agent-id=bridge-1 --output=path)"
+"$ROOT/claude/versions/9.9.9" "$ROOT/session"
+exit 0
+EOF
+(cd "$ROOT/bridge" && env -i HOME="$H" PATH="$PATH" DO_NOT_TRACK=1 "${git_env[@]}" ROOT="$ROOT" CLI="$CLI" \
+    "$ROOT/bin/claude" remote-control 2>/dev/null) || true
+check "the lease names the session's process" "$(jq -r '.slot.agent.pid' "$ROOT/inspect.json")" "$(cat "$ROOT/session.pid")"
+check "and the session releases it" "$(jq -r '.error // .released' "$ROOT/release.json")" "bridged"
+
 section "machine output"
 bidi="$(printf 'bi\xe2\x80\xaedi')"
 out="$(as "$A" "$A_PID" add "$bidi" --create=origin/main --output=path 2>"$ROOT/stderr")"

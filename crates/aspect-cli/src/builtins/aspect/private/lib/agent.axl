@@ -234,6 +234,20 @@ def _out(std, args: list[str]) -> str:
         .stdout("piped").stderr("null").spawn().wait_with_output()
     return out.stdout.strip() if out.status.code == 0 else ""
 
+def _harness_kind(name: str, args: str) -> str:
+    """The kind of harness a process is, or "", from its name and its command
+    line as `ps` prints them.
+
+    Claude Code installs each version as `claude/versions/<version>`. A process
+    started by that path, as a bridge starts its sessions, is named for the
+    version. The path is matched whole, not split off as a word: it can hold
+    spaces.
+    """
+    if name in _BINARIES:
+        return _BINARIES[name]
+    _, found, rest = args.partition("/claude/versions/" + name)
+    return _BINARIES["claude"] if found and (not rest or rest.startswith(" ")) else ""
+
 def _ancestry(std) -> struct:
     """The nearest recognized harness above this process, or an empty kind.
 
@@ -258,12 +272,13 @@ def _ancestry(std) -> struct:
             break
         parent = int(parts[0]) if parts[0].isdigit() else 0
         name = parts[1].strip().rpartition("/")[2]
-        if name in _BINARIES:
-            args = _out(std, ["ps", "-o", "args=", "-p", str(pid)])
+        args = _out(std, ["ps", "-o", "args=", "-p", str(pid)])
+        kind = _harness_kind(name, args)
+        if kind:
             argv = args.split()
             if len(argv) > 1 and argv[1] == "daemon":
-                return struct(kind = _BINARIES[name], pid = 0, host = 0)
-            return struct(kind = _BINARIES[name], pid = pid, host = pid if _hosts_sessions(args) else 0)
+                return struct(kind = kind, pid = 0, host = 0)
+            return struct(kind = kind, pid = pid, host = pid if _hosts_sessions(args) else 0)
         if parent <= 1:
             break
         pid = parent
@@ -609,6 +624,7 @@ def resume_hint(agent: dict) -> str:
 # Exposed for agent_test.axl, so the tables can be checked against each other;
 # not part of this module's interface.
 testonly_binaries = _BINARIES
+testonly_harness_kind = _harness_kind
 testonly_hosts_sessions = _hosts_sessions
 testonly_flatten = _flatten
 testonly_env_detectors = _ENV_DETECTORS
