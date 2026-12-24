@@ -324,8 +324,8 @@ cd "$("$CLI" worktree add bridged --create=origin/main --agent-id=bridge-1 --out
 exit 0
 EOF
 (cd "$ROOT/bridge" && env -i HOME="$H" PATH="$PATH" DO_NOT_TRACK=1 "${git_env[@]}" ROOT="$ROOT" CLI="$CLI" \
-    "$ROOT/bin/claude" remote-control 2>/dev/null) || true
-check "the lease names the session's process" "$(jq -r '.slot.agent.pid' "$ROOT/inspect.json")" "$(cat "$ROOT/session.pid")"
+    "$ROOT/bin/claude" remote-control 2>"$ROOT/bridge.stderr") || true
+check "the lease names the session's process" "$(jq -r '.slot.agent.pid' "$ROOT/inspect.json")" "$(cat "$ROOT/session.pid" || echo "no session")"
 check "and the session releases it" "$(jq -r '.error // .released' "$ROOT/release.json")" "bridged"
 
 section "machine output"
