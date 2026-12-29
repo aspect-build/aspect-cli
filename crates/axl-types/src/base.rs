@@ -167,19 +167,43 @@ pub fn check_json_numbers(value: &serde_json::Value) -> Result<(), String> {
     }
 }
 
+/// `value` with every number [`check_json_numbers`] refuses written as its
+/// text, a JSON string (`1e400` as `"1e400"`), so a Starlark heap can hold
+/// it. For showing a document read from outside the program whose readers
+/// have already judged it as it is.
+pub fn unrepresentable_numbers_as_text(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Number(n) if unrepresentable(&n) => {
+            serde_json::Value::String(n.as_str().to_owned())
+        }
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(unrepresentable_numbers_as_text)
+            .collect(),
+        serde_json::Value::Object(fields) => fields
+            .into_iter()
+            .map(|(k, v)| (k, unrepresentable_numbers_as_text(v)))
+            .collect(),
+        other => other,
+    }
+}
+
 /// How many characters of a number's text [`check_json_numbers`] shows.
 const SHOWN_NUMBER_LEN: usize = 32;
 
 /// The first number in `value` that [`check_json_numbers`] refuses.
 fn unrepresentable_number(value: &serde_json::Value) -> Option<&serde_json::Number> {
     match value {
-        serde_json::Value::Number(n) => {
-            (n.as_str().contains(['.', 'e', 'E']) && n.as_f64().is_none()).then_some(n)
-        }
+        serde_json::Value::Number(n) => unrepresentable(n).then_some(n),
         serde_json::Value::Array(items) => items.iter().find_map(unrepresentable_number),
         serde_json::Value::Object(fields) => fields.values().find_map(unrepresentable_number),
         _ => None,
     }
+}
+
+/// Whether a Starlark heap cannot hold `n` ([`check_json_numbers`]).
+fn unrepresentable(n: &serde_json::Number) -> bool {
+    n.as_str().contains(['.', 'e', 'E']) && n.as_f64().is_none()
 }
 
 #[cfg(test)]
@@ -282,6 +306,20 @@ mod tests {
                 "{doc}"
             );
         }
+    }
+
+    #[test]
+    fn unrepresentable_numbers_are_written_as_their_text() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"a": 1e400, "b": [1, -1E309, 2.5, "x"], "c": {"d": 18446744073709551615}}"#,
+        )
+        .unwrap();
+        let shown = super::unrepresentable_numbers_as_text(doc);
+        assert_eq!(super::check_json_numbers(&shown), Ok(()));
+        assert_eq!(
+            shown.to_string(),
+            r#"{"a":"1e400","b":[1,"-1E309",2.5,"x"],"c":{"d":18446744073709551615}}"#
+        );
     }
 
     #[test]

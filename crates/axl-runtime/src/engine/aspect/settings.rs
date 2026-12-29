@@ -63,7 +63,9 @@ fn target(
 }
 
 /// `key` and where it is set for this run (`crate::settings::sources`),
-/// warning of what is wrong with a file.
+/// warning of what is wrong with a file. The values are as the files hold
+/// them, judged by their readers: one may hold a number AXL cannot hold,
+/// which [`for_axl`] writes as its text.
 fn sources_of(
     key: &str,
     eval: &Evaluator,
@@ -86,6 +88,13 @@ fn sources_of(
     }
     crate::config_json::flush_warnings();
     Ok((key, found))
+}
+
+/// `value` on `heap`, with every number AXL cannot hold (`1e400`) written as
+/// its text (`axl_types::base::unrepresentable_numbers_as_text`), as a
+/// `config.json` may hold one that its reader ignores.
+fn for_axl<'v>(value: serde_json::Value, heap: values::Heap<'v>) -> Value<'v> {
+    heap.alloc(axl_types::base::unrepresentable_numbers_as_text(value))
 }
 
 /// `result` as a writer returns it: `None`, or the reason.
@@ -205,8 +214,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// `config_axl`, `default`) and `value`, with `path`, `name`, `absent`,
     /// `defers` (a valid value that leaves it to the next, as
     /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
-    /// skips it; a `value` of None for one holding a number too large for a
-    /// float, as `1e400`) where they apply. What is wrong with a `config.json` is
+    /// skips it) where they apply; a number too large for a float, as
+    /// `1e400`, is its text (`"1e400"`). What is wrong with a `config.json` is
     /// warned about once a run. A list key's sources are the `config.json`
     /// files' alone. The repository's file is the one its readers read
     /// (`crate::config_json::repo_path`). Fails on an unknown key.
@@ -216,14 +225,15 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let (_, found) = sources_of(key, eval)?;
-        Ok(eval.heap().alloc(serde_json::Value::Array(found)))
+        Ok(for_axl(serde_json::Value::Array(found), eval.heap()))
     }
 
     /// An object setting's value for this run (`theme.roles`, `themes`):
     /// its sources' objects merged as the theme merges them, a higher
     /// source's over a lower's, `theme.roles`' `dark` and `light` role by
-    /// role (`crate::settings::merged`). Fails on an unknown key or one
-    /// that is no object.
+    /// role (`crate::settings::merged`), a number too large for a float as
+    /// its text, as `sources` gives it. Fails on an unknown key or one that
+    /// is no object.
     fn merged<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -233,7 +243,7 @@ fn settings_methods(registry: &mut MethodsBuilder) {
         if key.kind != crate::settings::Kind::Object {
             anyhow::bail!("{} is not an object setting", key.name);
         }
-        Ok(eval.heap().alloc(crate::settings::merged(key, &found)))
+        Ok(for_axl(crate::settings::merged(key, &found), eval.heap()))
     }
 
     /// Set `key` to `value`, as typed (`theme.color_depth`'s numbers are

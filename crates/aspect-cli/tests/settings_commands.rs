@@ -317,52 +317,99 @@ fn an_invalid_user_value_warns_and_is_ignored() {
     );
 }
 
-/// A value holding a number too large for a float (`1e400`), which AXL
-/// cannot hold, is an ignored source listed as `null`, at the top of a
-/// setting and nested in an object one, and every reader of it still runs.
-#[test]
-fn a_number_too_large_for_a_float_is_an_ignored_value() {
+/// A task that prints, as JSON, what the run's theme applies: its `name`
+/// and `show_logo` (`ctx.std.theme.info`) and each role's SGR parameters
+/// (`ctx.std.theme.params`) of `error`, `info` and `warning`.
+const THEME_PROBE: &str = r#"
+def _impl(ctx):
+    info = ctx.std.theme.info()
+    roles = {r: ctx.std.theme.params(r) for r in ["error", "info", "warning"]}
+    ctx.std.io.stdout.write(json.encode({"name": info["name"], "show_logo": info["show_logo"], "roles": roles}) + "\n")
+    return 0
+
+theme_probe = task(summary = "Print the applied theme.", implementation = _impl)
+"#;
+
+/// What [`THEME_PROBE`] prints in a repository whose `.aspect/config.json`
+/// is `repo_config`, with colour forced at 24 bits.
+fn applied_theme(repo_config: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    repo(
+    repo(dir.path(), "", Some(repo_config));
+    std::fs::write(dir.path().join(".aspect/theme_probe.axl"), THEME_PROBE).unwrap();
+    let output = run_env(
         dir.path(),
-        "",
-        Some(
-            r#"{"settings": {"console": {"tui": 1e400},
-                "theme": {"roles": {"error": 1, "info": -1E309}}}}"#,
-        ),
+        "cache",
+        &["theme-probe"],
+        &[("CLICOLOR_FORCE", "1"), ("COLORTERM", "truecolor")],
     );
+    ok(&output, "theme-probe");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// A number too large for a float (`1e400`), which AXL cannot hold, is
+/// shown as its text, and every source holding one is judged as its reader
+/// judges it: `console.tui` set to one is ignored; a role set to one is
+/// left out of the theme, as any bad role value is, and the rest of its
+/// object stands, whether `theme.roles`, a theme written in place or one of
+/// `themes`, so `settings` says what the applied theme does.
+#[test]
+fn a_number_too_large_for_a_float_is_shown_as_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let roles = r##"{"settings": {"console": {"tui": 1e400},
+        "theme": {"roles": {"error": 1, "info": -1E309, "warning": "#ff0000"}},
+        "themes": {"bad": {"extends": "aspect-dark", "roles": {"info": 1e400}}}}}"##;
+    repo(dir.path(), "", Some(roles));
     let doc = show_doc(dir.path(), &[], &[]);
-    for (key, number) in [("console.tui", "1e400"), ("theme.roles", "-1E309")] {
+    let repo_source = |key: &str| {
         let found = entry(&doc, key);
-        let repo = found["sources"]
+        found["sources"]
             .as_array()
             .unwrap()
             .iter()
             .find(|s| s["source"] == "repo_config")
-            .unwrap_or_else(|| panic!("{key}: no repo_config source: {found}"));
-        assert_eq!(repo["value"], Value::Null, "{key}: {found}");
-        assert_eq!(
-            repo["ignored"],
-            format!("JSON number {number} is too large for a float"),
-            "{key}: {found}"
-        );
-    }
+            .unwrap_or_else(|| panic!("{key}: no repo_config source: {found}"))
+            .clone()
+    };
+    let tui = repo_source("console.tui");
+    assert_eq!(tui["value"], "1e400", "{tui}");
+    assert_eq!(tui["ignored"], "1e400 is neither off nor auto", "{tui}");
     assert_eq!(entry(&doc, "console.tui")["value"], "off");
-    assert_eq!(entry(&doc, "theme.roles")["value"], json!({}));
+    let theme_roles = repo_source("theme.roles");
+    assert_eq!(
+        theme_roles["value"],
+        json!({"error": 1, "info": "-1E309", "warning": "#ff0000"}),
+        "{theme_roles}"
+    );
+    assert!(theme_roles.get("ignored").is_none(), "{theme_roles}");
+    assert_eq!(
+        entry(&doc, "theme.roles")["value"],
+        json!({"error": 1, "warning": "#ff0000"})
+    );
+    let themes = repo_source("themes");
+    assert_eq!(
+        themes["value"],
+        json!({"bad": {"extends": "aspect-dark", "roles": {"info": "1e400"}}}),
+        "{themes}"
+    );
+    assert!(themes.get("ignored").is_none(), "{themes}");
 
     let output = run(dir.path(), "cache", &["settings", "get", "console.tui"]);
     let err = ok(&output, "settings get console.tui");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "off\n");
     assert!(err.contains("from the default"), "{err}");
     let output = run(dir.path(), "cache", &["settings", "get", "theme.roles"]);
-    ok(&output, "settings get theme.roles");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    let err = ok(&output, "settings get theme.roles");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"error\":1,\"warning\":\"#ff0000\"}\n"
+    );
+    assert!(err.contains("merged from: "), "{err}");
     let err = ok(
         &run(dir.path(), "cache", &["settings", "show"]),
         "settings show",
     );
     assert!(
-        err.contains("ignored: JSON number 1e400 is too large for a float"),
+        err.contains("ignored: 1e400 is neither off nor auto"),
         "{err}"
     );
     let err = ok(
@@ -374,6 +421,45 @@ fn a_number_too_large_for_a_float_is_an_ignored_value() {
         "settings set console.tui off",
     );
     assert!(err.contains("Set console.tui to \"off\""), "{err}");
+    let applied = applied_theme(roles);
+    assert_ne!(
+        applied["roles"]["warning"],
+        applied_theme("{}")["roles"]["warning"],
+        "{applied}"
+    );
+    assert_eq!(
+        applied,
+        applied_theme(
+            r##"{"settings": {"theme": {"roles": {"error": 1, "warning": "#ff0000"}}}}"##
+        )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_place = r##"{"settings": {"theme": {"extends": "aspect-light", "show_logo": true,
+        "roles": {"warning": "#ff0000", "info": 1e400}}}}"##;
+    repo(dir.path(), "", Some(in_place));
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.name"]);
+    let err = ok(&output, "settings get theme.name");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"extends": "aspect-light", "show_logo": true,
+            "roles": {"warning": "#ff0000", "info": "1e400"}})
+    );
+    assert!(err.contains("from the repository's"), "{err}");
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.show_logo"]);
+    let err = ok(&output, "settings get theme.show_logo");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+    assert!(err.contains("from your theme written in place"), "{err}");
+    let applied = applied_theme(in_place);
+    assert_eq!(applied["show_logo"], true, "{applied}");
+    assert_eq!(applied["roles"]["warning"], "38;2;255;0;0", "{applied}");
+    assert_eq!(
+        applied,
+        applied_theme(
+            r##"{"settings": {"theme": {"extends": "aspect-light", "show_logo": true,
+                "roles": {"warning": "#ff0000"}}}}"##
+        )
+    );
 }
 
 /// `--tips:silence=a,b` is one id, which no tip has: a warning, once

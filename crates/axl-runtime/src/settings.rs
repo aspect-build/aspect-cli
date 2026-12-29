@@ -632,9 +632,7 @@ pub(crate) struct Context<'a> {
 /// `theme.show_icons` and `theme.show_logo`, the theme whose own value it is, or `in_place` for a theme
 /// written in place), `absent` (an environment
 /// variable that decides by being unset or empty) and `ignored` (why the
-/// reader skips it, so the next decides; a value holding a number AXL
-/// cannot hold, [`axl_types::base::check_json_numbers`], is ignored and
-/// listed as `null`; for `theme.name`, a name that
+/// reader skips it, so the next decides; for `theme.name`, a name that
 /// cannot be had hands it to the default, which is `christmas` on
 /// Christmas Day when nothing names a theme,
 /// [`crate::theme::default_family`]). A file's value is its
@@ -653,10 +651,7 @@ pub(crate) fn sources(key: &Key, cx: &Context) -> (Vec<Value>, Vec<crate::config
     let mut out = Vec::new();
     let mut warnings = Vec::new();
     let checked = |mut source: Value, value: &Value, repo: bool| {
-        if let Err(why) = axl_types::base::check_json_numbers(value) {
-            source["value"] = Value::Null;
-            source["ignored"] = json!(why);
-        } else if let Err(why) = check(key, value, repo, &library) {
+        if let Err(why) = check(key, value, repo, &library) {
             source["ignored"] = json!(why);
         }
         source

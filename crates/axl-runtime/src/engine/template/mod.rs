@@ -110,12 +110,13 @@ fn liquid_render(template: &str, data: &JsonValue) -> anyhow::Result<String> {
             JsonValue::Null => LiquidValue::Nil,
             JsonValue::Bool(b) => LiquidValue::scalar(*b),
             JsonValue::Number(n) => {
+                // Liquid's numbers are i64 and f64: a larger int is its
+                // digits, as jinja2 and handlebars render it.
                 if let Some(i) = n.as_i64() {
                     LiquidValue::scalar(i)
-                } else if let Some(f) = n.as_f64() {
+                } else if let Some(f) = n.as_f64().filter(|_| n.is_f64()) {
                     LiquidValue::scalar(f)
                 } else {
-                    // An int too large for a float: its digits, as jinja2 gets them.
                     LiquidValue::scalar(n.to_string())
                 }
             }
@@ -384,26 +385,31 @@ mod tests {
         .unwrap()
     }
 
-    /// An int too large for a float renders as its digits in every engine.
+    /// An int beyond an i64, too large for a float or not, renders as its
+    /// digits in every engine.
     #[test]
-    fn an_int_too_large_for_a_float_renders_as_its_digits() {
-        let digits = format!("1{}", "0".repeat(400));
-        let data = r#"data = {"x": int("1" + "0" * 400)}"#;
-        for (call, template) in [
-            ("liquid", "{{ x }}"),
-            ("jinja2", "{{ x }}"),
-            ("handlebars", "{{x}}"),
+    fn an_int_beyond_an_i64_renders_as_its_digits() {
+        for digits in [
+            "18446744073709551615".to_owned(),
+            format!("1{}", "0".repeat(400)),
         ] {
-            assert_eq!(
-                eval_with_template(&format!("template.{call}({template:?}, {data})")),
-                format!("{digits:?}"),
-                "{call}"
-            );
-            assert_eq!(
-                eval_with_template(&format!("template.try_{call}({template:?}, {data})")),
-                format!("(True, {digits:?})"),
-                "try_{call}"
-            );
+            let data = format!(r#"data = {{"x": int("{digits}")}}"#);
+            for (call, template) in [
+                ("liquid", "{{ x }}"),
+                ("jinja2", "{{ x }}"),
+                ("handlebars", "{{x}}"),
+            ] {
+                assert_eq!(
+                    eval_with_template(&format!("template.{call}({template:?}, {data})")),
+                    format!("{digits:?}"),
+                    "{call} {digits}"
+                );
+                assert_eq!(
+                    eval_with_template(&format!("template.try_{call}({template:?}, {data})")),
+                    format!("(True, {digits:?})"),
+                    "try_{call} {digits}"
+                );
+            }
         }
     }
 }
