@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::report::CodedFailure;
-use orion_axl::values::{ImportSpec, Symbol, lang_name};
+use orion_axl::values::{ImportSpec, SelectMerge, Symbol, lang_name};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
     FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
@@ -4550,7 +4550,7 @@ fn index_dir(
         };
         (f, KindState::of(c))
     };
-    let generated = if v.update {
+    let handled = if v.update {
         HashSet::new()
     } else {
         index_by_generating(run, v, file, &state, worker, &mut records, &mut events, rec)
@@ -4564,7 +4564,7 @@ fn index_dir(
         .map(String::as_str)
         .filter(|f| !rules.contains(*f))
         .collect();
-    for r in file.rules.iter().filter(|r| !generated.contains(&r.name())) {
+    for r in file.rules.iter().filter(|r| !handled.contains(&r.name())) {
         index_rule(
             run,
             c,
@@ -4590,8 +4590,10 @@ fn index_dir(
 /// rule of `file` a generated rule of its name and kind matches, with what
 /// the generated rule provides; the generated rules are dropped. Each
 /// language sees the rules the languages before it generated, and no
-/// contributions from below. Returns the names of the rules indexed so,
-/// which the language's `imports` callback does not index again.
+/// contributions from below. Returns the names of the rules indexed so, and
+/// of those a language removed or emptied (`ctx.targets.remove`,
+/// `ctx.targets.empty`) that no generated rule matches and that the merge
+/// of an update would delete, which no `imports` callback indexes.
 #[allow(clippy::too_many_arguments)]
 fn index_by_generating(
     run: &Run,
@@ -4636,15 +4638,19 @@ fn index_by_generating(
         rec,
     );
     records.extend(provided_records(run, v, out.provided, events));
-    let mut indexed = HashSet::new();
-    for g in out.rules.iter().filter(|g| !g.private.provides.is_empty()) {
+    let existing = |g: &Rule| {
         let name = g.name();
-        let matched = file.rules.iter().find(|r| {
+        file.rules.iter().find(move |r| {
             r.name() == name
                 && state
                     .resolver(&run.langs, r)
                     .is_some_and(|(_, inverse)| inverse.as_deref().unwrap_or(r.kind()) == g.kind())
-        });
+        })
+    };
+    let mut indexed = HashSet::new();
+    for g in out.rules.iter().filter(|g| !g.private.provides.is_empty()) {
+        let name = g.name();
+        let matched = existing(g);
         let (Some(r), Some(li)) = (matched, g.private.lang) else {
             continue;
         };
@@ -4668,6 +4674,33 @@ fn index_by_generating(
             origin: Origin::Rule,
             lacking: Vec::new(),
         });
+    }
+    let generated: HashSet<String> = out.rules.iter().map(Rule::name).collect();
+    let unmapped = BTreeMap::new();
+    let kind_info = kind_info_fn(&run.langs, &unmapped);
+    let filename = file.path.to_string_lossy();
+    for e in out.empty.iter().filter(|e| !generated.contains(&e.name())) {
+        let Some(r) = existing(e).filter(|r| !r.should_keep()) else {
+            continue;
+        };
+        let info = kind_info(e);
+        let mut emptied = r.clone();
+        merge::merge_rules(
+            e,
+            &mut emptied,
+            &info.mergeable,
+            SelectMerge::Platforms,
+            &filename,
+            run.merge,
+            Globs {
+                mode: c.globs,
+                tree: None,
+            },
+            &mut Vec::new(),
+        );
+        if emptied.is_empty(&info) {
+            indexed.insert(e.name());
+        }
     }
     indexed
 }

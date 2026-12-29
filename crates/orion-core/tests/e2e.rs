@@ -2958,6 +2958,189 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
     }
 }
 
+/// The languages `symbols` that AXL source `src` exports.
+fn inline_languages(src: &str, symbols: &[&str]) -> (tempfile::TempDir, Vec<LanguageSpec>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), src).unwrap();
+    let specs = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: symbols.iter().map(|s| s.to_string()).collect(),
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    (dir, specs)
+}
+
+/// Language `p` generates a `plib` named `lib` in each directory with a
+/// `.p` file, providing the directory's name as an `x` import, and in `off`
+/// names `//elsewhere:t` the provider of `x` import `alias`; its `imports`
+/// callback indexes an existing `plib` as the `x` import of its name, or of
+/// its directory's for one named `lib`, and it indexes the packages a run
+/// does not update with `generate_rules` when `INDEX_BY_GENERATING`,
+/// replaced, is True. Language `u` generates a `use` in `use` importing
+/// `on`, `off`, `old`, `kept` and `alias` of type `x`.
+const SWITCHED_PROVIDER: &str = r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _p(ctx):
+    if ctx.sources.src:
+        ctx.targets.add("plib", "lib", attrs = {"srcs": [s.path for s in ctx.sources.src]}, provides = [generate.Symbol("x", ctx.rel)])
+    if ctx.rel == "off":
+        ctx.targets.provide("//elsewhere:t", [generate.Symbol("x", "alias")])
+
+def _imports(ctx, rule):
+    return generate.Indexed(imports = [generate.ImportSpec("x", ctx.rel if rule.name == "lib" else rule.name)])
+
+def _u(ctx):
+    if ctx.rel == "use":
+        ctx.targets.add("use", "use", attrs = {"deps": [generate.Import("x", i, optional = True) for i in ["on", "off", "old", "kept", "alias"]]})
+
+p = generate.language(
+    name = "p",
+    api = 0,
+    kinds = [generate.kind(name = "plib", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".p")},
+    generate_rules = _p,
+    imports = _imports,
+    index_with_generate_rules = INDEX_BY_GENERATING,
+)
+
+u = generate.language(
+    name = "u",
+    api = 0,
+    kinds = [generate.kind(name = "use", resolve = ["deps"])],
+    generate_rules = _u,
+)
+"#;
+
+/// A language switched off in a directory neither provides to the shared
+/// index there nor is found through it: what it would generate and provide
+/// there is not indexed, nor are its existing rules, as aspect-gazelle's
+/// orion host indexed only the extensions enabled in a package. That holds
+/// when the run updates the directory, and when it only indexes it, by the
+/// `imports` callback or by generating (`index_with_generate_rules`).
+#[test]
+fn a_language_switched_off_neither_provides_to_nor_is_found_through_the_index() {
+    let deps = |found: &[&str]| -> String {
+        let mut found = found.to_vec();
+        found.sort();
+        if let [one] = found[..] {
+            return format!("use(\n    name = \"use\",\n    deps = [\"{one}\"],\n)\n");
+        }
+        let mut out = String::from("use(\n    name = \"use\",\n    deps = [\n");
+        for f in found {
+            out.push_str(&format!("        \"{f}\",\n"));
+        }
+        out + "    ],\n)\n"
+    };
+    for (index_by_generating, update) in [(false, None), (false, Some("use")), (true, Some("use"))]
+    {
+        let (_dir, specs) = inline_languages(
+            &SWITCHED_PROVIDER.replace(
+                "INDEX_BY_GENERATING",
+                if index_by_generating { "True" } else { "False" },
+            ),
+            &["p", "u"],
+        );
+        for (switch, found) in [
+            (
+                "",
+                vec!["//on:lib", "//off:lib", "//off:old", "//elsewhere:t"],
+            ),
+            ("# aspect:p disabled\n\n", vec!["//on:lib"]),
+        ] {
+            let found: Vec<&str> = found
+                .into_iter()
+                .filter(|l| {
+                    // Without generating, a package only indexed provides
+                    // what its imports callback says of its rules alone.
+                    index_by_generating || update.is_none() || *l != "//elsewhere:t"
+                })
+                .collect();
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            write_tree(
+                &root,
+                &[
+                    ("WORKSPACE", ""),
+                    ("on/a.p", ""),
+                    (
+                        "on/BUILD.bazel",
+                        "plib(\n    name = \"lib\",\n    srcs = [\"a.p\"],\n)\n",
+                    ),
+                    ("off/b.p", ""),
+                    (
+                        "off/BUILD.bazel",
+                        &format!(
+                            "{switch}plib(\n    name = \"lib\",\n    srcs = [\"b.p\"],\n)\n\nplib(\n    name = \"old\",\n    srcs = [\"b.p\"],\n)\n"
+                        ),
+                    ),
+                    ("use/BUILD.bazel", ""),
+                ],
+            );
+            let out = run(
+                &specs,
+                &Options {
+                    dirs: update.into_iter().map(Into::into).collect(),
+                    index: Index::All,
+                    ..options(&root)
+                },
+            );
+            assert_eq!(out.exit_code, 0, "{}", out.stderr);
+            assert_eq!(
+                read_in(&root, "use/BUILD.bazel"),
+                deps(&found),
+                "index_by_generating = {index_by_generating}, update = {update:?}, switch = {switch:?}"
+            );
+        }
+    }
+}
+
+/// In a package indexed by generating, a rule a language removes or empties
+/// there, and that the merge of an update would delete, is not indexed,
+/// unless a generated rule of its name matches it; a rule `# keep` keeps
+/// still is.
+#[test]
+fn indexing_by_generating_leaves_out_the_rules_a_language_removes() {
+    let source = SWITCHED_PROVIDER.replace("INDEX_BY_GENERATING", "True").replace(
+        "    if ctx.rel == \"off\":\n",
+        "    if ctx.rel == \"off\":\n        ctx.targets.remove(\"old\")\n        ctx.targets.remove(\"kept\")\n        ctx.targets.remove(\"lib\")\n",
+    );
+    let (_dir, specs) = inline_languages(&source, &["p", "u"]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("off/b.p", ""),
+            (
+                "off/BUILD.bazel",
+                "plib(\n    name = \"lib\",\n    srcs = [\"b.p\"],\n)\n\nplib(\n    name = \"old\",\n    srcs = [\"b.p\"],\n)\n\nplib(\n    name = \"kept\",\n    srcs = [\"b.p\"],\n)  # keep\n",
+            ),
+            ("use/BUILD.bazel", ""),
+        ],
+    );
+    let out = run(
+        &specs,
+        &Options {
+            dirs: vec!["use".into()],
+            index: Index::All,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "use/BUILD.bazel"),
+        "use(\n    name = \"use\",\n    deps = [\n        \"//elsewhere:t\",\n        \"//off:kept\",\n        \"//off:lib\",\n    ],\n)\n"
+    );
+}
+
 fn read_in(root: &Path, p: &str) -> String {
     std::fs::read_to_string(root.join(p)).unwrap()
 }

@@ -1,0 +1,19 @@
+"""An `app` in `app` depending on the `pkgname` imports `on`, `off`, `deep`, `alias` and `ext`, which another language or a `resolve` directive provides."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel == "app":
+        ctx.targets.add("app", "app", attrs = {"deps": [generate.Import("pkgname", i, optional = True) for i in ["on", "off", "deep", "alias", "ext"]]})
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True, order = "sorted")
+
+apps = generate.language(
+    name = "apps",
+    api = 0,
+    kinds = [generate.kind(name = "app", loaded_from = "@t//:r.bzl", resolve = ["deps"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

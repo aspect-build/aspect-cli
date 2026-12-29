@@ -758,6 +758,7 @@
     "orion-regressions/orion_port_source_attrs": "pass",
     "orion-regressions/orion_port_source_paths": "pass",
     "orion-regressions/orion_port_suite_configs": "pass",
+    "orion-regressions/orion_port_switch_index": "pass",
     "orion-regressions/orion_port_ts_queries": "pass",
     "orion-regressions/orion_port_typed_directives": "pass",
     "orion-regressions/orion_port_typed_yaml": "pass",

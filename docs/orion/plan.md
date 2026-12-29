@@ -1047,8 +1047,12 @@ contributions from below. What they declare with `ctx.targets.provide` is indexe
 an existing rule that a generated rule matches by name and kind (its `map_kind`
 undone) is indexed with everything the generated rule provides, as the reference
 indexed the generated declaration; the generated rules are dropped, and their
-`index_dirs` ignored. Any other existing rule is indexed through `imports` as
-before. The cost is a generation in every such package: each call runs
+`index_dirs` ignored. An existing rule a language removes or empties there
+(`ctx.targets.remove`, `ctx.targets.empty`), that no generated rule matches and that
+the merge of an update would delete, is not indexed, since an update would leave no
+such rule; one `# keep` keeps, or a `non_empty` attribute, still is. Any other
+existing rule is indexed through `imports`. A language switched off in the package
+is not called (`orion-regressions/orion_port_switch_index`). The cost is a generation in every such package: each call runs
 `generate_rules` and whatever extractions it reads, in a run that otherwise only
 reads the package's BUILD file, so a partial run over a large repository costs about
 what a full one does for those languages. What the callbacks read is recorded, so a
@@ -1820,7 +1824,10 @@ aspect-gazelle writes wherever the later declaration holds the earlier's attribu
 (`orion-regressions/orion_port_shared_kind`), and what Gazelle writes where the
 declarations share no attribute. A generated rule is indexed and resolved by the
 language that generated it, and a hand-written rule of the kind by the last
-language to declare it, as Gazelle's resolver maps a kind to one language.
+language to declare it, as Gazelle's resolver maps a kind to one language. The rule
+is indexed once, under that language, and the shared index (see
+[Index and resolve](#index-and-resolve)) lets every other language find it, but one
+declared with `gazelle_resolution = True`.
 
 `gazelle_resolution = True` makes a language resolve as a Gazelle language does: a
 `resolve` or `resolve_regexp` directive matches its imports only when it names the
@@ -1876,7 +1883,11 @@ name and whose name is not one of the core's or the walk's directives (`lang`,
 language off in the directory and the directories below, until `enabled` turns it on
 again. Where it is off, the language's `configure` does not run (`ctx.data` stays its
 parent's) and nor do its `fix`, `generate_rules`, `imports` and `find`: its existing
-rules stay as they are. The last valid line of a directory wins; any other value is a
+rules stay as they are. It provides nothing to the index there, so no language finds
+its rules there: neither what it would generate and `ctx.targets.provide`, nor its
+existing rules, whether the run updates the directory or only indexes it, with
+`imports` or with `index_with_generate_rules`, as aspect-gazelle's host indexed only
+the extensions enabled in a package (`orion-regressions/orion_port_switch_index`). The last valid line of a directory wins; any other value is a
 `core/invalid-directive` error that leaves the switch as it was (aspect-gazelle
 turned the extension off for any value but `enabled`). A line that continues the name
 with a character a directive key cannot hold, `# aspect:<name>.opt x`, is the switch
@@ -2166,7 +2177,8 @@ expression inside parentheses) and `.keep`
       [Index and resolve](#index-and-resolve)), or without them through the
       `imports` hook of the emitting language when it declares the kind, else of
       the last language that declares it, as Gazelle indexes a rule by its kind.
-    - Attribute values are bools, ints, strings, lists, string-keyed dicts,
+    - Attribute values are bools, ints, floats (written as Gazelle writes a float;
+      an infinite or NaN one fails), strings, lists, string-keyed dicts,
       `generate.Expr` values, `generate.Import(...)` placeholders, `generate.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
       Gazelle writes its platform-specific values: keys sorted, `//conditions:default`
@@ -2217,7 +2229,9 @@ expression inside parentheses) and `.keep`
     mergeable ones: a rule of a macro or of another kind stays, and so does one of a
     kind declared without `non_empty`. A rule the callback adds under the name
     after removing it replaces the old one, at the end of the file. An empty name
-    fails (`orion-regressions/orion_port_rule_removal`).
+    fails (`orion-regressions/orion_port_rule_removal`). In a package indexed by
+    generating (`index_with_generate_rules`), a rule the merge would delete so is
+    not indexed.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as

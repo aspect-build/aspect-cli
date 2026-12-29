@@ -1,0 +1,18 @@
+"""A `lib` in `on`, `off` and `off/deep` providing its directory's name as a `pkgname` import, and in `off` a provider of `pkgname` import `alias`: `//on:lib`. Packages a run does not update are indexed by running `generate_rules` there."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["on", "off", "off/deep"]:
+        ctx.targets.add("lib", "lib", provides = [generate.Symbol("pkgname", paths.base(ctx.rel))])
+    if ctx.rel == "off":
+        ctx.targets.provide("//on:lib", [generate.Symbol("pkgname", "alias")])
+
+libs = generate.language(
+    name = "libs",
+    api = 0,
+    kinds = [generate.kind(name = "lib", loaded_from = "@t//:r.bzl")],
+    generate_rules = _generate_rules,
+    index_with_generate_rules = True,
+)

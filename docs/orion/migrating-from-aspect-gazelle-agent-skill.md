@@ -177,7 +177,7 @@ Check each one. If any fails, stop and report which.
 | `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
 | an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind`; `copy_to_bin` was `generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"])` |
 | a kind no extension registers | emit it undeclared (no load; an existing rule keeps its values) |
-| one kind registered by two extensions | `generate.kind` in both languages with the same `loaded_from`: attribute lists are united; different `select_merge` values fail the run |
+| one kind registered by two extensions | `generate.kind` in both languages with the same `loaded_from`: attribute lists are united; different `select_merge` values fail the run; every extension finds its hand-written rules |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `paths(...)` / `globs(..., exclude)` (`generate.match.files` matches base names, `sub/a` too under `generation_mode update_only`) |
 | a list of filters for one group | a list of `generate.match.*` matchers for the group |
@@ -196,7 +196,6 @@ Check each one. If any fails, stop and report which.
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | an attribute value `{}` | the same |
 | a source as an attribute value (`ctx.sources`, one source) | the same, from `ctx.sources.<group>`; written as its path |
-| constants and imports in one attribute other than `srcs`, `deps` and the others the formatter sorts | the imports in their labels' order, once each (aspect-gazelle wrote the constants, then the resolved labels sorted) |
 | `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` |
 | `aspect.Import(id = i, provider = p, ...)` | `generate.Import(p, i, ...)` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(p, i)])` |
@@ -217,7 +216,7 @@ Check each one. If any fails, stop and report which.
 | `load("//dir:defs.bzl")` of a constants file | `load("dir/defs.bzl")`; it loads as AXL and must name no Bazel global |
 | `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled` |
 | packages not updated, indexed by running `declare` | `index_with_generate_rules = True` on `generate.language` (step 2) |
-| a list attribute's labels, sorted and once each after its fixed values | `order = "sorted"` in `resolution.resolve_rule` (step 2) |
+| constants and imports in one list attribute, the labels sorted and once each after the constants | the same list with `generate.Import`s, and `order = "sorted"` in `resolution.resolve_rule` (step 2) |
 | `# gazelle:resolve <p> orion <imp> <label>`, `# gazelle:resolve <p> <imp> <label>` | unchanged (step 5) |
 | lazy indexing of import ids | `ctx.index_dirs([...])` in `generate_rules` |
 | `# gazelle:<p> <value>` for an extension property | unchanged, because the directive has `gazelle_prefix = True` |

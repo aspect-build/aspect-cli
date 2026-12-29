@@ -1,0 +1,3 @@
+load("@t//:r.bzl", "lib")
+
+lib(name = "lib")
