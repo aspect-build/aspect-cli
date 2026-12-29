@@ -17,7 +17,8 @@ merge would delete it:
 - `fresh`: removing a name no rule has does nothing, and the rule added under it is
   new.
 - `mapped`: the rule's kind is the `map_kind` target of `lint_test`, which no
-  language declares, so it stays.
+  language declares, and the merge maps no rule to it, so it stays
+  (`orion_port_remove_mapped_kind` covers the rest).
 
 A `filegroup` or `alias` is left out: `orion_port_remove_core_kinds` and
 `orion_port_remove_declared_core_kinds` cover them.

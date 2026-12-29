@@ -3407,6 +3407,52 @@ decl = generate.language(
     }
 }
 
+/// `ctx.targets.remove(name)` of a rule whose kind is the `map_kind` target
+/// of a declared kind deletes it where the directory's merge maps a rule of
+/// the declared kind, which gives the target the declared kind's info, and
+/// leaves it elsewhere, as Gazelle's merge did.
+#[test]
+fn remove_deletes_a_rule_of_a_mapped_kind_where_the_merge_maps_one() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+    if ctx.rel == "generated":
+        ctx.targets.add("lint_test", "fresh", attrs = {"srcs": ["b.txt"]})
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let header = "load(\"//tools:lint.bzl\", \"my_lint_test\")\n\n\
+                  # gazelle:map_kind lint_test my_lint_test //tools:lint.bzl\n\n";
+    let stale = "my_lint_test(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n";
+    let build = format!("{header}{stale}");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("generated/BUILD.bazel", &build),
+            ("alone/BUILD.bazel", &build),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "generated/BUILD.bazel"),
+        format!("{header}my_lint_test(\n    name = \"fresh\",\n    srcs = [\"b.txt\"],\n)\n")
+    );
+    assert_eq!(read_in(&root, "alone/BUILD.bazel"), build);
+}
+
 /// A `None` value in a dict attribute value leaves its entry out of the
 /// written dict, where aspect-gazelle panicked (`type not supported: <nil>`).
 #[test]

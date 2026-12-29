@@ -2273,12 +2273,15 @@ expression inside parentheses) and `.keep`
     directory's BUILD file has a rule named `name`, the first one is marked empty
     (`ctx.targets.empty`) as a rule of `kind`, or of its own kind when `kind` is
     `None`; without a BUILD file or such a rule it does nothing, and the core drops
-    the mark when no language of the run declares that kind. aspect-gazelle's
-    merge knew only the kinds its languages declared, so it never deleted a rule
-    of another kind, not even a `filegroup` or `alias`, Gazelle's generic kinds,
-    which the core knows without a declaration
+    the mark when no language of the run declares that kind, nor one the
+    directory's `map_kind` maps to it. aspect-gazelle's merge knew only the kinds
+    its languages declared and the `map_kind` targets it mapped a rule to, so it
+    never deleted a rule of another kind, not even a `filegroup` or `alias`,
+    Gazelle's generic kinds, which the core knows without a declaration
     (`orion-regressions/orion_port_remove_core_kinds`; declared, both delete them,
-    `orion-regressions/orion_port_remove_declared_core_kinds`). The merge then
+    `orion-regressions/orion_port_remove_declared_core_kinds`), and deleted a rule
+    of a `map_kind` target only where the directory's merge maps a rule of the
+    declared kind to it (`orion-regressions/orion_port_remove_mapped_kind`). The merge then
     deletes the rule only when it has that kind, is not marked `# keep` and keeps
     none of the kind's `non_empty` attributes once the merge has cleared its
     mergeable ones: a rule of a macro or of another kind stays, and so does one of a

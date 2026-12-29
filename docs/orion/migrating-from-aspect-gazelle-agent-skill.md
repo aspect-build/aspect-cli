@@ -194,7 +194,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
 | `attrs = {"name": n, ...}` repeating the rule's name | drop the `"name"` key |
 | an `aspect.Import` in an attribute not in `ResolveAttrs` | the same with `generate.Import`; for a registered kind it is resolved as before |
-| `ctx.targets.remove(n)` / `remove(n, kind)` | the same; it leaves a rule whose kind no language declares, `filegroup` and `alias` included, as aspect-gazelle did, so declare the kind to delete one |
+| `ctx.targets.remove(n)` / `remove(n, kind)` | the same; it leaves a rule whose kind no language declares, `filegroup` and `alias` included, as aspect-gazelle did, so declare the kind to delete one; a rule of a `map_kind` target goes only where the directory maps a rule of the declared kind to it |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | an attribute value `{}` | the same |
 | a source as an attribute value (`ctx.sources`, one source) | the same, from `ctx.sources.<group>`; written as its path |

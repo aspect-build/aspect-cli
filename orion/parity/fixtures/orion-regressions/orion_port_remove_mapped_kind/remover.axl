@@ -1,0 +1,21 @@
+"""Removes the rule named `stale`, of the `map_kind` target of `lint_test`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    d = ctx.rel
+    if d in ["generated", "existing", "alone"]:
+        ctx.targets.remove("stale")
+    elif d == "by_kind":
+        ctx.targets.remove("stale", "lint_test")
+    if d == "generated":
+        ctx.targets.add("lint_test", "fresh", attrs = {"srcs": ["b.txt"]})
+
+remover = generate.language(
+    name = "remover",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lint_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+    ],
+    generate_rules = _generate_rules,
+)
