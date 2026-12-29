@@ -1,0 +1,26 @@
+# A minmimal MODULE + BUILD to simulate loading the gazelle binary from aspect-gazelle/runner.
+# This will load the module
+# #
+
+load(
+    "@bazel_skylib//rules:build_test.bzl",
+    "build_test",  # keep
+)
+
+alias(
+    # TODO: x
+    name = "gazelle",
+    actual = "//tools/gazelle:gazelle",
+)  # keep
+
+def k() -> None:
+    pass
+# after a one-line def
+
+build_test(
+    name = "watchman_test_build_test",
+    targets = select({"//conditions:default": [":gazelle"], ":other": [
+        # keep
+        ":gazelle",  # #
+    ]}),
+)

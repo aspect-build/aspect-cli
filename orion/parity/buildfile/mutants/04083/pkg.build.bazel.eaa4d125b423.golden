@@ -1,0 +1,11 @@
+rule(
+    name = "really_bad_formatting",
+    visibility = [
+        "test",  # #
+
+        # c5
+    ] + glob([
+        # keep
+        "*.txt",
+    ]),
+)

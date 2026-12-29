@@ -1,0 +1,16 @@
+ts_config(
+    name = "tsconfig_test",
+    src = "tsconfig.test.json",
+    visibility = [":__subpackages__"],
+    deps = [
+        ":index.d.ts",
+        ":tsconfig",
+    ],
+)
+
+Z = {k: v for k, v in {
+    # keep
+    "b": 1,
+    "a": 2,  # TODO: x
+}  # TODO: x
+    .items()}  # TODO: x

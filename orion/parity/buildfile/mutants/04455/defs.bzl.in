@@ -1,0 +1,57 @@
+# Each case is a (globs, target, want) triple, matching the behavior of
+# module.MatchPrefixPatterns in golang.org/x/mod.
+_MATCH_PREFIX_PATTERNS_CASES = [
+    # No patterns.
+    ("", "example.com/m", False),
+    (",", "example.com/m", False),
+
+    # Whole path elements are matched, including trailing elements of target.
+    ("example.com/m", "example.com/m", True),
+    ("example.com", "example.com/m", True),
+    ("example.com/m", "example.com/m/sub", True),
+    ("example.com/m", "example.com", False),
+    ("example.com/m", "example.com/mm", False),
+    ("example.com/m", "other.com/m", False),
+
+    # Any pattern in the list may match. Space is not stripped, so a pattern
+    # written with surrounding space matches nothing, as in Go.
+    (" example.com/m , other.com ", "other.com/m", False),
+    ("a.com,b.com,c.com", "b.com/m", True),
+    ("a.com,b.com,c.com", "d.com/m", False),
+
+    # '*' matches within a path element only.
+    ('*.example.com', "private.example.com/m", True),
+    ("*.example.com", "example.com/m", False),
+    ("example.com/*", "example.com/m", True),
+    ("example.com/*", "example.com/m/sub", True),
+    ("example.com/*", "example.com", False),
+    ("example.com/*/sub", "example.com/m/sub", True),
+    ("example.com/*/sub", "example.com/m/other", False),
+    ("*", "example.com/m", True),
+    ("ex*le.com", "example.com/m", True),
+    ("e*x*a*m*p*l*e.com", "example.com/m", True),
+    ("example.com/m*n*o", "example.com/mno", True),
+    ("example.com/m*n*o", "example.com/mnop", False),
+
+    # '?' matches a single character.
+    ("example.com/?", "example.com/m", True),
+    ("example.com/?", "example.com/mm", False),
+
+    # Character classes, optionally negated or given as ranges.
+    ("example.com/[mn]", "example.com/n", True),
+    ("example.com/[mn]", "example.com/o", False),
+    ("example.com/[a-z]bc", "example.com/abc", True),
+    ("example.com/[a-z]bc", "example.com/Abc", False),
+    ("example.com/[^a-z]bc", "example.com/Abc", True),
+    ("example.com/[^a-z]bc", "example.com/abc", False),
+
+    # Escaped metacharacters match themselves.
+    ("example.com/m\\*", "example.com/m*", True),
+    ("example.com/m\\*", "example.com/mn", False),
+]
+
+# Each case is a (globs, target) pair with a malformed pattern.
+_MATCH_PREFIX_PATTERNS_ERROR_CASES = [
+    ("example.com/[a-z", r"example.com/abc"),
+    ("example.com/m\\", "example.com/m"),
+]

@@ -1,0 +1,121 @@
+load("//tests/bzlmod/go_deps:gazelle_override.bzl", GAZELLE_OVERRIDE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:replace_bazel_module.bzl", REPLACE_BAZEL_MODULE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:duplicate_module_tag.bzl", DUPLICATE_MODULE_TAG_TEST = "TEST")
+load("//tests/bzlmod/go_deps:replace_dir_mod_fast_imprecise.bzl", REPLACE_DIR_MOD_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:module_tag_version_normalize.bzl", MODULE_TAG_VERSION_NORMALIZE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:build_naming_conventions.bzl", BUILD_NAMING_CONVENTIONS_TEST = "TEST")
+load("//tests/bzlmod/go_deps:debug_mode.bzl", DEBUG_MODE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:repo_name_collision.bzl", REPO_NAME_COLLISION_TEST = "TEST")
+load("//tests/bzlmod/go_deps:gazelle_default_attributes.bzl", GAZELLE_DEFAULT_ATTRIBUTES_TEST = "TEST")
+load("//tests/bzlmod/go_deps:work_use_escape.bzl", WORK_USE_ESCAPE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:work_mixed_direct.bzl", WORK_MIXED_DIRECT_TEST = "TEST")
+load("//tests/bzlmod/go_deps:go_mod_no_go_directive.bzl", GO_MOD_NO_GO_DIRECTIVE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:check_direct_dependencies.bzl", CHECK_DIRECT_DEPENDENCIES_TEST = "TEST")
+load("//tests/bzlmod/go_deps:module_dev_deps.bzl", MODULE_DEV_DEPS_TEST = "TEST")
+load("//tests/bzlmod/go_deps:replace_version_work.bzl", REPLACE_VERSION_WORK_TEST = "TEST")
+load("//tests/bzlmod/go_deps:missing_sum.bzl", MISSING_SUM_TEST = "TEST")
+load("//tests/bzlmod/go_deps:module_tag_version_normalize_fast_imprecise.bzl", MODULE_TAG_VERSION_NORMALIZE_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:replace_version_mod.bzl", REPLACE_VERSION_MOD_TEST = "TEST")
+load("//tests/bzlmod/go_deps:config_prefix_dirs.bzl", CONFIG_PREFIX_DIRS_TEST = "TEST")
+load("//tests/bzlmod/go_deps:workspace_mvs_pruning_fast_imprecise.bzl", WORKSPACE_MVS_PRUNING_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod:go_deps_test_case.bzl", "parse_go_deps_test_case")
+load("//tests/bzlmod/go_deps:default_gazelle_overrides.bzl", DEFAULT_GAZELLE_OVERRIDES_TEST = "TEST")
+load("//tests/bzlmod/go_deps:go_version_low.bzl", GO_VERSION_LOW_TEST = "TEST")
+load("//tests/bzlmod/go_deps:archive_override_unmatched.bzl", ARCHIVE_OVERRIDE_UNMATCHED_TEST = "TEST")
+load("//tests/bzlmod/go_deps:mvs_fast_imprecise.bzl", MVS_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:archive_override.bzl", ARCHIVE_OVERRIDE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:isolate.bzl", ISOLATE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:work_no_use.bzl", WORK_NO_USE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:from_file_dev_deps_fast_imprecise.bzl", FROM_FILE_DEV_DEPS_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:version_conflict_checks.bzl", VERSION_CONFLICT_CHECKS_TEST = "TEST")
+load("//tests/bzlmod/go_deps:bcr_go_mod.bzl", BCR_GO_MOD_TEST = "TEST")
+load("//tests/bzlmod/go_deps:gazelle_override_invalid_directive.bzl", GAZELLE_OVERRIDE_INVALID_DIRECTIVE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:go_version_devel.bzl", GO_VERSION_DEVEL_TEST = "TEST")
+load("//tests/bzlmod/go_deps:facts_stale.bzl", FACTS_STALE_TEST = "TEST")
+load("@rules_testing//lib:truth.bzl", "matching", "subjects", "truth")
+load("//tests/bzlmod/go_deps:work_mixed_direct_fast_imprecise.bzl", WORK_MIXED_DIRECT_FAST_IMPRECISE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:workspace_mvs_pruning.bzl", WORKSPACE_MVS_PRUNING_TEST = "TEST")
+load("//internal/bzlmod:go_deps.bzl", "go_deps_impl")
+load("//tests/bzlmod/go_deps:module.bzl", MODULE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:facts_goprivate.bzl", FACTS_GOPRIVATE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:sum_conflict.bzl", SUM_CONFLICT_TEST = "TEST")
+load("//tests/bzlmod/go_deps:missing_sum_download.bzl", MISSING_SUM_DOWNLOAD_TEST = "TEST")
+load("//tests/bzlmod/go_deps:mvs.bzl", MVS_TEST = "TEST")
+load("//tests/bzlmod/go_deps:module_override.bzl", MODULE_OVERRIDE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:override_bazel_module.bzl", OVERRIDE_BAZEL_MODULE_TEST = "TEST")
+load("//tests/bzlmod/go_deps:replace_dir_work.bzl", REPLACE_DIR_WORK_TEST = "TEST")
+
+def _run_go_deps_instance(env, expect, case, instance_name, isolated, isolate_module = None):
+    if instance_name not in case.want:
+        if isolated:
+            fail("test case {}: missing want for isolated instance {}".format(case.name, instance_name))
+
+    want = case.want[instance_name]
+    executions = case.executions.get(instance_name, {})
+    module_ctx = _mock_module_ctx(case, executions, isolated, isolate_module)
+    metadata = go_deps_impl(module_ctx)
+    case_expect = expect.where(test_case = case.name, instance = instance_name)
+
+    if want.fail:
+        asserts.equals(env, None, metadata)
+        _assert_messages_contain_substrings(
+            case_expect,
+            module_ctx._state.failed_messages,
+            want.fail,
+            "failed_messages",
+        )
+    else:
+        if module_ctx._state.failed_messages:
+            fail("test case {} ({}): unexpected fail messages: {}".format(
+                case.name,
+                instance_name,
+                module_ctx._state.failed_messages,
+            ))
+        if metadata == None:
+            fail("test case {} ({}): go_deps_impl did not return extension metadata".format(case.name, instance_name))
+
+    # Every printed message must be expected by the test case so that
+    # spurious warnings don't go unnoticed.
+    _assert_messages_contain_substrings(
+        case_expect,
+        module_ctx._state.printed_messages,
+        want.print,
+        "printed_messages",
+    )
+
+    if metadata == None:
+        return
+
+    case_expect.that_value(
+        metadata.reproducible,
+        factory = subjects.bool,
+        expr = "reproducible",
+    ).equals(True)
+    case_expect.that_collection(
+        metadata.root_module_direct_deps,
+        expr = "root_module_direct_deps",
+    ).contains_exactly(want.root_module_direct_deps)
+    case_expect.that_collection(
+        metadata.root_module_direct_dev_deps,
+        expr = "root_module_direct_dev_deps",
+    ).contains_exactly(want.root_module_direct_dev_deps)
+    case_expect.that_collection(
+        module_ctx._state.repos.keys(),
+        expr = "declared repos",
+    ).contains_at_least([repo.name for repo in want.repos])
+
+    if want.facts != None:
+        case_expect.that_value(
+            metadata.facts,
+            factory = subjects.dict,
+            expr = "facts",
+        ).contains_exactly(want.facts)
+
+    for want_repo in want.repos:
+        if want_repo.name not in module_ctx._state.repos:
+            continue
+        case_expect.that_value(
+            _struct_to_dict(module_ctx._state.repos[want_repo.name]),
+            factory = subjects.dict,
+            expr = "repo({})".format(want_repo.name),
+        ).contains_at_least(_struct_to_dict(want_repo))

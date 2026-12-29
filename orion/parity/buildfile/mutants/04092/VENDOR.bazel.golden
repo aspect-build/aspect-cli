@@ -1,0 +1,7 @@
+# TODO: x
+bazel_dep(
+    name = "rules_cc",  # c42
+    # #
+    version =  # note
+        "0.2.27",  # #
+)

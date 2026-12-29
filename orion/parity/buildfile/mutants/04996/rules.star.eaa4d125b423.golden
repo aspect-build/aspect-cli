@@ -1,0 +1,20 @@
+type R = struct[{
+    "name": str,
+    "data": Sequence[int] | None,
+}, ...]
+ts_project(
+    name =
+        """subtarget'""",
+    srcs = [
+        # c65
+
+        # keep sorted
+        r"index.ts",  #
+        """r2.ts""",
+        ":nested/star-ig.ts\"",
+        "//runner/pkg/git/tests/ignore_config_files/subtarget:generated.ts",
+    ],  # #
+    deps = [
+        "//:ignore_conf\xe0ig_files",
+    ],
+)

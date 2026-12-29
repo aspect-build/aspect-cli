@@ -1,0 +1,13 @@
+package(
+    default_visibility =  # #
+        [
+            "//visibility:public",
+            # note
+            # #
+        ] + glob(
+            # keep
+            ["*.h"] + ["*.h"],  # keep
+        ),
+)  #
+
+U = SOME[1:2] + SOME[::2] + SOME[-1:]

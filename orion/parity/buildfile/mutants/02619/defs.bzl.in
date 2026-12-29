@@ -1,0 +1,6 @@
+﻿
+mark_target(name = "inherited-mark")
+# TODO: x
+load("@is-local-test//:rules.bzl", "mark_target")
+
+  # TODO: x

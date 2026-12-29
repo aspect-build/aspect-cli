@@ -1,0 +1,16 @@
+bazel_dep(
+    name =
+        "rules_cc",
+    version =
+        "0.\x31.0",
+)
+a = 1
+b = 2
+bazel_dep(
+    name = "googletest",
+    version = "1.16.0",
+)  # #
+bazel_dep(
+    name = r"abseil-cpp",
+    version = "20\314250127.1",
+)

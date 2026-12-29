@@ -1,0 +1,23 @@
+ts_my_project(
+    name = "empty",  # note
+
+
+
+    srcs = ["a.ts"]  # c65
+ + glob(select  # #
+({ ":opt": ["*.txt"], "//conditions:default": ["*.txt"]})  # TODO: x
+),
+)
+
+ts_my_project(
+    name = "empty_tests",
+    testonly = True,
+    srcs = select({    # note
+        ":opt": ["a.spec.ts"],
+        "//conditions:default": ["a.spec.ts"]}),
+)
+x = (
+    # leading
+    1 +
+    2  # two
+)

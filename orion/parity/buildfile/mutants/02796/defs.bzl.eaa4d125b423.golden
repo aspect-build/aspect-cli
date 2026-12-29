@@ -1,0 +1,20 @@
+load(
+    # c5
+    "@io_bazel_rules_go//go:def.bzl",  # note
+    "go_library",
+)
+
+y: int
+z: typing.Mapping[str, typing.Sequence[
+    #
+    int
+]] = {}
+go_library(
+    name = "foo",  # c170
+    srcs = [":a.go"],
+    importpath =  # TODO: x
+        "example.com/foo",
+    visibility = ["//visibility:public"],
+    deps =
+        ["//vendor/golang.org/x/bar:bar"],
+)

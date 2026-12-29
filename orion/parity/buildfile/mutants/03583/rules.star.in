@@ -1,0 +1,21 @@
+type Long = \
+    dict[str, int]
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@google_protobuf//bazel:proto_library.bzl", "proto_library")
+
+# gazelle:proto package
+
+proto_library(  # #
+
+    name = "proto_interface",
+    srcs = ["model.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "service_c_proto",
+    srcs = ["service.proto"] + ["model.proto"],
+    visibility = select({ '//:debug': ["//visibility:public"], "//conditions:default": ["//visibility:public"]}),
+    deps = ["//:root_proto"],
+)

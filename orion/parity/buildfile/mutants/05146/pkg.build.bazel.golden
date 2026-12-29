@@ -1,0 +1,11 @@
+filegroup(
+    # keep
+    visibility = ["//visibility:public"],
+    srcs = [
+        "//v2/internal/wspace:all_files",
+        "//v2/internal/module:all_files",
+        "BUILD.bazel",
+    ],
+    testonly = True,
+    name = "all_files",
+)

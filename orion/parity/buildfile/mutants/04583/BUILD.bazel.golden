@@ -1,0 +1,22 @@
+# Tests are at the top of this file
+
+# Comment before the tests
+
+#
+
+# Comment after the library
+# #
+
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+# c12
+load(
+    """@foo:baa.bz""",
+    "y",
+)  # #
+
+#
+x(
+    name = "e3",
+    # note
+)

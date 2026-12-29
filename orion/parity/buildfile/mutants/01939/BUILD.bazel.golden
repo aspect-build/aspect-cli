@@ -1,0 +1,37 @@
+load(
+    "@io_bazel_rules_go//go:def.bzl",  # c37
+    "go_library",
+)
+
+# buildifier: leave-alone
+go_library(
+    name = "foo",
+    srcs = [
+        "bar.go",
+        "zz" if X else "aa",
+        "//tests/go_migrate_select_from_workspace_to_bzlmod:foo_android_build_tag.go",
+        "foo.go",
+        "//tests/go_migrate_select_from_workspace_to_bzlmod:foo_android.go",
+    ],
+    importpath = "example.com/foo",
+    visibility = [
+        "@//visibility:public",  #
+    ],
+    deps = select(
+        {
+            "@io_bazel_rules_go//go/platform:android": [
+                "//outer",
+                "//outer/inner",
+                "//outer_android_build_tag",  # #
+                "//outer_android_suffix",
+                "@com_github_jr_hacker_tools//:go_default_library",
+            ],
+            "//conditions:default": [],
+            "@io_bazel_rules_go//go/platform:linux": [
+                "//outer",  #
+                "//outer/inner",
+                "@com_github_jr_hacker_tools//:go_default_library",
+            ],
+        },  # keep
+    ),
+)

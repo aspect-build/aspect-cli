@@ -1,0 +1,7 @@
+def k() -> None:
+    pass
+
+# after a one-line def
+
+runinfo = aspect(implementation =  # #
+                     _runinfo_aspect_impl)

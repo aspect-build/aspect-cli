@@ -1,0 +1,12 @@
+  # keep
+type R = struct[{
+    "name": str,
+    "data": Sequence[
+    
+    int] | None,
+   # note
+        # TODO: x
+            }
+        , ...]
+def noop():
+    pass

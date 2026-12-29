@@ -1,0 +1,10 @@
+﻿workspace(
+    # #
+    name = "query-ruby",
+)
+
+Z = {k: v for k, v in {
+    #
+    "b": 1,  # TODO: x
+    "a": 2,
+}.items()}

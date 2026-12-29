@@ -1,0 +1,19 @@
+use_repo(go_sdk, "go_sdk")
+
+Z = {
+    k: v
+    for
+        k,
+        # c3
+        v,
+     in {
+        "b": 1,
+        "a": 2,
+    }.items()
+}
+# #
+# note
+# keep
+
+# The ABI 15 runtime patch every consumer must apply in its root module.
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")

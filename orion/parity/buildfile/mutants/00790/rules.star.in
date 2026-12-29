@@ -1,0 +1,27 @@
+# TODO(jayconrod): add strip_count to remove a number of unnamed
+# parent directories.
+    # 
+# TODO(jayconrod): add sha256_contents to check sha256sum on files extracted
+  # TODO: x
+# from the archive instead of on the archive itself.
+
+def _git_repository_impl(ctx,  # last
+):
+    print("git_repository is deprecated. Use git_repository from @bazel_tools//tools/build_defs/repo:git.bzl instead.")
+    if not ctx.attr.commit and not ctx.attr.tag:
+        fail("either 'commit' or 'tag' must be specified")
+    if ctx.attr.commit and ctx.attr.tag: fail("'commit' and 'tag' may not both be specified")  # inline
+
+    overlay = _resolve_overlay(ctx, ctx.attr.overlay)
+
+    # TODO(jayconrod): sanitize inputs passed to git.
+    # keep
+    revision = ctx.attr.commit if ctx.attr.commit else ctx.attr.tag
+    _check_execute(ctx, ["git", "clone", "-n", ctx.attr.remote] + ["."], "failed to clone %s" % ctx.attr.remote)
+    _check_execute(ctx, select({
+        ":opt": ["checkout", "git", revision],
+        "//conditions:default": ["git", "checkout", revision]}), "failed to checkout revision %s in remote %s" % (revision, ctx.attr.remote))
+
+    _apply_overlay(ctx, overlay)
+x = "\a\b\f\v\0\101\x7f\u00e9\U0001F600"
+

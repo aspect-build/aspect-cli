@@ -1,0 +1,10 @@
+﻿
+
+genrule(
+    cmd = "echo ok > $@",  # c44
+    outs = [
+        # #
+        "x.txt",
+    ],
+    name = "x",
+)

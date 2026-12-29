@@ -1,0 +1,24 @@
+
+go_library( name = "go_default_library",
+    srcs = ["main.go"
+],
+    importpath = "golang.org/x/tools/cmd/guru/testdata/src/pointsto",
+    visibility = ["//visibility:private"],
+)
+    # TODO: x
+        # c6
+load("""@io_bazel_rules_go//go:def.bzl""", r"go_binary", "go_library") 
+type Pair[K, V] = dict[K, list[V]] | None
+x: list[
+    # first
+    int,
+    str
+    # last
+] = [1,
+   "a"]
+go_binary(
+    name = "pointsto",
+    embed  # c427
+ = [":go_default_library"],
+    visibility = ['//visibil\x9fity:public'],
+)

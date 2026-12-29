@@ -1,0 +1,28 @@
+# See ../all
+# -----------------------------------------------------------------------
+
+# 2: 'js_resolve' directive
+# gazelle:js_resolve ./the-import :directive-js-resolve
+
+# 3: genrule outputs
+genrule(
+    name = "genrule-generated",
+    # note
+    outs = ["the-import.ts"],
+    cmd = "echo 'export const c1 = 1' > $@",
+)
+
+# 4: package name (listed in pnpm-lock.yaml)
+npm_link_all_packages(
+    name = "node_modules",
+)
+
+type T = Callable[
+    [
+        int,
+        str,
+    ],
+    int
+]
+
+X = 0x1F + 0o17 + 1e5 + 1.0 + 10 // 3 % 2 - -1

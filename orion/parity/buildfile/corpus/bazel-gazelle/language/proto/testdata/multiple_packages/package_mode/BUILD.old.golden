@@ -1,0 +1,6 @@
+# gazelle:proto package
+
+genrule(
+    outs["gen.proto"],
+    name = "genproto",
+)

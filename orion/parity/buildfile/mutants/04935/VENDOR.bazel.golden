@@ -1,0 +1,7 @@
+cc_library(
+    hdrs = glob([
+        # TODO: x
+        "*.h",
+    ]),
+    name = "library_with_build",
+)

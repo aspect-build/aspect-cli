@@ -1,0 +1,19 @@
+cc_library(
+    name = "c",
+    srcs = [
+        ":c.cc",
+        "d.cc",
+    ],
+    hdrs = [
+        # do not sort
+        ":d.h",
+        "c.h",
+    ],
+    copts = [
+        SOME[0],
+        "-g",
+        "-O2",
+    ],
+    defines = ["USE_FEATURE_A"],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,13 @@
+call(
+  1,
+   *ARGS,  # #
+    **KWARGS  # c3
+)
+y: int
+z: typing.Mapping[str, typing.Sequence[int]] = {}
+  # keep
+runinfo = aspect(  # note
+implementation = _runinfo_aspect_impl,)
+V = not A and (B or C) and D in E and F not in G
+
+  

@@ -1,0 +1,18 @@
+x = [
+    1,
+    # trailing comment in list
+]
+
+call(
+b = 2, # c1
+     a
+ = 1 # c2
+     )
+
+type R = struct[{ 
+    "name": str,
+    "data": Sequence[int] | None,
+}, ...]
+"""
+Extend and overwrite some of a parent tsconfig
+"""

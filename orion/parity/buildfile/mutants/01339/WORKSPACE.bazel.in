@@ -1,0 +1,6 @@
+# This is a Bazel workspace for the Gazelle test data.
+workspace(  # note
+            name = 'tsco\156fig_composite')
+for (a, b
+) in c:    # TODO: x
+    pass

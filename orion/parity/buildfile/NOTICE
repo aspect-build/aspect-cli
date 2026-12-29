@@ -1,0 +1,59 @@
+The formatter parity corpus. Every golden is the output of buildtools'
+build.Format, produced by ../reference/buildfmt through the scripts here (see
+sets.py for the set layout and manifest.tsv format); each set's manifest.tsv
+records the result of each case at each synced buildtools commit.
+
+buildtools/testdata/
+  build/testdata of https://github.com/bazelbuild/buildtools at commit
+  2eb4fccefb52eeea5cbae46bd145afc0dc625ad5, unmodified, with buildtools' own
+  goldens. Copyright Google LLC, Apache License 2.0 (buildtools/LICENSE).
+
+buildtools/testdata-eaa4d125b423/
+  The same at commit eaa4d125b4237660202c4c4624863e0de67a4d44, unmodified.
+
+buildtools/testdata-82285db8e1af/
+  The same at commit 82285db8e1af42013d863701e44735b1e07bdefe (v10.2.0, now
+  https://github.com/bazel-contrib/buildtools), unmodified.
+
+corpus/
+  Real Starlark files, each stored as <path>.in, with <path>.golden when
+  build.Format changes it. import.py imports the full set from the sources
+  below: files selected by name (BUILD, BUILD.bazel, *.BUILD, BUILD.in,
+  BUILD.out, BUILD.old, BUILD.want, BUILD.bazel.in, BUILD.bazel.out,
+  WORKSPACE, WORKSPACE.bazel, WORKSPACE.bzlmod, MODULE.bazel,
+  *.MODULE.bazel, *.bzl), skipping vendor/, node_modules/ and bazel-*
+  directories, symlinks, files over 64 KiB and files that are not UTF-8,
+  keeping the first by path of files with identical contents and the same
+  file type, and leaving out files neither buildtools commit parses.
+  minimise.py keeps the subset committed here.
+
+  corpus/aspect-cli/      https://github.com/aspect-build/aspect-cli
+                          commit 57717cc60e94149bf2321d3aebabdce15eaaf689
+                          Apache License 2.0
+  corpus/bazel-gazelle/   https://github.com/bazel-contrib/bazel-gazelle
+                          commit ca3f645f6e96ca8718312ab53a53d9d3bf64167e
+                          Apache License 2.0
+  corpus/gazelle_cc/      https://github.com/EngFlow/gazelle_cc
+                          commit c6f3dcaf1ee445ac9d426d2ff066214896fc9db6
+                          Apache License 2.0
+  corpus/aspect-gazelle/  https://github.com/aspect-build/aspect-gazelle
+                          commit 9b634526bc1076887006336ed4f27a422d9f1687
+                          (common/, language/, runner/, treesitter/)
+                          Apache License 2.0
+
+mutants/
+  Excerpts of the corpus files above, mutated by mutate.py (seeded, so the
+  full set regenerates byte for byte) and settled at both buildtools
+  commits; same sources and licenses. minimise.py keeps the subset committed
+  here.
+
+regressions/
+  Minimised reproductions of fixed port bugs, written for this repository and
+  settled with settle.py.
+
+full.sh regenerates the full corpus and mutant sets and runs the parity test on
+them; minimise.py (full.sh --minimise) reselects the committed subsets.
+
+passing.txt
+  The ratchet: cases that pass and must keep passing (see
+  crates/bazel-starlark/tests/corpus.rs).

@@ -1,0 +1,7 @@
+go_deps.gazelle_default_attributes(
+    build_file_generation = "o\x6e",  # c71
+    directives = [
+        "gazelle:proto disable",  # c123
+    # #
+    ],  # keep
+)
