@@ -3532,6 +3532,59 @@ lang = generate.language(
     );
 }
 
+/// `ctx.targets.remove(name)` of a `filegroup` or `alias`, which no
+/// language declares and `map_kind` maps a declared kind to, deletes it
+/// only where the directory's merge maps a rule of the declared kind, as for
+/// any other `map_kind` target: aspect-gazelle's merge knew the generic kind
+/// only from that mapping, so elsewhere it kept the rule.
+#[test]
+fn remove_keeps_a_generic_kind_a_declared_kind_maps_to_where_the_merge_maps_none() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let to_filegroup = "# gazelle:map_kind lint_test filegroup //tools:lint.bzl\n\n\
+                        filegroup(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n";
+    let to_alias = "# gazelle:map_kind lint_test alias //tools:lint.bzl\n\n\
+                    alias(\n    name = \"stale\",\n    actual = \":a\",\n)\n";
+    let other = "lint_test(\n    name = \"other\",\n    srcs = [\"b.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("to_filegroup/BUILD.bazel", to_filegroup),
+            ("to_alias/BUILD.bazel", to_alias),
+            (
+                "mapped/BUILD.bazel",
+                &format!("load(\"@lint//:defs.bzl\", \"lint_test\")\n\n{to_filegroup}\n{other}"),
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(read_in(&root, "to_filegroup/BUILD.bazel"), to_filegroup);
+    assert_eq!(read_in(&root, "to_alias/BUILD.bazel"), to_alias);
+    assert_eq!(
+        read_in(&root, "mapped/BUILD.bazel"),
+        "load(\"//tools:lint.bzl\", \"filegroup\")\n\n\
+         # gazelle:map_kind lint_test filegroup //tools:lint.bzl\n\n\
+         filegroup(\n    name = \"other\",\n    srcs = [\"b.txt\"],\n)\n"
+    );
+}
+
 /// A `None` value in a dict attribute value leaves its entry out of the
 /// written dict, where aspect-gazelle panicked (`type not supported: <nil>`).
 #[test]

@@ -1,0 +1,13 @@
+load("@acme_lint//:defs.bzl", "lint_test")
+
+# gazelle:map_kind lint_test filegroup //tools:lint.bzl
+
+filegroup(
+    name = "stale",
+    srcs = ["a.txt"],
+)
+
+lint_test(
+    name = "other",
+    srcs = ["b.txt"],
+)

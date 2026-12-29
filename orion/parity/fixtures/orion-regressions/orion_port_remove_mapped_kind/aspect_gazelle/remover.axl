@@ -8,7 +8,7 @@ aspect.gazelle_rule_kind("lint_test", {
 
 def declare(ctx):
     d = ctx.rel
-    if d in ["generated", "existing", "alone", "chained", "replaced"]:
+    if d in ["generated", "existing", "alone", "chained", "replaced", "to_filegroup", "to_filegroup_mapped", "to_alias", "intermediate"]:
         ctx.targets.remove("stale")
     elif d == "by_kind":
         ctx.targets.remove("stale", "lint_test")

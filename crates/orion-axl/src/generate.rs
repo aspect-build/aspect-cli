@@ -347,8 +347,8 @@ pub struct Empty {
     /// `orion_core::kind_change`).
     pub change_kind: bool,
     /// Whether the core drops the mark when no language of the run declares
-    /// `kind` and the directory's `map_kind` maps no declared kind to it, as
-    /// for `ctx.targets.remove`: aspect-gazelle's merge knew only the kinds
+    /// `kind` and the directory's merge maps no rule to it, as for
+    /// `ctx.targets.remove`: aspect-gazelle's merge knew only the kinds
     /// its languages declared and those it mapped a rule to, so it never
     /// deleted a rule of another kind, not even of a Gazelle generic kind
     /// (`alias`, `filegroup`), which the core knows without a declaration.
@@ -1322,7 +1322,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// that name empty (see `empty`) as a rule of `kind`, or of its own kind
     /// when `kind` is None. Nothing happens when the directory has no BUILD
     /// file, the file no rule of that name, or no language of the run
-    /// declares the kind nor one the directory's `map_kind` maps to it:
+    /// declares the kind and the directory's merge maps no rule to it:
     /// aspect-gazelle's merge knew no other kind, so it never deleted such
     /// a rule, an `alias` or `filegroup` included (see
     /// [`Empty::declared_only`]). The merge then empties the rule and

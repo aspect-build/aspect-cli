@@ -3923,16 +3923,15 @@ fn generate_langs(
     };
     // The kinds Gazelle's merge can know: those the languages declare, and
     // each kind the `map_kind` chain of one leads to, known where the merge
-    // maps a rule to it.
+    // maps a rule to it, which `generate_dir` checks once it has mapped.
     let declared = |kind: &str| {
         langs.builtins.contains_key(kind)
             || c.kind_map.iter().any(|(key, m)| {
                 langs.builtins.contains_key(&m.from_kind)
-                    && (m.kind_name == kind
-                        || map_kind_steps(&c.kind_map, key)
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|s| s.kind_name == kind))
+                    && map_kind_steps(&c.kind_map, key)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|s| s.kind_name == kind)
             })
     };
     let mut out = LangsOut::default();
@@ -4036,6 +4035,7 @@ fn generate_langs(
                     r.private.kind = langs.kind_of(li, &e.kind);
                     r.private.change_kind = e.change_kind;
                     r.private.map_kind_key = e.map_kind_key;
+                    r.private.declared_only = e.declared_only;
                     out.empty.push(r);
                 }
                 out.provided.extend(
@@ -4296,6 +4296,15 @@ fn generate_dir(
                 r.set_kind(&repl.kind_name);
             }
         }
+        // A `ctx.targets.remove` mark of a kind no language declares holds
+        // only where a rule was mapped to the kind, as aspect-gazelle's merge
+        // knew no other: the core's generic `filegroup` and `alias` would
+        // delete one elsewhere.
+        empty.retain(|r| {
+            !r.private.declared_only
+                || langs.builtins.contains_key(r.kind())
+                || mapped_kind_info.contains_key(r.kind())
+        });
     }
     // The meta-resolver reads a mapped kind as the first mapping to it: the
     // directory's plain ones, then those applied here, then those of keys

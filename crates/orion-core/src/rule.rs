@@ -109,6 +109,10 @@ pub struct Private {
     /// an existing rule whose kind the kind-change step changed to such a
     /// rule's.
     pub map_kind_key: Option<String>,
+    /// Whether the rule is a `ctx.targets.remove` mark, which the merge
+    /// keeps only where it knows the mark's kind from a declaration or from
+    /// a rule it maps to the kind (see `orion_axl::generate::Empty`).
+    pub declared_only: bool,
     /// What the rule provides to the index.
     pub provides: Arc<[Symbol]>,
     /// For each file a symbol of `provides` names, the attributes the
