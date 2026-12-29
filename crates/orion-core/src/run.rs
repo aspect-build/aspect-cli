@@ -3912,7 +3912,8 @@ fn generate_langs(
 ) -> LangsOut {
     let c = &v.config;
     let langs = &run.langs;
-    let view = file.map(|f| build_file_view(f, &run.root, &langs.kinds, &KindState::of(c)));
+    let state = KindState::of(c);
+    let view = file.map(|f| build_file_view(f, &run.root, &langs.kinds, &state));
     let existing = Arc::new(file.map(|f| f.rules.clone()).unwrap_or_default());
     let files = Files {
         regular: v.regular_files.clone(),
@@ -4009,7 +4010,7 @@ fn generate_langs(
                     r.private.provides = t.provides.into();
                     r.private.file_attrs = provides::file_attrs(&r, &v.rel).into();
                     r.private.data = t.private.into();
-                    events.extend(name_clash(langs, li, &KindState::of(c), file, &v.rel, &r));
+                    events.extend(name_clash(langs, li, &state, file, &v.rel, &r));
                     out.rules.push(r);
                 }
                 for e in o.empty {
@@ -4326,10 +4327,13 @@ fn name_clash(
         return None;
     }
     let name = r.name();
+    if name.is_empty() {
+        return None;
+    }
     let existing = file?.rules.iter().find(|e| e.name() == name)?;
     let kind = state.rule_merged_as(r);
     let target = state.merge_target(existing.kind());
-    if name.is_empty() || target == kind {
+    if target == kind {
         return None;
     }
     let declared = langs
