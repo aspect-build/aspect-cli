@@ -413,9 +413,9 @@ def _test_a_session_watches_and_names_every_local_repository(ctx):
     started[ws + "/ignored"].queue.append(_batch("z.txt"))
     started[tmp + "/vendor"].queue.append(_batch("VENDOR.bazel", "v2+/BUILD"))
     started[tmp + "/parent"].queue.append(struct(events = [], rescan = True))
-    _eq("a workspace change is pending", session.idle(), False)
+    _eq("a workspace change is pending", session.pending(), True)
     got = session.try_pop()
-    _eq("none once popped", session.idle(), True)
+    _eq("none once popped", session.pending(), False)
     _eq("workspace events", [event.path for event in got.events], ["nested/n.txt"])
     _eq("changes", sorted([change.path for change in got.external_changes]), sorted([
         "external/in_workspace+/n.txt",
