@@ -487,6 +487,8 @@ dependencies = [
  "derive_more 2.0.1",
  "dupe",
  "libc",
+ "serde",
+ "serde_json",
  "starlark",
 ]
 
