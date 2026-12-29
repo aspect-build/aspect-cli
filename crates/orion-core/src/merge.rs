@@ -255,7 +255,7 @@ fn are_scalars_and_equal(x: &Expr, y: &Expr) -> bool {
 /// What the merge does with an existing attribute, whatever the generated
 /// value: Gazelle's `mergeAttrValues` decides it from the assignment's
 /// comments, then the value's comments, then the value's shape.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Verdict<'a> {
     /// The assignment is marked `# keep`: the value stays.
     KeptAttr,
@@ -265,8 +265,8 @@ enum Verdict<'a> {
     /// resolution comes back with the merge after it, the mark gone.
     MarkedValue,
     /// A value of a shape the merge cannot merge with a generated list or
-    /// select, which stays.
-    Unmergeable,
+    /// select, which stays, and why ([`shape`]).
+    Unmergeable(Unmergeable),
     /// A value holding a `glob()` the generator owns, or may own in a
     /// migration run ([`GlobMode`]).
     Glob(GlobParts<'a>),
@@ -293,7 +293,7 @@ fn verdict(dst: &AssignExpr, selects: SelectMerge, globs: GlobMode) -> Verdict<'
     } else if let Some(p) = glob_parts(&dst.rhs).filter(|_| globs != GlobMode::User) {
         Verdict::Glob(p)
     } else {
-        shape(&dst.rhs, selects).map_or(Verdict::Unmergeable, Verdict::Mergeable)
+        shape(&dst.rhs, selects).map_or_else(Verdict::Unmergeable, Verdict::Mergeable)
     }
 }
 
@@ -541,7 +541,7 @@ pub fn ownership(rule: &Rule, key: &str, info: &KindInfo, globs: GlobMode) -> Op
         } else {
             match verdict(assign, selects, globs.answered()) {
                 Verdict::KeptAttr => State::Kept(KeptBy::Attr),
-                Verdict::Unmergeable => State::Kept(KeptBy::Value),
+                Verdict::Unmergeable(_) => State::Kept(KeptBy::Value),
                 Verdict::Mergeable(_) | Verdict::Glob(_) if !kept_entries.is_empty() => {
                     State::Partial
                 }
@@ -608,9 +608,9 @@ fn merge_attr_values(
         }
         _ if src.is_none() && is_scalar(&dst.rhs) => return Ok(None),
         _ if src.is_some_and(is_scalar) => return Ok(src.cloned()),
-        Verdict::Unmergeable => {
+        Verdict::Unmergeable(why) => {
             return match selects {
-                SelectMerge::Platforms => Err(shape(&dst.rhs, selects).err().unwrap_or_default()),
+                SelectMerge::Platforms => Err(why),
                 SelectMerge::Any => Ok(Some(dst.rhs.clone())),
             };
         }
