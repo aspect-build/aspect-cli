@@ -2287,8 +2287,9 @@ expression inside parentheses) and `.keep`
     the file spells it when `kind` is `None`; without a BUILD file or such a rule it
     does nothing. The mark takes one `map_kind` step, as Gazelle maps an empty rule,
     and matches the file's rule of the name only when that rule's kind, its whole
-    chain applied, is the mark's: a rule of another kind stays, and so does a rule
-    of a kind the chain maps past the mark's. The merge then uses the kind info
+    chain applied, or the kind its `alias_kind` wrapper wraps, is the mark's: a rule
+    of another kind stays, and so does a rule of a kind the chain maps past the
+    mark's. The merge then uses the kind info
     aspect-gazelle's merge used: that of the kind the directory last mapped to the
     mark's kind, by a generated, existing or marked rule, when it mapped one there,
     else that of the mark's kind, and none for a kind no language declares,
@@ -2296,7 +2297,7 @@ expression inside parentheses) and `.keep`
     info's `mergeable` attributes, and after resolution its `resolve` ones, and
     deletes the rule unless it is marked `# keep` or keeps one of the info's
     `non_empty` attributes. Without info nothing is cleared, and without info or
-    with info that sets no `non_empty` the rule stays, but for a `filegroup`
+    with info that leaves `non_empty` unset the rule stays, but for a `filegroup`
     without `srcs` or an `alias` without `actual`, which goes, as Gazelle's
     `IsEmpty` falls back to its generic kinds by the rule's kind, `map_kind`
     applied. Whether a rule of an `alias_kind` wrapper is left empty is decided by

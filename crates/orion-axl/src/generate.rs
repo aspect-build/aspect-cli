@@ -1291,12 +1291,15 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// emitted: the existing rule is then emptied first and the emitted one
     /// merges into what is left, as Gazelle merges. Marking a rule twice is
     /// marking it once. `map_kind_key` renames the rule as for `add`, so it
-    /// matches the rules `add` emits with the key. With `change_kind`, an existing rule
-    /// of the same name that merges as another kind takes `kind` (and the
-    /// key) first, through the kind-change step, so the merge can empty it.
-    /// A rule marked with `change_kind`, or with a key a directive maps,
-    /// follows its whole `map_kind` chain, as `add`'s rules do; any other
-    /// takes one step, as in Gazelle.
+    /// matches the rules `add` emits with the key. With `change_kind`, an
+    /// existing rule of the same name that merges as another kind takes
+    /// `kind` (and the key) first, through the kind-change step, so the
+    /// merge can empty it. A rule marked with `change_kind`, or with a key a
+    /// directive maps, follows its whole `map_kind` chain, as `add`'s rules
+    /// do; any other takes one step, as in Gazelle. A mark of an
+    /// `alias_kind` wrapper's kind decides whether the rule of that kind it
+    /// empties is left empty by the info of the kind the wrapper wraps, as
+    /// Gazelle's merge does.
     fn empty<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] kind: &str,
@@ -1323,21 +1326,21 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// directory has no BUILD file or the file no rule of that name.
     ///
     /// The mark takes one `map_kind` step and matches the file's rule of the
-    /// name when that rule's kind, its whole chain applied, is the mark's.
-    /// It merges with the kind info aspect-gazelle's merge used, whose kind
-    /// table held only the kinds its languages declared (see
-    /// [`Empty::declared_only`]): that of the kind the directory last mapped
-    /// to the mark's kind, by a generated, existing or marked rule, when it
-    /// mapped one there, else that of the mark's kind; none for a kind no
-    /// language declares. The rule then goes unless `# keep` keeps it or,
-    /// once the merge has cleared the info's `mergeable` attributes, and
-    /// after resolution its `resolve` ones, it keeps one of the info's
-    /// `non_empty` attributes. Without info nothing is cleared. Without
-    /// info, or with info that sets no `non_empty`, the rule stays, but for
-    /// a `filegroup` without `srcs` or an `alias` without `actual`, which
-    /// goes, as for Gazelle's generic kinds. Whether a rule of an
-    /// `alias_kind` wrapper is left empty is decided by the info of the kind
-    /// it wraps, as Gazelle's merge decides it.
+    /// name when that rule's kind, its whole chain applied, or the kind its
+    /// `alias_kind` wrapper wraps, is the mark's. It merges with the kind
+    /// info aspect-gazelle's merge used, whose kind table held only the kinds
+    /// its languages declared (see [`Empty::declared_only`]): that of the
+    /// kind the directory last mapped to the mark's kind, by a generated,
+    /// existing or marked rule, when it mapped one there, else that of the
+    /// mark's kind; none for a kind no language declares. The rule then goes
+    /// unless `# keep` keeps it or, once the merge has cleared the info's
+    /// `mergeable` attributes, and after resolution its `resolve` ones, it
+    /// keeps one of the info's `non_empty` attributes. Without info nothing
+    /// is cleared. Without info, or with info that leaves `non_empty` unset,
+    /// the rule stays, but for a `filegroup` without `srcs` or an `alias`
+    /// without `actual`, which goes, as for Gazelle's generic kinds. Whether
+    /// a rule of an `alias_kind` wrapper is left empty is decided by the info
+    /// of the kind it wraps, as Gazelle's merge decides it.
     fn remove<'v>(
         this: Value<'v>,
         name: &str,
