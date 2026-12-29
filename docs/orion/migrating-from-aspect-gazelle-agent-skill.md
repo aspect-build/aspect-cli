@@ -282,7 +282,8 @@ file, the construct and the command output when:
   not let you write out, stops on the rule's `ENABLE_LANGUAGES` or on its
   generator's default languages as step 4 says, or
   does not set `auto_use_generate_languages` on a dependency, as step 4 says;
-- a diff hunk that is not formatting survives a recheck;
+- a diff hunk that is neither formatting nor a renamed `maybe` first argument (Verify,
+  item 2) survives a recheck;
 - `aspect generate` reports `needs generate language API` or any error the table above
   does not name;
 - making a check pass would need a hand edit of a generated BUILD file, or of the
