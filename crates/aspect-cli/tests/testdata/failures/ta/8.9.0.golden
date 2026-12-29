@@ -25,7 +25,7 @@ exit 1
   │ Error in fail: script_test refuses refuses
 ○ //ta:nodata  blocked by //ta/none:x
 --- Report
-target_failures: {"cause":"analysis","label":"//ta/none:x","patterns":[],"location":"ta/BUILD.bazel:4:12","message":"no such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - ta/none","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//ta:refuses","patterns":[],"location":"ta/BUILD.bazel:3:12","message":"in script_test rule //ta:refuses: \nTraceback (most recent call last):\n\tFile \"ta/defs.bzl\", line 3, column 13, in _script_test\n\t\tfail(\"script_test refuses \" + ctx.label.name)\nError in fail: script_test refuses refuses","root_causes":["//ta:refuses"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//ta/none:x","patterns":[],"location":"ta/BUILD.bazel:4:12","message":"no such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - ta/none","root_causes":[],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"//ta:refuses","patterns":[],"location":"ta/BUILD.bazel:3:12","message":"in script_test rule //ta:refuses: \nTraceback (most recent call last):\n\tFile \"ta/defs.bzl\", line 3, column 13, in _script_test\n\t\tfail(\"script_test refuses \" + ctx.label.name)\nError in fail: script_test refuses refuses","root_causes":["//ta:refuses"],"failure_code":"","cycle_reported_under":""}
 blocked_targets: {"label":"//ta:nodata","blocked_by":["//ta/none:x"]}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"","message":"","last_lines":[]}

@@ -14,7 +14,7 @@ ERROR: nk2/BUILD.bazel:1:8: Executing genrule //nk2:m1 failed: 1 input file(s) d
 ! nk2/BUILD.bazel:1:8: Executing genrule //nk2:m1 failed: missing input file '//nk2:gone1.txt'
 ! nk2/BUILD.bazel:1:8: Executing genrule //nk2:m1 failed: 1 input file(s) do not exist
 --- Report
-target_failures: {"cause":"missing_input","label":"//nk2:m2","patterns":[],"location":"nk2/BUILD.bazel:2:8","message":"missing input file '//nk2:gone2.txt'","root_causes":["//nk2:gone2.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"//nk2:m2","patterns":[],"location":"nk2/BUILD.bazel:2:8","message":"missing input file '//nk2:gone2.txt'","root_causes":["//nk2:gone2.txt"],"failure_code":"SOURCE_INPUT_MISSING","cycle_reported_under":""}
 other_errors: "nk2/BUILD.bazel:1:8: Executing genrule //nk2:m1 failed: missing input file '//nk2:gone1.txt'"
 other_errors: "nk2/BUILD.bazel:1:8: Executing genrule //nk2:m1 failed: 1 input file(s) do not exist"
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '//nk2:gone2.txt'","last_lines":[]}

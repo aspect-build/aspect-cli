@@ -7,5 +7,5 @@ exit 1
 ✗ //pf2:x  analysis · pf2/BUILD.bazel:1:8
   │ Target //pf2:x was referenced as a platform, but does not provide PlatformInfo
 --- Report
-target_failures: {"cause":"analysis","label":"//pf2:x","patterns":[],"location":"pf2/BUILD.bazel:1:8","message":"Target //pf2:x was referenced as a platform, but does not provide PlatformInfo","root_causes":["//pf2:x"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//pf2:x","patterns":[],"location":"pf2/BUILD.bazel:1:8","message":"Target //pf2:x was referenced as a platform, but does not provide PlatformInfo","root_causes":["//pf2:x"],"failure_code":"","cycle_reported_under":""}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NOT_ALL_TARGETS_ANALYZED","message":"command succeeded, but not all targets were analyzed","last_lines":[]}

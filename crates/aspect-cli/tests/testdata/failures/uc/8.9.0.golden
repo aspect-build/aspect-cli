@@ -30,9 +30,9 @@ ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ○ //p1:b  blocked by //le:y
 ! le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 --- Report
-target_failures: {"cause":"analysis","label":"//mt:gone","patterns":[],"location":"","message":"no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//le:y","patterns":[],"location":"p1/BUILD.bazel:2:8","message":"no such target '//le:y': target 'y' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
-target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"","message":"no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//mt:gone","patterns":[],"location":"","message":"no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel","root_causes":[],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"//le:y","patterns":[],"location":"p1/BUILD.bazel:2:8","message":"no such target '//le:y': target 'y' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":"","cycle_reported_under":""}
+target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"","message":"no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":"","cycle_reported_under":""}
 blocked_targets: {"label":"//p2:d","blocked_by":["//le:x"]}
 blocked_targets: {"label":"//p2:a","blocked_by":["//le:x"]}
 blocked_targets: {"label":"//p2:e","blocked_by":["//mt:gone"]}

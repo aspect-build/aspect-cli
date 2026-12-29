@@ -419,6 +419,25 @@ def test_group(state: dict, recs: list) -> dict:
 # What an entry says when Bazel's events give a failed target no reason.
 _NO_REASON = "Bazel's events give no reason; its error is in the console"
 
+# What an entry says of a target in a dependency cycle Bazel reported under
+# another target's entry, which it names (`_cycle_reported_under`).
+_CYCLE_MEMBER = "part of the dependency cycle reported under %s"
+
+def _target_tie(ties: dict, label: str) -> dict:
+    """The console tie of the failed target `label` (`console_ties`), an
+    empty one where it has none."""
+    return ties["targets"].get(label) or {"location": "", "lines": [], "cycles": []}
+
+def _cycle_reported_under(rec: dict | None, tied: dict) -> str:
+    """The target whose entry quotes the dependency cycle a failed target
+    is in (its record `rec`, or None for one with none; its console tie
+    `tied`): with no description and no line of its own tied, the one
+    cycle naming it as one of its own keys, quoted under another target's
+    entry (the tie's `cycles`); else ""."""
+    if (rec != None and rec.get("description")) or tied["lines"] or len(tied["cycles"]) != 1:
+        return ""
+    return tied["cycles"][0]
+
 def _traceback_lines(state: dict, lines: list) -> tuple:
     """`(lines, gaps)`: `lines` with a Starlark `Traceback` in them cut as
     the console's recap cuts one (`std.excerpt(traceback = True)`: what
@@ -536,13 +555,21 @@ def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary:
     it, then the lines its console tie quotes (`ties`, `console_ties`),
     each once, paths under the workspace made relative, and the tie's
     location. For the `summary` its `Traceback` is cut as the console's
-    recap cuts one (`_traceback_lines`), and a target Bazel names as its
-    own root cause with no description and no line of its own tied says
-    its package has an error."""
-    tied = ties["targets"].get(label) or {"location": "", "lines": []}
+    recap cuts one (`_traceback_lines`); and, with neither, a target in a
+    dependency cycle Bazel reported under another target's entry names
+    that entry (`_CYCLE_MEMBER`, `_cycle_reported_under`), with no
+    location, and a target Bazel names as its own root cause says its
+    package has an error, or `_NO_REASON` where a cycle names it otherwise
+    (on the path to it, one of several, or quoted under no entry): Bazel's
+    events say the same of a target in a cycle as of one whose package
+    failed."""
+    tied = _target_tie(ties, label)
     text = rec.get("description", "") if rec != None else ""
-    if summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
-        text = "its package has an error"
+    under = _cycle_reported_under(rec, tied)
+    if summary and under:
+        text = _CYCLE_MEMBER % under
+    elif summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
+        text = _NO_REASON if tied["cycles"] else "its package has an error"
     lines = [l for l in text.split("\n") if l.strip()]
     gaps = []
     if summary and lines:
@@ -585,15 +612,18 @@ def entry_text(state: dict, e: dict) -> dict:
     - a target: `analysis` or `loading` (`target pattern` for target
       patterns that failed, which a label alone may not tell apart:
       `//nope:x` given for a missing package), and Bazel's description of
-      it (a `Traceback` cut as the console's recap cuts one); a target Bazel
-      names as its own root cause with none, and with no line of its own
-      tied, says its package has an error;
+      it (a `Traceback` cut as the console's recap cuts one); with none
+      and no line of its own tied, a target in a dependency cycle Bazel
+      reported under another target's entry names that entry, and one
+      Bazel names as its own root cause says its package has an error
+      (`_target_text`);
       one that failed with no action of its own, what its `failure_detail`
       says (`missing input file '//a:b'`);
     - a failed target with no record: what its Aborted event's reason
       says failed it (`_target_detail`: `analysis`), and the lines of its
       own error Bazel's console ties to it (`While resolving toolchains
-      for target <label> (…): …`), else `_NO_REASON`;
+      for target <label> (…): …`), else the entry of the dependency cycle
+      it is in, else `_NO_REASON`;
     - Bazel's exit code: its raw log's last `ERROR:` lines, else, a crashed
       server's, its last lines but progress (`_last_words`); `Bazel was
       interrupted (exit 8)` for an interrupted build's.
@@ -862,25 +892,28 @@ def report_failures(state: dict) -> dict:
 
     - `target_failures`: the summary's target entries, in its order, each
       `{cause, label, patterns, location, message, root_causes,
-      failure_code}`. `cause` is what failed it as the summary's heading
-      names it (`_cause`): `analysis` (a target whose loading or analysis
-      failed, by its record or, with none, by its Aborted event's reason;
-      Bazel's reason on the targets it fails is `ANALYSIS_FAILURE`
-      whichever event names it), `pattern` (target patterns that failed
-      to load, `patterns`, with `label` ""), `missing_input` (a target
-      that needed a source file that does not exist), `execution` (a
-      target that failed with no failed action of its own for another
-      reason) or `unknown` (a failed target no event says what failed,
-      its `message` only what Bazel's console ties to it).
-      `location` is the BUILD line Bazel's console gives
-      it, tied exactly (for a target or package that does not exist, the
-      BUILD line referencing it, when every line referencing it gives the
-      same one), else ""; `message` Bazel's description and the console
-      lines tied to it (`_target_text`); `root_causes` the labels Bazel
-      names as its root causes (a missing input's source file; the target
-      itself where its package has an error); `failure_code` Bazel's code
-      for a target that failed with no failed action of its own
-      (`SOURCE_INPUT_MISSING`), else "".
+      failure_code, cycle_reported_under}`. `cause` is what failed it as
+      the summary's heading names it (`_cause`): `analysis` (a target whose
+      loading or analysis failed, by its record or, with none, by its
+      Aborted event's reason; Bazel's reason on the targets it fails is
+      `ANALYSIS_FAILURE` whichever event names it), `pattern` (target
+      patterns that failed to load, `patterns`, with `label` ""),
+      `missing_input` (a target that needed a source file that does not
+      exist), `execution` (a target that failed with no failed action of
+      its own for another reason) or `unknown` (a failed target no event
+      says what failed, its `message` only what Bazel's console ties to
+      it). `location` is the BUILD line Bazel's console gives it, tied
+      exactly (for a target or package that does not exist, the BUILD line
+      referencing it, when every line referencing it gives the same one),
+      else ""; `message` Bazel's description and the console lines tied to
+      it (`_target_text`); `root_causes` the labels Bazel names as its root
+      causes (a missing input's source file; the target itself where its
+      package has an error, or where it is the key at which its analysis
+      enters a dependency cycle); `failure_code` Bazel's code for a target
+      that failed with no failed action of its own (`SOURCE_INPUT_MISSING`),
+      else ""; `cycle_reported_under`, for a target with no `message` that
+      is in a dependency cycle Bazel reported under another entry, that
+      entry's label (`_cycle_reported_under`), else "".
     - `blocked_targets`: each requested target not built for others'
       failures, `{label, blocked_by}`, with every root cause Bazel names
       (`blocked_targets`).
@@ -921,6 +954,7 @@ def report_failures(state: dict) -> dict:
             "message": "\n".join(lines),
             "root_causes": list(root_causes.get(e["label"], [])),
             "failure_code": rec.get("failure_code", "").upper() if rec != None else "",
+            "cycle_reported_under": _cycle_reported_under(rec, _target_tie(ties, e["label"])),
         })
     inv = state.get("inv") or {}
     finished = inv.get("build_finished")
