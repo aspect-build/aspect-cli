@@ -2537,7 +2537,7 @@ at the path a language loads them by:
 | File | Exports |
 | --- | --- |
 | `@aspect//generate/paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
-| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
+| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`), as of 2.0.0-beta.3, whose target names may hold any non-ASCII character; `ascii_names = True` keeps the v1 core's ASCII-only names, which the aspect-gazelle languages (JS, Kotlin) and the shared resolution chain's aspect-gazelle parts pass |
 | `@aspect//generate/naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@aspect//generate/resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
 | `@aspect//generate/driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |

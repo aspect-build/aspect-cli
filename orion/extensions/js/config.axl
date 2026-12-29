@@ -267,10 +267,10 @@ def _parse_import_directive(c: dict[str, typing.Any], value: str) -> tuple:
 def _parse_label(value: str, refused: str) -> str:
     """A label as Gazelle's `label.Parse` and `String` print it, or fail with `refused` followed by the error `label.Parse` gives when it refuses it."""
     v = value.strip()
-    err = labels.parse_error(v, unicode = UNICODE)
+    err = labels.parse_error(v, unicode = UNICODE, ascii_names = True)
     if err != None:
         fail(refused + err, code = "invalid-directive")
-    return labels.format(labels.parse(v))
+    return labels.format(labels.parse(v, ascii_names = True))
 
 # The kinds the language generates. A group mapped to one of them would get a rule of another kind's shape, so `map_kind` refuses all but `ts_project`, which resets the group (`_apply_group_map_kind`).
 GENERATED_KINDS = ["ts_project", "js_library", "ts_config", "ts_proto_library", "npm_package", "npm_link_all_packages"]

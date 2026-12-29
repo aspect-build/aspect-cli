@@ -19,8 +19,12 @@ def _is_repo_char(c: str) -> bool:
     return ("a" <= c and c <= "z") or ("A" <= c and c <= "Z") or ("0" <= c and c <= "9") or c in "_.~+-"
 
 def _is_pkg_char(c: str) -> bool:
-    """Printable ASCII except `:` and `\\`, as Gazelle accepts in a package or a name."""
+    """Printable ASCII except `:` and `\\`, as Gazelle accepts in a package, and Gazelle v1 in a name."""
     return " " <= c and c <= "~" and c != ":" and c != "\\"
+
+def _is_name_char(c: str) -> bool:
+    """Any character but an ASCII control character, `:` and `\\`, as Gazelle v2 accepts in a name: the package characters and any non-ASCII one."""
+    return " " <= c and c != "\x7f" and c != ":" and c != "\\"
 
 def _all(s: str, pred) -> bool:
     for c in s.elems():
@@ -28,8 +32,8 @@ def _all(s: str, pred) -> bool:
             return False
     return True
 
-def _parse_checked(s: str, unicode: str = "15.0.0") -> tuple:
-    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`."""
+def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on."""
     orig = s
     relative = True
     canonical = False
@@ -68,7 +72,7 @@ def _parse_checked(s: str, unicode: str = "15.0.0") -> tuple:
     if s == ":":
         return ("label parse error: empty name: %s" % generate.go_quote(orig, unicode = unicode), None)
     name = s.removeprefix(":")
-    if not _all(name, _is_pkg_char):
+    if not _all(name, _is_pkg_char if ascii_names else _is_name_char):
         return ("label parse error: name has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     if pkg == "" and name == "":
         return ("label parse error: empty package and name: %s" % generate.go_quote(orig, unicode = unicode), None)
@@ -76,13 +80,13 @@ def _parse_checked(s: str, unicode: str = "15.0.0") -> tuple:
         name = paths.base(pkg)
     return (None, Label(repo = repo, pkg = pkg, name = name, relative = relative, canonical = canonical))
 
-def _parse(s: str) -> Label | None:
-    """Gazelle's `label.Parse`, or None when `s` is not a label."""
-    return _parse_checked(s)[1]
+def _parse(s: str, ascii_names: bool = False) -> Label | None:
+    """Gazelle's `label.Parse`, or None when `s` is not a label. `ascii_names` is Gazelle v1's name check (see `_parse_checked`)."""
+    return _parse_checked(s, ascii_names = ascii_names)[1]
 
-def _parse_error(s: str, unicode: str = "15.0.0") -> str | None:
-    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label. `unicode` is the Unicode version `generate.go_quote` quotes `s` under."""
-    return _parse_checked(s, unicode)[0]
+def _parse_error(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> str | None:
+    """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label. `unicode` is the Unicode version `generate.go_quote` quotes `s` under; `ascii_names` is Gazelle v1's name check (see `_parse_checked`)."""
+    return _parse_checked(s, unicode, ascii_names)[0]
 
 def _format(label: Label) -> str:
     """Gazelle's `Label.String`: `:name` when relative, else the shortest of `@repo//pkg:name`, `//pkg` and `@repo`."""
