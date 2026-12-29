@@ -72,9 +72,21 @@ of thousands on a large build) and the spawn count and duration metrics.
 register the exporter with `signals = ["metrics"]`. Nothing is exported, and
 `always` turns on nothing, without an OTLP exporter for the stream's signals.
 
+`profile` (`--telemetry:profile`) sets when a build's profile summary does:
+
+  auto    (default) when something reads the build's summary, as the
+          `ProfileInsights` feature does for `build` and `test`
+  off     never
+
+It gives a `critical_path` span under the build's, with a `step` span per
+step (at most 50) carrying its label, mnemonic and where its time went, and
+the critical path, phase, GC pause, action time and jobs utilization
+metrics, none of which carries a label.
+
 A setting other than `auto` is written to `ctx.telemetry.build_events` /
-`ctx.telemetry.execution_log`, which config.axl may also set directly. `auto`
-means "leave it", so it cannot undo a policy config.axl set.
+`ctx.telemetry.execution_log` / `ctx.telemetry.profile`, which config.axl may
+also set directly. `auto` means "leave it", so it cannot undo a policy
+config.axl set.
 
 Otherwise this feature is just a convenience layer over option 4 — it reads
 env vars / CLI flags and turns them into `add(...)` calls. Anything you
@@ -307,6 +319,8 @@ def _telemetry_impl(ctx: FeatureContext):
         ctx.telemetry.build_events = ctx.args.build_events
     if ctx.args.execution_log != _AUTO:
         ctx.telemetry.execution_log = ctx.args.execution_log
+    if ctx.args.profile != _AUTO:
+        ctx.telemetry.profile = ctx.args.profile
 
     debug(ctx.std, "telemetry: %d exporter(s) registered:" % len(ctx.telemetry.exporters))
     for spec in ctx.telemetry.exporters:
@@ -362,6 +376,15 @@ Telemetry = feature(
                           "and spawn count and duration metrics: " +
                           "auto (default) when the build already writes the log, " +
                           "always to write it for every build, off for never.",
+        ),
+        "profile": args.string(
+            default = _AUTO,
+            values = [_AUTO, "off"],
+            description = "When a Bazel build's profile summary becomes a critical_path " +
+                          "span with a span per step, and critical path, phase, GC pause, " +
+                          "action time and jobs utilization metrics: auto (default) when " +
+                          "something reads the summary, as the ProfileInsights feature " +
+                          "does for build and test, off for never.",
         ),
     },
 )

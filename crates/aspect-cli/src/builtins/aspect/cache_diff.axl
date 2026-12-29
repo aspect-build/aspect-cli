@@ -66,7 +66,7 @@ both sides or neither). The probe resolves flags from the same rc/config as
 
 load("@aspect//bazel/invocation.axl", "target_patterns")
 load("@aspect//bazel/rc.axl", "flags_and_origins", "resolve_rc")
-load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "exit_code_of")
+load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_rc", "dispatch_profile_summary", "exit_code_of")
 load("@bazel//proto/remote_logging.axl", "remote_logging")
 load("@std//time.axl", "time")
 load("./private/lib/ansi.axl", "ansi")
@@ -275,10 +275,12 @@ def _build_missing_non_test(ctx: TaskContext, bazel_trait, patterns: list, rc, e
         stderr = ctx.std.fs.create(err_path),
         announce_version = announce_version,
         announce_command = announce_command,
+        profile = bool(bazel_trait.profile_summary),
         *patterns
     )
     bazel_exec_log.close(ctx, xl)  # must precede wait(); see bazel/exec_log.axl
     status = build.wait()
+    dispatch_profile_summary(ctx, bazel_trait, build)
     timing["build"] = time.monotonic() - _t
     if not status.success:
         _err(ctx, ansi.style("ERROR", ansi.ERROR_LABEL, color) + ": precise pre-build failed (exit {}); a target does not build. Its output:".format(exit_code_of(status)))

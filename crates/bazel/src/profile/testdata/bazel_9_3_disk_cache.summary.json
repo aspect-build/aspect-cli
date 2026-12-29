@@ -1,0 +1,719 @@
+{
+  "bazel_version": "9.3.3",
+  "build_id": "bfe63ae8-78b7-4984-932d-1f6fc6c50e1d",
+  "start_epoch_ms": 1797042009544,
+  "complete": true,
+  "cut": null,
+  "slimmed": false,
+  "has_labels": true,
+  "wall_ms": 179,
+  "skymeld": true,
+  "phases": [
+    {
+      "name": "Launch Blaze",
+      "start_ms": 0,
+      "ms": 20
+    },
+    {
+      "name": "Initialize command",
+      "start_ms": 20,
+      "ms": 28
+    },
+    {
+      "name": "Evaluate target patterns",
+      "start_ms": 47,
+      "ms": 9
+    },
+    {
+      "name": "Load, analyze dependencies and build artifacts",
+      "start_ms": 56,
+      "ms": 121
+    },
+    {
+      "name": "Complete build",
+      "start_ms": 178,
+      "ms": 1
+    }
+  ],
+  "actions": 201,
+  "critical_path": {
+    "ms": 28,
+    "share_of_execution": 0.28,
+    "steps": [
+      {
+        "description": "FakeCompile //:lib_69",
+        "mnemonic": "FakeCompile",
+        "label": "//:lib_69",
+        "ms": 14,
+        "start_ms": 100,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeArchive //:archive_13",
+        "mnemonic": "FakeArchive",
+        "label": "//:archive_13",
+        "ms": 1,
+        "start_ms": 118,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_0",
+        "mnemonic": "FakeLink",
+        "label": "//:link_0",
+        "ms": 2,
+        "start_ms": 162,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_1",
+        "mnemonic": "FakeLink",
+        "label": "//:link_1",
+        "ms": 1,
+        "start_ms": 164,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_2",
+        "mnemonic": "FakeLink",
+        "label": "//:link_2",
+        "ms": 1,
+        "start_ms": 166,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_3",
+        "mnemonic": "FakeLink",
+        "label": "//:link_3",
+        "ms": 1,
+        "start_ms": 167,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_4",
+        "mnemonic": "FakeLink",
+        "label": "//:link_4",
+        "ms": 2,
+        "start_ms": 168,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_5",
+        "mnemonic": "FakeLink",
+        "label": "//:link_5",
+        "ms": 1,
+        "start_ms": 170,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_6",
+        "mnemonic": "FakeLink",
+        "label": "//:link_6",
+        "ms": 1,
+        "start_ms": 171,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_7",
+        "mnemonic": "FakeLink",
+        "label": "//:link_7",
+        "ms": 1,
+        "start_ms": 172,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_8",
+        "mnemonic": "FakeLink",
+        "label": "//:link_8",
+        "ms": 1,
+        "start_ms": 173,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      },
+      {
+        "description": "FakeLink //:link_9",
+        "mnemonic": "FakeLink",
+        "label": "//:link_9",
+        "ms": 1,
+        "start_ms": 174,
+        "breakdown": {
+          "queue_ms": 0,
+          "cache_check_ms": 0,
+          "download_ms": 0,
+          "upload_ms": 0,
+          "remote_execute_ms": 0,
+          "local_ms": 0,
+          "sandbox_ms": 0
+        }
+      }
+    ],
+    "steps_omitted": 0,
+    "end_ms": 175
+  },
+  "time": {
+    "cache_check_ms": 37,
+    "download_ms": 50,
+    "upload_ms": 0,
+    "queue_ms": 0,
+    "remote_setup_ms": 0,
+    "remote_execute_ms": 0,
+    "local_ms": 0,
+    "sandbox_setup_ms": 0,
+    "sandbox_copy_ms": 0,
+    "sandbox_delete_ms": 0,
+    "resource_wait_ms": 0,
+    "dependency_check_ms": 0,
+    "merkle_tree_ms": 15,
+    "input_mapping_ms": 0
+  },
+  "classified": {
+    "cache_hit": 200,
+    "local": 0,
+    "remote": 0,
+    "internal": 1,
+    "unknown": 0
+  },
+  "mnemonics": [
+    {
+      "mnemonic": "FakeCompile",
+      "count": 150,
+      "ms": 229,
+      "max_ms": 14
+    },
+    {
+      "mnemonic": "FakeArchive",
+      "count": 30,
+      "ms": 34,
+      "max_ms": 2
+    },
+    {
+      "mnemonic": "Genrule",
+      "count": 10,
+      "ms": 14,
+      "max_ms": 2
+    },
+    {
+      "mnemonic": "FakeLink",
+      "count": 10,
+      "ms": 12,
+      "max_ms": 2
+    },
+    {
+      "mnemonic": "BazelWorkspaceStatusAction",
+      "count": 1,
+      "ms": 1,
+      "max_ms": 1
+    }
+  ],
+  "remote": {
+    "check_ms": 37,
+    "download_ms": 50,
+    "upload_ms": 0,
+    "queue_ms": 0,
+    "execute_ms": 0,
+    "transfer_share": 0.488,
+    "critical_path_ms": 0
+  },
+  "sandbox": null,
+  "gc": {
+    "major_count": 0,
+    "major_ms": 0,
+    "minor_count": 1,
+    "minor_ms": 1,
+    "major_share": 0.0
+  },
+  "memory": null,
+  "parallelism": null,
+  "cpu": null,
+  "repositories": {
+    "fetched": 9,
+    "thread_ms": 2,
+    "wall_ms": 2,
+    "slowest": [
+      {
+        "name": "@@platforms+host_platform+host_platform",
+        "ms": 1
+      },
+      {
+        "name": "@@platforms",
+        "ms": 0
+      },
+      {
+        "name": "@@platforms",
+        "ms": 0
+      },
+      {
+        "name": "@@platforms",
+        "ms": 0
+      },
+      {
+        "name": "@@bazel_tools",
+        "ms": 0
+      },
+      {
+        "name": "@@bazel_tools",
+        "ms": 0
+      },
+      {
+        "name": "@@bazel_tools",
+        "ms": 0
+      },
+      {
+        "name": "@@platforms",
+        "ms": 0
+      },
+      {
+        "name": "@@platforms+host_platform+host_platform",
+        "ms": 0
+      }
+    ]
+  },
+  "slowest": [
+    {
+      "description": "FakeCompile //:lib_69",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_69",
+      "out": null,
+      "ms": 14,
+      "start_ms": 100,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": true
+    },
+    {
+      "description": "FakeCompile //:lib_72",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_72",
+      "out": null,
+      "ms": 7,
+      "start_ms": 90,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 1,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_78",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_78",
+      "out": null,
+      "ms": 7,
+      "start_ms": 90,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 1,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_130",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_130",
+      "out": null,
+      "ms": 7,
+      "start_ms": 90,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 1,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_8",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_8",
+      "out": null,
+      "ms": 6,
+      "start_ms": 91,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_83",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_83",
+      "out": null,
+      "ms": 3,
+      "start_ms": 136,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_58",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_58",
+      "out": null,
+      "ms": 3,
+      "start_ms": 136,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_97",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_97",
+      "out": null,
+      "ms": 3,
+      "start_ms": 136,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_122",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_122",
+      "out": null,
+      "ms": 3,
+      "start_ms": 136,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_76",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_76",
+      "out": null,
+      "ms": 2,
+      "start_ms": 97,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeLink //:link_0",
+      "mnemonic": "FakeLink",
+      "label": "//:link_0",
+      "out": null,
+      "ms": 2,
+      "start_ms": 162,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": true
+    },
+    {
+      "description": "FakeCompile //:lib_105",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_105",
+      "out": null,
+      "ms": 2,
+      "start_ms": 97,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_84",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_84",
+      "out": null,
+      "ms": 2,
+      "start_ms": 97,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_82",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_82",
+      "out": null,
+      "ms": 2,
+      "start_ms": 97,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_142",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_142",
+      "out": null,
+      "ms": 2,
+      "start_ms": 111,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_94",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_94",
+      "out": null,
+      "ms": 2,
+      "start_ms": 103,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 1,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "Executing genrule //:gen_4",
+      "mnemonic": "Genrule",
+      "label": "//:gen_4",
+      "out": null,
+      "ms": 2,
+      "start_ms": 164,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_116",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_116",
+      "out": null,
+      "ms": 2,
+      "start_ms": 102,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 1,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "Executing genrule //:gen_1",
+      "mnemonic": "Genrule",
+      "label": "//:gen_1",
+      "out": null,
+      "ms": 2,
+      "start_ms": 162,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    },
+    {
+      "description": "FakeCompile //:lib_108",
+      "mnemonic": "FakeCompile",
+      "label": "//:lib_108",
+      "out": null,
+      "ms": 2,
+      "start_ms": 104,
+      "breakdown": {
+        "queue_ms": 0,
+        "cache_check_ms": 0,
+        "download_ms": 0,
+        "upload_ms": 0,
+        "remote_execute_ms": 0,
+        "local_ms": 0,
+        "sandbox_ms": 0
+      },
+      "critical": false
+    }
+  ]
+}

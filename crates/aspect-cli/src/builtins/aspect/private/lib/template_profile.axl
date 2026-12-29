@@ -1,0 +1,21 @@
+"""The build/test check's profile section, collapsed: what its build's
+profile summary says (`profile_view.check_view`, the `profile` variable).
+
+The renderer (`bazel_results.render_check_output`) appends it to the check's
+summary when that is a built-in preset's own, so the presets' strings stay as
+they are (live configs `.replace()` fragments of them behind load-time
+guards). A config's own summary template gets no section appended: it
+renders `profile` itself if it wants it. Nor is it appended where the
+details template uses `profile` (`bazel_results.renders_profile`).
+"""
+
+PROFILE_SECTION_TEMPLATE = """{% if profile %}<details><summary>⏱ {{ profile.title }}</summary>
+
+{% if profile.steps %}| Step | Mnemonic | Target | Time |
+|---|---|---|---|
+{% for s in profile.steps %}| {{ s.n }} | {{ s.mnemonic }} | `{{ s.target }}` | {{ s.time }} |
+{% endfor %}{% if profile.more %}
+… {{ profile.more }} more step{% if profile.more != 1 %}s{% endif %} on the critical path
+{% endif %}
+{% endif %}{% if profile.phases %}Phases: {{ profile.phases }}{% endif %}{% if profile.phases and profile.action_time %} · {% endif %}{% if profile.action_time %}Action time: {{ profile.action_time }}{% endif %}
+</details>{% endif %}"""

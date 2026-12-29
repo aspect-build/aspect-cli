@@ -1,0 +1,125 @@
+"""Profile insights: what each build's JSON trace profile says.
+
+For the `build` and `test` tasks, `ProfileInsights` registers a
+`BazelTrait.profile_summary` hook, which has their Bazel calls summarize the
+profile as each build winds down; the task's history keeps every summary
+(`aspect history info`, `bazel[].profile` in its `--output=json`). The hook
+feeds the surfaces, each drawing the summary through
+`private/lib/profile_view.axl`:
+
+- the console, a line after the build's counts (`profile_view.recap_line`),
+  a `detail` line, so the `full` and `emoji` layouts show it and `compact`,
+  `agent`, `answer` and `bare` do not:
+
+      INFO: Critical path 7m32s of 14m33s (52%) · 4.9 of 10 jobs busy · sandbox overhead 47% of process time
+      INFO: 1m12s slower than 3f2a1c9 (same command, main): CppCompile //core:engine +58s
+
+  The second line compares a build that exited 0 with the newest earlier
+  run in the same Bazel workspace, of the same task as typed, that ended
+  `ok` and has a build of the same Bazel command and target patterns that
+  exited 0, its profile with labels as this one's has them
+  (`private/lib/profile_compare.axl`), both as the task history keeps them;
+  it is left out when there is none. The jobs clause is left out where no
+  action ran, and the line itself where nothing is left to say.
+
+- the TUI's Metrics tab, through a `profile` message on the bridge of a task
+  the TUI runs (`private/feature/bridge.axl`).
+
+The CI check details take the summary themselves, as the build/test results
+handle (`bazel_results`) keeps it.
+
+It also asks Bazel to put each action's target label in the profile
+(`--experimental_profile_include_target_label`), through `rc_flags`, when the
+user has not set that flag either way: a label names a critical-path step
+exactly, rather than as its description guesses. The flag changes no build
+option, so it never discards the analysis cache, which
+`tools/profile-label-e2e.sh` proves against real Bazel releases.
+
+Turn it off like any feature: `--profile-insights=false`, or
+
+    load("@aspect//feature/profile_insights.axl", "ProfileInsights")
+
+    def config(ctx: ConfigContext):
+        ctx.features[ProfileInsights].enabled = False
+"""
+
+load("@aspect//bazel.axl", "BazelTrait")
+load("../private/lib/environment.axl", "detail")
+load("../private/lib/profile_compare.axl", "profile_compare")
+load("../private/lib/profile_view.axl", "recap_line")
+
+# The tasks whose builds are summarized.
+_TASKS = ["build", "test"]
+
+# The Bazel commands the label flag is added to.
+_COMMANDS = ["build", "test"]
+
+_LABEL_FLAG = "--experimental_profile_include_target_label"
+
+def comparison_line(history) -> str | None:
+    """How the running task's newest build compares with the newest earlier
+    run of the same task (as typed) in the same Bazel workspace that ended
+    `ok` and has a build of the same command and patterns
+    (`profile_compare.baseline`), as `history` (`ctx.std.history`) keeps
+    both; None when this run keeps no record, its build failed or kept no
+    profile, or no earlier run has one to compare."""
+    entry = history.entry()
+    record = history.get(entry.rpartition("/")[2]) if entry else None
+    builds = (record or {}).get("bazel") or []
+    if not builds or type(builds[-1].get("profile")) != "dict" or builds[-1].get("exit_code") != 0:
+        return None
+    build = builds[-1]
+    task = profile_compare.task_name(record)
+    found = profile_compare.baseline(
+        history.list(tasks = [task], outcome = "ok", limit = profile_compare.LOOKBACK_RUNS),
+        build.get("command") or "",
+        build.get("patterns") or [],
+        exclude = record.get("dir") or "",
+        workspace = record.get("workspace"),
+        has_labels = bool(build["profile"].get("has_labels")),
+    )
+    if found == None:
+        return None
+    commit = (record.get("git") or {}).get("commit") or ""
+    line = profile_compare.delta_line(profile_compare.compare(found[1]["profile"], build["profile"]), found[0], commit = commit)
+    return line[0].upper() + line[1:] if line else None
+
+def label_flags(rc, command: str) -> list[str]:
+    """The flag that puts target labels in the profile, for `command` under
+    `rc`: none for another command, or when the user set it either way
+    (`--experimental_profile_include_target_label` or its `--no` form)."""
+    if command not in _COMMANDS:
+        return []
+    if rc.bool_flag(_LABEL_FLAG, command = command) != None:
+        return []
+    return [_LABEL_FLAG]
+
+def _profile_insights_impl(ctx: FeatureContext):
+    bazel_trait = ctx.traits[BazelTrait]
+    bridge = ctx.std.bridge
+
+    def _on_profile(task_ctx, summary):
+        profile = summary.to_dict()
+        if bridge != None:
+            bridge.send({"t": "profile", "profile": profile})
+        line = recap_line(profile)
+        if line:
+            detail(task_ctx.std, line)
+            if task_ctx.std.io.verbose:
+                compared = comparison_line(task_ctx.std.history)
+                if compared:
+                    detail(task_ctx.std, compared)
+
+    def _pre(task_ctx):
+        if task_ctx.task.kind not in _TASKS:
+            return
+        bazel_trait.profile_summary.append(_on_profile)
+        bazel_trait.rc_flags.append(lambda _ctx, rc, command: label_flags(rc, command))
+
+    ctx.hooks.pre_task(_pre)
+
+ProfileInsights = feature(
+    display_name = "Profile insights",
+    summary = "Summarize each build's trace profile (critical path, parallelism, where action time went), show it after the build and in the TUI, and keep it in the task history.",
+    implementation = _profile_insights_impl,
+)

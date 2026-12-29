@@ -733,9 +733,6 @@ def add_lines(state: dict, lines: list, links: list | None = None, colours: list
         cache = _cache_hits(line)
         if cache != None:
             state["cache"] = cache
-        plain = _bazel_line(line)
-        if plain.startswith("INFO: Elapsed time:") and "Critical Path: " in plain:
-            state["critical"] = plain.partition("Critical Path: ")[2].strip().split(" ")[0]
 
     if _folds(state):
         # Folded, a line under an `INFO: From` adds no row.

@@ -21,6 +21,8 @@
 //! `ctx.telemetry.build_events` and `ctx.telemetry.execution_log` set when a
 //! Bazel build's stream becomes telemetry: a [`SourcePolicy`] each, held in
 //! [`TelemetrySources`] on the run's `Env` so every `ctx.bazel.build` reads it.
+//! `ctx.telemetry.profile` (`auto` or `off`) sets whether a build's profile
+//! summary does, once something reads it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -301,6 +303,9 @@ impl SourcePolicy {
 pub struct TelemetrySources {
     build_events: AtomicU8,
     execution_log: AtomicU8,
+    /// A build's profile summary, `auto` or `off`: never `always`, as the
+    /// summary is read only when something asks for it.
+    profile: AtomicU8,
     traces: AtomicBool,
     metrics: AtomicBool,
 }
@@ -352,12 +357,19 @@ impl TelemetrySources {
         Self::load(&self.execution_log)
     }
 
-    const ATTRIBUTES: [&'static str; 2] = ["build_events", "execution_log"];
+    /// Whether a build's profile summary, once read, becomes spans and
+    /// metrics: under `auto`, when an OTLP exporter takes either.
+    pub fn profile(&self) -> bool {
+        Self::load(&self.profile) == SourcePolicy::Auto && self.exporting()
+    }
+
+    const ATTRIBUTES: [&'static str; 3] = ["build_events", "execution_log", "profile"];
 
     fn slot(&self, attribute: &str) -> Option<&AtomicU8> {
         match attribute {
             "build_events" => Some(&self.build_events),
             "execution_log" => Some(&self.execution_log),
+            "profile" => Some(&self.profile),
             _ => None,
         }
     }
@@ -390,7 +402,7 @@ fn sources_set_attr(
     let slot = sources.slot(attribute).ok_or_else(|| {
         starlark::Error::new_other(anyhow::anyhow!(
             "`ctx.telemetry` has no settable attribute `{attribute}`; set \
-             `build_events` or `execution_log`"
+             `build_events`, `execution_log` or `profile`"
         ))
     })?;
     let name = value.unpack_str().ok_or_else(|| {
@@ -402,6 +414,11 @@ fn sources_set_attr(
     let policy = SourcePolicy::parse(name).map_err(|e| {
         starlark::Error::new_other(anyhow::anyhow!("`ctx.telemetry.{attribute}`: {e}"))
     })?;
+    if attribute == "profile" && policy == SourcePolicy::Always {
+        return Err(starlark::Error::new_other(anyhow::anyhow!(
+            "`ctx.telemetry.profile`: expected auto or off; got \"always\": a build's profile becomes telemetry when something reads its summary"
+        )));
+    }
     TelemetrySources::store(slot, policy);
     Ok(())
 }
@@ -970,6 +987,32 @@ mod tests {
         let sources = TelemetrySources::default();
         assert_eq!(sources.build_events(), SourcePolicy::Auto);
         assert_eq!(sources.execution_log(), SourcePolicy::Auto);
+    }
+
+    /// A profile's telemetry is on under `auto` while an OTLP exporter takes
+    /// traces or metrics, off under `off`, and never `always`.
+    #[test]
+    fn a_profile_becomes_telemetry_under_auto_with_an_exporter() {
+        let sources = TelemetrySources::default();
+        assert!(!sources.profile(), "no exporter");
+        sources.export_everything();
+        assert!(sources.profile());
+        sources_set_attr(&sources, "profile", Value::new_none()).unwrap_err();
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            sources_set_attr(&sources, "profile", heap.alloc("off")).unwrap();
+            assert!(!sources.profile());
+            assert_eq!(
+                sources_get_attr(&sources, "profile", heap)
+                    .unwrap()
+                    .unpack_str(),
+                Some("off")
+            );
+            let err = sources_set_attr(&sources, "profile", heap.alloc("always"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("expected auto or off"), "{err}");
+        });
     }
 
     /// Config sets a policy and a feature in the next phase reads it back:
