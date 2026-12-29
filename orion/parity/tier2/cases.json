@@ -9962,6 +9962,135 @@
           "signature": "aspect-gazelle: load-missing @aspect_rules_py//py:defs.bzl; rule-missing py_library <- edit-imports:remove:python, remove-file:python:*.py",
           "origin": "orion-parity fuzz --seed 7103 --repo hofbi-bazel-ide --step 4172",
           "stderr_diagnostics": []
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-19142",
+          "mutation": "fuzz",
+          "path": "s1228-19142",
+          "input": "4ac4795cc403320e",
+          "extra_arguments": [
+            "-index=lazy",
+            "-r=false",
+            "examples/cpp"
+          ],
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-19142.patch",
+          "signature": "aspect-gazelle: load-differs @rules_cc//cc:defs.bzl; rule-missing cc_test <- add-directive:gazelle:cc_include_prefix, partial-run",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 19142 at 4fcaee094",
+          "reference_skew": "orion-regressions/cc_subdirectory_package_partial_run"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1230-7146",
+          "mutation": "fuzz",
+          "path": "s1230-7146",
+          "input": "a4f00de4abe78ebe",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1230-7146.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; failure cc/duplicate-rule <- garbage:python, split-package",
+          "origin": "orion-parity fuzz --seed 1230 --repo hofbi-bazel-ide --step 7146 at 4fcaee094",
+          "reference_skew": "orion-regressions/orion_duplicate_rule_names_fresh"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1230-586",
+          "mutation": "fuzz",
+          "path": "s1230-586",
+          "input": "26310d8b4a7fe694",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1230-586.patch",
+          "signature": "aspect-gazelle: other-differs <- add-keep:entry",
+          "origin": "orion-parity fuzz --seed 1230 --repo hofbi-bazel-ide --step 586 at 4fcaee094",
+          "stderr_diagnostics": []
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-15387",
+          "mutation": "fuzz",
+          "path": "s1228-15387",
+          "input": "1eb8d023bd4ca8ce",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-15387.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: attr-differs cc_test srcs; attr-extra cc_library implementation_deps; failure cc/unresolved-include <- add-directive:gazelle:cc_unresolved_deps, add-file:cc:*.cpp, edit-imports:add:cc",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 15387 at 4fcaee094",
+          "stderr_diagnostics": [
+            {
+              "severity": "error",
+              "class": "unresolved-import",
+              "subject": "examples/cpp"
+            },
+            {
+              "severity": "warning",
+              "class": "collected-errors"
+            }
+          ]
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-60",
+          "mutation": "fuzz",
+          "path": "s1228-60",
+          "input": "2a705aec6f9c56fd",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-60.patch",
+          "signature": "aspect-gazelle: load-differs @rules_cc//cc:defs.bzl; rule-extra cc_test <- hand-rule:filegroup, ignore-entry:.gitignore",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 60 at 4fcaee094",
+          "stderr_diagnostics": []
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-2009",
+          "mutation": "fuzz",
+          "path": "s1228-2009",
+          "input": "3b4ca0bb2b0e092c",
+          "extra_arguments": [
+            "-index=lazy",
+            "-r=false",
+            "examples/cpp"
+          ],
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-2009.patch",
+          "signature": "aspect-gazelle: load-differs @rules_cc//cc:defs.bzl; rule-missing cc_test <- partial-run, split-package",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 2009 at 4fcaee094",
+          "reference_skew": "orion-regressions/cc_subdirectory_package_partial_run"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-1992",
+          "mutation": "fuzz",
+          "path": "s1228-1992",
+          "input": "ceb13d04a2fbff15",
+          "extra_arguments": [
+            "-index=lazy",
+            "-r=false",
+            "examples/cpp"
+          ],
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-1992.patch",
+          "signature": "aspect-gazelle: attr-differs cc_test deps; attr-missing cc_binary deps; attr-missing cc_library hdrs <- partial-run, split-package",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 1992 at 4fcaee094",
+          "reference_skew": "orion-regressions/cc_subdirectory_package_partial_run"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-415",
+          "mutation": "fuzz",
+          "path": "s1228-415",
+          "input": "009ee278a53889b1",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-415.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; failure cc/duplicate-rule <- add-file:cc:*.cc, garbage:python",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 415 at 4fcaee094",
+          "reference_skew": "orion-regressions/orion_duplicate_rule_names_fresh"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s1228-765",
+          "mutation": "fuzz",
+          "path": "s1228-765",
+          "input": "38008853e125d26f",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s1228-765.patch",
+          "exit_code": 1,
+          "signature": "aspect-gazelle: exit-code 0->1; failure py/duplicate-rule <- add-package:python:with-build",
+          "origin": "orion-parity fuzz --seed 1228 --repo hofbi-bazel-ide --step 765 at 4fcaee094",
+          "reference_skew": "orion-regressions/orion_duplicate_rule_names_fresh"
+        },
+        {
+          "id": "hofbi-bazel-ide/fuzz/s2412-326",
+          "mutation": "fuzz",
+          "path": "s2412-326",
+          "input": "d2b11161e135ffbe",
+          "expected": "baselines/hofbi-bazel-ide/fuzz/s2412-326.patch",
+          "signature": "aspect-gazelle: load-missing @rules_cc//cc:defs.bzl; rule-missing cc_test <- add-directive:gazelle:generation_mode, add-file:cc:*_test.cc",
+          "origin": "orion-parity fuzz --seed 2412 --repo hofbi-bazel-ide --step 326",
+          "stderr_diagnostics": []
         }
       ]
     },
@@ -10926,6 +11055,7 @@
           "expected": "baselines/openconfig-gnsi/fuzz/s101-176.patch",
           "signature": "gazelle-v2: attr-differs go_proto_library deps <- add-file:proto:*.proto",
           "origin": "orion-parity fuzz --seed 101 --repo openconfig-gnsi --step 176",
+          "accepted": "The reference's output varies between runs: credentialz/ holds two proto packages, gnsi.credentialz.v1 (credentialz.proto) and the empty package of api0.proto, both with the Go package name credentialz, the directory's, and Gazelle's selectPackage returns whichever one its iteration over a Go map reaches first (Gazelle 2.0.0-beta.3: 34 of 40 runs took api0.proto's, 6 credentialz.proto's). Orion takes the package of the first file in name order, api0.proto's, one of the reference's two outputs (docs/orion/plan.md, Known differences).",
           "stderr_diagnostics": []
         },
         {

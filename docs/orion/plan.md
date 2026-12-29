@@ -2630,7 +2630,14 @@ watch cycle with such an error writes its files and the session goes on; a diff 
 (`--mode=diff`) prints every diff and exits non-zero. gazelle_cc's errors under
 `cc_unresolved_deps error` (`cc/unresolved-include`) and `cc_parsing_errors error`
 (`cc/source-parse-error`) use it, checked against the pinned reference binary, which
-writes every BUILD file and then exits 1. The other languages' validation errors stay
+writes every BUILD file and then exits 1. aspect-gazelle's runner, on Gazelle's v1
+core, calls `AfterResolvingDeps` before it writes, so there gazelle_cc exits 1 having
+written nothing; under `aspect_gazelle` (the parity harness's setting for that
+reference) a run holding an error of severity failing that a language reported calls
+every language's `on_finish` before it emits, logs the held errors and fails, writing
+nothing (`orion-regressions/cc_failing_errors_aspect_gazelle`). The core's own error
+of that severity, `duplicate-rule`, has no v1 counterpart and fails only the exit
+code there too. The other languages' validation errors stay
 critical, as their references write nothing: aspect-gazelle's JS and Kotlin import
 validation cancels the run before it writes, and rules_python's
 `python_validate_import_statements` exits from `Resolve`, before Gazelle writes (both
@@ -3816,6 +3823,21 @@ finding that shows one of the differences below.
   `atoms.splitter.private` would both generate `private_proto`, and
   `atoms-co-splitter/fuzz/s7103-1133`, where the empty `core0.proto` and
   `atoms.splitter` would both generate `splitter_proto`.
+- **Of several proto packages named after the directory, the first file's is
+  taken.** In the default proto mode a directory gets one `proto_library`:
+  Gazelle's `selectPackage` takes, of a directory's several packages, one whose
+  Go package name (from `go_package`, else the package) is the directory's, and
+  when several are, whichever its iteration over a Go map reaches first, so from
+  run to run the rule holds one package's files or another's. Orion's proto
+  language takes the package of the first file, in name order, that is so named:
+  one of the reference's outputs, the same on every run. Accepted tier-3 case,
+  whose reference output varies (`accepted`):
+  `openconfig-gnsi/fuzz/s101-176`, where `credentialz/` holds
+  `credentialz.proto` (package `gnsi.credentialz.v1`) and a new `api0.proto`
+  with no package statement, both with a `go_package` ending in `credentialz`;
+  against the pinned Gazelle 2.0.0-beta.3 binary, 34 of 40 runs took
+  `api0.proto`'s package, Orion's choice, and 6 `credentialz.proto`'s. Upstream:
+  none filed yet (bazel-gazelle).
 - **Two generated rules of one name that the merge appends fail the run after it
   writes.** A language may generate two rules of one name in a directory, as
   rules_python does for two test files of one base name in different subdirectories
@@ -3838,7 +3860,20 @@ finding that shows one of the differences below.
   `orion-regressions/orion_duplicate_rule_names_fresh`; the boundary, settled by the
   reference, is `orion-regressions/orion_duplicate_rule_names`, where each rule merges
   into a renamed one and both leave the file as it is. The reference behaviour is
-  Gazelle's merge, which rules_python's generation reaches. Upstream: none filed yet.
+  Gazelle's merge, which rules_python's generation reaches. Two languages
+  reach it too, each generating a rule named after a directory: a new empty
+  BUILD file in a directory holding a header and an `__init__.py` gets a
+  `cc_library` and a `py_library`, both named after the directory. The error is
+  the core's own, so under aspect-gazelle's v1 core too the run writes every file
+  before it exits 1, unlike an error of severity failing that a language reports
+  (see Errors). Upstream: none filed yet. Tier-3 cases of it, settled with Orion's
+  output (`reference_skew` `orion-regressions/orion_duplicate_rule_names_fresh`):
+  `hofbi-bazel-ide/fuzz/s1230-7146`, where the new `examples/cpp/include/BUILD.bazel`
+  gets `cc_library` and `py_library` rules named `include`;
+  `hofbi-bazel-ide/fuzz/s1228-415`, where a new `model0.cc` gives `examples/py` a
+  `cc_library` named `py` beside its `py_library`; and
+  `hofbi-bazel-ide/fuzz/s1228-765`, where a new package holding only a `fuzz0.py`
+  with a main block gets a `py_binary` and a `py_library`, both named `fuzz0`.
 - **A generated rule is indexed and resolved by the language that generated it.**
   Gazelle v2's meta-resolver hands a generated rule to the language that generated
   it, with the kind one `map_kind` step before the rule's, and Orion's core does the
@@ -4078,6 +4113,35 @@ finding that shows one of the differences below.
     settled by the reference, is the same tree with neither file tracked
     (`orion-regressions/js_gitignored_untracked`), where both report all three
     imports. Upstream: none filed yet.
+- **A subdirectory with a BUILD file is a package in a partial run too.** Under
+  `# gazelle:cc_group subdirectory`, a directory's rules take the files of a
+  subdirectory its `cc_group_subdirectory_*` patterns match, unless the
+  subdirectory is a package. gazelle_cc tells that from the directories the run
+  has configured with a BUILD file or generated rules in (`buildFileDirRels`),
+  so a partial run (`-r=false <dir>`), which visits no subdirectory of `<dir>`,
+  counts none of them as a package: it takes their files into `<dir>`'s rules,
+  whose sources then lie in another package, which Bazel rejects. Orion's C/C++
+  language asks the core whether the walk finds a BUILD file in the
+  subdirectory, which it answers whatever the run visits (`_subdir_kind`), so a
+  partial run groups as a full run does. Repro, against the prebuilt-v0.0.30
+  binary and the Gazelle 2.0.0-beta.3 binary alike: `lib/BUILD.bazel` with
+  `# gazelle:cc_group subdirectory`, `# gazelle:cc_group_subdirectory_test tests`
+  and a `cc_test` of `tests/lib_test.cc`, and an empty `lib/tests/BUILD.bazel`,
+  run with `-index=lazy -r=false lib`
+  (`orion-regressions/cc_subdirectory_package_partial_run`): both keep the
+  `cc_test`; Orion removes it, its only source being `lib/tests`'. The boundary,
+  settled by the reference, is the same tree run over the whole repository,
+  `orion-regressions/cc_subdirectory_package_full_run`, where both remove it
+  and give `lib/tests` a `cc_test` of its own. Upstream: none filed yet
+  (gazelle_cc). Tier-3 cases of it, settled with Orion's output
+  (`reference_skew` `orion-regressions/cc_subdirectory_package_partial_run`):
+  `hofbi-bazel-ide/fuzz/s1228-19142` and `hofbi-bazel-ide/fuzz/s1228-2009`, an
+  empty BUILD file in `examples/cpp/tests` and a partial run of `examples/cpp`,
+  whose `cpp_test` lists `tests/math_utils_test.cpp`, and
+  `hofbi-bazel-ide/fuzz/s1228-1992`, an empty BUILD file in
+  `examples/cpp/include` and the same partial run, where the reference keeps
+  `include/math_utils.h` in the `hdrs` of `examples/cpp`'s `cc_library` and Orion
+  leaves it to `examples/cpp/include`, which the run does not generate.
 
 ### Scoreboard and ratchet
 

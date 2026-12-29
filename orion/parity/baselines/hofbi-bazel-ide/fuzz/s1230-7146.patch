@@ -1,0 +1,43 @@
+--- a/examples/cpp/BUILD.bazel
++++ b/examples/cpp/BUILD.bazel
+@@ -7,7 +7,6 @@
+ cc_library(
+     name = "math_utils",
+     srcs = ["math_utils.cpp"],
+-    hdrs = ["include/math_utils.h"],
+     includes = ["include"],
+     visibility = ["//visibility:public"],
+ )
+@@ -15,14 +14,10 @@
+ cc_binary(
+     name = "main",
+     srcs = ["main.cpp"],
+-    deps = [":math_utils"],
+ )
+ 
+ cc_test(
+     name = "cpp_test",
+     srcs = ["tests/math_utils_test.cpp"],
+-    deps = [
+-        ":math_utils",
+-        "@googletest//:gtest_main",
+-    ],
++    deps = ["@googletest//:gtest_main"],
+ )
+--- /dev/null
++++ b/examples/cpp/include/BUILD.bazel
+@@ -0,0 +1,14 @@
++load("@aspect_rules_py//py:defs.bzl", "py_library")
++load("@rules_cc//cc:defs.bzl", "cc_library")
++
++cc_library(
++    name = "include",
++    hdrs = ["math_utils.h"],
++    visibility = ["//visibility:public"],
++)
++
++py_library(
++    name = "include",
++    srcs = ["__init__.py"],
++    visibility = ["//:__subpackages__"],
++)

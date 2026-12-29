@@ -1,0 +1,24 @@
+--- a/examples/cpp/BUILD.bazel
++++ b/examples/cpp/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
++load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+ 
+ # gazelle:cc_group subdirectory
+ # gazelle:cc_group_subdirectory_test tests
+@@ -16,13 +16,4 @@
+     name = "main",
+     srcs = ["main.cpp"],
+     deps = [":math_utils"],
+-)
+-
+-cc_test(
+-    name = "cpp_test",
+-    srcs = ["tests/math_utils_test.cpp"],
+-    deps = [
+-        ":math_utils",
+-        "@googletest//:gtest_main",
+-    ],
+ )
+--- /dev/null
++++ b/examples/cpp/tests/BUILD

@@ -1,0 +1,20 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -1,5 +1,6 @@
+ load("@aspect_gazelle_prebuilt//:def.bzl", "aspect_gazelle")
+ load("@aspect_rules_py//uv:defs.bzl", "gazelle_python_manifest")
++load("@rules_cc//cc:defs.bzl", "cc_test")
+ 
+ # gazelle:map_kind py_library py_library @aspect_rules_py//py:defs.bzl
+ # gazelle:map_kind py_binary py_binary @aspect_rules_py//py:defs.bzl
+@@ -19,4 +20,10 @@
+     name = "gazelle_python_manifest",
+     hub = "python_deps",
+     venvs = ["bazel_ide"],
++)
++# gazelle:generation_mode update_only
++
++cc_test(
++    name = "bazel_ide_test",
++    srcs = ["examples/types1_test.cc"],
+ )

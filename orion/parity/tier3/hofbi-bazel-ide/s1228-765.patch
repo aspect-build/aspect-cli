@@ -1,0 +1,4 @@
+--- /dev/null
++++ b/examples/rust/src/tests/fuzz0/fuzz0.py
+@@ -0,0 +1,1 @@
++if __name__ == "__main__":

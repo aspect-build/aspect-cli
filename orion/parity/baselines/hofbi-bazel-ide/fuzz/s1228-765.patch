@@ -1,0 +1,16 @@
+--- /dev/null
++++ b/examples/rust/src/tests/fuzz0/BUILD.bazel
+@@ -0,0 +1,13 @@
++load("@aspect_rules_py//py:defs.bzl", "py_binary", "py_library")
++
++py_binary(
++    name = "fuzz0",
++    srcs = ["fuzz0.py"],
++    visibility = ["//:__subpackages__"],
++)
++
++py_library(
++    name = "fuzz0",
++    srcs = ["fuzz0.py"],
++    visibility = ["//:__subpackages__"],
++)
