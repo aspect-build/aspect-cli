@@ -123,12 +123,15 @@ impl SetupStop {
 /// The BUILD file `text` (at `rel`) with its bazel-gazelle `gazelle` or
 /// `gazelle_test` rule `name`, which names no `gazelle`, running a new
 /// `gazelle_binary` `<name>_binary` that lists the language labels of
-/// `extensions`, by the repository name the rule's kind is loaded by. Only
-/// the lines it adds and the rule's closing parenthesis change: the
-/// `gazelle_binary` load goes on a line of its own after the rule's load,
-/// and the `gazelle_binary` after the rule. When `text` is formatted under
-/// `profile`, as setup's own edits keep it, so is the result, which then
-/// loads both symbols in one `load` and spreads the rule over lines. Fails
+/// `extensions`, by the repository name the rule's kind is loaded by.
+/// Besides the lines it adds, at most the line of the rule's last argument
+/// (of its parentheses, with none) changes: the `gazelle` argument follows
+/// that argument and its comma, ahead of any comment, on a line of its own
+/// when the rule closes on a later line; the `gazelle_binary` load goes on
+/// a line of its own after the rule's load, and the `gazelle_binary` after
+/// the rule. When `text` is formatted under `profile`, as setup's own edits
+/// keep it, so is the result, which then loads both symbols in one `load`
+/// and spreads the rule over lines. Fails
 /// when the rule is not such a rule, when `<name>_binary` exists or
 /// `gazelle_binary` is bound to another symbol, and for an extension that is
 /// no language of bazel-gazelle's.
@@ -212,14 +215,21 @@ pub fn with_listed_binary(
         ));
     }
     let paren = rule.end.pos.byte as usize;
-    let before = text[..paren].trim_end();
     let arg = format!("gazelle = \":{binary}\"");
-    edits.push(if before.ends_with('(') {
-        (paren, arg)
-    } else if before.ends_with(',') {
-        (before.len(), format!("\n    {arg},"))
-    } else {
-        (before.len(), format!(", {arg}"))
+    edits.push(match rule.list.last() {
+        None => (paren, arg),
+        Some(last) => {
+            let after = last.span().1.byte as usize;
+            let gap = &text[after..paren];
+            let comma = after + gap.len() - gap.trim_start().len();
+            if !gap.trim_start().starts_with(',') {
+                (after, format!(", {arg}"))
+            } else if !text[comma..paren].contains('\n') {
+                (comma + 1, format!(" {arg},"))
+            } else {
+                (line_end(comma), format!("    {arg},\n"))
+            }
+        }
     });
     let end = line_end(paren);
     let sep = if text[..end].ends_with('\n') {
@@ -288,6 +298,45 @@ mod tests {
             "{:?}",
             m.unsupported
         );
+    }
+
+    #[test]
+    fn names_the_binary_past_comments_before_the_closing_parenthesis() {
+        let load = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n";
+        for (rule, want) in [
+            (
+                "gazelle(\n    name = \"gazelle\",  # the CI target\n)\n",
+                "gazelle(\n    name = \"gazelle\",  # the CI target\n    gazelle = \":gazelle_binary\",\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\"  # the CI target\n)\n",
+                "gazelle(\n    name = \"gazelle\", gazelle = \":gazelle_binary\"  # the CI target\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\",\n    # prefix = \"example.com/m\",\n)\n",
+                "gazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    # prefix = \"example.com/m\",\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\"  # the CI target, by name\n)\n",
+                "gazelle(\n    name = \"gazelle\", gazelle = \":gazelle_binary\"  # the CI target, by name\n)\n",
+            ),
+            (
+                "gazelle(name = \"gazelle\",)\n",
+                "gazelle(name = \"gazelle\", gazelle = \":gazelle_binary\",)\n",
+            ),
+        ] {
+            let got = edited(&format!("{load}{rule}"), &["go"]).unwrap();
+            assert!(got.contains(want), "{rule}\n=>\n{got}");
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("BUILD.bazel"), &got).unwrap();
+            let m = orion_core::gazelle::migrate(dir.path(), "//:gazelle").unwrap();
+            let reason = SetupStop::OwnBinaryDefaultLanguages.reason();
+            assert!(
+                !m.unsupported.iter().any(|u| u.contains(reason)),
+                "{got}\n{:?}",
+                m.unsupported
+            );
+        }
     }
 
     #[test]
