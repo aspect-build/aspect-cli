@@ -3899,7 +3899,6 @@ fn generate_langs(
                 .collect(),
             contributions: below.contributions.get(li).cloned().unwrap_or_default(),
             generated_dirs: below.generated_dirs.clone(),
-            run_kinds: langs.declared.clone(),
             host: HostRef::new(GenerateHost {
                 names: run.apparent.clone(),
                 files: run.files.clone(),

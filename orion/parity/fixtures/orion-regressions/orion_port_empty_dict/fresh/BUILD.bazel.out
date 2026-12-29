@@ -1,0 +1,9 @@
+load("@acme_rules//:defs.bzl", "x_test")
+
+x_test(
+    name = "check",
+    env = {
+    },
+    tags = {
+    },
+)

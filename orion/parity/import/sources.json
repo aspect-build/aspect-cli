@@ -152,7 +152,7 @@
       "reference_skew": {
         "builtins": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
         "rule-kinds-builtin-filegroup": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
-        "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established.",
+        "rule-removal": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does: the runner's kind table holds only its languages' kinds, not Gazelle's generic alias and filegroup, so a filegroup marked empty keeps its srcs and is never deleted.",
         "starlark_load": "The reference prebuilt runner does not apply this extension's filegroup edits the way the suite's language/orion test binary (gazelle_binary on Gazelle 0.54) does; cause not established."
       },
       "stderr_skew": {

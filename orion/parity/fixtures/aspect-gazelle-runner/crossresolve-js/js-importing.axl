@@ -15,9 +15,7 @@ _TEST_EXTENSIONS = [
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     tests = ctx.sources.tests
     if not tests:
-        existing = [r for r in ctx.build_file.rules if r.name == "vitest"] if ctx.build_file else []
-        for r in existing:
-            ctx.targets.empty(r.kind, r.name)
+        ctx.targets.remove("vitest")
         return
     package_name = paths.base(ctx.rel)
     ctx.targets.add(

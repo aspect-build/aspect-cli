@@ -75,6 +75,55 @@ pub struct KindSpec {
     pub qualified_map_kind: bool,
 }
 
+impl KindSpec {
+    /// This declaration of the kind combined with `other`, a later
+    /// language's declaration of it, for a run whose languages declare one
+    /// kind more than once: how every rule of the kind merges. Each
+    /// attribute list is the union of both, in order of first appearance;
+    /// `non_empty` left out declares no list, so it takes the other's;
+    /// `match_any` and `qualified_map_kind` hold when either declares them.
+    /// `loaded_from` and `workspace_repo` are `other`'s, or this one's when
+    /// `other` leaves them out: each language loads the kind as it declares
+    /// it, and the last declaration gives the load of a rule no language
+    /// generated. Two different `select_merge` values, which no single kind
+    /// can honour, are an error naming them.
+    pub fn combine(&self, other: &KindSpec) -> Result<KindSpec, String> {
+        fn union(a: &[String], b: &[String]) -> Vec<String> {
+            let mut out = a.to_vec();
+            out.extend(b.iter().filter(|x| !a.contains(x)).cloned());
+            out
+        }
+        if self.select_merge != other.select_merge {
+            return Err(format!(
+                "select_merge \"{}\" and \"{}\"",
+                self.select_merge, other.select_merge
+            ));
+        }
+        Ok(KindSpec {
+            name: self.name.clone(),
+            loaded_from: other
+                .loaded_from
+                .clone()
+                .or_else(|| self.loaded_from.clone()),
+            workspace_repo: other
+                .workspace_repo
+                .clone()
+                .or_else(|| self.workspace_repo.clone()),
+            match_any: self.match_any || other.match_any,
+            match_attrs: union(&self.match_attrs, &other.match_attrs),
+            non_empty: match (&self.non_empty, &other.non_empty) {
+                (Some(a), Some(b)) => Some(union(a, b)),
+                (a, b) => a.clone().or_else(|| b.clone()),
+            },
+            mergeable: union(&self.mergeable, &other.mergeable),
+            resolve: union(&self.resolve, &other.resolve),
+            substitute: union(&self.substitute, &other.substitute),
+            select_merge: self.select_merge,
+            qualified_map_kind: self.qualified_map_kind || other.qualified_map_kind,
+        })
+    }
+}
+
 /// How the resolved value of a kind's resolve attribute merges into the
 /// existing rule's: `generate.kind(select_merge = ...)`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Display, Allocative)]

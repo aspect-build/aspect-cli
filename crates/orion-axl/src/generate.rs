@@ -43,8 +43,8 @@
 //! `ctx.other_gen` and `ctx.other_empty` (the rules languages earlier in the
 //! run generated and marked empty in this directory, as `generate.Rule`s with
 //! their private data), `ctx.targets` (`add`, which may ask for an existing
-//! rule's kind to change, `empty`, and `provide`, which may name a deferred
-//! provider), and the methods
+//! rule's kind to change, `empty`, `remove`, and `provide`, which may name a
+//! deferred provider), and the methods
 //! `ctx.apparent_name`, `ctx.match`, `ctx.map_kind`, `ctx.alias_kind`,
 //! `ctx.dir`, `ctx.extract`, `ctx.has_file`, `ctx.glob`, `ctx.list_dir` and
 //! `ctx.read_build_file` (see [`crate::host`]),
@@ -200,9 +200,6 @@ pub struct GenerateRequest {
     /// The directories below this one, relative to the repository root, in
     /// which a language generated a rule, `ctx.generates_rules`.
     pub generated_dirs: Arc<GeneratedDirs>,
-    /// The kinds the run's other languages declare, which the language may
-    /// emit too; the core merges such a rule as the declaring language's kind.
-    pub run_kinds: Arc<Vec<String>>,
     /// What the ctx methods ask the core.
     pub host: HostRef,
 }
@@ -448,9 +445,8 @@ impl<'v, 'a, 'e> Worker<'v, 'a, 'e> {
         let heap = self.eval.heap();
         let emitted = Arc::new(Mutex::new(Emitted::default()));
         let targets = heap.alloc_complex_no_freeze(Targets {
-            kinds: language.kind_names(),
-            run_kinds: request.run_kinds.clone(),
             qualified_kinds: language.qualified_kind_names(),
+            build_file: request.build_file.clone(),
             emitted: emitted.clone(),
         });
         let rules = |views: &[Arc<RuleView>]| {
@@ -1056,26 +1052,19 @@ impl<'v> StarlarkValue<'v> for Source {
     }
 }
 
-/// The kinds every language may emit without declaring them, which the core
-/// merges as Gazelle merges its generic `alias` and `filegroup` rules.
-pub const GENERIC_KINDS: &[&str] = &["alias", "filegroup"];
-
 /// `ctx.targets`: collects the rules a call emits, converted to Rust as they
 /// arrive.
 #[derive(Debug, Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("generate.Targets")]
 pub struct Targets {
-    /// The kinds the language declares; a rule of any other kind is refused,
-    /// except the core's generic kinds, [`GENERIC_KINDS`], and the kinds
-    /// other languages of the run declare, `run_kinds`.
-    #[trace(static)]
-    kinds: Arc<Vec<String>>,
-    #[trace(static)]
-    run_kinds: Arc<Vec<String>>,
     /// The language's kinds a `map_kind_key` may qualify, those declared
     /// with `qualified_map_kind`.
     #[trace(static)]
     qualified_kinds: Arc<Vec<String>>,
+    /// The directory's BUILD file, whose rules `remove` looks up.
+    #[trace(static)]
+    #[allocative(skip)]
+    build_file: Option<Arc<BuildFileView>>,
     /// Shared with the worker, which reads it after the call.
     #[trace(static)]
     #[allocative(skip)]
@@ -1108,15 +1097,12 @@ impl Targets {
             .expect("generate.Targets methods are called on a generate.Targets")
     }
 
-    fn check_kind(&self, kind: &str) -> anyhow::Result<()> {
-        let declared = |kinds: &[String]| kinds.iter().any(|k| k == kind);
-        if !declared(&self.kinds) && !declared(&self.run_kinds) && !GENERIC_KINDS.contains(&kind) {
-            anyhow::bail!(
-                "kind `{kind}` is declared by no language of the run; the language declares: {}",
-                self.kinds.join(", ")
-            );
+    /// Marks `entry` empty, once however often it is marked.
+    fn mark_empty(&self, entry: Empty) {
+        let mut emitted = self.emitted.lock().unwrap();
+        if !emitted.empty.contains(&entry) {
+            emitted.empty.push(entry);
         }
-        Ok(())
     }
 
     /// `key` as a rule's `map_kind_key`: `<kind>:<qualifier>`, where `<kind>`
@@ -1146,16 +1132,21 @@ impl Targets {
 
 #[starlark_module]
 fn targets_methods(registry: &mut MethodsBuilder) {
-    /// Emit a rule of one of the language's kinds, of a kind another
-    /// language of the run declares, merged as that language's kind, or of a
-    /// generic kind (`alias`, `filegroup`). `name` may be empty for a rule without one,
+    /// Emit a rule of `kind`, which may be any kind: one of the language's
+    /// kinds, a kind another language of the run declares, merged and loaded
+    /// as the run declares it, or a kind no language declares, as Gazelle
+    /// merges a rule of a kind it has no info for (an existing rule's values
+    /// stay, attributes it lacks are added, and no load is added; `alias`
+    /// and `filegroup` merge as Gazelle's generic kinds). `name` may be empty
+    /// for a rule without one,
     /// such as `package`. A name may be emitted more than once, as a Gazelle
     /// language may generate two rules of one name: each matches an existing
     /// rule on its own (by name, kind or `match_attrs`), and those that match
     /// none are all appended, which fails the run with `duplicate-rule` at
     /// severity failing once it has written the file. Attribute values are bools, ints, strings, lists,
     /// string-keyed dicts, `generate.Import` placeholders, `generate.Expr`
-    /// expressions and `generate.Select` and `generate.Glob` values; an attribute
+    /// expressions and `generate.Select` and `generate.Glob` values, and
+    /// `generate.Source`s, written as their paths; an attribute
     /// set to None is left out. `insert_at` places
     /// a rule that matches no existing rule before that statement of the
     /// BUILD file rather than at its end. `private` is data that travels with
@@ -1207,13 +1198,12 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] map_kind_key: NoneOr<String>,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
-        this.check_kind(kind)?;
         let map_kind_key = this.map_kind_key(map_kind_key)?;
         let convert = |what: &str, entries: Vec<(String, Value<'v>)>| {
             entries
                 .into_iter()
                 .map(|(key, value)| {
-                    let converted = attr_value(value)
+                    let converted = rule_attr_value(value)
                         .map_err(|e| anyhow::anyhow!("rule `{name}`, {what} `{key}`: {e}"))?;
                     if what == "attribute" && converted.has_nested_glob() {
                         anyhow::bail!(
@@ -1288,8 +1278,9 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         Ok(starlark::values::none::NoneType)
     }
 
-    /// Mark an existing rule of `kind` named `name` for deletion when it has no
-    /// sources left. A rule may be both marked empty and emitted: the
+    /// Mark an existing rule of `kind`, any kind, named `name` for deletion
+    /// when it has no sources left. A rule may be both marked empty and
+    /// emitted: the
     /// existing rule is then emptied first and the emitted one merges into
     /// what is left, as Gazelle merges. Marking a rule twice is marking it
     /// once. `map_kind_key` renames the rule as for `add`, so it matches the
@@ -1307,17 +1298,46 @@ fn targets_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] change_kind: bool,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let this = Targets::of(this);
-        this.check_kind(kind)?;
         let map_kind_key = this.map_kind_key(map_kind_key)?;
-        let mut emitted = this.emitted.lock().unwrap();
-        let entry = Empty {
+        this.mark_empty(Empty {
             kind: kind.to_owned(),
             name: name.to_owned(),
             map_kind_key,
             change_kind,
-        };
-        if !emitted.empty.contains(&entry) {
-            emitted.empty.push(entry);
+        });
+        Ok(starlark::values::none::NoneType)
+    }
+
+    /// Remove the rule named `name` of the directory's BUILD file, as
+    /// aspect-gazelle's `ctx.targets.remove`: mark the file's first rule of
+    /// that name empty (see `empty`) as a rule of `kind`, or of its own kind
+    /// when `kind` is None. Nothing happens when the directory has no BUILD
+    /// file or the file no rule of that name. The merge then empties the
+    /// rule and deletes it unless something keeps it: `# keep`, a kind
+    /// other than `kind`, or an attribute its kind's `non_empty` names. A
+    /// kind without `non_empty`, such as one no language declares, keeps
+    /// every rule, as in Gazelle, but for `alias` and `filegroup`, its
+    /// generic kinds.
+    fn remove<'v>(
+        this: Value<'v>,
+        name: &str,
+        #[starlark(default = NoneOr::None)] kind: NoneOr<String>,
+    ) -> anyhow::Result<starlark::values::none::NoneType> {
+        if name.is_empty() {
+            anyhow::bail!("ctx.targets.remove: the name is empty");
+        }
+        let this = Targets::of(this);
+        let existing = this
+            .build_file
+            .as_ref()
+            .and_then(|f| f.rules.iter().find(|r| r.name == name));
+        if let Some(existing) = existing {
+            this.mark_empty(Empty {
+                kind: kind.into_option().unwrap_or_else(|| existing.kind.clone()),
+                name: name.to_owned(),
+                map_kind_key: None,
+                change_kind: false,
+            });
         }
         Ok(starlark::values::none::NoneType)
     }
@@ -1325,6 +1345,22 @@ fn targets_methods(registry: &mut MethodsBuilder) {
 
 /// `value` as an attribute value, or why it cannot be one.
 pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
+    convert_value(value, false)
+}
+
+/// `value` as the value of a rule's attribute or private key: as
+/// [`attr_value`], but a `generate.Source`, anywhere in it, is its path, as
+/// aspect-gazelle wrote a source in an attribute.
+fn rule_attr_value(value: Value) -> anyhow::Result<AttrValue> {
+    convert_value(value, true)
+}
+
+/// `value` as an attribute value, a `generate.Source` as its path when
+/// `sources`.
+fn convert_value(value: Value, sources: bool) -> anyhow::Result<AttrValue> {
+    if sources && let Some(source) = value.downcast_ref::<Source>() {
+        return Ok(AttrValue::String(source.path.clone()));
+    }
     if value.is_none() {
         return Ok(AttrValue::None);
     }
@@ -1356,7 +1392,7 @@ pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
         return Ok(AttrValue::List(
             items
                 .iter()
-                .map(|v| attr_value(*v))
+                .map(|v| convert_value(*v, sources))
                 .collect::<anyhow::Result<_>>()?,
         ));
     }
@@ -1367,7 +1403,7 @@ pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
                 let key = k.unpack_str().ok_or_else(|| {
                     anyhow::anyhow!("dict keys must be strings, got `{}`", k.get_type())
                 })?;
-                Ok((key.to_owned(), attr_value(v)?))
+                Ok((key.to_owned(), convert_value(v, sources)?))
             })
             .collect::<anyhow::Result<_>>()?;
         return Ok(AttrValue::Dict(entries));

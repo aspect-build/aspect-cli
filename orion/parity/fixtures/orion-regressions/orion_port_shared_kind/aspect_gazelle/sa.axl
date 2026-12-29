@@ -1,0 +1,13 @@
+# Declares `x_group` with mergeable `srcs` and adds one in `lib`.
+
+aspect.gazelle_rule_kind("x_group", {
+    "From": "@acme_rules//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+def declare(ctx):
+    if ctx.rel == "lib":
+        ctx.targets.add(name = "grp", kind = "x_group", attrs = {"srcs": ["new.x"]})
+
+aspect.orion_extension(id = "sa", declare = declare)

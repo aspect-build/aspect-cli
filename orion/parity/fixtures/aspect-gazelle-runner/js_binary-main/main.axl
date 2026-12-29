@@ -2,17 +2,9 @@
 
 load("@aspect//generate/api.axl", "generate")
 
-def _empty_existing(ctx: generate.GenerateRulesContext, name: str) -> None:
-    """Marks the BUILD file's rule `name` empty, whatever its kind."""
-    if ctx.build_file == None:
-        return
-    for rule in ctx.build_file.rules:
-        if rule.name == name:
-            ctx.targets.empty(rule.kind, name)
-
 def _declare_main_js(ctx: generate.GenerateRulesContext) -> None:
     if not ctx.sources.main:
-        _empty_existing(ctx, "main")
+        ctx.targets.remove("main")
         return
     ctx.targets.add(
         "js_binary",
@@ -24,7 +16,7 @@ def _declare_main_js(ctx: generate.GenerateRulesContext) -> None:
 def _run_main_js(ctx: generate.GenerateRulesContext) -> None:
     inputs = ctx.sources.inputs
     if not inputs:
-        _empty_existing(ctx, "bin")
+        ctx.targets.remove("bin")
         return
     ctx.targets.add(
         "js_run_binary",

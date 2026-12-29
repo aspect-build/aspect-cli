@@ -1,0 +1,7 @@
+load("@acme_lint//:defs.bzl", "lint_test")
+
+# keep
+lint_test(
+    name = "stale",
+    srcs = ["a.txt"],
+)

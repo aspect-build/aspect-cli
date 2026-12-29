@@ -1,0 +1,13 @@
+# Declares `x_group` again, with mergeable `srcs` and `data`, and adds one in `web`.
+
+aspect.gazelle_rule_kind("x_group", {
+    "From": "@acme_rules//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "data"],
+})
+
+def declare(ctx):
+    if ctx.rel == "web":
+        ctx.targets.add(name = "grp", kind = "x_group", attrs = {"srcs": ["b.x"], "data": ["b.d"]})
+
+aspect.orion_extension(id = "sb", declare = declare)

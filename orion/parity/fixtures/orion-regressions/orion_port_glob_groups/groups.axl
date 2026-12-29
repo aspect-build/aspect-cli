@@ -23,11 +23,6 @@ def _configure_groups(ctx: generate.ConfigureContext) -> None:
         groups[parts[0]] = groups.get(parts[0], []) + parts[1:]
     ctx.data[BUNDLE_GROUP] = groups
 
-def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
-    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name, kind)` did: only when the file has one, since an empty rule also deletes a rule of its name generated in the same run."""
-    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
-        ctx.targets.empty(kind, name)
-
 def _generate_groups(ctx: generate.GenerateRulesContext) -> None:
     """Each group, in name order, bundles the package's files any of its globs matches; a directory where no group matches a file is left alone.
 
@@ -48,7 +43,7 @@ def _generate_groups(ctx: generate.GenerateRulesContext) -> None:
         return
     for name in sorted(matched):
         if not matched[name]:
-            _remove(ctx, "bundle", name)
+            ctx.targets.remove(name, "bundle")
         ctx.targets.add("bundle", name, attrs = {"srcs": matched[name] or None})
 
 bundle_groups = generate.language(

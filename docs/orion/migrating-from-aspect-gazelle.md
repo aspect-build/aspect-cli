@@ -63,8 +63,10 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `ORION_EXTENSIONS_DIR`, `ORION_EXTENSIONS`, `aspect_gazelle(extensions = [...])` | `use_generate_language("<file>.axl", "<exported name>", ...)` in `MODULE.aspect` | One line per file, naming every language the file exports: a file that called `aspect.orion_extension` twice exports two. A file only loaded by others is not declared. aspect-gazelle ran the extensions where the rule lists its `orion` language, or else after its other languages: declare them there, or list the order with `generate_language_order` (see [Declare the languages](#declare-the-languages)). Among themselves they ran in the order `ORION_EXTENSIONS` lists them, then those of `ORION_EXTENSIONS_DIR` by file name, and their new rules land in a BUILD file in that order: keep it. | every case, orion_port_glob_groups, orion_port_extension_order |
 | `aspect.gazelle_rule_kind(k, {"From": ..., "NonEmptyAttrs": ..., "MergeableAttrs": ..., "ResolveAttrs": ...})` | `generate.kind(name = k, loaded_from = ..., non_empty = ..., mergeable = ..., resolve = ...)` in `kinds = [...]` | | query-regex |
 | A kind with no `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` | aspect-gazelle deletes a rule of such a kind whenever a removal matches it, whatever attributes it keeps. Leaving `non_empty` out keeps the rule, as for a Gazelle kind with none. | orion_port_marker_sets, orion_port_suite_configs, orion_port_package_files |
-| Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `generate.kind` | `filegroup` and `alias` need no declaration. aspect-gazelle's `copy_to_bin` was `generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"])`. | rule-removal, source-collecting, orion_port_package_files |
+| Kinds the old host knew without registration, such as `copy_to_bin` | Declare them with `generate.kind` | `filegroup` and `alias` need no declaration. aspect-gazelle's `copy_to_bin` was `generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"])`. Left undeclared, another kind gets no load and merges nothing, as the next row says. | rule-removal, source-collecting, orion_port_package_files |
+| Emitting a kind no extension registers | `ctx.targets.add(k, ...)` with the kind undeclared | Both merge it as Gazelle merges a kind it knows nothing of: no load is added, and an existing rule keeps every value it has and gains the attributes it lacks. | orion_port_undeclared_kind |
 | `aspect.gazelle_rule_kind("filegroup", {...})`, redeclaring a generic kind | `generate.kind(name = "filegroup", ...)` | Its attribute sets replace the generic kind's for the rules the run merges. | orion_port_doc_collector |
+| `aspect.gazelle_rule_kind(k, ...)` in two extensions | `generate.kind(name = k, ...)` in both languages, with the same `loaded_from` | aspect-gazelle kept the last registration and warned. `aspect generate` merges every rule of the kind by both declarations: their attribute lists are united, `match_any` and `qualified_map_kind` hold when either sets them, and a `non_empty` only one gives applies. Each language loads the kind from its own `loaded_from`, where aspect-gazelle took the last one's. Two different `select_merge` values fail the run, naming both languages and their modules. The last language to declare the kind indexes its hand-written rules. | orion_port_shared_kind |
 | Emitting a kind another language owns, such as `js_library` | `ctx.targets.add("js_library", ...)` without declaring it | It merges and loads as the owning language declares it. | jest-targets, js_binary-main |
 | `prepare(ctx)` returning `aspect.PrepareResult(sources, queries)` | `sources = {...}` and `extract = {...}` on `generate.language` | Per-directory choices move to `configure` and `generate_rules`. | has-file |
 | `aspect.SourceExtensions(".x", ...)` | `generate.match.extensions(".x", ...)` | | query-regex |
@@ -86,8 +88,10 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `declare(ctx)` | `generate_rules(ctx)` | | every case |
 | `analyze(ctx)`, once per source | A loop over the sources in `generate_rules` | | data-analyze-read |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` | The kind comes first. | every case |
-| `ctx.targets.remove(n)`, `ctx.targets.remove(n, kind)` | `ctx.targets.empty(kind, n)` when `ctx.build_file.rules` holds a rule named `n` | Without `kind`, take it from that rule. aspect-gazelle's removal did nothing where the BUILD file had no such rule, while an empty rule also deletes a rule of its name that the run adds when nothing keeps it (the merge after resolution applies it again), so check the file before a removal that the same callback follows with an add of that name. | rule-removal, jest-targets, orion_port_glob_groups |
-| `ctx.targets.add(..., attrs = {"a": []})`, an empty list | `attrs = {"a": value or None}` | aspect-gazelle left an attribute whose list is empty out of the rule; `aspect generate` writes `a = []`. | orion_port_glob_groups, orion_port_ts_queries |
+| `ctx.targets.remove(n)`, `ctx.targets.remove(n, kind)` | The same | It does nothing unless the BUILD file has a rule named `n`; the first one is emptied as a rule of `kind`, or of its own kind without one, and goes unless it has another kind, is marked `# keep` or keeps a `non_empty` attribute. A rule the callback then adds under `n` replaces it. `ctx.targets.empty(kind, n)` empties the name whether or not the file has the rule, which also deletes a rule of that name the run adds when nothing keeps it. | orion_port_rule_removal, rule-removal, jest-targets, orion_port_glob_groups |
+| `ctx.targets.add(..., attrs = {"a": []})`, an empty list | `attrs = {"a": value or None}` | aspect-gazelle left an attribute whose list is empty out of the rule; `aspect generate` writes `a = []`. | orion_port_glob_groups, orion_port_ts_queries, orion_port_empty_dict |
+| `ctx.targets.add(..., attrs = {"a": {}})`, an empty dict | The same | Both write it over two lines, `{` and `}`. | orion_port_empty_dict |
+| A source as an attribute value, such as `attrs = {"srcs": ctx.sources}` | `attrs = {"srcs": ctx.sources.<group>}`, or one source | Each source is written as its path from the package, in a list or a dict value too. | orion_port_source_attrs |
 | An existing rule of the name `ctx.targets.add` gives, of another kind | The same: the merge leaves the existing rule as it is and adds nothing | A property choosing between two kinds for one name does not change an existing rule's kind, as Gazelle's merge did not; `change_kind = True` on `ctx.targets.add` replaces it. | orion_port_kind_by_property |
 | `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` | | query-regex |
 | `aspect.Import(id = i, provider = p, optional, multiple, ancestor, src)` | `generate.Import(p, i, optional = ..., multiple = ..., ancestor = ..., src = ...)` | `multiple` and `ancestor` together are refused when the import is built. | imports-multiple, ancestor-import, orion_port_doc_collector |
@@ -412,14 +416,6 @@ CONFIG_TARGET = "jest_config"
 CONFIG_IMPORT = JEST_CONFIG.removesuffix(".js")
 SPEC_EXTENSIONS = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
-def _empty_existing(ctx: generate.GenerateRulesContext, name: str) -> None:
-    """Marks the BUILD file's rule `name` empty, whatever its kind."""
-    if ctx.build_file == None:
-        return
-    for rule in ctx.build_file.rules:
-        if rule.name == name:
-            ctx.targets.empty(rule.kind, name)
-
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """The config's `js_library` provides the config's extensionless path as a `js` import, as the js language indexes a `js_library`'s sources."""
     local = [s.path for s in ctx.sources.config if "/" not in s.path]
@@ -431,10 +427,10 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             provides = [generate.Symbol("js", paths.join(ctx.rel, CONFIG_IMPORT))],
         )
     else:
-        _empty_existing(ctx, CONFIG_TARGET)
+        ctx.targets.remove(CONFIG_TARGET)
     specs = ctx.sources.specs
     if not specs:
-        _empty_existing(ctx, "jest_test")
+        ctx.targets.remove("jest_test")
         return
     ctx.targets.add(
         "jest_test",

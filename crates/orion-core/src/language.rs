@@ -9,6 +9,12 @@
 //! `gazelle`, `protobuf` and `rules_go`). The symbol loaded is the kind's name up to its first `.`, so
 //! a kind such as `selects.config_setting_group` loads `selects`. When two
 //! kinds share a symbol, the first language's load wins.
+//!
+//! A kind several languages declare merges as one kind of the run: their
+//! declarations are combined ([`KindSpec::combine`]), and every rule of the
+//! kind merges by the combination, whichever language emitted it, while
+//! each language loads the kind from its own `loaded_from`. Declarations
+//! that conflict fail the run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,8 +32,11 @@ use crate::rule::{File, KindInfo, generic_kind};
 /// A language of the run.
 #[derive(Debug, Clone)]
 pub struct Language {
+    /// The language as declared, but for `spec.kinds`, which holds the run's
+    /// declaration of each of its kinds: combined with other languages'
+    /// declarations of the kind, with the language's own load.
     pub spec: LanguageSpec,
-    /// Its kinds, in declaration order.
+    /// Its kinds, in declaration order, as the run declares them.
     pub kinds: Vec<Arc<KindInfo>>,
     /// Its extractions by key, compiled, in declaration order.
     pub extract: Vec<(String, Arc<Compiled>)>,
@@ -38,14 +47,12 @@ pub struct Language {
 pub struct Languages {
     pub langs: Vec<Language>,
     /// Kind info by kind name for rules no language generated: the generic
-    /// kinds, then each language's, a later language's winning.
+    /// kinds, unless a language declares them, and the languages' kinds,
+    /// each combined and loaded as its last declaration says.
     pub kinds: BTreeMap<String, Arc<KindInfo>>,
     /// The language that indexes and resolves existing rules of a kind, the
     /// last to declare it.
     pub builtins: BTreeMap<String, usize>,
-    /// The kinds the languages declare, which any language of the run may
-    /// emit.
-    pub declared: Arc<Vec<String>>,
     /// The languages' names, in run order.
     pub names: Arc<Vec<String>>,
 }
@@ -88,21 +95,56 @@ pub(crate) fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
 
 impl Languages {
     /// The tables for `specs`, in run order, with their extractions compiled
-    /// for a run with `ctx`.
+    /// for a run with `ctx`. Fails when two languages declare one kind in
+    /// ways that conflict ([`KindSpec::combine`]), naming both.
     pub fn new(specs: &[LanguageSpec], ctx: &orion_extract::Context) -> anyhow::Result<Languages> {
         let mut out = Languages::default();
         for g in ["alias", "filegroup"] {
             out.kinds
                 .insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
         }
+        // Each kind's declarations combined in run order, with the first
+        // language to declare it, whose `select_merge` every later one shares.
+        let mut combined: BTreeMap<&str, (KindSpec, usize)> = BTreeMap::new();
         for (i, spec) in specs.iter().enumerate() {
-            let mut kinds = Vec::new();
             for k in &spec.kinds {
-                let info = Arc::new(kind_info(k)?);
-                out.kinds.insert(k.name.clone(), info.clone());
                 out.builtins.insert(k.name.clone(), i);
-                kinds.push(info);
+                let Some((sum, first)) = combined.get_mut(k.name.as_str()) else {
+                    combined.insert(&k.name, (k.clone(), i));
+                    continue;
+                };
+                *sum = sum.combine(k).map_err(|e| {
+                    anyhow::anyhow!(
+                        "kind `{}` is declared by languages `{}` and `{}` with {e}; declare it alike in both, or in one of them only",
+                        k.name,
+                        specs[*first].name,
+                        spec.name
+                    )
+                })?;
             }
+        }
+        for (name, (k, _)) in &combined {
+            out.kinds
+                .insert((*name).to_owned(), Arc::new(kind_info(k)?));
+        }
+        for spec in specs {
+            let mut spec = spec.clone();
+            for k in &mut spec.kinds {
+                let sum = &combined[k.name.as_str()].0;
+                *k = KindSpec {
+                    loaded_from: k.loaded_from.clone().or_else(|| sum.loaded_from.clone()),
+                    workspace_repo: k
+                        .workspace_repo
+                        .clone()
+                        .or_else(|| sum.workspace_repo.clone()),
+                    ..sum.clone()
+                };
+            }
+            let kinds = spec
+                .kinds
+                .iter()
+                .map(|k| kind_info(k).map(Arc::new))
+                .collect::<anyhow::Result<_>>()?;
             let extract = spec
                 .extract
                 .iter()
@@ -116,12 +158,11 @@ impl Languages {
                 })
                 .collect::<anyhow::Result<_>>()?;
             out.langs.push(Language {
-                spec: spec.clone(),
+                spec,
                 kinds,
                 extract,
             });
         }
-        out.declared = Arc::new(out.builtins.keys().cloned().collect());
         out.names = Arc::new(specs.iter().map(|s| s.name.clone()).collect());
         Ok(out)
     }

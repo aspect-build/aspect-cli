@@ -1,0 +1,16 @@
+"""Adds an `x_app`, a kind no language declares, in `fresh` and `existing`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["fresh", "existing"]:
+        ctx.targets.add("x_app", "app", attrs = {
+            "srcs": ["main.js"],
+            "entry": "main.js",
+        })
+
+apps = generate.language(
+    name = "apps",
+    api = 0,
+    generate_rules = _generate_rules,
+)

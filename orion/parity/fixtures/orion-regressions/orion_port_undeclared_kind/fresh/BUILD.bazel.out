@@ -1,0 +1,5 @@
+x_app(
+    name = "app",
+    srcs = ["main.js"],
+    entry = "main.js",
+)

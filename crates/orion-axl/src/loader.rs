@@ -124,7 +124,8 @@ pub(crate) fn api_module() -> anyhow::Result<FrozenModule> {
 /// Evaluate every file `refs` names and return the languages they export, in
 /// the order of `refs` and then of each entry's `symbols`. Fails on the first
 /// file that does not load, an exported name that is missing or is not a
-/// `generate.language(...)`, and two languages with one name.
+/// `generate.language(...)`, two languages with one name, and two languages
+/// that declare one kind in ways that conflict (`check_shared_kinds`).
 pub fn load(refs: &[ExtensionRef]) -> anyhow::Result<Extensions> {
     if let Some((modules, data_files)) = load_parallel(refs) {
         let mut files: Vec<PathBuf> = modules.keys().cloned().chain(data_files).collect();
@@ -284,7 +285,37 @@ fn languages(
             });
         }
     }
+    check_shared_kinds(&languages)?;
     Ok(languages)
+}
+
+/// Fails, naming both languages with the file and module of each, when two
+/// of `languages` declare one kind in ways no combination of the two
+/// honours ([`crate::values::KindSpec::combine`]). Declarations that combine
+/// make one kind of the run.
+fn check_shared_kinds(languages: &[LoadedLanguage]) -> anyhow::Result<()> {
+    for (i, a) in languages.iter().enumerate() {
+        for b in &languages[i + 1..] {
+            for ka in &a.spec.kinds {
+                let Some(kb) = b.spec.kind(&ka.name) else {
+                    continue;
+                };
+                if let Err(e) = ka.combine(kb) {
+                    anyhow::bail!(
+                        "kind `{}` is declared by language `{}` ({} of module {}) and language `{}` ({} of module {}) with {e}; declare it alike in both, or in one of them only",
+                        ka.name,
+                        a.spec.name,
+                        a.file.display(),
+                        a.module,
+                        b.spec.name,
+                        b.file.display(),
+                        b.module
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Evaluates the files of extension modules, each once, one at a time.
@@ -877,6 +908,38 @@ mod tests {
                 .to_string()
                 .contains("it leaves out a (from abc.axl of module fixture), b")
         );
+    }
+
+    /// Two languages may declare one kind, unless their declarations
+    /// conflict: the load then fails naming both, with file and module.
+    #[test]
+    fn languages_declaring_one_kind_load_unless_the_declarations_conflict() {
+        let file = |b_kind: &str| {
+            format!(
+                "load(\"@aspect//generate/api.axl\", \"generate\")\na = generate.language(name = \"a\", api = 0, kinds = [generate.kind(name = \"k\", loaded_from = \"@r//:k.bzl\", mergeable = [\"srcs\"])])\nb = generate.language(name = \"b\", api = 0, kinds = [{b_kind}])\n"
+            )
+        };
+        for compatible in [
+            "generate.kind(name = \"k\", loaded_from = \"@r//:k.bzl\", mergeable = [\"srcs\"])",
+            "generate.kind(name = \"k\", resolve = [\"deps\"], non_empty = [])",
+            "generate.kind(name = \"k\", loaded_from = \"//:k.bzl\")",
+        ] {
+            let fx = crate::tests::Fixture::new(&[("ab.axl", file(compatible).as_str())]);
+            assert!(fx.load("ab.axl", &["a", "b"]).is_ok(), "{compatible}");
+        }
+        for (conflicting, why) in [(
+            "generate.kind(name = \"k\", select_merge = \"any\")",
+            "select_merge \"platforms\" and \"any\"",
+        )] {
+            let fx = crate::tests::Fixture::new(&[("ab.axl", file(conflicting).as_str())]);
+            let err = fx.load("ab.axl", &["a", "b"]).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "kind `k` is declared by language `a` (ab.axl of module fixture) and language `b` (ab.axl of module fixture) with {why}; declare it alike in both, or in one of them only"
+                )
+            );
+        }
     }
 
     #[test]

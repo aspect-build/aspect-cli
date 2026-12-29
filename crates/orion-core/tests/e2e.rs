@@ -2735,3 +2735,121 @@ fn format_profile_is_read_from_the_root_build_file_only() {
         out.stderr
     );
 }
+
+/// Languages `a` and `b` of one file: both declare `grp`, `a` merging its
+/// `srcs` and `b` resolving its `deps`, and `use`; each indexes a `grp` rule
+/// by its name in import language `x` and emits a `use` rule that imports
+/// `hand`, and `b` emits `grp(name = "g", srcs = ["new.x"])` at the root.
+const SHARED_KIND: &str = r#"load("@aspect//generate/api.axl", "generate")
+
+def _imports(ctx, rule):
+    if rule.kind != "grp":
+        return None
+    return generate.Indexed(imports = [generate.ImportSpec("x", rule.name)])
+
+def _generate(lang):
+    def generate_rules(ctx):
+        if ctx.rel == "use":
+            ctx.targets.add("use", "use_" + lang, attrs = {"deps": [generate.Import("x", "hand")]})
+        elif ctx.rel == "" and lang == "b":
+            ctx.targets.add("grp", "g", attrs = {"srcs": ["new.x"]})
+    return generate_rules
+
+_USE = generate.kind(name = "use", resolve = ["deps"])
+
+a = generate.language(
+    name = "a",
+    api = 0,
+    kinds = [generate.kind(name = "grp", mergeable = ["srcs"]), _USE],
+    generate_rules = _generate("a"),
+    imports = _imports,
+)
+
+b = generate.language(
+    name = "b",
+    api = 0,
+    kinds = [generate.kind(name = "grp", resolve = ["deps"], non_empty = ["srcs"]), _USE],
+    generate_rules = _generate("b"),
+    imports = _imports,
+)
+"#;
+
+/// A kind two languages declare merges as one kind of the run: a rule of it
+/// merges by the union of the declarations, whichever language emits it. An
+/// existing rule of it is indexed by the last language to declare it, as
+/// Gazelle's resolver maps a kind to one language, so only that language
+/// resolves an import of it.
+#[test]
+fn a_kind_several_languages_declare_merges_by_their_union_and_the_last_indexes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("lang.axl"), SHARED_KIND).unwrap();
+    let specs: Vec<LanguageSpec> = orion_axl::load(&[ExtensionRef {
+        module: "inline".into(),
+        root: dir.path().to_path_buf(),
+        file: PathBuf::from("lang.axl"),
+        symbols: vec!["a".into(), "b".into()],
+    }])
+    .unwrap()
+    .languages
+    .into_iter()
+    .map(|l| l.spec)
+    .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("MODULE.bazel", ""),
+            (
+                "BUILD.bazel",
+                "grp(\n    name = \"g\",\n    srcs = [\"old.x\"],\n)\n",
+            ),
+            ("lib/BUILD.bazel", "grp(name = \"hand\")\n"),
+            ("use/BUILD.bazel", ""),
+        ],
+    );
+    let out = run(
+        &specs,
+        &Options {
+            index: Index::All,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let tree = read_tree(&root);
+    assert_eq!(
+        tree["BUILD.bazel"],
+        "grp(\n    name = \"g\",\n    srcs = [\"new.x\"],\n)\n"
+    );
+    assert_eq!(
+        tree["use/BUILD.bazel"],
+        "use(name = \"use_a\")\n\nuse(\n    name = \"use_b\",\n    deps = [\"//lib:hand\"],\n)\n"
+    );
+}
+
+/// Languages loaded apart that declare one kind in ways that conflict fail
+/// the run, naming both; the loader names their files and modules when it
+/// loads them together.
+#[test]
+fn a_kind_declared_in_conflicting_ways_fails_the_run() {
+    let lang = |name: &str, select_merge: &str| {
+        inline_language(&format!(
+            "load(\"@aspect//generate/api.axl\", \"generate\")\nlang = generate.language(name = \"{name}\", api = 0, kinds = [generate.kind(name = \"grp\", select_merge = \"{select_merge}\")])\n"
+        ))
+    };
+    let (_a_dir, mut specs) = lang("a", "platforms");
+    let (_b_dir, b) = lang("b", "any");
+    specs.extend(b);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("MODULE.bazel", "")]);
+    let out = run(&specs, &options(&root));
+    assert_ne!(out.exit_code, 0);
+    assert!(
+        out.stderr.contains(
+            "kind `grp` is declared by languages `a` and `b` with select_merge \"platforms\" and \"any\"; declare it alike in both, or in one of them only"
+        ),
+        "{}",
+        out.stderr
+    );
+}

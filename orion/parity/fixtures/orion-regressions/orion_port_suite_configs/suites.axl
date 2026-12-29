@@ -25,7 +25,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if MAIN_CONFIG in configs:
         ctx.targets.add("spec_suite", "unit", attrs = {"config": MAIN_CONFIG, "data": _data(ctx.rel, "unit_files")})
     else:
-        ctx.targets.empty("spec_suite", "unit")
+        ctx.targets.remove("unit", "spec_suite")
     if SLOW_CONFIG in configs:
         ctx.targets.add(
             "spec_suite",
@@ -33,7 +33,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             attrs = {"config": SLOW_CONFIG, "data": _data(ctx.rel, "slow_files"), "tags": ["slow"]},
         )
     else:
-        ctx.targets.empty("spec_suite", "slow")
+        ctx.targets.remove("slow", "spec_suite")
 
 spec_suites = generate.language(
     name = "spec_suites",

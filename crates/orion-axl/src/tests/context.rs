@@ -894,3 +894,124 @@ fn map_kind_key_needs_a_qualified_kind() {
         );
     }
 }
+
+const REMOVE_LANG: &str = r#"
+def _generate_rules(ctx):
+    if ctx.rel == "empty_name":
+        ctx.targets.remove("")
+    ctx.targets.remove("a")
+    ctx.targets.remove("a")
+    ctx.targets.remove(name = "a", kind = "lib")
+    ctx.targets.remove("twice", "lib")
+    ctx.targets.remove("missing")
+"#;
+
+/// `ctx.targets.remove(name, kind = None)` marks the BUILD file's first rule
+/// of the name empty, as a rule of `kind` or of its own kind, which needs no
+/// declaration; a name the file lacks, or a directory without a BUILD file,
+/// marks nothing, and an empty name fails.
+#[test]
+fn remove_marks_the_build_files_rule_of_the_name_empty() {
+    let kwargs = r#"api = 0, generate_rules = _generate_rules"#;
+    let fx = Fixture::new(&[("lang.axl", &language_file(REMOVE_LANG, kwargs))]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
+    let rule = |kind: &str, name: &str| {
+        Arc::new(RuleView {
+            kind: kind.into(),
+            name: name.into(),
+            ..Default::default()
+        })
+    };
+    let build_file = Some(Arc::new(BuildFileView {
+        rules: vec![
+            rule("some_macro", "a"),
+            rule("lib", "a"),
+            rule("other", "twice"),
+        ],
+        ..Default::default()
+    }));
+    let request = GenerateRequest {
+        build_file: build_file.clone(),
+        ..Default::default()
+    };
+    let empty = |kind: &str, name: &str| Empty {
+        kind: kind.into(),
+        name: name.into(),
+        map_kind_key: None,
+        change_kind: false,
+    };
+    assert_eq!(
+        generate(&spec, &request).unwrap().empty,
+        vec![
+            empty("some_macro", "a"),
+            empty("lib", "a"),
+            empty("lib", "twice")
+        ]
+    );
+    assert!(
+        generate(&spec, &GenerateRequest::default())
+            .unwrap()
+            .empty
+            .is_empty()
+    );
+    let err = generate(
+        &spec,
+        &GenerateRequest {
+            rel: "empty_name".into(),
+            build_file,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.message
+            .contains("ctx.targets.remove: the name is empty"),
+        "{err}"
+    );
+}
+
+/// A `generate.Source` in a rule's attribute or private value, alone or in
+/// a list or dict, is its path, as aspect-gazelle wrote a source; it is no
+/// value of `ctx.contribute`.
+#[test]
+fn sources_in_rule_values_are_their_paths() {
+    let src = r#"
+def _generate_rules(ctx):
+    srcs = ctx.sources.src
+    if ctx.rel == "contribute":
+        ctx.contribute("", "k", srcs[0])
+        return
+    ctx.targets.add("lib", "a", attrs = {"srcs": srcs, "main": srcs[1], "env": {"f": [srcs[0]]}}, private = {"p": srcs[0]})
+"#;
+    let kwargs = r#"api = 0, sources = {"src": generate.match.extensions(".x")}, generate_rules = _generate_rules"#;
+    let fx = Fixture::new(&[("lang.axl", &language_file(src, kwargs))]);
+    let spec = fx.load("lang.axl", &["lang"]).unwrap().languages[0]
+        .spec
+        .clone();
+    let request = |rel: &str| GenerateRequest {
+        rel: rel.into(),
+        sources: vec![("src".into(), vec!["a.x".into(), "b/c.x".into()])],
+        ..Default::default()
+    };
+    let out = generate(&spec, &request("")).unwrap();
+    assert_eq!(
+        out.targets[0].attrs,
+        vec![
+            ("srcs".into(), AttrValue::List(vec![s("a.x"), s("b/c.x")])),
+            ("main".into(), s("b/c.x")),
+            (
+                "env".into(),
+                AttrValue::Dict(vec![("f".into(), AttrValue::List(vec![s("a.x")]))])
+            ),
+        ]
+    );
+    assert_eq!(out.targets[0].private, vec![("p".into(), s("a.x"))]);
+    let err = generate(&spec, &request("contribute")).unwrap_err();
+    assert!(
+        err.message
+            .contains("a `generate.Source` cannot be an attribute value"),
+        "{err}"
+    );
+}

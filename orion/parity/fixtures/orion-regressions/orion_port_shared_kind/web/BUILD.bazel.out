@@ -1,0 +1,7 @@
+load("@acme_rules//:defs.bzl", "x_group")
+
+x_group(
+    name = "grp",
+    srcs = ["b.x"],
+    data = ["b.d"],
+)

@@ -1,0 +1,1 @@
+WARN: gazelle_rule_kind("x_group") registered by "aspect_gazelle/sb.axl" overrides existing registration by "aspect_gazelle/sa.axl"

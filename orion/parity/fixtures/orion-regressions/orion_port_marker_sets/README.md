@@ -9,5 +9,6 @@ removed one goes whatever it holds (`apps/two`), as aspect-gazelle deletes every
 emptied rule of a kind without `NonEmptyAttrs`.
 
 `markers.axl` is the port: `ctx.has_file` takes a path from the repository root,
-removal is `ctx.targets.empty(kind, name)`, and the kind declares `non_empty = []`,
-which deletes an emptied rule as aspect-gazelle did; without it the rule would stay.
+removal is the same `ctx.targets.remove(name, kind)`, and the kind declares
+`non_empty = []`, which deletes an emptied rule as aspect-gazelle did; without it the
+rule would stay.
