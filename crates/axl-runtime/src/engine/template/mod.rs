@@ -36,7 +36,9 @@ use minijinja::{Environment as MinijinjaEnvironment, value::Value as MinijinjaVa
 /// instead of a number, breaking arithmetic like `{{ a + b }}` with
 /// "tried to use + operator on unsupported types map and map".
 ///
-/// Building the minijinja value directly sidesteps the tagged form.
+/// Building the minijinja value directly sidesteps the tagged form. An int
+/// beyond an i64 and a u64 is its digits, as liquid and handlebars render
+/// it, never a float that rounds it.
 pub(super) fn json_to_minijinja(value: &JsonValue) -> MinijinjaValue {
     match value {
         JsonValue::Null => MinijinjaValue::from(()),
@@ -46,11 +48,9 @@ pub(super) fn json_to_minijinja(value: &JsonValue) -> MinijinjaValue {
                 MinijinjaValue::from(i)
             } else if let Some(u) = n.as_u64() {
                 MinijinjaValue::from(u)
-            } else if let Some(f) = n.as_f64() {
+            } else if let Some(f) = n.as_f64().filter(|_| n.is_f64()) {
                 MinijinjaValue::from(f)
             } else {
-                // Number that doesn't fit i64/u64/f64 — surface the string form
-                // so templates at least see something readable.
                 MinijinjaValue::from(n.to_string())
             }
         }
@@ -386,11 +386,16 @@ mod tests {
     }
 
     /// An int beyond an i64, too large for a float or not, renders as its
-    /// digits in every engine.
+    /// digits in every engine, as one within an i64 does.
     #[test]
     fn an_int_beyond_an_i64_renders_as_its_digits() {
         for digits in [
+            "9223372036854775807".to_owned(),
+            "-9223372036854775808".to_owned(),
             "18446744073709551615".to_owned(),
+            "18446744073709551616".to_owned(),
+            "-9223372036854775809".to_owned(),
+            format!("1{}", "0".repeat(29)),
             format!("1{}", "0".repeat(400)),
         ] {
             let data = format!(r#"data = {{"x": int("{digits}")}}"#);

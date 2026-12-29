@@ -39,7 +39,7 @@ frame it; a failure still ends on the verdict.
 """
 
 load("./private/lib/environment.axl", "error")
-load("./private/lib/settings.axl", "setting_in", "settings_command_line")
+load("./private/lib/settings.axl", "settings_command_line")
 load("./private/lib/table.axl", "tilde")
 load("./private/lib/text.axl", "join_series", "printable")
 load(
@@ -298,17 +298,11 @@ def _unset_impl(ctx: TaskContext) -> int:
     repo = ctx.args.repo
     if _checked(ctx) == None:
         return 1
-
-    # Whether it removed anything is whether the key's value in the file
-    # changed, another writer's keys aside; a value no reader takes
-    # (`"theme": 5`) is no source, so the file is read for it.
-    path = ctx.aspect.settings.repo_write_path if repo else ctx.aspect.settings.user_path
-    before = _text(ctx, path)
-    err = ctx.aspect.settings.unset(key, repo = repo)
-    if err != None:
-        error(ctx.std, err)
+    removed = ctx.aspect.settings.unset(key, repo = repo)
+    if type(removed) == "string":
+        error(ctx.std, removed)
         return 1
-    if setting_in(_text(ctx, path), key) == setting_in(before, key):
+    if not removed:
         print("%s is not set in %s." % (key, _file(ctx, repo)))
         return 0
     print("Unset %s in %s." % (key, _file(ctx, repo)))
@@ -318,13 +312,6 @@ def _unset_impl(ctx: TaskContext) -> int:
     if first:
         print("  It is now %s, from %s." % (_value(first["value"]), _where(ctx, first)))
     return 0
-
-def _text(ctx: TaskContext, path: str | None) -> str | None:
-    """The file at `path` as it is now, None when there is none or it cannot
-    be read (the write then says why)."""
-    if path == None:
-        return None
-    return ctx.std.fs.try_read_to_string(path) or None
 
 def _holders(ctx: TaskContext, key: str) -> dict:
     """Each value of list `key` and the sources holding it."""

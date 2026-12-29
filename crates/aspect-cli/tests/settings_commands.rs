@@ -351,7 +351,8 @@ fn applied_theme(repo_config: &str) -> Value {
 /// judges it: `console.tui` set to one is ignored; a role set to one is
 /// left out of the theme, as any bad role value is, and the rest of its
 /// object stands, whether `theme.roles`, a theme written in place or one of
-/// `themes`, so `settings` says what the applied theme does.
+/// `themes`, so `settings` says what the applied theme does. `unset` says
+/// whether it removed anything from a file holding one, anywhere.
 #[test]
 fn a_number_too_large_for_a_float_is_shown_as_its_text() {
     let dir = tempfile::tempdir().unwrap();
@@ -459,6 +460,77 @@ fn a_number_too_large_for_a_float_is_shown_as_its_text() {
             r##"{"settings": {"theme": {"extends": "aspect-light", "show_logo": true,
                 "roles": {"warning": "#ff0000"}}}}"##
         )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(
+            r#"{"settings": {"console": {"write_link_urls": "never"},
+                "theme": {"roles": {"info": 1e400}}}, "other": -1E309}"#,
+        ),
+    );
+    let user = user_file(dir.path());
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(
+        &user,
+        r#"{"settings": {"console": {"tui": "auto"},
+            "theme": {"name": "mono", "appearance": "dark"}}, "telemetry": {"x": 1e400}}"#,
+    )
+    .unwrap();
+    let repo_file = "the repository's .aspect/config.json";
+    let user_said = |line: &str| vec![format!("{line} ~/.aspect/config.json.")];
+    let repo_said = |line: &str| vec![format!("{line} {repo_file}.")];
+    for (args, said) in [
+        (
+            &["unset", "console.tui"][..],
+            vec![
+                "Unset console.tui in ~/.aspect/config.json.".to_owned(),
+                "It is now \"off\", from the default.".to_owned(),
+            ],
+        ),
+        (
+            &["unset", "console.tui"],
+            user_said("console.tui is not set in"),
+        ),
+        (
+            &["unset", "theme.appearance"],
+            user_said("Unset theme.appearance in"),
+        ),
+        (&["unset", "theme"], user_said("Unset theme in")),
+        (&["unset", "theme"], user_said("theme is not set in")),
+        (
+            &["unset", "--repo", "console.write_link_urls"],
+            repo_said("Unset console.write_link_urls in"),
+        ),
+        (
+            &["unset", "--repo", "console.write_link_urls"],
+            repo_said("console.write_link_urls is not set in"),
+        ),
+        (&["unset", "--repo", "theme"], repo_said("Unset theme in")),
+        (
+            &["unset", "--repo", "theme"],
+            repo_said("theme is not set in"),
+        ),
+    ] {
+        let what = format!("settings {}", args.join(" "));
+        let mut argv = vec!["settings"];
+        argv.extend_from_slice(args);
+        let err = ok(&run(dir.path(), "cache", &argv), &what);
+        for line in said {
+            assert!(err.contains(&line), "{what}: {line}\n{err}");
+        }
+    }
+    let left = |path: &Path| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .replace(char::is_whitespace, "")
+    };
+    assert_eq!(left(&user), r#"{"telemetry":{"x":1e400}}"#);
+    assert_eq!(
+        left(&dir.path().join(".aspect/config.json")),
+        r#"{"other":-1E309}"#
     );
 }
 
