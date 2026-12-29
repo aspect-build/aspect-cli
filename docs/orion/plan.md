@@ -2301,10 +2301,11 @@ expression inside parentheses) and `.keep`
     without `srcs` or an `alias` without `actual`, which goes, as Gazelle's
     `IsEmpty` falls back to its generic kinds by the rule's kind, `map_kind`
     applied. Whether a rule of an `alias_kind` wrapper is left empty is decided by
-    the info of the kind it wraps, as in Gazelle's merge, so a removal by the
-    wrapper's own kind deletes a wrapper without the wrapped kind's `non_empty`
-    attributes. So a rule of a kind none declares stays unless it is such a
-    `filegroup`, `alias` or wrapper; a rule of a `map_kind` target is emptied only
+    that info of the kind it wraps, as in Gazelle's merge, so a removal by the
+    wrapper's own kind deletes a wrapper without that info's `non_empty`
+    attributes and keeps one of a wrapped kind with no info, such as a `filegroup`
+    no language declares. So a rule of a kind none declares stays unless it is such
+    a `filegroup`, `alias` or wrapper; a rule of a `map_kind` target is emptied only
     where the directory last maps a rule of a declared kind to that target; and a
     declared kind with `non_empty = []` loses every rule it removes, as
     aspect-gazelle's did for a kind registered without `NonEmptyAttrs`

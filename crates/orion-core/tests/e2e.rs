@@ -3788,6 +3788,60 @@ lang = generate.language(
     );
 }
 
+/// A generic first argument `map_kind` renames is the last kind mapped to
+/// its target for `ctx.targets.empty`, which merges with Gazelle's kind
+/// table, as Gazelle's update records it (a `ctx.targets.remove` mark does
+/// not count it: see the test above): a `my_lint_test` that keeps only
+/// `data`, which `lint_test` counts as non-empty and `filegroup` does not,
+/// is emptied by `filegroup`'s info, mapped last, and goes.
+#[test]
+fn a_generic_first_argument_maps_a_kind_for_an_empty_rule() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.empty("my_lint_test", "emptied")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs", "data"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let head = "load(\"//tools:lint.bzl\", \"my_lint_test\")\n\n\
+                # gazelle:map_kind lint_test my_lint_test //tools:lint.bzl\n\
+                # gazelle:map_kind filegroup my_lint_test //tools:lint.bzl\n\n";
+    let rest = "maybe(\n    lint_test,\n    name = \"other\",\n    srcs = [\"c.txt\"],\n)\n\n\
+                maybe(\n    filegroup,\n    name = \"assets\",\n    srcs = [\"d.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "lib/BUILD.bazel",
+                &format!(
+                    "{head}my_lint_test(\n    name = \"emptied\",\n    data = [\"a.txt\"],\n)\n\n{rest}"
+                ),
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "lib/BUILD.bazel"),
+        format!(
+            "{head}{}",
+            rest.replace("    lint_test,", "    my_lint_test,")
+                .replace("    filegroup,", "    my_lint_test,")
+        )
+    );
+}
+
 /// `ctx.targets.remove` of a rule of a kind declared without `non_empty`
 /// clears the kind's `mergeable` attributes and keeps the rule, which no
 /// attribute makes non-empty: the core falls back to the generic kinds only.
