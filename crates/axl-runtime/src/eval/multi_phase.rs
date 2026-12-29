@@ -38,7 +38,7 @@ use crate::eval::exit::TaskExit;
 use crate::eval::load::AxlLoader;
 use crate::eval::outcome::{Ending, Outcome};
 use crate::eval::task::FrozenTaskModuleLike;
-use crate::module::{AXL_BUILTIN_MODULE_NAME, AXL_MODULE_FILE, Mod};
+use crate::module::{AXL_BUILTIN_MODULE_NAME, AXL_MODULE_FILE, Mod, UseKind};
 
 /// Where in the CLI's own module its internal tasks are defined: run by the
 /// CLI itself, never by name (`TaskMap::insert_internal`).
@@ -360,16 +360,14 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
         let this = &*self;
         let prefetch_roots = |r#mod: &'m Mod| {
-            let tasks = r#mod
-                .tasks
+            r#mod
+                .uses
                 .iter()
-                .filter(move |(_, (label, _))| !this.skips(r#mod, label))
-                .map(move |(path, _)| (r#mod, path.clone()));
-            let features = r#mod
-                .features
-                .iter()
-                .map(move |(path, _)| (r#mod, path.clone()));
-            tasks.chain(features)
+                .filter(move |u| match u.kind {
+                    UseKind::Task => !this.skips(r#mod, &u.label),
+                    UseKind::Feature => true,
+                })
+                .map(move |u| (r#mod, u.path.clone()))
         };
         let roots = modules
             .iter()
@@ -395,22 +393,19 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
 
     /// Register what `r#mod`'s `use_task` and `use_feature` entries name,
     /// recording each file that fails into `out`. The `use_task` files load
-    /// in path order, so which file a stop or a failure reaches first does
-    /// not change from run to run.
+    /// in declaration order, then the `use_feature` files.
     fn eval_module_uses(&self, r#mod: &'m Mod, out: &mut PhaseFailures) {
-        let mut tasks: Vec<_> = r#mod.tasks.iter().collect();
-        tasks.sort_by(|a, b| a.0.cmp(b.0));
-        for (abs_path, (label, symbols)) in tasks {
-            if self.skips(r#mod, label) {
+        for u in r#mod.uses(UseKind::Task) {
+            if self.skips(r#mod, &u.label) {
                 continue;
             }
-            if let Err(error) = self.eval_used_tasks(r#mod, abs_path, label, symbols) {
-                self.record(out, abs_path, AxlFileRole::Tasks, error);
+            if let Err(error) = self.eval_used_tasks(r#mod, &u.path, &u.label, &u.symbols) {
+                self.record(out, &u.path, AxlFileRole::Tasks, error);
             }
         }
-        for (abs_path, symbol) in r#mod.features.iter() {
-            if let Err(error) = self.eval_used_feature(r#mod, abs_path, symbol) {
-                self.record(out, abs_path, AxlFileRole::Feature, error);
+        for u in r#mod.uses(UseKind::Feature) {
+            if let Err(error) = self.eval_used_features(r#mod, &u.path, &u.symbols) {
+                self.record(out, &u.path, AxlFileRole::Feature, error);
             }
         }
     }
@@ -605,12 +600,13 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
         Ok(())
     }
 
-    /// Register the feature one `use_feature(label, symbol)` entry names.
-    fn eval_used_feature(
+    /// Register the features one `use_feature` entry names, in order, all of
+    /// them or none, as [`Self::register_tasks_as`] does for tasks.
+    fn eval_used_features(
         &self,
         scope: &'m Mod,
         abs_path: &Path,
-        symbol: &str,
+        symbols: &[String],
     ) -> Result<(), EvalError> {
         let heap = self.heap();
         let feature_map = self
@@ -619,28 +615,34 @@ impl<'v, 'l, 'm> MultiPhaseEval<'v, 'l, 'm> {
             .expect("self.features is a FeatureMap");
 
         let frozen = self.eval_file(scope, abs_path)?;
-        let owned = frozen
-            .get(symbol)
-            .map_err(|_| EvalError::MissingSymbol(symbol.to_string()))?;
-        let frozen_value = owned.value().unpack_frozen().ok_or_else(|| {
-            EvalError::UnknownError(anyhow!(
-                "symbol {:?} in {:?} did not freeze",
-                symbol,
-                abs_path
-            ))
-        })?;
-        if frozen_value.downcast_ref::<FrozenFeature>().is_none() {
-            return Err(EvalError::UnknownError(anyhow!(
-                "symbol {:?} in {:?} is not a feature",
-                symbol,
-                abs_path
-            )));
+        let mut owned_features = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
+            let owned = frozen
+                .get(symbol)
+                .map_err(|_| EvalError::MissingSymbol(symbol.to_string()))?;
+            let frozen_value = owned.value().unpack_frozen().ok_or_else(|| {
+                EvalError::UnknownError(anyhow!(
+                    "symbol {:?} in {:?} did not freeze",
+                    symbol,
+                    abs_path
+                ))
+            })?;
+            if frozen_value.downcast_ref::<FrozenFeature>().is_none() {
+                return Err(EvalError::UnknownError(anyhow!(
+                    "symbol {:?} in {:?} is not a feature",
+                    symbol,
+                    abs_path
+                )));
+            }
+            owned_features.push((owned, frozen_value));
         }
-        // Register the frozen heap as a dependency of the live heap so the
-        // FrozenValue back-pointer (kept on the thawed Feature) stays valid.
-        heap.access_owned_frozen_value(&owned);
-        let live_feature = Feature::from_frozen(frozen_value, heap);
-        feature_map.insert(heap.alloc(live_feature));
+        for (owned, frozen_value) in owned_features {
+            // Register the frozen heap as a dependency of the live heap so the
+            // FrozenValue back-pointer (kept on the thawed Feature) stays valid.
+            heap.access_owned_frozen_value(&owned);
+            let live_feature = Feature::from_frozen(frozen_value, heap);
+            feature_map.insert(heap.alloc(live_feature));
+        }
         Ok(())
     }
 
@@ -1995,7 +1997,9 @@ mod tests {
     use crate::engine::task::Registration;
     use crate::engine::task_info::PhaseRecord;
     use crate::eval::Loader;
-    use crate::module::{AXL_ROOT_MODULE_NAME, Mod};
+    use crate::module::{
+        AXL_MODULE_FILE, AXL_ROOT_MODULE_NAME, DiskStore, Mod, ModEvaluator, UseKind,
+    };
     use starlark::values::ValueLike;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -2483,10 +2487,9 @@ def config(ctx):
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join(format!("{kind}.axl")), task(kind)).unwrap();
             let mut r#mod = Mod::new(root.clone(), name.to_string(), root.clone());
-            r#mod.tasks.insert(
-                root.join(format!("{kind}.axl")),
-                (format!("{kind}.axl"), vec![kind.to_string()]),
-            );
+            r#mod
+                .declare(UseKind::Task, format!("{kind}.axl"), vec![kind.to_string()])
+                .unwrap();
             r#mod
         };
         let modules = vec![
@@ -2517,6 +2520,144 @@ def config(ctx):
         .unwrap();
     }
 
+    /// Phase 1 registers the dependencies' tasks and features in the order
+    /// the workspace's `MODULE.aspect` declares the dependencies, and each
+    /// dependency's in the order its own `MODULE.aspect` declares them,
+    /// whatever their names and paths sort as.
+    #[test]
+    fn dependencies_register_in_declaration_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let flags = "auto_use_tasks = True, auto_use_features = True";
+        std::fs::write(
+            ws.join(AXL_MODULE_FILE),
+            format!(
+                "axl_local_dep(name = \"zed\", path = \"zed\", {flags})\n\
+                 axl_local_dep(name = \"abc\", path = \"abc\", {flags})\n"
+            ),
+        )
+        .unwrap();
+        for (dep, title) in [("zed", "Zed"), ("abc", "Abc")] {
+            let root = ws.join(dep);
+            std::fs::create_dir_all(&root).unwrap();
+            for file in ["z", "a"] {
+                std::fs::write(
+                    root.join(format!("{file}.axl")),
+                    format!(
+                        "def _impl(ctx):\n    pass\n\n\
+                         {dep}_{file} = task(implementation = _impl, args = {{}})\n"
+                    ),
+                )
+                .unwrap();
+            }
+            for file in ["y", "b"] {
+                std::fs::write(
+                    root.join(format!("{file}.axl")),
+                    format!(
+                        "def _impl(ctx):\n    pass\n\n\
+                         {title}{} = feature(implementation = _impl)\n",
+                        file.to_uppercase()
+                    ),
+                )
+                .unwrap();
+            }
+            std::fs::write(
+                root.join(AXL_MODULE_FILE),
+                format!(
+                    "use_feature(\"y.axl\", \"{title}Y\")\n\
+                     use_task(\"z.axl\", \"{dep}_z\")\n\
+                     use_feature(\"b.axl\", \"{title}B\")\n\
+                     use_task(\"a.axl\", \"{dep}_a\")\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let evaluator = ModEvaluator::new(ws.clone());
+        let root_mod = evaluator
+            .evaluate(AXL_ROOT_MODULE_NAME.to_string(), ws.clone())
+            .unwrap();
+        let store = DiskStore::with_cache_root(ws.clone(), dir.path().join("cache"));
+        let modules: Vec<Mod> = rt
+            .block_on(store.expand_store(&root_mod, vec![]))
+            .unwrap()
+            .into_iter()
+            .map(|(name, root, auto_use)| evaluator.evaluate_dep(name, root, auto_use).unwrap())
+            .collect();
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new("test".to_string(), ws.clone(), ws.clone(), None, &modules);
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(&[], &root_mod, &modules);
+            assert!(failures.is_empty(), "{:?}", failures.files);
+            let tasks: Vec<String> = mpe.tasks().iter().map(|t| t.kind()).collect();
+            assert_eq!(tasks, ["zed-z", "zed-a", "abc-z", "abc-a"]);
+            let features: Vec<String> = mpe
+                .features()
+                .iter()
+                .map(|f| f.export_name().unwrap_or_default())
+                .collect();
+            assert_eq!(features, ["ZedY", "ZedB", "AbcY", "AbcB"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// A `use_feature` declaration registers every symbol it names, in
+    /// order, and one naming none registers nothing. A declaration with a
+    /// symbol the file lacks registers none of its symbols.
+    #[test]
+    fn a_feature_declaration_registers_each_of_its_symbols() {
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::write(
+            proj.path().join("f.axl"),
+            "def _impl(ctx):\n    pass\n\n\
+             A = feature(implementation = _impl)\n\
+             B = feature(implementation = _impl)\n\
+             C = feature(implementation = _impl)\n",
+        )
+        .unwrap();
+        let mut root_mod = Mod::new(
+            proj.path().to_path_buf(),
+            AXL_ROOT_MODULE_NAME.to_string(),
+            proj.path().to_path_buf(),
+        );
+        let symbols = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        for names in [&["B", "A"][..], &[], &["C", "Missing"]] {
+            root_mod
+                .declare(UseKind::Feature, "f.axl".to_string(), symbols(names))
+                .unwrap();
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let modules = vec![];
+        ModuleEnv::with(|env| -> anyhow::Result<()> {
+            let loader = Loader::new(
+                "test".to_string(),
+                proj.path().to_path_buf(),
+                proj.path().to_path_buf(),
+                None,
+                &modules,
+            );
+            let mut mpe = MultiPhaseEval::new(env, &loader);
+            let failures = mpe.eval(&[], &root_mod, &modules);
+            let failed: Vec<String> = failures.files.iter().map(|f| f.error.to_string()).collect();
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            assert!(failed[0].contains("Missing"), "{failed:?}");
+            let features: Vec<String> = mpe
+                .features()
+                .iter()
+                .map(|f| f.export_name().unwrap_or_default())
+                .collect();
+            assert_eq!(features, ["B", "A"]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     /// Each task records the file that registered it: in phase 1 the file
     /// exporting it, its own or one that loaded it from elsewhere, or the
     /// workspace's `MODULE.aspect` for its own `use_task`; in phase 2 the
@@ -2542,10 +2683,9 @@ def config(ctx):
             AXL_BUILTIN_MODULE_NAME.to_string(),
             builtin_root.clone(),
         );
-        aspect.tasks.insert(
-            defined.clone(),
-            ("b.axl".to_string(), vec!["b".to_string()]),
-        );
+        aspect
+            .declare(UseKind::Task, "b.axl".to_string(), vec!["b".to_string()])
+            .unwrap();
         let dep_root = dir.path().join("dep");
         std::fs::create_dir_all(&dep_root).unwrap();
         std::fs::write(
@@ -2570,10 +2710,13 @@ def config(ctx):
         )
         .unwrap();
         let mut root_mod = Mod::new(proj.clone(), AXL_ROOT_MODULE_NAME.to_string(), proj.clone());
-        root_mod.tasks.insert(
-            used.clone(),
-            ("tools/u.axl".to_string(), vec!["u".to_string()]),
-        );
+        root_mod
+            .declare(
+                UseKind::Task,
+                "tools/u.axl".to_string(),
+                vec!["u".to_string()],
+            )
+            .unwrap();
         let script = proj.join("again.axl");
         std::fs::write(&script, "load(\"@aspect//b.axl\", _b = \"b\")\n\nb = _b\n").unwrap();
         let config = proj.join("config.axl");
@@ -2678,23 +2821,26 @@ def config(ctx):
             AXL_BUILTIN_MODULE_NAME.to_string(),
             builtin.path().to_path_buf(),
         );
-        aspect.tasks.insert(
-            builtin.path().join("private/task/t.axl"),
-            ("private/task/t.axl".to_string(), vec!["t".to_string()]),
-        );
+        aspect
+            .declare(
+                UseKind::Task,
+                "private/task/t.axl".to_string(),
+                vec!["t".to_string()],
+            )
+            .unwrap();
         let modules = vec![aspect];
         let mut root_mod = Mod::new(
             proj.path().to_path_buf(),
             "_root".to_string(),
             proj.path().to_path_buf(),
         );
-        root_mod.tasks.insert(
-            proj.path().join("private/task/mine.axl"),
-            (
+        root_mod
+            .declare(
+                UseKind::Task,
                 "private/task/mine.axl".to_string(),
                 vec!["mine".to_string()],
-            ),
-        );
+            )
+            .unwrap();
         for load in [false, true] {
             // Broken unless left out: what it loads is gone.
             if !load {
