@@ -1,4 +1,4 @@
-"""An `npm_pkg` in `lib` providing `pkg` import `lib`, and `//:node_modules/@x/lib` named as the provider of `npm` import `@x/lib`; in `web`, an `app` importing both. Packages a run indexes but does not update are indexed with `generate_rules`, so a run that updates only `web` still finds what `lib` provides."""
+"""An `npm_pkg` in `lib` providing `pkg` import `lib`, and `//:node_modules/@x/lib` named as the provider of `npm` import `@x/lib`; one in `mapped` providing `pkg` import `mapped`; in `web`, an `app` importing all three. Packages a run indexes but does not update are indexed with `generate_rules`, so a run that updates only `web` still finds what `lib` provides."""
 
 load("@aspect//generate/api.axl", "generate")
 load("@aspect//generate/resolve.axl", "resolution")
@@ -7,6 +7,8 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if ctx.rel == "lib":
         ctx.targets.add("npm_pkg", "lib", provides = [generate.Symbol("pkg", "lib")])
         ctx.targets.provide("//:node_modules/@x/lib", [generate.Symbol("npm", "@x/lib")])
+    if ctx.rel == "mapped":
+        ctx.targets.add("npm_pkg", "mapped", provides = [generate.Symbol("pkg", "mapped")])
     if ctx.rel == "web":
         ctx.targets.add(
             "app",
@@ -14,6 +16,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             attrs = {"deps": [
                 generate.Import("npm", "@x/lib", optional = True),
                 generate.Import("pkg", "lib", optional = True),
+                generate.Import("pkg", "mapped", optional = True),
             ]},
         )
 

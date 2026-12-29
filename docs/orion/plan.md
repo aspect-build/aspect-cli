@@ -1053,8 +1053,8 @@ undone) is indexed with everything the generated rule provides, as the reference
 indexed the generated declaration; the generated rules are dropped, and their
 `index_dirs` ignored. An existing rule a language removes or empties there
 (`ctx.targets.remove`, `ctx.targets.empty`), that no generated rule matches and that
-the merge of an update would delete, is not indexed, since an update would leave no
-such rule; one `# keep` keeps, or a `non_empty` attribute, still is. Any other
+the merge of an update would delete, `map_kind` applied as there, is not indexed,
+since an update would leave no such rule; one `# keep` keeps, or a `non_empty` attribute, still is. Any other
 existing rule is indexed through `imports`. A language switched off in the package
 is not called (`orion-regressions/orion_port_switch_index`). The cost is a generation in every such package: each call runs
 `generate_rules` and whatever extractions it reads, in a run that otherwise only

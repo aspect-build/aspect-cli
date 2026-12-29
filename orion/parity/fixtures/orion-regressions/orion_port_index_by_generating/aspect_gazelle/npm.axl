@@ -5,6 +5,8 @@ def declare(ctx):
     if ctx.rel == "lib":
         ctx.targets.add(name = "lib", kind = "npm_pkg", symbols = [aspect.Symbol(id = "lib", provider = "pkg")])
         ctx.add_symbol(id = "@x/lib", provider_type = "npm", label = aspect.Label(pkg = "", name = "node_modules/@x/lib"))
+    if ctx.rel == "mapped":
+        ctx.targets.add(name = "mapped", kind = "npm_pkg", symbols = [aspect.Symbol(id = "mapped", provider = "pkg")])
     if ctx.rel == "web":
         ctx.targets.add(
             name = "web",
@@ -12,6 +14,7 @@ def declare(ctx):
             attrs = {"deps": [
                 aspect.Import(id = "@x/lib", provider = "npm", optional = True),
                 aspect.Import(id = "lib", provider = "pkg", optional = True),
+                aspect.Import(id = "mapped", provider = "pkg", optional = True),
             ]},
         )
 

@@ -3430,6 +3430,79 @@ fn indexing_by_generating_leaves_out_the_rules_a_language_removes() {
     );
 }
 
+/// In a package indexed by generating, whether a rule a language removes is
+/// left out of the index is decided as an update's merge decides whether
+/// it goes, `map_kind` applied: a rule of a `map_kind` target is left out
+/// where the directory maps a rule of the declared kind to the target, and
+/// indexed through `imports` elsewhere, whether the run updates the package
+/// or only indexes it.
+#[test]
+fn indexing_by_generating_predicts_the_removal_of_a_mapped_kind_rule_as_an_update() {
+    let (_dir, specs) = inline_languages(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _p(ctx):
+    ctx.targets.remove("stale")
+
+def _imports(ctx, rule):
+    return generate.Indexed(imports = [generate.ImportSpec("x", ctx.rel + ":" + rule.name)])
+
+def _u(ctx):
+    if ctx.rel == "use":
+        ctx.targets.add("use", "use", attrs = {"deps": [generate.Import("x", i, optional = True) for i in ["mapped:stale", "mapped:other", "alone:stale"]]})
+
+p = generate.language(
+    name = "p",
+    api = 0,
+    kinds = [generate.kind(name = "plib", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _p,
+    imports = _imports,
+    index_with_generate_rules = True,
+)
+
+u = generate.language(
+    name = "u",
+    api = 0,
+    kinds = [generate.kind(name = "use", resolve = ["deps"])],
+    generate_rules = _u,
+)
+"#,
+        &["p", "u"],
+    );
+    let header = "load(\"//tools:p.bzl\", \"my_plib\")\n\n\
+                  # gazelle:map_kind plib my_plib //tools:p.bzl\n\n";
+    let stale = "my_plib(\n    name = \"stale\",\n    srcs = [\"a.p\"],\n)\n";
+    let other = "plib(\n    name = \"other\",\n    srcs = [\"b.p\"],\n)\n";
+    for update in [vec![], vec!["use".to_owned()]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                ("WORKSPACE", ""),
+                ("mapped/BUILD.bazel", &format!("{header}{stale}\n{other}")),
+                ("alone/BUILD.bazel", &format!("{header}{stale}")),
+                ("use/BUILD.bazel", ""),
+            ],
+        );
+        let out = run(
+            &specs,
+            &Options {
+                dirs: update.clone(),
+                index: Index::All,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        assert_eq!(
+            read_in(&root, "use/BUILD.bazel"),
+            "use(\n    name = \"use\",\n    deps = [\n        \"//alone:stale\",\n        \"//mapped:other\",\n    ],\n)\n",
+            "updating {update:?}"
+        );
+    }
+}
+
 /// `ctx.targets.remove` leaves a `filegroup` or `alias` alone unless a
 /// language of the run declares its kind, as aspect-gazelle did, whose kind
 /// table held only the kinds its languages registered; with the kind

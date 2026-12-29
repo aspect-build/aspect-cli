@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::report::CodedFailure;
-use orion_axl::values::{ImportSpec, SelectMerge, Symbol, lang_name};
+use orion_axl::values::{ImportSpec, Symbol, lang_name};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
     FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
@@ -4707,7 +4707,10 @@ fn index_dir(
 /// contributions from below. Returns the names of the rules indexed so, and
 /// of those a language removed or emptied (`ctx.targets.remove`,
 /// `ctx.targets.empty`) that no generated rule matches and that the merge
-/// of an update would delete, which no `imports` callback indexes.
+/// of an update would delete, which no `imports` callback indexes: the
+/// marks and a copy of `file` take `map_kind` as an update's do
+/// ([`apply_map_kind`]) and go through the merge's emptying, though not
+/// through `fix` or the kind-change step.
 #[allow(clippy::too_many_arguments)]
 fn index_by_generating(
     run: &Run,
@@ -4795,30 +4798,39 @@ fn index_by_generating(
         });
     }
     let generated: HashSet<String> = out.rules.iter().map(Rule::name).collect();
-    let unmapped = BTreeMap::new();
-    let kind_info = kind_info_fn(&run.langs, &unmapped);
-    let filename = file.path.to_string_lossy();
-    for e in out.empty.iter().filter(|e| !generated.contains(&e.name())) {
-        let Some(r) = existing(e).filter(|r| !r.should_keep()) else {
-            continue;
-        };
-        let info = kind_info(e);
-        let mut emptied = r.clone();
-        merge::merge_rules(
-            e,
-            &mut emptied,
-            &info.mergeable,
-            SelectMerge::Platforms,
-            &filename,
-            run.merge,
-            Globs {
+    let mut empty: Vec<Rule> = out
+        .empty
+        .into_iter()
+        .filter(|e| !generated.contains(&e.name()))
+        .collect();
+    if empty.is_empty() {
+        return indexed;
+    }
+    let mut merged = file.clone();
+    let mut rules_gen = out.rules;
+    let mapping = apply_map_kind(c, &run.langs, &mut rules_gen, Some(&mut merged), &mut empty);
+    let (aliased, _) = resolve_alias_map(&c.alias_map, &c.kind_map);
+    merge_file(
+        &mut merged,
+        MergeArgs {
+            phase: Phase::PreResolve,
+            empty: &empty,
+            generated: &mut [],
+            kind_info: &kind_info_fn(&run.langs, &mapping.mapped_kind_info),
+            aliased: &aliased,
+            opts: run.merge,
+            globs: Globs {
                 mode: c.globs,
                 tree: None,
             },
-            &mut Vec::new(),
-        );
-        if emptied.is_empty(&info) {
-            indexed.insert(e.name());
+        },
+        &mut Vec::new(),
+    );
+    let count = |f: &File, name: &str| f.rules.iter().filter(|r| r.name() == name).count();
+    for e in &empty {
+        let name = e.name();
+        if count(&merged, &name) < count(file, &name) {
+            indexed.insert(name);
         }
     }
     indexed
