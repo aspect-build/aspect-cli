@@ -1692,7 +1692,7 @@ def _file_label(ctx: generate.RuleContext, imp: str) -> str | None:
 
 def _names_file(label: str, path: str) -> bool:
     """Whether `label`, a raw file `_file_label` found, is the file at workspace path `path` itself, not one that `path` imports by an implicit extension or as its directory's index."""
-    l = labels.parse(label, ascii_names = True)
+    l = labels.parse_unchecked(label)
     return l != None and paths.join_pkg(l.pkg, l.name) == path
 
 def _override(ctx: generate.RuleContext, imp: str) -> list[str] | None:
@@ -1766,7 +1766,7 @@ def _lacking_error(i: list, f: generate.FindResult) -> str:
     """The validation error for import `i`, which rule `f` (`_find_lacking`) was generated to provide through a file its attributes `f.lacks_in` lack once merged. An attribute marked `# keep`, or of a rule marked `# keep`, reads "kept srcs"; any other, whose value the merge cannot merge or does not merge, is named with its value (`_sketch`), such as "srcs glob(...)". The fix is for the first attribute: a value of `glob()`s only must match the file, and any other must list it.
 
     The rule is named as `//pkg` or `//pkg:name`, without the main repository's module name the index records: only rules of this repository lack a file."""
-    l = labels.parse(f.label, ascii_names = True)
+    l = labels.parse_unchecked(f.label)
     rule = labels.new("", l.pkg, l.name) if l != None else f.label
     named = []
     for a in f.lacks_in:

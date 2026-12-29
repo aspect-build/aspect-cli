@@ -32,8 +32,8 @@ def _all(s: str, pred) -> bool:
             return False
     return True
 
-def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> tuple:
-    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on."""
+def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, check_chars: bool = True) -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on. Without `check_chars`, the repository, package and name take any character (see `_parse_unchecked`)."""
     orig = s
     relative = True
     canonical = False
@@ -54,7 +54,7 @@ def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -
         else:
             repo = rest
             s = "//:" + rest
-        if repo != "@" and not _all(repo, _is_repo_char):
+        if check_chars and repo != "@" and not _all(repo, _is_repo_char):
             return ("label parse error: repository has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     pkg = ""
     if s.startswith("//"):
@@ -67,12 +67,12 @@ def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -
         else:
             pkg = rest[:end]
             s = rest[end:]
-        if not _all(pkg, _is_pkg_char):
+        if check_chars and not _all(pkg, _is_pkg_char):
             return ("label parse error: package has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     if s == ":":
         return ("label parse error: empty name: %s" % generate.go_quote(orig, unicode = unicode), None)
     name = s.removeprefix(":")
-    if not _all(name, _is_pkg_char if ascii_names else _is_name_char):
+    if check_chars and not _all(name, _is_pkg_char if ascii_names else _is_name_char):
         return ("label parse error: name has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     if pkg == "" and name == "":
         return ("label parse error: empty package and name: %s" % generate.go_quote(orig, unicode = unicode), None)
@@ -83,6 +83,10 @@ def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -
 def _parse(s: str, ascii_names: bool = False) -> Label | None:
     """Gazelle's `label.Parse`, or None when `s` is not a label. `ascii_names` is Gazelle v1's name check (see `_parse_checked`)."""
     return _parse_checked(s, ascii_names = ascii_names)[1]
+
+def _parse_unchecked(s: str) -> Label | None:
+    """`s` split as `_parse` splits it, but with any character in the repository, package and name, or None when it is not shaped as a label. It is for a label the core makes, such as `ctx.label` or a `generate.FindResult`'s, which Gazelle holds as a label value it never parses, so that the label of a package or file named with characters `label.Parse` refuses, such as non-ASCII ones, still splits."""
+    return _parse_checked(s, check_chars = False)[1]
 
 def _parse_error(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> str | None:
     """The error Gazelle's `label.Parse` gives for `s`, such as `label parse error: empty name: "//p:"`, or None when `s` is a label. `unicode` is the Unicode version `generate.go_quote` quotes `s` under; `ascii_names` is Gazelle v1's name check (see `_parse_checked`)."""
@@ -134,6 +138,7 @@ def _same(a: str, b: str) -> bool:
 labels = namespace(
     Label = Label,
     parse = _parse,
+    parse_unchecked = _parse_unchecked,
     parse_error = _parse_error,
     format = _format,
     new = _new,

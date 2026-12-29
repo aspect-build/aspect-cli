@@ -795,7 +795,7 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
             if not matches:
                 continue
             if len(matches) > 1:
-                same_root = [m for m in matches if labels.parse(m.label).pkg.startswith(project_root)]
+                same_root = [m for m in matches if labels.parse_unchecked(m.label).pkg.startswith(project_root)]
                 if len(same_root) != 1:
                     errs.append((
                         "ambiguous-import",

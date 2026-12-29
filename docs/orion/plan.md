@@ -2555,7 +2555,7 @@ at the path a language loads them by:
 | File | Exports |
 | --- | --- |
 | `@aspect//generate/paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
-| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`), as of 2.0.0-beta.3, whose target names may hold any non-ASCII character; `ascii_names = True` keeps the v1 core's ASCII-only names, which the aspect-gazelle languages (JS, Kotlin) and the shared resolution chain's aspect-gazelle parts pass |
+| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `parse_error`, `format`, `new`, `absolute`, `relative`, `same`), as of 2.0.0-beta.3, whose target names may hold any non-ASCII character; `ascii_names = True` keeps the v1 core's ASCII-only names, which the aspect-gazelle languages (JS, Kotlin) and the shared resolution chain's aspect-gazelle parts pass. `parse_unchecked` splits a label the core makes, such as `ctx.label` or a `generate.FindResult`'s, without the character checks, since Gazelle holds those as label values it never parses |
 | `@aspect//generate/naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@aspect//generate/resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
 | `@aspect//generate/driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |
@@ -3573,7 +3573,9 @@ finding that shows one of the differences below.
   Repros, against the prebuilt-v0.0.30 binary:
   - the root's `main.ts` importing `./img/logo.svg`, `img/BUILD.bazel` holding only
     a comment (`orion-regressions/js_subpackage_asset`): aspect-gazelle writes `deps
-    = ["//img:logo.svg"]`; Orion fails the run. Under `warn`
+    = ["//img:logo.svg"]`; Orion fails the run, as it does for an asset named
+    `lögo.svg`, a name a label parser refuses
+    (`orion-regressions/js_subpackage_asset_non_ascii`). Under `warn`
     (`orion-regressions/js_subpackage_asset_warn`, also importing
     `./widgets/star.svg`, which `widgets` exports beside a `ts_project`, and
     `./gen/g.svg`, a `genrule`'s output in `gen`), it warns for each and writes no

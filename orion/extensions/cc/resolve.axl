@@ -175,7 +175,7 @@ def _ambiguous(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, ty
     mode = cfg["ambiguous_deps"]
     names = _go_labels([c[0] for c in candidates])
     if mode in ["try_first", "force_first"]:
-        repos = {labels.parse(c[0]).repo: True for c in candidates}
+        repos = {labels.parse_unchecked(c[0]).repo: True for c in candidates}
         if mode == "force_first" or len(repos) == 1:
             return "ambiguous", candidates[0][0], "%s: multiple libraries provide the same header - %s resolved to %s; using %s" % (ctx.label, _include_string(inc), names, candidates[0][0])
     if mode in ["try_first", "force_first", "warn"]:
@@ -183,8 +183,8 @@ def _ambiguous(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, ty
     return "resolved", None, None
 
 def _candidate(label: str) -> tuple:
-    """A label that may resolve an include, with the key gazelle_cc compares it by."""
-    l = labels.parse(label)
+    """A label that may resolve an include, with the key gazelle_cc compares it by: one the index found, or a valid one of an index file."""
+    l = labels.parse_unchecked(label)
     return (label, generation.label_key(l.repo, l.pkg, l.name))
 
 def _resolve_spec(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str, typing.Any], imp: str, inc: dict[str, typing.Any]) -> tuple:
@@ -205,7 +205,7 @@ def _resolve_spec(ctx: generate.RuleContext, rule: generate.Rule, cfg: dict[str,
             if protos:
                 candidates = []
                 for f in protos:
-                    l = labels.parse(f.label)
+                    l = labels.parse_unchecked(f.label)
                     name = l.name.removesuffix("_proto") + rule_suffix
                     candidates.append(_candidate(labels.format(labels.Label(repo = l.repo, pkg = l.pkg, name = name))))
                 return _ambiguous(ctx, rule, cfg, candidates, inc)

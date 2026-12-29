@@ -88,6 +88,11 @@ check(labels.relative("//a:b", "", "c"), "//a:b")
 check(labels.relative("@r//a:b", "", "a"), "@r//a:b")
 check(labels.absolute(":b", "", "a"), "//a:b")
 check(labels.same("//a:a", "//a"), True)
+check(labels.parse_unchecked("@m//naïve:é.svg"), labels.Label(repo = "m", pkg = "naïve", name = "é.svg"))
+check(labels.parse_unchecked("//文").name, "文")
+check(labels.parse_unchecked("@@r²//p").canonical, True)
+check(labels.parse_unchecked("//p:"), None)
+check(labels.parse_unchecked("//"), None)
 
 check(naming.identifier("a-b.c"), "a_b_c")
 check(naming.rule_name(["", "example.com/foo;bar_pkg", "x"], "_proto"), "bar_pkg_proto")
@@ -619,6 +624,75 @@ def _resolve(ctx, rule):
         ..Default::default()
     };
     with_worker(|w| w.resolve(&spec, &request))
+}
+
+/// The host of a rule `me` in the non-ASCII package `naïve` of repository
+/// `m`, whose index has `sib` beside it, written without the repository.
+struct NonAsciiHost;
+
+impl Host for NonAsciiHost {
+    fn override_label(&self, _lang: &str, _imp: &str, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn find(&self, q: &FindQuery<'_>) -> Result<FindAnswer, crate::report::CodedFailure> {
+        let found = match q.imp {
+            "sib" => vec![Found {
+                label: "//naïve:sib".into(),
+                embeds: vec![],
+                self_import: false,
+                lacks: None,
+                lacks_in: vec![],
+            }],
+            _ => vec![],
+        };
+        Ok(FindAnswer {
+            found,
+            unresolved: vec![],
+        })
+    }
+
+    fn relative(&self, label: &str) -> Result<String, String> {
+        Ok(label.replace("@m//naïve:", ":"))
+    }
+
+    fn is_self(&self, _label: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn main_repo_reads_the_rules_own_label_whatever_its_characters() {
+    let src = language_file(
+        r#"
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _resolve(ctx, rule):
+    rule.set_attr("deps", resolution.resolve_value(ctx, [generate.Import("lang", "sib")], main_repo = True))
+"#,
+        "api = 0, resolve = _resolve",
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let spec = fx
+        .load("lang.axl", &["lang"])
+        .unwrap()
+        .languages
+        .remove(0)
+        .spec;
+    let request = RuleRequest {
+        rel: "naïve".into(),
+        label: "@m//naïve:me".into(),
+        host: HostRef::new(NonAsciiHost),
+        ..Default::default()
+    };
+    let out = with_worker(|w| w.resolve(&spec, &request)).unwrap();
+    assert_eq!(
+        out.attrs,
+        vec![(
+            "deps".into(),
+            AttrValue::List(vec![AttrValue::String(":sib".into())])
+        )]
+    );
 }
 
 #[test]
