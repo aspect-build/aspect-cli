@@ -1288,11 +1288,10 @@ fn targets_methods(registry: &mut MethodsBuilder) {
 
     /// Mark an existing rule of `kind`, any kind, named `name` for deletion
     /// when it has no sources left. A rule may be both marked empty and
-    /// emitted: the
-    /// existing rule is then emptied first and the emitted one merges into
-    /// what is left, as Gazelle merges. Marking a rule twice is marking it
-    /// once. `map_kind_key` renames the rule as for `add`, so it matches the
-    /// rules `add` emits with the key. With `change_kind`, an existing rule
+    /// emitted: the existing rule is then emptied first and the emitted one
+    /// merges into what is left, as Gazelle merges. Marking a rule twice is
+    /// marking it once. `map_kind_key` renames the rule as for `add`, so it
+    /// matches the rules `add` emits with the key. With `change_kind`, an existing rule
     /// of the same name that merges as another kind takes `kind` (and the
     /// key) first, through the kind-change step, so the merge can empty it.
     /// A rule marked with `change_kind`, or with a key a directive maps,
@@ -1331,11 +1330,12 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// to the mark's kind, by a generated, existing or marked rule, when it
     /// mapped one there, else that of the mark's kind; none for a kind no
     /// language declares. The rule then goes unless `# keep` keeps it or,
-    /// once the merge has cleared the info's `mergeable` attributes, it
-    /// keeps one of the info's `non_empty` attributes. Info without
-    /// `non_empty` clears nothing and keeps the rule, but for a `filegroup`
-    /// without `srcs` or an `alias` without `actual`, which goes, as for
-    /// Gazelle's generic kinds.
+    /// once the merge has cleared the info's `mergeable` attributes, and
+    /// after resolution its `resolve` ones, it keeps one of the info's
+    /// `non_empty` attributes. Without info nothing is cleared. Without
+    /// info, or with info that sets no `non_empty`, the rule stays, but for
+    /// a `filegroup` without `srcs` or an `alias` without `actual`, which
+    /// goes, as for Gazelle's generic kinds.
     fn remove<'v>(
         this: Value<'v>,
         name: &str,

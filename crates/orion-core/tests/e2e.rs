@@ -3620,9 +3620,9 @@ lang = generate.language(
 /// `ctx.targets.remove(name)` of a `filegroup` with `srcs` or an `alias`
 /// with `actual`, which no language declares and `map_kind` maps a declared
 /// kind to, deletes it only where the directory's merge maps a rule of the
-/// declared kind, as for
-/// any other `map_kind` target: aspect-gazelle's merge knew the generic kind
-/// only from that mapping, so elsewhere it kept the rule.
+/// declared kind, as for any other `map_kind` target: aspect-gazelle's merge
+/// knew the generic kind only from that mapping, so elsewhere it kept the
+/// rule.
 #[test]
 fn remove_keeps_a_generic_kind_a_declared_kind_maps_to_where_the_merge_maps_none() {
     let (_dir, specs) = inline_language(
@@ -3733,6 +3733,46 @@ lang = generate.language(
     assert_eq!(
         read_in(&root, "alias/BUILD.bazel"),
         alias.replace("\nalias(", "\nmy_alias(")
+    );
+}
+
+/// `ctx.targets.remove` of a rule of a kind declared without `non_empty`
+/// clears the kind's `mergeable` attributes and keeps the rule, which no
+/// attribute makes non-empty: the core falls back to the generic kinds only.
+#[test]
+fn remove_clears_a_kind_without_non_empty_and_keeps_the_rule() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "lib/BUILD.bazel",
+                "lint_test(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n    tags = [\"t\"],\n)\n",
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "lib/BUILD.bazel"),
+        "lint_test(\n    name = \"stale\",\n    tags = [\"t\"],\n)\n"
     );
 }
 

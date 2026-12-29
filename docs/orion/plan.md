@@ -2291,12 +2291,14 @@ expression inside parentheses) and `.keep`
     mark's kind, by a generated, existing or marked rule, when it mapped one there,
     else that of the mark's kind, and none for a kind no language declares,
     `filegroup` and `alias` included, though the core knows both. It clears the
-    info's `mergeable` attributes and deletes the rule unless it is marked `# keep`
-    or keeps one of the info's `non_empty` attributes; info without `non_empty`
-    clears nothing and keeps the rule, but for a `filegroup` without `srcs` or an
-    `alias` without `actual`, which goes, as Gazelle's `IsEmpty` falls back to its
-    generic kinds by the rule's kind, `map_kind` applied. So a rule of a kind none
-    declares stays unless it is such a `filegroup` or `alias`; a rule of a
+    info's `mergeable` attributes, and after resolution its `resolve` ones, and
+    deletes the rule unless it is marked `# keep` or keeps one of the info's
+    `non_empty` attributes. Without info nothing is cleared, and without info or
+    with info that sets no `non_empty` the rule stays, but for a `filegroup`
+    without `srcs` or an `alias` without `actual`, which goes, as Gazelle's
+    `IsEmpty` falls back to its generic kinds by the rule's kind, `map_kind`
+    applied. So a rule of a kind none declares stays unless it is such a
+    `filegroup` or `alias`; a rule of a
     `map_kind` target is emptied only where the directory last maps a rule of a
     declared kind to that target; and a declared kind with `non_empty = []` loses
     every rule it removes, as aspect-gazelle's did for a kind registered without
