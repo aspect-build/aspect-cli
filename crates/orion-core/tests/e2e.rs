@@ -791,17 +791,20 @@ fn diagnostics_list_coded_messages_and_a_critical_error_stops_resolution() {
     assert_eq!(
         out.diagnostics,
         [
+            d(Level::Error, "core/unmergeable-expression", Some("b")),
             d(Level::Error, "lang/resolved", Some("a")),
             d(Level::Error, "lang/resolved", Some("b")),
             d(Level::Warning, "lang/warned", Some("a")),
-            d(Level::Info, "core/unmergeable-expression", Some("b")),
             d(Level::Info, "lang/also-seen", Some("a")),
             d(Level::Info, "lang/seen", Some("a")),
         ],
         "{}",
         out.stderr
     );
-    assert_eq!(out.failure_codes, codes(&["lang/resolved"]));
+    assert_eq!(
+        out.failure_codes,
+        codes(&["core/unmergeable-expression", "lang/resolved"])
+    );
 
     std::fs::write(root.join("b/bad.src"), "").unwrap();
     let out = run(&specs, &options(&root));
@@ -1508,6 +1511,67 @@ lang = generate.language(
     generate_rules = _generate_rules,
 )
 "#;
+
+/// An existing value the merge cannot merge is an error, as in Gazelle v2:
+/// the run logs it with the reason, a rule's errors in one message, and
+/// fails under `strict`, writing nothing. aspect-gazelle's Gazelle v1 core
+/// logs a line without the reason instead, and goes on under `strict`.
+#[test]
+fn an_unmergeable_value_is_an_error_that_fails_under_strict() {
+    let (_dir, specs) = inline_language(LIBRARY);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let build = "load(\"@rules_lang//:defs.bzl\", \"lib\")\n\nlib(\n    name = \"a\",\n    srcs = f(),\n)\n";
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("a/a.src", ""),
+            ("a/BUILD.bazel", build),
+            ("b/b.src", ""),
+        ],
+    );
+    let path = root.join("a/BUILD.bazel");
+    let line = format!(
+        ": {}:5.12-5.15: could not merge expression: expression could not be matched: callee other than select or wrong number of args\n",
+        path.display()
+    );
+    let strict = Options {
+        strict: true,
+        ..options(&root)
+    };
+    let out = run(&specs, &strict);
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains(&line), "{}", out.stderr);
+    assert_eq!(out.failure_codes, codes(&["core/unmergeable-expression"]));
+    assert!(!root.join("b/BUILD.bazel").exists());
+
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(&line), "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), build);
+    assert!(root.join("b/BUILD.bazel").exists());
+
+    std::fs::remove_file(root.join("b/BUILD.bazel")).unwrap();
+    let out = run(
+        &specs,
+        &Options {
+            aspect_gazelle: true,
+            ..strict
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(&format!(
+            ": {}:5.12-5.15: could not merge expression\n",
+            path.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert!(out.failure_codes.is_empty(), "{:?}", out.failure_codes);
+    assert!(root.join("b/BUILD.bazel").exists());
+}
 
 #[test]
 fn imports_resolve_through_the_index_and_overrides() {

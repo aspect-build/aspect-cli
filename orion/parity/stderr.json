@@ -59,6 +59,18 @@
         "subject": "path"
       },
       {
+        "pattern": "^gazelle: (?P<subject>\\S+):\\d+\\.\\d+-\\d+\\.\\d+: could not merge expression: ",
+        "severity": "error",
+        "class": "unmergeable-expression",
+        "subject": "path"
+      },
+      {
+        "pattern": "^(?P<subject>\\S+):\\d+\\.\\d+-\\d+\\.\\d+: could not merge expression: ",
+        "severity": "error",
+        "class": "unmergeable-expression",
+        "subject": "path"
+      },
+      {
         "pattern": "^(?:aspect-)?gazelle: multiple rules found with label (?P<subject>\\S+)$",
         "severity": "warning",
         "class": "duplicate-label",

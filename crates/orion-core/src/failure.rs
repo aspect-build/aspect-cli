@@ -63,7 +63,7 @@ pub const DIFF: &str = "core/diff";
 pub const DRIVER: &str = "core/driver";
 /// A merged attribute whose existing value is an expression the merge
 /// cannot combine with the generated one, so it is left as it is: Gazelle's
-/// `could not merge expression` line.
+/// `could not merge expression` error (a log line in Gazelle v1).
 pub const UNMERGEABLE_EXPRESSION: &str = "core/unmergeable-expression";
 /// A second rule of a label the index already holds, which the index drops:
 /// Gazelle's `multiple rules found with label` line.

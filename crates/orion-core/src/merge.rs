@@ -7,8 +7,10 @@
 //! existing rule has loses its unkept values and goes when nothing is left.
 //! Values merge when they have the shape Gazelle generates: a scalar, a list
 //! of strings, `select()`s keyed by platform, or a list plus such selects.
-//! Anything else cannot be merged: the existing value stays, and the run logs
-//! the position. A kind whose resolved values merge as gazelle_cc's do
+//! Anything else cannot be merged: the existing value stays, and the run
+//! reports an error naming the position and Gazelle's reason, which fails
+//! it under `strict` (under aspect-gazelle's Gazelle v1 core, a log line
+//! naming the position). A kind whose resolved values merge as gazelle_cc's do
 //! ([`SelectMerge::Any`]) merges a generated list plus one `select()` with
 //! keys of any kind; an existing value of another shape then stays as it is,
 //! and nothing is logged.
@@ -58,6 +60,9 @@ pub struct MergeOptions {
     /// Drop `# keep` comments that keep nothing, because the generated value
     /// equals the kept one.
     pub remove_noop_keep_comments: bool,
+    /// Report a value the merge cannot merge as aspect-gazelle's Gazelle v1
+    /// core does: a log line without the reason, rather than an error.
+    pub v1: bool,
 }
 
 /// Who owns an existing value holding a `glob()`, which the merge reads
@@ -111,9 +116,13 @@ pub struct Globs<'a> {
 
 /// Merges `src` into `dst` for the attributes in `mergeable`, as Gazelle's
 /// `MergeRules`. A value `src` has merges as `selects` says, and a value
-/// holding a glob as `globs` says. Messages about values that could not be
-/// merged, and about files a replaced glob matched that the new value does
-/// not hold, go to `log`, prefixed with `filename`.
+/// holding a glob as `globs` says. An attribute whose values cannot be
+/// merged is left as it is; the error for each, `<position>: could not
+/// merge expression: <reason>` with `filename` in the position, is
+/// returned, as Gazelle returns them after every attribute, except under
+/// [`MergeOptions::v1`], where `log` gets the line Gazelle v1 logs, without
+/// the reason. Messages about files a replaced glob matched that the new
+/// value does not hold go to `log` too.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_rules(
     src: &Rule,
@@ -124,9 +133,10 @@ pub fn merge_rules(
     opts: MergeOptions,
     globs: Globs<'_>,
     log: &mut Vec<Note>,
-) {
+) -> Vec<String> {
+    let mut errs = Vec::new();
     if dst.should_keep() {
-        return;
+        return errs;
     }
     let is_mergeable = |k: &str| mergeable.iter().any(|m| m == k);
 
@@ -150,7 +160,7 @@ pub fn merge_rules(
             log,
         );
         match merged {
-            Err(()) => log.push(could_not_merge(filename, &assign.rhs)),
+            Err(why) => could_not_merge(filename, &assign.rhs, &why, opts, log, &mut errs),
             Ok(None) => dst.del_attr(&key),
             Ok(Some(v)) => dst.set_attr(&key, v),
         }
@@ -171,7 +181,9 @@ pub fn merge_rules(
                     log,
                 );
                 match merged {
-                    Err(()) => log.push(could_not_merge(filename, &dst_assign.rhs)),
+                    Err(why) => {
+                        could_not_merge(filename, &dst_assign.rhs, &why, opts, log, &mut errs)
+                    }
                     Ok(None) => dst.del_attr(&key),
                     Ok(Some(v)) => dst.set_attr(&key, v),
                 }
@@ -180,13 +192,42 @@ pub fn merge_rules(
         }
     }
     dst.private = src.private.clone();
+    errs
 }
 
-fn could_not_merge(filename: &str, e: &Expr) -> Note {
-    Note::coded(
-        failure::UNMERGEABLE_EXPRESSION,
-        format!("{}: could not merge expression", position(filename, e)),
-    )
+/// Reports that the value `e` could not be merged, for `why`: an error in
+/// `errs`, or under [`MergeOptions::v1`] a line in `log`.
+fn could_not_merge(
+    filename: &str,
+    e: &Expr,
+    why: &str,
+    opts: MergeOptions,
+    log: &mut Vec<Note>,
+    errs: &mut Vec<String>,
+) {
+    let at = position(filename, e);
+    if opts.v1 {
+        log.push(Note::coded(
+            failure::UNMERGEABLE_EXPRESSION,
+            format!("{at}: could not merge expression"),
+        ));
+    } else {
+        errs.push(format!("{at}: could not merge expression: {why}"));
+    }
+}
+
+/// Why a value cannot be merged, as Gazelle's merge words it.
+type Unmergeable = String;
+
+/// The reason Gazelle gives for a value that is neither a list nor
+/// platform `select()`s combined with `+`.
+fn not_matched(what: &str) -> Unmergeable {
+    format!("expression could not be matched: {what}")
+}
+
+/// Go's `%q` of `s`.
+fn quoted(s: &str) -> String {
+    orion_axl::go_quote::quote(s, Default::default())
 }
 
 /// `e`'s span in `filename`, as Gazelle prints it.
@@ -413,21 +454,21 @@ fn glob_parts(e: &Expr) -> Option<GlobParts<'_>> {
 /// [`SelectMerge::Platforms`] a list plus selects keyed by platform, each
 /// part optional and other parts ignored; for [`SelectMerge::Any`] a list
 /// plus one select of any keys. Each select maps distinct strings to lists.
-/// `None` for any other shape.
-fn shape(e: &Expr, selects: SelectMerge) -> Option<Shape<'_>> {
+/// `Err` with the reason for any other shape; under [`SelectMerge::Any`],
+/// which leaves such a value as it is without a word, the reason is empty.
+fn shape(e: &Expr, selects: SelectMerge) -> Result<Shape<'_>, Unmergeable> {
     match selects {
-        SelectMerge::Platforms => platform_parts(e)
-            .ok()
-            .filter(|p| {
-                [p.os, p.arch, p.platform]
-                    .into_iter()
-                    .flatten()
-                    .all(|d| dict_entries(d).is_ok())
-            })
-            .map(Shape::Platforms),
+        SelectMerge::Platforms => {
+            let p = platform_parts(e)?;
+            for d in [p.os, p.arch, p.platform].into_iter().flatten() {
+                dict_entries(d)?;
+            }
+            Ok(Shape::Platforms(p))
+        }
         SelectMerge::Any => any_select(e)
             .filter(|a| a.select.is_none_or(|d| dict_entries(d).is_ok()))
-            .map(Shape::Any),
+            .map(Shape::Any)
+            .ok_or_else(Unmergeable::new),
     }
 }
 
@@ -517,8 +558,8 @@ pub fn ownership(rule: &Rule, key: &str, info: &KindInfo, globs: GlobMode) -> Op
     })
 }
 
-/// The merged value of an attribute: `Ok(None)` to delete it, `Err(())` when
-/// the values cannot be merged. May drop no-op `# keep` comments from `dst`,
+/// The merged value of an attribute: `Ok(None)` to delete it, `Err` with
+/// the reason when the values cannot be merged. May drop no-op `# keep` comments from `dst`,
 /// and in a migration run add one ([`GlobMode::Migrate`]). A generated
 /// value merges as `selects` says, as Gazelle hands it to a `Merger` value;
 /// without one, the existing value merges as platform strings. What happens
@@ -536,7 +577,7 @@ fn merge_attr_values(
     globs: Globs<'_>,
     filename: &str,
     log: &mut Vec<Note>,
-) -> Result<Option<Expr>, ()> {
+) -> Result<Option<Expr>, Unmergeable> {
     let selects = if src.is_some() {
         selects
     } else {
@@ -569,7 +610,7 @@ fn merge_attr_values(
         _ if src.is_some_and(is_scalar) => return Ok(src.cloned()),
         Verdict::Unmergeable => {
             return match selects {
-                SelectMerge::Platforms => Err(()),
+                SelectMerge::Platforms => Err(shape(&dst.rhs, selects).err().unwrap_or_default()),
                 SelectMerge::Any => Ok(Some(dst.rhs.clone())),
             };
         }
@@ -587,7 +628,10 @@ fn merge_attr_values(
                 true,
                 globs,
             ))),
-            (true, SelectMerge::Platforms) => Err(()),
+            // Gazelle reads the generated `glob()` as a part it cannot match.
+            (true, SelectMerge::Platforms) => Err(not_matched(
+                "callee other than select or wrong number of args",
+            )),
             (true, SelectMerge::Any) => Ok(Some(dst.rhs.clone())),
         };
     }
@@ -644,7 +688,7 @@ fn merge_glob(
     globs: Globs<'_>,
     filename: &str,
     log: &mut Vec<Note>,
-) -> Result<Option<Expr>, ()> {
+) -> Result<Option<Expr>, Unmergeable> {
     let existing = Glob::from_call(p.glob);
     let generated = src.and_then(generated_glob);
     let same = matches!((&existing, &generated), (Some(e), Some(g)) if e.same(g));
@@ -915,11 +959,11 @@ enum Which {
 
 /// The parts of `expr`, split at each binary operator: one list, and
 /// selects told apart by the platform their first key other than
-/// `//conditions:default` names; a part of another kind is ignored. `Err`
-/// for a second list, a call other than a one-argument `select` of a dict,
-/// a key that is not a string naming a known platform, or a second select
-/// of one kind.
-fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, ()> {
+/// `//conditions:default` names; a part of another kind is ignored. `Err`,
+/// with Gazelle's reason, for a second list, a call other than a
+/// one-argument `select` of a dict, a key that is not a string naming a
+/// known platform, or a second select of one kind.
+fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, Unmergeable> {
     let mut ps = PlatformParts::default();
     let mut parts = Vec::new();
     let mut e = expr;
@@ -939,29 +983,34 @@ fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, ()> {
         match part {
             Expr::List(l) => {
                 if ps.generic.is_some() {
-                    return Err(());
+                    return Err(not_matched("multiple list expressions"));
                 }
                 ps.generic = Some(&**l);
             }
             Expr::Call(c) => {
                 if c.x.as_ident() != Some("select") || c.list.len() != 1 {
-                    return Err(());
+                    return Err(not_matched(
+                        "callee other than select or wrong number of args",
+                    ));
                 }
                 let Expr::Dict(arg) = &c.list[0] else {
-                    return Err(());
+                    return Err(not_matched("select argument not dict"));
                 };
                 let mut which = None;
                 for kv in &arg.list {
-                    let Expr::KeyValue(kv) = kv else {
-                        return Err(());
+                    let key = match kv {
+                        Expr::KeyValue(kv) => string_value(&kv.key),
+                        _ => None,
                     };
-                    let Some(k) = string_value(&kv.key) else {
-                        return Err(());
+                    let Some(k) = key else {
+                        return Err(not_matched("dict keys are not all strings"));
                     };
                     if k == "//conditions:default" {
                         continue;
                     }
-                    let key = Label::parse(&k).map_err(|_| ())?;
+                    let key = Label::parse(&k).map_err(|_| {
+                        not_matched(&format!("dict key is not label: {}", quoted(&k)))
+                    })?;
                     which = Some(if known_os(&key.name) {
                         Which::Os
                     } else if known_arch(&key.name) {
@@ -969,7 +1018,10 @@ fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, ()> {
                     } else {
                         let parts: Vec<&str> = key.name.split('_').collect();
                         if parts.len() != 2 || !known_os(parts[0]) || !known_arch(parts[1]) {
-                            return Err(());
+                            return Err(not_matched(&format!(
+                                "dict key contains unknown platform: {}",
+                                quoted(&k)
+                            )));
                         }
                         Which::Platform
                     });
@@ -981,7 +1033,9 @@ fn platform_parts(expr: &Expr) -> Result<PlatformParts<'_>, ()> {
                     Which::Platform => &mut ps.platform,
                 };
                 if slot.is_some() {
-                    return Err(());
+                    return Err(not_matched(
+                        "multiple selects that are either os-specific, arch-specific, or platform-specific",
+                    ));
                 }
                 *slot = Some(&**arg);
             }
@@ -996,7 +1050,7 @@ fn merge_platform_strings(
     src: PlatformParts<'_>,
     dst: PlatformParts<'_>,
     opts: MergeOptions,
-) -> Result<PlatformStrings, ()> {
+) -> Result<PlatformStrings, Unmergeable> {
     Ok(PlatformStrings {
         generic: merge_list(src.generic, dst.generic, opts),
         os: merge_dict(src.os, dst.os, opts)?,
@@ -1125,7 +1179,7 @@ fn merge_dict(
     src: Option<&DictExpr>,
     dst: Option<&DictExpr>,
     opts: MergeOptions,
-) -> Result<Option<DictExpr>, ()> {
+) -> Result<Option<DictExpr>, Unmergeable> {
     let Some(dst) = dst else {
         return Ok(src.cloned());
     };
@@ -1207,26 +1261,30 @@ fn merge_dict(
     }))
 }
 
-/// A dict entry's string key and list value.
-fn dict_entry(e: &Expr) -> Result<(String, &ListExpr), ()> {
+/// A dict entry's string key and list value. Gazelle's reasons end in a
+/// dump of the Go value, which the reason here leaves out.
+fn dict_entry(e: &Expr) -> Result<(String, &ListExpr), Unmergeable> {
     let Expr::KeyValue(kv) = e else {
-        return Err(());
+        return Err("dict entry was not a key-value pair".to_owned());
     };
-    let k = string_value(&kv.key).ok_or(())?;
+    let k = string_value(&kv.key).ok_or("dict key was not string")?;
     let Expr::List(v) = &kv.value else {
-        return Err(());
+        return Err("dict value was not list".to_owned());
     };
     Ok((k, v))
 }
 
 /// The entries of an existing select's dict, each a string key and a list,
 /// the keys distinct; `Err` when they are not.
-fn dict_entries(d: &DictExpr) -> Result<Vec<(String, &ListExpr)>, ()> {
+fn dict_entries(d: &DictExpr) -> Result<Vec<(String, &ListExpr)>, Unmergeable> {
     let mut out: Vec<(String, &ListExpr)> = Vec::with_capacity(d.list.len());
     for kv in &d.list {
         let (k, v) = dict_entry(kv)?;
         if out.iter().any(|(seen, _)| *seen == k) {
-            return Err(());
+            return Err(format!(
+                "dst dict contains more than one case named {}",
+                quoted(&k)
+            ));
         }
         out.push((k, v));
     }
@@ -1402,8 +1460,8 @@ fn squash_exprs(src: &Expr, dst: &Expr) -> Result<Option<Expr>, ()> {
     if is_kept(dst.comments()) || is_scalar(dst) {
         return Ok(Some(dst.clone()));
     }
-    let x = platform_parts(src)?;
-    let y = platform_parts(dst)?;
+    let x = platform_parts(src).map_err(drop)?;
+    let y = platform_parts(dst).map_err(drop)?;
     let squashed = PlatformStrings {
         generic: squash_list(x.generic, y.generic)?,
         os: squash_dict(x.os, y.os)?,
@@ -1581,7 +1639,7 @@ mod tests {
         merged_with(gen_src, old_src, mergeable, SelectMerge::Platforms, opts).0
     }
 
-    /// The merged file and what the merge logged.
+    /// The merged file and what the merge logged, then its errors.
     fn merged_with(
         gen_src: &str,
         old_src: &str,
@@ -1593,7 +1651,7 @@ mod tests {
         let mut f = File::from_data(Path::new("BUILD"), "", old_src.as_bytes().to_vec()).unwrap();
         let mergeable: Vec<String> = mergeable.iter().map(|s| s.to_string()).collect();
         let mut log = Vec::new();
-        merge_rules(
+        let errs = merge_rules(
             &src,
             &mut f.rules[0],
             &mergeable,
@@ -1603,13 +1661,13 @@ mod tests {
             Globs::default(),
             &mut log,
         );
-        let log = log.into_iter().map(|n| n.text).collect();
+        let log = log.into_iter().map(|n| n.text).chain(errs).collect();
         (String::from_utf8(f.format()).unwrap(), log)
     }
 
     /// `old`'s rule after merging `gen_src`'s into it for `srcs`, with
     /// globs owned as `mode` says over `tree`'s files, and the log, its
-    /// temporary paths cut.
+    /// temporary paths cut, then the errors.
     fn merged_globs(
         gen_src: &str,
         old: &str,
@@ -1619,7 +1677,7 @@ mod tests {
         let src = rules(gen_src).remove(0);
         let mut f = file(old);
         let mut log = Vec::new();
-        merge_rules(
+        let errs = merge_rules(
             &src,
             &mut f.rules[0],
             &["srcs".to_owned()],
@@ -1629,7 +1687,7 @@ mod tests {
             Globs { mode, tree },
             &mut log,
         );
-        let log = log.into_iter().map(|n| n.text).collect();
+        let log = log.into_iter().map(|n| n.text).chain(errs).collect();
         (String::from_utf8(f.format()).unwrap(), log)
     }
 
@@ -1680,23 +1738,33 @@ mod tests {
         let user = "x(\n    name = \"n\",\n    srcs = glob([\"*.txt\"]),\n)\n";
         let (got, log) = merged_globs(generated, user, GlobMode::User, Some(&tree));
         assert_eq!(got, user);
-        assert_eq!(log, ["BUILD:3.12-3.27: could not merge expression"]);
+        assert_eq!(
+            log,
+            [
+                "BUILD:3.12-3.27: could not merge expression: expression could not be matched: callee other than select or wrong number of args"
+            ]
+        );
         let (src, mut dst) = (rules(generated).remove(0), file(user));
         let mut notes = Vec::new();
-        merge_rules(
+        let errs = merge_rules(
             &src,
             &mut dst.rules[0],
             &["srcs".to_owned()],
             SelectMerge::Platforms,
             "BUILD",
-            MergeOptions::default(),
+            MergeOptions {
+                v1: true,
+                ..MergeOptions::default()
+            },
             Globs {
                 mode: GlobMode::User,
                 tree: Some(&tree),
             },
             &mut notes,
         );
+        assert!(errs.is_empty());
         assert_eq!(notes[0].code, Some(failure::UNMERGEABLE_EXPRESSION));
+        assert_eq!(notes[0].text, "BUILD:3.12-3.27: could not merge expression");
     }
 
     #[test]
@@ -1856,6 +1924,85 @@ mod tests {
         );
     }
 
+    /// An existing value the merge cannot merge stays, and the error gives
+    /// Gazelle's reason; each of a rule's attributes gives its own error.
+    #[test]
+    fn unmergeable_values_give_gazelles_reasons() {
+        let gen_src = "x(name = \"n\", srcs = [\"a\"], deps = [\"b\"])";
+        for (value, reason) in [
+            (
+                "[\"a\"] + [\"b\"]",
+                "expression could not be matched: multiple list expressions",
+            ),
+            (
+                "f([\"a\"])",
+                "expression could not be matched: callee other than select or wrong number of args",
+            ),
+            (
+                "select(d)",
+                "expression could not be matched: select argument not dict",
+            ),
+            (
+                "select({1: []})",
+                "expression could not be matched: dict keys are not all strings",
+            ),
+            (
+                "select({\"//a:b:c\": []})",
+                "expression could not be matched: dict key is not label: \"//a:b:c\"",
+            ),
+            (
+                "select({\"@io_bazel_rules_go//go/platform:plan10\": []})",
+                "expression could not be matched: dict key contains unknown platform: \"@io_bazel_rules_go//go/platform:plan10\"",
+            ),
+            (
+                "select({\"@io_bazel_rules_go//go/platform:linux\": []}) + select({\"@io_bazel_rules_go//go/platform:darwin\": []})",
+                "expression could not be matched: multiple selects that are either os-specific, arch-specific, or platform-specific",
+            ),
+            (
+                "select({\"@io_bazel_rules_go//go/platform:linux\": x})",
+                "dict value was not list",
+            ),
+            (
+                "select({\"@io_bazel_rules_go//go/platform:linux\": [], \"@io_bazel_rules_go//go/platform:linux\": []})",
+                "dst dict contains more than one case named \"@io_bazel_rules_go//go/platform:linux\"",
+            ),
+        ] {
+            let old = format!("x(\n    name = \"n\",\n    srcs = {value},\n)\n");
+            let (got, errs) = merged_with(
+                "x(name = \"n\", srcs = [\"a\"])",
+                &old,
+                &["srcs"],
+                SelectMerge::Platforms,
+                MergeOptions::default(),
+            );
+            let unchanged = file(&old).format();
+            assert_eq!(got.as_bytes(), unchanged, "{value}");
+            assert_eq!(errs.len(), 1, "{value}");
+            assert!(
+                errs[0].ends_with(&format!(": could not merge expression: {reason}")),
+                "{value}: {}",
+                errs[0]
+            );
+        }
+        let old = "x(\n    name = \"n\",\n    srcs = f(),\n    deps = g(),\n)\n";
+        let (_, errs) = merged_with(
+            gen_src,
+            old,
+            &["srcs", "deps"],
+            SelectMerge::Platforms,
+            MergeOptions::default(),
+        );
+        let reason =
+            "expression could not be matched: callee other than select or wrong number of args";
+        assert_eq!(
+            errs,
+            [
+                format!("BUILD:4.12-4.15: could not merge expression: {reason}"),
+                format!("BUILD:3.12-3.15: could not merge expression: {reason}"),
+            ]
+        );
+    }
+
     #[test]
     fn any_selects_merge_on_constraints_of_every_kind() {
         let old = "x(\n    name = \"n\",\n    deps = [\"//:old\"] + select({\n        \"//p:linux_x86\": [\n            \"//:l\",\n            \"//:k\",  # keep\n        ],\n        \"//conditions:default\": [],\n    }),\n)\n";
@@ -1978,7 +2125,8 @@ mod tests {
                 old,
                 &["importpath"],
                 MergeOptions {
-                    remove_noop_keep_comments: true
+                    remove_noop_keep_comments: true,
+                    ..MergeOptions::default()
                 }
             ),
             "x(\n    name = \"n\",\n    importpath = \"a\",\n)\n"

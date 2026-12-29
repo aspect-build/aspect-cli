@@ -565,7 +565,8 @@ Gazelle's `KindInfo` semantics, reimplemented:
   `resolve` attribute merges into the existing one after resolution. `"platforms"`
   (the default) is Gazelle's platform-string merge: a list plus selects keyed by OS,
   by architecture and by OS and architecture, a key of no known platform failing
-  the merge with a logged "could not merge expression". `"any"` is gazelle_cc's
+  the merge with a "could not merge expression" error (see Unmergeable values).
+  `"any"` is gazelle_cc's
   `ccPlatformStringsExprs` merge: a list plus one select with keys of any kind, each
   merged with its counterpart; an existing value of another shape stays as it is,
   unlogged. Before resolution, and for an attribute only the existing rule has,
@@ -691,8 +692,8 @@ switched; the core reads it as it reads `format_profile`: from the root BUILD fi
 only, `# aspect:` only, `generator` its only value, an error elsewhere.
 
 - **Without the directive** an existing glob is the user's: the merge leaves it as
-  it is and logs that it could not merge it, as Gazelle does, and the ownership
-  query says `kept_by = "value"`.
+  it is and reports that it could not merge it, as Gazelle does (see Unmergeable
+  values), and the ownership query says `kept_by = "value"`.
 - **With it**, a glob no `# keep` keeps is the generator's (owned, or partial when
   its list has kept entries). A generated glob the same as the
   existing one (the same `include` and `exclude` in any order, the same
@@ -2652,11 +2653,25 @@ listed when its held message is logged, so a run that stops before it logs them
 lists none of them, as it prints none. A message that joins several errors carries
 a code per error (the JS language's `Failed to validate dependencies` names
 `unknown-dependency` once per import), so the count matches the reference's lines.
-The core codes its own log lines that mirror a reference's:
-`core/unmergeable-expression` (Gazelle's `could not merge expression`) and
+The core codes its own messages that mirror a reference's:
+`core/unmergeable-expression` (Gazelle's `could not merge expression`, an error
+since Gazelle 2.0.0-beta.3 and a log line under `aspect_gazelle`) and
 `core/duplicate-label` (`multiple rules found with label`), and under
 `aspect_gazelle` the directive errors it logs rather than reports
-(`core/unknown-directive`, `core/invalid-directive`). The parity harness holds them to
+(`core/unknown-directive`, `core/invalid-directive`).
+
+**Unmergeable values.** An existing value the merge cannot merge (not a list, a
+platform `select()` or a list plus such selects, or a select whose keys are not
+strings naming known platforms, or whose values are not lists) stays as it is,
+and the merge reports it as Gazelle 2.0.0-beta.3 does: an error of severity
+error, `<file>:<span>: could not merge expression: <reason>` with Gazelle's
+reason, returned once the whole file is merged, which fails the run under
+`strict` so that nothing is written. A rule's errors make one message, a line
+each, as Gazelle joins them; the order of a rule's attributes in it is the
+merge's, where Gazelle's follows Go map order. For a select entry that is not a
+key and a list, Gazelle's reason ends in a dump of the Go value, which Orion's
+leaves out. Under `aspect_gazelle` the merge logs Gazelle v1's line, without a
+reason, and goes on under `strict`. The parity harness holds them to
 the reference's messages by cause (see Gates).
 
 | Code | Cause |

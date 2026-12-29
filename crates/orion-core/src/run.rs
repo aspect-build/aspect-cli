@@ -2361,6 +2361,7 @@ impl Base {
                 root: root.clone(),
                 merge: MergeOptions {
                     remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
+                    v1: options.aspect_gazelle,
                 },
                 should_fix: options.fix,
                 apparent,
@@ -4520,7 +4521,7 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
                 pkg: &v.rel,
                 ignored_dir: &ignored,
             };
-            merge_file(
+            let errs = merge_file(
                 &mut f,
                 MergeArgs {
                     phase: Phase::PreResolve,
@@ -4537,6 +4538,7 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
                 &mut log,
             );
             events.extend(log.into_iter().map(|n| Event::logged(n, Some(&v.rel))));
+            events.extend(errs.into_iter().map(|e| Event::error(e.about(&v.rel))));
             f
         }
     };
@@ -5067,7 +5069,7 @@ fn resolve_dir(
         pkg: &v.rel,
         ignored_dir: &ignored,
     };
-    merge_file(
+    let errs = merge_file(
         &mut v.file,
         MergeArgs {
             phase: Phase::PostResolve,
@@ -5087,6 +5089,7 @@ fn resolve_dir(
     v.empty = empty;
     v.mapped_kind_info = mapped_kind_info;
     events.extend(log.into_iter().map(|n| Event::logged(n, Some(&v.rel))));
+    events.extend(errs.into_iter().map(|e| Event::error(e.about(&v.rel))));
     (v, events)
 }
 
