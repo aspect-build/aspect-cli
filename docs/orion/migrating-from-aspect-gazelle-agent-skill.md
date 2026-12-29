@@ -78,8 +78,11 @@ Check each one. If any fails, stop and report which.
    5. Rename `declare` to a `generate_rules` callback; fold `analyze` into it.
    6. If the extension emits any `aspect.Import`, add a `resolve` callback whose body
       is exactly
-      `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)`.
-   7. Give the file a one-line module docstring that says what it generates.
+      `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True, order = "sorted")`.
+   7. Add `index_with_generate_rules = True` to `generate.language(...)`:
+      aspect-gazelle indexed the packages a run does not update by running `declare`
+      there, and so does this.
+   8. Give the file a one-line module docstring that says what it generates.
 
 3. **Declare the other languages.** `aspect setup generate` in step 4 adds each
    language built into the Aspect CLI that the old generator runs (`-lang`,
@@ -153,12 +156,11 @@ Check each one. If any fails, stop and report which.
    they match is not left out.
 
 5. **Fix directives that name the old host language.** Run
-   `git grep -n -e 'gazelle:resolve [^ ]* orion ' -e 'gazelle:lang .*orion'`.
-   For each hit, replace `orion` with the extension language that should match, or,
-   when exactly one extension resolves those imports, name that extension's language
-   `orion` instead. For a three-argument `# gazelle:resolve <provider> <imp> <label>`
-   aimed at an extension, name that extension's language `<provider>`, or stop if the
-   provider contains `-`.
+   `git grep -n 'gazelle:lang .*orion'`. For each hit, replace `orion` with the
+   extension languages' names. Leave `# gazelle:resolve` and `# gazelle:resolve_regexp`
+   directives as they are: one naming `orion` as the resolving language, or a
+   three-argument one naming a provider, matches the extension languages' imports as
+   it matched the old host's.
 
 6. **Verify** (next section). Commit the extension rewrites, `MODULE.aspect` and any
    directive edits as one commit; commit BUILD file changes that `aspect generate`
@@ -200,6 +202,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(p, i)])` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = other, name = n))` | `ctx.targets.provide("//other:n", [generate.Symbol(p, i)])` |
 | `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(generate.Import(...), [generate.Symbol(p, i)])` |
+| a symbol one extension provides and another imports | unchanged: `generate.Symbol(p, i)` and `generate.Import(p, i)`; the index is one for every language |
 | `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@aspect//generate/labels.axl` |
 | `aspect.Property(type = "string", default)`, `ctx.properties.p` | `directives = {"p": generate.directive.string(default = ..., gazelle_prefix = True)}`, `ctx.config.p` |
 | one property in the `properties` of several extensions | each language declares the directive |
@@ -213,7 +216,9 @@ Check each one. If any fails, stop and report which.
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
 | `load("//dir:defs.bzl")` of a constants file | `load("dir/defs.bzl")`; it loads as AXL and must name no Bazel global |
 | `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled` |
-| packages not updated, indexed implicitly | an `imports(ctx, rule)` callback returning `generate.Indexed(...)` |
+| packages not updated, indexed by running `declare` | `index_with_generate_rules = True` on `generate.language` (step 2) |
+| a list attribute's labels, sorted and once each after its fixed values | `order = "sorted"` in `resolution.resolve_rule` (step 2) |
+| `# gazelle:resolve <p> orion <imp> <label>`, `# gazelle:resolve <p> <imp> <label>` | unchanged (step 5) |
 | lazy indexing of import ids | `ctx.index_dirs([...])` in `generate_rules` |
 | `# gazelle:<p> <value>` for an extension property | unchanged, because the directive has `gazelle_prefix = True` |
 
@@ -253,9 +258,6 @@ When `aspect generate` exits 1 without a diff, read the error:
 Stop, leave the tree as the last commit left it, and hand back to a person with the
 file, the construct and the command output when:
 
-- an extension uses `ctx.add_symbol` with an `aspect.Import` label whose import
-  another extension provides: a deferred provider resolves through its own
-  language's index only;
 - an extension uses `aspect.TomlQuery`, or an `aspect.AstQuery` over a language whose
   grammar `generate.extract.ast` refuses (`no grammar "<name>"`);
 - an extension loads a file through `@<module>//` other than `@aspect//generate/`;
@@ -264,7 +266,6 @@ file, the construct and the command output when:
   not let you write out, stops on the rule's `ENABLE_LANGUAGES` or on its
   generator's default languages as step 4 says, or
   does not set `auto_use_generate_languages` on a dependency, as step 4 says;
-- a provider name used in a three-argument `# gazelle:resolve` contains `-`;
 - a diff hunk that is not formatting survives a recheck;
 - `aspect generate` reports `needs generate language API` or any error the table above
   does not name;

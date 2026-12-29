@@ -116,6 +116,16 @@ fn generate_members(builder: &mut GlobalsBuilder) {
     /// attributes the language's kinds merge to `generate.Glob` values, which
     /// it may do only then; the first run over the whole repository with
     /// such a language switches the repository to generator-owned globs.
+    /// `gazelle_resolution` declares a language that mirrors a Gazelle
+    /// language: a `resolve` or `resolve_regexp` directive answers its
+    /// imports only when it names the language as the resolving one, where
+    /// by default it also answers when it names `orion` or the import's own
+    /// language, as aspect-gazelle's orion host matched them; and another
+    /// language's `ctx.find` reads the rules it indexes only when it names
+    /// it as `provider`, where by default every lookup reads them.
+    /// `index_with_generate_rules` indexes each package the run indexes but
+    /// does not update by calling `generate_rules` there and keeping only
+    /// what it provides; it needs `generate_rules`.
     #[allow(clippy::too_many_arguments)]
     fn language<'v>(
         #[starlark(require = named)] name: String,
@@ -149,7 +159,14 @@ fn generate_members(builder: &mut GlobalsBuilder) {
             StarlarkCallable<'v>,
         >,
         #[starlark(require = named, default = false)] generates_globs: bool,
+        #[starlark(require = named, default = false)] gazelle_resolution: bool,
+        #[starlark(require = named, default = false)] index_with_generate_rules: bool,
     ) -> anyhow::Result<Language<'v>> {
+        if index_with_generate_rules && generate_rules.is_none() {
+            anyhow::bail!(
+                "language {name:?}: index_with_generate_rules = True needs a generate_rules callback"
+            );
+        }
         let data = LanguageData {
             name,
             api,
@@ -170,6 +187,8 @@ fn generate_members(builder: &mut GlobalsBuilder) {
                 .map(|(k, v)| (k, v.clone()))
                 .collect(),
             generates_globs,
+            gazelle_resolution,
+            index_with_generate_rules,
         };
         let hooks = [
             configure,

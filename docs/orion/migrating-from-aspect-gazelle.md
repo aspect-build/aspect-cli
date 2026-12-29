@@ -40,9 +40,12 @@ this guide ("Agent skill: migrating to `aspect generate`").
   extractions once, in `generate.language(...)`. Logic that chose sources per
   directory moves into `generate_rules`, which filters the static groups, and into
   `configure`, which derives per-directory values into `ctx.data`.
-- **One language per extension.** aspect-gazelle hosted every plugin inside one
-  Gazelle language named `orion`. Each extension is a generate language of its own,
-  with its own name, kinds, directives and index entries.
+- **One language per extension, one index for all.** aspect-gazelle hosted every
+  plugin inside one Gazelle language named `orion`. Each extension is a generate
+  language of its own, with its own name, kinds and directives, but the index is
+  still one for every language, keyed by import type, so an extension finds what
+  another provides, and `resolve` directives naming `orion` or an import type match
+  as they did.
 - **Explicit registration.** Extensions are not found by a directory glob
   (`ORION_EXTENSIONS_DIR`) or a list (`ORION_EXTENSIONS`, `aspect_gazelle(extensions
   = [...])`). A module's `MODULE.aspect` names each file and language with
@@ -97,10 +100,11 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` | | query-regex |
 | `aspect.Import(id = i, provider = p, optional, multiple, ancestor, src)` | `generate.Import(p, i, optional = ..., multiple = ..., ancestor = ..., src = ...)` | `multiple` and `ancestor` together are refused when the import is built. | imports-multiple, ancestor-import, orion_port_doc_collector |
 | Failing on an unresolved or ambiguous import (the old default) | `resolve` calling `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)` | `main_repo` writes labels of the repository relative, as aspect-gazelle did. | imports-missing, imports-multiple-singleton, imports-resolve-override, orion_port_relative_symbols |
-| An attribute mixing constants and imports, such as `["//x:base"] + [aspect.Import(...) for p in paths]` | The same list with `generate.Import` placeholders | aspect-gazelle wrote the constants first and the resolved labels after them, deduplicated and sorted; the default chain replaces each placeholder where it stands. The formatter sorts `srcs`, `deps` and the other attributes it knows, which hides the difference; for any other attribute, give the imports in their labels' order and once each. | orion_port_workspace_packages |
+| An attribute mixing constants and imports, such as `["//x:base"] + [aspect.Import(...) for p in paths]`, its labels written after the constants, sorted and once each (the old default) | The same list with `generate.Import` placeholders, and `order = "sorted"` in the `resolution.resolve_rule` call of the row above | `order = "sorted"` writes a list's labels after its other values, once each: labels of the rule's package (`:name`) first, then by repository, package and name. Without it, a list keeps its labels where its imports stand, in resolution order. | orion_port_sorted_labels, orion_port_shared_symbols, orion_port_workspace_packages |
 | `ctx.add_symbol(id, type, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(type, id)])` | Indexes the label `:n` of the directory. A single import no rule provides ranks these providers with deferred ones, nearest package first. | imports-symbol-db, imports-multiple-union, imports-symbol-nearest |
 | `ctx.add_symbol(id, type, aspect.Label(pkg = p, name = n))` with `p` another package | `ctx.targets.provide("//p:n", [generate.Symbol(type, id)])` | Any absolute label; `@repo//p:n` for another repository. | imports-symbol-import |
-| `ctx.add_symbol(id, type, aspect.Import(...))`, a symbol provided by whatever the import resolves to | `ctx.targets.provide(generate.Import(...), [generate.Symbol(type, id)])` | A deferred provider: `ctx.find` resolves it in the declaring directory, its `resolve` directives applying, through the declaring language's index. A single import no rule provides ranks deferred providers and those named by label nearest first and passes over those that resolve to nothing; an import cycle, or a deferred import of one rule that several rules provide, fails the run. | imports-symbol-import, imports-symbol-import-cycle, imports-symbol-import-unresolved |
+| `ctx.add_symbol(id, type, aspect.Import(...))`, a symbol provided by whatever the import resolves to | `ctx.targets.provide(generate.Import(...), [generate.Symbol(type, id)])` | A deferred provider: `ctx.find` resolves it in the declaring directory, its `resolve` directives applying, through the index as the declaring language reads it, which holds every extension's providers. A single import no rule provides ranks deferred providers and those named by label nearest first and passes over those that resolve to nothing; an import cycle, or a deferred import of one rule that several rules provide, fails the run. | imports-symbol-import, imports-symbol-import-cycle, imports-symbol-import-unresolved |
+| A symbol one extension provides and another imports, through the one symbol database | Nothing to change: `generate.Symbol(type, id)` in one language, `generate.Import(type, id)` in the other | `ctx.find` reads every extension language's index records, deferred providers included. | orion_port_shared_symbols |
 | `ctx.add_symbol(..., label = aspect.Import(...))` collecting a subtree at an anchor directory | `ctx.contribute(anchor, key, value)` below and `ctx.contributions(key)` at the anchor | | crossresolve-js-symbol-import |
 | `aspect.Label(repo, pkg, name)` as an attribute value | A label string, for example `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@aspect//generate/labels.axl` | | attr-types |
 | `properties = {"p": aspect.Property(type, default)}`, `ctx.properties.p` | `directives = {"p": generate.directive.string/int/bool/lines/list/enum(default = ..., gazelle_prefix = True)}`, `ctx.config.p` | `gazelle_prefix = True` keeps `# gazelle:p` lines working. A string takes the last line's value. | property-types, is-local, orion_port_typed_directives, orion_port_property_types |
@@ -115,12 +119,12 @@ this guide ("Agent skill: migrating to `aspect generate`").
 | `load("tools/x.star", ...)`, `load("./x.star", ...)` | `load("tools/x.axl", ...)` (from the module root) or `load("./x.axl", ...)` | Loads reach `@aspect//generate/` and the extension's own module only. | starlark_load, orion_port_extension_order |
 | `load("//tools:defs.bzl", ...)`, a constants file the repository's Bazel code loads too | `load("tools/defs.bzl", ...)` (from the module root) or `load("./defs.bzl", ...)` | A `.bzl` file loads as AXL, so it can hold values and functions that need none of Bazel's globals; one that names `rule`, `native`, `select`, `provider` or another Bazel global anywhere fails to load, naming the file, the line and the global. Labels are refused: name the file by its path. Watch mode reloads the languages when the file changes. | orion_port_bzl_constants |
 | `load("@my_module//plugins:x.star", ...)` through runfiles | No equivalent | **Untested.** Make the shared file part of the module that loads it; a `.bzl` file of that module loads as above. | none |
-| Existing rules of packages the run does not update, indexed by re-running `declare` | An `imports(ctx, rule)` callback returning `generate.Indexed(...)` | | ancestor-import-lazy, incremental-0, crossresolve-pnpm-names-lazy |
+| Existing rules of packages the run does not update, indexed by re-running `declare` | `index_with_generate_rules = True` on `generate.language`, or an `imports(ctx, rule)` callback returning `generate.Indexed(...)` | The flag runs `generate_rules` in each such package, as aspect-gazelle ran `declare`: an existing rule takes what the generated rule of its name and kind provides, and what `ctx.targets.provide` declares there is indexed, which `imports` cannot see. It costs a generation per such package; `imports` reads only the rule. | orion_port_index_by_generating, ancestor-import-lazy, incremental-0, crossresolve-pnpm-names-lazy |
 | Every import id treated as a directory to index lazily | `ctx.index_dirs(rels)` in `generate_rules` | | incremental_lazy-0 |
 | An import of provider `js` from an extension | `generate.Import("js", ...)`; the default chain finds it through the JS language's `find` callback | | crossresolve-orion-imports-js, crossresolve-pnpm |
-| A symbol of an extension that JS imports | A `find(ctx, lang, imp)` callback on the extension | | crossresolve-js-imports-orion |
-| `# gazelle:resolve <lang> orion <imp> <label>` | Name the resolving language the extension's name, or name the extension `orion` | Overrides match the resolving language's name. | ancestor-import, imports-multiple-resolve |
-| `# gazelle:resolve <provider> <imp> <label>` (three arguments) | Name the extension after the provider | Same reason. | imports-resolve-override |
+| A symbol of an extension that JS imports | `generate.Symbol("js", ...)` in the extension's `provides`; nothing else | JS reads the extension languages' index records, as it read the orion host's through its `CrossResolve`. | crossresolve-js-imports-orion, crossresolve-js |
+| `# gazelle:resolve <type> orion <imp> <label>` | Unchanged | A directive naming `orion` as the resolving language matches the imports of every extension language, as it matched every extension; one naming the extension's own language name matches too. | orion_port_resolve_by_import_type, ancestor-import, imports-multiple-resolve |
+| `# gazelle:resolve <provider> <imp> <label>` (three arguments) | Unchanged | It matches an extension language's import of type `<provider>`, after any directive naming the language or `orion`, as aspect-gazelle tried them. | orion_port_resolve_by_import_type, imports-resolve-override |
 | `# gazelle:lang js,orion` | List the extensions' own names | | npm_bin_wrapper |
 | `# gazelle:<id> enabled\|disabled` | `# aspect:<name> enabled\|disabled`, or `# gazelle:<name> ...` | The core reads it for every language that declares no directive of its own name and whose name is no core directive (`lang`, `exclude`, ...): `disabled` turns the language off in the directory and those below, leaving its existing rules as they are, until `enabled`. Any other value is an error that leaves the language as it was; aspect-gazelle turned it off. aspect-gazelle also read `# gazelle:<id>.opt x` as this switch set to `.opt x`, turning the extension off; `aspect generate` reads it as the switch too and reports the line as an error that explains this. `# aspect:lang` and `--lang` choose the languages a run runs, above any switch: a language runs in a directory only when both allow it. | orion_port_language_switch |
 | `fail(...)` in `prepare` | `fail(...)` in `configure` | | fail |
@@ -885,8 +889,9 @@ changes on their own.
   `gazelle_prefix = True`. Rewritten aspect-gazelle extensions set it, so existing
   `# gazelle:<property>` lines keep working; once Gazelle no longer runs on the
   repository, the lines can move to `# aspect:` and the flag can go.
-- Directives that name the old host language `orion`, such as `# gazelle:resolve x
-  orion ...` and `# gazelle:lang js,orion`, now name your extension's language.
+- `# gazelle:lang js,orion` names the extension languages instead of `orion`. A
+  `# gazelle:resolve x orion ...` keeps working: `orion` as the resolving language
+  matches every extension language's imports.
 - `aspect generate` never writes `# gazelle:`.
 
 ### Flags

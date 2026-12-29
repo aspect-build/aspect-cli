@@ -8,10 +8,12 @@
 //! declaring language's `resolve`: for each of the import's candidates (the
 //! import itself, after, for an `ancestor` import, the import below the
 //! declaring package and each package above it, as the AXL chain tries
-//! them), a `resolve` directive in effect in the declaring directory, then
-//! the providers the declaring language indexed, deferred ones resolved
-//! again. A lookup that meets a deferred provider resolves it
-//! and keeps the result in the index ([`Cache`]) for every later lookup.
+//! them), a `resolve` directive in effect in the declaring directory, as
+//! the declaring language matches them, then the providers in the index
+//! that a lookup of the declaring language reads ([`Scope::For`]), deferred
+//! ones resolved again. A lookup that meets
+//! a deferred provider resolves it and keeps the result in the index
+//! ([`Cache`]) for every later lookup.
 //!
 //! What a lookup gives ([`find`]), as aspect-gazelle's resolver gives it:
 //!
@@ -49,8 +51,7 @@ use std::sync::{Arc, Mutex};
 use orion_axl::report::{AMBIGUOUS_IMPORT, CodedFailure, IMPORT_CYCLE};
 use orion_axl::values::{Import, ImportSpec, lang_name};
 
-use crate::config::ResolveConfig;
-use crate::index::{Deferred, FindResult, Provider, Record, RuleIndex};
+use crate::index::{Deferred, FindResult, Provider, Record, RuleIndex, Scope};
 use crate::label::Label;
 
 /// What a lookup found.
@@ -66,8 +67,8 @@ pub struct Answer {
     pub specs: Vec<ImportSpec>,
 }
 
-/// The rules of the index language `provider` indexed that provide `imp` of
-/// language `lang`, as a lookup of several rules (`multiple`) or of one
+/// The rules of the index a lookup in `scope` reads that provide `imp` of
+/// import language `lang`, as a lookup of several rules (`multiple`) or of one
 /// made for the rule `from` gives them; see the module docs. The error is
 /// an import cycle through deferred providers ([`IMPORT_CYCLE`]), or a
 /// deferred provider's import of one rule that several provide
@@ -76,7 +77,7 @@ pub fn find(
     index: &RuleIndex,
     lang: &str,
     imp: &str,
-    provider: &str,
+    scope: Scope<'_>,
     from: &Label,
     multiple: bool,
 ) -> Result<Answer, CodedFailure> {
@@ -84,7 +85,7 @@ pub fn find(
         lang: lang_name(lang),
         imp: imp.to_owned(),
     };
-    let mut answer = expand(index, &spec, provider, from, multiple, &mut Vec::new())
+    let mut answer = expand(index, &spec, scope, from, multiple, &mut Vec::new())
         .map_err(|e| CodedFailure {
             message: format!("{from}: {}", e.message),
             ..e
@@ -101,8 +102,8 @@ pub fn find(
 pub(crate) struct Cache(Mutex<HashMap<Key, Arc<Resolved>>>);
 
 /// What identifies a deferred provider's resolution: the package that
-/// declared it, its language, and its import, but for `src`, which only
-/// names a file in messages.
+/// declared it, its language, whose `resolve` directives apply, and its
+/// import, but for `src`, which only names a file in messages.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
     pkg: Label,
@@ -176,18 +177,18 @@ struct Expanded {
     deferred: bool,
 }
 
-/// The providers of `spec` language `provider` indexed, each deferred one
-/// replaced by what it resolves to, for a lookup of several rules or of one
-/// made for `from`. The error is a cycle or an ambiguous deferred import.
+/// The providers of `spec` a lookup in `scope` reads, each deferred one replaced by what it resolves to,
+/// for a lookup of several rules or of one made for `from`. The error is a
+/// cycle or an ambiguous deferred import.
 fn expand(
     index: &RuleIndex,
     spec: &ImportSpec,
-    provider: &str,
+    scope: Scope<'_>,
     from: &Label,
     multiple: bool,
     chain: &mut Chain,
 ) -> Result<Expanded, CodedFailure> {
-    let providers: Vec<Provider<'_>> = index.providers(spec, provider).collect();
+    let providers: Vec<Provider<'_>> = index.providers(spec, scope).collect();
     let deferred = providers
         .iter()
         .any(|p| matches!(p, Provider::Deferred(..)));
@@ -312,7 +313,7 @@ fn resolve(
         });
     }
     chain.push((key.clone(), step));
-    let chained = chain_resolve(index, &d.import, &r.label, &r.lang, &d.resolve, chain);
+    let chained = chain_resolve(index, &d.import, &r.label, &r.lang, d, chain);
     let (_, step) = chain.pop().expect("pushed above");
     let (mut resolved, found) = chained?;
     if !d.import.multiple && resolved.found.len() > 1 {
@@ -344,23 +345,23 @@ fn resolve(
 }
 
 /// The core's fixed chain: what import `imp` resolves to from the package
-/// of `from`, for language `lang` with the `resolve` directives `resolve`,
-/// and whether a step knew it: a directive, providers, or deferred
-/// providers that resolve to nothing. An `ancestor` candidate whose
-/// providers are all `from` itself, or deferred ones that resolve to
-/// nothing, gives way to the next. The error is a cycle or an ambiguous
-/// deferred import met on the way.
+/// of `from`, for language `lang` with the `resolve` directives of `d`, the
+/// deferred provider declaring it, and whether a step knew it: a directive,
+/// providers a lookup of `lang` reads, or deferred providers that resolve to
+/// nothing. An `ancestor` candidate whose providers are all `from` itself,
+/// or deferred ones that resolve to nothing, gives way to the next. The
+/// error is a cycle or an ambiguous deferred import met on the way.
 fn chain_resolve(
     index: &RuleIndex,
     imp: &Import,
     from: &Label,
     lang: &str,
-    resolve: &ResolveConfig,
+    d: &Deferred,
     chain: &mut Chain,
 ) -> Result<(Resolved, bool), CodedFailure> {
     let mut out = Resolved::default();
     for spec in candidates(imp, &from.pkg) {
-        if let Some(l) = resolve.find(&spec.lang, &spec.imp, lang) {
+        if let Some(l) = d.resolve.find(&spec.lang, &spec.imp, lang, d.resolution) {
             if !from.same(&l) {
                 out.found.push(FindResult {
                     label: l,
@@ -370,7 +371,7 @@ fn chain_resolve(
             out.specs.push(spec);
             return Ok((out, true));
         }
-        let e = expand(index, &spec, lang, from, imp.multiple, chain)?;
+        let e = expand(index, &spec, Scope::For(lang), from, imp.multiple, chain)?;
         out.specs.push(spec);
         out.specs.extend(e.answer.specs);
         out.unresolved.extend(e.answer.unresolved);
@@ -414,6 +415,7 @@ fn candidates(imp: &Import, pkg: &str) -> Vec<ImportSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Resolution, ResolveConfig};
     use crate::index::Origin;
 
     fn spec(lang: &str, imp: &str) -> ImportSpec {
@@ -475,6 +477,7 @@ mod tests {
         let d = Deferred {
             import: i,
             resolve: Arc::new(resolve),
+            resolution: Resolution::default(),
         };
         record(
             Label::new("", pkg, ""),
@@ -496,7 +499,7 @@ mod tests {
     }
 
     fn find_from(ix: &RuleIndex, lang: &str, i: &str, from: &str, multiple: bool) -> Answer {
-        find(ix, lang, i, "x", &label(from), multiple).unwrap()
+        find(ix, lang, i, Scope::Of("x"), &label(from), multiple).unwrap()
     }
 
     fn labels(a: &Answer) -> Vec<String> {
@@ -584,7 +587,7 @@ mod tests {
             labels(&find_from(&ix, "s", "s", "//:me", false)),
             ["//r:lib"]
         );
-        let err = find(&ix, "s", "s", "x", &label("//:me"), true).unwrap_err();
+        let err = find(&ix, "s", "s", Scope::Of("x"), &label("//:me"), true).unwrap_err();
         assert_eq!(
             err.codes,
             [IMPORT_CYCLE],
@@ -643,7 +646,7 @@ mod tests {
         ]);
         let want = "//:use: import \"s\" of language y in // is provided by import \"t\" of language x, which several rules provide: //a:lib, //b:lib";
         for multiple in [false, true] {
-            let err = find(&ix, "y", "s", "x", &label("//:use"), multiple).unwrap_err();
+            let err = find(&ix, "y", "s", Scope::Of("x"), &label("//:use"), multiple).unwrap_err();
             assert_eq!(err.message, want, "multiple = {multiple}");
             assert_eq!(err.codes, [AMBIGUOUS_IMPORT]);
         }
@@ -756,7 +759,7 @@ mod tests {
             deferred("s", imp("r", "s"), &[("r", "s")]),
         ]);
         let err = |lang: &str, i: &str| {
-            let e = find(&ix, lang, i, "x", &label("//:me"), false).unwrap_err();
+            let e = find(&ix, lang, i, Scope::Of("x"), &label("//:me"), false).unwrap_err();
             assert_eq!(e.codes, [IMPORT_CYCLE]);
             e.message
         };
@@ -810,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deferred_provider_resolves_through_its_own_language_only() {
+    fn a_deferred_provider_resolves_through_every_language() {
         let ix = index(vec![
             deferred_with(
                 "",
@@ -829,15 +832,76 @@ mod tests {
             record(label("//one:ping"), &[("p", "ping")], "one", Origin::Rule),
         ]);
         let me = label("//:me");
-        let one = find(&ix, "p", "pong", "one", &me, false).unwrap();
+        let any = find(&ix, "p", "pong", Scope::For("three"), &me, false).unwrap();
+        assert_eq!(labels(&any), ["//one:ping"]);
+        let two = find(&ix, "p", "ping", Scope::Of("two"), &me, false).unwrap();
         assert_eq!(
-            labels(&one),
+            labels(&two),
             ["//one:ping"],
-            "two's provider of ping is not one's"
+            "two's provider of ping resolves pong through one's provider"
         );
-        let two = find(&ix, "p", "ping", "two", &me, false).unwrap();
-        assert!(two.found.is_empty());
-        assert_eq!(two.unresolved.len(), 1, "{:?}", two.unresolved);
+        assert!(
+            find(&ix, "p", "pong", Scope::Of("two"), &me, false)
+                .unwrap()
+                .found
+                .is_empty(),
+            "two provides no pong"
+        );
+    }
+
+    #[test]
+    fn a_deferred_provider_resolves_through_the_records_its_language_reads() {
+        let mut ix = RuleIndex::default();
+        ix.set_private(["two".to_owned()]);
+        for r in [
+            deferred_with(
+                "",
+                imp("p", "ping"),
+                &[("p", "pong")],
+                "one",
+                ResolveConfig::default(),
+            ),
+            record(label("//two:ping"), &[("p", "ping")], "two", Origin::Rule),
+        ] {
+            ix.add(r);
+        }
+        ix.finish(&mut Vec::new());
+        let me = label("//:me");
+        let a = find(&ix, "p", "pong", Scope::For("three"), &me, false).unwrap();
+        assert!(
+            a.found.is_empty(),
+            "two keeps its ping to itself: {:?}",
+            a.found
+        );
+        assert_eq!(a.unresolved.len(), 1, "{:?}", a.unresolved);
+        let own = find(&ix, "p", "ping", Scope::For("two"), &me, false).unwrap();
+        assert_eq!(labels(&own), ["//two:ping"]);
+    }
+
+    #[test]
+    fn an_import_cycle_may_span_languages() {
+        let ix = index(vec![
+            deferred_with(
+                "a",
+                imp("p", "b"),
+                &[("p", "a")],
+                "one",
+                ResolveConfig::default(),
+            ),
+            deferred_with(
+                "b",
+                imp("p", "a"),
+                &[("p", "b")],
+                "two",
+                ResolveConfig::default(),
+            ),
+        ]);
+        let e = find(&ix, "p", "a", Scope::For("three"), &label("//:me"), false).unwrap_err();
+        assert_eq!(e.codes, [IMPORT_CYCLE]);
+        assert_eq!(
+            e.message,
+            "//:me: deferred providers form an import cycle: import \"a\" of language p in //a -> import \"b\" of language p in //b -> import \"a\" of language p in //a"
+        );
     }
 
     #[test]
@@ -905,9 +969,9 @@ mod tests {
             .map(|&i| {
                 let from = label(&format!("//p{}/q:me", i % 7));
                 let a = if i == 40 {
-                    find(ix, "all", "all", "x", &from, true)
+                    find(ix, "all", "all", Scope::Of("x"), &from, true)
                 } else {
-                    find(ix, "d", &format!("d{i}"), "x", &from, i % 2 == 0)
+                    find(ix, "d", &format!("d{i}"), Scope::Of("x"), &from, i % 2 == 0)
                 };
                 (i, a)
             })

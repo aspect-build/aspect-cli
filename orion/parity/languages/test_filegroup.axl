@@ -23,6 +23,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
 test_filegroup = generate.language(
     name = "test_filegroup",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "filegroup",

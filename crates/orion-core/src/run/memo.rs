@@ -63,7 +63,8 @@ pub(super) enum Read {
 pub(super) struct Lookup {
     pub lang: String,
     pub imp: String,
-    pub provider: String,
+    pub provider: Option<String>,
+    pub from_lang: String,
     pub from: Label,
     pub multiple: bool,
     pub lacking: bool,
@@ -144,7 +145,7 @@ impl Reads {
                     ix,
                     &l.lang,
                     &l.imp,
-                    &l.provider,
+                    super::find_scope(l.provider.as_deref(), &l.from_lang),
                     &l.from,
                     l.multiple,
                     l.lacking,
@@ -787,6 +788,7 @@ mod tests {
                         src: None,
                     },
                     resolve: Arc::default(),
+                    resolution: crate::config::Resolution::default(),
                 })),
                 Label::new("", "p", ""),
             )

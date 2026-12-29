@@ -1,0 +1,2 @@
+use_generate_language("libs.axl", "libs")
+use_generate_language("apps.axl", "apps")

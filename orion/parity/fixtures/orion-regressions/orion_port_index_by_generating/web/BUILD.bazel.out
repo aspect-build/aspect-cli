@@ -1,0 +1,9 @@
+load("@t//:r.bzl", "app")
+
+app(
+    name = "web",
+    deps = [
+        "//:node_modules/@x/lib",
+        "//lib",
+    ],
+)

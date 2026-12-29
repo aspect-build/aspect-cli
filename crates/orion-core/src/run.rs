@@ -85,19 +85,19 @@ use orion_extract::bazel_glob::{Glob, Tree};
 use orion_extract::{Cache, FileJob, Outcome};
 
 use crate::config::{
-    self, Config, Index, LangConfig, MappedKind, Mode, Options, Recursive, ResolveConfig,
-    configure_core, typed_values,
+    self, Config, Index, LangConfig, MappedKind, Mode, Options, Recursive, Resolution,
+    ResolveConfig, configure_core, typed_values,
 };
 use crate::diff;
 use crate::directive::{Directive, Prefix};
 use crate::errno;
 use crate::failure::{self, Coded};
-use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
+use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex, Scope};
 use crate::kind_change;
 use crate::label::Label;
 use crate::language::{
-    Languages, apply_kind_mappings, lookup_keyed_map_kind, lookup_map_kind, map_kind_steps,
-    resolve_alias_map,
+    Language, Languages, apply_kind_mappings, lookup_keyed_map_kind, lookup_map_kind,
+    map_kind_steps, resolution_of, resolve_alias_map,
 };
 use crate::lookup;
 use crate::merge::{self, GlobMode, Globs, MergeOptions};
@@ -1594,15 +1594,17 @@ impl Host for GenerateHost {
 }
 
 /// The host of an `imports` or `resolve` call for the rule `from` of
-/// language `lang`; `ctx.find` needs the finished index.
+/// language `lang_index`; `ctx.find` needs the finished index.
 struct RuleHost {
     names: Arc<BTreeMap<String, String>>,
     files: Arc<RepoFiles>,
     lang_index: usize,
     resolve: Arc<ResolveConfig>,
+    /// How each language resolves, by name, for `ctx.override` of this
+    /// language and of the `find` callbacks it calls.
+    resolution: Arc<BTreeMap<String, Resolution>>,
     index: Option<Arc<RuleIndex>>,
     from: Label,
-    lang: String,
     /// The walk configuration of `from`'s directory, for `ctx.glob`.
     walk: Arc<WalkConfig>,
     rec: Rec,
@@ -1619,9 +1621,10 @@ impl Host for RuleHost {
         imp: &str,
         from_lang: &str,
     ) -> Result<Option<String>, String> {
+        let m = self.resolution.get(from_lang).copied().unwrap_or_default();
         Ok(self
             .resolve
-            .find(lang, imp, from_lang)
+            .find(lang, imp, from_lang, m)
             .map(|l| l.to_string()))
     }
 
@@ -1629,14 +1632,15 @@ impl Host for RuleHost {
         let Some(index) = &self.index else {
             return Err(q.unavailable().into());
         };
-        let provider = q.provider.unwrap_or(&self.lang);
+        let scope = find_scope(q.provider, q.from_lang);
         let answer = find_in(
-            index, q.lang, q.imp, provider, &self.from, q.multiple, q.lacking,
+            index, q.lang, q.imp, scope, &self.from, q.multiple, q.lacking,
         );
         memo::note_lookup(&self.rec, || memo::Lookup {
             lang: q.lang.to_owned(),
             imp: q.imp.to_owned(),
-            provider: provider.to_owned(),
+            provider: q.provider.map(str::to_owned),
+            from_lang: q.from_lang.to_owned(),
             from: self.from.clone(),
             multiple: q.multiple,
             lacking: q.lacking,
@@ -1677,16 +1681,26 @@ impl Host for RuleHost {
     }
 }
 
+/// Whose records `ctx.find` of language `from_lang` reads: those language
+/// `provider` indexed, or with no provider, those a lookup of `from_lang`
+/// reads.
+pub(crate) fn find_scope<'a>(provider: Option<&'a str>, from_lang: &'a str) -> Scope<'a> {
+    match provider {
+        Some(p) => Scope::Of(p),
+        None => Scope::For(from_lang),
+    }
+}
+
 /// What `ctx.find` answers a callback resolving `from` for the rules of
-/// `index` language `provider` indexed that provide `imp` of language
+/// `index` a lookup in `scope` reads that provide `imp` of import language
 /// `lang` (see [`lookup::find`]), with the imports the deferred providers
-/// it met looked up; with `lacking`, the rules of `provider` lacking `imp`
-/// instead ([`RuleIndex::lacking`]), which meet no deferred provider.
+/// it met looked up; with `lacking`, the rules lacking `imp` instead
+/// ([`RuleIndex::lacking`]), which meet no deferred provider.
 fn find_in(
     index: &RuleIndex,
     lang: &str,
     imp: &str,
-    provider: &str,
+    scope: Scope<'_>,
     from: &Label,
     multiple: bool,
     lacking: bool,
@@ -1704,7 +1718,7 @@ fn find_in(
             imp: imp.to_owned(),
         };
         let found = index
-            .lacking(&spec, provider)
+            .lacking(&spec, scope)
             .map(|(r, l)| Found {
                 lacks: Some(l.file.clone()),
                 lacks_in: l.attrs.clone(),
@@ -1719,7 +1733,7 @@ fn find_in(
             Vec::new(),
         ));
     }
-    let a = lookup::find(index, lang, imp, provider, from, multiple)?;
+    let a = lookup::find(index, lang, imp, scope, from, multiple)?;
     let found = a.found.iter().map(found).collect();
     Ok((
         FindAnswer {
@@ -3150,7 +3164,15 @@ impl Pipeline for Session {
         let index = match &st.finished {
             Some(ix) => ix.clone(),
             None => {
-                let index = std::mem::take(&mut st.index);
+                let mut index = std::mem::take(&mut st.index);
+                index.set_private(
+                    self.run
+                        .langs
+                        .resolution
+                        .iter()
+                        .filter(|(_, r)| **r == Resolution::Gazelle)
+                        .map(|(n, _)| n.clone()),
+                );
                 let (ix, log) = match &self.memo {
                     Some(memo) => {
                         let f = memo.finish(index);
@@ -3564,6 +3586,7 @@ fn render_generated(
                     contributions: &contributions,
                     generated_dirs: &generated_dirs,
                 },
+                false,
                 worker,
                 &mut events,
                 &None,
@@ -3868,8 +3891,10 @@ struct LangsOut {
 /// file is `file`, in run order, each seeing the rules the languages before
 /// it generated and marked empty, its own contributions from directories
 /// below and the directories below in which a language generated a rule
-/// (`below`). Failures and what the callbacks said go to `events`; what
-/// they read through their hosts to `rec`.
+/// (`below`); with `to_index`, only the languages that index with
+/// `generate_rules` (`index_with_generate_rules`). Failures and what the
+/// callbacks said go to `events`; what they read through their hosts to
+/// `rec`.
 #[allow(clippy::too_many_arguments)]
 fn generate_langs(
     run: &Run,
@@ -3877,6 +3902,7 @@ fn generate_langs(
     file: Option<&File>,
     srcs: &[LangSources],
     below: &Below<'_>,
+    to_index: bool,
     worker: &mut Worker,
     events: &mut Vec<Event>,
     rec: &Rec,
@@ -3894,7 +3920,7 @@ fn generate_langs(
     let mut out = LangsOut::default();
     let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
     for (li, lang) in langs.langs.iter().enumerate() {
-        if !c.runs(li, &lang.spec.name) {
+        if !c.runs(li, &lang.spec.name) || to_index && !lang.spec.index_with_generate_rules {
             continue;
         }
         let LangSources { groups } = srcs.get(li).cloned().unwrap_or_default();
@@ -4030,6 +4056,70 @@ struct GenOut {
     generated_dirs: Arc<GeneratedDirs>,
 }
 
+/// The index records of what the languages of directory `v` provided
+/// (`ctx.targets.provide`); a provider label that does not parse fails the
+/// run, reported to `events`.
+fn provided_records(
+    run: &Run,
+    v: &Visit<Config>,
+    provided: Vec<(usize, Provider, Vec<Symbol>)>,
+    events: &mut Vec<Event>,
+) -> Vec<Record> {
+    let c = &v.config;
+    let langs = &run.langs;
+    let mut out = Vec::with_capacity(provided.len());
+    for (li, provider, symbols) in provided {
+        let lang = langs.langs[li].spec.name.clone();
+        let (label, origin) = match provider {
+            Provider::Label(name)
+                if name.starts_with("//") || (name.starts_with('@') && name.contains("//")) =>
+            {
+                match Label::parse(&name) {
+                    Ok(mut l) => {
+                        if l.repo.is_empty() || l.repo == "@" {
+                            l.repo = c.repo_name.clone();
+                        }
+                        (l, Origin::Provided)
+                    }
+                    Err(e) => {
+                        events.push(Event::critical(
+                            &lang,
+                            failure::INVALID_LABEL,
+                            format!("language `{lang}`: ctx.targets.provide: {e}"),
+                        ));
+                        continue;
+                    }
+                }
+            }
+            Provider::Label(name) => (Label::new(&c.repo_name, &v.rel, &name), Origin::Provided),
+            Provider::Import(import) => (
+                Label::new(&c.repo_name, &v.rel, ""),
+                Origin::Deferred(Arc::new(Deferred {
+                    import,
+                    resolve: c.resolve.clone(),
+                    resolution: resolution_of(&langs.langs[li].spec),
+                })),
+            ),
+        };
+        out.push(Record {
+            label,
+            kind: String::new(),
+            imported_as: symbols
+                .into_iter()
+                .map(|s| ImportSpec {
+                    lang: s.lang,
+                    imp: s.imp,
+                })
+                .collect(),
+            embeds: Vec::new(),
+            lang,
+            origin,
+            lacking: Vec::new(),
+        });
+    }
+    out
+}
+
 /// Fixes and generates updated directory `v` and applies `map_kind`;
 /// `below` is what the directories below pass it. `taken` is
 /// the directory's BUILD file when the run took it from the listing (see
@@ -4071,6 +4161,7 @@ fn generate_dir(
         file.as_ref(),
         srcs,
         below,
+        false,
         worker,
         &mut out.events,
         rec,
@@ -4078,56 +4169,7 @@ fn generate_dir(
     out.index_dirs = index_dirs;
     out.pending = pending;
     if c.index_libraries {
-        for (li, provider, symbols) in provided {
-            let lang = langs.langs[li].spec.name.clone();
-            let (label, origin) = match provider {
-                Provider::Label(name)
-                    if name.starts_with("//") || (name.starts_with('@') && name.contains("//")) =>
-                {
-                    match Label::parse(&name) {
-                        Ok(mut l) => {
-                            if l.repo.is_empty() || l.repo == "@" {
-                                l.repo = c.repo_name.clone();
-                            }
-                            (l, Origin::Provided)
-                        }
-                        Err(e) => {
-                            out.events.push(Event::critical(
-                                &lang,
-                                failure::INVALID_LABEL,
-                                format!("language `{lang}`: ctx.targets.provide: {e}"),
-                            ));
-                            continue;
-                        }
-                    }
-                }
-                Provider::Label(name) => {
-                    (Label::new(&c.repo_name, &v.rel, &name), Origin::Provided)
-                }
-                Provider::Import(import) => (
-                    Label::new(&c.repo_name, &v.rel, ""),
-                    Origin::Deferred(Arc::new(Deferred {
-                        import,
-                        resolve: c.resolve.clone(),
-                    })),
-                ),
-            };
-            out.provided.push(Record {
-                label,
-                kind: String::new(),
-                imported_as: symbols
-                    .into_iter()
-                    .map(|s| ImportSpec {
-                        lang: s.lang,
-                        imp: s.imp,
-                    })
-                    .collect(),
-                embeds: Vec::new(),
-                lang,
-                origin,
-                lacking: Vec::new(),
-            });
-        }
+        out.provided = provided_records(run, v, provided, &mut out.events);
     }
     out.generated_dirs = below.generated_dirs.with_own(!rules_gen.is_empty());
     if file.is_none() && rules_gen.is_empty() {
@@ -4476,8 +4518,9 @@ fn kind_info_fn<'a>(
 /// A directory's records for the index: `provided`, the records of what its
 /// languages provided, then, when its configuration indexes libraries, those
 /// of its rules, the merged rules of an updated directory, the rules as read
-/// of one only indexed. What the `imports` callbacks read through their hosts
-/// goes to `rec`.
+/// of one only indexed. In a directory only indexed, the languages that
+/// index with `generate_rules` generate first ([`index_by_generating`]).
+/// What the callbacks read through their hosts goes to `rec`.
 fn index_dir(
     run: &Run,
     d: &Dir,
@@ -4507,6 +4550,11 @@ fn index_dir(
         };
         (f, KindState::of(c))
     };
+    let generated = if v.update {
+        HashSet::new()
+    } else {
+        index_by_generating(run, v, file, &state, worker, &mut records, &mut events, rec)
+    };
     // Bazel resolves a name a rule of the package has to the rule, even when
     // a regular file shares it.
     let rules: HashSet<String> = file.rules.iter().map(Rule::name).collect();
@@ -4516,7 +4564,7 @@ fn index_dir(
         .map(String::as_str)
         .filter(|f| !rules.contains(*f))
         .collect();
-    for r in &file.rules {
+    for r in file.rules.iter().filter(|r| !generated.contains(&r.name())) {
         index_rule(
             run,
             c,
@@ -4532,6 +4580,96 @@ fn index_dir(
         );
     }
     (records, events)
+}
+
+/// Indexes directory `v`, which the run indexes but does not update, whose
+/// BUILD file is `file`, by calling the `generate_rules` of each language
+/// enabled there that indexes with it (`index_with_generate_rules`), as
+/// aspect-gazelle's orion host indexed a package it did not generate: what
+/// they provide (`ctx.targets.provide`) goes to `records`, and so does each
+/// rule of `file` a generated rule of its name and kind matches, with what
+/// the generated rule provides; the generated rules are dropped. Each
+/// language sees the rules the languages before it generated, and no
+/// contributions from below. Returns the names of the rules indexed so,
+/// which the language's `imports` callback does not index again.
+#[allow(clippy::too_many_arguments)]
+fn index_by_generating(
+    run: &Run,
+    v: &Visit<Config>,
+    file: &File,
+    state: &KindState,
+    worker: &mut Worker,
+    records: &mut Vec<Record>,
+    events: &mut Vec<Event>,
+    rec: &Rec,
+) -> HashSet<String> {
+    let c = &v.config;
+    let langs = &run.langs.langs;
+    let to_index =
+        |(li, l): (usize, &Language)| l.spec.index_with_generate_rules && c.runs(li, &l.spec.name);
+    if !langs.iter().enumerate().any(to_index) {
+        return HashSet::new();
+    }
+    let srcs: Vec<LangSources> = langs
+        .iter()
+        .enumerate()
+        .map(|(li, l)| LangSources {
+            groups: if to_index((li, l)) {
+                sources(&l.spec, &v.regular_files, &c.valid_build_file_names)
+            } else {
+                Vec::new()
+            },
+        })
+        .collect();
+    let out = generate_langs(
+        run,
+        v,
+        Some(file),
+        &srcs,
+        &Below {
+            contributions: &[],
+            generated_dirs: &Arc::default(),
+        },
+        true,
+        worker,
+        events,
+        rec,
+    );
+    records.extend(provided_records(run, v, out.provided, events));
+    let mut indexed = HashSet::new();
+    for g in out.rules.iter().filter(|g| !g.private.provides.is_empty()) {
+        let name = g.name();
+        let matched = file.rules.iter().find(|r| {
+            r.name() == name
+                && state
+                    .resolver(&run.langs, r)
+                    .is_some_and(|(_, inverse)| inverse.as_deref().unwrap_or(r.kind()) == g.kind())
+        });
+        let (Some(r), Some(li)) = (matched, g.private.lang) else {
+            continue;
+        };
+        if !indexed.insert(name.clone()) {
+            continue;
+        }
+        records.push(Record {
+            label: Label::new(&c.repo_name, &v.rel, &name),
+            kind: r.kind().to_owned(),
+            imported_as: g
+                .private
+                .provides
+                .iter()
+                .map(|s| ImportSpec {
+                    lang: s.lang.clone(),
+                    imp: s.imp.clone(),
+                })
+                .collect(),
+            embeds: Vec::new(),
+            lang: langs[li].spec.name.clone(),
+            origin: Origin::Rule,
+            lacking: Vec::new(),
+        });
+    }
+    indexed
 }
 
 /// Adds `r`, a rule of directory `rel`, whose package's regular files, by
@@ -4608,9 +4746,9 @@ fn index_rule(
                 files: run.files.clone(),
                 lang_index: li,
                 resolve: c.resolve.clone(),
+                resolution: run.langs.resolution.clone(),
                 index: None,
                 from: label.clone(),
-                lang: lang.spec.name.clone(),
                 walk: c.walk.clone(),
                 rec: rec.clone(),
             }),
@@ -4723,9 +4861,9 @@ fn resolve_dir(
                 files: run.files.clone(),
                 lang_index: li,
                 resolve: c.resolve.clone(),
+                resolution: run.langs.resolution.clone(),
                 index: Some(index.clone()),
                 from: from.clone(),
-                lang: lang.spec.name.clone(),
                 walk: c.walk.clone(),
                 rec: rec.clone(),
             }),

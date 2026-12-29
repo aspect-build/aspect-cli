@@ -4,7 +4,9 @@ Each step takes the `resolve` ctx and the placeholder and returns absolute label
 
 What the chain does with an import nothing resolves (`unresolved`, which also applies to the import of a deferred provider the index step meets that nothing provides) and with a single-valued import several rules provide (`ambiguous`) is the caller's choice: a severity, `"ignore"`, `"info"`, `"warning"`, `"error"`, `"failing"` or `"critical"`, the last failing the run, as a callback's `fail()` does. `ambiguous` may also be `"first"`, the default, which takes the first label. A report or failure carries the failure code `unresolved-import` or `ambiguous-import`.
 
-Labels are written as in the rule's package, as Gazelle's `Label.Rel` writes them: one of another repository stays absolute, and so does one written without a repository, such as a `resolve` directive's, when the rule's repository has a name. `main_repo = True` reads a label without a repository as one of the rule's own, as aspect-gazelle's languages do, so it is written relative too."""
+Labels are written as in the rule's package, as Gazelle's `Label.Rel` writes them: one of another repository stays absolute, and so does one written without a repository, such as a `resolve` directive's, when the rule's repository has a name. `main_repo = True` reads a label without a repository as one of the rule's own, as aspect-gazelle's languages do, so it is written relative too.
+
+A list's labels keep the order its placeholders and the chain give them by default (`order = "resolved"`). `order = "sorted"` writes them as aspect-gazelle's orion host wrote an extension's: the list's other values first, as they are, then its placeholders' labels, each once, labels in the rule's package (`:name`) first, then by repository, package and name."""
 
 load("@aspect//generate/api.axl", "generate")
 load("@aspect//generate/labels.axl", "labels")
@@ -28,7 +30,7 @@ def _providers(found: list[generate.FindResult]) -> list[str] | None:
     return [f.label for f in found if not f.self_import]
 
 def _index(ctx: generate.RuleContext, imp: generate.Import, unresolved: str = "ignore") -> list[str] | None:
-    """Step 3: the indexed rules of the language that provide the import, as `ctx.find` gives them for `imp.multiple`, each deferred provider replaced by what it resolves to, less the rule itself and rules embedding it; the import of a deferred provider that nothing provides is reported as `unresolved` unless `imp` is optional."""
+    """Step 3: the indexed rules that provide the import, of the languages `ctx.find` reads, as `ctx.find` gives them for `imp.multiple`, each deferred provider replaced by what it resolves to, less the rule itself and rules embedding it; the import of a deferred provider that nothing provides is reported as `unresolved` unless `imp` is optional."""
     return _providers(ctx.find(
         imp.lang,
         imp.imp,
@@ -123,6 +125,23 @@ def _resolve_import(ctx: generate.RuleContext, imp: generate.Import, unresolved:
         found = found[:1]
     return [_write(ctx, l, main_repo) for l in found]
 
+_ORDERS = ["resolved", "sorted"]
+
+def _sort_key(label: str) -> tuple:
+    l = labels.parse(label)
+    if l == None:
+        return (2, "", "", label)
+    return (0 if l.relative else 1, l.repo, l.pkg, l.name)
+
+def _sorted_labels(found: list[str]) -> list[str]:
+    """`found` once each, in aspect-gazelle's label order: relative labels first, then by repository, package and name."""
+    by_key = {}
+    for label in found:
+        key = _sort_key(label)
+        if key not in by_key:
+            by_key[key] = label
+    return [by_key[k] for k in sorted(by_key.keys())]
+
 def _has_import(value) -> bool:
     if type(value) == "generate.Import":
         return True
@@ -132,8 +151,10 @@ def _has_import(value) -> bool:
         return any([_has_import(v) for v in value.values()])
     return False
 
-def _resolve_value(ctx: generate.RuleContext, value, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False):
-    """`value` with each placeholder replaced: inside a list by all its labels, elsewhere by its one label, or None. A `multiple` placeholder outside a list that resolves to several labels is ambiguous, as `_resolve_import` treats a single one."""
+def _resolve_value(ctx: generate.RuleContext, value, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False, order: str = "resolved"):
+    """`value` with each placeholder replaced: inside a list by all its labels, in `order`, elsewhere by its one label, or None. A `multiple` placeholder outside a list that resolves to several labels is ambiguous, as `_resolve_import` treats a single one."""
+    if order not in _ORDERS:
+        fail("order = %r: want one of %s" % (order, ", ".join([repr(o) for o in _ORDERS])))
     if type(value) == "generate.Import":
         found = _resolve_import(ctx, value, unresolved, ambiguous, main_repo)
         if len(found) > 1 and ambiguous != "first":
@@ -142,22 +163,23 @@ def _resolve_value(ctx: generate.RuleContext, value, unresolved: str = "ignore",
         return found[0] if found else None
     if type(value) in ["list", "tuple"]:
         out = []
+        found = []
         for item in value:
             if type(item) == "generate.Import":
-                out.extend(_resolve_import(ctx, item, unresolved, ambiguous, main_repo))
+                (found if order == "sorted" else out).extend(_resolve_import(ctx, item, unresolved, ambiguous, main_repo))
             else:
-                out.append(_resolve_value(ctx, item, unresolved, ambiguous, main_repo))
-        return out
+                out.append(_resolve_value(ctx, item, unresolved, ambiguous, main_repo, order))
+        return out + _sorted_labels(found)
     if type(value) == "dict":
-        return {k: _resolve_value(ctx, v, unresolved, ambiguous, main_repo) for k, v in value.items()}
+        return {k: _resolve_value(ctx, v, unresolved, ambiguous, main_repo, order) for k, v in value.items()}
     return value
 
-def _resolve_rule(ctx: generate.RuleContext, rule: generate.Rule, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False) -> None:
-    """The default `resolve`: sets each attribute that holds a placeholder to its resolved value, which removes it when nothing is left."""
+def _resolve_rule(ctx: generate.RuleContext, rule: generate.Rule, unresolved: str = "ignore", ambiguous: str = "first", main_repo: bool = False, order: str = "resolved") -> None:
+    """The default `resolve`: sets each attribute that holds a placeholder to its resolved value, its lists' labels in `order`, which removes it when nothing is left."""
     for key in rule.attrs:
         value = rule.attr(key)
         if _has_import(value):
-            rule.set_attr(key, _resolve_value(ctx, value, unresolved, ambiguous, main_repo))
+            rule.set_attr(key, _resolve_value(ctx, value, unresolved, ambiguous, main_repo, order))
 
 resolution = namespace(
     skip = _skip,

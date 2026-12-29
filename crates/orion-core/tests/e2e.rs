@@ -2776,55 +2776,71 @@ b = generate.language(
 
 /// A kind two languages declare merges as one kind of the run: a rule of it
 /// merges by the union of the declarations, whichever language emits it. An
-/// existing rule of it is indexed by the last language to declare it, as
-/// Gazelle's resolver maps a kind to one language, so only that language
-/// resolves an import of it.
+/// existing rule of it is indexed once, by the last language to declare it,
+/// as Gazelle's resolver maps a kind to one language: through the shared
+/// index both extension languages resolve an import of it to that one
+/// record, and with `gazelle_resolution = True` only the indexing language
+/// does.
 #[test]
 fn a_kind_several_languages_declare_merges_by_their_union_and_the_last_indexes_it() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("lang.axl"), SHARED_KIND).unwrap();
-    let specs: Vec<LanguageSpec> = orion_axl::load(&[ExtensionRef {
-        module: "inline".into(),
-        root: dir.path().to_path_buf(),
-        file: PathBuf::from("lang.axl"),
-        symbols: vec!["a".into(), "b".into()],
-    }])
-    .unwrap()
-    .languages
-    .into_iter()
-    .map(|l| l.spec)
-    .collect();
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    write_tree(
-        &root,
-        &[
-            ("MODULE.bazel", ""),
-            (
-                "BUILD.bazel",
-                "grp(\n    name = \"g\",\n    srcs = [\"old.x\"],\n)\n",
-            ),
-            ("lib/BUILD.bazel", "grp(name = \"hand\")\n"),
-            ("use/BUILD.bazel", ""),
-        ],
-    );
-    let out = run(
-        &specs,
-        &Options {
-            index: Index::All,
-            ..options(&root)
-        },
-    );
-    assert_eq!(out.exit_code, 0, "{}", out.stderr);
-    let tree = read_tree(&root);
-    assert_eq!(
-        tree["BUILD.bazel"],
-        "grp(\n    name = \"g\",\n    srcs = [\"new.x\"],\n)\n"
-    );
-    assert_eq!(
-        tree["use/BUILD.bazel"],
-        "use(name = \"use_a\")\n\nuse(\n    name = \"use_b\",\n    deps = [\"//lib:hand\"],\n)\n"
-    );
+    for (gazelle_resolution, use_a) in [
+        (
+            false,
+            "use(\n    name = \"use_a\",\n    deps = [\"//lib:hand\"],\n)\n",
+        ),
+        (true, "use(name = \"use_a\")\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = if gazelle_resolution {
+            SHARED_KIND.replace("api = 0,", "api = 0, gazelle_resolution = True,")
+        } else {
+            SHARED_KIND.to_owned()
+        };
+        std::fs::write(dir.path().join("lang.axl"), source).unwrap();
+        let specs: Vec<LanguageSpec> = orion_axl::load(&[ExtensionRef {
+            module: "inline".into(),
+            root: dir.path().to_path_buf(),
+            file: PathBuf::from("lang.axl"),
+            symbols: vec!["a".into(), "b".into()],
+        }])
+        .unwrap()
+        .languages
+        .into_iter()
+        .map(|l| l.spec)
+        .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                ("MODULE.bazel", ""),
+                (
+                    "BUILD.bazel",
+                    "grp(\n    name = \"g\",\n    srcs = [\"old.x\"],\n)\n",
+                ),
+                ("lib/BUILD.bazel", "grp(name = \"hand\")\n"),
+                ("use/BUILD.bazel", ""),
+            ],
+        );
+        let out = run(
+            &specs,
+            &Options {
+                index: Index::All,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        let tree = read_tree(&root);
+        assert_eq!(
+            tree["BUILD.bazel"],
+            "grp(\n    name = \"g\",\n    srcs = [\"new.x\"],\n)\n"
+        );
+        assert_eq!(
+            tree["use/BUILD.bazel"],
+            format!("{use_a}\nuse(\n    name = \"use_b\",\n    deps = [\"//lib:hand\"],\n)\n"),
+            "gazelle_resolution = {gazelle_resolution}"
+        );
+    }
 }
 
 /// Languages loaded apart that declare one kind in ways that conflict fail

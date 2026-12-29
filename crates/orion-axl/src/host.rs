@@ -9,8 +9,8 @@
 //! | `ctx.apparent_name(module)` | all | the apparent name `MODULE.bazel` gives a module, or `""` |
 //! | `ctx.match(kind, name, attrs)` | `generate_rules` | the rule of `ctx.build_file` a generated rule would merge into |
 //! | `ctx.override(lang, imp)` | `imports`, `resolve`, `find` | the label a `resolve` or `resolve_regexp` directive gives an import |
-//! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of the calling language, or of `provider`, that provide an import, deferred providers resolved |
-//! | `ctx.find_lacking(lang, imp, provider = None)` | `resolve`, `find` | the generated rules of the calling language, or of `provider`, declared to provide an import through a file they lack once merged |
+//! | `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")` | `resolve`, `find` | the indexed rules of every language but another `gazelle_resolution` one, or of `provider`, that provide an import, deferred providers resolved |
+//! | `ctx.find_lacking(lang, imp, provider = None)` | `resolve`, `find` | the generated rules of the languages `ctx.find` reads, or of `provider`, declared to provide an import through a file they lack once merged |
 //! | `ctx.is_self(label)` | `imports`, `resolve`, `find` | whether a label names the rule being indexed or resolved |
 //! | `ctx.map_kind(kind)` | `generate_rules` | the kind a `map_kind` directive in effect maps a kind to, or None |
 //! | `ctx.alias_kind(kind)` | `generate_rules` | the kind an `alias_kind` directive in effect declares a kind a wrapper of |
@@ -87,17 +87,20 @@ impl Hash for LackingAttr {
     }
 }
 
-/// An index lookup of `ctx.find`: the providers language `provider`, or
-/// the calling language when None, indexed for import `imp` of language
-/// `lang`, for an import of several rules (`multiple`) or of one; or, with
-/// `lacking`, as `ctx.find_lacking` asks, the generated rules of that
-/// language declared to provide the import through a file they lack, each
-/// with what it lacks, for which `multiple` does not matter.
+/// An index lookup of `ctx.find` by language `from_lang`: the providers of
+/// import `imp` of import language `lang` that language `provider` indexed,
+/// or when None, those of every language but another language that resolves
+/// as a Gazelle language (`gazelle_resolution`), for an import of several
+/// rules (`multiple`) or of one; or, with `lacking`, as `ctx.find_lacking`
+/// asks, the generated rules of those languages declared to provide the
+/// import through a file they lack, each with what it lacks, for which
+/// `multiple` does not matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FindQuery<'a> {
     pub lang: &'a str,
     pub imp: &'a str,
     pub provider: Option<&'a str>,
+    pub from_lang: &'a str,
     pub multiple: bool,
     pub lacking: bool,
 }

@@ -27,6 +27,7 @@ def _language(n: str):
     return generate.language(
         name = name,
         api = 0,
+        gazelle_resolution = True,
         kinds = [
             generate.kind(
                 name = "same_kind",

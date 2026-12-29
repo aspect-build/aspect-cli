@@ -28,7 +28,7 @@ use orion_axl::LanguageSpec;
 use orion_axl::values::KindSpec;
 use orion_extract::{Compiled, Registry};
 
-use crate::config::{Config, MappedKind};
+use crate::config::{Config, MappedKind, Resolution};
 use crate::directive::{Directive, Prefix};
 use crate::label::Label;
 use crate::merger::LoadInfo;
@@ -65,6 +65,8 @@ pub struct Languages {
     /// directive of its own name, which is then its own, or the core or the
     /// walk reads one.
     pub switches: Vec<bool>,
+    /// How each language resolves, by name.
+    pub resolution: Arc<BTreeMap<String, Resolution>>,
 }
 
 /// Gazelle's own load, which its generic kinds use.
@@ -101,6 +103,15 @@ pub(crate) fn kind_info(spec: &KindSpec) -> anyhow::Result<KindInfo> {
         select_merge: spec.select_merge,
         qualified_map_kind: spec.qualified_map_kind,
     })
+}
+
+/// How language `spec` resolves.
+pub fn resolution_of(spec: &LanguageSpec) -> Resolution {
+    if spec.gazelle_resolution {
+        Resolution::Gazelle
+    } else {
+        Resolution::Extension
+    }
 }
 
 impl Languages {
@@ -178,6 +189,12 @@ impl Languages {
             .iter()
             .map(|s| !s.directives.iter().any(|(d, _)| *d == s.name) && !core_directive(&s.name))
             .collect();
+        out.resolution = Arc::new(
+            specs
+                .iter()
+                .map(|s| (s.name.clone(), resolution_of(s)))
+                .collect(),
+        );
         Ok(out)
     }
 

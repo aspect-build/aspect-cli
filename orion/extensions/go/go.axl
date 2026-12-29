@@ -22,6 +22,7 @@ def _string(gazelle: bool = True) -> typing.Any:
 go = generate.language(
     name = "go",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "go_binary",

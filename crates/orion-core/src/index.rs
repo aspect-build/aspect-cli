@@ -1,5 +1,12 @@
 //! The rule index: Gazelle's `resolve.RuleIndex`, its storage and lookup.
 //!
+//! The index is one for the whole run, keyed by import: an import's language
+//! (`generate.Symbol`'s first argument, Gazelle's `ImportSpec.Lang`) is a
+//! namespace of imports, not the language that indexed the rule, so any
+//! language may provide imports of any import language. A lookup reads the
+//! records of every language but those a Gazelle language keeps to itself,
+//! or those of the one language it names ([`Scope`]).
+//!
 //! Rules enter the index as [`Record`]s: a generated rule with what it
 //! `provides`, or a rule its language's `imports` callback describes. Once
 //! every directory is indexed, [`RuleIndex::finish`] closes each rule's
@@ -12,10 +19,9 @@
 //! provider, an import to resolve ([`Origin::Deferred`]). Each is indexed by
 //! its own imports and takes no part in embedding. A provider named by label
 //! never replaces a rule of its label as a second rule of a label is
-//! dropped, and provides an import once with a rule of its label and
-//! language, as the rule: an import of
-//! one rule takes the rules that provide it before any other provider
-//! ([`crate::lookup`]).
+//! dropped, and provides an import once with a rule of its label, as the
+//! rule: an import of one rule takes the rules that provide it before any
+//! other provider ([`crate::lookup`]).
 //!
 //! A generated rule's record also carries the imports its language declared
 //! it provides through files it lacks once merged ([`Lacking`],
@@ -34,7 +40,7 @@ use std::sync::Arc;
 use orion_axl::host::LackingAttr;
 use orion_axl::values::{Import, ImportSpec};
 
-use crate::config::ResolveConfig;
+use crate::config::{Resolution, ResolveConfig};
 use crate::failure::{self, Note};
 use crate::label::Label;
 use crate::lookup;
@@ -52,11 +58,13 @@ pub enum Origin {
 }
 
 /// A deferred provider: the import, and the `resolve` directives in effect
-/// in the directory that declared it.
+/// in the directory that declared it, as its language matches them.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Deferred {
     pub import: Import,
     pub resolve: Arc<ResolveConfig>,
+    /// How the declaring language resolves.
+    pub resolution: Resolution,
 }
 
 /// Hashes the import only; equal providers have equal imports.
@@ -134,6 +142,18 @@ struct Provides {
     pos: u32,
 }
 
+/// Whose records a lookup reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope<'a> {
+    /// Those language `.0` indexed, as a lookup naming it as the provider
+    /// reads them, as Gazelle's `FindRulesByImport` does.
+    Of(&'a str),
+    /// Those a lookup of language `.0` naming no provider reads: its own and
+    /// those of every language that does not keep its records to itself
+    /// ([`RuleIndex::set_private`]).
+    For(&'a str),
+}
+
 /// The index of a run.
 ///
 /// Its tables refer to imports by their place in the records rather than
@@ -158,12 +178,29 @@ pub struct RuleIndex {
     by_lacking: BTreeMap<ImportSpec, Vec<(usize, usize)>>,
     /// The deferred providers resolved so far.
     pub(crate) resolved: lookup::Cache,
+    /// The languages that keep their records to themselves: those that
+    /// resolve as Gazelle languages ([`crate::config::Resolution::Gazelle`]).
+    private: BTreeSet<String>,
 }
 
 impl RuleIndex {
     /// Adds a record. Records must all be added before [`RuleIndex::finish`].
     pub fn add(&mut self, record: Record) {
         self.records.push(record);
+    }
+
+    /// Keeps the records of languages `langs` to lookups of their own, or
+    /// naming them ([`Scope`]). Set before [`RuleIndex::finish`].
+    pub fn set_private(&mut self, langs: impl IntoIterator<Item = String>) {
+        self.private = langs.into_iter().collect();
+    }
+
+    /// Whether a lookup in `scope` reads the records of language `lang`.
+    pub fn reads(&self, scope: Scope<'_>, lang: &str) -> bool {
+        match scope {
+            Scope::Of(l) => l == lang,
+            Scope::For(l) => l == lang || !self.private.contains(lang),
+        }
     }
 
     /// The records added, in order.
@@ -174,8 +211,8 @@ impl RuleIndex {
     /// Builds the lookup tables. A second rule with a label already indexed
     /// is dropped with a message in `log`, its lacking imports with it. A
     /// provider named by label provides an import once with a rule or
-    /// another provider of its label and language, as the rule when there is
-    /// one.
+    /// another provider of its label, whichever languages indexed them, as
+    /// the rule when there is one.
     pub fn finish(&mut self, log: &mut Vec<Note>) {
         let mut kept = Vec::with_capacity(self.records.len());
         for r in std::mem::take(&mut self.records) {
@@ -244,9 +281,9 @@ impl RuleIndex {
     }
 
     /// `provides`, sorted by import, without the second of two providers of
-    /// one import with one label and language when either is named by
-    /// label: a rule takes the earlier one's place, a named provider is
-    /// dropped.
+    /// one import with one label, read by the same lookups, when either is
+    /// named by label: a rule takes the earlier one's place, a named
+    /// provider is dropped.
     fn drop_named_twice(&self, provides: Vec<Provides>) -> Vec<Provides> {
         let named = |o: &Origin| *o == Origin::Provided;
         let mut out: Vec<Provides> = Vec::with_capacity(provides.len());
@@ -262,7 +299,8 @@ impl RuleIndex {
             let twice = out[start..].iter().position(|o| {
                 let other = &self.records[o.record as usize];
                 other.label == r.label
-                    && other.lang == r.lang
+                    && (other.lang == r.lang
+                        || !self.private.contains(&other.lang) && !self.private.contains(&r.lang))
                     && (named(&r.origin) || named(&other.origin))
             });
             match twice {
@@ -318,16 +356,16 @@ impl RuleIndex {
         &rest[..rest.partition_point(|p| spec(p) == imp)]
     }
 
-    /// The providers of `imp` language `lang` indexed, in index order.
+    /// The providers of `imp` a lookup in `scope` reads, in index order.
     pub fn providers<'a>(
         &'a self,
         imp: &ImportSpec,
-        lang: &'a str,
+        scope: Scope<'a>,
     ) -> impl Iterator<Item = Provider<'a>> + 'a {
         self.provided(imp)
             .iter()
             .map(|p| &self.records[p.record as usize])
-            .filter(move |r| r.lang == lang)
+            .filter(move |r| self.reads(scope, &r.lang))
             .map(|r| {
                 let found = || FindResult {
                     label: r.label.clone(),
@@ -341,20 +379,19 @@ impl RuleIndex {
             })
     }
 
-    /// The rules of language `lang` lacking `imp`, in index order, each with
-    /// what it lacks.
+    /// The rules lacking `imp` a lookup in `scope` reads, in index order,
+    /// each with what it lacks.
     pub fn lacking<'a>(
         &'a self,
         imp: &ImportSpec,
-        lang: &str,
+        scope: Scope<'a>,
     ) -> impl Iterator<Item = (FindResult, &'a Lacking)> + 'a {
-        let lang = lang.to_owned();
         self.by_lacking
             .get(imp)
             .into_iter()
             .flatten()
             .map(|&(i, j)| (&self.records[i], j))
-            .filter(move |(r, _)| r.lang == lang)
+            .filter(move |(r, _)| self.reads(scope, &r.lang))
             .map(|(r, j)| {
                 let found = FindResult {
                     label: r.label.clone(),
@@ -364,10 +401,10 @@ impl RuleIndex {
             })
     }
 
-    /// The rules and providers named by label of language `lang` that
-    /// provide `imp`, deferred providers left out.
-    pub fn find(&self, imp: &ImportSpec, lang: &str) -> Vec<FindResult> {
-        self.providers(imp, lang)
+    /// The rules and providers named by label that provide `imp` a lookup
+    /// in `scope` reads, deferred providers left out.
+    pub fn find(&self, imp: &ImportSpec, scope: Scope<'_>) -> Vec<FindResult> {
+        self.providers(imp, scope)
             .filter_map(|p| match p {
                 Provider::Rule(f) | Provider::Named(f) => Some(f),
                 Provider::Deferred(..) => None,
@@ -418,13 +455,18 @@ mod tests {
         let mut log = Vec::new();
         ix.finish(&mut log);
         assert!(log.is_empty());
-        let found = ix.find(&spec("x", "inner"), "x");
+        let found = ix.find(&spec("x", "inner"), Scope::Of("x"));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].label.to_string(), "//a:lib");
-        assert_eq!(ix.find(&spec("x", "b"), "x")[0].label.to_string(), "//b");
+        assert_eq!(
+            ix.find(&spec("x", "b"), Scope::Of("x"))[0]
+                .label
+                .to_string(),
+            "//b"
+        );
         let inside = Label::new("", "a", "inner");
-        assert!(ix.find(&spec("x", "a"), "x")[0].is_self_import(&inside));
-        assert!(ix.find(&spec("x", "b"), "y").is_empty());
+        assert!(ix.find(&spec("x", "a"), Scope::Of("x"))[0].is_self_import(&inside));
+        assert!(ix.find(&spec("x", "b"), Scope::Of("y")).is_empty());
     }
 
     #[test]
@@ -442,7 +484,7 @@ mod tests {
         ix.finish(&mut log);
         assert!(log.is_empty(), "{log:?}");
         let one = |imp: &str| -> Vec<String> {
-            ix.find(&spec("x", imp), "x")
+            ix.find(&spec("x", imp), Scope::Of("x"))
                 .iter()
                 .map(|f| f.label.to_string())
                 .collect()
@@ -450,7 +492,8 @@ mod tests {
         assert_eq!(one("a/lib"), ["//a:lib"], "found once");
         assert!(
             matches!(
-                ix.providers(&spec("x", "a/lib"), "x").collect::<Vec<_>>()[..],
+                ix.providers(&spec("x", "a/lib"), Scope::Of("x"))
+                    .collect::<Vec<_>>()[..],
                 [Provider::Rule(_)]
             ),
             "as the rule"
@@ -459,12 +502,15 @@ mod tests {
         assert_eq!(one("more"), ["//a:lib"]);
         assert_eq!(one("inner"), ["//a:lib"], "the rule's embeds still close");
         let inside = Label::new("", "a", "inner");
-        assert!(ix.find(&spec("x", "fallback"), "x")[0].is_self_import(&inside));
+        assert!(ix.find(&spec("x", "fallback"), Scope::Of("x"))[0].is_self_import(&inside));
     }
     #[test]
-    fn a_provider_named_by_label_stays_beside_a_rule_of_its_label_in_another_language() {
-        for named_first in [false, true] {
+    fn a_provider_named_by_label_and_another_languages_rule_of_its_label_provide_once() {
+        for (private, named_first) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut ix = RuleIndex::default();
+            if private {
+                ix.set_private(["ra".to_owned()]);
+            }
             let rule = Record {
                 lang: "ra".into(),
                 ..record("a", "lib", &["t"], &[])
@@ -472,7 +518,7 @@ mod tests {
             let named = Record {
                 lang: "rb".into(),
                 origin: Origin::Provided,
-                ..record("a", "lib", &["t"], &[])
+                ..record("a", "lib", &["t", "u"], &[])
             };
             if named_first {
                 ix.add(named);
@@ -484,8 +530,8 @@ mod tests {
             let mut log = Vec::new();
             ix.finish(&mut log);
             assert!(log.is_empty(), "{log:?}");
-            let kinds = |lang: &str| -> Vec<String> {
-                ix.providers(&spec("x", "t"), lang)
+            let kinds = |imp: &str, scope: Scope<'_>| -> Vec<String> {
+                ix.providers(&spec("x", imp), scope)
                     .map(|p| match p {
                         Provider::Rule(f) => format!("rule {}", f.label),
                         Provider::Named(f) => format!("named {}", f.label),
@@ -493,9 +539,46 @@ mod tests {
                     })
                     .collect()
             };
-            assert_eq!(kinds("ra"), ["rule //a:lib"], "named_first: {named_first}");
-            assert_eq!(kinds("rb"), ["named //a:lib"], "named_first: {named_first}");
+            let case = format!("private: {private}, named_first: {named_first}");
+            assert_eq!(kinds("t", Scope::Of("ra")), ["rule //a:lib"], "{case}");
+            assert_eq!(kinds("u", Scope::For("rb")), ["named //a:lib"], "{case}");
+            if private {
+                assert_eq!(
+                    kinds("t", Scope::For("rb")),
+                    ["named //a:lib"],
+                    "{case}: ra's rule is ra's own"
+                );
+                assert_eq!(kinds("t", Scope::Of("rb")), ["named //a:lib"], "{case}");
+            } else {
+                assert_eq!(kinds("t", Scope::For("rc")), ["rule //a:lib"], "{case}");
+                assert!(kinds("t", Scope::Of("rb")).is_empty(), "{case}");
+            }
         }
+    }
+
+    #[test]
+    fn a_lookup_reads_every_language_but_those_another_keeps_private_unless_it_names_one() {
+        let mut ix = RuleIndex::default();
+        ix.set_private(["rc".to_owned()]);
+        for (pkg, lang) in [("a", "ra"), ("b", "rb"), ("c", "rc")] {
+            ix.add(Record {
+                lang: lang.into(),
+                ..record(pkg, pkg, &["t"], &[])
+            });
+        }
+        ix.finish(&mut Vec::new());
+        let labels = |scope: Scope<'_>| -> Vec<String> {
+            ix.find(&spec("x", "t"), scope)
+                .iter()
+                .map(|f| f.label.to_string())
+                .collect()
+        };
+        assert_eq!(labels(Scope::For("ra")), ["//a", "//b"]);
+        assert_eq!(labels(Scope::For("rc")), ["//a", "//b", "//c"]);
+        assert_eq!(labels(Scope::For("rd")), ["//a", "//b"]);
+        assert_eq!(labels(Scope::Of("rb")), ["//b"]);
+        assert_eq!(labels(Scope::Of("rc")), ["//c"]);
+        assert!(labels(Scope::Of("x")).is_empty());
     }
 
     #[test]
@@ -534,17 +617,22 @@ mod tests {
             }]
         );
         let found: Vec<String> = ix
-            .lacking(&spec("x", "a/f.json"), "x")
+            .lacking(&spec("x", "a/f.json"), Scope::Of("x"))
             .map(|(f, l)| format!("{} {} {}", f.label, l.file, l.attrs[0].attr))
             .collect();
         assert_eq!(found, ["//a f.json srcs"]);
         assert_eq!(
-            ix.find(&spec("x", "a/f.json"), "x")[0].label.to_string(),
+            ix.find(&spec("x", "a/f.json"), Scope::Of("x"))[0]
+                .label
+                .to_string(),
             "//b"
         );
-        assert_eq!(ix.lacking(&spec("x", "a/f.json"), "y").count(), 0);
         assert_eq!(
-            ix.lacking(&spec("x", "dup"), "x").count(),
+            ix.lacking(&spec("x", "a/f.json"), Scope::Of("y")).count(),
+            0
+        );
+        assert_eq!(
+            ix.lacking(&spec("x", "dup"), Scope::Of("x")).count(),
             0,
             "a dropped rule's"
         );

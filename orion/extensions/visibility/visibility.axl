@@ -48,6 +48,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
 visibility = generate.language(
     name = "visibility",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "package",

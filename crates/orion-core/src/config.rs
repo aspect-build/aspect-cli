@@ -322,22 +322,63 @@ impl PartialEq for RegexpOverride {
 
 impl Eq for RegexpOverride {}
 
+/// The resolving-language name aspect-gazelle's orion host answered
+/// `resolve` directives to for every extension it ran.
+pub const ORION_RESOLVER: &str = "orion";
+
+/// How a language resolves, from `generate.language(...,
+/// gazelle_resolution = ...)`: how its `resolve` and `resolve_regexp`
+/// directives match its imports, and whose index records a lookup of
+/// another language that names no provider reads
+/// ([`crate::index::Scope`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Resolution {
+    /// As aspect-gazelle's orion host resolved for every extension: a
+    /// directive naming the language, or [`ORION_RESOLVER`], as the
+    /// resolving language, then one naming the import's own language, which
+    /// is what the three-argument form names; its records are every
+    /// language's to read.
+    #[default]
+    Extension,
+    /// As Gazelle resolves for a language: a directive naming the language
+    /// as the resolving language; its records are its own to read, but for
+    /// a lookup that names it as the provider.
+    Gazelle,
+}
+
 impl ResolveConfig {
-    /// The label a user override gives import `imp` of language `imp_lang`
-    /// from a rule of language `lang`: the deepest, latest exact override,
-    /// else the latest matching regexp override.
-    pub fn find(&self, imp_lang: &str, imp: &str, lang: &str) -> Option<Label> {
+    /// The label a user override gives import `imp` of import language
+    /// `imp_lang` from a rule of language `lang`, which matches overrides as
+    /// `m` says: for each group of resolving-language names it answers to,
+    /// in turn, the deepest, latest exact override, else the latest
+    /// matching regexp override (one naming no resolving language matches
+    /// any). A language matching as [`Resolution::Extension`] answers to
+    /// its name and [`ORION_RESOLVER`] together, then to `imp_lang`, as
+    /// aspect-gazelle's resolver tried `orion` and then the import's
+    /// provider.
+    pub fn find(&self, imp_lang: &str, imp: &str, lang: &str, m: Resolution) -> Option<Label> {
+        let groups: &[&[&str]] = match m {
+            Resolution::Gazelle => &[&[lang]],
+            Resolution::Extension => &[&[lang, ORION_RESOLVER], &[imp_lang]],
+        };
+        groups
+            .iter()
+            .find_map(|names| self.find_for(imp_lang, imp, names))
+    }
+
+    /// [`ResolveConfig::find`] for one group of resolving-language names.
+    fn find_for(&self, imp_lang: &str, imp: &str, names: &[&str]) -> Option<Label> {
         if let Some((_, l)) = self
             .overrides
             .iter()
-            .find(|((il, rl, i), _)| il == imp_lang && rl == lang && i == imp)
+            .find(|((il, rl, i), _)| il == imp_lang && names.contains(&rl.as_str()) && i == imp)
         {
             return Some(l.clone());
         }
         for o in self.regexp_overrides.iter().rev() {
             if o.imp_lang == imp_lang
                 && o.regex.is_match(imp)
-                && (o.lang.is_empty() || o.lang == lang)
+                && (o.lang.is_empty() || names.contains(&o.lang.as_str()))
             {
                 let dep = o.dep.to_string();
                 if !dep.contains('$') {
@@ -1253,6 +1294,67 @@ mod tests {
     }
 
     #[test]
+    fn overrides_match_as_the_resolving_language_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = root_config_for_tests(dir.path());
+        let (errs, log) = configure_core(
+            &mut c,
+            "",
+            &[
+                d("resolve", "js app/a.js //lib:a"),
+                d("resolve", "js orion app/a.js //lib:orion_a"),
+                d("resolve", "js orion app/b.js //lib:b"),
+                d("resolve", "js foo app/c.js //lib:c"),
+                d("resolve", "js app/d.js //lib:d"),
+                d("resolve_regexp", "js orion ^re/ //lib:re"),
+            ],
+            false,
+            &BTreeMap::new(),
+        );
+        assert!(errs.is_empty() && log.is_empty(), "{errs:?} {log:?}");
+        let find = |imp: &str, lang: &str, m: Resolution| {
+            c.resolve.find("js", imp, lang, m).map(|l| l.to_string())
+        };
+        let ext = Resolution::Extension;
+        let gazelle = Resolution::Gazelle;
+        assert_eq!(
+            find("app/a.js", "foo", ext).as_deref(),
+            Some("//lib:orion_a"),
+            "orion first"
+        );
+        assert_eq!(find("app/b.js", "foo", ext).as_deref(), Some("//lib:b"));
+        assert_eq!(
+            find("app/c.js", "foo", ext).as_deref(),
+            Some("//lib:c"),
+            "its own name"
+        );
+        assert_eq!(
+            find("app/c.js", "bar", ext),
+            None,
+            "another language's name"
+        );
+        assert_eq!(
+            find("app/d.js", "bar", ext).as_deref(),
+            Some("//lib:d"),
+            "three arguments"
+        );
+        assert_eq!(find("re/x.js", "bar", ext).as_deref(), Some("//lib:re"));
+        assert_eq!(find("app/a.js", "js", gazelle).as_deref(), Some("//lib:a"));
+        assert_eq!(find("app/b.js", "js", gazelle), None, "orion is not js");
+        assert_eq!(
+            find("app/d.js", "go", gazelle),
+            None,
+            "three arguments name js"
+        );
+        assert_eq!(find("re/x.js", "js", gazelle), None);
+        assert_eq!(
+            c.resolve.find("ts", "app/d.js", "bar", ext),
+            None,
+            "another import language"
+        );
+    }
+
+    #[test]
     fn core_directives() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = root_config_for_tests(dir.path());
@@ -1289,14 +1391,14 @@ mod tests {
         assert_eq!(c.langs, vec!["go", "proto"]);
         assert_eq!(
             c.resolve
-                .find("go", "example.com/x", "go")
+                .find("go", "example.com/x", "go", Resolution::Gazelle)
                 .unwrap()
                 .to_string(),
             "//pkg:x"
         );
         assert_eq!(
             c.resolve
-                .find("go", "example.com/y/z", "go")
+                .find("go", "example.com/y/z", "go", Resolution::Gazelle)
                 .unwrap()
                 .to_string(),
             "//third_party/y/z"

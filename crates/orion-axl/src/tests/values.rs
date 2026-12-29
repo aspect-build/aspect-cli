@@ -365,3 +365,28 @@ fn floats_are_literals_as_gazelle_writes_them() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_language_declares_how_it_resolves_and_indexes() {
+    let plain = load(
+        r#"api = 0, generate_rules = _generate_rules"#,
+        "def _generate_rules(ctx):\n    pass\n",
+    );
+    assert!(!plain.gazelle_resolution && !plain.index_with_generate_rules);
+    let declared = load(
+        r#"api = 0, generate_rules = _generate_rules, gazelle_resolution = True, index_with_generate_rules = True"#,
+        "def _generate_rules(ctx):\n    pass\n",
+    );
+    assert!(declared.gazelle_resolution && declared.index_with_generate_rules);
+    let fx = Fixture::new(&[(
+        "lang.axl",
+        &language_file("", "api = 0, index_with_generate_rules = True"),
+    )]);
+    let err = fx.load_err("lang.axl", &["lang"]);
+    assert!(
+        err.contains(
+            "language \"lang\": index_with_generate_rules = True needs a generate_rules callback"
+        ),
+        "{err}"
+    );
+}

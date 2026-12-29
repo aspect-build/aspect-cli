@@ -1,0 +1,9 @@
+load("@t//:r.bzl", "app")
+
+app(
+    name = "app",
+    deps = [
+        "//libs/bar:lib",
+        "//libs/foo:lib",
+    ],
+)

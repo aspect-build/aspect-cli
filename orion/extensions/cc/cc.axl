@@ -33,6 +33,7 @@ def _on_finish(ctx: generate.LifecycleContext) -> None:
 cc = generate.language(
     name = "cc",
     api = 0,
+    gazelle_resolution = True,
     kinds = [_rule_kind(k) for k in generation.CC_RULE_KINDS] + [
         generate.kind(
             name = "cc_proto_library",

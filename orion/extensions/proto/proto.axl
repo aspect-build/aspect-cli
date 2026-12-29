@@ -408,6 +408,7 @@ def _fix(ctx: generate.FixContext) -> None:
 proto = generate.language(
     name = "proto",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "proto_library",

@@ -539,7 +539,8 @@ def _resolve(ctx, rule):
     );
 }
 
-/// A host whose index knows `a/cfg` and `cfg` once each, and `two` twice;
+/// A host whose index knows `a/cfg`, `cfg` and `sib` (a rule of `a/b`)
+/// once each, and `two` twice;
 /// `deferred` as a deferred provider does, one rule for an import of one
 /// and two for an import of several, and `lost` as one whose import nothing
 /// provides.
@@ -561,6 +562,7 @@ impl Host for AncestorHost {
         let found = match q.imp {
             "a/cfg" => vec![found("//a:cfg")],
             "cfg" => vec![found("//:cfg")],
+            "sib" => vec![found("//a/b:sib")],
             "two" => vec![found("//x:one"), found("//x:two")],
             "deferred" if q.multiple => vec![found("//d:near"), found("//d:far")],
             "deferred" => vec![found("//d:near")],
@@ -574,7 +576,7 @@ impl Host for AncestorHost {
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
-        Ok(label.to_owned())
+        Ok(label.replace("//a/b:", ":"))
     }
 
     fn is_self(&self, _label: &str) -> Result<bool, String> {
@@ -740,4 +742,48 @@ fn critical_imports_fail_the_callback() {
         r#"unresolved = "critical""#,
     );
     assert!(optional.is_ok());
+}
+
+#[test]
+fn a_lists_labels_keep_their_order_or_are_sorted_once_each_after_its_other_values() {
+    let attrs = r#"{"deps": [
+        generate.Import("lang", "two", multiple = True),
+        "@r//c",
+        generate.Import("lang", "deferred", multiple = True),
+        generate.Import("lang", "sib"),
+        ":kept",
+        generate.Import("lang", "cfg"),
+        generate.Import("lang", "two", multiple = True),
+    ], "one": generate.Import("lang", "cfg")}"#;
+    let s = |v: &str| AttrValue::String(v.into());
+    let deps = |kwargs: &str| {
+        let out = resolve_in_a_b(attrs, kwargs).unwrap();
+        assert_eq!(out.attrs[1], ("one".into(), s("//:cfg")));
+        out.attrs[0].clone()
+    };
+    let list = |v: &[&str]| {
+        (
+            "deps".into(),
+            AttrValue::List(v.iter().map(|l| s(l)).collect()),
+        )
+    };
+    let resolved = list(&[
+        "//x:one", "//x:two", "@r//c", "//d:near", "//d:far", ":sib", ":kept", "//:cfg", "//x:one",
+        "//x:two",
+    ]);
+    assert_eq!(deps(""), resolved);
+    assert_eq!(deps(r#"order = "resolved""#), resolved);
+    assert_eq!(
+        deps(r#"order = "sorted""#),
+        list(&[
+            "@r//c", ":kept", ":sib", "//:cfg", "//d:far", "//d:near", "//x:one", "//x:two"
+        ])
+    );
+    let err = resolve_in_a_b(attrs, r#"order = "name""#).unwrap_err();
+    assert!(
+        err.message
+            .contains("order = \"name\": want one of \"resolved\", \"sorted\""),
+        "{}",
+        err.message
+    );
 }
