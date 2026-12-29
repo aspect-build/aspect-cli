@@ -84,6 +84,15 @@ pub trait Subscription: Send {
     /// Either way no change made after the call returns is lost to it,
     /// barring a wall clock stepped back below the call.
     fn drain(&mut self);
+
+    /// Whether no change is pending: nothing reported since the last batch
+    /// [`Subscription::try_recv`] released or the last drain, settled or
+    /// not. A consumer with idle-time work runs it only while this holds,
+    /// so the work never runs ahead of a change still settling. A report
+    /// that `try_recv` leaves out of its batch (an FSEvents report, late,
+    /// of a change made before the watch started or drained) counts until
+    /// the `try_recv` that takes it.
+    fn idle(&self) -> bool;
 }
 
 /// Watch backend selector.

@@ -69,6 +69,7 @@ backend_tests!(
     ignores_configured_prefixes,
     ignore_prefixes_match_whole_components,
     drain_discards_pending,
+    idle_tracks_a_change_until_released_or_drained,
 );
 
 fn reports_created_file(backend: Backend) {
@@ -220,6 +221,33 @@ fn drain_discards_pending(backend: Backend) {
             .any(|c| c.path == root.join("signal.txt")),
         "{batch:?}"
     );
+}
+
+/// A change on disk makes the subscription busy before its batch settles;
+/// releasing the batch leaves it idle again, and so does a drain. FSEvents
+/// can report a change seconds late, after the batch it belongs to, so
+/// there only the drain is checked, once late reports have had time to
+/// arrive.
+fn idle_tracks_a_change_until_released_or_drained(backend: Backend) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut sub = watch(backend, quick_config(root.clone())).unwrap();
+    settle(&mut sub);
+    fs::write(root.join("a.txt"), "x").unwrap();
+    let deadline = Instant::now() + DELIVERY_TIMEOUT;
+    while sub.idle() {
+        assert!(Instant::now() < deadline, "still idle after a change");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    recv_batch(&mut sub);
+    let fsevents = backend == Backend::Notify && crate::notify_backend::uses_fsevents();
+    if !fsevents {
+        assert!(sub.idle());
+    }
+    fs::write(root.join("b.txt"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    sub.drain();
+    assert!(sub.idle());
 }
 
 /// A drain right after a change, while its event may still be in flight:

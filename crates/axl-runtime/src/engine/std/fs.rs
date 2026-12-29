@@ -1114,7 +1114,8 @@ pub(crate) fn filesystem_methods(registry: &mut MethodsBuilder) {
     /// std.fs.watch.CreatedEvent)`, etc. Events under any of the `ignore` path
     /// prefixes (absolute) are dropped — pass the bazel convenience-symlink
     /// paths (bazel-bin, bazel-out, …) there. Use `drain()` to discard pending
-    /// changes caused by our own writes.
+    /// changes caused by our own writes, and `idle()` to learn whether any
+    /// change is pending, settled or not.
     ///
     /// The backend is chosen automatically: watchman when `root` contains a
     /// `.watchmanconfig` file, otherwise an in-process OS watcher.
