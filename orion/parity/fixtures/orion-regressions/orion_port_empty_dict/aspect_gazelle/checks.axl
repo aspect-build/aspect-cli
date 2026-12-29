@@ -1,0 +1,16 @@
+# Adds an `x_test` with an empty dict and an empty list in `fresh` and `existing`.
+
+aspect.gazelle_rule_kind("x_test", {
+    "From": "@acme_rules//:defs.bzl",
+    "MergeableAttrs": ["args", "env"],
+})
+
+def declare(ctx):
+    if ctx.rel in ["fresh", "existing"]:
+        ctx.targets.add(name = "check", kind = "x_test", attrs = {
+            "env": {},
+            "args": [],
+            "tags": {},
+        })
+
+aspect.orion_extension(id = "checks", declare = declare)

@@ -1,0 +1,5 @@
+genrule(
+    name = "stale",
+    outs = ["out.txt"],
+    cmd = "touch $@",
+)

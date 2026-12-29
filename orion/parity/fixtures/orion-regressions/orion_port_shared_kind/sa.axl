@@ -1,0 +1,16 @@
+"""Declares `x_group` with mergeable `srcs` and adds one in `lib`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel == "lib":
+        ctx.targets.add("x_group", "grp", attrs = {"srcs": ["new.x"]})
+
+sa = generate.language(
+    name = "sa",
+    api = 0,
+    kinds = [
+        generate.kind(name = "x_group", loaded_from = "@acme_rules//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+    ],
+    generate_rules = _generate_rules,
+)

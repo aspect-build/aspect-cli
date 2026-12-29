@@ -194,8 +194,6 @@ pub struct LanguageSpec {
     /// See [`LanguageData::generates_globs`].
     pub generates_globs: bool,
     callbacks: Vec<(Hook, Callback)>,
-    /// The names of `kinds`, shared by every call's `ctx.targets`.
-    kind_names: Arc<Vec<String>>,
     /// The names of `kinds` declared with `qualified_map_kind`.
     qualified_kind_names: Arc<Vec<String>>,
 }
@@ -230,7 +228,6 @@ impl LanguageSpec {
             generates_globs,
         } = language.data.clone();
         Ok(LanguageSpec {
-            kind_names: Arc::new(kinds.iter().map(|k| k.name.clone()).collect()),
             qualified_kind_names: Arc::new(
                 kinds
                     .iter()
@@ -259,11 +256,6 @@ impl LanguageSpec {
     /// The hooks the language supplies, in declaration order.
     pub fn hooks(&self) -> impl Iterator<Item = Hook> + '_ {
         self.callbacks.iter().map(|(hook, _)| *hook)
-    }
-
-    /// The names of the kinds the language declares.
-    pub(crate) fn kind_names(&self) -> Arc<Vec<String>> {
-        self.kind_names.clone()
     }
 
     /// The names of the kinds the language declares with

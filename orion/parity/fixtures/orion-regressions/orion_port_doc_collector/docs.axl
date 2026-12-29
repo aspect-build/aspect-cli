@@ -35,7 +35,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             provides = [generate.Symbol(PROVIDER, SYMBOL)],
         )
     else:
-        ctx.targets.empty("copy_to_bin", "query_docs")
+        ctx.targets.remove("query_docs", "copy_to_bin")
     if ctx.rel == COLLECTOR:
         ctx.targets.add(
             "filegroup",

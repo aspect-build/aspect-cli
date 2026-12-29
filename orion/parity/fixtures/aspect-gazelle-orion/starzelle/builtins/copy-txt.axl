@@ -5,7 +5,7 @@ load("@aspect//generate/api.axl", "generate")
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     srcs = [s.path for s in ctx.sources.txt]
     if not srcs:
-        ctx.targets.empty("copy_to_bin", "ctb")
+        ctx.targets.remove("ctb")
         return
     ctx.targets.add("copy_to_bin", "ctb", attrs = {"srcs": srcs})
 

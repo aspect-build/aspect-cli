@@ -20,7 +20,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if depth < 0 or not has("BUILD.bazel"):
         return
     if depth == 0 and has("native.toml") and not has("manifest.json"):
-        ctx.targets.empty("marker_set", "markers")
+        ctx.targets.remove("markers", "marker_set")
         return
     ctx.targets.add("marker_set", "markers" if depth == 0 else "sub_markers", attrs = {})
 

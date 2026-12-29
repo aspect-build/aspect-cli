@@ -1,0 +1,26 @@
+"""Removes a rule named `stale` in some directories, by name alone or by name and kind, and in others removes a rule and adds one of the same name."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    d = ctx.rel
+    if d in ["unknown", "declared", "kept", "mapped"]:
+        ctx.targets.remove("stale")
+    elif d == "other_kind":
+        ctx.targets.remove("stale", "lint_test")
+    elif d == "readd":
+        ctx.targets.remove("lint")
+        ctx.targets.add("lint_test", "lint", attrs = {"srcs": ["a.txt"]})
+    elif d == "fresh":
+        ctx.targets.remove("lint")
+        ctx.targets.add("lint_marker", "lint", attrs = {})
+
+rule_removal = generate.language(
+    name = "rule_removal",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lint_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "lint_marker", loaded_from = "@acme_lint//:defs.bzl", non_empty = []),
+    ],
+    generate_rules = _generate_rules,
+)

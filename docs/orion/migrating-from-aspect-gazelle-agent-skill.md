@@ -172,6 +172,8 @@ Check each one. If any fails, stop and report which.
 | a kind without `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` |
 | `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
 | an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind` |
+| a kind no extension registers | emit it undeclared (no load; an existing rule keeps its values) |
+| one kind registered by two extensions | `generate.kind` in both languages with the same `loaded_from`: attribute lists are united; different `select_merge` values fail the run |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
 | `SourceFiles("a")` matching only the package's own `a` | `generate.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
@@ -185,8 +187,10 @@ Check each one. If any fails, stop and report which.
 | plain-text `content_filter` | `prefilter` |
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
-| `ctx.targets.remove(n)` / `remove(n, kind)` | `ctx.targets.empty(kind or <kind of rule n>, n)`, only when `ctx.build_file.rules` has a rule named `n` |
+| `ctx.targets.remove(n)` / `remove(n, kind)` | the same |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
+| an attribute value `{}` | the same |
+| a source as an attribute value (`ctx.sources`, one source) | the same, from `ctx.sources.<group>`; written as its path |
 | `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` |
 | `aspect.Import(id = i, provider = p, ...)` | `generate.Import(p, i, ...)` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(p, i)])` |
@@ -225,8 +229,8 @@ When the first command prints a diff, classify every hunk:
 When `aspect generate` exits 1 without a diff, read the error:
 
 - `generate.language: name ... must start with a lower-case letter`: rename per step 2.1.
-- `kind ... is declared by no language of the run`: declare the kind, or add the
-  module of the language that owns it.
+- `kind ... is declared by language ... and language ... with ...`: two languages
+  declare one kind differently; declare it alike in both, or in one only.
 - `no rule provides import ...` or `resolves to several rules`: the old generator
   reported the same import; check the import id and provider against the mapping.
 - ``gazelle:<directive> is a directive of `aspect generate`, which Gazelle does not define``:

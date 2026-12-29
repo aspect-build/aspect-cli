@@ -1,0 +1,8 @@
+load("@acme_rules//:defs.bzl", "x_test")
+
+x_test(
+    name = "check",
+    args = ["--old"],
+    env = {"OLD": "1"},
+    tags = {"hand": "1"},
+)

@@ -1725,6 +1725,28 @@ go = generate.language(
 )
 ```
 
+**Kinds shared across languages.** Several languages of a run may declare one kind,
+as several Gazelle languages (`gazelle-tests/same_kind`) and several aspect-gazelle
+extensions may. Every rule of the kind, generated or hand-written, merges by the
+declarations combined (`KindSpec::combine`), in run order: `match_attrs`,
+`non_empty`, `mergeable`, `resolve` and `substitute` are united, a `non_empty` that
+one declaration leaves out takes the other's, and `match_any` and
+`qualified_map_kind` hold when either sets them. Each language loads the kind from
+its own `loaded_from` and `workspace_repo` (the combination's when it gives none),
+and a rule no language generated from the last declaration's, as Gazelle loads a
+kind from the language that declares it. Two different `select_merge` values are a
+conflict, which fails the run when the languages load, naming the kind, both
+languages and the file and module of each: ``kind `k` is declared by language `a`
+(a.axl of module m) and language `b` (b.axl of module m) with select_merge
+"platforms" and "any"; declare it alike in both, or in one of them only``.
+aspect-gazelle kept the last registration and warned instead, and Gazelle merges a
+generated rule by its own language's declaration alone; the combination writes what
+aspect-gazelle writes wherever the later declaration holds the earlier's attributes
+(`orion-regressions/orion_port_shared_kind`), and what Gazelle writes where the
+declarations share no attribute. A generated rule is indexed and resolved by the
+language that generated it, and a hand-written rule of the kind by the last
+language to declare it, as Gazelle's resolver maps a kind to one language.
+
 **Data files.** A table an extension ships, such as cc's index of the headers BCR
 modules provide, is a data file rather than a literal in AXL, so a run that never
 consults it does not pay to parse and hold it:
@@ -1987,14 +2009,18 @@ expression inside parentheses) and `.keep`
 - Emits:
   - `ctx.targets.add(kind, name, attrs, provides = [...], insert_at = None, private = {}, change_kind = False, lacks = [], map_kind_key = None)`.
     - `name` may be empty, for a rule without one, such as `package`.
-    - `kind` is one of the language's kinds, a kind another language of the run
-      declares, merged and loaded as that language declares it (as a Gazelle
-      language may generate any kind of the binary), or a generic kind of the core
-      (`alias`, `filegroup`), which Gazelle's languages emit without declaring. The
-      emitting language resolves the rule. It is indexed by its `provides`, a
-      symbol naming a `file` only while the merged rule holds the file (see
+    - `kind` is any kind. One the language or another language of the run declares
+      merges and loads as declared (as a Gazelle language may generate any kind of
+      the binary; see [Kinds shared across languages](#registration)); a generic
+      kind of the core (`alias`, `filegroup`) as Gazelle's generic kinds; any other
+      as Gazelle and aspect-gazelle merge a kind they have no information for: no
+      load is added, no attribute is mergeable, so an existing rule keeps its
+      values and gains the attributes it lacks, and no merge deletes it
+      (`orion-regressions/orion_port_undeclared_kind`). The emitting language
+      resolves the rule. It is indexed by its `provides`, a symbol naming a `file`
+      only while the merged rule holds the file (see
       [Index and resolve](#index-and-resolve)), or without them through the
-      `imports` hook of the language that declares its kind, as Gazelle indexes a
+      `imports` hook of each language that declares its kind, as Gazelle indexes a
       rule by its kind.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
       `generate.Expr` values, `generate.Import(...)` placeholders, `generate.Select(branches)`
@@ -2004,7 +2030,13 @@ expression inside parentheses) and `.keep`
       `generate.Glob(include, exclude = [], allow_empty = False)`, a whole attribute
       value only, for an attribute the kind merges only from a language declared with
       `generates_globs = True` (see [Glob values](#glob-values)).
-      `None` leaves the attribute out.
+      A `generate.Source` (from `ctx.sources`), alone, in a list or as a dict value,
+      is written as its path from the package, as aspect-gazelle writes a source
+      (`orion-regressions/orion_port_source_attrs`); in `private` data too, though
+      not as a `ctx.contribute` value.
+      `None` leaves the attribute out. An empty list is written `[]`, where
+      aspect-gazelle left the attribute out, and an empty dict over two lines, `{`
+      and `}`, as both write it (`orion-regressions/orion_port_empty_dict`).
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
     - `private` is the rule's private data.
@@ -2031,6 +2063,17 @@ expression inside parentheses) and `.keep`
     kind-change step, so the merge can empty it. An empty rule marked with
     `change_kind`, or with a key a directive maps, follows its whole `map_kind`
     chain, as an emitted one does; any other takes one step, as in Gazelle.
+    The kind may be any kind, as for `ctx.targets.add`.
+  - `ctx.targets.remove(name, kind = None)`: aspect-gazelle's removal. When the
+    directory's BUILD file has a rule named `name`, the first one is marked empty
+    (`ctx.targets.empty`) as a rule of `kind`, or of its own kind when `kind` is
+    `None`; without a BUILD file or such a rule it does nothing. The merge then
+    deletes the rule only when it has that kind, is not marked `# keep` and keeps
+    none of the kind's `non_empty` attributes once the merge has cleared its
+    mergeable ones: a rule of a macro or of another kind stays, and so does one of a
+    kind declared without `non_empty`. A rule the callback adds under the name
+    after removing it replaces the old one, at the end of the file. An empty name
+    fails (`orion-regressions/orion_port_rule_removal`).
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as

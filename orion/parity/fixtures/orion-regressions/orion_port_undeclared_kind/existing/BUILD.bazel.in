@@ -1,0 +1,7 @@
+load("//tools:app.bzl", "x_app")
+
+x_app(
+    name = "app",
+    srcs = ["old.js"],
+    out = "hand.js",
+)

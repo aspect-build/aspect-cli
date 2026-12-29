@@ -9,14 +9,6 @@ CONFIG_TARGET = "jest_config"
 CONFIG_IMPORT = JEST_CONFIG.removesuffix(".js")
 SPEC_EXTENSIONS = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
-def _empty_existing(ctx: generate.GenerateRulesContext, name: str) -> None:
-    """Marks the BUILD file's rule `name` empty, whatever its kind."""
-    if ctx.build_file == None:
-        return
-    for rule in ctx.build_file.rules:
-        if rule.name == name:
-            ctx.targets.empty(rule.kind, name)
-
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     """The config's `js_library` provides the config's extensionless path as a `js` import, as the js language indexes a `js_library`'s sources."""
     local = [s.path for s in ctx.sources.config if "/" not in s.path]
@@ -28,10 +20,10 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             provides = [generate.Symbol("js", paths.join(ctx.rel, CONFIG_IMPORT))],
         )
     else:
-        _empty_existing(ctx, CONFIG_TARGET)
+        ctx.targets.remove(CONFIG_TARGET)
     specs = ctx.sources.specs
     if not specs:
-        _empty_existing(ctx, "jest_test")
+        ctx.targets.remove("jest_test")
         return
     ctx.targets.add(
         "jest_test",

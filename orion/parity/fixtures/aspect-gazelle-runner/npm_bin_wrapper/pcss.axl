@@ -4,7 +4,7 @@ load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     if not ctx.sources.config:
-        ctx.targets.empty("postcss", "css")
+        ctx.targets.remove("css", kind = "postcss")
         return
     ctx.targets.add(
         "postcss",

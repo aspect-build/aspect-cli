@@ -1,0 +1,21 @@
+"""Adds an `x_test` with an empty dict and an empty list in `fresh` and `existing`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["fresh", "existing"]:
+        args = []
+        ctx.targets.add("x_test", "check", attrs = {
+            "env": {},
+            "args": args or None,
+            "tags": {},
+        })
+
+checks = generate.language(
+    name = "checks",
+    api = 0,
+    kinds = [
+        generate.kind(name = "x_test", loaded_from = "@acme_rules//:defs.bzl", mergeable = ["args", "env"]),
+    ],
+    generate_rules = _generate_rules,
+)
