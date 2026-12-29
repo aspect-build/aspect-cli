@@ -142,37 +142,37 @@
     ],
     "gazelle_cc": [
       {
-        "pattern": "^gazelle:   (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
+        "pattern": "^(?:aspect-)?gazelle:   (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
         "severity": "error",
         "class": "unresolved-import",
         "subject": "label"
       },
       {
-        "pattern": "^gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: could not find a library providing header ",
         "severity": "warning",
         "class": "unresolved-import",
         "subject": "label"
       },
       {
-        "pattern": "^gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: multiple libraries provide the same header ",
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>[^\\s:]*//[^\\s:]*)(?::\\S+)?: multiple libraries provide the same header ",
         "severity": "warning",
         "class": "ambiguous-import",
         "subject": "label"
       },
       {
-        "pattern": "^gazelle:   (?P<subject>\\S+):\\d+:\\d+: expected ",
+        "pattern": "^(?:aspect-)?gazelle:   (?P<subject>\\S+):\\d+:\\d+: expected ",
         "severity": "error",
         "class": "source-parse-error",
         "subject": "path"
       },
       {
-        "pattern": "^gazelle: (?P<subject>\\S+):\\d+:\\d+: expected ",
+        "pattern": "^(?:aspect-)?gazelle: (?P<subject>\\S+):\\d+:\\d+: expected ",
         "severity": "warning",
         "class": "source-parse-error",
         "subject": "path"
       },
       {
-        "pattern": "^gazelle: Found \\d+ error\\(s\\):$",
+        "pattern": "^(?:aspect-)?gazelle: Found \\d+ error\\(s\\):$",
         "severity": "warning",
         "class": "collected-errors"
       }
@@ -338,6 +338,7 @@
     ],
     "aspect-gazelle": [
       "gazelle",
+      "gazelle_cc",
       "aspect-gazelle",
       "rules_buf"
     ]
@@ -363,7 +364,7 @@
     },
     {
       "reference": "gazelle_cc",
-      "pattern": "^gazelle: (?:Existing cc_library rules \\[.*\\] defined in \\S+ form a cyclic dependency\\. Possible resolutions:$|Rules \\[.*\\] defined in \\S+ (?:create a cyclic dependency|are invalidating the 'cc_group directive' setting), )",
+      "pattern": "^(?:aspect-)?gazelle: (?:Existing cc_library rules \\[.*\\] defined in \\S+ form a cyclic dependency\\. Possible resolutions:$|Rules \\[.*\\] defined in \\S+ (?:create a cyclic dependency|are invalidating the 'cc_group directive' setting), )",
       "example": "gazelle: Existing cc_library rules [c d] defined in %WORKSPACEPATH%/BUILD.bazel form a cyclic dependency. Possible resolutions:",
       "why": "gazelle_cc's advice about rules it merges or would merge: a log of what the merge does, which the BUILD file holds, with no failure behind it."
     },
@@ -375,13 +376,13 @@
     },
     {
       "reference": "gazelle_cc",
-      "pattern": "^gazelle: gazelle_cc: ",
+      "pattern": "^(?:aspect-)?gazelle: gazelle_cc: ",
       "example": "gazelle: gazelle_cc: invalid cc_platform input: 'linux //platforms/linux_x86', requires <os> <arch> <constraint> [macro=value...]",
       "why": "gazelle_cc words each problem it logs under its own prefix (a directive value it ignores, an index it cannot read, test sources it cannot group) in a free-form message; Orion prints it alike, but no Orion code mirrors it yet, so it is not compared."
     },
     {
       "reference": "gazelle_cc",
-      "pattern": "^gazelle: \\S+: header file found in external library not declared in MODULE\\.bazel - ",
+      "pattern": "^(?:aspect-)?gazelle: \\S+: header file found in external library not declared in MODULE\\.bazel - ",
       "example": "gazelle: @test//bracket:bracket_test: header file found in external library not declared in MODULE.bazel - '#include <boost/thread.hpp>' at bracket/my_test.cc:5 resolved to @boost.thread//:boost.thread",
       "why": "A hint that an include resolved to a module MODULE.bazel does not declare: a log of the resolution, which the BUILD file holds, not an error."
     },

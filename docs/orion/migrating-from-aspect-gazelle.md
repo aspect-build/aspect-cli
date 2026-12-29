@@ -906,7 +906,7 @@ changes on their own.
 | Gazelle / aspect-gazelle | `aspect generate` |
 | --- | --- |
 | `update` (default) | the default |
-| `fix` | `--fix` |
+| `fix` | `--fix`, which also drops a `# keep` on a value the run generates anyway, as Gazelle v2's `fix` does; aspect-gazelle's runner keeps it |
 | `-mode=fix\|print\|diff` | `--mode=fix\|print\|diff` |
 | `-r=false` | `--recursive=false` (`auto`, the default, recurses only when no directories are given) |
 | `-index=true\|false`; v2 `-index=lazy` | `--index=all\|none\|lazy` (default `lazy`) |

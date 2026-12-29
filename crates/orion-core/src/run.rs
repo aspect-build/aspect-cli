@@ -62,8 +62,10 @@
 //! when emission starts writes nothing. An error of severity failing,
 //! which a language reports as gazelle_cc collects the errors it exits 1
 //! for after Gazelle v2 writes, fails only the exit code: the run writes,
-//! prints or diffs every file first. Each error carries the failure codes
-//! of its causes ([`crate::failure`]), which the output collects.
+//! prints or diffs every file first, except under `aspect_gazelle`, where one
+//! a language reported makes it write nothing, as gazelle_cc exits before
+//! Gazelle v1 writes. Each error carries the failure codes of its causes
+//! ([`crate::failure`]), which the output collects.
 //!
 //! With `ASPECT_GENERATE_TIMINGS` set, [`run`] times its setup, each stage and its
 //! end, and the extraction stage notes the cache's counts
@@ -163,13 +165,16 @@ enum Event {
     /// A line a callback printed.
     Print(String),
     /// An error, from a language when `lang` is set, with the failure
-    /// codes of its causes and the directory it is about, if known.
+    /// codes of its causes and the directory it is about, if known;
+    /// `reported` when a language's callback reported it ([`said`]) rather
+    /// than the core on its behalf.
     Error {
         severity: Severity,
         lang: Option<String>,
         text: String,
         codes: Vec<String>,
         subject: Option<String>,
+        reported: bool,
     },
     /// The run fails without a message: diff mode found a file to change.
     Fail,
@@ -193,6 +198,7 @@ impl Event {
             text: e.text,
             codes: e.codes,
             subject: e.subject,
+            reported: false,
         }
     }
 
@@ -227,6 +233,7 @@ impl Event {
             text: text.into(),
             codes: vec![code.to_owned()],
             subject: None,
+            reported: false,
         }
     }
 }
@@ -299,6 +306,7 @@ fn said(root: &Path, lang: Option<&str>, dir: Option<&str>, messages: Vec<Messag
                     text,
                     codes,
                     subject,
+                    reported: true,
                 }
             }
         })
@@ -327,6 +335,7 @@ fn failed_call(root: &Path, dir: Option<&str>, e: orion_axl::CallbackError) -> V
         text: format!(": {e}"),
         codes,
         subject: dir.map(str::to_owned),
+        reported: false,
     });
     events
 }
@@ -347,11 +356,12 @@ struct Held {
 /// time emission starts, `stopped`, a critical or fatal error, which ends
 /// the run where it is, `failing`, an error of severity failing, and
 /// `diffed`, a file diff mode would change, the last two failing only the
-/// exit code. `finishing` marks that the run went past Gazelle's check for
-/// a failure before it emits ([`Reporter::pass_write_check`]): from there
-/// an error fails the run but, unless critical, lets it write the other
-/// files and call every language's `on_finish`, as Gazelle's error handler
-/// goes on.
+/// exit code; `reported_failing` marks an error of severity failing that a
+/// language's callback reported. `finishing` marks that the run went past
+/// Gazelle's check for a failure before it emits
+/// ([`Reporter::pass_write_check`]): from there an error fails the run but,
+/// unless critical, lets it write the other files and call every language's
+/// `on_finish`, as Gazelle's error handler goes on.
 /// The messages of errors of severity failing are held back, by language
 /// (None for the driver) in the order first reported, until
 /// [`Reporter::log_held`] or the run's output logs them together; a run
@@ -369,6 +379,7 @@ struct Reporter {
     stopped: bool,
     finishing: bool,
     failing: bool,
+    reported_failing: bool,
     diffed: bool,
     held: Vec<(Option<String>, Vec<Held>)>,
     stdout: Vec<u8>,
@@ -387,6 +398,7 @@ impl Reporter {
             stopped: false,
             finishing: false,
             failing: false,
+            reported_failing: false,
             diffed: false,
             held: Vec::new(),
             stdout: Vec::new(),
@@ -439,6 +451,7 @@ impl Reporter {
                 text,
                 codes,
                 subject,
+                reported,
             } => {
                 match severity {
                     Severity::Warning => self.diagnose(failure::Level::Warning, &codes, &subject),
@@ -451,7 +464,10 @@ impl Reporter {
                         self.stopped = true;
                     }
                     Severity::Error if self.strict => self.failed = true,
-                    Severity::Failing => self.failing = true,
+                    Severity::Failing => {
+                        self.failing = true;
+                        self.reported_failing |= reported;
+                    }
                     Severity::Error | Severity::Warning => {}
                 }
                 if severity != Severity::Warning {
@@ -1840,6 +1856,9 @@ struct State {
     /// Whether the walk could not list a directory or parse its BUILD file,
     /// so the run may not have reached every BUILD file.
     walk_failed: bool,
+    /// Whether every language's `on_finish` has run, so a later call of the
+    /// stage does nothing.
+    finished_langs: bool,
 }
 
 /// Why a migration run withholds the directive when it could not write a
@@ -2134,6 +2153,7 @@ impl Session {
                 regenerated: Vec::new(),
                 written: Vec::new(),
                 walk_failed: false,
+                finished_langs: false,
             }),
         }
     }
@@ -2360,7 +2380,8 @@ impl Base {
                 profile: options.profile.clone(),
                 root: root.clone(),
                 merge: MergeOptions {
-                    remove_noop_keep_comments: options.remove_noop_keep_comments || options.fix,
+                    remove_noop_keep_comments: options.remove_noop_keep_comments
+                        || (options.fix && !options.aspect_gazelle),
                     v1: options.aspect_gazelle,
                 },
                 should_fix: options.fix,
@@ -2541,6 +2562,15 @@ impl Session {
                 st.rep.failed = true;
             }
         }
+    }
+
+    /// Calls every language's `on_finish` ([`Session::lifecycle`]) unless
+    /// they have run.
+    fn finish_langs(&self) -> Result<(), String> {
+        if std::mem::replace(&mut self.state().finished_langs, true) {
+            return Ok(());
+        }
+        self.lifecycle(Hook::OnFinish)
     }
 
     /// Calls every language's lifecycle callback `hook`, in run order, and
@@ -3278,6 +3308,15 @@ impl Pipeline for Session {
     /// Writes, prints or diffs the BUILD files of `dirs`, the root's last,
     /// unless the run has failed by then ([`Reporter::pass_write_check`]).
     ///
+    /// Under `aspect_gazelle`, a run holding an error of severity failing
+    /// that a language reported writes nothing: it calls every language's
+    /// `on_finish` first, which logs the held errors, and then fails, as
+    /// Gazelle v1's fix-update calls `AfterResolvingDeps`, where gazelle_cc
+    /// logs the errors it collected and exits 1, before it emits; the
+    /// `on_finish` stage then does nothing. The core's own error of severity
+    /// failing, [`failure::DUPLICATE_RULE`], has no v1 counterpart and fails
+    /// only the exit code there too.
+    ///
     /// A migration run ([`GlobMode::Migrate`]) also gives the user, with
     /// `# keep`, every glob value no merge decided ([`merge::keep_globs`]),
     /// in an attribute a loaded language's kinds merge: in the rules of
@@ -3294,6 +3333,12 @@ impl Pipeline for Session {
         let _timed = orion_axl::timing::stage("emit");
         let mut st = self.state();
         Session::flush(&mut st);
+        if self.options.aspect_gazelle && st.rep.reported_failing && !st.rep.failed {
+            drop(st);
+            self.finish_langs()?;
+            self.state().rep.failed = true;
+            return Ok(());
+        }
         st.rep.pass_write_check();
         if st.rep.failed {
             return Ok(());
@@ -3477,7 +3522,7 @@ impl Pipeline for Session {
             Session::flush(&mut st);
             st.rep.pass_write_check();
         }
-        self.lifecycle(Hook::OnFinish)
+        self.finish_langs()
     }
 
     fn failed(&self) -> bool {
@@ -4617,6 +4662,7 @@ fn duplicate_rules(run: &Run, rel: &str, file: &File, rules_gen: &[GenRule]) -> 
             ),
             codes: vec![failure::qualified(&lang, failure::DUPLICATE_RULE)],
             subject: Some(rel.to_owned()),
+            reported: false,
         });
     }
     events
