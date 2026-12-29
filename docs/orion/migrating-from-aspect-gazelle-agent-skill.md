@@ -176,7 +176,7 @@ Check each one. If any fails, stop and report which.
 | a kind without `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` |
 | `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
 | an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind`; `copy_to_bin` was `generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"])` |
-| a kind no extension registers | emit it undeclared (no load; an existing rule keeps its values) |
+| a kind no extension registers | emit it undeclared (no load; an existing rule keeps its values); its `generate.Import`s are resolved, where aspect-gazelle dropped them, so declare the kind or drop them |
 | one kind registered by two extensions | `generate.kind` in both languages with the same `loaded_from`: attribute lists are united; different `select_merge` values fail the run; every extension finds its hand-written rules |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `paths(...)` / `globs(..., exclude)` (`generate.match.files` matches base names, `sub/a` too under `generation_mode update_only`) |
@@ -193,8 +193,8 @@ Check each one. If any fails, stop and report which.
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
 | `attrs = {"name": n, ...}` repeating the rule's name | drop the `"name"` key |
-| an `aspect.Import` in an attribute not in `ResolveAttrs` | the same with `generate.Import`; it is resolved as before |
-| `ctx.targets.remove(n)` / `remove(n, kind)` | the same |
+| an `aspect.Import` in an attribute not in `ResolveAttrs` | the same with `generate.Import`; for a registered kind it is resolved as before |
+| `ctx.targets.remove(n)` / `remove(n, kind)` | the same; it leaves a rule whose kind no language declares, `filegroup` and `alias` included, as aspect-gazelle did, so declare the kind to delete one |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | an attribute value `{}` | the same |
 | a source as an attribute value (`ctx.sources`, one source) | the same, from `ctx.sources.<group>`; written as its path |

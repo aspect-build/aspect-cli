@@ -2191,9 +2191,10 @@ expression inside parentheses) and `.keep`
       load is added, no attribute is mergeable, so an existing rule keeps its
       values and gains the attributes it lacks, and no merge deletes it
       (`orion-regressions/orion_port_undeclared_kind`). The emitting language
-      resolves the rule. It is indexed by its `provides`, a symbol naming a `file`
-      only while the merged rule holds the file (see
-      [Index and resolve](#index-and-resolve)), or without them through the
+      resolves the rule, whatever its kind; aspect-gazelle dropped the imports of a
+      rule of a kind no extension registered without a word. It is indexed by its
+      `provides`, a symbol naming a `file` only while the merged rule holds the
+      file (see [Index and resolve](#index-and-resolve)), or without them through the
       `imports` hook of the emitting language when it declares the kind, else of
       the last language that declares it, as Gazelle indexes a rule by its kind.
     - Attribute values are bools, ints, floats (written as Gazelle writes a float;
@@ -2209,16 +2210,18 @@ expression inside parentheses) and `.keep`
       is written as its path from the package, as aspect-gazelle writes a source
       (`orion-regressions/orion_port_source_attrs`); in `private` data too, though
       not as a `ctx.contribute` value.
-      `None` leaves the attribute out. An empty list is written `[]`, where
-      aspect-gazelle left the attribute out, and an empty dict over two lines, `{`
-      and `}`, as both write it (`orion-regressions/orion_port_empty_dict`).
+      `None` leaves the attribute out, and a `None` value in a dict leaves its
+      entry out, where aspect-gazelle panicked (`type not supported: <nil>`). An
+      empty list is written `[]`, where aspect-gazelle left the attribute out, and
+      an empty dict over two lines, `{` and `}`, as both write it
+      (`orion-regressions/orion_port_empty_dict`).
       An attribute holding `generate.Import` placeholders is resolved whether or not
       the kind declares it a resolve attribute; a new rule takes the resolved value,
       and an existing rule takes it where the kind merges the attribute and keeps
-      its own value where it does not, as aspect-gazelle wrote them
-      (`orion-regressions/orion_port_imports_in_plain_attr`). A `name` key in
-      `attrs` is written as the rule's `name`, as aspect-gazelle wrote it: the same
-      name changes nothing, another one renames the rule
+      its own value where it does not, as aspect-gazelle wrote them for a kind an
+      extension registered (`orion-regressions/orion_port_imports_in_plain_attr`).
+      A `name` key in `attrs` is written as the rule's `name`, as aspect-gazelle
+      wrote it: the same name changes nothing, another one renames the rule
       (`orion-regressions/orion_port_name_in_attrs`).
     - A rule whose name the first existing rule of that name in the BUILD file holds
       with a kind the merge does not match it with (`map_kind` and `alias_kind`
@@ -2264,7 +2267,13 @@ expression inside parentheses) and `.keep`
   - `ctx.targets.remove(name, kind = None)`: aspect-gazelle's removal. When the
     directory's BUILD file has a rule named `name`, the first one is marked empty
     (`ctx.targets.empty`) as a rule of `kind`, or of its own kind when `kind` is
-    `None`; without a BUILD file or such a rule it does nothing. The merge then
+    `None`; without a BUILD file or such a rule it does nothing, and the core drops
+    the mark when no language of the run declares that kind. aspect-gazelle's
+    merge knew only the kinds its languages declared, so it never deleted a rule
+    of another kind, not even a `filegroup` or `alias`, Gazelle's generic kinds,
+    which the core knows without a declaration
+    (`orion-regressions/orion_port_remove_core_kinds`; declared, both delete them,
+    `orion-regressions/orion_port_remove_declared_core_kinds`). The merge then
     deletes the rule only when it has that kind, is not marked `# keep` and keeps
     none of the kind's `non_empty` attributes once the merge has cleared its
     mergeable ones: a rule of a macro or of another kind stays, and so does one of a
