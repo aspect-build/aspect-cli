@@ -26,7 +26,6 @@ rust_library(
         "//crates/fswatch",
         "@crates//allocative",
         "@crates//anyhow",
-        "@crates//arc-slice",
         "@crates//base64",
         "@crates//blake2",
         "@crates//chrono",
