@@ -101,7 +101,9 @@ pub(crate) fn parse_file(
                     });
                 }
                 let import_path = resolve_import_path(&tokens[1], workspace_root);
-                if import_path.exists() {
+                // As Bazel, a file that cannot be read (a folder, no
+                // permission) is skipped as a missing one is.
+                if readable_file(&import_path) {
                     parse_file(
                         &import_path,
                         workspace_root,
@@ -121,9 +123,9 @@ pub(crate) fn parse_file(
                 }
                 let condition = tokens[1].clone();
                 let import_path = resolve_import_path(&tokens[2], workspace_root);
-                // Always try-import (skip only if file missing); tag flags with condition.
-                // Version evaluation is deferred to the caller.
-                if import_path.exists() {
+                // Always try-import (skipped as `try-import` is); tag flags
+                // with condition. Version evaluation is deferred to the caller.
+                if readable_file(&import_path) {
                     parse_file(
                         &import_path,
                         workspace_root,
@@ -285,4 +287,9 @@ mod tests {
         let err = parse(&a, root).unwrap_err();
         assert!(matches!(err, BazelrcError::ImportCycle { .. }));
     }
+}
+
+/// Whether `path` is a file that can be read: what a `try-import` imports.
+fn readable_file(path: &Path) -> bool {
+    path.is_file() && std::fs::File::open(path).is_ok()
 }

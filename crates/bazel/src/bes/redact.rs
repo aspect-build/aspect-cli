@@ -1253,8 +1253,9 @@ const MIN_SCRUBBED_LEN: usize = 8;
 /// - the password of a URL's login (`https://user:password@host`),
 ///   [`MIN_SCRUBBED_LEN`] long or more, whatever its shape;
 /// - what [`redact_shown_args`] hides of an argument where that is one
-///   token-shaped word ([`scrubbed_token`]): a header flag's
-///   value (`--remote_header=x-api-key=…`, given as the next argument too),
+///   token-shaped word ([`scrubbed_token`]): a secret header's value
+///   (`--remote_header=x-api-key=…`, given as the next argument or inside
+///   another flag too; never a plain header's, `x-platform=…`),
 ///   a URL's login or secret query value, a secret-named setting's value
 ///   (`--define=API_TOKEN=…`), an rc entry's
 ///   (`--default_override=N:section=<option>`) alike; or the word after an
@@ -1273,7 +1274,7 @@ pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Strin
 
 /// [`values_to_scrub`] of `args`, added to `out` once each. What each
 /// argument hides is read from its structure, as the shown rule reads it:
-/// the stream's spans (a header's value, a URL's login or secret query
+/// the stream's spans (a secret header's value, a URL's login or secret query
 /// value), the value after a flag the argument before made a secret's, and
 /// a secret-named setting's value where [`secret_setting_cut`] cut it as a
 /// value ([`Cut::Value`]), never free text after a first word; and those of
@@ -1286,15 +1287,12 @@ fn collect_values_to_scrub(args: &[&str], out: &mut Vec<String>) {
         let owned_by = owner.take();
         let option = innermost_option(given);
         // A header's value only where the header reads as a secret's.
-        let header = match option.split_once('=') {
-            Some((name, value)) if is_header_flag(name.trim_start_matches('-')) => Some(value),
-            _ if header_next => Some(option),
-            _ => None,
-        };
+        let header = header_value(option).or(header_next.then_some(option));
+        let plain_header = header.is_some_and(|h| !secret_header(h));
         header_next = option.starts_with("--")
             && !option.contains('=')
             && is_header_flag(option.trim_start_matches('-'));
-        let mut hidden: Vec<&str> = if header.is_some_and(|h| !secret_header(h)) {
+        let mut hidden: Vec<&str> = if plain_header {
             vec![]
         } else {
             hidden_ranges(given, streamed)
@@ -1305,7 +1303,7 @@ fn collect_values_to_scrub(args: &[&str], out: &mut Vec<String>) {
         };
         owner = owner_of_next(option).or_else(|| owner_of_next(innermost_option(streamed)));
         let outer = given.split_once('=');
-        if let Some((name, value)) = option.split_once('=') {
+        if let Some((name, value)) = option.split_once('=').filter(|_| !plain_header) {
             if let Some((outer, rest)) = outer
                 && owned_by.as_deref() == Some(outer)
             {
@@ -1328,6 +1326,22 @@ fn collect_values_to_scrub(args: &[&str], out: &mut Vec<String>) {
                 out.push(value.to_owned());
             }
         }
+    }
+}
+
+/// The header `option` gives, a header flag's value (`--remote_header=…`),
+/// also where another flag carries it (`--test_arg=--remote_header=…`,
+/// `--bazel-flag=…`, an rc entry's).
+fn header_value(mut option: &str) -> Option<&str> {
+    loop {
+        let (name, value) = option.split_once('=')?;
+        if is_header_flag(name.trim_start_matches('-')) {
+            return Some(value);
+        }
+        if !value.starts_with("--") {
+            return None;
+        }
+        option = innermost_option(value);
     }
 }
 
@@ -1425,7 +1439,9 @@ fn token_shaped(value: &str) -> bool {
 /// Whether `value`, a word with a `/`, reads as base64 rather than a path:
 /// 16 long or more, no `.` (a file's extension) or `//` (a URL), not led
 /// by `/` or `~`, with upper and lower case letters and a digit, `+` or
-/// `=` among them.
+/// `=` among them. A mixed-case relative path with a digit and no
+/// extension (`Config/Release2/Keys`) reads as one too, and is scrubbed
+/// where it is a secret's: the cost of finding a key with a `/` in it.
 fn base64_shaped(value: &str) -> bool {
     value.len() >= 16
         && !value.contains('.')
@@ -4272,12 +4288,19 @@ mod tests {
                 "--default_override=0:build=--remote_header=x-cache-api-key=RcK3yValue99",
                 "--remote_header",
                 "Cookie: session=Ses5ionValue1",
+                "--test_arg=--remote_header=x-platform=Linux1234Targ",
+                "--bazel-flag=--remote_header=x-platform=Linux1234Nest",
+                "--bes_header",
+                "x-goog-request-params=key=Value12345Next",
+                "--test_arg=--remote_header=x-api-key=NestedK3yValue",
             ]),
             [
                 "TraceTok3n99",
                 "RcK3yValue99",
                 "session=Ses5ionValue1",
-                "Ses5ionValue1"
+                "Ses5ionValue1",
+                "NestedK3yValue",
+                "x-api-key=NestedK3yValue"
             ]
         );
     }

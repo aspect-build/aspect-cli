@@ -446,7 +446,10 @@ impl TaskRecord {
         );
         self.typed_argv = redact_typed(&self.typed_argv, &argv);
         self.argv = argv;
-        let text = scrub(&[self.error.clone(), self.conclusion.clone()], &values);
+        let text = scrub(
+            &[self.error.clone(), self.conclusion.clone()],
+            &with_run_secrets(&values),
+        );
         (self.error, self.conclusion) = (text[0].clone(), text[1].clone());
         self.values.clear();
         self.argv_redacted = true;
@@ -469,6 +472,19 @@ const MIN_SCRUBBED: usize = 4;
 /// in the record and in the task's output files (`crate::out`).
 pub fn scrubs(value: &str) -> bool {
     value.chars().count() >= MIN_SCRUBBED
+}
+
+/// `values` and the run's secrets ([`crate::out::secrets`]: those a build
+/// noted, what its flags and rc files hide), each once: what a record's
+/// error and conclusion are scrubbed of, as its output files are.
+fn with_run_secrets(values: &[String]) -> Vec<String> {
+    let mut all = values.to_vec();
+    for secret in crate::out::secrets() {
+        if !all.contains(&secret) {
+            all.push(secret);
+        }
+    }
+    all
 }
 
 /// `argv` with secrets redacted: the value of each of `secret_flags`, as
@@ -1137,7 +1153,10 @@ impl RecordFile {
         } else {
             &record.values
         };
-        let text = scrub(&[record.error.clone(), record.conclusion.clone()], values);
+        let text = scrub(
+            &[record.error.clone(), record.conclusion.clone()],
+            &with_run_secrets(values),
+        );
         (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
         if record.evicted.is_some() {
             // Only the paths the eviction took the files of: a build
@@ -2093,6 +2112,33 @@ mod tests {
             !r.error.contains("tok") && !r.conclusion.contains("tok"),
             "{r:?}"
         );
+    }
+
+    /// The run's secrets (a build's flags' and rc files') are scrubbed from
+    /// the error and conclusion, written and shown, as from its output files.
+    #[test]
+    fn the_runs_secrets_are_scrubbed_from_the_end_text() {
+        crate::out::add_secrets(vec!["RunS3cretFromRc".to_string()]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = RecordFile::begin(dir.path(), TaskRecord::default(), None).unwrap();
+        file.end(
+            Duration::from_millis(5),
+            Some(1),
+            "bazel info failed: --remote_header=x-api-key=RunS3cretFromRc".into(),
+            "fail: RunS3cretFromRc".into(),
+            false,
+        );
+        let r = read(file.path()).unwrap();
+        assert!(
+            !r.error.contains("RunS3cretFromRc") && !r.conclusion.contains("RunS3cretFromRc"),
+            "{r:?}"
+        );
+        let shown = TaskRecord {
+            error: "failed with RunS3cretFromRc".into(),
+            ..Default::default()
+        }
+        .redacted();
+        assert_eq!(shown.error, "failed with <REDACTED>");
     }
 
     #[test]

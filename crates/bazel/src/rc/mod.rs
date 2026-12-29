@@ -774,6 +774,34 @@ impl Bazelrc {
             .flat_map(|opts| opts.iter().map(|o| o.value.as_str()))
     }
 
+    /// Each section's option values of the rc files Bazel reads in `root`
+    /// for `startup_flags`, the sections in name order and each as
+    /// written; each file read alone, so one that cannot be read or parsed
+    /// costs only its own. For what they hide, never to run with.
+    pub fn option_values_leniently<S: AsRef<str>>(
+        root: &Path,
+        startup_flags: &[S],
+    ) -> Vec<Vec<String>> {
+        let Ok(files) = discover::discover_rc_files(root, startup_flags) else {
+            return vec![];
+        };
+        let mut sections: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for path in files {
+            let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
+            if parse::parse_file(&path, root, None, &mut sources, &mut options, &mut stack).is_err()
+            {
+                continue;
+            }
+            for (section, opts) in options {
+                sections
+                    .entry(section)
+                    .or_default()
+                    .extend(opts.into_iter().map(|o| o.value));
+            }
+        }
+        sections.into_values().collect()
+    }
+
     /// Return the source file path for the given option.
     pub fn source_of(&self, option: &RcOption) -> &Path {
         &self.sources[option.source_index]
@@ -5385,6 +5413,57 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         let opts = rc.options_for("build");
         assert_eq!(opts.len(), 1);
         assert_eq!(opts[0].value, "--jobs=4");
+    }
+
+    /// A `try-import` of what cannot be read (a folder here) is skipped as
+    /// Bazel skips it, versioned or not.
+    #[test]
+    fn a_try_import_of_a_folder_is_skipped() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::create_dir(root.join("user.rc")).unwrap();
+        fs::write(
+            root.join(".bazelrc"),
+            "build --jobs=4\ntry-import %workspace%/user.rc\ntry-import-if-bazel-version >=8.0.0 %workspace%/user.rc\n",
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        let opts = rc.options_for("build");
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].value, "--jobs=4");
+    }
+
+    /// Every section's values, sections in name order and each as written;
+    /// a file that cannot be parsed loses only its own.
+    #[test]
+    fn option_values_come_a_section_at_a_time_in_order() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "test --remote_header\nbuild:ci --remote_header\nbuild:ci x-api-key=CiK3yValue99\nbuild --jobs=4\n",
+        )
+        .unwrap();
+        let bad = root.join("bad.rc");
+        fs::write(&bad, "build --lost\nimport\n").unwrap();
+        let bazelrc = format!("--bazelrc={}", bad.display());
+        let mut flags: Vec<&str> = ISOLATE.to_vec();
+        flags.push(&bazelrc);
+        assert!(
+            Bazelrc::new(root, &flags, &[]).is_err(),
+            "bad.rc fails a whole read"
+        );
+        assert_eq!(
+            Bazelrc::option_values_leniently(root, &flags),
+            vec![
+                vec!["--jobs=4".to_string()],
+                vec![
+                    "--remote_header".to_string(),
+                    "x-api-key=CiK3yValue99".to_string()
+                ],
+                vec!["--remote_header".to_string()],
+            ]
+        );
     }
 
     // ── expand_configs ordering and version_condition propagation ────────────

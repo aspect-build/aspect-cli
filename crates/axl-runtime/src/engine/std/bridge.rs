@@ -25,10 +25,9 @@
 //! the bridge was accepted, and on some, `epoch_ms`, the wall clock then),
 //! and redacted of the run's secrets as its output files are (the
 //! runtime's one set, [`crate::out::secrets`], which the CLI notes as it
-//! starts and as each build starts, a run that keeps no history
-//! included), so what the TUI shows
-//! live is what it shows reopened. Each line a message carries is timed
-//! by when it ended (`times`: the CLI's lines in
+//! starts and as each build starts, a run that keeps no history included),
+//! so what the TUI shows live is what it shows reopened. Each line a
+//! message carries is timed by when it ended (`times`: the CLI's lines in
 //! [`crate::engine::std::term::lines_linked_and_coloured`], Bazel's in
 //! `build.output_feed()` with [`ms_at`]), not when it was sent. As the
 //! task starts, [`send_task_start`] sends `task` and the command's `echo`.

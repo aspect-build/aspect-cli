@@ -123,7 +123,7 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// of the variables a command typed in the TUI expands, and, from when a
     /// Bazel build starts, what its flags and rc files hide that reads as a
     /// credential (one word of 8 characters or more: a secret header's
-    /// value, a URL's password, a secret-named setting's); each found within
+    /// value, a URL's password whatever its shape, a secret-named setting's); each found within
     /// an escape too, or where one swallowed its start. A line at a time, as an
     /// output file is, so a secret that holds a newline is not found. With
     /// `xml`, for XML, a secret is also found where character references spell
