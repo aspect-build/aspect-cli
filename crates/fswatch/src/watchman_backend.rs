@@ -299,8 +299,8 @@ impl Subscription for WatchmanSubscription {
             .and_then(non_empty))
     }
 
-    fn idle(&self) -> bool {
-        self.pending.lock().unwrap().is_empty()
+    fn pending(&self) -> bool {
+        !self.pending.lock().unwrap().is_empty()
     }
 
     fn drain(&mut self) {

@@ -455,13 +455,13 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
     `ignored_paths` and `ignored_patterns`, and with `local_repositories` on
     the local repositories (`_local_repository_watch`). `watch_directory` is
     `fs.watch`, `report(message)` warns, and `on_batch()` runs when the
-    workspace watch has a batch. Returns `struct(try_pop, idle,
+    workspace watch has a batch. Returns `struct(try_pop, pending,
     update_repositories)`, where `update_repositories(output_base)` lists
-    the local repositories again and `idle()` is the workspace watch's own
-    (`fs.Watch.idle`): it reads the watch before the `ignored_patterns`
-    filter and without the local repository watches, so it can be False
-    for a change `try_pop` drops and True while a local repository change
-    is settling."""
+    the local repositories again and `pending()` is the workspace watch's
+    own (`fs.Watch.pending`): it reads the watch before the
+    `ignored_patterns` filter and without the local repository watches, so
+    it can be True for a change `try_pop` drops and False while a local
+    repository change is settling."""
     w = watch_directory(root, ignore = ignored_paths)
     canonical_root = _canonical(fs, root)
 
@@ -498,7 +498,7 @@ def _session(fs: std.FileSystem, root: str, ignored_paths: list[str], ignored_pa
         if repositories != None:
             repositories.update(output_base)
 
-    return struct(try_pop = try_pop, idle = w.idle, update_repositories = update_repositories)
+    return struct(try_pop = try_pop, pending = w.pending, update_repositories = update_repositories)
 
 def _refuse_in_ci(ctx: TaskContext) -> None:
     """End the task with exit 1 in CI (`detect_ci`), where a watch session
@@ -517,11 +517,11 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
       try_pop() → None | WatchChanges: non-blocking; the changes that
           settled since the last call.
-      idle() → bool: whether no workspace change is pending, settled or
+      pending() → bool: whether a workspace change is pending, settled or
           not, as the workspace `fs.Watch` reports it: before the
           `REPO.bazel` `ignore_directories` filter and without the local
-          repository watches, so False can be a change the session will
-          drop, and True can hold while a local repository change settles.
+          repository watches, so True can be a change the session will
+          drop, and False can hold while a local repository change settles.
       root: the watched workspace root.
       ignored_paths: absolute path prefixes excluded from the workspace
           watch.
@@ -601,7 +601,7 @@ def _new(ctx: TaskContext, rc = None, ignore: list[str] = [], cancellation: canc
 
     return struct(
         cancellation = cancellation or ctx.cancellation.root,
-        idle = session.idle,
+        pending = session.pending,
         ignored_paths = ignored_paths,
         ignored_patterns = ignored_patterns,
         try_pop = session.try_pop,

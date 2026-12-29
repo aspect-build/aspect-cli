@@ -380,8 +380,8 @@ impl Subscription for NotifySubscription {
             .and_then(non_empty))
     }
 
-    fn idle(&self) -> bool {
-        self.pending.lock().unwrap().is_empty()
+    fn pending(&self) -> bool {
+        !self.pending.lock().unwrap().is_empty()
     }
 
     fn drain(&mut self) {
@@ -655,12 +655,12 @@ mod tests {
         assert_eq!(apfs_device(Path::new("/nonexistent-fswatch-path")), None);
     }
 
-    /// A recorded change leaves the subscription busy, settled or not, until
-    /// a `try_recv` takes it or a drain discards it. The subscription has no
+    /// A recorded change stays pending, settled or not, until a `try_recv`
+    /// takes it or a drain discards it. The subscription has no
     /// watcher and takes the FSEvents drain, which only clears `pending`, so
     /// nothing but the recorded change reaches it.
     #[test]
-    fn idle_until_a_change_is_recorded() {
+    fn pending_from_record_until_taken_or_drained() {
         let root = PathBuf::from("/nonexistent-fswatch-root");
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::from_secs(60);
@@ -681,17 +681,17 @@ mod tests {
                 .record(root.join("a.txt"), ChangeKind::Modified)
         };
         sub.drain();
-        assert!(sub.idle());
+        assert!(!sub.pending());
         record(&sub);
-        assert!(!sub.idle());
+        assert!(sub.pending());
         assert!(sub.try_recv().unwrap().is_none());
-        assert!(!sub.idle(), "a change still settling is pending");
+        assert!(sub.pending(), "a change still settling is pending");
         sub.config.debounce = Duration::ZERO;
         sub.try_recv().unwrap();
-        assert!(sub.idle());
+        assert!(!sub.pending());
         record(&sub);
         sub.drain();
-        assert!(sub.idle());
+        assert!(!sub.pending());
     }
 
     /// An FSEvents drain keeps the stream and its event state, clearing what

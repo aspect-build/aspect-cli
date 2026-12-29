@@ -85,17 +85,17 @@ pub trait Subscription: Send {
     /// barring a wall clock stepped back below the call.
     fn drain(&mut self);
 
-    /// Whether no change is pending: nothing reported since the last batch
+    /// Whether a change is pending: reported since the last batch
     /// [`Subscription::try_recv`] released or the last drain, settled or
-    /// not. A consumer with idle-time work runs it only while this holds,
-    /// so the work never runs ahead of a change the watcher has received.
-    /// A change already on disk that the backend has not reported yet
-    /// (FSEvents latency, watchman settling, a queued inotify event) does
-    /// not count, so this can hold while such a change is on its way. A report
-    /// that `try_recv` leaves out of its batch (on an APFS volume, an
-    /// FSEvents report, late, of a change made before the watch started or
-    /// drained) counts until the `try_recv` that takes it.
-    fn idle(&self) -> bool;
+    /// not. A consumer with idle-time work runs it only while this is
+    /// false, so the work never runs ahead of a change the watcher has
+    /// received. A change already on disk that the backend has not reported
+    /// yet (FSEvents latency, watchman settling, a queued inotify event)
+    /// does not count, so this can be false while such a change is on its
+    /// way. A report that `try_recv` leaves out of its batch (on an APFS
+    /// volume, an FSEvents report, late, of a change made before the watch
+    /// started or drained) counts until the `try_recv` that takes it.
+    fn pending(&self) -> bool;
 }
 
 /// Watch backend selector.

@@ -69,7 +69,7 @@ backend_tests!(
     ignores_configured_prefixes,
     ignore_prefixes_match_whole_components,
     drain_discards_pending,
-    idle_tracks_a_change_until_released_or_drained,
+    pending_tracks_a_change_until_released_or_drained,
 );
 
 fn reports_created_file(backend: Backend) {
@@ -224,46 +224,46 @@ fn drain_discards_pending(backend: Backend) {
 }
 
 /// Waits for the subscription to record a change.
-fn wait_until_busy(sub: &dyn Subscription) {
+fn wait_until_pending(sub: &dyn Subscription) {
     let deadline = Instant::now() + DELIVERY_TIMEOUT;
-    while sub.idle() {
-        assert!(Instant::now() < deadline, "still idle after a change");
+    while !sub.pending() {
+        assert!(Instant::now() < deadline, "nothing pending after a change");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// A change on disk makes the subscription busy before its batch settles;
-/// releasing the batch leaves it idle again, and so does a drain. A backend
+/// A change on disk is pending before its batch settles; releasing the
+/// batch leaves nothing pending again, and so does a drain. A backend
 /// can report a change late, after the batch it belongs to (FSEvents by
 /// seconds), and such a report counts until a `try_recv` or a drain takes
 /// it, so both checks wait for late reports to pass rather than expect
-/// idleness at once.
-fn idle_tracks_a_change_until_released_or_drained(backend: Backend) {
+/// nothing pending at once.
+fn pending_tracks_a_change_until_released_or_drained(backend: Backend) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let mut sub = watch(backend, quick_config(root.clone())).unwrap();
     settle(&mut sub);
     fs::write(root.join("a.txt"), "x").unwrap();
-    wait_until_busy(sub.as_ref());
+    wait_until_pending(sub.as_ref());
     recv_batch(&mut sub);
     let deadline = Instant::now() + DELIVERY_TIMEOUT;
-    while !sub.idle() {
+    while sub.pending() {
         assert!(
             Instant::now() < deadline,
-            "busy after its batch was released"
+            "pending after its batch was released"
         );
         sub.try_recv().unwrap();
         std::thread::sleep(Duration::from_millis(20));
     }
     fs::write(root.join("b.txt"), "x").unwrap();
-    wait_until_busy(sub.as_ref());
+    wait_until_pending(sub.as_ref());
     let deadline = Instant::now() + DELIVERY_TIMEOUT;
     loop {
         sub.drain();
-        if sub.idle() {
+        if !sub.pending() {
             break;
         }
-        assert!(Instant::now() < deadline, "busy after a drain");
+        assert!(Instant::now() < deadline, "pending after a drain");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
