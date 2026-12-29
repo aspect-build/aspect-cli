@@ -238,7 +238,11 @@ When the first command prints a diff, classify every hunk:
    one element per line, sort order) with the same rules and values: formatting.
    Run `aspect generate`, review that only such hunks changed, and commit them
    separately.
-2. A rule or attribute appears, disappears or changes value: recheck the rewritten
+2. A `maybe(filegroup, ...)` or `maybe(alias, ...)` first argument renamed by the
+   directory's `# gazelle:map_kind filegroup ...` or `alias ...`, with the load of the
+   new kind added: expected, `aspect generate` renames it as Gazelle does. Commit it
+   with the formatting hunks.
+3. A rule or attribute appears, disappears or changes value: recheck the rewritten
    extension against the mapping. Re-run. If the hunk stays, stop.
 
 When `aspect generate` exits 1 without a diff, read the error:
