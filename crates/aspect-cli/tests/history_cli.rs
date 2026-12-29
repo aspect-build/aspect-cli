@@ -200,6 +200,33 @@ fn list_takes_a_workspace_however_it_is_spelled() {
     );
 }
 
+/// A `workspace.json` holding a number AXL cannot hold (`1e400`) is as
+/// good as none: `list` and `list --workspace=all`, which hand each
+/// workspace's file to AXL, still list the run.
+#[test]
+fn list_reads_past_a_workspace_file_with_a_number_too_large_for_a_float() {
+    let dir = scratch(true, |folder| {
+        seed_run(folder);
+        let workspace =
+            std::fs::canonicalize(folder.parent().unwrap().parent().unwrap()).expect("workspace");
+        std::fs::write(
+            folder.join(axl_runtime::engine::history::WORKSPACE_FILE),
+            format!(
+                r#"{{"root": {:?}, "created": "2026-11-02T00:00:00.000Z", "size": 1e400}}"#,
+                workspace.to_string_lossy()
+            ),
+        )
+        .expect("workspace.json");
+    });
+    for args in [&["list"][..], &["list", "--workspace=all"]] {
+        let output = history_in(dir.path(), args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {stdout}{stderr}");
+        assert!(stdout.contains("00000000"), "{args:?}: {stdout}{stderr}");
+    }
+}
+
 /// `list` reads one workspace at a time: the one it runs in, another by
 /// `--workspace`, or every one with `--workspace=all`, each line then naming
 /// its workspace; `info` finds a run in any.
