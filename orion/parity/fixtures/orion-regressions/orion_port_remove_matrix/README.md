@@ -17,8 +17,9 @@ only declared kinds:
 
 1. The mark is of `kind`, or of the rule's kind as the file spells it, and takes one
    `map_kind` step. A rule takes its whole chain, and so does a first argument that
-   names a declared kind (`maybe(lint_test, ...)`); one naming a kind no language
-   declares, a `filegroup` included, is not mapped.
+   names a declared kind (`maybe(lint_test, ...)`); aspect-gazelle maps none naming
+   a kind no language declares, a `filegroup` included, which
+   `orion_port_remove_maybe_generic` covers.
 2. It matches the file's rule of the name when that rule's kind, its whole
    `map_kind` chain applied, or the kind an `alias_kind` wrapper wraps, is the mark's;
    otherwise the rule stays.
@@ -70,7 +71,6 @@ only declared kinds:
 | `alias_kind_bare` | `my_wrap`, an `alias_kind` of `lint_test`, `tags` | | `my_wrap`, none, emptiness by `lint_test`'s | deleted |
 | `self_map` | `lint_test`, `srcs` | `lint_test` to `lint_test` | `lint_test`, its own | deleted |
 | `maybe_declared` | `my_lint_test`, `srcs`, beside a `maybe(lint_test, ...)` | `lint_test` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the argument mapped | deleted, the argument mapped |
-| `maybe_generic_last` | `my_lint_test`, `srcs`, beside a `lint_test`, then a `maybe(filegroup, ...)` | `lint_test` and `filegroup` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the `filegroup` argument is not mapped | deleted, the argument left |
 | `existing_undeclared_last` | `my_lint_test`, `srcs`, beside a `my_rule` | `lint_test` and `my_rule` to `my_lint_test` | `my_lint_test`, none: the `my_rule` mapped last | kept |
 | `mark_maps_last` | `my_lint_test`, `srcs`, beside a `lint_test` and a `my_rule` named `gone` | the same | `my_lint_test`, none: the mark of `gone` mapped `my_rule` last | `stale` and `gone` kept |
 | `generated_undeclared` | `lint_test`, `srcs` | `my_rule` to `lint_test` | `lint_test`, none: the generated `my_rule` mapped | kept |

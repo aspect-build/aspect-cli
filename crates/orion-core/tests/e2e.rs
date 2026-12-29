@@ -3736,15 +3736,16 @@ lang = generate.language(
     );
 }
 
-/// `map_kind` renames a rule's first argument when it names a kind a
-/// language declares, as in `maybe(lint_test, ...)`, and records the
-/// mapping, but leaves one naming a kind none declares, a generic
-/// `filegroup` included: Gazelle's update looks the argument up in a kind
-/// table of the languages' kinds only. So the `filegroup` argument is not
-/// the last kind mapped to `my_lint_test`, and `ctx.targets.remove` of a
-/// `my_lint_test` rule merges with `lint_test`'s info and deletes it.
+/// `map_kind` renames a rule's first argument when it names a known kind,
+/// as in `maybe(lint_test, ...)`, a generic `filegroup` included, as
+/// Gazelle's update looks the argument up in a kind table holding its
+/// generic kinds. A mark's kind info follows the mappings aspect-gazelle's
+/// update made, whose table lacked the generic kinds, so the `filegroup`
+/// argument is not the last kind mapped to `my_lint_test` for it, and
+/// `ctx.targets.remove` of a `my_lint_test` rule merges with `lint_test`'s
+/// info and deletes it.
 #[test]
-fn map_kind_renames_a_first_argument_of_a_declared_kind_only() {
+fn a_generic_first_argument_is_renamed_but_maps_no_kind_for_a_mark() {
     let (_dir, specs) = inline_language(
         r#"
 load("@aspect//generate/api.axl", "generate")
@@ -3782,6 +3783,7 @@ lang = generate.language(
         format!(
             "{head}{}",
             rest.replace("    lint_test,", "    my_lint_test,")
+                .replace("    filegroup,", "    my_lint_test,")
         )
     );
 }

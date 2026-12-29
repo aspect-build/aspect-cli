@@ -3924,6 +3924,28 @@ finding that shows one of the differences below.
   (`orion-regressions/js_map_kind_one_step_deleted_package_kwarg_ref`), where both
   keep the load, and `orion-regressions/js_map_kind_one_step_deleted_package`, where
   nothing reads `my_ts` and both drop it. Upstream: none filed yet.
+- **`map_kind` renames a generic kind in a rule's first argument.** Gazelle's
+  update renames a rule's first argument, as in `maybe(filegroup, ...)`, when it
+  names a kind of its kind table. Gazelle v2's table holds its generic kinds,
+  `filegroup` and `alias`, besides its languages' kinds, and Orion's core reads the
+  same table, so under `# gazelle:map_kind filegroup my_fg //:fg.bzl` both rename
+  the argument and load `my_fg`. aspect-gazelle's update builds its table from its
+  languages' kinds alone, so it leaves an argument naming a generic kind no
+  extension registers as it is, and the macro still gets the kind the user mapped
+  away from. A `ctx.targets.remove` mark takes its kind info from the mappings
+  aspect-gazelle made, so the argument Orion renames does not count as the last
+  kind mapped to the mark's kind. Repro, against the prebuilt-v0.0.30 binary: a
+  BUILD file mapping `lint_test` and `filegroup` to `my_lint_test`, with a
+  `my_lint_test` named `stale`, a `lint_test` and then a `maybe(filegroup, ...)`,
+  and an extension that registers `lint_test` and removes `stale`
+  (`orion-regressions/orion_port_remove_maybe_generic`): both delete `stale` and
+  rename the `lint_test`; aspect-gazelle leaves `maybe(filegroup, ...)`, Orion
+  writes `maybe(my_lint_test, ...)`. The boundaries, settled by the reference:
+  `orion-regressions/orion_port_remove_matrix`, whose `maybe_declared` directory
+  holds a `maybe(lint_test, ...)` that both rename, and, where Gazelle v2 is the
+  reference, `orion-regressions/go_map_kind_maybe_generic`, whose
+  `maybe(filegroup, ...)` and `maybe(alias, ...)` both rename. Upstream: none filed
+  yet.
 - **A directory argument named `..foo` is inside the repository.** Gazelle checks a
   directory argument with `isDescendingDir`, which takes the argument's path from
   the repository root, `filepath.Rel(root, dir)`, to be outside it whenever it

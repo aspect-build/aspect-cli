@@ -1,0 +1,17 @@
+load("//tools:alias.bzl", "my_alias")
+load("//tools:fg.bzl", "my_fg")
+
+# gazelle:map_kind filegroup my_fg //tools:fg.bzl
+# gazelle:map_kind alias my_alias //tools:alias.bzl
+
+maybe(
+    my_fg,
+    name = "assets",
+    srcs = ["c.txt"],
+)
+
+maybe(
+    my_alias,
+    name = "short",
+    actual = ":assets",
+)

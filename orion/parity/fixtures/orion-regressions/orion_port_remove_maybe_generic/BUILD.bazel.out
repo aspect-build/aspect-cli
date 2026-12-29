@@ -9,7 +9,7 @@ my_lint_test(
 )
 
 maybe(
-    filegroup,
+    my_lint_test,
     name = "assets",
     srcs = ["c.txt"],
 )

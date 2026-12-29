@@ -4234,9 +4234,9 @@ struct KindMapping {
 /// before its merge, and records each kind a replacement maps to with the
 /// kind info of the kind mapped. A generated or existing rule takes the
 /// whole chain, by its `map_kind_key` when a directive maps it, and so does
-/// a kind a language declares in a rule's first argument (`maybe(kind,
-/// ...)`), but not a generic `filegroup` or `alias` none declares, which
-/// Gazelle's kind table lacks.
+/// a known kind in a rule's first argument (`maybe(kind, ...)`): a kind a
+/// language declares or a generic `filegroup` or `alias`, as Gazelle's kind
+/// table holds its generic kinds.
 ///
 /// An empty rule takes one step, as in Gazelle, unless it asks for the
 /// kind-change step or a directive maps its key: it then follows the whole
@@ -4251,9 +4251,12 @@ struct KindMapping {
 /// table held only the kinds its languages declared: that of the kind last
 /// mapped to the mark's kind when a replacement maps one there, else that
 /// of the mark's kind, and none when that kind is not declared, a generic
-/// `filegroup` or `alias` included. With none, the merge empties no
-/// attribute and deletes the rule only when it is a `filegroup` without
-/// `srcs` or an `alias` without `actual` ([`Rule::is_empty`]).
+/// `filegroup` or `alias` included. A first argument naming a generic kind
+/// no language declares maps no kind for a mark, as aspect-gazelle's
+/// update, whose table lacked the kind, left the argument alone. With none,
+/// the merge empties no attribute and deletes the rule only when it is a
+/// `filegroup` without `srcs` or an `alias` without `actual`
+/// ([`Rule::is_empty`]).
 ///
 /// An empty rule whose kind, mapped, is an `alias_kind` wrapper also takes
 /// the info of the kind it wraps, as the directive names it, by which the
@@ -4272,35 +4275,39 @@ fn apply_map_kind(
         mapped_kind_info: BTreeMap::new(),
         errors: Vec::new(),
     };
-    // The kind last mapped to each mapped kind.
+    // The kind last mapped to each mapped kind by a mapping aspect-gazelle's
+    // update makes too, which a mark's kind info follows.
     let mut last_from: BTreeMap<String, String> = BTreeMap::new();
-    let mut map_info = |out: &mut KindMapping, to: &str, from: &str| {
+    let mut map_info = |out: &mut KindMapping, to: &str, from: &str, for_marks: bool| {
         out.mapped_kind_info.insert(
             to.to_owned(),
             langs.kinds.get(from).cloned().unwrap_or_default(),
         );
-        last_from.insert(to.to_owned(), from.to_owned());
+        if for_marks {
+            last_from.insert(to.to_owned(), from.to_owned());
+        }
     };
     let lookup_error =
         |e: String| Coded::new(failure::MAP_KIND, format!("looking up mapped kind: {e}"));
-    let mut record = |out: &mut KindMapping, key: Option<&str>, kind: &str| -> Option<String> {
-        match lookup_keyed_map_kind(&c.kind_map, key, kind) {
-            Err(e) => {
-                out.errors.push(lookup_error(e));
-                None
+    let mut record =
+        |out: &mut KindMapping, key: Option<&str>, kind: &str, for_marks: bool| -> Option<String> {
+            match lookup_keyed_map_kind(&c.kind_map, key, kind) {
+                Err(e) => {
+                    out.errors.push(lookup_error(e));
+                    None
+                }
+                Ok(None) => None,
+                Ok(Some(repl)) => {
+                    map_info(out, &repl.kind_name, kind, for_marks);
+                    out.mapped_kinds.push(repl.clone());
+                    Some(repl.kind_name)
+                }
             }
-            Ok(None) => None,
-            Ok(Some(repl)) => {
-                map_info(out, &repl.kind_name, kind);
-                out.mapped_kinds.push(repl.clone());
-                Some(repl.kind_name)
-            }
-        }
-    };
+        };
     let existing = file.into_iter().flat_map(|f| f.rules.iter_mut());
     for r in rules_gen.iter_mut().chain(existing) {
         let key = r.private.map_kind_key.clone();
-        if let Some(name) = record(&mut out, key.as_deref(), r.kind()) {
+        if let Some(name) = record(&mut out, key.as_deref(), r.kind(), true) {
             r.set_kind(&name);
         }
         let first = r
@@ -4309,8 +4316,8 @@ fn apply_map_kind(
             .and_then(|a| a.as_ident())
             .map(str::to_owned);
         if let Some(ident) = first
-            && langs.builtins.contains_key(&ident)
-            && let Some(name) = record(&mut out, None, &ident)
+            && langs.kinds.contains_key(&ident)
+            && let Some(name) = record(&mut out, None, &ident, langs.builtins.contains_key(&ident))
         {
             r.update_arg(0, starlark_cst::Expr::ident(name));
         }
@@ -4325,7 +4332,7 @@ fn apply_map_kind(
             let mut steps = map_kind_steps(&c.kind_map, start).unwrap_or_default();
             steps.pop();
             for step in steps {
-                map_info(&mut out, &step.kind_name, r.kind());
+                map_info(&mut out, &step.kind_name, r.kind(), true);
                 out.mapped_kinds.push(step);
             }
         }
@@ -4338,7 +4345,7 @@ fn apply_map_kind(
             c.kind_map.get(r.kind()).cloned()
         };
         if let Some(repl) = repl {
-            map_info(&mut out, &repl.kind_name, r.kind());
+            map_info(&mut out, &repl.kind_name, r.kind(), true);
             out.mapped_kinds.push(repl.clone());
             r.set_kind(&repl.kind_name);
         }

@@ -1,0 +1,16 @@
+# Removes the rule named `stale`.
+
+aspect.gazelle_rule_kind("lint_test", {
+    "From": "@acme_lint//:defs.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+def declare(ctx):
+    ctx.targets.remove("stale")
+
+aspect.orion_extension(
+    id = "remover",
+    prepare = lambda _: aspect.PrepareResult(sources = []),
+    declare = declare,
+)
