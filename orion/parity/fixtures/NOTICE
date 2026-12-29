@@ -37,8 +37,8 @@ The license text of each repository is in licenses/LICENSE.<repo>.
 
 gazelle-tests/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  version:    2.0.0-beta.2
-  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  version:    2.0.0-beta.3
+  commit:     dd9762c1e9942c14e3242fca6d06e7e1fe362950
   path:       tests
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generation_test
@@ -49,8 +49,8 @@ gazelle-tests/
 
 gazelle-go/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  version:    2.0.0-beta.2
-  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  version:    2.0.0-beta.3
+  commit:     dd9762c1e9942c14e3242fca6d06e7e1fe362950
   path:       language/go/testdata
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generate_rules
@@ -59,8 +59,8 @@ gazelle-go/
 
 gazelle-proto/
   repository: https://github.com/bazel-contrib/bazel-gazelle
-  version:    2.0.0-beta.2
-  commit:     160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5
+  version:    2.0.0-beta.3
+  commit:     dd9762c1e9942c14e3242fca6d06e7e1fe362950
   path:       language/proto/testdata
   license:    Apache-2.0 (licenses/LICENSE.bazel-gazelle)
   converter:  generate_rules
@@ -69,18 +69,18 @@ gazelle-proto/
 
 rules_python/
   repository: https://github.com/bazel-contrib/rules_python
-  version:    2.5.2
-  commit:     0efa53f123715ab68cab13ad4435966f863a5cd9
+  version:    2.6.0-rc1
+  commit:     a81ebd0ac81ede5169e99b323e787f143b105ddc
   path:       gazelle/python/testdata
   license:    Apache-2.0 (licenses/LICENSE.rules_python)
   converter:  suffix_strip
-  cases:      80
+  cases:      83
   notes:      testPath in gazelle/python/python_test.go: expected exit code and output from each case's test.yaml.
-  settled:    directive_python_generate_proto: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
-  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
-  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.5.2 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.2 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto: rules_python 2.6.0-rc1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.3 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf: rules_python 2.6.0-rc1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.3 proto language in the reference loads proto_library differently.
+  settled:    directive_python_generate_proto_bzlmod_protobuf_renamed: rules_python 2.6.0-rc1 runs its suite with Gazelle 0.47's proto language; the Gazelle 2.0.0-beta.3 proto language in the reference loads proto_library differently.
   settled:    naming_convention: rules_python's test binary has no Go language; the reference binary has one, so load fixing adds a rules_go load for the hand-written go_* rules in resolve_conflict/BUILD, which -lang does not turn off.
-  settled:    remove_invalid_per_file: The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.2 removes them.
+  settled:    remove_invalid_per_file: The expected output keeps stale aliased rules, a Gazelle 0.47 limitation the fixture's comments note; Gazelle 2.0.0-beta.3 removes them.
 
 skylib-bzl/
   repository: https://github.com/bazelbuild/bazel-skylib
@@ -100,8 +100,8 @@ gazelle_cc/
   license:    Apache-2.0 (licenses/LICENSE.gazelle_cc)
   converter:  generation_test
   cases:      49
-  settled:    cc_parsing_errors_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file.
-  settled:    cc_unresolved_deps_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.2 (v2 core) reference calls it after writing every BUILD file.
+  settled:    cc_parsing_errors_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.3 (v2 core) reference calls it after writing every BUILD file.
+  settled:    cc_unresolved_deps_error: gazelle_cc 0.6.0 runs its suite on Gazelle 0.50 (v1 core), which calls AfterResolvingDeps, where gazelle_cc exits 1 for this error, before it writes; the Gazelle 2.0.0-beta.3 (v2 core) reference calls it after writing every BUILD file.
 
 aspect-gazelle-js/
   repository: https://github.com/aspect-build/aspect-gazelle
@@ -305,6 +305,6 @@ rules_buf/v2/
 
 Not imported:
 
-- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ 160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5: Go table-driven unit tests; the agent loop converts them to fixtures.
+- https://github.com/bazel-contrib/bazel-gazelle language/go (table-driven *_test.go) @ dd9762c1e9942c14e3242fca6d06e7e1fe362950: Go table-driven unit tests; the agent loop converts them to fixtures.
 - https://github.com/aspect-build/aspect-gazelle language/orion/tests/bzl @ 310e3c8456fed827fb99b7e4b10e969c9d0f70ca: A symlink to runner/vendored/bzl/tests: the same trees and expected output, imported once as aspect-gazelle-runner/vendored-bzl.
 - https://github.com/aspect-build/aspect-gazelle language/orion/tests/external/external-repo @ 310e3c8456fed827fb99b7e4b10e969c9d0f70ca: Loads its extension from a Bazel external repository's runfiles; the BUILD output depends on a file outside the case tree.
