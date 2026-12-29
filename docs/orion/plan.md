@@ -1900,14 +1900,16 @@ language off in the directory and the directories below, until `enabled` turns i
 again. It reads `true` as `enabled` and `false` as `disabled`, and the four values in
 any case (`orion-regressions/orion_port_switch_values`). Where it is off, the language's `configure` does not run (`ctx.data` stays its
 parent's) and nor do its `fix`, `generate_rules`, `imports` and `find`: its existing
-rules stay as they are. It provides nothing to the index there, so no language finds
-its rules there: neither what it would generate and `ctx.targets.provide`, nor its
-existing rules, but those of a kind another language declared without
-`gazelle_resolution` and running there declares too, which that language indexes
-(see Kinds shared across languages), whether the run updates the directory or only
-indexes it, with
-`imports` or with `index_with_generate_rules`, as aspect-gazelle's host indexed only
-the extensions enabled in a package (`orion-regressions/orion_port_switch_index`). The last valid line of a directory wins; any other value is a
+rules stay as they are. It provides nothing to the index there: no language finds
+what it would generate or `ctx.targets.provide` there, nor the existing rules of a
+kind it is the last to declare, which it alone indexes where it runs. The exception
+is a language declared without `gazelle_resolution`: an existing rule of such a kind
+is then indexed by the last language before it that declares the kind, is also
+declared without `gazelle_resolution` and runs there (see Kinds shared across
+languages). This holds whether the run updates the directory or only indexes it,
+with `imports` or with `index_with_generate_rules`, as aspect-gazelle's host indexed
+only the extensions enabled in a package (`orion-regressions/orion_port_switch_index`).
+The last valid line of a directory wins; any other value is a
 `core/invalid-directive` error that leaves the switch as it was and, as every invalid
 directive, fails the run only under `--strict` (aspect-gazelle turned the extension
 off for any value but `enabled`, `true` and `Enabled` included). A line that continues the name
