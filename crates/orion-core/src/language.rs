@@ -16,8 +16,8 @@
 //! each language loads the kind from its own `loaded_from`. Declarations
 //! that conflict fail the run.
 //!
-//! A language that declares no directive of its own name, and whose name is
-//! none of the core's or the walk's directives, has a switch: the core reads
+//! A language whose name is no directive of a language of the run, of the
+//! core or of the walk has a switch: the core reads
 //! `# aspect:<name> enabled|disabled` for it ([`Languages::switch_lines`],
 //! [`crate::config::language_switch`]).
 
@@ -61,9 +61,9 @@ pub struct Languages {
     /// The languages' names, in run order.
     pub names: Arc<Vec<String>>,
     /// For each language, whether the core reads its on/off directive
-    /// ([`crate::config::LANGUAGE_SWITCH_VALUES`]): unless it declares a
-    /// directive of its own name, which is then its own, or the core or the
-    /// walk reads one.
+    /// ([`crate::config::LANGUAGE_SWITCH_VALUES`]): unless a language of the
+    /// run declares a directive of its name, which is then that language's,
+    /// or the core or the walk reads one.
     pub switches: Vec<bool>,
     /// How each language resolves, by name.
     pub resolution: Arc<BTreeMap<String, Resolution>>,
@@ -185,9 +185,14 @@ impl Languages {
             });
         }
         out.names = Arc::new(specs.iter().map(|s| s.name.clone()).collect());
+        let declared = |name: &str| {
+            specs
+                .iter()
+                .any(|o| o.directives.iter().any(|(d, _)| d == name))
+        };
         out.switches = specs
             .iter()
-            .map(|s| !s.directives.iter().any(|(d, _)| *d == s.name) && !core_directive(&s.name))
+            .map(|s| !declared(&s.name) && !core_directive(&s.name))
             .collect();
         out.resolution = Arc::new(
             specs

@@ -2987,6 +2987,38 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
     }
 }
 
+/// A directive another language declares with a language's name is that
+/// language's directive, not the language's switch: its value is no switch
+/// value, and the language keeps running.
+#[test]
+fn a_directive_another_language_declares_with_a_languages_name_is_no_switch() {
+    let src = format!(
+        "{SWITCHED}\ndef _read(ctx):\n    if ctx.config.bundles:\n        ctx.targets.add(\"seen\", \"seen\", attrs = {{\"value\": ctx.config.bundles}})\n\nreader = generate.language(\n    name = \"reader\",\n    api = 0,\n    kinds = [generate.kind(name = \"seen\", mergeable = [\"value\"])],\n    directives = {{\"bundles\": generate.directive.string()}},\n    generate_rules = _read,\n)\n"
+    );
+    let (_dir, specs) = inline_languages(&src, &["lang", "reader"]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", "# aspect:bundles disabled\n"),
+            ("a.src", ""),
+        ],
+    );
+    let out = run(
+        &specs,
+        &Options {
+            strict: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let build = read_in(&root, "BUILD.bazel");
+    assert!(build.contains("srcs = [\"a.src\"]"), "{build}");
+    assert!(build.contains("value = \"disabled\""), "{build}");
+}
+
 /// Language `lang` generates a `tool` named `lib` in each directory with a
 /// `.src` file; `GAZELLE_RESOLUTION`, replaced, declares how it resolves.
 const NAMED_LIB: &str = r#"

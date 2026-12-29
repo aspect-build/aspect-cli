@@ -1878,9 +1878,10 @@ parent's until a line of the directory sets it, and a value the type refuses is 
 | `list(args = None, repeated = False)` | the last line's value split on whitespace (with `args`, exactly that many items); with `repeated`, every line's list, the parent's first |
 | `lines(default = [])` | every line's whole value, one item per line in file order, spaces kept and `""` for a line without a value; a directory's own lines replace the list it inherits (aspect-gazelle's `[]string` property) |
 
-**The language switch.** For every language that declares no directive of its own
-name and whose name is not one of the core's or the walk's directives (`lang`,
-`exclude`, ...), the core reads `# aspect:<name> enabled|disabled`, also under
+**The language switch.** For every language whose name is not a directive a
+language of the run declares (so one that declares a directive of its own name keeps
+it), nor one of the core's or the walk's directives (`lang`, `exclude`, ...), the core
+reads `# aspect:<name> enabled|disabled`, also under
 `# gazelle:`, as aspect-gazelle read an extension's switch: `disabled` turns the
 language off in the directory and the directories below, until `enabled` turns it on
 again. It reads `true` as `enabled` and `false` as `disabled`, and the four values in
