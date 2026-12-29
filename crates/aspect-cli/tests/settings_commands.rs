@@ -534,6 +534,57 @@ fn a_number_too_large_for_a_float_is_shown_as_its_text() {
     );
 }
 
+/// A key set to `null` is in the file, so `unset` removes it and says so.
+#[test]
+fn unset_removes_a_null_value() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let user = user_file(dir.path());
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, r#"{"settings": {"console": {"tui": null}}}"#).unwrap();
+    let err = ok(
+        &run(dir.path(), "cache", &["settings", "unset", "console.tui"]),
+        "settings unset console.tui",
+    );
+    assert!(
+        err.contains("Unset console.tui in ~/.aspect/config.json."),
+        "{err}"
+    );
+    assert_eq!(read_json(&user), json!({}));
+}
+
+/// A `~/.aspect` linked to a repository's `.aspect` makes the repository's
+/// file the user's own, which the readers read as the user's: `unset --repo`
+/// says whether it removed the key from it all the same.
+#[cfg(unix)]
+#[test]
+fn unset_repo_in_a_repository_the_users_folder_links_to() {
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(work.join(".aspect")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(work.join("MODULE.aspect"), "").unwrap();
+    std::os::unix::fs::symlink(work.join(".aspect"), home.join(".aspect")).unwrap();
+    let file = work.join(".aspect/config.json");
+    std::fs::write(&file, r#"{"settings": {"console": {"tui": "auto"}}}"#).unwrap();
+    for said in ["Unset console.tui in", "console.tui is not set in"] {
+        let output = run_in(
+            &work,
+            &home,
+            &dir.path().join("cache"),
+            &["settings", "unset", "--repo", "console.tui"],
+            &[],
+        );
+        let err = ok(&output, "settings unset --repo console.tui");
+        assert!(
+            err.contains(&format!("{said} the repository's .aspect/config.json.")),
+            "{said}:\n{err}"
+        );
+    }
+    assert_eq!(read_json(&file), json!({}));
+}
+
 /// `--tips:silence=a,b` is one id, which no tip has: a warning, once
 /// however often it is given, says to repeat the flag, and nothing is
 /// silenced. A `config.json` entry like it is dropped alone, the file's

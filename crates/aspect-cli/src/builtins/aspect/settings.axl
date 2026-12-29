@@ -319,8 +319,11 @@ def _set_in_file(ctx: TaskContext, key: str, repo: bool) -> bool:
     the key's sources is that file. A source is any value a reader finds,
     ignored or not, a number too large for a float included (as its text).
     `theme` is the whole theme, so any of its fields; a `"theme"` no reader
-    takes (`5`, `{}`) is no source, so the file is read for it."""
-    which = "repo_config" if repo else "user_config"
+    takes (`5`, `{}`) is no source, so the file is read for it. A
+    repository file the readers name no path for (`repo_read_path`) is the
+    user's own, through a `~/.aspect` linked to the repository's, so its
+    sources are `user_config`."""
+    which = "repo_config" if repo and ctx.aspect.settings.repo_read_path != None else "user_config"
     keys = [key]
     if key == _THEME:
         keys = [k["name"] for k in _SETTINGS if k["name"].startswith(_THEME + ".")]
