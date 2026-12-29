@@ -194,7 +194,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
 | `attrs = {"name": n, ...}` repeating the rule's name | drop the `"name"` key |
 | an `aspect.Import` in an attribute not in `ResolveAttrs` | the same with `generate.Import`; for a registered kind it is resolved as before |
-| `ctx.targets.remove(n)` / `remove(n, kind)` | the same; the merge knows only declared kinds, as aspect-gazelle's did, so a rule of a kind no language declares stays unless it is a `filegroup` without `srcs` or an `alias` without `actual`, and a rule of a `map_kind` target is emptied only where the directory last maps a rule of a declared kind to it; declare the kind to delete its rules |
+| `ctx.targets.remove(n)` / `remove(n, kind)` | the same; the merge knows only declared kinds, as aspect-gazelle's did, so a rule of a kind no language declares stays unless it is a `filegroup` without `srcs`, an `alias` without `actual` or an `alias_kind` wrapper of a declared kind without that kind's `non_empty` attributes, and a rule of a `map_kind` target is emptied only where the directory last maps a rule of a declared kind to it; declare the kind to delete its rules |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | an attribute value `{}` | the same |
 | a source as an attribute value (`ctx.sources`, one source) | the same, from `ctx.sources.<group>`; written as its path |

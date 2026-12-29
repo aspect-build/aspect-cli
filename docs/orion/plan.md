@@ -2277,7 +2277,9 @@ expression inside parentheses) and `.keep`
     kind-change step, so the merge can empty it. An empty rule marked with
     `change_kind`, or with a key a directive maps, follows its whole `map_kind`
     chain, as an emitted one does; any other takes one step, as in Gazelle.
-    The kind may be any kind, as for `ctx.targets.add`.
+    The kind may be any kind, as for `ctx.targets.add`. An empty rule of an
+    `alias_kind` wrapper's kind decides whether the rule it empties is left empty
+    by the info of the kind the wrapper wraps, as Gazelle's merge does.
   - `ctx.targets.remove(name, kind = None)`: aspect-gazelle's removal, by the model
     of its merge, Gazelle's on a kind table that held only the kinds its languages
     declared. When the directory's BUILD file has a rule named `name`, the first one
@@ -2297,13 +2299,16 @@ expression inside parentheses) and `.keep`
     with info that sets no `non_empty` the rule stays, but for a `filegroup`
     without `srcs` or an `alias` without `actual`, which goes, as Gazelle's
     `IsEmpty` falls back to its generic kinds by the rule's kind, `map_kind`
-    applied. So a rule of a kind none declares stays unless it is such a
-    `filegroup` or `alias`; a rule of a
-    `map_kind` target is emptied only where the directory last maps a rule of a
-    declared kind to that target; and a declared kind with `non_empty = []` loses
-    every rule it removes, as aspect-gazelle's did for a kind registered without
-    `NonEmptyAttrs` (`orion-regressions/orion_port_remove_matrix` crosses
-    the kinds, attributes, `map_kind` shapes and both forms;
+    applied. Whether a rule of an `alias_kind` wrapper is left empty is decided by
+    the info of the kind it wraps, as in Gazelle's merge, so a removal by the
+    wrapper's own kind deletes a wrapper without the wrapped kind's `non_empty`
+    attributes. So a rule of a kind none declares stays unless it is such a
+    `filegroup`, `alias` or wrapper; a rule of a `map_kind` target is emptied only
+    where the directory last maps a rule of a declared kind to that target; and a
+    declared kind with `non_empty = []` loses every rule it removes, as
+    aspect-gazelle's did for a kind registered without `NonEmptyAttrs`
+    (`orion-regressions/orion_port_remove_matrix` crosses the kinds, attributes,
+    `map_kind` and `alias_kind` shapes and both forms;
     `orion-regressions/orion_port_remove_matrix_declared` declares `filegroup` and
     `alias`; `orion-regressions/orion_port_remove_core_kinds`,
     `orion-regressions/orion_port_remove_declared_core_kinds` and

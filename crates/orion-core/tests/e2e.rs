@@ -3826,6 +3826,54 @@ lang = generate.language(
     );
 }
 
+/// A rule of an `alias_kind` wrapper that an empty rule of the wrapper's
+/// own kind matches is deleted by the info of the kind it wraps, as
+/// Gazelle's merge decides emptiness by the wrapped kind: removed by its own
+/// kind, which no language declares, a wrapper of a declared kind goes
+/// without that kind's `non_empty` attributes, and so does one
+/// `ctx.targets.empty` names by the wrapper's kind.
+#[test]
+fn an_empty_rule_of_a_wrapper_kind_deletes_by_the_wrapped_kind() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("bare")
+    ctx.targets.remove("full")
+    ctx.targets.empty("my_wrap", "emptied")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let head = "load(\"//tools:wrap.bzl\", \"my_wrap\")\n\n\
+                # gazelle:alias_kind my_wrap lint_test\n\n";
+    let full = "my_wrap(\n    name = \"full\",\n    srcs = [\"a.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "lib/BUILD.bazel",
+                &format!(
+                    "{head}my_wrap(\n    name = \"bare\",\n    tags = [\"t\"],\n)\n\n{full}\n\
+                     my_wrap(\n    name = \"emptied\",\n    tags = [\"t\"],\n)\n"
+                ),
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(read_in(&root, "lib/BUILD.bazel"), format!("{head}{full}"));
+}
+
 /// A rule `ctx.targets.remove` names and the merge keeps is indexed as an
 /// existing rule nothing touched: a rule of a kind no language declares is
 /// not, though the removing language indexes every rule `imports` asks it

@@ -4254,6 +4254,12 @@ struct KindMapping {
 /// `filegroup` or `alias` included. With none, the merge empties no
 /// attribute and deletes the rule only when it is a `filegroup` without
 /// `srcs` or an `alias` without `actual` ([`Rule::is_empty`]).
+///
+/// An empty rule whose kind, mapped, is an `alias_kind` wrapper also takes
+/// the info of the kind it wraps, as the directive names it, by which the
+/// merge decides whether the rule it empties is left empty, as Gazelle's
+/// does ([`crate::rule::Private::wrapped_kind`]): for a mark, as for its own
+/// kind, else by kind, mapped kinds included.
 fn apply_map_kind(
     c: &Config,
     langs: &Languages,
@@ -4337,9 +4343,25 @@ fn apply_map_kind(
             r.set_kind(&repl.kind_name);
         }
     }
-    for r in empty.iter_mut().filter(|r| r.private.declared_only) {
-        let kind = last_from.get(r.kind()).map_or(r.kind(), String::as_str);
-        r.private.kind = Some(langs.declared(kind).unwrap_or_default());
+    let declared_info = |kind: &str| {
+        let kind = last_from.get(kind).map_or(kind, String::as_str);
+        langs.declared(kind).unwrap_or_default()
+    };
+    for r in empty.iter_mut() {
+        if r.private.declared_only {
+            r.private.kind = Some(declared_info(r.kind()));
+        }
+        if let Some(wrapped) = c.alias_map.get(r.kind()) {
+            r.private.wrapped_kind = Some(if r.private.declared_only {
+                declared_info(wrapped)
+            } else {
+                out.mapped_kind_info
+                    .get(wrapped)
+                    .or_else(|| langs.kinds.get(wrapped))
+                    .cloned()
+                    .unwrap_or_default()
+            });
+        }
     }
     out
 }

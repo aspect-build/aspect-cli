@@ -6,7 +6,7 @@ or `ctx.targets.remove("stale", kind)` where `_BY_KIND` names a kind, and adds a
 `remover.axl` is the port. Both declare `lint_test` (`srcs` non-empty and mergeable),
 `data_test` (`srcs` and `data` non-empty, `srcs` mergeable) and `bare_test` (`srcs`
 mergeable, registered without `NonEmptyAttrs`, which the port declares as
-`non_empty = []`). Neither declares `my_rule`, `filegroup` or `alias`;
+`non_empty = []`). Neither declares `my_rule`, `my_wrap`, `filegroup` or `alias`;
 `orion_port_remove_matrix_declared` declares the last two.
 
 Both tools remove by aspect-gazelle's merge, Gazelle's on a kind table that holds
@@ -17,14 +17,17 @@ only declared kinds:
    names a declared kind (`maybe(lint_test, ...)`); one naming a kind no language
    declares, a `filegroup` included, is not mapped.
 2. It matches the file's rule of the name when that rule's kind, its whole
-   `map_kind` chain applied, is the mark's; otherwise the rule stays.
+   `map_kind` chain applied, or the kind an `alias_kind` wrapper wraps, is the mark's;
+   otherwise the rule stays.
 3. Its kind info is that of the kind the directory last mapped to the mark's kind,
    by a generated, existing or marked rule, when one was mapped there, else that of
    the mark's kind; a kind no language declares has none.
 4. `# keep` keeps the rule. Otherwise the merge clears the info's mergeable
    attributes and deletes the rule unless one of its non-empty attributes is left.
    Without info nothing is cleared, and only a `filegroup` without `srcs` or an
-   `alias` without `actual` goes, by the rule's kind once mapped.
+   `alias` without `actual` goes, by the rule's kind once mapped. Whether a rule of
+   an `alias_kind` wrapper is left empty is decided by the info of the kind it wraps,
+   found as in 3.
 
 | Directory | `stale` in the file | `map_kind` | Mark and info | `stale` after |
 | --- | --- | --- | --- | --- |
@@ -56,6 +59,8 @@ only declared kinds:
 | `custom_to_filegroup` | `my_rule`, `srcs` | `my_rule` to `filegroup` | `my_rule` to `filegroup`, none | kept as `filegroup` |
 | `custom_to_filegroup_bare` | `my_rule`, `data` | the same | `my_rule` to `filegroup`, none | deleted |
 | `custom_to_alias_bare` | `my_rule`, `tags` | `my_rule` to `alias` | `my_rule` to `alias`, none | deleted |
+| `alias_kind` | `my_wrap`, an `alias_kind` of `lint_test`, `srcs` | | `my_wrap`, none | kept |
+| `alias_kind_bare` | `my_wrap`, an `alias_kind` of `lint_test`, `tags` | | `my_wrap`, none, emptiness by `lint_test`'s | deleted |
 | `maybe_declared` | `my_lint_test`, `srcs`, beside a `maybe(lint_test, ...)` | `lint_test` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the argument mapped | deleted, the argument mapped |
 | `maybe_generic_last` | `my_lint_test`, `srcs`, beside a `lint_test`, then a `maybe(filegroup, ...)` | `lint_test` and `filegroup` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the `filegroup` argument is not mapped | deleted, the argument left |
 

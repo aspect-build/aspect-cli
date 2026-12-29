@@ -98,6 +98,11 @@ pub struct Private {
     /// `ctx.targets.remove` mark the info aspect-gazelle's merge used
     /// (`declared_only`).
     pub kind: Option<Arc<KindInfo>>,
+    /// For an empty rule whose kind is an `alias_kind` wrapper, the kind
+    /// info of the kind it wraps, which decides whether a rule of the
+    /// wrapper's kind it empties is left empty, as in Gazelle's merge
+    /// ([`crate::merger::merge_file`]).
+    pub wrapped_kind: Option<Arc<KindInfo>>,
     /// Where to insert the rule when it matches no existing rule.
     pub insert_at: Option<usize>,
     /// Whether an existing rule of the same name and another kind takes this

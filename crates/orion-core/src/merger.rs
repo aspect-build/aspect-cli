@@ -74,6 +74,12 @@ pub struct MergeArgs<'a> {
 /// Merges generated rules into `file`, as Gazelle's `MergeFile`. Messages go
 /// to `log`.
 ///
+/// The rule an empty rule merges into goes when it is left empty by the
+/// empty rule's kind info, or, when both are of an `alias_kind` wrapper's
+/// kind, by that of the kind the wrapper wraps
+/// ([`crate::rule::Private::wrapped_kind`]): Gazelle's merge decides by the
+/// kind the rule it empties wraps, when it wraps one.
+///
 /// An empty rule leaves the private data of the rule it merges into as it
 /// was: Gazelle's merge gives that rule the empty rule's private attributes,
 /// which are none, so a rule the merge keeps carries no trace of the
@@ -104,7 +110,12 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
                 log,
             );
             file.rules[i].private = private;
-            if file.rules[i].is_empty(&info) {
+            let wrapped = empty
+                .private
+                .wrapped_kind
+                .as_deref()
+                .filter(|_| file.rules[i].kind() == empty.kind());
+            if file.rules[i].is_empty(wrapped.unwrap_or(&info)) {
                 file.rules[i].delete();
             }
         }

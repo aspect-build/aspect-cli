@@ -1335,7 +1335,9 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// `non_empty` attributes. Without info nothing is cleared. Without
     /// info, or with info that sets no `non_empty`, the rule stays, but for
     /// a `filegroup` without `srcs` or an `alias` without `actual`, which
-    /// goes, as for Gazelle's generic kinds.
+    /// goes, as for Gazelle's generic kinds. Whether a rule of an
+    /// `alias_kind` wrapper is left empty is decided by the info of the kind
+    /// it wraps, as Gazelle's merge decides it.
     fn remove<'v>(
         this: Value<'v>,
         name: &str,
