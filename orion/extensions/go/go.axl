@@ -101,7 +101,7 @@ go = generate.language(
     sources = {"go": generate.match.extensions(".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".h", ".hh", ".hpp", ".hxx", ".s", ".S", ".proto", ".pgo")},
     extract = {
         "info": generate.extract.go_file(),
-        "go_mod": generate.extract.raw(filter = "go.mod"),
+        "go_mod": generate.extract.raw(filter = "**/go.mod"),
     },
     configure = config.configure,
     fix = fix_lib.fix,

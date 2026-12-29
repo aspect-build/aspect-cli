@@ -15,6 +15,11 @@
 //! kind merges by the combination, whichever language emitted it, while
 //! each language loads the kind from its own `loaded_from`. Declarations
 //! that conflict fail the run.
+//!
+//! A language that declares no directive of its own name, and whose name is
+//! none of the core's or the walk's directives, has a switch: the core reads
+//! `# aspect:<name> enabled|disabled` for it ([`Languages::switch_lines`],
+//! [`crate::config::language_switch`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -55,6 +60,11 @@ pub struct Languages {
     pub builtins: BTreeMap<String, usize>,
     /// The languages' names, in run order.
     pub names: Arc<Vec<String>>,
+    /// For each language, whether the core reads its on/off directive
+    /// ([`crate::config::LANGUAGE_SWITCH_VALUES`]): unless it declares a
+    /// directive of its own name, which is then its own, or the core or the
+    /// walk reads one.
+    pub switches: Vec<bool>,
 }
 
 /// Gazelle's own load, which its generic kinds use.
@@ -164,7 +174,21 @@ impl Languages {
             });
         }
         out.names = Arc::new(specs.iter().map(|s| s.name.clone()).collect());
+        out.switches = specs
+            .iter()
+            .map(|s| !s.directives.iter().any(|(d, _)| *d == s.name) && !core_directive(&s.name))
+            .collect();
         Ok(out)
+    }
+
+    /// The on/off directive lines of language `lang` among `directives`, in
+    /// file order; none for a language whose switch the core does not read.
+    pub fn switch_lines<'d>(&self, lang: usize, directives: &'d [Directive]) -> Vec<&'d Directive> {
+        if !self.switches[lang] {
+            return Vec::new();
+        }
+        let name = &self.langs[lang].spec.name;
+        directives.iter().filter(|d| d.key == *name).collect()
     }
 
     /// The kind info language `lang` declares for `kind`.
@@ -223,8 +247,10 @@ impl Languages {
 
     /// Every directive a reader knows, and whether `# gazelle:` may spell
     /// it: the core's and the walk's, which Gazelle defines but for
-    /// [`crate::config::ORION_CORE_DIRECTIVES`], and the languages'. A directive several languages declare may use
-    /// `# gazelle:` when one of them allows it.
+    /// [`crate::config::ORION_CORE_DIRECTIVES`], the languages', and the
+    /// on/off directive of each language with a switch, which aspect-gazelle
+    /// defined for its extensions. A directive several languages declare may
+    /// use `# gazelle:` when one of them allows it.
     pub fn known_directives(&self) -> BTreeMap<String, bool> {
         let mut known: BTreeMap<String, bool> = crate::config::CORE_DIRECTIVES
             .iter()
@@ -241,6 +267,11 @@ impl Languages {
                 *known.entry(name.clone()).or_default() |= spec.gazelle_prefix;
             }
         }
+        for (l, switch) in self.langs.iter().zip(&self.switches) {
+            if *switch {
+                known.insert(l.spec.name.clone(), true);
+            }
+        }
         known
     }
 
@@ -251,6 +282,15 @@ impl Languages {
             *name == d.key && (d.prefix == Prefix::Aspect || spec.gazelle_prefix)
         })
     }
+}
+
+/// Whether the core or the walk reads directive `key`.
+fn core_directive(key: &str) -> bool {
+    crate::config::CORE_DIRECTIVES
+        .iter()
+        .chain(crate::config::ORION_CORE_DIRECTIVES)
+        .chain(crate::walk::WALK_DIRECTIVES)
+        .any(|d| *d == key)
 }
 
 /// An error for each directive of `f` no reader knows, and for each Orion

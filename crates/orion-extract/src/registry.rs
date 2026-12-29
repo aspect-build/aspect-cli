@@ -4,7 +4,8 @@
 //!
 //! A [`Kind`] is either a native extractor (`go_file`, `c_preprocess`,
 //! `proto_file`, `js_module`, `python_module`, `kotlin_file`, `jsonc`,
-//! `json_document`, `yaml_document`, `toml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments) or a
+//! `json_document`, `toml_document`, `pnpm_lock`, `starlark_loads`, taking no arguments,
+//! and `yaml_document`, taking `strings` or `typed`) or a
 //! query kind (`regex`, `raw`, taking the query text, and `ast`, taking a
 //! grammar and a tree-sitter query). Adding one is a [`Kind`] implementation
 //! and a line in [`Registry::builtin`]: the engine, the cache and the AXL
@@ -58,8 +59,8 @@ pub trait Kind: Send + Sync {
     fn id(&self) -> &'static str;
     /// The version of the result schema.
     fn version(&self) -> u32;
-    /// How many arguments [`Kind::compile`] takes: none for a native
-    /// extractor, the query (and, for tree-sitter, the grammar first) for a
+    /// How many arguments [`Kind::compile`] takes: none for most native
+    /// extractors, the query (and, for tree-sitter, the grammar first) for a
     /// query kind.
     fn arity(&self) -> usize;
     /// `args` compiled, or why they are invalid.
@@ -87,8 +88,9 @@ pub struct Spec {
     pub kind: String,
     /// The kind's arguments.
     pub args: Vec<String>,
-    /// A glob the file's path must match. A pattern without `/` matches the
-    /// file's base name, one with `/` its path relative to its package.
+    /// A glob the file's path relative to its package must match, so
+    /// `*.proto` matches only the package's own files and `**/*.proto` those
+    /// of its subdirectories too.
     pub filter: Option<String>,
     /// Text the content must contain for the extraction to run. A file
     /// without it gets no result; checked first because it is cheap.
@@ -115,14 +117,10 @@ impl Compiled {
     /// Whether the extraction runs on a file at `path`, relative to its
     /// package.
     pub fn applies_to(&self, path: &str) -> bool {
-        let Some(filter) = &self.spec.filter else {
-            return true;
-        };
-        if filter.contains('/') {
-            glob::matches(filter, path)
-        } else {
-            glob::matches(filter, path.rsplit('/').next().unwrap_or(path))
-        }
+        self.spec
+            .filter
+            .as_ref()
+            .is_none_or(|filter| glob::matches(filter, path))
     }
 
     /// What identifies the extraction in the cache: the kind's id and
@@ -329,14 +327,18 @@ mod tests {
     }
 
     #[test]
-    fn filters_match_base_names_or_package_paths() {
+    fn filters_match_package_paths() {
         let r = Registry::builtin();
         let mut s = spec("raw", &[]);
         s.filter = Some("*.proto".into());
         let c = r.compile(&s).unwrap();
         assert!(c.applies_to("a.proto"));
-        assert!(c.applies_to("sub/a.proto"));
+        assert!(!c.applies_to("sub/a.proto"));
         assert!(!c.applies_to("a.go"));
+        s.filter = Some("**/*.proto".into());
+        let c = r.compile(&s).unwrap();
+        assert!(c.applies_to("a.proto"));
+        assert!(c.applies_to("sub/deep/a.proto"));
         s.filter = Some("sub/*.proto".into());
         let c = r.compile(&s).unwrap();
         assert!(c.applies_to("sub/a.proto"));

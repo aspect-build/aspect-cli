@@ -1,0 +1,37 @@
+"""A `bundle` of a package's configs and one of its scripts, with the test files among them.
+
+`configs` takes the exact path `config.json` (so `sub/config.json` stays out) and every
+`.cfg` file: a source group of two matchers. `suites` lists the scripts the
+`*.test.js` filter of the `suite` extraction matched, which is a glob over the path
+relative to the package, so `sub/deep.test.js` is no suite.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.configs and not ctx.sources.scripts:
+        return
+    ctx.targets.add("bundle", "configs", attrs = {"srcs": [s.path for s in ctx.sources.configs]})
+    ctx.targets.add("bundle", "scripts", attrs = {
+        "srcs": [s.path for s in ctx.sources.scripts],
+        "suites": [s.path for s in ctx.sources.scripts if s.extracted.suite != None],
+    })
+
+bundle_paths = generate.language(
+    name = "bundle_paths",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "bundle",
+            loaded_from = "@acme//rules:bundle.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs", "suites"],
+        ),
+    ],
+    sources = {
+        "configs": [generate.match.paths("config.json"), generate.match.extensions(".cfg")],
+        "scripts": generate.match.extensions(".js"),
+    },
+    extract = {"suite": generate.extract.raw(filter = "*.test.js")},
+    generate_rules = _generate,
+)

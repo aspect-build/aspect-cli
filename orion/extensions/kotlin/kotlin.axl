@@ -244,8 +244,8 @@ kotlin = generate.language(
     },
     sources = {"kt": generate.match.extensions(".kt", ".kts")},
     extract = {
-        "info": generate.extract.kotlin_file(filter = "*.{kt,kts}"),
-        "maven": generate.extract.jsonc(filter = "*.json"),
+        "info": generate.extract.kotlin_file(filter = "**/*.{kt,kts}"),
+        "maven": generate.extract.jsonc(filter = "**/*.json"),
     },
     configure = _configure,
     generate_rules = _generate_rules,

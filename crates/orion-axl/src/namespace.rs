@@ -17,13 +17,13 @@
 use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
-use starlark::values::Value;
 use starlark::values::dict::UnpackDictEntries;
 use starlark::values::list::UnpackList;
 use starlark::values::list_or_tuple::UnpackListOrTuple;
 use starlark::values::none::NoneOr;
 use starlark::values::starlark_value_as_type::StarlarkValueAsType;
 use starlark::values::typing::StarlarkCallable;
+use starlark::values::{Value, ValueLike};
 
 use crate::data_file::DataFile;
 use crate::driver::{Dir, Run};
@@ -60,6 +60,33 @@ fn non_empty_args(what: &str, args: UnpackListOrTuple<String>) -> anyhow::Result
         anyhow::bail!("{what}: {empty:?} is empty");
     }
     Ok(args.items)
+}
+
+/// The matcher of source group `group`: one `generate.match.*` value, or a
+/// non-empty list of them, which claims the files any of them claims.
+fn source_matcher(group: &str, v: Value) -> anyhow::Result<SourceMatcher> {
+    if let Some(m) = v.downcast_ref::<SourceMatcher>() {
+        return Ok(m.clone());
+    }
+    let not_matcher = |v: Value| {
+        anyhow::anyhow!(
+            "generate.language: sources[{group:?}] must be a generate.match value or a list of them, not {}",
+            v.get_type()
+        )
+    };
+    let items = starlark::values::list::ListRef::from_value(v).ok_or_else(|| not_matcher(v))?;
+    if items.is_empty() {
+        anyhow::bail!("generate.language: sources[{group:?}] is an empty list");
+    }
+    let matchers = items
+        .iter()
+        .map(|i| {
+            i.downcast_ref::<SourceMatcher>()
+                .cloned()
+                .ok_or_else(|| not_matcher(i))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(SourceMatcher::Any(matchers))
 }
 
 #[starlark_module]
@@ -99,7 +126,7 @@ fn generate_members(builder: &mut GlobalsBuilder) {
         #[starlark(require = named, default = UnpackDictEntries::default())]
         directives: UnpackDictEntries<String, &'v DirectiveSpec>,
         #[starlark(require = named, default = UnpackDictEntries::default())]
-        sources: UnpackDictEntries<String, &'v SourceMatcher>,
+        sources: UnpackDictEntries<String, Value<'v>>,
         #[starlark(require = named, default = UnpackDictEntries::default())]
         extract: UnpackDictEntries<String, &'v ExtractSpec>,
         #[starlark(require = named, default = NoneOr::None)] configure: NoneOr<
@@ -135,8 +162,8 @@ fn generate_members(builder: &mut GlobalsBuilder) {
             sources: sources
                 .entries
                 .into_iter()
-                .map(|(k, v)| (k, v.clone()))
-                .collect(),
+                .map(|(k, v)| source_matcher(&k, v).map(|m| (k, m)))
+                .collect::<anyhow::Result<_>>()?,
             extract: extract
                 .entries
                 .into_iter()
@@ -505,12 +532,59 @@ fn directive_members(builder: &mut GlobalsBuilder) {
         ))
     }
 
-    /// A directive taking `true` or `false`.
+    /// A directive taking one value per line, each line's whole value: the
+    /// lines of the nearest directory that has any, in file order, else
+    /// `default`. A directory's own lines replace the list it inherits.
+    fn lines(
+        #[starlark(require = named, default = UnpackList::default())] default: UnpackList<String>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(spec(
+            DirectiveType::Lines {
+                default: default.items,
+            },
+            gazelle_prefix,
+        ))
+    }
+
+    /// A directive taking a boolean. By default it takes Go's
+    /// `strconv.ParseBool` spellings (`true`, `True`, `TRUE`, `t`, `T`, `1`
+    /// and their false counterparts), and any other value is an error. With
+    /// `true_values`, exactly those values are true and any other value is
+    /// false, with no error: `true_values = ["true"]` reads the directive as
+    /// aspect-gazelle read a `bool` property.
     fn bool(
         #[starlark(require = named, default = false)] default: bool,
         #[starlark(require = named, default = false)] gazelle_prefix: bool,
+        #[starlark(require = named, default = NoneOr::None)] true_values: NoneOr<
+            UnpackList<String>,
+        >,
     ) -> anyhow::Result<DirectiveSpec> {
-        Ok(spec(DirectiveType::Bool { default }, gazelle_prefix))
+        let true_values = true_values.into_option().map(strings);
+        if true_values.as_ref().is_some_and(Vec::is_empty) {
+            anyhow::bail!("generate.directive.bool: true_values is empty");
+        }
+        Ok(spec(
+            DirectiveType::Bool {
+                default,
+                true_values,
+            },
+            gazelle_prefix,
+        ))
+    }
+
+    /// A directive taking a base-10 integer that fits in 64 bits, with an
+    /// optional sign; any other value is an error.
+    fn int(
+        #[starlark(require = named, default = NoneOr::None)] default: NoneOr<i64>,
+        #[starlark(require = named, default = false)] gazelle_prefix: bool,
+    ) -> anyhow::Result<DirectiveSpec> {
+        Ok(spec(
+            DirectiveType::Int {
+                default: default.into_option(),
+            },
+            gazelle_prefix,
+        ))
     }
 }
 
@@ -555,6 +629,21 @@ fn match_members(builder: &mut GlobalsBuilder) {
             exclude: exclude.items,
         })
     }
+
+    /// Files at exactly these paths relative to the directory, such as
+    /// `"config.json"` or `"sub/config.json"`.
+    fn paths(#[starlark(args)] paths: UnpackListOrTuple<String>) -> anyhow::Result<SourceMatcher> {
+        let paths = non_empty_args("generate.match.paths", paths)?;
+        if let Some(bad) = paths
+            .iter()
+            .find(|p| p.split('/').any(|s| s.is_empty() || s == "." || s == ".."))
+        {
+            anyhow::bail!(
+                "generate.match.paths: {bad:?} must be a path relative to the directory, without empty, `.` or `..` parts"
+            );
+        }
+        Ok(SourceMatcher::Paths(paths))
+    }
 }
 
 /// An extraction of `kind` with `args`, checked against the registry so an
@@ -581,10 +670,11 @@ fn extraction(
     Ok(ExtractSpec { spec })
 }
 
-/// Each constructor takes `filter`, a glob a file must match (its base name
-/// for a pattern without `/`, else its path relative to its package), and
-/// the query kinds take `prefilter`, text a file must contain. A kind this
-/// CLI's extraction registry does not have fails when the extension loads.
+/// Each constructor takes `filter`, a glob a file's path relative to its
+/// package must match (`*.json` matches the package's own files, `**/*.json`
+/// those of its subdirectories too), and the query kinds take `prefilter`,
+/// text a file must contain. A kind this CLI's extraction registry does not
+/// have fails when the extension loads.
 #[starlark_module]
 fn extract_members(builder: &mut GlobalsBuilder) {
     /// Go's package clause, imports, build constraints, cgo directives and
@@ -636,14 +726,18 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("json_document", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A YAML file's first document, untyped, as Go's `yaml.v2` decodes it
-    /// into string fields: a struct with `value` (dicts, lists, scalars as
-    /// their text, and None for a null or for a file that does not parse)
-    /// and `error` (why it does not parse, or `""`).
+    /// A YAML file's first document: a struct with `value` (dicts, lists,
+    /// scalars, and None for a null or for a file that does not parse) and
+    /// `error` (why it does not parse, or `""`). Scalars are their text, as
+    /// Go's `yaml.v2` decodes them into string fields; with `typed = True`
+    /// they take YAML 1.2's core types as aspect-gazelle's `YamlQuery` gives
+    /// them: None, bools, ints, floats and strings.
     fn yaml_document(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
+        #[starlark(require = named, default = false)] typed: bool,
     ) -> anyhow::Result<ExtractSpec> {
-        extraction("yaml_document", Vec::new(), filter, NoneOr::None)
+        let mode = if typed { "typed" } else { "strings" };
+        extraction("yaml_document", vec![mode.to_owned()], filter, NoneOr::None)
     }
 
     /// A TOML file, untyped: a struct with `value` (tables as dicts with

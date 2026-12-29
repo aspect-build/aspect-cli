@@ -77,7 +77,10 @@ fn a_full_language_round_trips_into_its_spec() {
             (
                 "go_generate_proto".into(),
                 DirectiveSpec {
-                    ty: DirectiveType::Bool { default: true },
+                    ty: DirectiveType::Bool {
+                        default: true,
+                        true_values: None,
+                    },
                     gazelle_prefix: false
                 }
             ),
@@ -125,6 +128,58 @@ fn a_full_language_round_trips_into_its_spec() {
         ]
     );
     assert!(spec.callback(Hook::Fix).is_none());
+}
+
+#[test]
+fn source_groups_take_paths_and_lists_of_matchers() {
+    let src = language_file(
+        "",
+        r#"api = 0,
+    sources = {"cfg": [generate.match.paths("config.json", "sub/x.json"), generate.match.extensions(".cfg")]},
+    directives = {
+        "n": generate.directive.int(default = 3),
+        "l": generate.directive.lines(default = ["a b"], gazelle_prefix = True),
+        "b": generate.directive.bool(true_values = ["true"]),
+    },
+    extract = {"y": generate.extract.yaml_document(typed = True), "s": generate.extract.yaml_document()},"#,
+    );
+    let fx = Fixture::new(&[("lang.axl", &src)]);
+    let ext = fx.load("lang.axl", &["lang"]).unwrap();
+    let spec = &ext.languages[0].spec;
+    let cfg = &spec.sources[0].1;
+    assert_eq!(
+        *cfg,
+        SourceMatcher::Any(vec![
+            SourceMatcher::Paths(vec!["config.json".into(), "sub/x.json".into()]),
+            SourceMatcher::Extensions(vec![".cfg".into()]),
+        ])
+    );
+    for (path, claimed) in [
+        ("config.json", true),
+        ("sub/x.json", true),
+        ("sub/config.json", false),
+        ("x.json", false),
+        ("sub/deep/a.cfg", true),
+    ] {
+        assert_eq!(cfg.matches(path), claimed, "{path}");
+    }
+    let ty = |i: usize| spec.directives[i].1.ty.clone();
+    assert_eq!(ty(0), DirectiveType::Int { default: Some(3) });
+    assert_eq!(
+        ty(1),
+        DirectiveType::Lines {
+            default: vec!["a b".into()]
+        }
+    );
+    assert_eq!(
+        ty(2),
+        DirectiveType::Bool {
+            default: false,
+            true_values: Some(vec!["true".into()]),
+        }
+    );
+    assert_eq!(spec.extract[0].1.spec.args, ["typed"]);
+    assert_eq!(spec.extract[1].1.spec.args, ["strings"]);
 }
 
 #[test]
@@ -234,6 +289,31 @@ fn constructors_refuse_invalid_arguments() {
             "generate.match.globs: \"[\" is not a valid glob",
         ),
         (
+            "",
+            r#"api = 0, sources = {"p": generate.match.paths("a/../b")}"#,
+            "generate.match.paths: \"a/../b\" must be a path relative to the directory",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"p": generate.match.paths("/a")}"#,
+            "generate.match.paths: \"/a\" must be a path relative to the directory",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"p": []}"#,
+            "sources[\"p\"] is an empty list",
+        ),
+        (
+            "",
+            r#"api = 0, sources = {"p": [generate.match.files("a"), "b"]}"#,
+            "sources[\"p\"] must be a generate.match value or a list of them, not string",
+        ),
+        (
+            "",
+            r#"api = 0, directives = {"b": generate.directive.bool(true_values = [])}"#,
+            "generate.directive.bool: true_values is empty",
+        ),
+        (
             r#"_Q = generate.go_quote("x", unicode = "16.0.0")"#,
             "api = 0",
             "unknown Unicode version \"16.0.0\": use \"15.0.0\" or \"17.0.0\"",
@@ -338,6 +418,59 @@ fn extensions_load_files_of_their_own_module_only() {
     assert!(
         fx.load_err("noapi.axl", &["lang"])
             .contains("Variable `generate` not found")
+    );
+}
+
+#[test]
+fn bzl_files_of_the_module_load_as_axl() {
+    let fx = Fixture::new(&[
+        (
+            "a/lang.axl",
+            &language_file(
+                "load(\"./consts.bzl\", \"NAMES\")\nload(\"b/more.bzl\", \"twice\")\nN = twice(len(NAMES))",
+                "api = 0",
+            ),
+        ),
+        ("a/consts.bzl", "load(\"//b:more.bzl\", \"x\")\n"),
+        ("b/more.bzl", "def twice(n):\n    return n * 2\n"),
+    ]);
+    assert!(
+        fx.load_err("a/lang.axl", &["lang"])
+            .contains("load path \"//b:more.bzl\" is a Bazel label")
+    );
+    std::fs::write(
+        fx.root().join("a/consts.bzl"),
+        "load(\"../b/more.bzl\", \"twice\")\nNAMES = [\"a\", \"b\"] * twice(1)\n",
+    )
+    .unwrap();
+    let ext = fx.load("a/lang.axl", &["lang"]).unwrap();
+    assert!(ext.files.iter().any(|f| f.ends_with("a/consts.bzl")));
+    assert!(ext.files.iter().any(|f| f.ends_with("b/more.bzl")));
+}
+
+#[test]
+fn bzl_files_naming_bazel_globals_fail_naming_file_and_global() {
+    let fx = Fixture::new(&[
+        (
+            "lang.axl",
+            &language_file("load(\"./defs.bzl\", \"NAMES\")", "api = 0"),
+        ),
+        (
+            "defs.bzl",
+            "NAMES = [\"a\"]\n\ndef lib(name):\n    native.cc_library(name = name)\n\nInfo = provider()\n",
+        ),
+        ("other.axl", "load(\"./other.txt\", \"x\")\n"),
+    ]);
+    let err = fx.load_err("lang.axl", &["lang"]);
+    assert!(err.contains("defs.bzl:4:5: `native`"), "{err}");
+    assert!(err.contains("defs.bzl:6:8: `provider`"), "{err}");
+    assert!(
+        err.contains("evaluated as AXL, without Bazel's globals"),
+        "{err}"
+    );
+    assert!(
+        fx.load_err("other.axl", &[])
+            .contains("must name a .axl or .bzl file")
     );
 }
 

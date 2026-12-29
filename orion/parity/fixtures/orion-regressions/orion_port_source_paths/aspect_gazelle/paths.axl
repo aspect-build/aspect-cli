@@ -1,0 +1,36 @@
+# A `bundle` of the package's configs: `config.json` at the package's top level
+# (an exact path, so `sub/config.json` stays out) and every `.cfg` file, two
+# filters in one source group. A `bundle` of its `.js` files whose `suites` lists
+# the files the `*.test.js` filter of the `suite` query matched.
+
+aspect.gazelle_rule_kind("bundle", {
+    "From": "@acme//rules:bundle.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "suites"],
+})
+
+def prepare(ctx):
+    return aspect.PrepareResult(
+        sources = {
+            "configs": [aspect.SourceFiles("config.json"), aspect.SourceExtensions(".cfg")],
+            "scripts": aspect.SourceExtensions(".js"),
+        },
+        queries = {"suite": aspect.RawQuery(filter = "*.test.js")},
+    )
+
+def declare(ctx):
+    if len(ctx.sources) == 0:
+        return
+    ctx.targets.add(name = "configs", kind = "bundle", attrs = {"srcs": [s.path for s in ctx.sources.configs]})
+    ctx.targets.add(name = "scripts", kind = "bundle", attrs = {
+        "srcs": [s.path for s in ctx.sources.scripts],
+        # A file the filter left out has no `suite` result, and query_results
+        # has no lookup that does not fail on a missing name.
+        "suites": [s.path for s in ctx.sources.scripts if "suite" in str(s.query_results)],
+    })
+
+aspect.orion_extension(
+    id = "bundle_paths",
+    prepare = prepare,
+    declare = declare,
+)

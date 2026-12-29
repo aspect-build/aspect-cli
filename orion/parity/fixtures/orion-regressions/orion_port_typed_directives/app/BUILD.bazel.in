@@ -1,0 +1,2 @@
+# gazelle:bundle_tags only one
+# gazelle:bundle_strict true

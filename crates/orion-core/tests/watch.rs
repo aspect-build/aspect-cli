@@ -724,6 +724,61 @@ fn a_changed_data_file_loads_the_languages_again() {
     assert!(read().contains("\"second\""), "{}", read());
 }
 
+const CONSTANTS: &str = r#"load("@aspect//generate/api.axl", "generate")
+load("./names.bzl", "NAMES")
+
+def _generate_rules(ctx):
+    names = NAMES.get(ctx.rel)
+    if names:
+        ctx.targets.add("index", "names", attrs = {"names": names})
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "index", mergeable = ["names"])],
+    generate_rules = _generate_rules,
+)
+"#;
+
+#[test]
+fn a_changed_bzl_file_loads_the_languages_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("repo");
+    for (p, c) in [
+        ("WORKSPACE", ""),
+        ("a/BUILD.bazel", ""),
+        ("tools/lang.axl", CONSTANTS),
+        ("tools/names.bzl", r#"NAMES = {"a": ["first"]}"#),
+    ] {
+        write(&root, p, c);
+    }
+    let module = root.clone();
+    let mut watch = Watch::new(
+        Box::new(move || {
+            let extensions = orion_axl::load(&[ExtensionRef {
+                module: "repo".into(),
+                root: module.clone(),
+                file: PathBuf::from("tools/lang.axl"),
+                symbols: vec!["lang".into()],
+            }])
+            .unwrap();
+            Ok(Loaded {
+                specs: extensions.languages.into_iter().map(|l| l.spec).collect(),
+                files: extensions.files,
+            })
+        }),
+        go_options(&root),
+    );
+    let read = || std::fs::read_to_string(root.join("a/BUILD.bazel")).unwrap();
+    assert_eq!(watch.cycle(&[], false).output.exit_code, 0);
+    assert!(read().contains("\"first\""), "{}", read());
+
+    write(&root, "tools/names.bzl", r#"NAMES = {"a": ["second"]}"#);
+    let c = watch.cycle(&[PathBuf::from("tools/names.bzl")], false);
+    assert_eq!(c.output.exit_code, 0, "{:?}", c.output);
+    assert!(read().contains("\"second\""), "{}", read());
+}
+
 /// Waits out the margin [`Watch::rescan`] looks back by, so that what was
 /// written before is behind the next rescan's horizon.
 fn past_rescan_margin() {

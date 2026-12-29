@@ -249,6 +249,47 @@ pub struct LangConfig {
     /// What its `configure` callbacks derived, `ctx.data`: a frozen layer
     /// over the parent directory's, shared by every callback.
     pub data: orion_axl::Data,
+    /// Whether the language's on/off directive, `# aspect:<language>
+    /// disabled`, turns it off here ([`LANGUAGE_SWITCH_VALUES`]).
+    pub disabled: bool,
+}
+
+/// The values of a language's on/off directive, a directive named after
+/// the language that the core reads for every language that does not
+/// declare a directive of its own name: `enabled` runs the language in the
+/// directory and those below, `disabled` turns it off there, leaving its
+/// existing rules as they are, as aspect-gazelle's switch named after an
+/// extension did.
+pub const LANGUAGE_SWITCH_VALUES: [&str; 2] = ["enabled", "disabled"];
+
+/// Whether language `name` is on in a directory whose parent's switch says
+/// `disabled`, given the directory's own lines of its on/off directive
+/// ([`LANGUAGE_SWITCH_VALUES`]): the last valid line wins. Each other value
+/// is an error, and so is a line that continues the language's name with a
+/// character a directive key cannot hold, such as `# aspect:<name>.opt x`:
+/// aspect-gazelle read such a line as the switch, set to `.opt x`, which
+/// turned the extension off, and this reads it as that same switch but
+/// refuses the value.
+pub fn language_switch(name: &str, disabled: bool, lines: &[&Directive]) -> (bool, Vec<String>) {
+    let mut disabled = disabled;
+    let mut errs = Vec::new();
+    for d in lines {
+        match d.value.as_str() {
+            "enabled" => disabled = false,
+            "disabled" => disabled = true,
+            v if v.starts_with(|c: char| !c.is_whitespace() && !c.is_alphanumeric() && c != '_') => {
+                errs.push(format!(
+                    "{prefix}{name}{v}: a directive key ends before the first character that is not a letter, digit or underscore, so this line sets the on/off directive of language {name} to {v:?}, which aspect-gazelle read as `disabled`; write `# aspect:{name} disabled`, or name a directive the language declares",
+                    prefix = d.prefix.as_str(),
+                ));
+            }
+            v => errs.push(format!(
+                "{prefix}{name}: {v:?} is neither enabled nor disabled (aspect-gazelle turned the language off for any value but enabled)",
+                prefix = d.prefix.as_str(),
+            )),
+        }
+    }
+    (disabled, errs)
 }
 
 /// `resolve` and `resolve_regexp` overrides in effect in a directory.
@@ -355,9 +396,17 @@ impl Config {
         self.apparent_names.get(module).cloned().unwrap_or_default()
     }
 
-    /// Whether language `name` runs in this directory.
+    /// Whether the `lang` directive (or `--lang`) lets language `name` run in
+    /// this directory.
     pub fn lang_enabled(&self, name: &str) -> bool {
         self.langs.is_empty() || self.langs.iter().any(|l| l == name)
+    }
+
+    /// Whether language `name`, at `index` in run order, runs in this
+    /// directory: `lang` lets it, and its on/off directive does not turn it
+    /// off ([`LangConfig::disabled`], set once the directory is configured).
+    pub fn runs(&self, index: usize, name: &str) -> bool {
+        self.lang_enabled(name) && !self.lang.get(index).is_some_and(|l| l.disabled)
     }
 }
 
@@ -646,9 +695,11 @@ fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec
 }
 
 /// The typed values of a language's directives in a directory: the parent's,
-/// updated by this directory's lines. A string or enum takes the last line's
-/// value, a list the last line's whitespace-separated values (every line's,
-/// one list per line, when repeated), a bool `true` or `false`.
+/// updated by this directory's lines. A string, enum, bool or int takes the
+/// last line's value, a list the last line's whitespace-separated values
+/// (every line's, one list per line, when repeated), and `lines` every line's
+/// whole value, in place of the list it inherits. A value a directive's
+/// schema refuses is an error, and leaves the value as it was.
 pub fn typed_values(
     specs: &[(String, DirectiveSpec)],
     parent: &[(String, AttrValue)],
@@ -662,6 +713,7 @@ pub fn typed_values(
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| default_value(spec));
+        let mut own_lines: Option<Vec<AttrValue>> = None;
         for d in directives.iter().filter(|d| &d.key == name) {
             match &spec.ty {
                 DirectiveType::String { .. } => value = AttrValue::String(d.value.clone()),
@@ -702,11 +754,30 @@ pub fn typed_values(
                         ));
                     }
                 }
-                DirectiveType::Bool { .. } => match parse_bool(&d.value) {
+                DirectiveType::Lines { .. } => own_lines
+                    .get_or_insert_with(Vec::new)
+                    .push(AttrValue::String(d.value.clone())),
+                DirectiveType::Bool {
+                    true_values: Some(t),
+                    ..
+                } => value = AttrValue::Bool(t.contains(&d.value)),
+                DirectiveType::Bool {
+                    true_values: None, ..
+                } => match parse_bool(&d.value) {
                     Some(b) => value = AttrValue::Bool(b),
                     None => errs.push(format!("gazelle:{name}: {:?} is not a boolean", d.value)),
                 },
+                DirectiveType::Int { .. } => match d.value.parse::<i64>() {
+                    Ok(i) => value = AttrValue::Int(i),
+                    Err(_) => errs.push(format!(
+                        "gazelle:{name}: {:?} is not a base-10 integer that fits in 64 bits",
+                        d.value
+                    )),
+                },
             }
+        }
+        if let Some(lines) = own_lines {
+            value = AttrValue::List(lines);
         }
         values.push((name.clone(), value));
     }
@@ -729,7 +800,11 @@ fn default_value(spec: &DirectiveSpec) -> AttrValue {
             .as_ref()
             .map_or(AttrValue::None, |d| AttrValue::String(d.clone())),
         DirectiveType::List { .. } => AttrValue::List(Vec::new()),
-        DirectiveType::Bool { default } => AttrValue::Bool(*default),
+        DirectiveType::Lines { default } => {
+            AttrValue::List(default.iter().cloned().map(AttrValue::String).collect())
+        }
+        DirectiveType::Bool { default, .. } => AttrValue::Bool(*default),
+        DirectiveType::Int { default } => default.map_or(AttrValue::None, AttrValue::Int),
     }
 }
 
@@ -1032,7 +1107,10 @@ mod tests {
             (
                 "b".to_owned(),
                 DirectiveSpec {
-                    ty: DirectiveType::Bool { default: true },
+                    ty: DirectiveType::Bool {
+                        default: true,
+                        true_values: None,
+                    },
                     gazelle_prefix: false,
                 },
             ),
@@ -1067,6 +1145,111 @@ mod tests {
         assert_eq!(vals[3].1, AttrValue::None);
         assert_eq!(vals[4].1, AttrValue::Bool(false));
         assert_eq!(errs.len(), 2, "{errs:?}");
+    }
+
+    fn spec(ty: DirectiveType) -> DirectiveSpec {
+        DirectiveSpec {
+            ty,
+            gazelle_prefix: false,
+        }
+    }
+
+    #[test]
+    fn lines_ints_and_bools_with_true_values() {
+        let s = |v: &str| AttrValue::String(v.into());
+        let specs = vec![
+            (
+                "lines".to_owned(),
+                spec(DirectiveType::Lines {
+                    default: vec!["a b".into()],
+                }),
+            ),
+            (
+                "n".to_owned(),
+                spec(DirectiveType::Int { default: Some(3) }),
+            ),
+            ("m".to_owned(), spec(DirectiveType::Int { default: None })),
+            (
+                "go_bool".to_owned(),
+                spec(DirectiveType::Bool {
+                    default: false,
+                    true_values: None,
+                }),
+            ),
+            (
+                "old_bool".to_owned(),
+                spec(DirectiveType::Bool {
+                    default: true,
+                    true_values: Some(vec!["true".into()]),
+                }),
+            ),
+        ];
+        let (root, errs) = typed_values(&specs, &[], &[]);
+        assert!(errs.is_empty());
+        assert_eq!(root[0].1, AttrValue::List(vec![s("a b")]));
+        assert_eq!(root[1].1, AttrValue::Int(3));
+        assert_eq!(root[2].1, AttrValue::None);
+        assert_eq!(root[3].1, AttrValue::Bool(false));
+        assert_eq!(root[4].1, AttrValue::Bool(true));
+
+        let (vals, errs) = typed_values(
+            &specs,
+            &root,
+            &[
+                d("lines", "x  y"),
+                d("lines", ""),
+                d("n", "-42"),
+                d("m", "4.5"),
+                d("go_bool", "True"),
+                d("old_bool", "True"),
+            ],
+        );
+        assert_eq!(vals[0].1, AttrValue::List(vec![s("x  y"), s("")]));
+        assert_eq!(vals[1].1, AttrValue::Int(-42));
+        assert_eq!(vals[2].1, AttrValue::None);
+        assert_eq!(vals[3].1, AttrValue::Bool(true));
+        assert_eq!(vals[4].1, AttrValue::Bool(false));
+        assert_eq!(
+            errs,
+            ["gazelle:m: \"4.5\" is not a base-10 integer that fits in 64 bits"]
+        );
+
+        let (below, errs) = typed_values(&specs, &vals, &[d("go_bool", "yes")]);
+        assert_eq!(below[0].1, vals[0].1);
+        assert_eq!(below[3].1, AttrValue::Bool(true));
+        assert_eq!(errs, ["gazelle:go_bool: \"yes\" is not a boolean"]);
+    }
+
+    #[test]
+    fn language_switches_take_enabled_or_disabled_and_name_the_dotted_key() {
+        let on = d("lang", "enabled");
+        let off = d("lang", "disabled");
+        assert_eq!(language_switch("lang", false, &[]), (false, vec![]));
+        assert_eq!(language_switch("lang", true, &[]), (true, vec![]));
+        assert_eq!(language_switch("lang", false, &[&off]), (true, vec![]));
+        assert_eq!(language_switch("lang", true, &[&off, &on]), (false, vec![]));
+
+        let other = d("lang", "off");
+        let (disabled, errs) = language_switch("lang", false, &[&other]);
+        assert!(!disabled);
+        assert_eq!(
+            errs,
+            [
+                "gazelle:lang: \"off\" is neither enabled nor disabled (aspect-gazelle turned the language off for any value but enabled)"
+            ]
+        );
+
+        let dotted = d("lang", ".opt false");
+        let (disabled, errs) = language_switch("lang", false, &[&dotted]);
+        assert!(!disabled);
+        assert!(
+            errs[0].starts_with("gazelle:lang.opt false: a directive key ends before"),
+            "{errs:?}"
+        );
+        assert!(
+            errs[0].contains("which aspect-gazelle read as `disabled`"),
+            "{errs:?}"
+        );
     }
 
     #[test]

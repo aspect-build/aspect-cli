@@ -402,7 +402,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
     /// for it and the directories below, as if this directory's BUILD file set
     /// it before its own directives of `lang`; `ctx.other_config` sees it at
     /// once. The value has the directive's type: a string, a list of strings,
-    /// or a bool.
+    /// a bool or an int.
     fn set_other_config<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
@@ -430,6 +430,7 @@ fn configure_context_methods(registry: &mut MethodsBuilder) {
                 AttrValue::String(_) | AttrValue::None,
                 AttrValue::String(_) | AttrValue::None
             ) | (AttrValue::Bool(_), AttrValue::Bool(_))
+                | (AttrValue::Int(_), AttrValue::Int(_))
                 | (AttrValue::List(_), AttrValue::List(_))
         );
         if !same_type {

@@ -803,6 +803,7 @@ pub fn alloc_extracted<'v>(heap: Heap<'v>, value: &orion_extract::Value) -> Valu
         V::None => Value::new_none(),
         V::Bool(b) => Value::new_bool(*b),
         V::Int(i) => heap.alloc(*i),
+        V::Float(f) => heap.alloc(f.get()),
         V::String(s) => heap.alloc(s.as_str()),
         V::List(items) => heap.alloc(
             items

@@ -1,0 +1,27 @@
+# An `owned` rule per directory with `.src` files, listing its owners from the
+# repository's own `tools/owners.bzl`.
+
+load("//tools:owners.bzl", "owners_of")
+
+aspect.gazelle_rule_kind("owned", {
+    "From": "@acme//rules:owned.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "owners"],
+})
+
+def prepare(ctx):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".src")])
+
+def declare(ctx):
+    if len(ctx.sources) == 0:
+        return
+    ctx.targets.add(name = "owned", kind = "owned", attrs = {
+        "srcs": [s.path for s in ctx.sources],
+        "owners": owners_of(ctx.rel),
+    })
+
+aspect.orion_extension(
+    id = "owned",
+    prepare = prepare,
+    declare = declare,
+)

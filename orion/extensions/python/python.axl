@@ -806,9 +806,9 @@ python = generate.language(
     directives = DIRECTIVES,
     sources = {"py": generate.match.extensions(".py")},
     extract = {
-        "module": generate.extract.python_module(filter = "*.py"),
-        "init": generate.extract.raw(filter = LIBRARY_ENTRYPOINT),
-        "manifest": generate.extract.yaml_document(filter = "*.yaml"),
+        "module": generate.extract.python_module(filter = "**/*.py"),
+        "init": generate.extract.raw(filter = "**/" + LIBRARY_ENTRYPOINT),
+        "manifest": generate.extract.yaml_document(filter = "**/*.yaml"),
     },
     configure = _configure,
     generate_rules = _generate_rules,
