@@ -440,7 +440,7 @@ struct Resolved {
 /// label in `flag_origins` names, as on `ctx.bazel.build`; a
 /// `(flag, version_condition)` pair is kept only where the rc's Bazel
 /// version, else the running Bazel's, matches it. What they hide is noted
-/// as the run's secrets ([`super::build::note_flag_secrets`], the rc files
+/// as the run's secrets ([`super::build::note_command_secrets`], the rc files
 /// of `directory`'s workspace where Bazel reads them) before Bazel is asked
 /// about them.
 fn resolve<'v>(
@@ -476,7 +476,7 @@ fn resolve<'v>(
         &env.history.secret_values(),
     );
     let mut flags = cmd;
-    super::build::note_flag_secrets(&startup_flags, &flags, rc.is_none(), directory);
+    super::build::note_command_secrets(&startup_flags, &flags, rc.is_none(), directory);
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
     Ok(Resolved {
         flags,

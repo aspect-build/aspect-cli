@@ -1413,9 +1413,8 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
 /// `info` and `run` probes, a query, `info` itself). A rendered rc's
 /// entries are among the flags; where `rc_read_by_bazel`, the rc files
 /// Bazel reads in `directory`'s workspace are read too, every section of
-/// them, a file that is missing or cannot be read or parsed adding none (a
-/// relative `--bazelrc=` is found from the CLI's own directory).
-pub(crate) fn note_flag_secrets(
+/// them, a file that is missing or cannot be read or parsed adding none.
+pub(crate) fn note_command_secrets(
     startup_flags: &[String],
     flags: &[String],
     rc_read_by_bazel: bool,
@@ -1624,8 +1623,9 @@ impl Build {
             telemetry.exporting(),
         );
         let (flags, requests) = bazel::cli_request::take(flags);
-        // The caller noted the flags as resolved ([`note_flag_secrets`]);
-        // those added since (its aspects') are noted here.
+        // The caller noted the flags as resolved ([`note_command_secrets`]);
+        // those added since (its aspects' parameters, the console's and
+        // `run`'s flags) are noted here.
         crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
             startup_flags.iter().chain(&flags).map(String::as_str),
         ));
@@ -1876,10 +1876,10 @@ impl Build {
         // (`redact_as_shown`: its command lines, options, action command
         // lines, build metadata, workspace status and make variables redacted
         // as any shown command line is), scrubbed of the run's secrets: a
-        // typed variable's value, a secret flag's, and those noted as the
-        // build started (what its flags and rc files hide that reads as a
-        // credential: a secret header's value, a URL's password, a
-        // secret-named setting's value), as the TUI shows it live and
+        // typed variable's value, a secret flag's, and what the flags and rc
+        // files of each Bazel command it ran so far, this one's included,
+        // hide that reads as a credential (a secret header's value, a URL's
+        // password, a secret-named setting's value), as the TUI shows it live and
         // reopened from this copy; every other sink gets the stream as Bazel
         // sent it. Bazel's own file is a temp file the reader moves away at
         // each attempt and removes, since nothing reads it by path once the

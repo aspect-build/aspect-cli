@@ -699,6 +699,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let bazel = this
             .downcast_ref::<Bazel>()
             .ok_or_else(|| anyhow::anyhow!("use_rc: ctx.bazel is frozen"))?;
+        // The commands that run with its startup flags alone (a health check,
+        // `shutdown`) note nothing of their own.
+        if let Some(rc) = rc.downcast_ref::<bazel::rc::Bazelrc>() {
+            crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+                rc.invocation_startup_flags().iter().map(String::as_str),
+            ));
+        }
         bazel.active_rc.replace(Some(rc));
         Ok(NoneType)
     }
@@ -942,7 +949,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             Some(&flag_origins.items),
         )?;
         let directory = directory.into_option();
-        build::note_flag_secrets(
+        build::note_command_secrets(
             &invocation.startup,
             &invocation.flags,
             invocation.rc_read_by_bazel,
@@ -1197,7 +1204,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             Some(&flag_origins.items),
         )?;
         let directory = directory.into_option();
-        build::note_flag_secrets(
+        build::note_command_secrets(
             &invocation.startup,
             &invocation.flags,
             invocation.rc_read_by_bazel,
@@ -1316,7 +1323,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             None,
         )?;
         let directory = directory.into_option();
-        build::note_flag_secrets(
+        build::note_command_secrets(
             &startup,
             &command_flags,
             rc_read_by_bazel,
@@ -1381,7 +1388,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             None => (read_startup_flags(this)?, Vec::new()),
         };
         let directory = directory.into_option();
-        build::note_flag_secrets(
+        build::note_command_secrets(
             &startup_flags,
             &command_flags,
             rc.is_none(),

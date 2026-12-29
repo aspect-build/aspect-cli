@@ -21,8 +21,11 @@
 //! values, URL credentials, settings named like a secret), and each flag the
 //! task or a feature declared secret (`args.string(secret = True)`), whose
 //! spellings are kept beside it (`secret_flags`), with the values those were
-//! given scrubbed from the rest of the command line, the error and the line
-//! the task ended on. A Bazel invocation's flags are kept redacted by the
+//! given scrubbed from the rest of the command line. The error and the line
+//! the task ended on are scrubbed of all the run's secrets as the run writes
+//! its record ([`crate::out::secrets`]: those values, its typed variables',
+//! and what its Bazel commands' flags and rc files hide), of those values
+//! where it is shown. A Bazel invocation's flags are kept redacted by the
 //! same rules, an rc entry (`--default_override=N:section=<flag>`) as its
 //! flag typed. Once a prune removes the entry's other files
 //! ([`TaskRecord::evict`]), the command line is redacted in place, so a
@@ -472,7 +475,7 @@ pub fn scrubs(value: &str) -> bool {
 }
 
 /// `values` and the run's secrets ([`crate::out::secrets`]: its secret
-/// flags' and typed variables' values, what its builds' flags and rc files
+/// flags' and typed variables' values, what its Bazel commands' flags and rc files
 /// hide), each once: what the run's own record's error and conclusion are
 /// scrubbed of as it is written, as its output files are.
 fn with_run_secrets(values: &[String]) -> Vec<String> {
