@@ -4,7 +4,7 @@ load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     d = ctx.rel
-    if d in ["generated", "existing", "alone"]:
+    if d in ["generated", "existing", "alone", "chained"]:
         ctx.targets.remove("stale")
     elif d == "by_kind":
         ctx.targets.remove("stale", "lint_test")

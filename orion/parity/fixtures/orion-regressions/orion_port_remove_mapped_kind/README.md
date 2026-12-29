@@ -12,5 +12,8 @@ elsewhere:
 - `existing`: the BUILD file also has a `lint_test`, which the merge maps, so
   `stale` goes.
 - `alone`: nothing is mapped, so `stale` stays.
+- `chained`: `map_kind` maps `lint_test` to `mid_lint_test` and that to
+  `my_lint_test`; the merge follows the chain to map the existing `lint_test`, so
+  `stale` goes.
 - `by_kind`: `remove("stale", "lint_test")` names the declared kind, which the merge
   maps, so `stale` goes, and so does its load.

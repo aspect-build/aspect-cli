@@ -3475,9 +3475,10 @@ decl = generate.language(
 }
 
 /// `ctx.targets.remove(name)` of a rule whose kind is the `map_kind` target
-/// of a declared kind deletes it where the directory's merge maps a rule of
-/// the declared kind, which gives the target the declared kind's info, and
-/// leaves it elsewhere, as Gazelle's merge did.
+/// of a declared kind, directly or at the end of a chain, deletes it where
+/// the directory's merge maps a rule of the declared kind, which gives the
+/// target the declared kind's info, and leaves it elsewhere, as Gazelle's
+/// merge did.
 #[test]
 fn remove_deletes_a_rule_of_a_mapped_kind_where_the_merge_maps_one() {
     let (_dir, specs) = inline_language(
@@ -3486,7 +3487,7 @@ load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     ctx.targets.remove("stale")
-    if ctx.rel == "generated":
+    if ctx.rel in ["generated", "chained"]:
         ctx.targets.add("lint_test", "fresh", attrs = {"srcs": ["b.txt"]})
 
 lang = generate.language(
@@ -3501,6 +3502,10 @@ lang = generate.language(
                   # gazelle:map_kind lint_test my_lint_test //tools:lint.bzl\n\n";
     let stale = "my_lint_test(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n";
     let build = format!("{header}{stale}");
+    let chained = "load(\"//tools:lint.bzl\", \"my_lint_test\")\n\n\
+                   # gazelle:map_kind lint_test mid_lint_test //tools:mid.bzl\n\
+                   # gazelle:map_kind mid_lint_test my_lint_test //tools:lint.bzl\n\n";
+    let fresh = "my_lint_test(\n    name = \"fresh\",\n    srcs = [\"b.txt\"],\n)\n";
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     write_tree(
@@ -3509,15 +3514,20 @@ lang = generate.language(
             ("WORKSPACE", ""),
             ("generated/BUILD.bazel", &build),
             ("alone/BUILD.bazel", &build),
+            ("chained/BUILD.bazel", &format!("{chained}{stale}")),
         ],
     );
     let out = run(&specs, &options(&root));
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
     assert_eq!(
         read_in(&root, "generated/BUILD.bazel"),
-        format!("{header}my_lint_test(\n    name = \"fresh\",\n    srcs = [\"b.txt\"],\n)\n")
+        format!("{header}{fresh}")
     );
     assert_eq!(read_in(&root, "alone/BUILD.bazel"), build);
+    assert_eq!(
+        read_in(&root, "chained/BUILD.bazel"),
+        format!("{chained}{fresh}")
+    );
 }
 
 /// A `None` value in a dict attribute value leaves its entry out of the

@@ -3922,12 +3922,18 @@ fn generate_langs(
         build_file_name: v.infos[0].build_file_name.clone(),
     };
     // The kinds Gazelle's merge can know: those the languages declare, and
-    // the `map_kind` target of one, known where the merge maps a rule to it.
+    // each kind the `map_kind` chain of one leads to, known where the merge
+    // maps a rule to it.
     let declared = |kind: &str| {
         langs.builtins.contains_key(kind)
-            || c.kind_map
-                .values()
-                .any(|m| m.kind_name == kind && langs.builtins.contains_key(&m.from_kind))
+            || c.kind_map.iter().any(|(key, m)| {
+                langs.builtins.contains_key(&m.from_kind)
+                    && (m.kind_name == kind
+                        || map_kind_steps(&c.kind_map, key)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|s| s.kind_name == kind))
+            })
     };
     let mut out = LangsOut::default();
     let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
