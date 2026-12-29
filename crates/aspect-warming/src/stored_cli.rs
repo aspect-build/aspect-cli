@@ -63,7 +63,8 @@ fn parse_public_key(pem: &str) -> Option<[u8; 32]> {
 pub struct StoredCli {
     /// The CLI's version as it reports it, without build metadata, such as
     /// `2026.38.1`, or `2026.38.1-pre` for a pre-release. Its release is
-    /// tagged `v<version>`.
+    /// tagged `v<version>`, except that pre-releases up to `v2026.51.7-pre`
+    /// report their version without `-pre`.
     pub version: String,
     /// The release target, as in the release asset names.
     pub target: String,

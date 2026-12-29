@@ -3,8 +3,8 @@
 //!
 //! CI jobs can write the bucket and the restore runs as root, so a stored CLI
 //! runs only when it is a newer release or pre-release built for this runner,
-//! signed by a release key, and its bytes match the signed digest. Unless it restores an
-//! archive, the restore is left to this CLI.
+//! signed by a release key, and its bytes match the signed digest. Unless it
+//! restores an archive, the restore is left to this CLI.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ async fn delegate<S: Store>(
             return Delegation::Declined;
         }
     };
-    if cli.version == this.version && cli.target == this.target {
+    if same_commit(&cli.version, &this.version) && cli.target == this.target {
         return Delegation::Declined;
     }
     let code = match run_stored(store, request, err, this, &generation, &cli).await {
@@ -170,14 +170,23 @@ async fn run_stored<S: Store>(
     run(&path).map_err(|e| format!("running it: {e}"))
 }
 
-/// Whether dotted version `a` is newer than `b`; false when either is not all
-/// numbers, as an unstamped build's `0.0.0-dev` is not. A pre-release's
-/// trailing `-pre` is ignored: `<version>-pre` and `<version>` are built from
-/// the same commit, so neither is newer than the other.
+/// `version` without a pre-release's trailing `-pre`: `<version>-pre` and
+/// `<version>` are built from the same commit.
+fn without_pre(version: &str) -> &str {
+    version.strip_suffix("-pre").unwrap_or(version)
+}
+
+/// Whether versions `a` and `b` name the same commit.
+fn same_commit(a: &str, b: &str) -> bool {
+    without_pre(a) == without_pre(b)
+}
+
+/// Whether dotted version `a` is newer than `b`, ignoring a trailing `-pre`
+/// ([`without_pre`]); false when either is not all numbers, as an unstamped
+/// build's `0.0.0-dev` is not.
 fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| {
-        v.strip_suffix("-pre")
-            .unwrap_or(v)
+        without_pre(v)
             .split('.')
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
@@ -251,7 +260,8 @@ mod tests {
     use super::*;
 
     const TARGET: &str = "x86_64-unknown-linux-musl";
-    /// The running CLI's version; the stored one is 2026.1.2.
+    /// The running CLI's version; the stored one is 2026.1.2 unless a test
+    /// says otherwise.
     const THIS: &str = "2026.1.1";
 
     /// A bucket whose current archive stores `script` as the CLI, signed by
@@ -457,6 +467,9 @@ mod tests {
         let script = "#!/bin/sh\nexit 0\n";
         let own = Setup::new(script, THIS, TARGET).await;
         assert_eq!(own.delegate().await, (Delegation::Declined, String::new()));
+        // A pre-release of the same commit is the same CLI.
+        let pre = Setup::new(script, &format!("{THIS}-pre"), TARGET).await;
+        assert_eq!(pre.delegate().await, (Delegation::Declined, String::new()));
 
         let other = Setup::new(script, "2026.1.2", "aarch64-unknown-linux-musl").await;
         let (code, err) = other.delegate().await;

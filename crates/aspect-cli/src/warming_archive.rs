@@ -251,7 +251,11 @@ async fn release_signature(cli: &StoredCli, this: &ThisCli) -> Result<(StoredCli
         }
     }
     if failures.is_empty() {
-        failures.push("no source to fetch it from".into());
+        failures.push(if pre_release {
+            "no source hosts pre-release signatures".into()
+        } else {
+            "no source to fetch it from".into()
+        });
     }
     Err(failures.join("; "))
 }
@@ -814,6 +818,15 @@ mod tests {
         assert_eq!(stored.version, "2026.1.2-pre");
         stored.verify(&[public]).unwrap();
         assert_eq!(*github_paths.lock().unwrap(), [PRE_RELEASE]);
+        assert!(cdn_paths.lock().unwrap().is_empty());
+        pre.signature_sources = vec![SignatureSource::releases_only(&cdn)];
+        let why = store_cli(&LocalStore::new(scratch.path().join("155")), "155", &pre)
+            .await
+            .unwrap_err();
+        assert!(
+            why.contains("no source hosts pre-release signatures"),
+            "{why}"
+        );
         assert!(cdn_paths.lock().unwrap().is_empty());
 
         // Without a signature that verifies, the CLI is not stored.

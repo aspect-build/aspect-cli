@@ -29,9 +29,9 @@ else
 fi
 
 # A fixed pre-release (tagged v<version>-pre) sets MONOREPO_PRERELEASE=true, so
-# its binaries report the tag's version, e.g. 2026.38.1-pre+201b9a8. The
-# environment says so rather than a tag on HEAD: a release and a pre-release
-# can tag the same commit.
+# the version is e.g. 2026.38.1-pre+201b9a8 and its binaries report the tag's
+# version, 2026.38.1-pre. The environment says so rather than a tag on HEAD: a
+# release and a pre-release can tag the same commit.
 if [[ "${MONOREPO_PRERELEASE:-}" == true ]]; then
     monorepo_version="${monorepo_version/+/-pre+}"
 fi
