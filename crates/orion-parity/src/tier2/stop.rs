@@ -35,17 +35,18 @@ const NOTHING_WRITTEN: &str = "Nothing was written";
 /// `printed`, to the stop `recorded` for its repository: with none, it must
 /// run through (exit 0), and the result is None; with one, it must stop,
 /// printing the stop's reason and that nothing was written, and the result
-/// is the stop. Fails, saying which and with what setup printed, when setup
-/// stops without a recorded stop, runs through despite one, or stops
-/// otherwise than recorded; a run that fails without saying nothing was
-/// written is no stop, and fails as such.
+/// is the stop. A run that fails without saying nothing was written is no
+/// stop: it fails as setup failing, with what setup printed, whatever is
+/// recorded. Otherwise fails, saying which and with what setup printed,
+/// when setup stops without a recorded stop, runs through despite one, or
+/// stops for another reason than recorded.
 pub fn held_to(recorded: Option<SetupStop>, code: i32, printed: &str) -> Result<Option<SetupStop>> {
+    if code != 0 && !printed.contains(NOTHING_WRITTEN) {
+        bail!("aspect setup generate failed:\n{printed}");
+    }
     let Some(stop) = recorded else {
         if code == 0 {
             return Ok(None);
-        }
-        if !printed.contains(NOTHING_WRITTEN) {
-            bail!("aspect setup generate failed:\n{printed}");
         }
         bail!(
             "aspect setup generate stopped, and invocations.json records no setup_stop for the repository; record one if the stop is by design:\n{printed}"
@@ -57,9 +58,9 @@ pub fn held_to(recorded: Option<SetupStop>, code: i32, printed: &str) -> Result<
             "invocations.json records that aspect setup generate stops ({reason:?}), but it ran through; remove the setup_stop if the stop is gone on purpose:\n{printed}"
         );
     }
-    if !printed.contains(reason) || !printed.contains(NOTHING_WRITTEN) {
+    if !printed.contains(reason) {
         bail!(
-            "aspect setup generate stopped otherwise than invocations.json records ({reason:?}, then {NOTHING_WRITTEN:?}):\n{printed}"
+            "aspect setup generate stopped otherwise than invocations.json records ({reason:?}):\n{printed}"
         );
     }
     Ok(Some(stop))
@@ -131,7 +132,10 @@ impl SetupStop {
 /// Besides the lines it adds, at most the line of the rule's last argument
 /// (of its parentheses, with none) changes: the `gazelle` argument follows
 /// that argument and its comma, ahead of any comment, on a line of its own
-/// when the rule closes on a later line; the `gazelle_binary` load goes on
+/// when the rule closes on a later line. With a `*args` or `**kwargs`
+/// argument, which no keyword argument may follow, it goes ahead of the
+/// first of those instead, on a line of its own when that starts its line,
+/// and that line changes. The `gazelle_binary` load goes on
 /// a line of its own after the rule's load, and the `gazelle_binary` after
 /// the rule. When `text` is formatted under `profile`, as setup's own edits
 /// keep it, so is the result, which then loads both symbols in one `load`
@@ -220,9 +224,22 @@ pub fn with_listed_binary(
     }
     let paren = rule.end.pos.byte as usize;
     let arg = format!("gazelle = \":{binary}\"");
-    edits.push(match rule.list.last() {
-        None => (paren, arg),
-        Some(last) => {
+    let star = rule
+        .list
+        .iter()
+        .find(|a| matches!(a, Expr::Unary(u) if u.op == "*" || u.op == "**"));
+    edits.push(match (star, rule.list.last()) {
+        (Some(star), _) => {
+            let at = star.span().0.byte as usize;
+            let lead = &text[text[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+            if lead.trim().is_empty() {
+                (at, format!("{arg},\n{lead}"))
+            } else {
+                (at, format!("{arg}, "))
+            }
+        }
+        (None, None) => (paren, arg),
+        (None, Some(last)) => {
             let after = last.span().1.byte as usize;
             let gap = &text[after..paren];
             let comma = after + gap.len() - gap.trim_start().len();
@@ -344,6 +361,38 @@ mod tests {
     }
 
     #[test]
+    fn names_the_binary_ahead_of_star_arguments() {
+        let load = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n";
+        for (rule, want) in [
+            (
+                "gazelle(name = \"gazelle\", **kwargs)\n",
+                "gazelle(name = \"gazelle\", gazelle = \":gazelle_binary\", **kwargs)\n",
+            ),
+            (
+                "gazelle(name = \"gazelle\", *args, **kwargs)\n",
+                "gazelle(name = \"gazelle\", gazelle = \":gazelle_binary\", *args, **kwargs)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\",\n    **kwargs\n)\n",
+                "gazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    **kwargs\n)\n",
+            ),
+            (
+                "\ngazelle(\n    name = \"gazelle\",\n    **kwargs\n)\n",
+                "load(\"@gazelle//:def.bzl\", \"gazelle\", \"gazelle_binary\")\n\ngazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    **kwargs\n)\n",
+            ),
+        ] {
+            let got = edited(&format!("{load}{rule}"), &["go"]).unwrap();
+            assert!(got.contains(want), "{rule}\n=>\n{got}");
+            bazel_starlark::parse_with(
+                "BUILD.bazel",
+                &got,
+                bazel_starlark::profiles::default_profile(),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
     fn refuses_what_the_advice_does_not_cover() {
         let load = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n";
         let refused = |text: &str, exts: &[&str]| edited(text, exts).unwrap_err().to_string();
@@ -381,8 +430,13 @@ mod tests {
         assert!(failed(Some(stop), 0, "").contains("but it ran through"));
         let other = "ERROR: //:gazelle is a filegroup\nERROR: Nothing was written; fix the above and run it again.\n";
         assert!(failed(Some(stop), 1, other).contains("stopped otherwise than"));
-        let written = stopped.replace(NOTHING_WRITTEN, "Wrote to MODULE.aspect");
-        assert!(failed(Some(stop), 1, &written).contains("stopped otherwise than"));
+        for printed in [
+            "thread 'main' panicked at src/main.rs:1:1\n".to_owned(),
+            stopped.replace(NOTHING_WRITTEN, "Wrote to MODULE.aspect"),
+        ] {
+            let crashed = failed(Some(stop), 101, &printed);
+            assert_eq!(crashed, format!("aspect setup generate failed:\n{printed}"));
+        }
     }
 
     #[test]
