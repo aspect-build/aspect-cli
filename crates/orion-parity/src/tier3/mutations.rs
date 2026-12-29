@@ -15,7 +15,9 @@
 //!   file, directives and all;
 //! - directives: add a `# gazelle:` directive (or for aspect-gazelle, which
 //!   reads both, an `# aspect:` one) of the core or of an enabled language,
-//!   with a plausible or an invalid value, or remove one;
+//!   with a plausible or an invalid value, or remove one; rules_python's
+//!   `python_resolve_pytest_plugins` only where Gazelle v2 is the reference,
+//!   as aspect-gazelle's prebuilt bundles a rules_python that predates it;
 //! - BUILD file edits: tier 2's blanking of generated attributes and removal of
 //!   generated rules, `# keep` on a rule, attribute or list entry, a
 //!   hand-written rule (a `filegroup`, a rule of a generated kind, a `genrule`
@@ -1147,6 +1149,11 @@ impl Gen<'_, '_, '_> {
                 "python_label_normalization",
                 "python_include_ancestor_conftest",
                 "python_generate_proto",
+                "python_generate_pyi_deps",
+                "python_generate_pyi_srcs",
+                "python_proto_naming_convention",
+                "python_label_convention",
+                "python_manifest_file_name",
             ]);
             // aspect-gazelle's prebuilt bundles a rules_python that predates
             // this directive, so there it would only find that difference.
@@ -1297,10 +1304,11 @@ impl Gen<'_, '_, '_> {
             | "python_generation_mode_per_file_include_init"
             | "python_generation_mode_per_package_require_test_entry_point"
             | "python_resolve_sibling_imports"
-            | "python_label_normalization"
             | "python_resolve_pytest_plugins"
             | "python_include_ancestor_conftest"
-            | "python_generate_proto" => choose(self.rng, &["true", "false"]),
+            | "python_generate_proto"
+            | "python_generate_pyi_deps"
+            | "python_generate_pyi_srcs" => choose(self.rng, &["true", "false"]),
             "go_grpc_compilers" => "@io_bazel_rules_go//proto:go_grpc".into(),
             "go_proto_compilers" => "@io_bazel_rules_go//proto:go_proto".into(),
             "external" => choose(self.rng, &["external", "static", "vendored"]),
@@ -1327,6 +1335,29 @@ impl Gen<'_, '_, '_> {
             "python_library_naming_convention" => "$package_name$_lib".into(),
             "python_binary_naming_convention" => "$package_name$_main".into(),
             "python_test_naming_convention" => "$package_name$_tests".into(),
+            "python_proto_naming_convention" => choose(
+                self.rng,
+                &["$proto_name$_py_pb2", "py_$proto_name$", "fuzz_py_pb2"],
+            ),
+            "python_label_convention" => choose(
+                self.rng,
+                &[
+                    "$distribution_name$",
+                    "pip_$distribution_name$",
+                    "$distribution_name$-Fuzz.Lib",
+                ],
+            ),
+            "python_label_normalization" => {
+                choose(self.rng, &["pep503", "snake_case", "none", "default"])
+            }
+            "python_manifest_file_name" => choose(
+                self.rng,
+                &[
+                    "gazelle_python.yaml",
+                    "fuzz_python.yaml",
+                    "../gazelle_python.yaml",
+                ],
+            ),
             "python_test_file_pattern" => choose(self.rng, &["*_spec.py", "test_*.py,*_test.py"]),
             "cc_group" => choose(self.rng, &["directory", "unit"]),
             "cc_group_unit_cycles" => choose(self.rng, &["merge", "warn"]),
@@ -2014,19 +2045,24 @@ mod tests {
             }
             keys
         };
-        let v2 = added("gazelle-v2");
-        for key in [
-            "python_resolve_pytest_plugins",
+        let both = [
             "python_include_ancestor_conftest",
             "python_generate_proto",
-        ] {
-            assert!(v2.contains(key), "{key}: {v2:?}");
+            "python_label_normalization",
+            "python_generate_pyi_deps",
+            "python_generate_pyi_srcs",
+            "python_proto_naming_convention",
+            "python_label_convention",
+            "python_manifest_file_name",
+        ];
+        let v2 = added("gazelle-v2");
+        for key in both.iter().chain(&["python_resolve_pytest_plugins"]) {
+            assert!(v2.contains(*key), "{key}: {v2:?}");
         }
         let aspect = added("aspect-gazelle");
-        assert!(
-            aspect.contains("python_include_ancestor_conftest"),
-            "{aspect:?}"
-        );
+        for key in both {
+            assert!(aspect.contains(key), "{key}: {aspect:?}");
+        }
         assert!(
             !aspect.contains("python_resolve_pytest_plugins"),
             "{aspect:?}"
