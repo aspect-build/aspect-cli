@@ -253,6 +253,8 @@ When `aspect generate` exits 1 without a diff, read the error:
 - ``a generate language can load only `@aspect//generate/...` and its own module's files``,
   or `names a file of another Bazel repository`: a load reaches another module; see
   Stop conditions.
+- `names no .bzl file`: a load names a `.axl` or other file by a Bazel label, which
+  names only `.bzl` files; load it by its path.
 - `is not the repository's root`: the module's `.bzl` label names a file from the
   repository root, which the module's root is not; load the file by its path.
 - ``is one of Bazel's globals``: the extension calls a `.bzl` function that calls a
