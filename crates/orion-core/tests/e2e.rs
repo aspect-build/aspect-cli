@@ -3332,6 +3332,78 @@ fn indexing_by_generating_leaves_out_the_rules_a_language_removes() {
     );
 }
 
+/// `ctx.targets.remove` leaves a `filegroup` or `alias` alone unless a
+/// language of the run declares its kind, as aspect-gazelle did, whose kind
+/// table held only the kinds its languages registered; with the kind
+/// declared, by the removing language or another, the rule goes.
+#[test]
+fn remove_leaves_rules_of_kinds_no_language_declares() {
+    const REMOVER: &str = r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("assets")
+    ctx.targets.remove("app")
+    ctx.targets.remove("assets_by_kind", "filegroup")
+    ctx.targets.remove("app_by_kind", "alias")
+
+rm = generate.language(name = "rm", api = 0, generate_rules = _generate_rules)
+
+decl = generate.language(
+    name = "decl",
+    api = 0,
+    kinds = [
+        generate.kind(name = "filegroup", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "alias", non_empty = ["actual"], mergeable = ["actual"]),
+    ],
+    generate_rules = lambda ctx: None,
+)
+"#;
+    let build = "alias(\n    name = \"app\",\n    actual = \":lib\",\n)\n\n\
+                 alias(\n    name = \"app_by_kind\",\n    actual = \":lib\",\n)\n\n\
+                 filegroup(\n    name = \"assets\",\n    srcs = [\"x.txt\"],\n)\n\n\
+                 filegroup(\n    name = \"assets_by_kind\",\n    srcs = [\"x.txt\"],\n)\n";
+    for (symbols, want) in [(&["rm"][..], build), (&["rm", "decl"][..], "")] {
+        let (_dir, specs) = inline_languages(REMOVER, symbols);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("WORKSPACE", ""), ("lib/BUILD.bazel", build)]);
+        let out = run(&specs, &options(&root));
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        assert_eq!(
+            read_in(&root, "lib/BUILD.bazel"),
+            want,
+            "languages {symbols:?}"
+        );
+    }
+}
+
+/// A `None` value in a dict attribute value leaves its entry out of the
+/// written dict, where aspect-gazelle panicked (`type not supported: <nil>`).
+#[test]
+fn none_in_a_dict_attribute_value_drops_the_entry() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    if ctx.rel == "lib":
+        ctx.targets.add("x_app", "app", attrs = {"env": {"A": "1", "B": None}})
+
+lang = generate.language(name = "lang", api = 0, generate_rules = _generate_rules)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("lib/BUILD.bazel", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "lib/BUILD.bazel"),
+        "x_app(\n    name = \"app\",\n    env = {\n        \"A\": \"1\",\n    },\n)\n"
+    );
+}
+
 fn read_in(root: &Path, p: &str) -> String {
     std::fs::read_to_string(root.join(p)).unwrap()
 }

@@ -1,0 +1,20 @@
+"""Removes the `filegroup` named `assets` and the `alias` named `app`, by name alone or by name and kind, declaring neither kind."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    d = ctx.rel
+    if d == "filegroup":
+        ctx.targets.remove("assets")
+    elif d == "filegroup_by_kind":
+        ctx.targets.remove("assets", "filegroup")
+    elif d == "alias":
+        ctx.targets.remove("app")
+    elif d == "alias_by_kind":
+        ctx.targets.remove("app", "alias")
+
+remover = generate.language(
+    name = "remover",
+    api = 0,
+    generate_rules = _generate_rules,
+)

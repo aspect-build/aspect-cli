@@ -1,0 +1,4 @@
+filegroup(
+    name = "assets",
+    srcs = ["x.txt"],
+)
