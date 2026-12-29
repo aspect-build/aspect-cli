@@ -42,6 +42,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
 test_glob = generate.language(
     name = "test_glob",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "glob_lib",

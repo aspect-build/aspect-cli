@@ -12,6 +12,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
 test_load_for_packed_rules = generate.language(
     name = "test_load_for_packed_rules",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "selects.config_setting_group",

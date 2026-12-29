@@ -772,6 +772,7 @@ _RESOLVE_ATTRS = ["deps", "pyi_deps", "pyi_srcs"]
 python = generate.language(
     name = LANG,
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = PY_BINARY,

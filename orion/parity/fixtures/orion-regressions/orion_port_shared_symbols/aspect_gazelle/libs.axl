@@ -1,0 +1,10 @@
+aspect.gazelle_rule_kind("lib", {"From": "@t//:r.bzl", "ResolveAttrs": []})
+
+def declare(ctx):
+    if ctx.rel in ["libs/foo", "libs/bar"]:
+        name = ctx.rel.split("/")[-1]
+        ctx.targets.add(name = "lib", kind = "lib", symbols = [aspect.Symbol(id = name, provider = "pkgname")])
+    if ctx.rel == "libs/alias":
+        ctx.add_symbol(id = "baz", provider_type = "pkgname", label = aspect.Import(id = "foo", provider = "pkgname"))
+
+aspect.orion_extension(id = "libs", declare = declare)

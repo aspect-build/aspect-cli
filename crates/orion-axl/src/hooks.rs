@@ -53,8 +53,10 @@
 //! `ctx.files` (the regular files of its package) and `ctx.language` (the
 //! language's `name` and its `skip` and `fallback` callbacks, or None), with
 //! the primitives of resolution as methods: `ctx.override`, `ctx.find`
-//! (optionally of another `provider` language; the core resolves the
-//! deferred providers it meets), `ctx.finders`, `ctx.is_self`
+//! (the index is one for every language: a lookup reads the rules of every
+//! language but another `gazelle_resolution` one's, or those of one
+//! `provider` language; the core resolves the deferred providers it meets),
+//! `ctx.finders`, `ctx.is_self`
 //! and `ctx.relative`. Every ctx has `ctx.apparent_name` and `ctx.report`;
 //! the `configure`, `generate_rules` and rule ctx have `ctx.extract` and
 //! `ctx.has_file`, the `configure` ctx `ctx.list_dir` and
@@ -725,7 +727,10 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
 
     /// The label, absolute, that a `resolve` or `resolve_regexp` directive in
     /// effect gives import `imp` of language `lang` from this language's
-    /// rules, or None.
+    /// rules, or None. A directive naming this language as the resolving
+    /// one matches; unless the language declares `gazelle_resolution`, so
+    /// does one naming `orion`, and after those, one naming `lang` (the
+    /// three-argument form).
     fn r#override<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] lang: &str,
@@ -740,9 +745,12 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(found))
     }
 
-    /// The indexed rules of this language, or of language `provider`, that
-    /// provide import `imp` of language `lang`, as `generate.FindResult`s with
-    /// absolute labels, in index order. A result whose `self_import` is True
+    /// The indexed rules that provide import `imp` of import language
+    /// `lang`, as `generate.FindResult`s with absolute labels, in index
+    /// order: those of every language but another language declaring
+    /// `gazelle_resolution`, which keeps its rules to itself as a Gazelle
+    /// language does, or with `provider`, those language `provider`
+    /// indexed. A result whose `self_import` is True
     /// is the rule being resolved, or one embedding it.
     ///
     /// A deferred provider (`ctx.targets.provide` with a `generate.Import`)
@@ -771,13 +779,15 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         if !matches!(unresolved, "ignore" | "critical") {
             crate::report::Severity::parse(unresolved)?;
         }
-        let host = &RuleContext::of(this).host.0;
+        let this = RuleContext::of(this);
+        let host = &this.host.0;
         let provider = provider.into_option();
         let answer = host
             .find(&FindQuery {
                 lang,
                 imp,
                 provider: provider.as_deref(),
+                from_lang: &this.lang,
                 multiple,
                 lacking: false,
             })
@@ -806,11 +816,11 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         Ok(answer.found.into_iter().map(found_result).collect())
     }
 
-    /// The generated rules of this language, or of language `provider`,
-    /// whose language declared they provide import `imp` of language `lang`
-    /// through a file (`generate.Symbol(..., file = ...)`) that the rule, as
-    /// merged, lacks in every attribute the generated rule lists it in, so
-    /// that the index leaves the import out of the rule's. They are
+    /// The generated rules, of the languages `ctx.find` reads or of language
+    /// `provider`, whose language declared they provide import `imp` of
+    /// language `lang` through a file (`generate.Symbol(..., file = ...)`)
+    /// that the rule, as merged, lacks in every attribute the generated rule
+    /// lists it in, so that the index leaves the import out of the rule's. They are
     /// `generate.FindResult`s with absolute labels, in index order, each with
     /// `lacks`, the file, relative to the rule's package, and `lacks_in`,
     /// those attributes, each a struct of `attr`, its name, `kept_by`, why
@@ -826,13 +836,15 @@ fn rule_context_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = pos)] imp: &str,
         #[starlark(require = named, default = NoneOr::None)] provider: NoneOr<String>,
     ) -> anyhow::Result<Vec<FindResult>> {
-        let host = &RuleContext::of(this).host.0;
+        let this = RuleContext::of(this);
+        let host = &this.host.0;
         let provider = provider.into_option();
         let answer = host
             .find(&FindQuery {
                 lang,
                 imp,
                 provider: provider.as_deref(),
+                from_lang: &this.lang,
                 multiple: true,
                 lacking: true,
             })

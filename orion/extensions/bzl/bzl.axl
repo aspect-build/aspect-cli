@@ -165,6 +165,7 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
 bzl = generate.language(
     name = LANG,
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = KIND,

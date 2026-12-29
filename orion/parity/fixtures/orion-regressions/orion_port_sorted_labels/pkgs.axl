@@ -1,0 +1,29 @@
+"""A `pkg` in `b`, `b2`, `c` and `app` providing its name as an `npm` import, and in `app` a `bundle` depending on a fixed label and on those imports, written as aspect-gazelle wrote them."""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.rel in ["b", "b2", "c"]:
+        ctx.targets.add("pkg", ctx.rel, provides = [generate.Symbol("npm", ctx.rel)])
+    if ctx.rel == "app":
+        ctx.targets.add("pkg", "local", provides = [generate.Symbol("npm", "local")])
+        ctx.targets.add(
+            "bundle",
+            "bundle",
+            attrs = {"inputs": ["//third:extra"] + [generate.Import("npm", i) for i in ["c", "local", "b", "b2", "b"]]},
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True, order = "sorted")
+
+pkgs = generate.language(
+    name = "pkgs",
+    api = 0,
+    kinds = [
+        generate.kind(name = "pkg", loaded_from = "@t//:r.bzl"),
+        generate.kind(name = "bundle", loaded_from = "@t//:r.bzl", resolve = ["inputs"]),
+    ],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

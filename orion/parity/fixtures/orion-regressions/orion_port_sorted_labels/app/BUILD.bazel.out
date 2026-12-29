@@ -1,0 +1,14 @@
+load("@t//:r.bzl", "bundle", "pkg")
+
+pkg(name = "local")
+
+bundle(
+    name = "bundle",
+    inputs = [
+        "//third:extra",
+        ":local",
+        "//b",
+        "//b2",
+        "//c",
+    ],
+)

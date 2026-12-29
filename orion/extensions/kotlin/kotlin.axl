@@ -222,6 +222,7 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
 kotlin = generate.language(
     name = LANG,
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = KT_JVM_LIBRARY,

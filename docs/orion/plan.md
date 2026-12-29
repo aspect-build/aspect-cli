@@ -993,12 +993,68 @@ with a test language.
 - an importable flag;
 - the providing language.
 
+**One index for every language, keyed by import type.** An import's `lang`
+(`generate.Symbol`'s and `generate.Import`'s first argument, Gazelle's
+`ImportSpec.Lang`) is a namespace of imports, not the language that indexed the
+rule: any language may provide imports of any type, and an import of type `p` finds
+the rule of every language that provides `(p, id)`. This is the model of
+aspect-gazelle's orion host, which ran every extension as one Gazelle language over
+one index and one symbol database, so one extension resolved another's symbols with
+no bridge. Gazelle's own languages instead each read only the rules they indexed
+(`FindRulesByImport(imp, lang)`), plus what other languages' `CrossResolve` answer.
+Orion keeps both models with one flag:
+
+- `ctx.find(lang, imp)` reads the records of every language, but those of another
+  language declared with `gazelle_resolution = True`;
+- such a language's records are its own: only its own lookups, or one naming it as
+  `provider`, read them. The built-in ports of Gazelle and aspect-gazelle languages
+  (Go, proto, JS, Python, Kotlin, C/C++, bzl, buf, visibility) declare it, so the
+  proto language finds `proto_library` rules and not the `go_proto_library` rules Go
+  indexes under the same `proto` imports, as in Gazelle, while every language still
+  finds what extension languages provide, as Gazelle's languages found the orion
+  host's symbols through its `CrossResolve`;
+- `ctx.find(lang, imp, provider = "x")` reads only the records language `x` indexed,
+  Gazelle's `FindRulesByImport(imp, "x")`; `ctx.finders` still asks the `find`
+  callbacks, which a Gazelle language's `CrossResolve` ports to.
+
+A deferred provider resolves its import through the records its declaring language
+reads, so an extension's provider may name another extension's import. A provider
+named by label provides an import once beside another language's rule of its label
+when lookups read both (`orion-regressions/orion_named_provider_other_language`).
+`orion-regressions/orion_port_shared_symbols` is one extension resolving another's
+symbols, one through a deferred provider, with no `find` callback.
+
 **Sources of records**, in precedence order:
 
 1. rules in this repo, from `provides` declared at generate time, as the merged rule
-   backs them (below), or a language's `imports` hook for existing rules;
+   backs them (below), or a language's `imports` hook for existing rules, or, for a
+   language declared with `index_with_generate_rules = True`, what its
+   `generate_rules` provides in a package the run does not update (below);
 2. offline index files, in an Orion format of our own;
 3. `find` hooks.
+
+**Indexing a package by running its generator.** aspect-gazelle's orion host indexed
+a package it did not update by running the extension's `declare` there and taking,
+for each existing rule of an extension's kind, the symbols of the generated rule of
+its name and kind; the symbols `add_symbol` declared on the way entered its database
+too. An extension ported to `imports` can describe an existing rule, but not what
+`ctx.targets.provide` declares, which exists only while generating. A language
+declared with `index_with_generate_rules = True` (which needs `generate_rules`) gets
+the reference's behaviour: in each package the run indexes but does not update, with
+a BUILD file, the core calls `generate_rules` of every such language enabled there,
+in run order, each seeing the rules the ones before it generated and no
+contributions from below. What they declare with `ctx.targets.provide` is indexed;
+an existing rule that a generated rule matches by name and kind (its `map_kind`
+undone) is indexed with everything the generated rule provides, as the reference
+indexed the generated declaration; the generated rules are dropped, and their
+`index_dirs` ignored. Any other existing rule is indexed through `imports` as
+before. The cost is a generation in every such package: each call runs
+`generate_rules` and whatever extractions it reads, in a run that otherwise only
+reads the package's BUILD file, so a partial run over a large repository costs about
+what a full one does for those languages. What the callbacks read is recorded, so a
+watch cycle generates such a package again only when something it read changed.
+`orion-regressions/orion_port_index_by_generating` is a run updating one package
+whose output depends on a provider named by label in a package it does not update.
 
 **The index records what a rule holds after the merge**, not what its generator
 chose for it. Gazelle indexes each rule of the merged file by calling the language's
@@ -1087,7 +1143,15 @@ itself provides the import, or None when it does not know the import and the cha
 goes on:
 
 1. `resolution.skip`: the language's `skip` callback (e.g. Go's standard library);
-2. `resolution.override`: `resolve` and `resolve_regexp` overrides (`ctx.override`);
+2. `resolution.override`: `resolve` and `resolve_regexp` overrides (`ctx.override`).
+   A directive matches when it names the import's type (its import language) and
+   the resolving language: a language declared with `gazelle_resolution = True`
+   answers to its own name only, as a Gazelle language does; any other answers to
+   its own name or `orion` first, then to the import's type, which is what the
+   three-argument form names, as aspect-gazelle's orion host tried `orion` and then
+   the import's provider (`orion-regressions/orion_port_resolve_by_import_type`).
+   Gazelle's four-argument form is `resolve <import-lang> <resolving-lang> <imp>
+   <label>`;
 3. `resolution.index`: the index (`ctx.find`), less self-imports;
 4. `resolution.offline`: offline indexes; none are read yet, so it knows nothing;
 5. `resolution.finders`: the `find` callbacks of the languages enabled in the
@@ -1111,7 +1175,12 @@ value (inside a list by every label, elsewhere by its one label, a `multiple`
 placeholder there resolving to several labels being ambiguous);
 `resolve_rule(ctx, rule, unresolved = "ignore", ambiguous = "first")` is the
 `resolve` of a language without one, and the core calls it only for rules holding
-placeholders. A language that fails its run on an import nothing or several rules
+placeholders. `resolve_value` and `resolve_rule` take `order`: `"resolved"`, the
+default, keeps a list's labels where its placeholders stand, in the order the chain
+gives them; `"sorted"` writes the list's other values first, as they are, then its
+placeholders' labels once each, labels in the rule's package (`:name`) first, then by
+repository, package and name, as aspect-gazelle's orion host wrote an extension's
+(`orion-regressions/orion_port_sorted_labels`). A language that fails its run on an import nothing or several rules
 provide, as aspect-gazelle's orion does, resolves with
 `resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical")`.
 A language that needs full control supplies `resolve`, and can still call the
@@ -1471,14 +1540,19 @@ checkpoint in the plan.
 Porting the aspect-gazelle orion fixtures surfaced friction in version 0 that should be
 fixed before the freeze, since version 1 is add-only:
 
-1. Language names must be identifiers, and `resolve` override directives match the
-   language name, so ids and providers containing `-` cannot carry over.
+1. Language names must be identifiers, so extension ids containing `-` cannot carry
+   over. Providers do: an import's type is any string, and a `resolve` directive
+   matches an extension language's import by its type or by `orion`, as
+   aspect-gazelle's did (see [Index and resolve](#index-and-resolve)).
 2. Every extension repeats the same strict resolution policy (`resolve_rule` with
    `unresolved`, `ambiguous` and `main_repo`); a language-level policy should replace it.
 3. Critical failures print a traceback through library internals, and the prefix runs
    the language name into the message.
 4. Indexing existing rules in packages the run does not update needs a hand-written
-   `imports` hook; it should have a default.
+   `imports` hook; it should have a default. Partly done:
+   `generate.language(..., index_with_generate_rules = True)` indexes such a package
+   by running `generate_rules` there, as aspect-gazelle did, at the cost of a
+   generation in each.
 5. `ctx.directives` exists only in `configure`, so "set in this directory" needs a
    `ctx.data` handoff.
 6. `ctx.has_file` takes a repository-relative path while `ctx.files` is
@@ -1498,22 +1572,14 @@ fixed before the freeze, since version 1 is add-only:
     `ctx.find` resolves the deferred providers it meets, so it keeps returning labels
     (see `ctx.find` below; `crates/orion-core/src/lookup.rs`). Decided: a deferred
     provider resolves through the core's fixed chain (a `resolve` directive in the
-    declaring directory, then the declaring language's index, deferred providers
-    again), as aspect-gazelle does, not the declaring language's own `resolve` chain;
+    declaring directory, then the index as the declaring language reads it, deferred
+    providers again), as aspect-gazelle does, not the declaring language's own `resolve` chain;
     a per-language chain can be added later without breaking the API. As in
     aspect-gazelle, an import of one rule takes the rules that provide it, else ranks
     the providers named by label and the deferred ones together, nearest first, and a
     deferred provider's import of one rule that several rules provide fails the run
     (`orion-regressions/orion_deferred_import_nearest` and
     `orion_deferred_import_ambiguous`). Where Orion differs from aspect-gazelle:
-    - The index of the declaring language is the scope: aspect-gazelle's extensions
-      all share one Gazelle language, Orion's are languages of their own, so a
-      deferred provider of one never sees another's providers, and an import cycle
-      never spans two languages. This stays: an Orion lookup reads the index of one
-      language, the caller's or the `provider` it names, and a `generate.Import` names
-      no provider language, so the declaring language's index is the one it means.
-      The migration guide stops on an extension whose deferred import another
-      extension provides.
     - The single-import fallback to another import language is the language's
       `fallback` callback, as for symbols named by label; aspect-gazelle's resolver
       falls back to any provider type itself.
@@ -1722,8 +1788,23 @@ go = generate.language(
     fallback = _fallback,       # optional: last resort before "unresolved"
     on_start = None, on_resolve = None, on_finish = None,
     generates_globs = False,    # True: generate_rules may set merged attributes to generate.Glob
+    gazelle_resolution = True,  # resolve as a Gazelle language (below)
+    index_with_generate_rules = False,  # True: index packages the run does not update with generate_rules
 )
 ```
+
+`gazelle_resolution = True` makes a language resolve as a Gazelle language does: a
+`resolve` or `resolve_regexp` directive matches its imports only when it names the
+language as the resolving one, and other languages' `ctx.find` reads its index
+records only when it names it as `provider`. The built-in ports of Gazelle and
+aspect-gazelle languages set it. Left False, the default for an extension, a
+directive also matches when it names `orion` or the import's own type (the
+three-argument form), and every language's `ctx.find` reads the language's records,
+as aspect-gazelle's orion host ran its extensions (see
+[Index and resolve](#index-and-resolve)). `index_with_generate_rules = True` indexes
+each package the run does not update by running `generate_rules` there; it needs
+`generate_rules`, and costs a generation per such package (see
+[Index and resolve](#index-and-resolve)).
 
 **Data files.** A table an extension ships, such as cc's index of the headers BCR
 modules provide, is a data file rather than a literal in AXL, so a run that never
@@ -2085,7 +2166,9 @@ expression inside parentheses) and `.keep`
   `ctx.dir(rel)` and `ctx.glob(include, exclude = [])` as `generate_rules` has them, which
   gazelle_cc's expansion of a `glob()` in `hdrs` and JS's of one in `srcs` read the
   package's subdirectories with. A generated rule that declares
-  `provides` is indexed by them, without a call.
+  `provides` is indexed by them, without a call, and so is an existing rule a
+  language declared with `index_with_generate_rules` matches by generating (see
+  [Index and resolve](#index-and-resolve)).
 
 **`resolve(ctx, rule)`**
 
@@ -2100,15 +2183,21 @@ expression inside parentheses) and `.keep`
   language can put its own steps between them (Gazelle's proto checks its known
   imports after the overrides and before the index):
   - `ctx.override(lang, imp)`: the label a `resolve` or `resolve_regexp` directive in
-    effect gives the import, or `None`;
+    effect gives import `imp` of type `lang` from this language's rules, or `None`: one
+    naming this language as the resolving one, or, unless the language declares
+    `gazelle_resolution`, one naming `orion`, then one naming `lang` (the
+    three-argument form);
   - `ctx.find(lang, imp, provider = None, multiple = True, unresolved = "ignore")`:
-    the indexed rules of this language, or of language `provider`, that provide it, as
+    the indexed rules that provide import `imp` of type `lang`: those of every
+    language but another language declaring `gazelle_resolution`, or those language
+    `provider` indexed (see [Index and resolve](#index-and-resolve)), as
     `generate.FindResult`s with `.label`, `.embeds` and `.self_import` (the rule being
     resolved, or one embedding it). JS finds `proto_library` rules with
     `provider = "proto"`. A deferred provider it meets is replaced by the rules its
     import resolves to, resolved by the core's fixed chain in the declaring
-    directory: a `resolve` directive in effect there, then the declaring language's
-    index, where deferred providers are resolved again (an `ancestor` import walks
+    directory: a `resolve` directive in effect there, as the declaring language
+    matches them, then the index as the declaring language reads it, where deferred
+    providers are resolved again (an `ancestor` import walks
     up from the declaring directory). With `multiple`, every provider counts, each
     label once. Without, the rules that provide the import win when there are any;
     otherwise the providers `ctx.targets.provide` declared, by label or deferred,
@@ -2126,8 +2215,8 @@ expression inside parentheses) and `.keep`
     whatever the importer does with several rules. The default chain's
     index step passes the import's `multiple` and the caller's `unresolved`, or
     `"ignore"` for an optional import;
-  - `ctx.find_lacking(lang, imp, provider = None)`: the generated rules of this
-    language, or of `provider`, declared to provide the import through a file
+  - `ctx.find_lacking(lang, imp, provider = None)`: the generated rules, of the
+    languages `ctx.find` reads or of `provider`, declared to provide the import through a file
     (`generate.Symbol(..., file = ...)`) that the rule, as merged, lacks in every
     attribute the generated rule lists it in (see
     [Index and resolve](#index-and-resolve)), as `generate.FindResult`s with `.lacks`,
@@ -2254,6 +2343,9 @@ file relative to the repository root. The stages are in Pipeline.
 
 - Used in attribute values. The default chain replaces it with labels as written in
   the rule's package.
+- `lang` is the import's type, a namespace of imports every language shares: a rule
+  of any language that provides `(lang, imp)` resolves it (see
+  [Index and resolve](#index-and-resolve)).
 - Self-imports are dropped.
 - `optional` leaves an import nothing provides unreported, `multiple` takes every
   rule that provides it, and `ancestor` the nearest of `imp` below the rule's

@@ -13,12 +13,6 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
             provides = [generate.Symbol("js", paths.join(ctx.rel, base + ".generated"))],
         )
 
-def _find(ctx: generate.RuleContext, lang: str, imp: generate.ImportSpec) -> list[generate.FindResult]:
-    """The codegen rules providing a `js` import, for languages that resolve through other languages' finders."""
-    if imp.lang != "js":
-        return []
-    return [generate.FindResult(f.label) for f in ctx.find("js", imp.imp, provider = "graphql_ts_codegen")]
-
 graphql_ts_codegen = generate.language(
     name = "graphql_ts_codegen",
     api = 0,
@@ -31,5 +25,4 @@ graphql_ts_codegen = generate.language(
     ],
     sources = {"graphql": generate.match.extensions(".graphql")},
     generate_rules = _generate_rules,
-    find = _find,
 )

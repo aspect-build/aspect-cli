@@ -79,6 +79,16 @@ pub struct LanguageData {
     /// its kinds merge, which makes a run over the whole repository migrate
     /// it to generator-owned globs.
     pub generates_globs: bool,
+    /// Whether the language resolves as a Gazelle language: its `resolve`
+    /// and `resolve_regexp` directives match by its name alone, and only
+    /// its own lookups, or one naming it as the provider, read the rules it
+    /// indexes. Otherwise it resolves as aspect-gazelle's orion host
+    /// resolved for its extensions.
+    pub gazelle_resolution: bool,
+    /// Whether a package the run indexes but does not update is indexed by
+    /// calling the language's `generate_rules` there and keeping what it
+    /// provides.
+    pub index_with_generate_rules: bool,
 }
 
 /// `generate.language(...)` while its module evaluates.
@@ -193,6 +203,10 @@ pub struct LanguageSpec {
     pub extract: Vec<(String, ExtractSpec)>,
     /// See [`LanguageData::generates_globs`].
     pub generates_globs: bool,
+    /// See [`LanguageData::gazelle_resolution`].
+    pub gazelle_resolution: bool,
+    /// See [`LanguageData::index_with_generate_rules`].
+    pub index_with_generate_rules: bool,
     callbacks: Vec<(Hook, Callback)>,
     /// The names of `kinds`, shared by every call's `ctx.targets`.
     kind_names: Arc<Vec<String>>,
@@ -228,6 +242,8 @@ impl LanguageSpec {
             sources,
             extract,
             generates_globs,
+            gazelle_resolution,
+            index_with_generate_rules,
         } = language.data.clone();
         Ok(LanguageSpec {
             kind_names: Arc::new(kinds.iter().map(|k| k.name.clone()).collect()),
@@ -245,6 +261,8 @@ impl LanguageSpec {
             sources,
             extract,
             generates_globs,
+            gazelle_resolution,
+            index_with_generate_rules,
             callbacks,
         })
     }

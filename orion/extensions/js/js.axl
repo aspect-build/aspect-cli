@@ -1959,6 +1959,7 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
 js = generate.language(
     name = LANG,
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = "ts_project",

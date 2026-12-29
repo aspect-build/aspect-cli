@@ -444,6 +444,7 @@ _LOAD = "@rules_buf//buf:defs.bzl"
 buf = generate.language(
     name = "buf",
     api = 0,
+    gazelle_resolution = True,
     kinds = [
         generate.kind(
             name = LINT,
