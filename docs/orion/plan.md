@@ -4122,9 +4122,11 @@ finding that shows one of the differences below.
   counts none of them as a package: it takes their files into `<dir>`'s rules,
   whose sources then lie in another package, which Bazel rejects. Orion's C/C++
   language asks the core whether the walk finds a BUILD file in the
-  subdirectory, which it answers whatever the run visits, or whether a language
-  generates a rule there (`_subdir_kind`), so a partial run groups as a full run
-  does. Repro, against the prebuilt-v0.0.30
+  subdirectory, which it answers whatever the run visits (`_subdir_kind`), so a
+  partial run groups a subdirectory with a BUILD file as a full run does. A
+  subdirectory with none is a package, as in gazelle_cc, only when the run
+  generates a rule there with the C/C++ language or one before it in the run
+  order. Repro, against the prebuilt-v0.0.30
   binary and the Gazelle 2.0.0-beta.3 binary alike: `lib/BUILD.bazel` with
   `# gazelle:cc_group subdirectory`, `# gazelle:cc_group_subdirectory_test tests`
   and a `cc_test` of `tests/lib_test.cc`, and an empty `lib/tests/BUILD.bazel`,

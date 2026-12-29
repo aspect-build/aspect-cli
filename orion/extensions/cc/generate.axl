@@ -24,6 +24,7 @@ EXISTING_DEPS_KEY = "_existing_deps"
 TEST_RUNNER_KEY = "_test_runner"
 REPO_NAME_KEY = "_repo_name"
 PROTO_HEADERS_KEY = "_proto_headers"
+PACKAGE_KEY = "cc_package"
 
 def _go_list(values: list[str]) -> str:
     return "[" + " ".join(values) + "]"
@@ -55,6 +56,13 @@ def _has_default_visibility(build_file: generate.BuildFile | None) -> bool:
             return True
     return False
 
+def _record_package(ctx: generate.GenerateRulesContext, generated: bool) -> None:
+    """Records for the parent directory's `_subdir_kind` that this one is a package, as gazelle_cc's `GenerateRules` adds it to `buildFileDirRels`, when a language before C/C++ in the run order (`ctx.other_gen`) or C/C++ itself (`generated`) generated a rule here; a skipped directory (`_should_skip_subdirectory`) has neither."""
+    if ctx.rel == "" or not (ctx.other_gen or generated):
+        return
+    parent = paths.dir(ctx.rel)
+    ctx.contribute("" if parent == "." else parent, PACKAGE_KEY, True)
+
 def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any]) -> bool:
     """`shouldSkipSubdirectory`: a subdirectory without a BUILD file whose files a parent's `subdirectory` grouping takes."""
     if ctx.rel == "" or cfg["group"] != "subdirectory" or ctx.build_file != None or ctx.other_gen:
@@ -63,12 +71,12 @@ def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str,
     return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
 
 def _subdir_kind(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
-    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all. A subdirectory is a package of its own (gazelle_cc's `buildFileDirRels`) when it has a BUILD file, also one a `.gitignore` leaves out of its files, as the walk still reads it, or when a language generates a rule in it; gazelle_cc counts only the rules of the languages up to itself there, which differs only when a later language alone generates in it."""
+    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all. A subdirectory is a package of its own (gazelle_cc's `buildFileDirRels`) when it has a BUILD file, also one a `.gitignore` leaves out of its files, as the walk still reads it, or when C/C++ or a language before it in the run order generated a rule there (`_record_package`). A rule only a later language generates there does not count, as `_should_skip_subdirectory` cannot see it either, so the subdirectory's files land in this directory's rules rather than in none."""
     if cfg["group"] != "subdirectory":
         return ""
     rel = paths.join(ctx.rel, subdir)
     d = ctx.dir(rel)
-    if (d != None and d.build_file_name != None) or ctx.generates_rules(rel):
+    if (d != None and d.build_file_name != None) or [c for c in ctx.contributions(PACKAGE_KEY) if c.rel == rel]:
         return ""
     kinds = []
     if config.matches_src(cfg, subdir):
@@ -485,6 +493,7 @@ def generate_rules(ctx: generate.GenerateRulesContext) -> None:
     info = _rules_info(ctx)
     ctx.index_dirs(_rels_to_index(cfg, infos))
     if not cfg["generate"]:
+        _record_package(ctx, False)
         return
     gen = []
     empty = []
@@ -498,6 +507,7 @@ def generate_rules(ctx: generate.GenerateRulesContext) -> None:
         ctx.targets.add(r["kind"], r["name"], attrs = r["attrs"], private = r["private"])
     for kind, name in empty:
         ctx.targets.empty(kind, name)
+    _record_package(ctx, len(gen) > 0)
 
 generation = namespace(
     CC_RULE_KINDS = CC_RULE_KINDS,
