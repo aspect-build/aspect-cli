@@ -17,8 +17,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+      # rust-toolchain.toml pins a channel with no components; orion/ci.sh
+      # runs cargo fmt --check.
       - name: Install Rust toolchain
-        run: rustup show
+        run: |
+          rustup show
+          rustup component add rustfmt
       # Before patching: a restored target/ would replace target/patch.
       - uses: Swatinem/rust-cache@v2
         with:
