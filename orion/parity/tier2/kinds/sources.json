@@ -4,24 +4,24 @@
       "go": {
         "binary_language": "go",
         "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-        "version": "2.0.0-beta.2",
-        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "version": "2.0.0-beta.3",
+        "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
         "package": "language/go",
         "pinned_by": "orion/parity/reference/versions.json: gazelle"
       },
       "proto": {
         "binary_language": "proto",
         "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-        "version": "2.0.0-beta.2",
-        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "version": "2.0.0-beta.3",
+        "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
         "package": "language/proto",
         "pinned_by": "orion/parity/reference/versions.json: gazelle"
       },
       "visibility": {
         "binary_language": "defaults",
         "repo": "https://github.com/bazel-contrib/bazel-gazelle",
-        "version": "2.0.0-beta.2",
-        "commit": "160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5",
+        "version": "2.0.0-beta.3",
+        "commit": "dd9762c1e9942c14e3242fca6d06e7e1fe362950",
         "package": "language/defaults",
         "pinned_by": "orion/parity/reference/versions.json: gazelle; gazelle_binary(version = 2) builds language/bazel/visibility as language/defaults"
       },
@@ -36,8 +36,8 @@
       "python": {
         "binary_language": "py",
         "repo": "https://github.com/bazel-contrib/rules_python",
-        "version": "2.5.2",
-        "commit": "0efa53f123715ab68cab13ad4435966f863a5cd9",
+        "version": "2.6.0-rc1",
+        "commit": "a81ebd0ac81ede5169e99b323e787f143b105ddc",
         "package": "gazelle/python",
         "pinned_by": "orion/parity/reference/versions.json: rules_python_gazelle_plugin"
       },

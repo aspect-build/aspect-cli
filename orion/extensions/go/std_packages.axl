@@ -1,4 +1,4 @@
-"""The Go standard library's packages, which need no dependency: Gazelle's `stdPackages` as the pinned reference builds it (`@bazel_gazelle//language/go:std_package_list` at gazelle 160271019d4cd87d4fe8c1709f7a7c1cbef6a0f5, from the packages of Go 1.24.12). Written by `orion/parity/reference/go_std_packages.sh`."""
+"""The Go standard library's packages, which need no dependency: Gazelle's `stdPackages` as the pinned reference builds it (`@bazel_gazelle//language/go:std_package_list` at gazelle dd9762c1e9942c14e3242fca6d06e7e1fe362950, from the packages of Go 1.24.12). Written by `orion/parity/reference/go_std_packages.sh`."""
 
 STD_PACKAGES = {
     "archive/tar": True,
