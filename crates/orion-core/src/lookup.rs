@@ -205,7 +205,10 @@ fn expand(
                 }
             }
         }
-        if deferred {
+        // The index keeps a provider named by label beside another
+        // language's rule of its label when some lookup reads one but not
+        // the other, so a lookup that reads both finds the label twice.
+        if deferred || providers.iter().any(|p| matches!(p, Provider::Named(..))) {
             answer.found = unique(answer.found);
         }
         return Ok(Expanded { answer, deferred });
@@ -847,6 +850,39 @@ mod tests {
                 .is_empty(),
             "two provides no pong"
         );
+    }
+
+    /// A language that keeps its records to itself still reads another
+    /// language's provider named by label beside its own rule of that label,
+    /// which the index keeps for the other language's lookups: the label is
+    /// found once.
+    #[test]
+    fn a_rule_and_another_languages_provider_of_its_label_are_found_once() {
+        for named_first in [false, true] {
+            let mut ix = RuleIndex::default();
+            ix.set_private(["ra".to_owned()]);
+            let rule = record(label("//a:lib"), &[("x", "t")], "ra", Origin::Rule);
+            let named = record(label("//a:lib"), &[("x", "t")], "rb", Origin::Provided);
+            let (first, second) = if named_first {
+                (named, rule)
+            } else {
+                (rule, named)
+            };
+            ix.add(first);
+            ix.add(second);
+            ix.finish(&mut Vec::new());
+            let me = label("//:me");
+            for multiple in [false, true] {
+                for scope in [Scope::For("ra"), Scope::For("rb"), Scope::Of("ra")] {
+                    let a = find(&ix, "x", "t", scope, &me, multiple).unwrap();
+                    assert_eq!(
+                        labels(&a),
+                        ["//a:lib"],
+                        "named_first: {named_first}, multiple: {multiple}, {scope:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
