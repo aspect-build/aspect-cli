@@ -51,7 +51,7 @@ impl UseKind {
 
 /// A `use_task` or `use_feature` declaration: a file of the module and the
 /// symbols of it to use.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Use {
     pub kind: UseKind,
     /// The file as the declaration names it, relative to the module's
