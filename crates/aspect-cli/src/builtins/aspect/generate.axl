@@ -169,7 +169,7 @@ def _watch(ctx: TaskContext, rescan_ms: int) -> int | TaskConclusion:
                 _report(ctx, c, last)
                 last = c
             continue
-        if not rescan_ms or not (woke or (mono - rescanned) * 1000 >= rescan_ms) or not ws.idle():
+        if not rescan_ms or not (woke or (mono - rescanned) * 1000 >= rescan_ms) or ws.pending():
             continue
         woke = False
         c = session.rescan()
