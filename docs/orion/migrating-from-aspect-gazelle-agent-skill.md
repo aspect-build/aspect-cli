@@ -213,7 +213,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` |
 | `path.join`, `path.base` | `paths.join`, `paths.base` from `@aspect//generate/paths.axl` |
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
-| `load("//dir:defs.bzl")` of a constants file | `load("dir/defs.bzl")`; it loads as AXL and must name no Bazel global |
+| `load("//dir:defs.bzl")` of a constants file | unchanged when the module's root is the repository root, else `load("dir/defs.bzl")`; it loads as AXL, and a Bazel global it calls fails where it is called |
 | `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled` |
 | packages not updated, indexed by running `declare` | `index_with_generate_rules = True` on `generate.language` (step 2) |
 | constants and imports in one list attribute, the labels sorted and once each after the constants | the same list with `generate.Import`s, and `order = "sorted"` in `resolution.resolve_rule` (step 2) |
@@ -248,8 +248,13 @@ When `aspect generate` exits 1 without a diff, read the error:
   reported the same import; check the import id and provider against the mapping.
 - ``gazelle:<directive> is a directive of `aspect generate`, which Gazelle does not define``:
   the directive is an extension's; set `gazelle_prefix = True` on its declaration.
-- ``a generate language can load only `@aspect//generate/...` and its own module's files``:
-  a load reaches another module; see Stop conditions.
+- ``a generate language can load only `@aspect//generate/...` and its own module's files``,
+  or `names a file of another Bazel repository`: a load reaches another module; see
+  Stop conditions.
+- `is not the repository's root`: the module's `.bzl` label names a file from the
+  repository root, which the module's root is not; load the file by its path.
+- ``is one of Bazel's globals``: the extension calls a `.bzl` function that calls a
+  Bazel global, such as a macro; call only functions that need none, or stop.
 - `needs generate language API`: stop.
 
 ### Stop conditions

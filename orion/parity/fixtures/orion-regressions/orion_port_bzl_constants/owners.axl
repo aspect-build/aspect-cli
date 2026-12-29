@@ -1,7 +1,7 @@
 """An `owned` rule per directory with `.src` files, listing its owners from the repository's own `tools/owners.bzl`, which loads as AXL."""
 
 load("@aspect//generate/api.axl", "generate")
-load("tools/owners.bzl", "owners_of")
+load("//tools:owners.bzl", "owners_of")
 
 def _generate(ctx: generate.GenerateRulesContext) -> None:
     if not ctx.sources.src:

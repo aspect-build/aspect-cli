@@ -13,10 +13,13 @@
 //! - `./x.axl` and `../x.axl`, against the loading file;
 //! - `x/y.axl`, against the root of the extension's own module;
 //! - `.bzl` files in those two forms, evaluated as AXL like a `.axl` file, so
-//!   a constants file the repository's Bazel code loads can be shared. A
-//!   `.bzl` file that names one of Bazel's own globals ([`BAZEL_GLOBALS`]:
-//!   `rule`, `native`, `select`, ...) anywhere fails to load, naming the file,
-//!   the place and the global ([`check_bzl`]).
+//!   a constants file the repository's Bazel code loads can be shared. In a
+//!   `.bzl` file each of Bazel's own globals AXL lacks ([`BAZEL_GLOBALS`]:
+//!   `rule`, `native`, `select`, ...) is a stand-in ([`bzl_globals`]) that
+//!   fails when it is used, naming the file, the line and the global, so a
+//!   file whose macros use `native` still loads for its constants. A `.bzl`
+//!   file may also be named by a label of the module's repository, as
+//!   Bazel code names it ([`bzl_label`]).
 //!
 //! Nothing else: the rest of `@aspect//` is task code, as are `@std//` and
 //! `@bazel//`, and a language reaches no other module's files
@@ -43,10 +46,15 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use starlark::analysis::AstModuleLint;
+use allocative::Allocative;
+use derive_more::Display;
+use starlark::any::ProvidesStaticType;
+use starlark::codemap::FileSpan;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, Module};
-use starlark::eval::{Evaluator, FileLoader};
+use starlark::eval::{Arguments, Evaluator, FileLoader};
+use starlark::starlark_simple_value;
 use starlark::syntax::{AstModule, Dialect};
+use starlark::values::{Heap, NoSerialize, StarlarkValue, Value, starlark_value};
 
 use crate::data_file::Loading;
 use crate::language::LanguageSpec;
@@ -111,6 +119,97 @@ pub fn globals() -> Globals {
                 .build()
         })
         .clone()
+}
+
+/// The globals of `.bzl` files: those of extension files ([`globals`]) and,
+/// for each of [`BAZEL_GLOBALS`] they lack, a [`BazelGlobal`] stand-in.
+/// Built once per process.
+pub fn bzl_globals() -> Globals {
+    static GLOBALS: OnceLock<Globals> = OnceLock::new();
+    GLOBALS
+        .get_or_init(|| {
+            let base = globals();
+            let defined: HashSet<String> = base.names().map(|n| n.as_str().to_owned()).collect();
+            let mut builder = axl_types::base::globals().with(crate::report::register_fail);
+            for name in BAZEL_GLOBALS.iter().filter(|n| !defined.contains(**n)) {
+                builder.set(
+                    name,
+                    BazelGlobal {
+                        name: (*name).to_owned(),
+                    },
+                );
+            }
+            builder.build()
+        })
+        .clone()
+}
+
+/// The globals a file of an extension module is evaluated with:
+/// [`bzl_globals`] for a `.bzl` file, else [`globals`].
+fn globals_for(path: &Path) -> Globals {
+    if is_bzl(path) {
+        bzl_globals()
+    } else {
+        globals()
+    }
+}
+
+fn is_bzl(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "bzl")
+}
+
+/// A Bazel global a `.bzl` file names, or an attribute of one
+/// (`native.glob`), which AXL does not have. Calling it fails, naming where
+/// the call is and the global; reading an attribute gives the stand-in of
+/// that attribute, which fails the same way when it is called. Anything
+/// else, such as passing it along, is allowed, so a `.bzl` file loads for
+/// its constants whatever its macros use.
+#[derive(Debug, Display, ProvidesStaticType, NoSerialize, Allocative)]
+#[display("{name}")]
+pub struct BazelGlobal {
+    name: String,
+}
+
+starlark_simple_value!(BazelGlobal);
+
+#[starlark_value(type = "bazel_global")]
+impl<'v> StarlarkValue<'v> for BazelGlobal {
+    fn invoke(
+        &self,
+        _me: Value<'v>,
+        _args: &Arguments<'v, '_>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        Err(starlark::Error::new_other(bazel_global_used(
+            &self.name,
+            eval.call_stack_top_location(),
+        )))
+    }
+
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        Some(heap.alloc_simple(BazelGlobal {
+            name: format!("{}.{attribute}", self.name),
+        }))
+    }
+}
+
+/// The error of a call of Bazel global `name` at `at` (file, line and
+/// column) in a `.bzl` file.
+fn bazel_global_used(name: &str, at: Option<FileSpan>) -> anyhow::Error {
+    let at = at
+        .map(|span| {
+            let begin = span.resolve_span().begin;
+            format!(
+                "{}:{}:{}: ",
+                span.filename(),
+                begin.line + 1,
+                begin.column + 1
+            )
+        })
+        .unwrap_or_default();
+    anyhow::anyhow!(
+        "{at}`{name}` is one of Bazel's globals: a .bzl file a generate language loads is evaluated as AXL, without Bazel's globals, so only what needs none of them can be used. Move what uses `{name}` to a file the language does not load."
+    )
 }
 
 /// The module `@aspect//generate/api.axl` resolves to, built once per process.
@@ -384,9 +483,11 @@ impl Loader {
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         let ast = AstModule::parse(&path.to_string_lossy(), source, &self.dialect)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        if path.extension().is_some_and(|e| e == "bzl") {
-            check_bzl(&ast, &self.globals)?;
-        }
+        let globals = if is_bzl(path) {
+            bzl_globals()
+        } else {
+            self.globals.clone()
+        };
         self.stack
             .borrow_mut()
             .push((root.to_path_buf(), path.to_path_buf()));
@@ -396,7 +497,7 @@ impl Loader {
             eval.set_loader(self);
             eval.set_print_handler(&self.prints);
             eval.extra = Some(&loading);
-            eval.eval_module(ast, &self.globals)
+            eval.eval_module(ast, &globals)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             drop(eval);
             module.freeze().map_err(|e| anyhow::anyhow!("{e:?}"))
@@ -419,8 +520,8 @@ impl Loader {
     }
 }
 
-/// The globals Bazel gives `.bzl` files that AXL does not have. A `.bzl` file
-/// a language loads may not name one.
+/// The globals Bazel gives `.bzl` files that AXL does not have. In a `.bzl`
+/// file a language loads, each is a [`BazelGlobal`] stand-in.
 pub const BAZEL_GLOBALS: &[&str] = &[
     "AnalysisTestResultInfo",
     "CcInfo",
@@ -466,40 +567,15 @@ pub const BAZEL_GLOBALS: &[&str] = &[
     "visibility",
 ];
 
-/// Fails when `ast`, a `.bzl` file, names one of [`BAZEL_GLOBALS`] that it
-/// neither defines nor loads, anywhere in the file, saying where and which.
-/// `globals` are the globals it is evaluated with.
-fn check_bzl(ast: &AstModule, globals: &Globals) -> anyhow::Result<()> {
-    let names: HashSet<String> = globals.names().map(|n| n.as_str().to_owned()).collect();
-    let uses: Vec<String> = ast
-        .lint(Some(&names))
-        .into_iter()
-        .filter(|l| {
-            l.short_name == "using-undefined" && BAZEL_GLOBALS.contains(&l.original.as_str())
-        })
-        .map(|l| {
-            let at = l.location.resolve_span().begin;
-            format!(
-                "{}:{}:{}: `{}`",
-                l.location.filename(),
-                at.line + 1,
-                at.column + 1,
-                l.original
-            )
-        })
-        .collect();
-    if uses.is_empty() {
-        return Ok(());
-    }
-    anyhow::bail!(
-        "a .bzl file a generate language loads is evaluated as AXL, without Bazel's globals, so it may hold only values and functions that need none of them; it names:\n{}\nMove what uses them to a file the language does not load.",
-        uses.join("\n")
-    )
-}
-
 /// Where `load`, a load path in file `parent` of the module rooted at `root`,
-/// leads.
+/// leads. A `.bzl` file, or any file loading a `.bzl` file, may also name
+/// it by a label of the module's repository ([`bzl_label`]).
 fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
+    if (is_bzl(parent) || load.ends_with(".bzl"))
+        && let Some(file) = bzl_label(load, root, parent)?
+    {
+        return Ok(Target::File(root.to_path_buf(), confine(root, &file)?));
+    }
     if let Some(target) = library_target(load)? {
         return Ok(target);
     }
@@ -515,6 +591,60 @@ fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
         root.to_path_buf(),
         module_file(load, root, parent)?,
     ))
+}
+
+/// The files a Bazel repository's root holds, one of which marks it.
+const REPOSITORY_MARKERS: &[&str] = &["MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel"];
+
+/// The file, relative to `root`, that `load`, a load of a `.bzl` file or a
+/// load in one, in file `parent` of the module rooted at `root`, names by a
+/// Bazel label, as Bazel loads it;
+/// `None` when `load` is no label. `//pkg:x.bzl` is `pkg/x.bzl` of the
+/// repository, which the module's root must be (it holds one of
+/// [`REPOSITORY_MARKERS`]), and `:x.bzl` is `x.bzl` of `parent`'s package,
+/// the nearest directory up to the module root with a BUILD file. A label of
+/// another repository (`@repo//...`, `@//...`) fails, as does a label whose
+/// repository or package the module does not hold, saying why.
+fn bzl_label(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Option<PathBuf>> {
+    if load.starts_with('@') && !load.starts_with(LIBRARY_PREFIX) {
+        anyhow::bail!(
+            "load path {load:?} names a file of another Bazel repository; a generate language loads only files of its own module, by a label of the module's repository (`//pkg:x.bzl`) or by path"
+        );
+    }
+    if let Some(label) = load.strip_prefix("//") {
+        let Some((pkg, name)) = label.split_once(':') else {
+            anyhow::bail!("load path {load:?} names no file; write the label as `//pkg:x.bzl`");
+        };
+        if !REPOSITORY_MARKERS.iter().any(|m| root.join(m).is_file()) {
+            anyhow::bail!(
+                "load path {load:?} is a label of the Bazel repository, but the module's root {} is not the repository's root (it holds none of {}), so the label names no file of the module; load the file by its path from the module root or from the loading file",
+                root.display(),
+                REPOSITORY_MARKERS.join(", ")
+            );
+        }
+        return Ok(Some(Path::new(pkg).join(name)));
+    }
+    if let Some(name) = load.strip_prefix(':') {
+        let mut dir = parent.parent().unwrap_or(root);
+        loop {
+            if ["BUILD.bazel", "BUILD"]
+                .iter()
+                .any(|b| dir.join(b).is_file())
+            {
+                let pkg = dir.strip_prefix(root).unwrap_or(Path::new(""));
+                return Ok(Some(pkg.join(name)));
+            }
+            match dir.parent() {
+                Some(up) if dir != root && up.starts_with(root) => dir = up,
+                _ => break,
+            }
+        }
+        anyhow::bail!(
+            "load path {load:?} is relative to the Bazel package of {}, but no directory from there up to the module root holds a BUILD or BUILD.bazel file; load the file by its path",
+            parent.display()
+        );
+    }
+    Ok(None)
 }
 
 /// Where `load` leads when it names a module (`@<module>//...`): the API
@@ -790,7 +920,7 @@ fn work(state: &(Mutex<Graph>, Condvar), dialect: &Dialect) {
             },
             (Job::Library(i), _) => crate::stdlib::module(i).is_ok(),
             (Job::Eval(path), Some((root, ast, loads))) => {
-                match evaluate(&root, &path, ast, &loads, &globals()) {
+                match evaluate(&root, &path, ast, &loads, &globals_for(&path)) {
                     Some((module, data_files)) => {
                         lock.lock().unwrap().frozen(&path, module, data_files);
                         true

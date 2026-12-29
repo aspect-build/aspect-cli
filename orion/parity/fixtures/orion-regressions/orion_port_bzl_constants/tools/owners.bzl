@@ -1,11 +1,13 @@
 """Owners of the repository's packages, shared by the Bazel macros and the BUILD generator."""
 
+load("//tools:teams.bzl", "CORE", "WEB")
+
 OWNERS = {
-    "app": ["web-team"],
-    "lib": ["core-team", "web-team"],
+    "app": [WEB],
+    "lib": [CORE, WEB],
 }
 
-DEFAULT_OWNERS = ["core-team"]
+DEFAULT_OWNERS = [CORE]
 
 def owners_of(pkg):
     return OWNERS.get(pkg, DEFAULT_OWNERS)

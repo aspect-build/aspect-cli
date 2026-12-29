@@ -431,41 +431,139 @@ fn bzl_files_of_the_module_load_as_axl() {
                 "api = 0",
             ),
         ),
-        ("a/consts.bzl", "load(\"//b:more.bzl\", \"x\")\n"),
+        (
+            "a/consts.bzl",
+            "load(\"../b/more.bzl\", \"twice\")\nNAMES = [\"a\", \"b\"] * twice(1)\n",
+        ),
         ("b/more.bzl", "def twice(n):\n    return n * 2\n"),
     ]);
-    assert!(
-        fx.load_err("a/lang.axl", &["lang"])
-            .contains("load path \"//b:more.bzl\" is a Bazel label")
-    );
-    std::fs::write(
-        fx.root().join("a/consts.bzl"),
-        "load(\"../b/more.bzl\", \"twice\")\nNAMES = [\"a\", \"b\"] * twice(1)\n",
-    )
-    .unwrap();
     let ext = fx.load("a/lang.axl", &["lang"]).unwrap();
     assert!(ext.files.iter().any(|f| f.ends_with("a/consts.bzl")));
     assert!(ext.files.iter().any(|f| f.ends_with("b/more.bzl")));
 }
 
+/// A `.bzl` file is loaded by a label of the module's repository too, as
+/// Bazel loads it: `//pkg:x.bzl` when the module's root is the repository's,
+/// `:x.bzl` from the loading file's package, from a `.axl` file or another
+/// `.bzl` file. A label of another repository, of the repository from a
+/// module that is not its root, and of a `.axl` file fail, saying why.
 #[test]
-fn bzl_files_naming_bazel_globals_fail_naming_file_and_global() {
+fn bzl_files_load_by_label_of_their_repository() {
+    let lang = language_file(
+        "load(\"./consts.bzl\", \"NAMES\")\nN = len(NAMES)",
+        "api = 0",
+    );
+    let consts = |load: &str| format!("load(\"{load}\", \"twice\")\nNAMES = [\"a\"] * twice(1)\n");
+    let more = "def twice(n):\n    return n * 2\n";
+    for load in ["//b:more.bzl", "//b:sub/more.bzl", ":c/more.bzl"] {
+        let fx = Fixture::new(&[
+            ("a/lang.axl", &lang),
+            ("a/consts.bzl", &consts(load)),
+            ("b/more.bzl", more),
+            ("b/sub/more.bzl", more),
+            ("a/c/more.bzl", more),
+        ]);
+        let err = fx.load_err("a/lang.axl", &["lang"]);
+        let want = if load.starts_with("//") {
+            "is not the repository's root"
+        } else {
+            "no directory from there up to the module root holds a BUILD"
+        };
+        assert!(err.contains(want), "{load}: {err}");
+        std::fs::write(fx.root().join("MODULE.bazel"), "").unwrap();
+        std::fs::write(fx.root().join("a/BUILD.bazel"), "").unwrap();
+        let ext = fx.load("a/lang.axl", &["lang"]).unwrap();
+        let file = match load {
+            "//b:more.bzl" => "b/more.bzl",
+            "//b:sub/more.bzl" => "b/sub/more.bzl",
+            _ => "a/c/more.bzl",
+        };
+        assert!(ext.files.iter().any(|f| f.ends_with(file)), "{load}");
+    }
+    for (load, want) in [
+        (
+            "@other//b:more.bzl",
+            "names a file of another Bazel repository",
+        ),
+        ("@//b:more.bzl", "names a file of another Bazel repository"),
+        (
+            "//b/more.bzl",
+            "names no file; write the label as `//pkg:x.bzl`",
+        ),
+    ] {
+        let fx = Fixture::new(&[
+            ("WORKSPACE", ""),
+            ("a/lang.axl", &lang),
+            ("a/consts.bzl", &consts(load)),
+        ]);
+        let err = fx.load_err("a/lang.axl", &["lang"]);
+        assert!(err.contains(want), "{load}: {err}");
+    }
+    let fx = Fixture::new(&[
+        ("WORKSPACE", ""),
+        (
+            "lang.axl",
+            &language_file("load(\"//b:more.bzl\", \"twice\")", "api = 0"),
+        ),
+        (
+            "axl.axl",
+            &language_file("load(\"//b:more.axl\", \"twice\")", "api = 0"),
+        ),
+        ("b/more.bzl", more),
+        ("b/more.axl", more),
+    ]);
+    fx.load("lang.axl", &["lang"]).unwrap();
+    assert!(
+        fx.load_err("axl.axl", &["lang"])
+            .contains("load path \"//b:more.axl\" is a Bazel label")
+    );
+}
+
+/// In a `.bzl` file, a Bazel global AXL lacks is a stand-in that fails only
+/// when called, directly or through an attribute, naming the file, line and
+/// global; a file whose macros use them loads for its constants.
+#[test]
+fn bzl_files_fail_only_where_they_call_a_bazel_global() {
+    let defs = "NAMES = [\"a\"]\nGLOB = native.glob\n\ndef lib(name):\n    native.cc_library(name = name)\n\ndef info():\n    return provider()\n";
     let fx = Fixture::new(&[
         (
             "lang.axl",
-            &language_file("load(\"./defs.bzl\", \"NAMES\")", "api = 0"),
+            &language_file("load(\"./defs.bzl\", \"NAMES\")\nN = len(NAMES)", "api = 0"),
+        ),
+        ("defs.bzl", defs),
+        (
+            "calls.axl",
+            &language_file("load(\"./defs.bzl\", \"lib\")\nX = lib(\"x\")", "api = 0"),
         ),
         (
-            "defs.bzl",
-            "NAMES = [\"a\"]\n\ndef lib(name):\n    native.cc_library(name = name)\n\nInfo = provider()\n",
+            "module.axl",
+            &language_file("load(\"./module.bzl\", \"I\")", "api = 0"),
+        ),
+        ("module.bzl", "I = provider()\n"),
+        (
+            "attr.axl",
+            &language_file(
+                "load(\"./defs.bzl\", \"GLOB\")\nX = GLOB([\"*\"])",
+                "api = 0",
+            ),
         ),
         ("other.axl", "load(\"./other.txt\", \"x\")\n"),
     ]);
-    let err = fx.load_err("lang.axl", &["lang"]);
-    assert!(err.contains("defs.bzl:4:5: `native`"), "{err}");
-    assert!(err.contains("defs.bzl:6:8: `provider`"), "{err}");
+    fx.load("lang.axl", &["lang"]).unwrap();
+    let err = fx.load_err("calls.axl", &["lang"]);
+    assert!(
+        err.contains("defs.bzl:5:5: `native.cc_library` is one of Bazel's globals"),
+        "{err}"
+    );
     assert!(
         err.contains("evaluated as AXL, without Bazel's globals"),
+        "{err}"
+    );
+    let err = fx.load_err("module.axl", &["lang"]);
+    assert!(err.contains("module.bzl:1:5: `provider`"), "{err}");
+    let err = fx.load_err("attr.axl", &["lang"]);
+    assert!(
+        err.contains("`native.glob` is one of Bazel's globals"),
         "{err}"
     );
     assert!(

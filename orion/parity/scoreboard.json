@@ -551,6 +551,7 @@
     "gazelle_cc/subdirectory_with_build_file": "pass",
     "gazelle_cc/tests_directory": "pass",
     "gazelle_cc/virtual_include_paths": "pass",
+    "orion-only/bzl_macros": "pass",
     "orion-only/glob_generator": "pass",
     "orion-only/glob_migration": "pass",
     "orion-only/glob_migration_build_dir": "pass",

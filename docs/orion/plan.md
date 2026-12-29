@@ -1913,14 +1913,24 @@ by their path relative to the directory, which holds a subdirectory under
 **`.bzl` files.** A language file may load a `.bzl` file of its own module, by the same
 paths as a `.axl` file (`x/y.bzl` from the module root, `./y.bzl` and `../y.bzl` from
 the loading file), so constants a repository's Bazel code shares need no copy. It is
-evaluated as AXL, with the same dialect and globals, and may load files the same way;
-a Bazel label (`//x:y.bzl`, `:y.bzl`) is refused, naming the path form to use. A
-`.bzl` file that names one of Bazel's own globals (`rule`, `native`, `select`,
-`provider`, `attr`, `depset`, `Label`, ...; `orion_axl::loader::BAZEL_GLOBALS`) that it
-neither defines nor loads, anywhere in the file, fails to load with an error that
-lists each use with its file, line and column. Like any file a language loads, it is
-listed with the extension files, so watch mode loads the languages again when it
-changes.
+evaluated as AXL, with the same dialect and globals, and may load files the same way.
+A `.bzl` file may also be named by a Bazel label, as the repository's Bazel code names
+it, from a `.axl` file or another `.bzl` file: `//pkg:x.bzl` is `pkg/x.bzl` from the
+module root when the module's root is the Bazel repository's (it holds `MODULE.bazel`,
+`REPO.bazel`, `WORKSPACE` or `WORKSPACE.bazel`), and `:x.bzl` is `x.bzl` of the loading
+file's Bazel package, the nearest directory up to the module root with a BUILD file.
+`//pkg:x.bzl` from a module whose root is not the repository's, a label of another
+repository (`@repo//...`, `@//...`), and a label of a `.axl` file are refused, saying
+why and naming the path form to use (`orion-regressions/orion_port_bzl_constants`).
+In a `.bzl` file each of Bazel's own globals AXL lacks (`rule`, `native`, `select`,
+`provider`, `attr`, `depset`, `Label`, ...; `orion_axl::loader::BAZEL_GLOBALS`) is a
+stand-in that fails only when called, at load time or in a callback, with an error
+that names the file, line and column of the call and the global; reading an attribute
+gives the stand-in of that attribute (`native.glob`), which fails the same way when
+called. So a constants file whose macros call `native` loads for its constants
+(`orion-only/bzl_macros`), where aspect-gazelle refused the whole file. Like any file
+a language loads, it is listed with the extension files, so watch mode loads the
+languages again when it changes.
 
 ### Callbacks
 
