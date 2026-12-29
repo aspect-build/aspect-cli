@@ -2265,7 +2265,10 @@ expression inside parentheses) and `.keep`
     none of the kind's `non_empty` attributes once the merge has cleared its
     mergeable ones: a rule of a macro or of another kind stays, and so does one of a
     kind declared without `non_empty`. A rule the callback adds under the name
-    after removing it replaces the old one, at the end of the file. An empty name
+    after removing it replaces the old one, at the end of the file, but for a
+    rule of another kind over one whose kind only languages declared with
+    `gazelle_resolution`, or none, declare, which is a name clash as for
+    `ctx.targets.add`: the removal does not change what the check sees. An empty name
     fails (`orion-regressions/orion_port_rule_removal`). In a package indexed by
     generating (`index_with_generate_rules`), a rule the merge would delete so is
     not indexed.

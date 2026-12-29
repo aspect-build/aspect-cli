@@ -3081,6 +3081,34 @@ fn a_rule_named_as_a_rule_of_a_kind_no_extension_declares_fails_the_run() {
     }
 }
 
+/// Removing an existing rule of a kind no extension declares and adding a
+/// rule of another kind under its name is still a name clash, as
+/// aspect-gazelle's host checked the name before any removal applied.
+#[test]
+fn removing_a_rule_then_adding_another_kind_under_its_name_is_a_name_clash() {
+    let src = NAMED_LIB.replace("GAZELLE_RESOLUTION", "False").replace(
+        "    if ctx.sources.src:\n",
+        "    ctx.targets.remove(\"lib\")\n    if ctx.sources.src:\n",
+    );
+    let (_dir, specs) = inline_language(&src);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let build = "filegroup(\n    name = \"lib\",\n    srcs = [\"a.src\"],\n)\n";
+    write_tree(
+        &root,
+        &[("WORKSPACE", ""), ("p/BUILD.bazel", build), ("p/a.src", "")],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 1, "{}", out.stderr);
+    assert_eq!(
+        out.failure_codes,
+        codes(&["lang/name-clash"]),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(read_in(&root, "p/BUILD.bazel"), build);
+}
+
 /// The languages `symbols` that AXL source `src` exports.
 fn inline_languages(src: &str, symbols: &[&str]) -> (tempfile::TempDir, Vec<LanguageSpec>) {
     let dir = tempfile::tempdir().unwrap();
