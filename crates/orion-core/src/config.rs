@@ -317,6 +317,10 @@ pub struct RegexpOverride {
     /// The rule language it applies to; empty for any.
     pub lang: String,
     pub dep: Label,
+    /// Whether the label a back-reference substitution makes parses as the
+    /// Gazelle v1 core aspect-gazelle runs on parses it
+    /// ([`Label::parse_v1`]).
+    pub v1: bool,
 }
 
 /// Overrides are equal when their expressions are, as written.
@@ -326,6 +330,7 @@ impl PartialEq for RegexpOverride {
             && self.regex.as_str() == other.regex.as_str()
             && self.lang == other.lang
             && self.dep == other.dep
+            && self.v1 == other.v1
     }
 }
 
@@ -394,7 +399,8 @@ impl ResolveConfig {
                     return Some(o.dep.clone());
                 }
                 let replaced = o.regex.replace_all(imp, dep.as_str()).into_owned();
-                return Some(Label::parse(&replaced).unwrap_or_else(|_| o.dep.clone()));
+                let parse = if o.v1 { Label::parse_v1 } else { Label::parse };
+                return Some(parse(&replaced).unwrap_or_else(|_| o.dep.clone()));
             }
         }
         None
@@ -497,7 +503,8 @@ pub const GLOB_OWNERSHIP_GENERATOR: &str = "generator";
 /// `alias_kind` ends the directory's common directives, and a malformed
 /// `resolve` or `resolve_regexp` is skipped; with `v1` they are logged, as
 /// aspect-gazelle's Gazelle v1 core logs them, else they are errors. With
-/// `v1`, their labels parse as that core parses them ([`Label::parse_v1`]).
+/// `v1`, their labels, and those a `resolve_regexp` substitution makes, parse
+/// as that core parses them ([`Label::parse_v1`]).
 /// `kinds`, the run's kind info by kind, says which kinds a `map_kind` key
 /// may qualify ([`MappedKind::from_kind`]).
 pub fn configure_core(
@@ -727,6 +734,7 @@ fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive], v1: bo
                         regex,
                         lang: lang.to_owned(),
                         dep: dep.abs("", rel),
+                        v1,
                     }),
                     Err(e) => errs.push(format!("gazelle:resolve_regexp {}: {e}", d.value)),
                 }
@@ -1471,6 +1479,21 @@ mod tests {
                 "gazelle:resolve go example.com/n //pkg:n\u{e9}: label parse error: name has invalid characters: \"//pkg:n\u{e9}\""
             ]
         );
+
+        // So is a `resolve_regexp` substitution's: v1 keeps the directive's
+        // label for one that makes a non-ASCII name.
+        let regexp = [d("resolve_regexp", "go ^example.com/(.*)$ //pkg:$1")];
+        let resolved = |v1: bool| {
+            let mut c = c.clone();
+            let (errs, log) = configure_core(&mut c, "", &regexp, v1, &kinds);
+            assert!(errs.is_empty() && log.is_empty(), "{errs:?} {log:?}");
+            c.resolve
+                .find("go", "example.com/n\u{e9}", "go", Resolution::Gazelle)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(resolved(false), "//pkg:n\u{e9}");
+        assert_eq!(resolved(true), "//pkg:$1");
     }
 
     #[test]
