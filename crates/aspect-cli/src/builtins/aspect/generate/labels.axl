@@ -33,7 +33,7 @@ def _all(s: str, pred) -> bool:
     return True
 
 def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, check_chars: bool = True) -> tuple:
-    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on. Without `check_chars`, the repository, package and name take any character (see `_parse_unchecked`)."""
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on. Without `check_chars`, the repository, package and name take any character, and a `:` with nothing after it is an empty name (see `_parse_unchecked`)."""
     orig = s
     relative = True
     canonical = False
@@ -70,6 +70,8 @@ def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, c
         if check_chars and not _all(pkg, _is_pkg_char):
             return ("label parse error: package has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     if s == ":":
+        if not check_chars:
+            return (None, Label(repo = repo, pkg = pkg, relative = relative, canonical = canonical))
         return ("label parse error: empty name: %s" % generate.go_quote(orig, unicode = unicode), None)
     name = s.removeprefix(":")
     if check_chars and not _all(name, _is_pkg_char if ascii_names else _is_name_char):
@@ -85,7 +87,7 @@ def _parse(s: str, ascii_names: bool = False) -> Label | None:
     return _parse_checked(s, ascii_names = ascii_names)[1]
 
 def _parse_unchecked(s: str) -> Label | None:
-    """`s` split as `_parse` splits it, but with any character in the repository, package and name, or None when it is not shaped as a label. It is for a label the core makes, such as `ctx.label` or a `generate.FindResult`'s, which Gazelle holds as a label value it never parses, so that the label of a package or file named with characters `label.Parse` refuses, such as non-ASCII ones, still splits."""
+    """`s` split as `_parse` splits it, but with any character in the repository, package and name, or None when it is not shaped as a label. It is for a label the core makes, such as `ctx.label` or a `generate.FindResult`'s, which Gazelle holds as a label value it never parses, so that the label of a package or file named with characters `label.Parse` refuses, such as non-ASCII ones, still splits, as does that of a rule with an empty name, such as the `bzl_library` of a file named `.bzl`, which the core writes as `//pkg:`."""
     return _parse_checked(s, check_chars = False)[1]
 
 def _parse_error(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> str | None:

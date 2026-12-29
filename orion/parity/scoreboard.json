@@ -578,6 +578,7 @@
     "orion-regressions/buf_nested_modules": "pass",
     "orion-regressions/buf_no_config": "pass",
     "orion-regressions/bzl_attr_strings": "pass",
+    "orion-regressions/bzl_empty_name": "pass",
     "orion-regressions/bzl_load_messages": "pass",
     "orion-regressions/bzl_non_ascii_name": "pass",
     "orion-regressions/cc_attr_strings": "pass",
