@@ -1,0 +1,8 @@
+load("//tools:macros.bzl", "my_rule")
+
+# gazelle:map_kind my_rule alias //tools:al.bzl
+
+my_rule(
+    name = "stale",
+    tags = ["x"],
+)

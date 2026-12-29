@@ -1,0 +1,4 @@
+alias(
+    name = "stale",
+    tags = ["x"],
+)

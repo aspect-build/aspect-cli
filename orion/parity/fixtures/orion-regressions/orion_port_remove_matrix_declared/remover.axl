@@ -1,0 +1,16 @@
+"""Removes the rule named `stale` in every directory, declaring `filegroup` and `alias`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    ctx.targets.remove("stale")
+
+remover = generate.language(
+    name = "remover",
+    api = 0,
+    kinds = [
+        generate.kind(name = "filegroup", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "alias", non_empty = ["actual"], mergeable = ["actual"]),
+    ],
+    generate_rules = _generate_rules,
+)

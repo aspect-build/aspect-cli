@@ -3503,10 +3503,12 @@ u = generate.language(
     }
 }
 
-/// `ctx.targets.remove` leaves a `filegroup` or `alias` alone unless a
-/// language of the run declares its kind, as aspect-gazelle did, whose kind
-/// table held only the kinds its languages registered; with the kind
-/// declared, by the removing language or another, the rule goes.
+/// `ctx.targets.remove` leaves a `filegroup` with `srcs` or an `alias` with
+/// `actual` alone unless a language of the run declares its kind, as
+/// aspect-gazelle did, whose kind table held only the kinds its languages
+/// registered, and deletes one without, as Gazelle's `IsEmpty` does by its
+/// generic kinds; with the kind declared, by the removing language or
+/// another, every such rule goes.
 #[test]
 fn remove_leaves_rules_of_kinds_no_language_declares() {
     const REMOVER: &str = r#"
@@ -3517,6 +3519,8 @@ def _generate_rules(ctx):
     ctx.targets.remove("app")
     ctx.targets.remove("assets_by_kind", "filegroup")
     ctx.targets.remove("app_by_kind", "alias")
+    ctx.targets.remove("bare_assets")
+    ctx.targets.remove("bare_app")
 
 rm = generate.language(name = "rm", api = 0, generate_rules = _generate_rules)
 
@@ -3534,11 +3538,19 @@ decl = generate.language(
                  alias(\n    name = \"app_by_kind\",\n    actual = \":lib\",\n)\n\n\
                  filegroup(\n    name = \"assets\",\n    srcs = [\"x.txt\"],\n)\n\n\
                  filegroup(\n    name = \"assets_by_kind\",\n    srcs = [\"x.txt\"],\n)\n";
+    let bare = "alias(\n    name = \"bare_app\",\n    tags = [\"x\"],\n)\n\n\
+                filegroup(\n    name = \"bare_assets\",\n    data = [\"x.txt\"],\n)\n";
     for (symbols, want) in [(&["rm"][..], build), (&["rm", "decl"][..], "")] {
         let (_dir, specs) = inline_languages(REMOVER, symbols);
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        write_tree(&root, &[("WORKSPACE", ""), ("lib/BUILD.bazel", build)]);
+        write_tree(
+            &root,
+            &[
+                ("WORKSPACE", ""),
+                ("lib/BUILD.bazel", &format!("{build}\n{bare}")),
+            ],
+        );
         let out = run(&specs, &options(&root));
         assert_eq!(out.exit_code, 0, "{}", out.stderr);
         assert_eq!(
@@ -3605,9 +3617,10 @@ lang = generate.language(
     );
 }
 
-/// `ctx.targets.remove(name)` of a `filegroup` or `alias`, which no
-/// language declares and `map_kind` maps a declared kind to, deletes it
-/// only where the directory's merge maps a rule of the declared kind, as for
+/// `ctx.targets.remove(name)` of a `filegroup` with `srcs` or an `alias`
+/// with `actual`, which no language declares and `map_kind` maps a declared
+/// kind to, deletes it only where the directory's merge maps a rule of the
+/// declared kind, as for
 /// any other `map_kind` target: aspect-gazelle's merge knew the generic kind
 /// only from that mapping, so elsewhere it kept the rule.
 #[test]
@@ -3721,6 +3734,63 @@ lang = generate.language(
         read_in(&root, "alias/BUILD.bazel"),
         alias.replace("\nalias(", "\nmy_alias(")
     );
+}
+
+/// A rule `ctx.targets.remove` names and the merge keeps is indexed as an
+/// existing rule nothing touched: a rule of a kind no language declares is
+/// not, though the removing language indexes every rule `imports` asks it
+/// about. Gazelle's merge gives the rule the empty rule's private
+/// attributes, which are none, so the removal leaves no trace of the
+/// language on it.
+#[test]
+fn a_rule_remove_keeps_is_indexed_as_an_untouched_one() {
+    let (_dir, specs) = inline_languages(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _rm(ctx):
+    ctx.targets.remove("stale")
+
+def _imports(ctx, rule):
+    return generate.Indexed(imports = [generate.ImportSpec("x", ctx.rel + ":" + rule.name)])
+
+def _u(ctx):
+    if ctx.rel == "use":
+        ctx.targets.add("use", "use", attrs = {"deps": [generate.Import("x", i, optional = True) for i in ["p:stale", "p:other"]]})
+
+rm = generate.language(
+    name = "rm",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _rm,
+    imports = _imports,
+)
+
+u = generate.language(
+    name = "u",
+    api = 0,
+    kinds = [generate.kind(name = "use", resolve = ["deps"])],
+    generate_rules = _u,
+)
+"#,
+        &["rm", "u"],
+    );
+    let p = "my_rule(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n\n\
+             my_rule(\n    name = \"other\",\n    srcs = [\"b.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("p/BUILD.bazel", p),
+            ("use/BUILD.bazel", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(read_in(&root, "p/BUILD.bazel"), p);
+    assert_eq!(read_in(&root, "use/BUILD.bazel"), "use(name = \"use\")\n");
 }
 
 /// A `None` value in a dict attribute value leaves its entry out of the

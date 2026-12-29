@@ -909,10 +909,10 @@ def _generate_rules(ctx):
 
 /// `ctx.targets.remove(name, kind = None)` marks the BUILD file's first rule
 /// of the name empty, as a rule of `kind` or of its own kind, declared or
-/// not, with `declared_only` for the core to drop the mark when the run's
-/// merge cannot know the kind (see `Empty::declared_only`); a name the file
-/// lacks, or a directory without a BUILD file, marks nothing, and an empty
-/// name fails.
+/// not, with `declared_only` for the merge to know the kind from the run's
+/// declarations only (see `Empty::declared_only`); a name the file lacks,
+/// or a directory without a BUILD file, marks nothing, and an empty name
+/// fails.
 #[test]
 fn remove_marks_the_build_files_rule_of_the_name_empty() {
     let kwargs = r#"api = 0, generate_rules = _generate_rules"#;

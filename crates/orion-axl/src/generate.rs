@@ -346,13 +346,12 @@ pub struct Empty {
     /// rule's kind first, so the merge can empty it (see
     /// `orion_core::kind_change`).
     pub change_kind: bool,
-    /// Whether the core drops the mark when no language of the run declares
-    /// `kind` and the last rule the directory's merge maps to it, if any, is
-    /// of a kind none declares, as for `ctx.targets.remove`: aspect-gazelle's
-    /// merge knew only the kinds its languages declared, and a kind it mapped
-    /// a rule to by the info of that rule's kind, so it never deleted a rule
-    /// of another kind, not even of a Gazelle generic kind (`alias`,
-    /// `filegroup`), which the core knows without a declaration.
+    /// Whether the merge knows the mark's kind from the run's declarations
+    /// only, as for `ctx.targets.remove`: aspect-gazelle's merge, whose kind
+    /// table held only the kinds its languages declared, gave a `map_kind`
+    /// target the info of the kind last mapped to it, and a kind none
+    /// declares none, a Gazelle generic kind (`alias`, `filegroup`)
+    /// included, though the core knows both without a declaration.
     pub declared_only: bool,
 }
 
@@ -1321,18 +1320,22 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// Remove the rule named `name` of the directory's BUILD file, as
     /// aspect-gazelle's `ctx.targets.remove`: mark the file's first rule of
     /// that name empty (see `empty`) as a rule of `kind`, or of its own kind
-    /// when `kind` is None. Nothing happens when the directory has no BUILD
-    /// file, the file no rule of that name, or no language of the run
-    /// declares the kind and the directory's merge maps no rule of a declared
-    /// kind to it last: aspect-gazelle's merge knew no other kind, so it
-    /// never deleted such a rule, an `alias` or `filegroup` included (see
-    /// [`Empty::declared_only`]). The merge then empties the rule and
-    /// deletes it unless something keeps it: `# keep`, a kind other than
-    /// `kind`, or an attribute its kind's `non_empty` names. A kind without
-    /// `non_empty` keeps every rule, as in Gazelle, but for `alias` and
-    /// `filegroup`, its generic kinds; so does a `map_kind` target where the
-    /// merge maps no rule of a declared kind to it, which only that gives the
-    /// declared kind's `non_empty`.
+    /// as the file spells it when `kind` is None. Nothing happens when the
+    /// directory has no BUILD file or the file no rule of that name.
+    ///
+    /// The mark takes one `map_kind` step and matches the file's rule of the
+    /// name when that rule's kind, its whole chain applied, is the mark's.
+    /// It merges with the kind info aspect-gazelle's merge used, whose kind
+    /// table held only the kinds its languages declared (see
+    /// [`Empty::declared_only`]): that of the kind the directory last mapped
+    /// to the mark's kind, by a generated, existing or marked rule, when it
+    /// mapped one there, else that of the mark's kind; none for a kind no
+    /// language declares. The rule then goes unless `# keep` keeps it or,
+    /// once the merge has cleared the info's `mergeable` attributes, it
+    /// keeps one of the info's `non_empty` attributes. Info without
+    /// `non_empty` clears nothing and keeps the rule, but for a `filegroup`
+    /// without `srcs` or an `alias` without `actual`, which goes, as for
+    /// Gazelle's generic kinds.
     fn remove<'v>(
         this: Value<'v>,
         name: &str,

@@ -1,0 +1,6 @@
+load("//tools:macros.bzl", "my_rule")
+
+my_rule(
+    name = "stale",
+    srcs = ["a.txt"],
+)

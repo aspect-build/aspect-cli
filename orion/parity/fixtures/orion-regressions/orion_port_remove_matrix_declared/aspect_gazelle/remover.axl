@@ -1,0 +1,21 @@
+# Removes the rule named `stale` in every directory. The extension registers
+# `filegroup` and `alias`.
+
+aspect.gazelle_rule_kind("filegroup", {
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+aspect.gazelle_rule_kind("alias", {
+    "NonEmptyAttrs": ["actual"],
+    "MergeableAttrs": ["actual"],
+})
+
+def declare(ctx):
+    ctx.targets.remove("stale")
+
+aspect.orion_extension(
+    id = "remover",
+    prepare = lambda _: aspect.PrepareResult(sources = []),
+    declare = declare,
+)

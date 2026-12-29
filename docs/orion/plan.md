@@ -2278,33 +2278,45 @@ expression inside parentheses) and `.keep`
     `change_kind`, or with a key a directive maps, follows its whole `map_kind`
     chain, as an emitted one does; any other takes one step, as in Gazelle.
     The kind may be any kind, as for `ctx.targets.add`.
-  - `ctx.targets.remove(name, kind = None)`: aspect-gazelle's removal. When the
-    directory's BUILD file has a rule named `name`, the first one is marked empty
-    (`ctx.targets.empty`) as a rule of `kind`, or of its own kind when `kind` is
-    `None`; without a BUILD file or such a rule it does nothing, and the core drops
-    the mark when no language of the run declares that kind and the last rule the
-    directory's merge maps to it, if any, is of a kind none declares.
-    aspect-gazelle's merge knew only the kinds its languages declared, and a
-    `map_kind` target by the info of the kind of the last rule it mapped there, so it
-    never deleted a rule of another kind, not even a `filegroup` or `alias`,
-    Gazelle's generic kinds, which the core knows without a declaration
-    (`orion-regressions/orion_port_remove_core_kinds`; declared, both delete them,
-    `orion-regressions/orion_port_remove_declared_core_kinds`), and deleted a rule
-    of a `map_kind` target, a `filegroup` or `alias` included, only where the
-    last rule the directory's merge maps to it is of a declared kind, not a
-    `filegroup` or `alias` none declares
-    (`orion-regressions/orion_port_remove_mapped_kind`). The merge then
-    deletes the rule only when it has that kind, is not marked `# keep` and keeps
-    none of the kind's `non_empty` attributes once the merge has cleared its
-    mergeable ones: a rule of a macro or of another kind stays, and so does one of a
-    kind declared without `non_empty`. A rule the callback adds under the name
-    after removing it replaces the old one, at the end of the file, but for a
-    rule of another kind over one whose kind only languages declared with
+  - `ctx.targets.remove(name, kind = None)`: aspect-gazelle's removal, by the model
+    of its merge, Gazelle's on a kind table that held only the kinds its languages
+    declared. When the directory's BUILD file has a rule named `name`, the first one
+    is marked empty (`ctx.targets.empty`) as a rule of `kind`, or of its own kind as
+    the file spells it when `kind` is `None`; without a BUILD file or such a rule it
+    does nothing. The mark takes one `map_kind` step, as Gazelle maps an empty rule,
+    and matches the file's rule of the name only when that rule's kind, its whole
+    chain applied, is the mark's: a rule of another kind stays, and so does a rule
+    of a kind the chain maps past the mark's. The merge then uses the kind info
+    aspect-gazelle's merge used: that of the kind the directory last mapped to the
+    mark's kind, by a generated, existing or marked rule, when it mapped one there,
+    else that of the mark's kind, and none for a kind no language declares,
+    `filegroup` and `alias` included, though the core knows both. It clears the
+    info's `mergeable` attributes and deletes the rule unless it is marked `# keep`
+    or keeps one of the info's `non_empty` attributes; info without `non_empty`
+    clears nothing and keeps the rule, but for a `filegroup` without `srcs` or an
+    `alias` without `actual`, which goes, as Gazelle's `IsEmpty` falls back to its
+    generic kinds by the rule's kind, `map_kind` applied. So a rule of a kind none
+    declares stays unless it is such a `filegroup` or `alias`; a rule of a
+    `map_kind` target is emptied only where the directory last maps a rule of a
+    declared kind to that target; and a declared kind with `non_empty = []` loses
+    every rule it removes, as aspect-gazelle's did for a kind registered without
+    `NonEmptyAttrs` (`orion-regressions/orion_port_remove_matrix` crosses
+    the kinds, attributes, `map_kind` shapes and both forms;
+    `orion-regressions/orion_port_remove_matrix_declared` declares `filegroup` and
+    `alias`; `orion-regressions/orion_port_remove_core_kinds`,
+    `orion-regressions/orion_port_remove_declared_core_kinds` and
+    `orion-regressions/orion_port_remove_mapped_kind` pin earlier cases). A rule
+    the merge keeps carries no trace of the removal: Gazelle's merge gives it the
+    empty rule's private attributes, which are none, so it is indexed, and marked
+    in a glob migration, as a rule nothing touched. A rule the callback adds under
+    the name after removing it replaces the old one, at the end of the file, but
+    for a rule of another kind over one whose kind only languages declared with
     `gazelle_resolution`, or none, declare, which is a name clash as for
-    `ctx.targets.add`: the removal does not change what the check sees. An empty name
-    fails (`orion-regressions/orion_port_rule_removal`). In a package indexed by
-    generating (`index_with_generate_rules`), a rule the merge would delete so is
-    not indexed.
+    `ctx.targets.add`: the removal does not change what the check sees. An empty
+    name fails (`orion-regressions/orion_port_rule_removal`). In a package indexed
+    by generating (`index_with_generate_rules`), a rule the merge of an update would
+    delete so is not indexed: the marks go through the same `map_kind` step and
+    merge on a copy of the BUILD file.
   - `ctx.targets.provide(provider, provides)`: indexes `provider` as providing
     `provides`. Nothing reaches the BUILD file. `provider` is the name of a file or
     target of the directory (a name starting with `@` but holding no `//`, such as

@@ -94,7 +94,9 @@ pub fn generic_kind(kind: &str) -> Option<KindInfo> {
 pub struct Private {
     /// The language that generated the rule, by index in the run's languages.
     pub lang: Option<usize>,
-    /// The kind info of the language that generated the rule.
+    /// The kind info the merge uses for the rule: its language's, or for a
+    /// `ctx.targets.remove` mark the info aspect-gazelle's merge used
+    /// (`declared_only`).
     pub kind: Option<Arc<KindInfo>>,
     /// Where to insert the rule when it matches no existing rule.
     pub insert_at: Option<usize>,
@@ -109,10 +111,9 @@ pub struct Private {
     /// an existing rule whose kind the kind-change step changed to such a
     /// rule's.
     pub map_kind_key: Option<String>,
-    /// Whether the rule is a `ctx.targets.remove` mark, which the merge
-    /// keeps only where it knows the mark's kind from a declaration or from
-    /// the last rule it maps to the kind, when that rule's kind is declared
-    /// (see `orion_axl::generate::Empty`).
+    /// Whether the rule is a `ctx.targets.remove` mark, whose kind info the
+    /// merge takes from the run's declarations only (see
+    /// `orion_axl::generate::Empty`).
     pub declared_only: bool,
     /// What the rule provides to the index.
     pub provides: Arc<[Symbol]>,

@@ -240,6 +240,16 @@ impl Languages {
             .map(|(i, _)| i)
     }
 
+    /// The kind info of `kind` when a language of the run declares it, all
+    /// its declarations combined: None for a kind none declares, a generic
+    /// `filegroup` or `alias` included.
+    pub fn declared(&self, kind: &str) -> Option<Arc<KindInfo>> {
+        if !self.builtins.contains_key(kind) {
+            return None;
+        }
+        self.kinds.get(kind).cloned()
+    }
+
     /// The kind info language `lang` declares for `kind`.
     pub fn kind_of(&self, lang: usize, kind: &str) -> Option<Arc<KindInfo>> {
         self.langs[lang]

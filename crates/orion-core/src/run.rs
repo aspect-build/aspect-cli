@@ -3921,19 +3921,6 @@ fn generate_langs(
         generated: v.gen_files.clone(),
         build_file_name: v.infos[0].build_file_name.clone(),
     };
-    // The kinds Gazelle's merge can know: those the languages declare, and
-    // each kind the `map_kind` chain of one leads to, known where the merge
-    // maps a rule of a declared kind to it, which `apply_map_kind` checks.
-    let declared = |kind: &str| {
-        langs.builtins.contains_key(kind)
-            || c.kind_map.iter().any(|(key, m)| {
-                langs.builtins.contains_key(&m.from_kind)
-                    && map_kind_steps(&c.kind_map, key)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|s| s.kind_name == kind)
-            })
-    };
     let mut out = LangsOut::default();
     let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
     for (li, lang) in langs.langs.iter().enumerate() {
@@ -4027,9 +4014,6 @@ fn generate_langs(
                     out.rules.push(r);
                 }
                 for e in o.empty {
-                    if e.declared_only && !declared(&e.kind) {
-                        continue;
-                    }
                     let mut r = Rule::new(&e.kind, &e.name);
                     r.private.lang = Some(li);
                     r.private.kind = langs.kind_of(li, &e.kind);
@@ -4260,37 +4244,34 @@ struct KindMapping {
 /// makes the first one's known, and drops the symbols the deleted rule
 /// leaves unused.
 ///
-/// A `ctx.targets.remove` mark ([`crate::rule::Private::declared_only`]) is
-/// then dropped unless a language declares its kind or the last rule mapped
-/// to the kind is of a kind a language declares: aspect-gazelle's merge took
-/// a mapped kind's info from its kind table, which held only the kinds its
-/// languages declared, so it emptied no attribute of a rule of another
-/// kind, not even of a `filegroup` or `alias`, the generic kinds the core
-/// knows without a declaration.
+/// A `ctx.targets.remove` mark ([`crate::rule::Private::declared_only`])
+/// then takes the kind info aspect-gazelle's merge used for it, whose kind
+/// table held only the kinds its languages declared: that of the kind last
+/// mapped to the mark's kind when a replacement maps one there, else that
+/// of the mark's kind, and none when that kind is not declared, a generic
+/// `filegroup` or `alias` included. With none, the merge empties no
+/// attribute and deletes the rule only when it is a `filegroup` without
+/// `srcs` or an `alias` without `actual` ([`Rule::is_empty`]).
 fn apply_map_kind(
     c: &Config,
     langs: &Languages,
     rules_gen: &mut [Rule],
     file: Option<&mut File>,
-    empty: &mut Vec<Rule>,
+    empty: &mut [Rule],
 ) -> KindMapping {
     let mut out = KindMapping {
         mapped_kinds: Vec::new(),
         mapped_kind_info: BTreeMap::new(),
         errors: Vec::new(),
     };
-    // The mapped kinds whose info comes from a declared kind.
-    let mut declared_info = BTreeSet::new();
+    // The kind last mapped to each mapped kind.
+    let mut last_from: BTreeMap<String, String> = BTreeMap::new();
     let mut map_info = |out: &mut KindMapping, to: &str, from: &str| {
         out.mapped_kind_info.insert(
             to.to_owned(),
             langs.kinds.get(from).cloned().unwrap_or_default(),
         );
-        if langs.builtins.contains_key(from) {
-            declared_info.insert(to.to_owned());
-        } else {
-            declared_info.remove(to);
-        }
+        last_from.insert(to.to_owned(), from.to_owned());
     };
     let lookup_error =
         |e: String| Coded::new(failure::MAP_KIND, format!("looking up mapped kind: {e}"));
@@ -4354,11 +4335,10 @@ fn apply_map_kind(
             r.set_kind(&repl.kind_name);
         }
     }
-    empty.retain(|r| {
-        !r.private.declared_only
-            || langs.builtins.contains_key(r.kind())
-            || declared_info.contains(r.kind())
-    });
+    for r in empty.iter_mut().filter(|r| r.private.declared_only) {
+        let kind = last_from.get(r.kind()).map_or(r.kind(), String::as_str);
+        r.private.kind = Some(langs.declared(kind).unwrap_or_default());
+    }
     out
 }
 
