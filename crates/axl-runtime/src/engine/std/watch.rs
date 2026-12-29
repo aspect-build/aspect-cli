@@ -30,7 +30,7 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
 /// (e.g. changes caused by our own build) with `drain()`; `idle()` says
-/// whether any change is pending; stop it with `close()`.
+/// whether no change is pending; stop it with `close()`.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
@@ -205,7 +205,15 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Whether no change is pending, settled or not: nothing reported since
-    /// the last batch `try_pop` returned or the last `drain`.
+    /// the last batch `try_pop` returned or the last `drain`. A watcher with
+    /// idle-time work runs it only while this is True, so the work never
+    /// runs ahead of a change the watch has received. A change already on
+    /// disk that the OS or watchman has not reported yet does not count, so
+    /// this can be True while such a change is on its way.
+    ///
+    /// False is no promise of a batch: on an APFS volume a late report of a
+    /// change made before the watch started or last drained reads False
+    /// until `try_pop` takes it, drops it and returns None, and then True.
     fn idle<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         Ok(watch.inner.borrow().idle())
@@ -221,8 +229,8 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// Stop the watch and release what it holds: the OS watches and their
     /// thread, or watchman's `--persistent` client. Returns at once; the
     /// stop finishes on a thread of its own, as stopping can take seconds.
-    /// A closed watch pops None and drains nothing; closing it again does
-    /// nothing.
+    /// A closed watch pops None, drains nothing and is idle; closing it
+    /// again does nothing.
     fn close<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         if !watch.closed.replace(true) {
@@ -416,6 +424,64 @@ mod tests {
             let watch = starlark::values::ValueLike::downcast_ref::<super::Watch>(value).unwrap();
             assert!(watch.inner.borrow_mut().try_recv().unwrap().is_none());
             close();
+            starlark::Result::Ok(())
+        })
+        .unwrap();
+    }
+
+    /// A subscription holding one change while `pending` is set.
+    struct OneChange {
+        pending: Arc<AtomicBool>,
+    }
+
+    impl fswatch::Subscription for OneChange {
+        fn try_recv(&mut self) -> Result<Option<fswatch::ChangeBatch>, fswatch::WatchError> {
+            Ok(self
+                .pending
+                .swap(false, Ordering::SeqCst)
+                .then(fswatch::ChangeBatch::default))
+        }
+
+        fn drain(&mut self) {
+            self.pending.store(false, Ordering::SeqCst);
+        }
+
+        fn idle(&self) -> bool {
+            !self.pending.load(Ordering::SeqCst)
+        }
+    }
+
+    /// `idle()` is False while a change is pending and True once `try_pop`
+    /// has returned it, `drain()` has discarded it, or `close()` has stopped
+    /// the watch.
+    #[test]
+    fn a_watch_is_idle_once_its_change_is_popped_drained_or_closed() {
+        let pending = Arc::new(AtomicBool::new(true));
+        let watch = super::Watch {
+            inner: std::cell::RefCell::new(Box::new(OneChange {
+                pending: pending.clone(),
+            })),
+            root: std::path::PathBuf::from("/"),
+            closed: std::cell::Cell::new(false),
+        };
+        starlark::environment::Module::with_temp_heap(|module| {
+            let value = module.heap().alloc(watch);
+            let call = |name: &str| {
+                let mut eval = starlark::eval::Evaluator::new(&module);
+                let method = value.get_attr_error(name, module.heap()).unwrap();
+                eval.eval_function(method, &[], &[]).unwrap()
+            };
+            let idle = || call("idle").unpack_bool().expect("idle() returns a bool");
+            assert!(!idle());
+            assert!(!call("try_pop").is_none());
+            assert!(idle());
+            pending.store(true, Ordering::SeqCst);
+            assert!(!idle());
+            call("drain");
+            assert!(idle());
+            pending.store(true, Ordering::SeqCst);
+            call("close");
+            assert!(idle());
             starlark::Result::Ok(())
         })
         .unwrap();

@@ -655,6 +655,45 @@ mod tests {
         assert_eq!(apfs_device(Path::new("/nonexistent-fswatch-path")), None);
     }
 
+    /// A recorded change leaves the subscription busy, settled or not, until
+    /// a `try_recv` takes it or a drain discards it. The subscription has no
+    /// watcher and takes the FSEvents drain, which only clears `pending`, so
+    /// nothing but the recorded change reaches it.
+    #[test]
+    fn idle_until_a_change_is_recorded() {
+        let root = PathBuf::from("/nonexistent-fswatch-root");
+        let mut config = WatchConfig::new(root.clone());
+        config.debounce = Duration::from_secs(60);
+        config.max_delay = Duration::from_secs(120);
+        let mut sub = NotifySubscription {
+            watcher: None,
+            pending: Arc::default(),
+            error: Arc::default(),
+            new_dirs: Arc::default(),
+            config,
+            fsevents: true,
+            cutoff: None,
+        };
+        let record = |sub: &NotifySubscription| {
+            sub.pending
+                .lock()
+                .unwrap()
+                .record(root.join("a.txt"), ChangeKind::Modified)
+        };
+        sub.drain();
+        assert!(sub.idle());
+        record(&sub);
+        assert!(!sub.idle());
+        assert!(sub.try_recv().unwrap().is_none());
+        assert!(!sub.idle(), "a change still settling is pending");
+        sub.config.debounce = Duration::ZERO;
+        sub.try_recv().unwrap();
+        assert!(sub.idle());
+        record(&sub);
+        sub.drain();
+        assert!(sub.idle());
+    }
+
     /// An FSEvents drain keeps the stream and its event state, clearing what
     /// has arrived; the other backends' drain rebuilds both.
     #[test]

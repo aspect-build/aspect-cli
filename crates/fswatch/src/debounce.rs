@@ -65,7 +65,7 @@ impl Pending {
         Some(self.take())
     }
 
-    /// Whether nothing is pending.
+    /// Whether nothing is recorded, settled or not.
     pub(crate) fn is_empty(&self) -> bool {
         self.changes.is_empty() && !self.rescan
     }
@@ -180,6 +180,25 @@ mod merge_tests {
             p.try_take(Duration::ZERO, Duration::from_secs(120))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn empty_until_recorded_and_again_once_taken_or_cleared() {
+        let mut p = Pending::default();
+        assert!(p.is_empty());
+        p.record(PathBuf::from("/a"), Modified);
+        assert!(!p.is_empty());
+        assert!(
+            p.try_take(Duration::from_secs(60), Duration::from_secs(120))
+                .is_none()
+        );
+        assert!(!p.is_empty(), "a change still settling is pending");
+        assert!(p.try_take(Duration::ZERO, Duration::ZERO).is_some());
+        assert!(p.is_empty());
+        p.record_rescan();
+        assert!(!p.is_empty());
+        p.clear();
+        assert!(p.is_empty());
     }
 
     #[test]
