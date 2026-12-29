@@ -1891,7 +1891,7 @@ it), nor one of the core's or the walk's directives (`lang`, `exclude`, ...), th
 reads `# aspect:<name> enabled|disabled`, also under
 `# gazelle:` for a language declared without `gazelle_resolution`, as aspect-gazelle
 read an extension's switch (Gazelle's own languages define no such directive, so
-`# gazelle:go disabled` is reported as one `aspect generate` defines): `disabled` turns the
+`# gazelle:go disabled` is reported as one `aspect generate` defines, and ignored): `disabled` turns the
 language off in the directory and the directories below, until `enabled` turns it on
 again. It reads `true` as `enabled` and `false` as `disabled`, and the four values in
 any case (`orion-regressions/orion_port_switch_values`). Where it is off, the language's `configure` does not run (`ctx.data` stays its
