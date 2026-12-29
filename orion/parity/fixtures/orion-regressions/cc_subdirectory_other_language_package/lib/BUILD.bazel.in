@@ -1,0 +1,3 @@
+# gazelle:cc_group subdirectory
+# gazelle:cc_group_subdirectory_test tests
+# gazelle:python_generation_mode file

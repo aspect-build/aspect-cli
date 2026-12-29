@@ -591,6 +591,7 @@
     "orion-regressions/cc_non_ascii_package": "pass",
     "orion-regressions/cc_select_merge_any": "pass",
     "orion-regressions/cc_subdirectory_gitignored_build_file": "pass",
+    "orion-regressions/cc_subdirectory_other_language_package": "pass",
     "orion-regressions/cc_subdirectory_package_full_run": "pass",
     "orion-regressions/cc_subdirectory_package_partial_run": "pass",
     "orion-regressions/cc_update_only_subdir_test": "pass",

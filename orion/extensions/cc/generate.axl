@@ -63,11 +63,12 @@ def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str,
     return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
 
 def _subdir_kind(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
-    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all; a subdirectory with a BUILD file is a package of its own, also when a `.gitignore` leaves the file out of its files, as the walk still reads it."""
+    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all. A subdirectory is a package of its own (gazelle_cc's `buildFileDirRels`) when it has a BUILD file, also one a `.gitignore` leaves out of its files, as the walk still reads it, or when a language generates a rule in it; gazelle_cc counts only the rules of the languages up to itself there, which differs only when a later language alone generates in it."""
     if cfg["group"] != "subdirectory":
         return ""
-    d = ctx.dir(paths.join(ctx.rel, subdir))
-    if d != None and d.build_file_name != None:
+    rel = paths.join(ctx.rel, subdir)
+    d = ctx.dir(rel)
+    if (d != None and d.build_file_name != None) or ctx.generates_rules(rel):
         return ""
     kinds = []
     if config.matches_src(cfg, subdir):
