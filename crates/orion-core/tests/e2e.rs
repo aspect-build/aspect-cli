@@ -1573,6 +1573,36 @@ fn an_unmergeable_value_is_an_error_that_fails_under_strict() {
     assert!(root.join("b/BUILD.bazel").exists());
 }
 
+/// A directive above a statement the run deletes, here a load nothing uses
+/// any more, stays in its place, as in Gazelle 2.0.0-beta.3; under
+/// aspect-gazelle's Gazelle v1 core it goes with the statement.
+#[test]
+fn a_deleted_statement_keeps_its_directives_except_under_aspect_gazelle() {
+    let (_dir, specs) = inline_language(LIBRARY);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let build = "# gazelle:exclude gen\nload(\"@rules_lang//:defs.bzl\", \"lib\")\n";
+    write_tree(&root, &[("WORKSPACE", ""), ("a/BUILD.bazel", build)]);
+    let path = root.join("a/BUILD.bazel");
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# gazelle:exclude gen\n"
+    );
+
+    std::fs::write(&path, build).unwrap();
+    let out = run(
+        &specs,
+        &Options {
+            aspect_gazelle: true,
+            ..options(&root)
+        },
+    );
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+}
+
 #[test]
 fn imports_resolve_through_the_index_and_overrides() {
     let (_dir, specs) = inline_language(LIBRARY);

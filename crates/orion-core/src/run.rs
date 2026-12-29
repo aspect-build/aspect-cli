@@ -4155,6 +4155,7 @@ fn generate_dir(
     };
     let mut file = taken.or_else(|| v.file().cloned());
     if let Some(f) = &mut file {
+        f.keep_deleted_directives = !run.merge.v1;
         fix_langs(run, v, f, worker, &mut out.events);
     }
     let LangsOut {

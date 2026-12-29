@@ -2368,6 +2368,12 @@ expression inside parentheses) and `.keep`
 - Edits apply as Gazelle's `rule.File` applies them: a deleted statement goes and
   an inserted one goes before the statement at its index. Outside `fix`, a BUILD
   file and its rules and loads are read-only.
+- A deleted statement, whether a fix, the merge (an empty rule) or load fixing (a
+  load nothing uses) deletes it, leaves the directive comments before and after it
+  in its place as a comment block, as Gazelle 2.0.0-beta.3 does, since they still
+  apply to the file; its other comments go with it. `# aspect:` directives stay too,
+  which Gazelle does not read. Under `aspect_gazelle` the directives go with the
+  statement, as in Gazelle v1 (`orion-regressions/go_delete_keeps_directives`).
 
 **`imports(ctx, rule)`**
 

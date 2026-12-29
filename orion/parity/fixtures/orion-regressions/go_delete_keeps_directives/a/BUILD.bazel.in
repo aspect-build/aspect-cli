@@ -1,0 +1,7 @@
+# The library.
+# gazelle:exclude gen
+go_library(
+    name = "a",
+    srcs = ["gone.go"],
+    importpath = "example.com/m/a",
+)
