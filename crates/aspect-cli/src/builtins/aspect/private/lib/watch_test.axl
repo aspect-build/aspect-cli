@@ -279,8 +279,8 @@ def _fake_watches(fail_on = [], exists = None):
     `exists`, as `fs.watch` does, for one that does not exist. A watch on a
     directory in `broken` fails every pop. Every `drain()` empties the
     queue and is recorded in `drained`, and every `close()` in `closed`; a
-    watch is idle while its queue is empty, and a closed watch pops None and
-    is idle."""
+    watch has a change pending while its queue is not empty, and a closed
+    watch pops None and has nothing pending."""
     started = {}
     broken = {}
     drained = []
@@ -310,7 +310,7 @@ def _fake_watches(fail_on = [], exists = None):
             is_closed[0] = True
             closed.append(directory)
 
-        return struct(try_pop = try_pop, idle = lambda: is_closed[0] or not queue, drain = drain, close = close)
+        return struct(try_pop = try_pop, pending = lambda: not is_closed[0] and len(queue) > 0, drain = drain, close = close)
 
     return started, watch_directory, broken, drained, closed
 
