@@ -114,9 +114,9 @@ rust_test(
     ],
 )
 
-# Every .axl file of the crate, which starlark-cst's round-trip test parses.
+# Every .axl file of the crate, which bazel-starlark's round-trip test parses.
 filegroup(
     name = "axl_files",
     srcs = glob(["**/*.axl"]),
-    visibility = ["//crates/starlark-cst:__pkg__"],
+    visibility = ["//crates/bazel-starlark:__pkg__"],
 )

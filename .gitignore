@@ -9,7 +9,7 @@ bazel-*
 # whose directories are named after upstream repos.
 !/crates/bazel-starlark/
 !/crates/bazel-starlark-profile/
-!/orion/**/bazel-*
+!/orion/**/bazel-*/
 
 # Cargo output directory
 target/
