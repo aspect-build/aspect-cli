@@ -50,8 +50,9 @@ pub fn get_default_axl_search_paths(
 ///
 /// A directory that exists but cannot be listed, such as a `.aspect` without read
 /// permission, fails with an error naming it, and so does a `.axl` entry whose type cannot
-/// be read, such as one in a `.aspect` without search permission: either would otherwise
-/// leave its tasks and config out of the run without a word.
+/// be read, such as one in a `.aspect` without search permission (the first such entry by
+/// path): either would otherwise leave its tasks and config out of the run without a word.
+/// A `.axl` link that cannot be followed is left out, as is any entry that is not a file.
 ///
 /// Both lists follow `search_paths` order. Within one directory the scripts are sorted by
 /// path, so the order they load in does not depend on the filesystem, and neither does
@@ -70,30 +71,40 @@ pub async fn search_sources(
 
         if dir_metadata.map_or_else(|_| false, |meta| meta.is_dir()) {
             let mut entries = fs::read_dir(&dir).await.map_err(|e| unreadable(dir, e))?;
-            let mut scripts = vec![];
+            let mut candidates = vec![];
             while let Some(entry) = entries.next_entry().await.map_err(|e| unreadable(dir, e))? {
                 let path = entry.path();
-                let is_config = path.ends_with(AXL_CONFIG_EXTENSION);
-                let is_script = !path.ends_with(AXL_VERSION_EXTENSION)
-                    && path.extension().is_some_and(|e| e == AXL_SCRIPT_EXTENSION);
-                if !is_config && !is_script {
-                    continue;
-                }
-                match fs::metadata(&path).await {
-                    Ok(meta) if meta.is_file() => {}
-                    Ok(_) => continue,
-                    // A link to nothing, or a file removed since the listing.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(unreadable(&path, e)),
-                }
-                if is_config {
-                    configs.push(path);
-                } else {
-                    scripts.push(path);
+                if path.ends_with(AXL_CONFIG_EXTENSION)
+                    || (!path.ends_with(AXL_VERSION_EXTENSION)
+                        && path.extension().is_some_and(|e| e == AXL_SCRIPT_EXTENSION))
+                {
+                    candidates.push(path);
                 }
             }
-            scripts.sort();
-            found.extend(scripts);
+            candidates.sort();
+            for path in candidates {
+                let meta = match fs::symlink_metadata(&path).await {
+                    Ok(meta) => meta,
+                    // Removed since the listing.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(unreadable(&path, e)),
+                };
+                let is_file = if meta.is_symlink() {
+                    // A link that cannot be followed, to nothing or in a loop, is left
+                    // out like any other entry that is not a file.
+                    fs::metadata(&path).await.is_ok_and(|meta| meta.is_file())
+                } else {
+                    meta.is_file()
+                };
+                if !is_file {
+                    continue;
+                }
+                if path.ends_with(AXL_CONFIG_EXTENSION) {
+                    configs.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
         }
     }
 
@@ -188,7 +199,7 @@ mod tests {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
         let result = search_sources(&vec![dir.to_path_buf()]).await;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        result.err().map(|e| format!("{e:?}"))
+        result.err().map(|e| e.to_string())
     }
 
     /// Whether this process ignores file permissions, as root does, so the
@@ -253,5 +264,25 @@ mod tests {
             return;
         }
         assert_eq!(search_error_with_mode(&dir, 0o444).await, None);
+    }
+
+    /// `.axl` links that cannot be followed (to nothing, through a file, or in a
+    /// loop) and `.axl` directories are left out without an error; a link to a
+    /// file is a source like the file itself.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn axl_entries_that_are_not_files_are_left_out() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, root) = setup(&[".aspect/real.axl", ".aspect/plain"]).await;
+        let dir = root.join(".aspect");
+        symlink("missing.axl", dir.join("dangling.axl")).unwrap();
+        symlink("plain/x.axl", dir.join("through_file.axl")).unwrap();
+        symlink("loop.axl", dir.join("loop.axl")).unwrap();
+        symlink("real.axl", dir.join("linked.axl")).unwrap();
+        tokio_fs::create_dir(dir.join("folder.axl")).await.unwrap();
+        tokio_fs::create_dir(dir.join("config.axl")).await.unwrap();
+        let (scripts, configs) = search_sources(&vec![dir.clone()]).await.unwrap();
+        assert_eq!(scripts, [dir.join("linked.axl"), dir.join("real.axl")]);
+        assert!(configs.is_empty());
     }
 }
