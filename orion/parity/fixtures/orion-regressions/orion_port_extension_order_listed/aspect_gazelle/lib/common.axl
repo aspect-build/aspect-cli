@@ -1,0 +1,12 @@
+# Shared by the three extensions.
+
+TIER = "item_tier"
+
+def item_prepare(_):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".item")])
+
+def item_attrs(ctx, with_tier):
+    attrs = {"srcs": [s.path for s in ctx.sources]}
+    if with_tier:
+        attrs["tier"] = ctx.properties[TIER]
+    return attrs

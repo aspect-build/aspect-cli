@@ -68,6 +68,9 @@ pub const UNMERGEABLE_EXPRESSION: &str = "core/unmergeable-expression";
 /// A second rule of a label the index already holds, which the index drops:
 /// Gazelle's `multiple rules found with label` line.
 pub const DUPLICATE_LABEL: &str = "core/duplicate-label";
+/// A language's rule whose name an existing rule of a kind no extension
+/// declares holds, which aspect-gazelle's host refused: `<lang>/name-clash`.
+pub const NAME_CLASH: &str = "name-clash";
 /// The name, under a language, of a callback failure without a code.
 pub const CALLBACK_ERROR: &str = "callback-error";
 /// The name, under a language, of an error a callback reported without a

@@ -1,0 +1,15 @@
+"""A `tool` named `lib` of each directory's `.src` files."""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.src:
+        ctx.targets.add("tool", "lib", attrs = {"srcs": [s.path for s in ctx.sources.src]})
+
+tools = generate.language(
+    name = "tools",
+    api = 0,
+    kinds = [generate.kind(name = "tool", loaded_from = "@t//:r.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate_rules,
+)

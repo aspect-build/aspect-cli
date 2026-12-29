@@ -1,0 +1,6 @@
+load("@t//:r.bzl", "tool")
+
+tool(
+    name = "lib",
+    srcs = ["gone.src"],
+)

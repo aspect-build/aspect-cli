@@ -1837,7 +1837,9 @@ aspect-gazelle languages set it. Left False, the default for an extension, a
 directive also matches when it names `orion` or the import's own type (the
 three-argument form), and every language's `ctx.find` reads the language's records,
 as aspect-gazelle's orion host ran its extensions (see
-[Index and resolve](#index-and-resolve)). `index_with_generate_rules = True` indexes
+[Index and resolve](#index-and-resolve)); as that host did, a rule it generates over
+an existing rule of its name and of a kind no such language declares fails the run
+with `<lang>/name-clash` (see `ctx.targets.add` under [Callbacks](#callbacks)). `index_with_generate_rules = True` indexes
 each package the run does not update by running `generate_rules` there; it needs
 `generate_rules`, and costs a generation per such package (see
 [Index and resolve](#index-and-resolve)).
@@ -2205,6 +2207,28 @@ expression inside parentheses) and `.keep`
       `None` leaves the attribute out. An empty list is written `[]`, where
       aspect-gazelle left the attribute out, and an empty dict over two lines, `{`
       and `}`, as both write it (`orion-regressions/orion_port_empty_dict`).
+      An attribute holding `generate.Import` placeholders is resolved whether or not
+      the kind declares it a resolve attribute; a new rule takes the resolved value,
+      and an existing rule takes it where the kind merges the attribute and keeps
+      its own value where it does not, as aspect-gazelle wrote them
+      (`orion-regressions/orion_port_imports_in_plain_attr`). A `name` key in
+      `attrs` is written as the rule's `name`, as aspect-gazelle wrote it: the same
+      name changes nothing, another one renames the rule
+      (`orion-regressions/orion_port_name_in_attrs`).
+    - A rule whose name the first existing rule of that name in the BUILD file holds
+      with a kind the merge does not match it with (`map_kind` and `alias_kind`
+      applied) and that no language declared without `gazelle_resolution` declares
+      fails the run: a critical `<lang>/name-clash` error, ``failed to generate
+      target "//p:lib" of kind "tool": a target of kind "filegroup" with the same
+      name already exists; rename one of them``, as aspect-gazelle's host refused an
+      extension's rule (`orion-regressions/orion_port_name_clash`), also when
+      `index_with_generate_rules` runs `generate_rules` only to index. Where a
+      language declared without `gazelle_resolution` declares the kind, and for a
+      language declared with it, the merge leaves the existing rule as it is and
+      drops the generated one, as Gazelle's merge does; `change_kind` and `lacks`
+      take the rule to the kind-change step instead. Two generated rules of one name
+      that the merge appends are `<lang>/duplicate-rule` (see
+      [Known differences](#known-differences)).
     - `insert_at` places a rule that matches no existing rule before that statement of
       the BUILD file instead of at its end.
     - `private` is the rule's private data.
@@ -2602,6 +2626,7 @@ the reference's messages by cause (see Gates).
 | `core/unmergeable-expression`, `core/duplicate-label` | diagnostics only, never failures: an attribute value the merge leaves as it is, a second rule of a label the index holds |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
+| `<lang>/name-clash` | a generated rule's name is an existing rule's of a kind no language declared without `gazelle_resolution` declares (see `ctx.targets.add`) |
 | `<lang>/duplicate-rule` | the merge appended a rule of the language beside another rule of its name, which Bazel rejects, at severity failing; for proto, two proto packages of a directory (in file mode, two files) would generate one rule name, a critical error (see [Known differences](#known-differences)) |
 | `<lang>/unresolved-import`, `<lang>/ambiguous-import` | the resolution chain (`@aspect//generate/resolve.axl`) or `ctx.find` met an import nothing provides, or one several rules provide, at severity error, failing or critical; `ctx.find`'s ambiguous deferred import always fails the callback |
 | `<lang>/import-cycle` | `ctx.find` met deferred providers that form an import cycle |

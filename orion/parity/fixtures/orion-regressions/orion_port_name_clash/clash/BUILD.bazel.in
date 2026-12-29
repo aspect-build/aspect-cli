@@ -1,0 +1,4 @@
+filegroup(
+    name = "lib",
+    srcs = ["a.src"],
+)

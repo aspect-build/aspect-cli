@@ -1125,7 +1125,7 @@ fn a_failed_run_logs_no_held_failing_errors() {
     assert_eq!(out.exit_code, 1, "{}", out.stderr);
     assert!(
         out.stderr
-            .contains("generate: : criticallanguage `first`: on_finish failed"),
+            .contains("generate: : critical: language `first`: on_finish failed: "),
         "{}",
         out.stderr
     );
@@ -1678,19 +1678,23 @@ fn map_kind_renames_rules_and_loads_the_replacement() {
     );
 }
 
-/// Generates a `lib` named `n` from a directory's `.src` files, and a
-/// `report` whose `state` is what the ownership query says the merge does
-/// with the `assets` of the existing rule named `n`.
+/// Generates a `lib` named `n` from a directory's `.src` files, but over an
+/// existing rule named `n` the query calls `unmanaged`, and a `report` whose
+/// `state` is what the ownership query says the merge does with the
+/// `assets` of the existing rule named `n`.
 const OWNERSHIP_REPORTER: &str = r#"load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx):
     srcs = [s.path for s in ctx.sources.src]
     if not srcs:
         return
-    ctx.targets.add("lib", "n", attrs = {"srcs": srcs})
+    state = None
     for r in ctx.build_file.rules if ctx.build_file else []:
         if r.name == "n":
-            ctx.targets.add("report", "report", attrs = {"state": r.ownership("assets").state})
+            state = r.ownership("assets").state
+            ctx.targets.add("report", "report", attrs = {"state": state})
+    if state != "unmanaged":
+        ctx.targets.add("lib", "n", attrs = {"srcs": srcs})
 
 lang = generate.language(
     name = "lang",
@@ -1707,8 +1711,9 @@ lang = generate.language(
 /// The ownership query answers for an existing rule with the kind info the
 /// merge uses for it, through chains of `map_kind` replacements, an
 /// `alias_kind` wrapper of a kind in such a chain and a `map_kind` loop: a
-/// `lib` drops an `assets` it did not generate, which a kind no declared
-/// kind merges as keeps.
+/// `lib` drops an `assets` it did not generate. The language generates no
+/// `lib` over a rule of a kind no declared kind merges as, which keeps its
+/// `assets`, as a `lib` of its name would fail the run.
 #[test]
 fn the_ownership_query_follows_map_kind_chains_as_the_merge_does() {
     const CHAIN2: &str =
@@ -2979,6 +2984,68 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
             ..options(&root)
         };
         assert_eq!(run(&specs, &strict).exit_code, 1);
+    }
+}
+
+/// Language `lang` generates a `tool` named `lib` in each directory with a
+/// `.src` file; `GAZELLE_RESOLUTION`, replaced, declares how it resolves.
+const NAMED_LIB: &str = r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate(ctx):
+    if ctx.sources.src:
+        ctx.targets.add("tool", "lib", attrs = {"srcs": [s.path for s in ctx.sources.src]})
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "tool", loaded_from = "@t//:r.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate,
+    gazelle_resolution = GAZELLE_RESOLUTION,
+)
+"#;
+
+#[test]
+fn a_rule_named_as_a_rule_of_a_kind_no_extension_declares_fails_the_run() {
+    let clash = "filegroup(\n    name = \"lib\",\n    srcs = [\"a.src\"],\n)\n";
+    let mapped = "# gazelle:map_kind tool my_tool //:my.bzl\n\nmy_tool(\n    name = \"lib\",\n    srcs = [\"gone.src\"],\n)\n";
+    for (gazelle_resolution, build, fails) in [
+        (false, clash, true),
+        (true, clash, false),
+        (false, mapped, false),
+    ] {
+        let (_dir, specs) = inline_language(&NAMED_LIB.replace(
+            "GAZELLE_RESOLUTION",
+            if gazelle_resolution { "True" } else { "False" },
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[("WORKSPACE", ""), ("p/BUILD.bazel", build), ("p/a.src", "")],
+        );
+        let out = run(&specs, &options(&root));
+        let case = format!("{gazelle_resolution} {build}: {}", out.stderr);
+        if fails {
+            assert_eq!(out.exit_code, 1, "{case}");
+            assert_eq!(out.failure_codes, codes(&["lang/name-clash"]), "{case}");
+            assert!(
+                out.stderr.contains(
+                    "generate: : critical: lang: failed to generate target \"//p:lib\" of kind \"tool\": a target of kind \"filegroup\" with the same name already exists; rename one of them\n"
+                ),
+                "{case}"
+            );
+        } else {
+            assert_eq!(out.exit_code, 0, "{case}");
+            assert!(out.failure_codes.is_empty(), "{case}");
+        }
+        let written = read_in(&root, "p/BUILD.bazel");
+        if build == mapped {
+            assert!(written.contains("srcs = [\"a.src\"]"), "{written}");
+        } else {
+            assert_eq!(written, build, "{case}");
+        }
     }
 }
 

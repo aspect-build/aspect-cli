@@ -1,0 +1,16 @@
+"""A `mid_rule` of each directory's `.item` files, never removed."""
+
+load("@aspect//generate/api.axl", "generate")
+load("./lib/common.axl", "ITEM_SOURCES", "item_attrs")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.items:
+        ctx.targets.add("mid_rule", "m", attrs = item_attrs(ctx, False))
+
+mid = generate.language(
+    name = "mid",
+    api = 0,
+    kinds = [generate.kind(name = "mid_rule", loaded_from = "//tools:items.bzl", mergeable = ["srcs"])],
+    sources = ITEM_SOURCES,
+    generate_rules = _generate_rules,
+)

@@ -197,7 +197,16 @@ impl OrionEngine {
         if let Some(module) = module {
             let mut refs = self.refs(names);
             refs.extend(module.refs.iter().cloned());
-            return load(&refs);
+            let extensions = orion_axl::Declarations {
+                refs,
+                order: module.order.clone(),
+                unused_deps: Vec::new(),
+            }
+            .load()?;
+            return Ok(Arc::new(Loaded {
+                specs: extensions.languages.into_iter().map(|l| l.spec).collect(),
+                files: extensions.files,
+            }));
         }
         if let Some(l) = self.loaded.lock().unwrap().get(names) {
             return Ok(l.clone());
@@ -218,10 +227,12 @@ const CASE_EXTENSIONS: &str = "orion";
 
 /// The extensions a case carries: the `use_generate_language` declarations of its
 /// `MODULE.aspect` (see [`crate::fixture::MODULE`]), files relative to the
-/// directory its `ORION_EXTENSIONS_DIR` names, as a repository's root module
-/// declares its languages.
+/// directory its `ORION_EXTENSIONS_DIR` names, and the order its
+/// `generate_language_order` gives, as a repository's root module declares its
+/// languages and the order they run in.
 struct CaseModule {
     refs: Vec<ExtensionRef>,
+    order: Option<Vec<String>>,
 }
 
 /// The module of the case `input`, or None when the case does not enable
@@ -242,7 +253,15 @@ fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
     let parsed = bazel_starlark::parse("MODULE.aspect", text)
         .map_err(|e| anyhow::anyhow!("MODULE.aspect: {e}"))?;
     let mut refs = Vec::new();
+    let mut order = None;
     for call in parsed.file.calls() {
+        if call.function_name().as_deref() == Some("generate_language_order") {
+            if order.is_some() {
+                anyhow::bail!("MODULE.aspect: generate_language_order is called more than once");
+            }
+            order = Some(language_order(call.positional().next())?);
+            continue;
+        }
         if call.function_name().as_deref() != Some("use_generate_language") {
             continue;
         }
@@ -266,7 +285,25 @@ fn case_module(input: &EngineInput<'_>) -> anyhow::Result<Option<CaseModule>> {
             symbols: symbols.to_vec(),
         });
     }
-    Ok(Some(CaseModule { refs }))
+    Ok(Some(CaseModule { refs, order }))
+}
+
+/// The language names of `generate_language_order`'s argument `list`, a list
+/// of string literals.
+fn language_order(
+    list: Option<&bazel_starlark::starlark_cst::Expr>,
+) -> anyhow::Result<Vec<String>> {
+    let names = match list {
+        Some(bazel_starlark::starlark_cst::Expr::List(l)) => l
+            .list
+            .iter()
+            .map(|e| e.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    names.ok_or_else(|| {
+        anyhow::anyhow!("MODULE.aspect: generate_language_order takes a list of language names")
+    })
 }
 
 /// Why a case's arguments cannot run.
@@ -546,6 +583,43 @@ mod tests {
             orion_only: None,
             oracle: Oracle::Tree,
         })
+    }
+
+    #[test]
+    fn a_case_module_reads_the_order_its_languages_run_in() {
+        let module = |text: &str| {
+            let env = BTreeMap::new();
+            let languages = vec![CASE_EXTENSIONS.to_owned()];
+            case_module(&EngineInput {
+                root: Path::new("/ws"),
+                arguments: &[],
+                env: &env,
+                languages: &languages,
+                module: Some(text),
+                reference: "aspect-gazelle",
+                reference_skew: None,
+                orion_only: None,
+                oracle: Oracle::Tree,
+            })
+            .map(|m| m.map(|m| m.order))
+        };
+        let declared =
+            "use_generate_language(\"a.axl\", \"a\")\nuse_generate_language(\"b.axl\", \"b\")\n";
+        assert_eq!(module(declared).unwrap(), Some(None));
+        assert_eq!(
+            module(&format!(
+                "{declared}generate_language_order([\"b\", \"a\"])\n"
+            ))
+            .unwrap(),
+            Some(Some(vec!["b".to_owned(), "a".to_owned()]))
+        );
+        for bad in [
+            "generate_language_order(\"b\")\n",
+            "generate_language_order([b])\n",
+            "generate_language_order([\"a\"])\ngenerate_language_order([\"a\"])\n",
+        ] {
+            assert!(module(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

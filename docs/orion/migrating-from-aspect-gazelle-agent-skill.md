@@ -192,6 +192,8 @@ Check each one. If any fails, stop and report which.
 | plain-text `content_filter` | `prefilter` |
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
+| `attrs = {"name": n, ...}` repeating the rule's name | drop the `"name"` key |
+| an `aspect.Import` in an attribute not in `ResolveAttrs` | the same with `generate.Import`; it is resolved as before |
 | `ctx.targets.remove(n)` / `remove(n, kind)` | the same |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
 | an attribute value `{}` | the same |
@@ -255,6 +257,10 @@ When `aspect generate` exits 1 without a diff, read the error:
   repository root, which the module's root is not; load the file by its path.
 - ``is one of Bazel's globals``: the extension calls a `.bzl` function that calls a
   Bazel global, such as a macro; call only functions that need none, or stop.
+- `with the same name already exists` (`<lang>/name-clash`): the old generator failed
+  the same way; check the rule's name against the mapping.
+- `which Bazel rejects` (`<lang>/duplicate-rule`): the extension adds two rules of
+  one name to a package, which the old generator wrote without an error: stop.
 - `needs generate language API`: stop.
 
 ### Stop conditions

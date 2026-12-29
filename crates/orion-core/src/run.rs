@@ -307,7 +307,10 @@ fn said(root: &Path, lang: Option<&str>, dir: Option<&str>, messages: Vec<Messag
 
 /// The events of a callback run for directory `dir` that failed: what it
 /// said, then the failure, about `dir`, with the codes its `fail()` gave,
-/// else [`failure::CALLBACK_ERROR`], each qualified with the language.
+/// else [`failure::CALLBACK_ERROR`], each qualified with the language. The
+/// failure's text names the language, so its line reads
+/// ``: critical: language `<lang>`: <hook> failed: <message>`` wherever the
+/// callback ran, `on_finish` too, whose errors name no language.
 fn failed_call(root: &Path, dir: Option<&str>, e: orion_axl::CallbackError) -> Vec<Event> {
     let mut events = said(root, Some(&e.language), dir, e.messages.clone());
     let codes = if e.codes.is_empty() {
@@ -320,8 +323,8 @@ fn failed_call(root: &Path, dir: Option<&str>, e: orion_axl::CallbackError) -> V
     };
     events.push(Event::Error {
         severity: Severity::Critical,
-        lang: Some(e.language.clone()),
-        text: e.to_string(),
+        lang: None,
+        text: format!(": {e}"),
         codes,
         subject: dir.map(str::to_owned),
     });
@@ -4006,6 +4009,7 @@ fn generate_langs(
                     r.private.provides = t.provides.into();
                     r.private.file_attrs = provides::file_attrs(&r, &v.rel).into();
                     r.private.data = t.private.into();
+                    events.extend(name_clash(langs, li, &KindState::of(c), file, &v.rel, &r));
                     out.rules.push(r);
                 }
                 for e in o.empty {
@@ -4299,6 +4303,53 @@ fn generate_dir(
         state_mapped,
     });
     out
+}
+
+/// The critical error, from language `li`, for a rule `r` it generates in
+/// directory `rel` whose name the first rule of `file` of that name holds
+/// with a kind the merge does not match `r` with and that no language
+/// declared without `gazelle_resolution` declares, `map_kind` applied:
+/// aspect-gazelle's host failed the run there, where the merge would leave
+/// the existing rule as it is and drop `r`. None for a language declared
+/// with `gazelle_resolution`, whose rule Gazelle's merge drops without a
+/// word, and for a rule that asks for the kind-change step.
+fn name_clash(
+    langs: &Languages,
+    li: usize,
+    state: &KindState,
+    file: Option<&File>,
+    rel: &str,
+    r: &Rule,
+) -> Option<Event> {
+    let lang = &langs.langs[li];
+    if lang.spec.gazelle_resolution || r.private.change_kind || !r.private.lacks.is_empty() {
+        return None;
+    }
+    let name = r.name();
+    let existing = file?.rules.iter().find(|e| e.name() == name)?;
+    let kind = state.rule_merged_as(r);
+    let target = state.merge_target(existing.kind());
+    if name.is_empty() || target == kind {
+        return None;
+    }
+    let declared = langs
+        .langs
+        .iter()
+        .filter(|l| !l.spec.gazelle_resolution)
+        .flat_map(|l| &l.kinds)
+        .any(|k| state.merged_as(&k.name) == target);
+    if declared {
+        return None;
+    }
+    Some(Event::critical(
+        &lang.spec.name,
+        &failure::qualified(&lang.spec.name, failure::NAME_CLASH),
+        format!(
+            ": failed to generate target {:?} of kind {kind:?}: a target of kind {:?} with the same name already exists; rename one of them",
+            Label::new("", rel, &name).to_string(),
+            existing.kind(),
+        ),
+    ))
 }
 
 /// Runs the kind-change step ([`kind_change`]) for each generated or empty

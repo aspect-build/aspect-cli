@@ -1,0 +1,7 @@
+load("@t//:r.bzl", "job")
+
+job(
+    name = "all",
+    next = ["//old:first"],
+    tasks = ["//lib:run"],
+)

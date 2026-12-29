@@ -57,7 +57,8 @@
 //! - A `MODULE.aspect` at the case root is configuration too: the
 //!   `use_generate_language` declarations of the extensions a case of
 //!   aspect-gazelle's orion or runner suites carries, which run as the case's
-//!   `orion` language.
+//!   `orion` language, in the order its `generate_language_order` gives when
+//!   it calls it, else in declaration order.
 //! - A `gitTracked.txt` at the case root is configuration too: the case's copy
 //!   becomes a git work tree whose index holds every file `.gitignore` files do
 //!   not match and the ignored files it lists, one per line, for cases of
