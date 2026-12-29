@@ -603,12 +603,18 @@ const REPOSITORY_MARKERS: &[&str] = &["MODULE.bazel", "REPO.bazel", "WORKSPACE",
 /// repository, which the module's root must be (it holds one of
 /// [`REPOSITORY_MARKERS`]), and `:x.bzl` is `x.bzl` of `parent`'s package,
 /// the nearest directory up to the module root with a BUILD file. A label of
-/// another repository (`@repo//...`, `@//...`) fails, as does a label whose
-/// repository or package the module does not hold, saying why.
+/// another repository (`@repo//...`, `@//...`) fails, as does a label of a
+/// file that is not a `.bzl` file and a label whose repository or package
+/// the module does not hold, saying why.
 fn bzl_label(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Option<PathBuf>> {
-    if load.starts_with('@') && !load.starts_with(LIBRARY_PREFIX) {
+    if load.starts_with('@') && !load.starts_with(LIBRARY_PREFIX) && load.ends_with(".bzl") {
         anyhow::bail!(
             "load path {load:?} names a file of another Bazel repository; a generate language loads only files of its own module, by a label of the module's repository (`//pkg:x.bzl`) or by path"
+        );
+    }
+    if (load.starts_with("//") || load.starts_with(':')) && !load.ends_with(".bzl") {
+        anyhow::bail!(
+            "load path {load:?} is a Bazel label that names no .bzl file; a label loads only a .bzl file, so load a .axl file by its path from the module root (`x/y.axl`) or from the loading file (`./y.axl`)"
         );
     }
     if let Some(label) = load.strip_prefix("//") {

@@ -517,6 +517,24 @@ fn bzl_files_load_by_label_of_their_repository() {
         fx.load_err("axl.axl", &["lang"])
             .contains("load path \"//b:more.axl\" is a Bazel label")
     );
+    for (load, want) in [
+        ("//b:more.axl", "names no .bzl file"),
+        (":more.axl", "names no .bzl file"),
+        ("//b:data.txt", "names no .bzl file"),
+        ("@std//x.axl", "is task code"),
+    ] {
+        let fx = Fixture::new(&[
+            ("WORKSPACE", ""),
+            ("BUILD.bazel", ""),
+            ("lang.axl", &lang),
+            ("consts.bzl", &consts(load)),
+            ("more.axl", more),
+            ("b/more.axl", more),
+            ("b/data.txt", "twice = 1\n"),
+        ]);
+        let err = fx.load_err("lang.axl", &["lang"]);
+        assert!(err.contains(want), "{load}: {err}");
+    }
 }
 
 /// In a `.bzl` file, a Bazel global AXL lacks is a stand-in that fails only
