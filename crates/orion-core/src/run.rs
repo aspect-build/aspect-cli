@@ -1653,14 +1653,12 @@ impl Host for RuleHost {
     }
 
     fn relative(&self, label: &str) -> Result<String, String> {
-        let l =
-            Label::parse_unchecked(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
+        let l = Label::parse_core(label).map_err(|e| format!("ctx.relative({label:?}): {e}"))?;
         Ok(l.rel(&self.from.repo, &self.from.pkg).to_string())
     }
 
     fn is_self(&self, label: &str) -> Result<bool, String> {
-        let l =
-            Label::parse_unchecked(label).map_err(|e| format!("ctx.is_self({label:?}): {e}"))?;
+        let l = Label::parse_core(label).map_err(|e| format!("ctx.is_self({label:?}): {e}"))?;
         Ok(self.from.same(&l))
     }
 

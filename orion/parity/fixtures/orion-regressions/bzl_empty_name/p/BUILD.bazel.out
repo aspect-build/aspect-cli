@@ -11,3 +11,10 @@ bzl_library(
     srcs = ["a.bzl"],
     visibility = ["//visibility:public"],
 )
+
+bzl_library(
+    name = "b",
+    srcs = ["b.bzl"],
+    visibility = ["//visibility:public"],
+    deps = [":"],
+)

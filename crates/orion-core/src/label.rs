@@ -47,7 +47,8 @@ fn is_name_char(c: char) -> bool {
     !matches!(c, '\x00'..='\x1F' | ':' | '\\' | '\x7F')
 }
 
-/// Which characters [`Label::parse_as`] accepts.
+/// Which characters [`Label::parse_as`] accepts, and whether it takes an
+/// empty name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     /// Gazelle v2's: a name may hold non-ASCII characters.
@@ -57,6 +58,8 @@ enum Check {
     V1,
     /// Any character.
     None,
+    /// Any character, and a `:` with nothing after it is an empty name.
+    Core,
 }
 
 impl Label {
@@ -86,12 +89,21 @@ impl Label {
     }
 
     /// Parses `s` as [`Label::parse`] does, but accepts any character in the
-    /// repository, package and name: for a label of a rule Orion itself
-    /// names, which Gazelle holds as a `label.Label` it never parses, so a
-    /// directory or file named with characters `label.Parse` refuses (such as
-    /// a non-ASCII package) still makes a label.
+    /// repository, package and name, so a directory or file named with
+    /// characters `label.Parse` refuses (such as a non-ASCII package) still
+    /// makes a label. An empty name is refused, as Bazel refuses it: setup
+    /// reads the labels a user writes with it.
     pub fn parse_unchecked(s: &str) -> Result<Label, ParseError> {
         Label::parse_as(s, Check::None)
+    }
+
+    /// Parses `s` as [`Label::parse_unchecked`] does, but takes a `:` with
+    /// nothing after it as an empty name: for a label of a rule Orion itself
+    /// names, which Gazelle holds as a `label.Label` it never parses, such as
+    /// `//pkg:`, the `bzl_library` of a file named `.bzl`. AXL's
+    /// `labels.parse_unchecked` splits a label the same way.
+    pub fn parse_core(s: &str) -> Result<Label, ParseError> {
+        Label::parse_as(s, Check::Core)
     }
 
     fn parse_as(s: &str, check: Check) -> Result<Label, ParseError> {
@@ -102,6 +114,7 @@ impl Label {
                 orion_axl::go_quote::quote(orig, Default::default())
             )))
         };
+        let checks_chars = matches!(check, Check::V2 | Check::V1);
         let mut s = s;
         let mut relative = true;
         let mut canonical = false;
@@ -128,7 +141,7 @@ impl Label {
                     s = &owned;
                 }
             }
-            if check != Check::None && repo != "@" && !repo.chars().all(is_repo_char) {
+            if checks_chars && repo != "@" && !repo.chars().all(is_repo_char) {
                 return err("repository has invalid characters");
             }
         }
@@ -145,18 +158,27 @@ impl Label {
                     s = &rest[end..];
                 }
             }
-            if check != Check::None && !pkg.chars().all(is_pkg_char) {
+            if checks_chars && !pkg.chars().all(is_pkg_char) {
                 return err("package has invalid characters");
             }
         }
         if s == ":" {
+            if check == Check::Core {
+                return Ok(Label {
+                    repo,
+                    pkg,
+                    name: String::new(),
+                    relative,
+                    canonical,
+                });
+            }
             return err("empty name");
         }
         let mut name = s.strip_prefix(':').unwrap_or(s).to_owned();
         let name_char = match check {
             Check::V2 => is_name_char,
             Check::V1 => is_pkg_char,
-            Check::None => |_| true,
+            Check::None | Check::Core => |_| true,
         };
         if !name.chars().all(name_char) {
             return err("name has invalid characters");
@@ -332,5 +354,36 @@ mod tests {
             Label::new("", "", "same_kind_1.bzl").to_string(),
             "//:same_kind_1.bzl"
         );
+    }
+
+    #[test]
+    fn core_labels_take_an_empty_name() {
+        for (input, repo, pkg, from_pkg, rel) in [
+            ("//p:", "", "p", "p", ":"),
+            ("//p:", "", "p", "q", "//p:"),
+            ("//:", "", "", "", ":"),
+            ("//:", "", "", "q", "//:"),
+            ("@m//:", "m", "", "", "@m//:"),
+        ] {
+            let l = Label::parse_core(input).unwrap();
+            assert_eq!(
+                (l.repo.as_str(), l.pkg.as_str(), l.name.as_str()),
+                (repo, pkg, ""),
+                "{input}"
+            );
+            assert_eq!(l.to_string(), input, "{input}");
+            assert_eq!(
+                l.rel("", from_pkg).to_string(),
+                rel,
+                "{input} from {from_pkg}"
+            );
+            assert!(Label::parse_unchecked(input).is_err(), "{input}");
+            assert!(Label::parse(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            Label::parse_core("@r//naïve/x").unwrap(),
+            Label::parse_unchecked("@r//naïve/x").unwrap()
+        );
+        assert!(Label::parse_core("//").is_err());
     }
 }
