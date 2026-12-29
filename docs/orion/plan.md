@@ -1828,7 +1828,11 @@ aspect-gazelle writes wherever the later declaration holds the earlier's attribu
 (`orion-regressions/orion_port_shared_kind`), and what Gazelle writes where the
 declarations share no attribute. A generated rule is indexed and resolved by the
 language that generated it, and a hand-written rule of the kind by the last
-language to declare it, as Gazelle's resolver maps a kind to one language. The rule
+language to declare it, as Gazelle's resolver maps a kind to one language, or,
+in a directory where that language does not run (`lang`, or its switch), by the
+last one before it that declares the kind and runs there, when neither is declared
+with `gazelle_resolution`, as aspect-gazelle's host indexed it through any
+extension enabled in its package. The rule
 is indexed once, under that language, and the shared index (see
 [Index and resolve](#index-and-resolve)) lets every other language find it, but one
 declared with `gazelle_resolution = True`.
@@ -1898,7 +1902,10 @@ any case (`orion-regressions/orion_port_switch_values`). Where it is off, the la
 parent's) and nor do its `fix`, `generate_rules`, `imports` and `find`: its existing
 rules stay as they are. It provides nothing to the index there, so no language finds
 its rules there: neither what it would generate and `ctx.targets.provide`, nor its
-existing rules, whether the run updates the directory or only indexes it, with
+existing rules, but those of a kind another language declared without
+`gazelle_resolution` and running there declares too, which that language indexes
+(see Kinds shared across languages), whether the run updates the directory or only
+indexes it, with
 `imports` or with `index_with_generate_rules`, as aspect-gazelle's host indexed only
 the extensions enabled in a package (`orion-regressions/orion_port_switch_index`). The last valid line of a directory wins; any other value is a
 `core/invalid-directive` error that leaves the switch as it was and, as every invalid

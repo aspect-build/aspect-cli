@@ -4784,9 +4784,10 @@ fn index_by_generating(
 /// package is named like, `regular`, to the index when its language says how
 /// it is imported: a generated rule by the `provides` it still backs as
 /// merged, with those it lacks ([`provides::backing`]), else through the
-/// `imports` hook of the language that generated it or, for a rule of a kind
-/// another language declares, of that language, as Gazelle indexes a rule
-/// by its kind.
+/// `imports` hook of the language that indexes its kind in the directory
+/// ([`Languages::indexer`]), as Gazelle indexes a rule by its kind, but for
+/// a rule a language generated of a kind it declares and another owns, or
+/// that none declares, which that language indexes.
 #[allow(clippy::too_many_arguments)]
 fn index_rule(
     run: &Run,
@@ -4805,11 +4806,16 @@ fn index_rule(
         return;
     };
     let kind = inverse.as_deref().unwrap_or(r.kind());
-    let li = match run.langs.builtins.get(kind) {
-        Some(&owner) if r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none() => {
-            owner
+    let by_kind = run.langs.builtins.get(kind).is_some_and(|&owner| {
+        owner == li || r.private.provides.is_empty() && run.langs.kind_of(li, kind).is_none()
+    });
+    let li = if by_kind {
+        match run.langs.indexer(kind, |i, name| c.runs(i, name)) {
+            Some(i) => i,
+            None => return,
         }
-        _ => li,
+    } else {
+        li
     };
     let lang = &run.langs.langs[li];
     if !c.runs(li, &lang.spec.name) {

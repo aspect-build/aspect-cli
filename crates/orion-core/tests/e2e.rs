@@ -2848,6 +2848,70 @@ fn a_kind_several_languages_declare_merges_by_their_union_and_the_last_indexes_i
     }
 }
 
+/// An existing rule of a kind several extension languages declare is
+/// indexed by the last of them that runs in its directory: switching the
+/// last declarer off there leaves the rule to the one before it, as
+/// aspect-gazelle's orion host indexed a rule through any extension enabled
+/// there. A kind a language declared with `gazelle_resolution` owns is
+/// indexed by that language alone, as Gazelle's resolver maps a kind to one
+/// language.
+#[test]
+fn a_shared_kind_is_indexed_by_its_last_declarer_running_in_the_directory() {
+    let hand = "[\"//lib:hand\"]";
+    for (gazelle_resolution, switch, deps_a, deps_b) in [
+        (false, "", hand, hand),
+        (false, "# aspect:b disabled\n\n", hand, hand),
+        (
+            false,
+            "# aspect:a disabled\n# aspect:b disabled\n\n",
+            "",
+            "",
+        ),
+        (true, "", "", hand),
+        (true, "# aspect:b disabled\n\n", "", ""),
+    ] {
+        let source = if gazelle_resolution {
+            SHARED_KIND.replace("api = 0,", "api = 0, gazelle_resolution = True,")
+        } else {
+            SHARED_KIND.to_owned()
+        };
+        let (_dir, specs) = inline_languages(&source, &["a", "b"]);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[
+                ("MODULE.bazel", ""),
+                (
+                    "lib/BUILD.bazel",
+                    &format!("{switch}grp(name = \"hand\")\n"),
+                ),
+                ("use/BUILD.bazel", ""),
+            ],
+        );
+        let out = run(
+            &specs,
+            &Options {
+                index: Index::All,
+                ..options(&root)
+            },
+        );
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        let rule = |name: &str, deps: &str| {
+            if deps.is_empty() {
+                format!("use(name = \"{name}\")\n")
+            } else {
+                format!("use(\n    name = \"{name}\",\n    deps = {deps},\n)\n")
+            }
+        };
+        assert_eq!(
+            read_in(&root, "use/BUILD.bazel"),
+            format!("{}\n{}", rule("use_a", deps_a), rule("use_b", deps_b)),
+            "gazelle_resolution = {gazelle_resolution}, {switch:?}"
+        );
+    }
+}
+
 /// Languages loaded apart that declare one kind in ways that conflict fail
 /// the run, naming both; the loader names their files and modules when it
 /// loads them together.

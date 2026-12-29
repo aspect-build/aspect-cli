@@ -55,8 +55,10 @@ pub struct Languages {
     /// kinds, unless a language declares them, and the languages' kinds,
     /// each combined and loaded as its last declaration says.
     pub kinds: BTreeMap<String, Arc<KindInfo>>,
-    /// The language that indexes and resolves existing rules of a kind, the
-    /// last to declare it.
+    /// The language that owns a kind, the last to declare it, as Gazelle's
+    /// resolver maps a kind to one language: it indexes the existing rules
+    /// of the kind no language generated wherever it runs
+    /// ([`Languages::indexer`]).
     pub builtins: BTreeMap<String, usize>,
     /// The languages' names, in run order.
     pub names: Arc<Vec<String>>,
@@ -215,6 +217,27 @@ impl Languages {
                 d.key == spec.name && (d.prefix == Prefix::Aspect || !spec.gazelle_resolution)
             })
             .collect()
+    }
+
+    /// The language that indexes an existing rule of `kind` no language
+    /// generated, in a directory where `runs(index, name)` says whether a
+    /// language runs: the kind's owner ([`Languages::builtins`]) when it
+    /// runs there, as Gazelle's resolver maps a kind to one language. Where
+    /// it does not, and it was declared without `gazelle_resolution`, the
+    /// last other such language declaring the kind that runs there, as
+    /// aspect-gazelle's orion host, which all extensions shared, indexed the
+    /// rule through any extension enabled in its package. None when no
+    /// language declares the kind, or none of those runs there.
+    pub fn indexer(&self, kind: &str, runs: impl Fn(usize, &str) -> bool) -> Option<usize> {
+        let owner = *self.builtins.get(kind)?;
+        let extension = |i: usize| !self.langs[i].spec.gazelle_resolution;
+        self.langs
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(i, _)| *i == owner || extension(owner) && extension(*i))
+            .find(|(i, l)| runs(*i, &l.spec.name) && l.kinds.iter().any(|k| k.name == kind))
+            .map(|(i, _)| i)
     }
 
     /// The kind info language `lang` declares for `kind`.
