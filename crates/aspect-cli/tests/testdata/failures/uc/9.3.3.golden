@@ -1,14 +1,14 @@
 exit 1
 ── Failures (3) ──
-✗ //le:x  loading
+✗ //le:x  analysis
   │ no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
   ○ blocked: //p2:a, //p2:d, //p1:a
 
-✗ //mt:gone  loading
+✗ //mt:gone  analysis
   │ no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel
   ○ blocked: //p2:e, //p1:c
 
-✗ //le:y  loading · p1/BUILD.bazel:2:8
+✗ //le:y  analysis · p1/BUILD.bazel:2:8
   │ no such target '//le:y': target 'y' not declared in package 'le' defined by le/BUILD.bazel
   ○ blocked: //p1:b
 
@@ -16,11 +16,11 @@ exit 1
 ERROR: le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 0 built, 3 failed, 6 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
 --- Failures tab
-✗ //le:x  loading
+✗ //le:x  analysis
   │ no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel
-✗ //mt:gone  loading
+✗ //mt:gone  analysis
   │ no such target '//mt:gone': target 'gone' not declared in package 'mt' defined by mt/BUILD.bazel
-✗ //le:y  loading · p1/BUILD.bazel:2:8
+✗ //le:y  analysis · p1/BUILD.bazel:2:8
   │ no such target '//le:y': target 'y' not declared in package 'le' defined by le/BUILD.bazel
 ○ //p2:e  blocked by //mt:gone
 ○ //p2:a  blocked by //le:x

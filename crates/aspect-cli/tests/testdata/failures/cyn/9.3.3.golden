@@ -1,0 +1,19 @@
+exit 1
+── Failures (1) ──
+✗ //cyn:a  analysis · cyn/BUILD.bazel:1:8
+  │ in genrule rule //cyn:a: cycle in dependency graph:
+  │     //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+  │ .-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ |   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ `-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+1 built, 1 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/9.3.3.console
+--- Failures tab
+✗ //cyn:a  analysis · cyn/BUILD.bazel:1:8
+  │ in genrule rule //cyn:a: cycle in dependency graph:
+  │     //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+  │ .-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ |   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+  │ `-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+--- Report
+target_failures: {"cause":"analysis","label":"//cyn:a","patterns":[],"location":"cyn/BUILD.bazel:1:8","message":"in genrule rule //cyn:a: cycle in dependency graph:\n    //cyn:a (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)\n.-> //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n|   //cyn:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)\n`-- //cyn:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)","root_causes":["//cyn:a"],"failure_code":""}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"PARSING_FAILURE","failure_code":"CYCLE","message":"Analysis of target '//cyn:a' failed; build aborted due to cycle","last_lines":[]}

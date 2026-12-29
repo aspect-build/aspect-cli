@@ -1,0 +1,5 @@
+module(name = "fx")
+
+bad_repo = use_repo_rule("//:repo.bzl", "bad_repo")
+
+bad_repo(name = "badrepo")

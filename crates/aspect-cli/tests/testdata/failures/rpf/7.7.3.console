@@ -1,0 +1,56 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+    Fetching repository @@_main~_repo_rules~badrepo; starting
+[1A[K[1A[K[32mINFO: [0mRepository _main~_repo_rules~badrepo instantiated at:
+  <builtin>: in <toplevel>
+Repository rule bad_repo defined at:
+  ${WORKSPACE}/repo.bzl:4:27: in <toplevel>
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+    Fetching repository @@_main~_repo_rules~badrepo; starting
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/repo.bzl:2:9: An error occurred during the fetch of repository '_main~_repo_rules~badrepo':
+   Traceback (most recent call last):
+	File "${WORKSPACE}/repo.bzl", line 2, column 9, in _impl
+		fail("bad_repo refuses to fetch")
+Error in fail: bad_repo refuses to fetch
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0mno such package '@@_main~_repo_rules~badrepo//': bad_repo refuses to fetch
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/r/BUILD.bazel:1:8: //r:x depends on @@_main~_repo_rules~badrepo//:f in repository @@_main~_repo_rules~badrepo which failed to fetch. no such package '@@_main~_repo_rules~badrepo//': bad_repo refuses to fetch
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/r/BUILD.bazel:2:8: //r:y depends on @@_main~_repo_rules~badrepo//:f in repository @@_main~_repo_rules~badrepo which failed to fetch. no such package '@@_main~_repo_rules~badrepo//': bad_repo refuses to fetch
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//r:x', it will not be built.
+Analysis failed
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[32mINFO: [0mAnalyzed 3 targets (0 packages loaded, 0 targets configured).
+[32m[2 / 2][0m no actions running
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//r:y', it will not be built.
+Analysis failed
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0mAnalysis succeeded for only 1 of 3 top-level targets
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0mFound 1 target...
+[32m[2 / 2][0m no actions running
+[1A[KTarget //r:ok up-to-date:
+[32m[2 / 2][0m no actions running
+[1A[K  bazel-bin/r/ok.txt
+[32m[2 / 2][0m no actions running
+[1A[K[31m[1mERROR: [0mcommand succeeded, but there were loading phase errors
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0mElapsed time: 0.522s, Critical Path: 0.18s
+[32m[2 / 2][0m no actions running
+[1A[K[32mINFO: [0m2 processes: 1 internal, 1 darwin-sandbox.
+[32m[2 / 2][0m no actions running
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

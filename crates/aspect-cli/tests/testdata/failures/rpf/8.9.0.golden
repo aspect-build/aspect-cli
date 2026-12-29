@@ -1,0 +1,39 @@
+exit 1
+── Failures (1) ──
+✗ //external:+_repo_rules+badrepo  loading
+  │ com.google.devtools.build.lib.rules.repository.RepositoryFunction$AlreadyReportedRepositoryAcces
+  │   sException: bad_repo refuses to fetch
+  ○ blocked: //r:x, //r:y
+
+── Other errors from Bazel ──
+ERROR: repo.bzl:2:9: An error occurred during the fetch of repository '+_repo_rules+badrepo':
+  │    Traceback (most recent call last):
+  │         File "repo.bzl", line 2, column 9, in _impl
+  │                 fail("bad_repo refuses to fetch")
+  │ Error in fail: bad_repo refuses to fetch
+ERROR: no such package '@@+_repo_rules+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:1:8: //r:x depends on @@+_repo_rules+badrepo//:f in repository
+         @@+_repo_rules+badrepo which failed to fetch. no such package
+         '@@+_repo_rules+badrepo//': bad_repo refuses to fetch
+ERROR: r/BUILD.bazel:2:8: //r:y depends on @@+_repo_rules+badrepo//:f in repository
+         @@+_repo_rules+badrepo which failed to fetch. no such package
+         '@@+_repo_rules+badrepo//': bad_repo refuses to fetch
+1 built, 1 failed, 2 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
+--- Failures tab
+✗ //external:+_repo_rules+badrepo  loading
+  │ com.google.devtools.build.lib.rules.repository.RepositoryFunction$AlreadyReportedRepositoryAccessException: bad_rep…
+○ //r:x  blocked by //external:+_repo_rules+badrepo
+○ //r:y  blocked by //external:+_repo_rules+badrepo
+! repo.bzl:2:9: An error occurred during the fetch of repository '+_repo_rules+badrepo':
+! no such package '@@+_repo_rules+badrepo//': bad_repo refuses to fetch
+! r/BUILD.bazel:1:8: //r:x depends on @@+_repo_rules+badrepo//:f in repository …es+badrepo//': bad_repo refuses to fetch
+! r/BUILD.bazel:2:8: //r:y depends on @@+_repo_rules+badrepo//:f in repository …es+badrepo//': bad_repo refuses to fetch
+--- Report
+target_failures: {"cause":"loading","label":"//external:+_repo_rules+badrepo","patterns":[],"location":"","message":"com.google.devtools.build.lib.rules.repository.RepositoryFunction$AlreadyReportedRepositoryAccessException: bad_repo refuses to fetch","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//r:x","blocked_by":["//external:+_repo_rules+badrepo"]}
+blocked_targets: {"label":"//r:y","blocked_by":["//external:+_repo_rules+badrepo"]}
+other_errors: "repo.bzl:2:9: An error occurred during the fetch of repository '+_repo_rules+badrepo':\n   Traceback (most recent call last):\n\tFile \"repo.bzl\", line 2, column 9, in _impl\n\t\tfail(\"bad_repo refuses to fetch\")\nError in fail: bad_repo refuses to fetch"
+other_errors: "no such package '@@+_repo_rules+badrepo//': bad_repo refuses to fetch"
+other_errors: "r/BUILD.bazel:1:8: //r:x depends on @@+_repo_rules+badrepo//:f in repository @@+_repo_rules+badrepo which failed to fetch. no such package '@@+_repo_rules+badrepo//': bad_repo refuses to fetch"
+other_errors: "r/BUILD.bazel:2:8: //r:y depends on @@+_repo_rules+badrepo//:f in repository @@+_repo_rules+badrepo which failed to fetch. no such package '@@+_repo_rules+badrepo//': bad_repo refuses to fetch"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"GENERIC_LOADING_PHASE_FAILURE","message":"command succeeded, but there were loading phase errors","last_lines":[]}

@@ -1,19 +1,19 @@
 exit 1
 ── Failures (2) ──
-✗ //at:t  loading · at/BUILD.bazel:1:8
+✗ //at:t  analysis · at/BUILD.bazel:1:8
   │ //at:t: expected value of type 'list(output)' for attribute 'outs' in 'genrule' rule, but got
   │   "notalist.txt" (string)
   │ //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
 
-✗ //at:ok  loading
-  │ its package has an error
+✗ //at:ok  analysis
+  │ Bazel's events give no reason; its error is in the console
 0 built, 2 failed · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
-✗ //at:t  loading · at/BUILD.bazel:1:8
+✗ //at:t  analysis · at/BUILD.bazel:1:8
   │ //at:t: expected value of type 'list(output)' for attribute 'outs' in 'genrule' rule, but got "notalist.txt" (strin…
   │ //at:t: missing value for mandatory attribute 'outs' in 'genrule' rule
-✗ //at:ok  loading
-  │ its package has an error
+✗ //at:ok  analysis
+  │ Bazel's events give no reason; its error is in the console
 --- Report
 target_failures: {"cause":"analysis","label":"//at:t","patterns":[],"location":"at/BUILD.bazel:1:8","message":"//at:t: expected value of type 'list(output)' for attribute 'outs' in 'genrule' rule, but got \"notalist.txt\" (string)\n//at:t: missing value for mandatory attribute 'outs' in 'genrule' rule","root_causes":["//at:t"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"//at:ok","patterns":[],"location":"","message":"","root_causes":["//at:ok"],"failure_code":""}

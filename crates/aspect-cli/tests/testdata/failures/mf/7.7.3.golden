@@ -1,6 +1,6 @@
 exit 1
 ── Failures (1) ──
-✗ //mf:x  loading · q/BUILD.bazel:1:8
+✗ //mf:x  analysis · q/BUILD.bazel:1:8
   │ no such target '//mf:x': target 'x' not declared in package 'mf' defined by mf/BUILD.bazel
   ○ blocked: //q:on_mf
 
@@ -12,7 +12,7 @@ ERROR: Traceback (most recent call last):
   │ Error in fail: bad_macro refuses m
 0 built, 1 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
-✗ //mf:x  loading · q/BUILD.bazel:1:8
+✗ //mf:x  analysis · q/BUILD.bazel:1:8
   │ no such target '//mf:x': target 'x' not declared in package 'mf' defined by mf/BUILD.bazel
 ○ //q:on_mf  blocked by //mf:x
 ! Traceback (most recent call last):

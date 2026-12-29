@@ -85,7 +85,7 @@ def _clear_build(state: dict) -> None:
     retried attempt alike start without: the root causes it noted, and what
     was worked out from them."""
     state["root_causes"] = {}
-    for key in ("blocked_cache", "entries_cache", "own_cache", "ties_cache"):
+    for key in ("blocked_cache", "entries_cache", "own_cache", "ties_cache", "analysis_roots_cache"):
         state[key] = None
 
 # What a build has of its own, which the next build (or a retried attempt)
@@ -145,7 +145,7 @@ def fold_build(state: dict, now_ms: int) -> None:
         ok = failed == 0 and not state["counts"]["tests_failed"] and not state.get("build_failed") and _build_succeeded(state.get("inv") or {}),
         outcome = _build_outcome(state.get("inv") or {}),
         ms = max(0, now_ms - state.get("build_start_ms", now_ms)),
-        snapshot = dict({k: state.get(k) for k in _BUILD_KEYS}, building = False, blocked_cache = None, entries_cache = None, own_cache = None, ties_cache = None, excerpts = {}),
+        snapshot = dict({k: state.get(k) for k in _BUILD_KEYS}, building = False, blocked_cache = None, entries_cache = None, own_cache = None, ties_cache = None, analysis_roots_cache = None, excerpts = {}),
     ))
     builds = state["builds"]
     over = len(builds) - max(1, state.get("builds_kept") or _BUILDS_KEPT)
