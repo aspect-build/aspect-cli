@@ -7,7 +7,9 @@
 the proto language generated. Each rule's includes travel as private data
 for `resolve`: `_imports` (`hdr` and `src` include lists), `_existing_deps`
 (the deps of the existing rule it replaces, absolute), `_test_runner` (the
-library with `main` a unit test links) and `_repo_name`.
+library with `main` a unit test links) and `_repo_name`. A subdirectory tells
+its parent's `subdirectory` grouping that it is a package by contributing
+`cc_package` (`_record_package`).
 """
 
 load("@aspect//generate/api.axl", "generate")
@@ -71,7 +73,7 @@ def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str,
     return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
 
 def _subdir_kind(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
-    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all. A subdirectory is a package of its own (gazelle_cc's `buildFileDirRels`) when it has a BUILD file, also one a `.gitignore` leaves out of its files, as the walk still reads it, or when C/C++ or a language before it in the run order generated a rule there (`_record_package`). A rule only a later language generates there does not count, as `_should_skip_subdirectory` cannot see it either, so the subdirectory's files land in this directory's rules rather than in none."""
+    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all. A subdirectory is a package of its own (gazelle_cc's `buildFileDirRels`) when it has a BUILD file, also one a `.gitignore` leaves out of its files, as the walk still reads it, or when C/C++ or a language before it in the run order generated a rule there (`_record_package`). A rule only a later language generates there does not count, as `_should_skip_subdirectory` cannot see it either: the subdirectory's files land in this directory's rules, in another package once that language writes the subdirectory's BUILD file, as in gazelle_cc, and a second run moves them there."""
     if cfg["group"] != "subdirectory":
         return ""
     rel = paths.join(ctx.rel, subdir)
