@@ -3061,7 +3061,7 @@ BUILD files byte for byte and the exit codes. A difference is a finding.
   | edit imports | adds or removes one import line of an existing file |
   | add a package, split one | a new directory of sources, nested or not, with or without an empty BUILD file; an empty BUILD file in a directory of sources |
   | remove a BUILD file | any but the root's, directives and all |
-  | add or remove a directive | the core's and the enabled languages' directives, with plausible and invalid values; `# aspect:` only where aspect-gazelle is the reference |
+  | add or remove a directive | the core's and the enabled languages' directives, with plausible and invalid values; `# aspect:` only where aspect-gazelle is the reference, `python_resolve_pytest_plugins` only where Gazelle v2 is, as the rules_python aspect-gazelle's prebuilt bundles predates it |
   | tier 2's edits | blank generated attributes, remove generated rules |
   | hand edits | `# keep` on a rule, attribute or list entry; a hand-written `filegroup`, rule of a generated kind, `genrule` with a source-like output or macro call; an extra or removed list entry |
   | ignore files | a `.bazelignore` or `.gitignore` entry |

@@ -1145,7 +1145,14 @@ impl Gen<'_, '_, '_> {
                 "python_generation_mode_per_package_require_test_entry_point",
                 "python_resolve_sibling_imports",
                 "python_label_normalization",
+                "python_include_ancestor_conftest",
+                "python_generate_proto",
             ]);
+            // aspect-gazelle's prebuilt bundles a rules_python that predates
+            // this directive, so there it would only find that difference.
+            if src.reference != "aspect-gazelle" {
+                keys.push("python_resolve_pytest_plugins");
+            }
         }
         if langs.contains(&Lang::Cc) {
             keys.extend([
@@ -1290,7 +1297,10 @@ impl Gen<'_, '_, '_> {
             | "python_generation_mode_per_file_include_init"
             | "python_generation_mode_per_package_require_test_entry_point"
             | "python_resolve_sibling_imports"
-            | "python_label_normalization" => choose(self.rng, &["true", "false"]),
+            | "python_label_normalization"
+            | "python_resolve_pytest_plugins"
+            | "python_include_ancestor_conftest"
+            | "python_generate_proto" => choose(self.rng, &["true", "false"]),
             "go_grpc_compilers" => "@io_bazel_rules_go//proto:go_grpc".into(),
             "go_proto_compilers" => "@io_bazel_rules_go//proto:go_proto".into(),
             "external" => choose(self.rng, &["external", "static", "vendored"]),
@@ -1971,6 +1981,56 @@ mod tests {
         }
         assert!(removed.contains("b/b.go"), "{removed:?}");
         assert!(!removed.contains("b/bin.go"), "{removed:?}");
+    }
+
+    #[test]
+    fn python_directives_are_added_where_the_reference_knows_them() {
+        let added = |reference: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("BUILD.bazel"), "").unwrap();
+            std::fs::create_dir(tmp.path().join("p")).unwrap();
+            std::fs::write(tmp.path().join("p/a.py"), "import os\n").unwrap();
+            let src = Source::load(
+                tmp.path().to_path_buf(),
+                &["python".into()],
+                reference,
+                &mutate::scan(tmp.path()).unwrap(),
+            )
+            .unwrap();
+            let kinds = BTreeMap::new();
+            let hand = BTreeSet::new();
+            let repo = Repo {
+                src: &src,
+                kinds: &kinds,
+                hand_written: &hand,
+            };
+            let mut keys = BTreeSet::new();
+            for step in 0..3000 {
+                for op in generate(&mut Rng::for_step(5, step, "r"), &repo, 4) {
+                    if let Some(k) = op.label.strip_prefix("add-directive:") {
+                        keys.insert(k.split_once(':').map_or(k, |(_, k)| k).to_string());
+                    }
+                }
+            }
+            keys
+        };
+        let v2 = added("gazelle-v2");
+        for key in [
+            "python_resolve_pytest_plugins",
+            "python_include_ancestor_conftest",
+            "python_generate_proto",
+        ] {
+            assert!(v2.contains(key), "{key}: {v2:?}");
+        }
+        let aspect = added("aspect-gazelle");
+        assert!(
+            aspect.contains("python_include_ancestor_conftest"),
+            "{aspect:?}"
+        );
+        assert!(
+            !aspect.contains("python_resolve_pytest_plugins"),
+            "{aspect:?}"
+        );
     }
 
     #[test]
