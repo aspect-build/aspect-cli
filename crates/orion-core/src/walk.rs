@@ -590,7 +590,6 @@ type Entries = BTreeMap<String, (Arc<DirInfo>, Vec<Coded>)>;
 #[derive(Clone)]
 pub struct DirCache {
     root: PathBuf,
-    profile: Arc<bazel_starlark::Profile>,
     root_walk: Arc<WalkConfig>,
     entries: Arc<Mutex<Entries>>,
     threads: usize,
@@ -603,18 +602,12 @@ pub struct DirCache {
 }
 
 impl DirCache {
-    /// A cache for the repository at `root`, parsing BUILD files with
-    /// `profile`. When `root_walk` honours `.gitignore` files, it starts
+    /// A cache for the repository at `root`. When `root_walk` honours `.gitignore` files, it starts
     /// asking git which files it tracks, which the listings keep where the
     /// patterns leave them out, with this process's `GIT_DIR`,
     /// `GIT_INDEX_FILE` and other repository variables when
     /// `inherit_git_env` (see [`crate::Options::inherit_git_env`]).
-    pub fn new(
-        root: &Path,
-        root_walk: Arc<WalkConfig>,
-        profile: impl bazel_starlark::IntoProfile,
-        inherit_git_env: bool,
-    ) -> DirCache {
+    pub fn new(root: &Path, root_walk: Arc<WalkConfig>, inherit_git_env: bool) -> DirCache {
         let tracked = if root_walk.gitignore.is_some() {
             Tracked::start(root, inherit_git_env)
         } else {
@@ -622,7 +615,6 @@ impl DirCache {
         };
         DirCache {
             root: root.to_path_buf(),
-            profile: profile.into_profile(),
             root_walk,
             entries: Arc::default(),
             threads: 1,
@@ -1133,7 +1125,7 @@ impl DirCache {
             if let (Some(s), Some(name)) = (&snapshot, &build_file_name) {
                 s.record_file(&self.root, &join(rel, name));
             }
-            match File::load(&path, rel, &self.profile) {
+            match File::load(&path, rel) {
                 Ok(f) => file = Some(f),
                 Err(e) => errs.push(Coded::new(failure::BUILD_FILE, e.to_string()).about(rel)),
             }
@@ -1747,7 +1739,6 @@ mod tests {
         let cache = DirCache::new(
             dir,
             Arc::new(WalkConfig::root(dir, &[], &names, false, &mut log)),
-            bazel_starlark::Buildtools::default(),
             false,
         )
         .with_threads(threads);
@@ -1987,7 +1978,6 @@ mod tests {
                 false,
                 &mut Vec::new(),
             )),
-            bazel_starlark::Buildtools::default(),
             false,
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
@@ -2045,7 +2035,6 @@ mod tests {
                     honour,
                     &mut Vec::new(),
                 )),
-                bazel_starlark::Buildtools::default(),
                 false,
             );
             let root = cache.listing("", false).unwrap();
@@ -2086,7 +2075,6 @@ mod tests {
                 false,
                 &mut Vec::new(),
             )),
-            bazel_starlark::Buildtools::default(),
             false,
         );
         let mut configure = |_: &String, rel: &str, _: Option<&File>, _: &Arc<WalkConfig>| {
@@ -2140,7 +2128,6 @@ mod tests {
                 false,
                 &mut Vec::new(),
             )),
-            bazel_starlark::Buildtools::default(),
             false,
         );
         let shared = cache.clone();
@@ -2175,7 +2162,6 @@ mod tests {
                 false,
                 &mut Vec::new(),
             )),
-            bazel_starlark::Buildtools::default(),
             false,
         );
         assert!(cache.listing("a", false).is_none());
@@ -2253,7 +2239,6 @@ mod tests {
                 true,
                 &mut Vec::new(),
             )),
-            bazel_starlark::Buildtools::default(),
             false,
         )
     }

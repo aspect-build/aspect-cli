@@ -126,17 +126,13 @@ fn edits_calls_lists_and_comments() {
     );
 }
 
-fn print_at(src: &str, style: Style, features: impl Into<Features>) -> String {
-    let features = features.into();
-    let mut opts = PrintOptions::new(style);
-    opts.features = features;
-    print_file(&parse_with("test.bzl", src, features).unwrap(), &opts)
+fn print_at(src: &str, style: Style) -> String {
+    print_file(&parse("test.bzl", src).unwrap(), &PrintOptions::new(style))
 }
 
-/// buildtools eaa4d125's `TestParseError`, plus the type syntax 2eb4fcc rejects.
+/// buildtools' `TestParseError` for type syntax.
 #[test]
-fn eaa4_reports_type_syntax_errors() {
-    let eaa4 = |src| parse_with("test", src, Buildtools::AtEaa4d125);
+fn reports_type_syntax_errors() {
     for (src, want) in [
         ("x: dict[str, int,]", "test:1:19: syntax error near ]"),
         ("x: str, int", "test:1:8: syntax error near ,"),
@@ -148,7 +144,7 @@ fn eaa4_reports_type_syntax_errors() {
         ("tpye MyInt = int\n", "test:1:11: syntax error near MyInt"),
         ("foo bar\n", "test:1:8: syntax error near bar"),
     ] {
-        assert_eq!(eaa4(src).unwrap_err().to_string(), want, "{src:?}");
+        assert_eq!(parse("test", src).unwrap_err().to_string(), want, "{src:?}");
     }
     for src in [
         "x: int = 1\n",
@@ -156,20 +152,14 @@ fn eaa4_reports_type_syntax_errors() {
         "def f[T](x: T) -> T:\n    pass\n",
         "x: tuple[int, ...]\n",
     ] {
-        assert!(eaa4(src).is_ok(), "{src:?}");
-        assert!(parse("test", src).is_err(), "{src:?}");
+        assert!(parse("test", src).is_ok(), "{src:?}");
     }
 }
 
-/// The trees of buildtools eaa4d125's `parseTests` for type syntax.
+/// The trees of buildtools' `parseTests` for type syntax.
 #[test]
-fn eaa4_parses_type_aliases_and_applications() {
-    let f = parse_with(
-        "test",
-        "type OptionalDict[T, U] = dict[T, U] | None",
-        Buildtools::AtEaa4d125,
-    )
-    .unwrap();
+fn parses_type_aliases_and_applications() {
+    let f = parse("test", "type OptionalDict[T, U] = dict[T, U] | None").unwrap();
     let Expr::TypeAlias(alias) = &f.stmts[0] else {
         panic!("{:?}", f.stmts[0]);
     };
@@ -192,12 +182,7 @@ fn eaa4_parses_type_aliases_and_applications() {
     assert_eq!(app.args.len(), 2);
     assert!(app.force_compact);
 
-    let f = parse_with(
-        "test",
-        "type T = typing.Sequence[int]",
-        Buildtools::AtEaa4d125,
-    )
-    .unwrap();
+    let f = parse("test", "type T = typing.Sequence[int]").unwrap();
     let Expr::TypeAlias(alias) = &f.stmts[0] else {
         panic!()
     };
@@ -208,10 +193,10 @@ fn eaa4_parses_type_aliases_and_applications() {
     assert!(!app.force_compact);
 }
 
-/// buildtools eaa4d125's `TestPrintTypeExprForceMultiLine`: type expressions keep
-/// their layout.
+/// buildtools' `TestPrintTypeExprForceMultiLine`: type expressions keep their
+/// layout.
 #[test]
-fn eaa4_prints_type_expressions_as_written() {
+fn prints_type_expressions_as_written() {
     for src in [
         "type T = list[\n    int,\n    str\n]\n",
         "x: list[\n    # comment 1\n    int,\n    # comment 2\n    str\n    # comment 3\n] = [123, \"four\"]\n",
@@ -223,63 +208,41 @@ fn eaa4_prints_type_expressions_as_written() {
         "type T = a.b.c.D[int, str]\n",
         "type T = typing.Mapping[str, typing.Sequence[int]]\n",
     ] {
-        assert_eq!(print_at(src, Style::Default, Buildtools::AtEaa4d125), src);
+        assert_eq!(print_at(src, Style::Default), src);
     }
 }
 
-/// The comment placements that changed at eaa4d125 (buildtools testdata 056 and
-/// 078): before the `)` of a `def` header, after its `:`, and after a one-line
-/// block.
+/// buildtools testdata 056 and 078: comments before the `)` of a `def` header,
+/// after its `:`, and after a one-line block.
 #[test]
-fn eaa4_moves_def_header_and_block_comments() {
+fn keeps_def_header_and_block_comments() {
     let header = "def f(\n        a,\n        b):  # c\n    pass\n";
-    assert_eq!(
-        print_at(header, Style::Default, Buildtools::At2eb4fcc),
-        header
-    );
-    let f = parse_with("test", header, Buildtools::AtEaa4d125).unwrap();
+    let f = parse("test", header).unwrap();
     let Expr::Def(def) = &f.stmts[0] else {
         panic!()
     };
     assert_eq!(def.colon.as_ref().unwrap().comments.suffix[0].token, "# c");
-    assert_eq!(
-        print_at(header, Style::Default, Buildtools::AtEaa4d125),
-        header
-    );
+    assert_eq!(print_at(header, Style::Default), header);
     let src = "def f(\n        a,\n        b\n        # before\n        ):\n    pass\n";
     assert_eq!(
-        print_at(src, Style::Default, Buildtools::AtEaa4d125),
-        "def f(\n        a,\n        b\n        # before\n):\n    pass\n"
-    );
-    assert_eq!(
-        print_at(src, Style::Default, Buildtools::At2eb4fcc),
-        "def f(\n        a,\n        b):\n    # before\n    pass\n"
+        print_at(src, Style::Default),
+        "def f(\n        a,\n        b,\n        # before\n):\n    pass\n"
     );
     let src = "def f(): pass\n# after\n\nx = 1\n";
-    let f = parse_with("test", src, Buildtools::AtEaa4d125).unwrap();
-    assert!(matches!(f.stmts[1], Expr::CommentBlock(_)));
     let f = parse("test", src).unwrap();
-    assert_eq!(f.stmts[0].comments().after[0].token, "# after");
+    assert!(matches!(f.stmts[1], Expr::CommentBlock(_)));
 }
 
 #[test]
-fn eaa4_walks_type_annotations() {
-    let src = "def f(a: list[int]) -> str:\n    pass\n";
-    let count = |buildtools| {
-        let f = parse_with("test", src, buildtools).unwrap();
-        let mut kinds = Vec::new();
-        walk_with(&f.stmts[0], buildtools, &mut Vec::new(), &mut |x, _| {
-            kinds.push(x.kind_name());
-            true
-        });
-        kinds
-    };
+fn walks_type_annotations() {
+    let f = parse("test", "def f(a: list[int]) -> str:\n    pass\n").unwrap();
+    let mut kinds = Vec::new();
+    walk(&f.stmts[0], &mut Vec::new(), &mut |x, _| {
+        kinds.push(x.kind_name());
+        true
+    });
     assert_eq!(
-        count(Buildtools::At2eb4fcc),
-        ["Def", "TypedIdent", "Branch"]
-    );
-    assert_eq!(
-        count(Buildtools::AtEaa4d125),
+        kinds,
         [
             "Def",
             "TypedIdent",
@@ -308,13 +271,8 @@ fn load_symbols_keep_their_bytes() {
     );
 }
 
-/// Every feature: buildifier v10.2.0's parser and printer.
-fn v10() -> Features {
-    Feature::ALL.into_iter().collect()
-}
-
-/// buildtools v10.2.0's `parseTests` and `TestParseError` for `cast`,
-/// `isinstance` and `...` as a value.
+/// buildtools' `parseTests` and `TestParseError` for `cast`, `isinstance` and
+/// `...` as a value.
 #[test]
 fn cast_isinstance_and_ellipsis_values_parse() {
     for src in [
@@ -323,8 +281,8 @@ fn cast_isinstance_and_ellipsis_values_parse() {
         "provider_field(Callable[..., bool], default = lambda x: False)\n",
         "x = ...\n",
     ] {
-        assert!(parse_with("test", src, v10()).is_ok(), "{src:?}");
-        assert_eq!(print_at(src, Style::Default, v10()), src);
+        assert!(parse("test", src).is_ok(), "{src:?}");
+        assert_eq!(print_at(src, Style::Default), src);
     }
     for (src, want) in [
         ("cast(foo(bar), type)", "test:1:10: syntax error near ("),
@@ -332,19 +290,16 @@ fn cast_isinstance_and_ellipsis_values_parse() {
             "isinstance(type, foo(bar))",
             "test:1:22: syntax error near (",
         ),
+        ("cast = 1\n", "test:1:7: syntax error near ="),
     ] {
-        let err = parse_with("test", src, v10()).unwrap_err().to_string();
+        let err = parse("test", src).unwrap_err().to_string();
         assert_eq!(err, want, "{src:?}");
     }
-    // Without the feature, `cast` and `isinstance` are plain names.
-    let eaa4 = Buildtools::AtEaa4d125.features();
-    assert!(parse_with("test", "cast(foo(bar), type)\ncast = 1\n", eaa4).is_ok());
-    assert!(parse_with("test", "cast = 1\n", v10()).is_err());
-    assert!(parse_with("test", "x = ...\n", eaa4).is_err());
 }
 
-/// buildtools v10.2.0's `TestPrintDefParameterAndHeaderComments`: a comment on
-/// the final parameter stays on it, and one after the header's `:` stays there.
+/// buildtools' `TestPrintDefParameterAndHeaderComments`: a comment on the final
+/// parameter stays on it, after its trailing comma, and one after the header's
+/// `:` stays there.
 #[test]
 fn final_parameter_and_header_comments_stay_apart() {
     for param in ["x", "x = None", "x: int", "x: int = 0", "*args", "**kwargs"] {
@@ -354,10 +309,10 @@ fn final_parameter_and_header_comments_stay_apart() {
                     let src =
                         format!("def f({before}{param},  # @unused\n){ret}:{header}\n    pass\n");
                     let want =
-                        format!("def f(\n        {param}  # @unused\n){ret}:{header}\n    pass\n");
-                    let got = print_at(&src, Style::Default, v10());
+                        format!("def f(\n        {param},  # @unused\n){ret}:{header}\n    pass\n");
+                    let got = print_at(&src, Style::Default);
                     assert_eq!(got, want, "{src:?}");
-                    let f = parse_with("test.bzl", &got, v10()).unwrap();
+                    let f = parse("test.bzl", &got).unwrap();
                     let Expr::Def(def) = &f.stmts[0] else {
                         panic!()
                     };
@@ -366,32 +321,88 @@ fn final_parameter_and_header_comments_stay_apart() {
                     assert_eq!(suffix[0].token, "# @unused");
                     let colon = &def.colon.as_ref().unwrap().comments.suffix;
                     assert_eq!(colon.len(), usize::from(!header.is_empty()), "{src:?}");
-                    assert_eq!(print_at(&got, Style::Default, v10()), got, "idempotent");
+                    assert_eq!(print_at(&got, Style::Default), got, "idempotent");
                 }
             }
         }
     }
 }
 
-/// buildtools v10.2.0's `TestPrintMultipleEndOfLineComments`: further comments
-/// of the final parameter line up with it, not with the `)`.
+/// buildtools' `TestPrintMultipleEndOfLineComments`: further comments of the
+/// final parameter line up with it, not with the `)`.
 #[test]
 fn final_parameter_comments_line_up() {
     let src = "def f(x: # type\n int # param\n):\n    pass\n";
-    let want = "def f(\n        x: int  # type\n        # param\n):\n    pass\n";
-    assert_eq!(print_at(src, Style::Default, v10()), want);
-    assert_eq!(print_at(want, Style::Default, v10()), want);
+    let want = "def f(\n        x: int,  # type\n        # param\n):\n    pass\n";
+    assert_eq!(print_at(src, Style::Default), want);
+    assert_eq!(print_at(want, Style::Default), want);
 }
 
-/// The features combine independently: printing a `def` whose last parameter
-/// has a comment with only `flush_comments_before_dedent` keeps buildtools
-/// 2eb4fccefb52's placement after `):` instead of breaking the header.
+/// buildtools' `TestPrintDefWithGeneratedParameter`: a parameter without a
+/// source position goes before a `)` the source put on its own line.
 #[test]
-fn flushing_before_dedent_alone_keeps_the_header_whole() {
-    let src = "def f(\n        a,\n        b):  # c\n    pass\n";
-    let flush = Features::from(Feature::FlushCommentsBeforeDedent);
-    let f = parse("test.bzl", src).unwrap();
-    let mut opts = PrintOptions::new(Style::Default);
-    opts.features = flush;
-    assert_eq!(print_file(&f, &opts), src);
+fn generated_parameters_keep_the_closing_parenthesis_on_its_own_line() {
+    let mut f = parse("test.bzl", "def f(\n        x,\n):\n    pass\n").unwrap();
+    let Expr::Def(def) = &mut f.stmts[0] else {
+        panic!()
+    };
+    def.params.push(Expr::ident("y"));
+    assert_eq!(
+        print_file(&f, &PrintOptions::new(Style::Default)),
+        "def f(\n        x,\n        y,\n):\n    pass\n"
+    );
+}
+
+/// buildtools' `TestPrintEmptyDef`: an empty parameter list prints `()`, even
+/// when the source broke the line inside it.
+#[test]
+fn empty_parameter_lists_print_compactly() {
+    let body = "\n    pass\n";
+    assert_eq!(
+        print_at(&format!("def f(\n):{body}"), Style::Default),
+        format!("def f():{body}")
+    );
+    let mut f = parse("test.bzl", &format!("def f[T](\n):{body}")).unwrap();
+    let Expr::Def(def) = &mut f.stmts[0] else {
+        panic!()
+    };
+    def.type_params.as_mut().unwrap().comments_mut().suffix =
+        vec![Comment::new("# type parameters")];
+    assert_eq!(
+        print_file(&f, &PrintOptions::new(Style::Default)),
+        format!("def f[T]():  # type parameters{body}")
+    );
+}
+
+/// buildtools testdata 081: multi-line calls and `def`s whose `)` is on its own
+/// line end in a comma, also after `*args` and `**kwargs`; a `def` that closes
+/// on its last parameter's line keeps that layout.
+#[test]
+fn trailing_commas_follow_the_closing_bracket() {
+    for (src, want) in [
+        (
+            "f(\n    a,\n    *args,\n    **kwargs\n)\n",
+            "f(\n    a,\n    *args,\n    **kwargs,\n)\n",
+        ),
+        (
+            "def f(\n        a,\n        *args\n):\n    pass\n",
+            "def f(\n        a,\n        *args,\n):\n    pass\n",
+        ),
+        (
+            "def f(\n        a,\n        b):\n    pass\n",
+            "def f(\n        a,\n        b):\n    pass\n",
+        ),
+    ] {
+        assert_eq!(print_at(src, Style::Default), want, "{src:?}");
+    }
+}
+
+/// A `not` directly inside another `not` keeps its meaning: the parser reads
+/// `not not a >= b` as `(not not a) >= b`, which prints back as written.
+#[test]
+fn double_negation_prints_without_parentheses() {
+    for src in ["a = not not 1 >= 1\n", "b = not not \"x\" in \"xy\"\n"] {
+        assert_eq!(print_at(src, Style::Default), src);
+    }
+    assert_eq!(print_at("c = - +foo\n", Style::Default), "c = -(+foo)\n");
 }

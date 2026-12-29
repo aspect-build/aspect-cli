@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bazel_starlark::{BazelFile, FileType, IntoProfile, Profile};
+use bazel_starlark::{BazelFile, FileType, Profile};
 use orion_axl::AttrValue;
 use orion_axl::ownership::{Ownership, is_kept};
 use orion_axl::values::{SelectMerge, Symbol};
@@ -203,9 +203,6 @@ pub struct File {
     pub directives: Vec<Directive>,
     /// The content on disk, or `None` for a file that does not exist yet.
     pub content: Option<Vec<u8>>,
-    /// The formatting profile whose parser read the file and whose formatter
-    /// prints it.
-    pub profile: Arc<Profile>,
     pub loads: Vec<Load>,
     pub rules: Vec<Rule>,
     /// Whether [`File::sync`] keeps the directive comments of a statement it
@@ -239,10 +236,10 @@ fn directive_block(comments: &Comments) -> Option<Expr> {
 }
 
 /// The sort priority of an attribute name, as Gazelle's rule sync reads it from
-/// the `tables.NamePriority` of the buildtools it vendors (the Gazelle v2
-/// reference's profile; every synced commit has the same table).
+/// the `tables.NamePriority` of the buildtools it links, buildifier's profile's.
 pub fn name_priority(name: &str) -> i64 {
-    let profile = bazel_starlark::profiles::for_buildtools(bazel_starlark::Buildtools::default());
+    static PROFILE: std::sync::OnceLock<Arc<Profile>> = std::sync::OnceLock::new();
+    let profile = PROFILE.get_or_init(bazel_starlark::profiles::default_profile);
     profile.tables.name_priority.get(name).copied().unwrap_or(0)
 }
 
@@ -963,7 +960,6 @@ impl File {
             pkg: pkg.to_owned(),
             directives: Vec::new(),
             content: None,
-            profile: bazel_starlark::Buildtools::default().into_profile(),
             loads: Vec::new(),
             rules: Vec::new(),
             keep_deleted_directives: true,
@@ -973,31 +969,19 @@ impl File {
         }
     }
 
-    /// Reads and parses the BUILD file at `path` with `profile`.
-    pub fn load(path: &Path, pkg: &str, profile: impl IntoProfile) -> Result<File, LoadError> {
+    /// Reads and parses the BUILD file at `path`.
+    pub fn load(path: &Path, pkg: &str) -> Result<File, LoadError> {
         let data = std::fs::read(path).map_err(LoadError::Io)?;
-        File::from_data_with(path, pkg, data, profile)
+        File::from_data(path, pkg, data)
     }
 
     /// Parses `data` as the BUILD file at `path`, as Gazelle's `LoadData`:
     /// a parse error, or two rules with one name, is an error.
     pub fn from_data(path: &Path, pkg: &str, data: Vec<u8>) -> Result<File, LoadError> {
-        File::from_data_with(path, pkg, data, bazel_starlark::Buildtools::default())
-    }
-
-    /// [`File::from_data`], parsing and later formatting with `profile`.
-    pub fn from_data_with(
-        path: &Path,
-        pkg: &str,
-        data: Vec<u8>,
-        profile: impl IntoProfile,
-    ) -> Result<File, LoadError> {
-        let profile = profile.into_profile();
         let text = std::str::from_utf8(&data).map_err(|_| LoadError::NotUtf8(path.to_owned()))?;
-        let parsed = starlark_cst::parse_with(&path.to_string_lossy(), text, profile.features)
-            .map_err(LoadError::Parse)?;
+        let parsed =
+            starlark_cst::parse(&path.to_string_lossy(), text).map_err(LoadError::Parse)?;
         let mut f = File::from_cst(path.to_owned(), pkg, parsed);
-        f.profile = profile;
         let mut names = std::collections::BTreeSet::new();
         for r in &f.rules {
             let name = r.name();
@@ -1039,19 +1023,11 @@ impl File {
     /// at the top level of the function's body with the directives in that
     /// body. Without such a function, the file's top-level rules and no
     /// directives. Two rules with one name are an error, as in a BUILD file.
-    pub fn load_macro(
-        path: &Path,
-        def_name: &str,
-        profile: impl IntoProfile,
-    ) -> Result<MacroFile, LoadError> {
+    pub fn load_macro(path: &Path, def_name: &str) -> Result<MacroFile, LoadError> {
         let data = std::fs::read(path).map_err(LoadError::Io)?;
         let text = std::str::from_utf8(&data).map_err(|_| LoadError::NotUtf8(path.to_owned()))?;
-        let parsed = starlark_cst::parse_with(
-            &path.to_string_lossy(),
-            text,
-            profile.into_profile().features,
-        )
-        .map_err(LoadError::Parse)?;
+        let parsed =
+            starlark_cst::parse(&path.to_string_lossy(), text).map_err(LoadError::Parse)?;
         let def = parsed.stmts.iter().rev().find_map(|s| match s {
             Expr::Def(d) if d.name == def_name => Some((**d).clone()),
             _ => None,
@@ -1329,7 +1305,7 @@ impl File {
         let mut f = BazelFile {
             file: self.to_cst(),
             ty: FileType::Build,
-            profile: self.profile.clone(),
+            profile: bazel_starlark::profiles::default_profile(),
         };
         bazel_starlark::format_file(&mut f).into_bytes()
     }

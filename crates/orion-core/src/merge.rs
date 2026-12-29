@@ -405,7 +405,7 @@ pub fn keep_globs_in_source(f: &File, attrs: &BTreeSet<String>) -> Option<Vec<u8
     for (from, to, insert) in edits {
         out.replace_range(from..to, &insert);
     }
-    let reread = File::from_data_with(&f.path, &f.pkg, out.clone().into_bytes(), f.profile.clone());
+    let reread = File::from_data(&f.path, &f.pkg, out.clone().into_bytes());
     if reread.is_ok_and(|g| g.rules.iter().all(|r| globs_to_keep(r, attrs).is_empty())) {
         return Some(out.into_bytes());
     }

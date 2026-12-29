@@ -1,11 +1,5 @@
 load("//bazel/rust:defs.bzl", "rust_library", "rust_test")
 
-# bazel-starlark's formatter corpus reads the buildtools commits.
-exports_files(
-    ["tools/buildtools.json"],
-    visibility = ["//crates/bazel-starlark:__pkg__"],
-)
-
 rust_library(
     name = "starlark-cst",
     srcs = glob(["src/**/*.rs"]),

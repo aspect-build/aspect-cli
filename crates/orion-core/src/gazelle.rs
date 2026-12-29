@@ -2424,11 +2424,9 @@ pub fn not_overridden_by_root(
     path: &str,
     text: &str,
     directives: &[(String, String)],
-    profile: &bazel_starlark::Profile,
 ) -> Result<(Vec<(String, String)>, Vec<String>)> {
     use crate::directive::{self, Prefix};
-    let parsed = starlark_cst::parse_with(path, text, profile.features)
-        .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let parsed = starlark_cst::parse(path, text).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let mut set: Vec<(directive::Directive, String, bool)> = Vec::new();
     for d in directive::parse_stmts(&parsed.stmts) {
         if d.key != "directive_file" {
@@ -2506,15 +2504,13 @@ fn same_value(key: &str, a: &str, b: &str) -> bool {
 /// have yet, with the same value (see [`same_value`]), under a prefix
 /// `aspect generate` reads the key under: either, but only `# aspect:` for
 /// an [`RootDirective::AspectOnly`] key. [`with_directives`] adds them.
-/// Fails when `text` does not parse under `profile`.
+/// Fails when `text` does not parse.
 pub fn missing_directives(
     path: &str,
     text: &str,
     directives: &[(String, String)],
-    profile: &bazel_starlark::Profile,
 ) -> Result<Vec<(String, String)>> {
-    let parsed = starlark_cst::parse_with(path, text, profile.features)
-        .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let parsed = starlark_cst::parse(path, text).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     Ok(missing_from(&parsed, directives))
 }
 
@@ -2544,16 +2540,14 @@ fn missing_from(
 /// its last top-level `load`, or first when it has none (`# aspect:key`
 /// for an empty value), its lines ending as `text`'s do ([`line_ending`]);
 /// None when it has them all. Setup passes the
-/// directives [`not_overridden_by_root`] keeps. When `text` is formatted
-/// under `profile`, so is the result. Fails when `text` does not parse.
+/// directives [`not_overridden_by_root`] keeps. When `text` is formatted,
+/// so is the result. Fails when `text` does not parse.
 pub fn with_directives(
     path: &str,
     text: &str,
     directives: &[(String, String)],
-    profile: &bazel_starlark::Profile,
 ) -> Result<Option<String>> {
-    let parsed = starlark_cst::parse_with(path, text, profile.features)
-        .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let parsed = starlark_cst::parse(path, text).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let missing = missing_from(&parsed, directives);
     if missing.is_empty() {
         return Ok(None);
@@ -2589,9 +2583,9 @@ pub fn with_directives(
         out.push_str(eol);
     }
     out.push_str(&rest);
-    let formatted = bazel_starlark::format_with(path, text.as_bytes(), profile).ok();
+    let formatted = bazel_starlark::format(path, text.as_bytes()).ok();
     if formatted.as_deref() == Some(text.as_bytes()) {
-        let again = bazel_starlark::format_with(path, out.as_bytes(), profile)
+        let again = bazel_starlark::format(path, out.as_bytes())
             .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
         out = String::from_utf8(again).expect("the formatter writes UTF-8");
     }
@@ -4385,14 +4379,9 @@ gazelle(name = "proto", args = ["-proto=package", "-proto=default"])
         let m = migrate(root, "//:proto").unwrap();
         assert!(m.directives.is_empty(), "{m:?}");
         assert_eq!(
-            with_directives(
-                "BUILD.bazel",
-                "",
-                &pairs(&[("go_prefix", "")]),
-                &bazel_starlark::profiles::default_profile()
-            )
-            .unwrap()
-            .unwrap(),
+            with_directives("BUILD.bazel", "", &pairs(&[("go_prefix", "")]))
+                .unwrap()
+                .unwrap(),
             "# aspect:go_prefix\n"
         );
     }
@@ -4679,10 +4668,9 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
             "conf/directives",
             "go_naming_convention import_alias\n",
         );
-        let profile = bazel_starlark::profiles::default_profile();
         let rule = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
         let run = |text: &str, directives: Vec<(String, String)>| {
-            not_overridden_by_root(root, "BUILD.bazel", text, &directives, &profile).unwrap()
+            not_overridden_by_root(root, "BUILD.bazel", text, &directives).unwrap()
         };
         let nc = rule("go_naming_convention", "go_default_library");
 
@@ -4748,41 +4736,29 @@ gazelle(name = "recursive", args = ["-r=false", "-r", "pkg"])
         let (kept, notes) = run("# aspect:go_prefix 1\n", rule("go_prefix", "true"));
         assert!(kept.is_empty() && notes.len() == 1, "{notes:?}");
         assert!(
-            missing_directives(
-                "BUILD.bazel",
-                "# aspect:go_repository_mode T\n",
-                &mode,
-                &profile
-            )
-            .unwrap()
-            .is_empty()
+            missing_directives("BUILD.bazel", "# aspect:go_repository_mode T\n", &mode)
+                .unwrap()
+                .is_empty()
         );
         assert_eq!(
             missing_directives(
                 "BUILD.bazel",
                 "# aspect:exclude true\n",
-                &rule("exclude", "1"),
-                &profile
+                &rule("exclude", "1")
             )
             .unwrap(),
             rule("exclude", "1")
         );
 
-        let missing = not_overridden_by_root(
-            root,
-            "BUILD.bazel",
-            "# gazelle:directive_file nope\n",
-            &nc,
-            &profile,
-        );
+        let missing =
+            not_overridden_by_root(root, "BUILD.bazel", "# gazelle:directive_file nope\n", &nc);
         assert!(
             missing
                 .unwrap_err()
                 .to_string()
                 .starts_with("reading nope, a directive_file of BUILD.bazel: "),
         );
-        let unknown =
-            not_overridden_by_root(root, "BUILD.bazel", "", &rule("nonesuch", "x"), &profile);
+        let unknown = not_overridden_by_root(root, "BUILD.bazel", "", &rule("nonesuch", "x"));
         assert_eq!(
             unknown.unwrap_err().to_string(),
             "setup cannot tell whether a root nonesuch directive replaces the value the rule gives it or adds to it, so it cannot write nonesuch \"x\""
@@ -4821,13 +4797,12 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
 
     #[test]
     fn adds_directives_after_the_loads_once() {
-        let profile = bazel_starlark::profiles::default_profile();
         let text = "load(\"@rules_go//go:def.bzl\", \"go_library\")\n\n# gazelle:exclude vendor\n\ngo_library(\n    name = \"m\",\n)\n";
         let directives = [
             ("exclude".to_owned(), "vendor".to_owned()),
             ("go_prefix".to_owned(), "example.com/m".to_owned()),
         ];
-        let got = with_directives("BUILD.bazel", text, &directives, &profile)
+        let got = with_directives("BUILD.bazel", text, &directives)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4835,17 +4810,17 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
             "load(\"@rules_go//go:def.bzl\", \"go_library\")\n\n# aspect:go_prefix example.com/m\n\n# gazelle:exclude vendor\n\ngo_library(\n    name = \"m\",\n)\n"
         );
         assert_eq!(
-            with_directives("BUILD.bazel", &got, &directives, &profile).unwrap(),
+            with_directives("BUILD.bazel", &got, &directives).unwrap(),
             None
         );
         assert_eq!(
-            with_directives("BUILD.bazel", "", &directives[1..], &profile)
+            with_directives("BUILD.bazel", "", &directives[1..])
                 .unwrap()
                 .unwrap(),
             "# aspect:go_prefix example.com/m\n"
         );
         let crlf = text.replace('\n', "\r\n");
-        let got = with_directives("BUILD.bazel", &crlf, &directives, &profile)
+        let got = with_directives("BUILD.bazel", &crlf, &directives)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4853,7 +4828,7 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
             "load(\"@rules_go//go:def.bzl\", \"go_library\")\r\n\r\n# aspect:go_prefix example.com/m\r\n\r\n# gazelle:exclude vendor\r\n\r\ngo_library(\r\n    name = \"m\",\r\n)\r\n"
         );
         assert_eq!(
-            with_directives("BUILD.bazel", &got, &directives, &profile).unwrap(),
+            with_directives("BUILD.bazel", &got, &directives).unwrap(),
             None
         );
     }
@@ -4863,17 +4838,16 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
     /// Gazelle key does.
     #[test]
     fn a_gazelle_line_of_an_aspect_only_key_does_not_have_the_directive() {
-        let profile = bazel_starlark::profiles::default_profile();
         let text = "# gazelle:go_prefix example.com/m\n# gazelle:exclude vendor\n";
         let directives = [
             ("go_prefix".to_owned(), "example.com/m".to_owned()),
             ("exclude".to_owned(), "vendor".to_owned()),
         ];
         assert_eq!(
-            missing_directives("BUILD.bazel", text, &directives, &profile).unwrap(),
+            missing_directives("BUILD.bazel", text, &directives).unwrap(),
             directives[..1]
         );
-        let got = with_directives("BUILD.bazel", text, &directives, &profile)
+        let got = with_directives("BUILD.bazel", text, &directives)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4881,7 +4855,7 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
             "# aspect:go_prefix example.com/m\n\n# gazelle:go_prefix example.com/m\n# gazelle:exclude vendor\n"
         );
         assert_eq!(
-            missing_directives("BUILD.bazel", &got, &directives, &profile).unwrap(),
+            missing_directives("BUILD.bazel", &got, &directives).unwrap(),
             []
         );
     }

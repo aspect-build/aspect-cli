@@ -43,32 +43,27 @@ fn builtin_profiles_resolve() {
             assert_eq!(*compiled, profile, "{name}");
         }
     }
-    assert!(
-        builtin_names()
-            .unwrap()
-            .contains(&builtin_default().unwrap())
-    );
+    assert_eq!(builtin_default().unwrap(), "buildifier");
+    assert_eq!(builtin_names().unwrap(), ["axl", "buildifier"]);
 }
 
 fn write(dir: &Path, name: &str, text: &str) {
     std::fs::write(dir.join(name), text).unwrap();
 }
 
-/// A profile derived from a builtin one adds table entries, changes features
-/// and replaces fields.
+/// A profile derived from a builtin one adds table entries and replaces fields.
 #[test]
 fn derive_adds_tables_and_replaces_fields() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
         "mine.axl",
-        r#"load("@aspect//starlark_format/buildtools_eaa4d125b423.axl", "PROFILE")
+        r#"load("@aspect//starlark_format/buildifier.axl", "PROFILE")
 load("@aspect//starlark_format/profile.axl", "derive")
 
 MINE = derive(
     PROFILE,
     "mine",
-    disable = ["bzl_visibility_sort"],
     add = {
         "sortable_list_args": ["my_srcs", "deps"],
         "label_args": ["my_label"],
@@ -79,10 +74,8 @@ MINE = derive(
 "#,
     );
     let spec = load(&dir.path().join("mine.axl"), "MINE").unwrap();
-    let base = builtin("buildtools_eaa4d125b423").unwrap();
+    let base = builtin("buildifier").unwrap();
     assert_eq!(spec.name, "mine");
-    assert!(!spec.features.contains(&"bzl_visibility_sort".to_owned()));
-    assert_eq!(spec.features.len(), base.features.len() - 1);
     let deps = spec
         .tables
         .sortable_list_args
@@ -111,24 +104,10 @@ MINE = derive(
     );
 }
 
-/// Unknown names and unsupported grammar combinations are refused.
+/// Unknown names are refused.
 #[test]
 fn profiles_with_unknown_names_are_refused() {
-    let base = builtin("buildtools_2eb4fccefb52").unwrap();
-    let mut spec = base.clone();
-    spec.features.push("nope".into());
-    assert!(
-        Profile::from_spec(&spec)
-            .unwrap_err()
-            .contains("unknown feature `nope`")
-    );
-    let mut spec = base.clone();
-    spec.features.push("cast_isinstance".into());
-    assert!(
-        Profile::from_spec(&spec)
-            .unwrap_err()
-            .contains("no parser tables")
-    );
+    let base = builtin("buildifier").unwrap();
     let mut spec = base.clone();
     spec.rewrites
         .push(("sortEverything".into(), vec!["build".into()]));

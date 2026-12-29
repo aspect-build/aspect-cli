@@ -7,10 +7,9 @@
 //! one ([`crate::module::Mod::generate_languages`]), and runs orion-core's
 //! pipeline with them over the repository, from the process's working
 //! directory: the AXL driver `fix_update` of `@aspect//generate/driver.axl`,
-//! or a driver of the repository's own. BUILD files format with the AXL
-//! formatting profile the task passes, converted once before the run, unless
-//! the root BUILD file pins a builtin one. The run's output comes back to the
-//! task, which prints it.
+//! or a driver of the repository's own. BUILD files format as buildifier
+//! v10.3.0 formats them. The run's output comes back to the task, which prints
+//! it.
 //! `run` starts listing the repository ([`orion_core::Prefetch`]) before it
 //! loads the extensions, so the two overlap.
 //!
@@ -293,18 +292,9 @@ struct Flags<'a> {
 }
 
 /// The options of a run over the repository of `env`, from the process's
-/// working directory, with the checkout's extraction cache, formatting with
-/// `format_profile` when given.
-fn options<'v>(
-    env: &Env,
-    flags: Flags<'_>,
-    format_profile: Option<values::Value<'v>>,
-    heap: Heap<'v>,
-) -> anyhow::Result<Options> {
-    let profile = format_profile
-        .map(|p| bazel_starlark_profile::profile_from_value(p, heap))
-        .transpose()?;
-    let options = Options {
+/// working directory, with the checkout's extraction cache.
+fn options(env: &Env, flags: Flags<'_>) -> anyhow::Result<Options> {
+    Ok(Options {
         mode: Mode::parse(flags.mode)?,
         index: Index::parse(flags.index)?,
         recursive: Recursive::parse(flags.recursive)?,
@@ -322,10 +312,6 @@ fn options<'v>(
         extract_cache: Some(extract_cache(&env.bazel_root_dir)),
         driver: self::driver(&env.bazel_root_dir, flags.driver)?,
         ..Options::default()
-    };
-    Ok(match profile {
-        Some(profile) => Options { profile, ..options },
-        None => options,
     })
 }
 
@@ -452,15 +438,11 @@ fn generate_methods(registry: &mut MethodsBuilder) {
     /// (a `generate.Run`) in place of `fix_update` of `@aspect//generate/driver.axl`.
     /// With `gitignore` (the default), what `.gitignore` files match is left
     /// out, other than the files git tracks, as `.bazelignore` and
-    /// `REPO.bazel`'s `ignore_directories` always leave theirs out. `format_profile` is the `Profile` (from
-    /// `@aspect//starlark_format/profile.axl`) BUILD files format with;
-    /// without it, buildtools 2eb4fccefb52's, the Gazelle v2 reference's. A
-    /// root BUILD file's `# aspect:format_profile <name>` directive replaces
-    /// either with that builtin profile.
+    /// `REPO.bazel`'s `ignore_directories` always leave theirs out. BUILD
+    /// files format as buildifier v10.3.0 formats them.
     /// Returns a struct with the run's `exit_code`, `stdout` (files printed,
     /// diffs) and `stderr` (messages). Fails when an extension does not load,
-    /// `lang` names a language none declares, `driver` names no function or
-    /// the profile does not check.
+    /// `lang` names a language none declares or `driver` names no function.
     fn run<'v>(
         #[allow(unused)] this: values::Value<'v>,
         #[starlark(require = named)] mode: &str,
@@ -472,7 +454,6 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = true)] gitignore: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
         #[starlark(require = named, default = "")] driver: &str,
-        #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<values::Value<'v>> {
         let env = Env::from_eval(eval)?;
@@ -489,8 +470,6 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 dirs: dirs.items,
                 driver,
             },
-            format_profile,
-            eval.heap(),
         )?;
         options.prefetch = Some(orion_core::Prefetch::start(&options));
         let loading = orion_axl::timing::stage("load");
@@ -693,7 +672,6 @@ fn generate_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = true)] gitignore: bool,
         #[starlark(require = named, default = UnpackList::default())] dirs: UnpackList<String>,
         #[starlark(require = named, default = "")] driver: &str,
-        #[starlark(require = named)] format_profile: Option<values::Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<GenerateWatch> {
         let env = Env::from_eval(eval)?;
@@ -715,8 +693,6 @@ fn generate_methods(registry: &mut MethodsBuilder) {
                 dirs: dirs.items,
                 driver,
             },
-            format_profile,
-            eval.heap(),
         )?;
         let langs = lang.items;
         let loading = prints.clone();
@@ -1430,22 +1406,11 @@ fn plan_setup(env: &Env, target: &str) -> anyhow::Result<Setup> {
         } else {
             String::new()
         };
-        let profile = orion_core::config::pinned_profile(
-            &root,
-            std::slice::from_ref(&rel),
-            &bazel_starlark::profiles::default_profile(),
-        )
-        .map_err(anyhow::Error::msg)?;
-        let (kept, left_out) = orion_core::gazelle::not_overridden_by_root(
-            &root,
-            &rel,
-            &text,
-            &m.directives,
-            &profile,
-        )?;
+        let (kept, left_out) =
+            orion_core::gazelle::not_overridden_by_root(&root, &rel, &text, &m.directives)?;
         notes.extend(left_out);
-        added = orion_core::gazelle::missing_directives(&rel, &text, &kept, &profile)?;
-        if let Some(new) = orion_core::gazelle::with_directives(&rel, &text, &added, &profile)? {
+        added = orion_core::gazelle::missing_directives(&rel, &text, &kept)?;
+        if let Some(new) = orion_core::gazelle::with_directives(&rel, &text, &added)? {
             writes.push((path, new));
         }
         if !kept.is_empty() {

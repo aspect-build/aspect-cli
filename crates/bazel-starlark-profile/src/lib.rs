@@ -44,9 +44,10 @@ static BUILTIN: Dir<'_> =
 /// The symbol a profile file exports its profile as.
 pub const PROFILE_SYMBOL: &str = "PROFILE";
 
-/// The file and symbol that name the default profile.
-const DEFAULT_FILE: &str = "default.axl";
-const DEFAULT_SYMBOL: &str = "DEFAULT";
+/// The file and symbol of the builtin profiles' index, whose `DEFAULT` is the
+/// default profile.
+const INDEX_FILE: &str = "profiles.axl";
+const INDEX_SYMBOL: &str = "profiles";
 
 /// AXL's dialect ([`axl_types::base::dialect`]).
 fn dialect() -> Dialect {
@@ -216,12 +217,13 @@ pub fn builtin(name: &str) -> anyhow::Result<ProfileSpec> {
     )
 }
 
-/// The name of the default builtin profile, `DEFAULT` of `default.axl`.
+/// The name of the default builtin profile, `profiles.DEFAULT` of
+/// `profiles.axl`.
 pub fn builtin_default() -> anyhow::Result<String> {
     Loader::new().get(
-        &Source::Builtin(DEFAULT_FILE.to_owned()),
-        DEFAULT_SYMBOL,
-        |v, heap| string(attr(v, "name", heap)?),
+        &Source::Builtin(INDEX_FILE.to_owned()),
+        INDEX_SYMBOL,
+        |v, heap| string(attr(attr(v, "DEFAULT", heap)?, "name", heap)?),
     )
 }
 
@@ -286,7 +288,6 @@ pub fn spec_from_value<'v>(v: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Profi
     Ok(ProfileSpec {
         name: string(field("name")?)?,
         buildtools: string(field("buildtools")?)?,
-        features: strings(field("features")?)?,
         file_types: list(field("file_types")?)?
             .into_iter()
             .map(|rule| match &list(rule)?[..] {
@@ -363,10 +364,6 @@ fn render_spec(spec: &ProfileSpec) -> String {
     out.push_str(&format!(
         "        buildtools: {}.into(),\n",
         rust_str(&spec.buildtools)
-    ));
-    out.push_str(&format!(
-        "        features: {},\n",
-        rust_strings(&spec.features)
     ));
     let rules: Vec<String> = spec
         .file_types
@@ -460,7 +457,7 @@ pub fn render() -> anyhow::Result<String> {
             .join(", ")
     ));
     out.push_str(&format!(
-        "/// The default profile for user-facing formatting.\npub const DEFAULT: &str = {};\n\n",
+        "/// The default profile.\npub const DEFAULT: &str = {};\n\n",
         rust_str(&default)
     ));
     out.push_str("/// The builtin profile `name`, as written.\npub fn spec(name: &str) -> Option<ProfileSpec> {\n    match name {\n");

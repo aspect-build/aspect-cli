@@ -6,11 +6,7 @@
 //! order, each with the file types it runs on, and supplies the rule tables
 //! they read. Sorting uses ports of Go's sort algorithms ([`crate::gosort`])
 //! wherever ties or inconsistent comparisons could make the order depend on the
-//! algorithm. The walks follow the profile's features: with
-//! `walk_type_annotations` the rewrites also reach type annotations (see
-//! `starlark_cst::walk_with`), and with
-//! [`Feature::BzlVisibilitySort`](crate::profile::Feature::BzlVisibilitySort)
-//! `listsort` sorts the string lists of `visibility()` calls in `.bzl` files.
+//! algorithm. The walks reach type annotations too (see `starlark_cst::walk`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +16,7 @@ use starlark_cst::*;
 use crate::FileType;
 use crate::gosort::{self, Data};
 use crate::labels::{RawLabel, path_base};
-use crate::profile::{Feature as RewriteFeature, Profile};
+use crate::profile::Profile;
 
 /// One rewrite of the pass, named as buildtools names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,11 +142,10 @@ fn keep_sorted(x: &Expr) -> bool {
 
 /// Walks every node of the file in preorder with, for each ancestor (the file
 /// included), whether it is marked `buildifier: leave-alone`.
-fn walk_file(f: &mut File, w: &Profile, cb: &mut dyn FnMut(&mut Expr, &[bool])) {
+fn walk_file(f: &mut File, cb: &mut dyn FnMut(&mut Expr, &[bool])) {
     let mut stack = vec![has_comment(&f.comments, "buildifier: leave-alone")];
-    walk_stmts_mut_with(
+    walk_stmts_mut(
         &mut f.stmts,
-        w.features,
         &mut stack,
         &mut leave_alone1,
         &mut |x, stk| {
@@ -164,33 +159,26 @@ fn leave_alone(stk: &[bool], x: &Expr) -> bool {
     stk.iter().any(|&b| b) || leave_alone1(x)
 }
 
-/// Walks every node of the file in preorder, as the profile's features walk it;
-/// `cb` returns whether to visit the node's children.
-fn walk_nodes(f: &mut File, w: &Profile, cb: &mut dyn FnMut(&mut Expr) -> bool) {
-    walk_stmts_mut_with(
-        &mut f.stmts,
-        w.features,
-        &mut Vec::new(),
-        &mut |_| (),
-        &mut |x, _| cb(x),
-    );
+/// Walks every node of the file in preorder; `cb` returns whether to visit the
+/// node's children.
+fn walk_nodes(f: &mut File, cb: &mut dyn FnMut(&mut Expr) -> bool) {
+    walk_stmts_mut(&mut f.stmts, &mut Vec::new(), &mut |_| (), &mut |x, _| {
+        cb(x)
+    });
 }
 
 /// Reports whether a comment containing `text` is attached anywhere in the file:
-/// to a node the walk visits or, with `def_header_comments` (whose walk visits
-/// them), to the `)` or `:` of a `def` header.
-fn is_comment_anywhere(f: &mut File, text: &str, w: &Profile) -> bool {
+/// to a node the walk visits or to the `)` or `:` of a `def` header.
+fn is_comment_anywhere(f: &mut File, text: &str) -> bool {
     if has_comment(&f.comments, text) {
         return true;
     }
-    let header_comments = w.features.has(Feature::DefHeaderComments);
     let mut found = false;
-    walk_nodes(f, w, &mut |x| {
+    walk_nodes(f, &mut |x| {
         if !found && has_comment(x.comments(), text) {
             found = true;
         }
         if !found
-            && header_comments
             && let Expr::Def(d) = x
             && [&d.params_end, &d.colon]
                 .into_iter()
@@ -219,8 +207,8 @@ fn arg_name(x: &Expr) -> &str {
 }
 
 /// Removes parentheses around expressions that never need them.
-fn remove_parens(f: &mut File, _: FileType, w: &Profile) {
-    walk_nodes(f, w, &mut |x| {
+fn remove_parens(f: &mut File, _: FileType, _: &Profile) {
+    walk_nodes(f, &mut |x| {
         while let Expr::Paren(p) = &*x {
             if p.force_multi_line || !p.comments.is_empty() {
                 break;
@@ -262,7 +250,7 @@ fn rule_name_priority(w: &Profile, rule: &str, arg: &str) -> i64 {
 
 /// Sorts the trailing keyword arguments of calls by priority, then name.
 fn sort_call_args(f: &mut File, _: FileType, w: &Profile) {
-    walk_file(f, w, &mut |x, stk| {
+    walk_file(f, &mut |x, stk| {
         if leave_alone(stk, x) {
             return;
         }
@@ -461,7 +449,7 @@ fn fix_labels(f: &mut File, _: FileType, w: &Profile) {
         }
     };
 
-    walk_file(f, w, &mut |x, stk| {
+    walk_file(f, &mut |x, stk| {
         if leave_alone(stk, x) {
             return;
         }
@@ -517,18 +505,13 @@ fn find_and_modify_strings(x: &mut Expr, callback: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Sorts string lists in sortable keyword arguments (and, with
-/// `bzl_visibility_sort`, the arguments of `visibility()` in `.bzl` files), and
-/// lists marked `keep sorted`.
+/// Sorts string lists in sortable keyword arguments and in the arguments of
+/// `visibility()` in `.bzl` files, and lists marked `keep sorted`.
 fn sort_string_lists(f: &mut File, ty: FileType, w: &Profile) {
     let sort_list = &mut |x: &mut Expr| sort_string_list(x, w);
-    let bzl_visibility = w.has(RewriteFeature::BzlVisibilitySort);
-    walk_file(f, w, &mut |x, stk| match x {
+    walk_file(f, &mut |x, stk| match x {
         Expr::Call(_) => {
-            if ty == FileType::Default
-                || (ty == FileType::Bzl && !bzl_visibility)
-                || leave_alone(stk, x)
-            {
+            if ty == FileType::Default || leave_alone(stk, x) {
                 return;
             }
             let Expr::Call(call) = x else { unreachable!() };
@@ -821,9 +804,9 @@ fn fix_plus_chain(b: &mut BinaryExpr, skip: &mut HashSet<usize>) {
 }
 
 /// Turns `x +\n[...]` into `x + [\n...\n]`, which suits the compact layout better.
-fn fix_multiline_plus(f: &mut File, _: FileType, w: &Profile) {
+fn fix_multiline_plus(f: &mut File, _: FileType, _: &Profile) {
     let mut skip: HashSet<usize> = HashSet::new();
-    walk_nodes(f, w, &mut |x| {
+    walk_nodes(f, &mut |x| {
         let Expr::Binary(b) = x else { return true };
         if b.op != "+" || skip.contains(&(&**b as *const BinaryExpr as usize)) {
             return true;
@@ -852,8 +835,8 @@ fn is_function_call(x: &Expr, name: &str) -> bool {
 
 /// Moves `load` statements above the first other statement (after any docstring,
 /// comment blocks and `workspace()` call). Not in WORKSPACE files.
-fn move_load_on_top(f: &mut File, ty: FileType, w: &Profile) {
-    if ty == FileType::Workspace || is_comment_anywhere(f, "disable=load-on-top", w) {
+fn move_load_on_top(f: &mut File, ty: FileType, _: &Profile) {
+    if ty == FileType::Workspace || is_comment_anywhere(f, "disable=load-on-top") {
         return;
     }
     let mut misplaced: Vec<usize> = Vec::new();
@@ -987,8 +970,8 @@ fn compare_load_labels(l1: &[u8], l2: &[u8]) -> bool {
 }
 
 /// Sorts each run of consecutive `load` statements by module.
-fn sort_load_statements(f: &mut File, _: FileType, w: &Profile) {
-    if is_comment_anywhere(f, "disable=out-of-order-load", w) {
+fn sort_load_statements(f: &mut File, _: FileType, _: &Profile) {
+    if is_comment_anywhere(f, "disable=out-of-order-load") {
         return;
     }
     let mut chunks: Vec<Vec<usize>> = Vec::new();
@@ -1069,8 +1052,8 @@ pub fn sort_load_args(load: &mut LoadStmt) {
     load.to = to;
 }
 
-fn sort_all_load_args(f: &mut File, _: FileType, w: &Profile) {
-    walk_nodes(f, w, &mut |x| {
+fn sort_all_load_args(f: &mut File, _: FileType, _: &Profile) {
+    walk_nodes(f, &mut |x| {
         if let Expr::Load(l) = x {
             sort_load_args(l);
         }
@@ -1080,7 +1063,7 @@ fn sort_all_load_args(f: &mut File, _: FileType, w: &Profile) {
 
 /// Sorts the repository names of `use_repo` calls in MODULE.bazel.
 fn sort_use_repo_positionals(f: &mut File, _: FileType, w: &Profile) {
-    walk_nodes(f, w, &mut |x| {
+    walk_nodes(f, &mut |x| {
         let Expr::Call(call) = x else { return true };
         if call.x.as_ident() != Some("use_repo") || call.list.len() < 3 {
             return true;
@@ -1128,8 +1111,8 @@ fn format_string(value: &str, old: i32, new: i32) -> String {
 }
 
 /// Reindents the triple-quoted docstrings of functions to the function body.
-fn format_docstrings(f: &mut File, _: FileType, w: &Profile) {
-    walk_file(f, w, &mut |x, stk| {
+fn format_docstrings(f: &mut File, _: FileType, _: &Profile) {
+    walk_file(f, &mut |x, stk| {
         let Expr::Def(def) = x else { return };
         let Some(Expr::String(doc)) = def.body.first_mut() else {
             return;
@@ -1157,8 +1140,8 @@ fn argument_type(x: &Expr) -> i32 {
 }
 
 /// Orders call arguments: positional, keyword, `*args`, `**kwargs`.
-fn reorder_arguments(f: &mut File, _: FileType, w: &Profile) {
-    walk_nodes(f, w, &mut |x| {
+fn reorder_arguments(f: &mut File, _: FileType, _: &Profile) {
+    walk_nodes(f, &mut |x| {
         if let Expr::Call(call) = x {
             let less = |a: &Expr, b: &Expr| argument_type(a) < argument_type(b);
             if !gosort::is_sorted_slice(&mut call.list, less) {
@@ -1169,8 +1152,8 @@ fn reorder_arguments(f: &mut File, _: FileType, w: &Profile) {
     });
 }
 
-fn edit_literals(f: &mut File, w: &Profile, edit: fn(&mut String)) {
-    walk_nodes(f, w, &mut |x| {
+fn edit_literals(f: &mut File, edit: fn(&mut String)) {
+    walk_nodes(f, &mut |x| {
         if let Expr::Literal(l) = x {
             edit(&mut l.token);
         }
@@ -1178,9 +1161,13 @@ fn edit_literals(f: &mut File, w: &Profile, edit: fn(&mut String)) {
     });
 }
 
-/// Spells octal literals `0o123` rather than `0123`.
-fn edit_octals(f: &mut File, _: FileType, w: &Profile) {
-    edit_literals(f, w, |t| {
+/// Spells octal literals `0o123` rather than `0123`, leaving floats with leading
+/// zeros (`01.5`, `01e3`) as written.
+fn edit_octals(f: &mut File, _: FileType, _: &Profile) {
+    edit_literals(f, |t| {
+        if t.contains(['.', 'e', 'E']) {
+            return;
+        }
         let b = t.as_bytes();
         if b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit() {
             *t = format!("0o{}", &t[1..]);
@@ -1189,9 +1176,10 @@ fn edit_octals(f: &mut File, _: FileType, w: &Profile) {
 }
 
 /// Spells floats with a leading `0` and a lowercase exponent without `+` or
-/// leading zeros.
-fn edit_floats(f: &mut File, _: FileType, w: &Profile) {
-    edit_literals(f, w, |t| {
+/// leading zeros, keeping one `0` of an exponent of zero and leaving a float
+/// without exponent digits as written.
+fn edit_floats(f: &mut File, _: FileType, _: &Profile) {
+    edit_literals(f, |t| {
         if !t.contains('.') {
             return;
         }
@@ -1205,13 +1193,20 @@ fn edit_floats(f: &mut File, _: FileType, w: &Profile) {
         let Some((mantissa, exponent)) = parts else {
             return;
         };
-        *t = format!("{mantissa}e{}", exponent.trim_start_matches(['0', '+']));
+        let mut exp = exponent.trim_start_matches(['0', '+']);
+        if exp.is_empty() {
+            if !exponent.contains('0') {
+                return;
+            }
+            exp = "0";
+        }
+        *t = format!("{mantissa}e{exp}");
     });
 }
 
 /// Prints calls without arguments as `f()` even if the source broke the line.
-fn collapse_empty(f: &mut File, _: FileType, w: &Profile) {
-    walk_nodes(f, w, &mut |x| {
+fn collapse_empty(f: &mut File, _: FileType, _: &Profile) {
+    walk_nodes(f, &mut |x| {
         if let Expr::Call(c) = x
             && c.list.is_empty()
         {

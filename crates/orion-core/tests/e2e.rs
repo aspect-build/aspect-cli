@@ -2922,44 +2922,6 @@ fn bzlmod_and_the_repositories_come_from_the_module_or_workspace_files() {
     assert!(build.contains("repos = [\"w example.com/w\"]"), "{build}");
 }
 
-#[test]
-fn format_profile_is_read_from_the_root_build_file_only() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    write_tree(
-        &root,
-        &[
-            ("MODULE.bazel", ""),
-            ("BUILD.bazel", ""),
-            (
-                "a/BUILD.bazel",
-                "# aspect:format_profile buildtools_2eb4fccefb52\n",
-            ),
-        ],
-    );
-    let out = run(&[], &options(&root));
-    assert!(
-        out.stderr.contains(
-            "a: the format_profile directive formats the whole repository; set it in the root BUILD file"
-        ),
-        "{}",
-        out.stderr
-    );
-    write_tree(
-        &root,
-        &[(
-            "BUILD.bazel",
-            "# gazelle:format_profile buildtools_2eb4fccefb52\n",
-        )],
-    );
-    let out = run(&[], &options(&root));
-    assert!(
-        out.stderr.contains("format_profile") && out.stderr.contains("# aspect:"),
-        "{}",
-        out.stderr
-    );
-}
-
 /// Languages `a` and `b` of one file: both declare `grp`, `a` merging its
 /// `srcs` and `b` resolving its `deps`, and `use`; each indexes a `grp` rule
 /// by its name in import language `x` and emits a `use` rule that imports

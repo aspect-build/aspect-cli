@@ -2,8 +2,8 @@
 //!
 //! The mechanism (lexer, parser, comment attachment, printer layout and each
 //! rewrite as a tree algorithm) is code in this crate and `starlark-cst`. The
-//! policy is a [`Profile`]: which mechanism features are on, how file names map
-//! to file types and file types to layouts, which rewrites run in which order on
+//! policy is a [`Profile`]: how file names map to file types and file types to
+//! layouts, which rewrites run in which order on
 //! which file types, which statements a file type keeps together, which calls it
 //! prints compactly as written, and the rule tables (`tables` in buildtools).
 //!
@@ -11,39 +11,15 @@
 //! `@aspect//starlark_format/` module) and reach Rust as a [`ProfileSpec`], plain
 //! names and strings, which [`Profile::from_spec`] checks and resolves once. The
 //! builtin profiles are also compiled in as [`crate::profiles`], generated from
-//! the same AXL files, so that code without an AXL evaluator (and the
-//! [`Buildtools`] shorthands) can use them.
+//! the same AXL files, so that code without an AXL evaluator can use them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use starlark_cst::{Buildtools, CallExpr, Expr, PrintRules, Style};
+use starlark_cst::{CallExpr, Expr, PrintRules, Style};
 
 use crate::FileType;
 use crate::rewrite::Rewrite;
-
-/// A rewrite-pass behaviour some buildtools commits have and others lack, like
-/// [`starlark_cst::Feature`] for the Bazel dialect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Feature {
-    /// `listsort` also sorts the string lists passed to `visibility()` in `.bzl`
-    /// files.
-    BzlVisibilitySort,
-}
-
-impl Feature {
-    pub const ALL: [Feature; 1] = [Feature::BzlVisibilitySort];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Feature::BzlVisibilitySort => "bzl_visibility_sort",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Feature> {
-        Feature::ALL.into_iter().find(|f| f.name() == name)
-    }
-}
 
 /// How a [`FileTypeRule`] matches a file name. Every kind looks at the base name,
 /// lowercased, without a trailing `.oss`; its extension is the part from its last
@@ -165,8 +141,6 @@ pub struct ProfileSpec {
     pub name: String,
     /// The buildtools commit the profile reproduces, or empty.
     pub buildtools: String,
-    /// The mechanism features, of `starlark-cst` and of this crate, by name.
-    pub features: Vec<String>,
     /// `(match, value, file type)`: the file-name rules, first match wins.
     pub file_types: Vec<(String, String, String)>,
     /// `(file type, layout)`, the layout `declarative` or `default`; file types
@@ -202,10 +176,6 @@ pub struct Profile {
     pub name: String,
     /// The buildtools commit the profile reproduces, or empty.
     pub buildtools: String,
-    /// The `starlark-cst` features: lexer, parser, walk and printer.
-    pub features: starlark_cst::Features,
-    /// This crate's features: the rewrite pass.
-    pub rewrite_features: Vec<Feature>,
     pub file_types: Vec<FileTypeRule>,
     pub layouts: BTreeMap<FileType, Style>,
     /// The rewrites in the order they run, each with the file types it runs on.
@@ -229,28 +199,12 @@ fn set(items: &[String]) -> HashSet<String> {
 
 impl Profile {
     /// Checks and resolves a profile as written: every name must be known, every
-    /// file type and rewrite listed at most once where it keys a mapping, and
-    /// some parser tables must implement the grammar features.
+    /// file type and rewrite listed at most once where it keys a mapping.
     pub fn from_spec(spec: &ProfileSpec) -> Result<Profile, String> {
         Profile::resolve(spec).map_err(|e| format!("profile `{}`: {e}", spec.name))
     }
 
     fn resolve(spec: &ProfileSpec) -> Result<Profile, String> {
-        let mut features = starlark_cst::Features::NONE;
-        let mut rewrite_features = Vec::new();
-        for name in &spec.features {
-            if let Some(f) = starlark_cst::Feature::from_name(name) {
-                features = features.with(f);
-            } else if let Some(f) = Feature::from_name(name) {
-                if !rewrite_features.contains(&f) {
-                    rewrite_features.push(f);
-                }
-            } else {
-                return Err(format!("unknown feature `{name}`"));
-            }
-        }
-        features.check()?;
-        rewrite_features.sort();
         let file_types = spec
             .file_types
             .iter()
@@ -308,8 +262,6 @@ impl Profile {
         Ok(Profile {
             name: spec.name.clone(),
             buildtools: spec.buildtools.clone(),
-            features,
-            rewrite_features,
             file_types,
             layouts,
             rewrites,
@@ -327,10 +279,6 @@ impl Profile {
                 module_overrides: set(&t.module_overrides),
             },
         })
-    }
-
-    pub fn has(&self, f: Feature) -> bool {
-        self.rewrite_features.contains(&f)
     }
 
     /// The type of a file named `filename` (a path; only its base name counts):
@@ -377,14 +325,8 @@ impl AsRef<Profile> for Profile {
     }
 }
 
-impl AsRef<Profile> for Buildtools {
-    fn as_ref(&self) -> &Profile {
-        crate::profiles::for_buildtools(*self)
-    }
-}
-
-/// A shared profile, or a [`Buildtools`] commit naming its builtin one: what the
-/// functions that keep the profile with a parsed file take.
+/// A shared profile: what the functions that keep the profile with a parsed
+/// file take.
 pub trait IntoProfile {
     fn into_profile(self) -> Arc<Profile>;
 }
@@ -404,12 +346,6 @@ impl IntoProfile for &Arc<Profile> {
 impl IntoProfile for Profile {
     fn into_profile(self) -> Arc<Profile> {
         Arc::new(self)
-    }
-}
-
-impl IntoProfile for Buildtools {
-    fn into_profile(self) -> Arc<Profile> {
-        crate::profiles::for_buildtools_arc(self)
     }
 }
 

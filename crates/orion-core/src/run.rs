@@ -622,10 +622,9 @@ pub fn run(specs: &[LanguageSpec], options: &Options) -> Output {
 /// prefetches; a run whose repository root comes out differently, or that
 /// never takes the listing, lists as it would without it.
 pub struct Prefetch {
-    /// The listing's root, the formatting profile it parses with, and the
-    /// listing.
+    /// The listing's root and the listing.
     #[allow(clippy::type_complexity)]
-    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, String, DirCache)>>>>,
+    listing: Mutex<Option<std::thread::JoinHandle<Option<(PathBuf, DirCache)>>>>,
 }
 
 impl std::fmt::Debug for Prefetch {
@@ -642,9 +641,6 @@ impl Prefetch {
             std::thread::spawn(move || {
                 let (work_dir, _) = work_dirs(&options).ok()?;
                 let root = repo_root(&options, &work_dir).ok()?;
-                let profile =
-                    config::pinned_profile(&root, &options.build_file_names, &options.profile)
-                        .ok()?;
                 let root_walk = Arc::new(WalkConfig::root(
                     &root,
                     &options.excludes,
@@ -652,10 +648,10 @@ impl Prefetch {
                     options.gitignore,
                     &mut Vec::new(),
                 ));
-                let cache = DirCache::new(&root, root_walk, &profile, options.inherit_git_env)
+                let cache = DirCache::new(&root, root_walk, options.inherit_git_env)
                     .with_threads(threads(&options));
                 cache.prefetch(&[String::new()]);
-                Some((root, profile.name.clone(), cache))
+                Some((root, cache))
             })
         });
         Arc::new(Prefetch {
@@ -663,12 +659,11 @@ impl Prefetch {
         })
     }
 
-    /// The listing, once finished, when it is of the repository at `root`,
-    /// parsed with the profile named `profile`.
-    fn take(&self, root: &Path, profile: &str) -> Option<DirCache> {
+    /// The listing, once finished, when it is of the repository at `root`.
+    fn take(&self, root: &Path) -> Option<DirCache> {
         let handle = self.listing.lock().unwrap().take()?;
-        let (listed_root, listed_profile, cache) = handle.join().ok()??;
-        (listed_root == root && listed_profile == profile).then_some(cache)
+        let (listed_root, cache) = handle.join().ok()??;
+        (listed_root == root).then_some(cache)
     }
 }
 
@@ -1258,7 +1253,6 @@ struct Dir {
 struct Run {
     langs: Languages,
     files: Arc<RepoFiles>,
-    profile: Arc<bazel_starlark::Profile>,
     root: PathBuf,
     merge: MergeOptions,
     should_fix: bool,
@@ -1298,8 +1292,6 @@ struct RepoFiles {
     dirs: DirCache,
     /// Each language's extractions by key, in run order.
     extract: Vec<Vec<(String, Arc<orion_extract::Compiled>)>>,
-    /// How `ctx.read_build_file` parses.
-    profile: Arc<bazel_starlark::Profile>,
     /// The languages' kind info by kind, which answers the ownership query
     /// on the rules of a file `ctx.read_build_file` reads, their kinds as
     /// written.
@@ -1436,7 +1428,7 @@ impl RepoFiles {
         }
         self.dirs.note_read(rel);
         let pkg = walk::parent(rel);
-        Ok(File::load(&path, pkg, &self.profile)
+        Ok(File::load(&path, pkg)
             .ok()
             .map(|f| build_file_view(&f, &self.root, &self.kinds, &KindState::none(self.globs))))
     }
@@ -1925,9 +1917,6 @@ pub(crate) struct Base {
     setup_log: Vec<String>,
     /// The files the repository configuration was read from, absolute.
     setup_files: Vec<PathBuf>,
-    /// The profile the run was asked to format with, which a root
-    /// `format_profile` directive replaces in `options`.
-    requested_profile: Arc<bazel_starlark::Profile>,
 }
 
 impl Base {
@@ -1978,7 +1967,7 @@ impl Base {
                 continue;
             }
             let path = self.run.root.join(&b.rel).join(b.name);
-            let f = match File::load(&path, &b.rel, &self.run.profile) {
+            let f = match File::load(&path, &b.rel) {
                 Ok(f) => f,
                 Err(LoadError::Io(e)) => {
                     scan.errors.push(format!("{}: {e}", path.display()));
@@ -2055,9 +2044,8 @@ impl Base {
     /// Whether a change of `rel`, relative to the root, changes the setup
     /// itself: `rel` is `MODULE.bazel`, `REPO.bazel`, `.bazelignore`, a
     /// WORKSPACE file or a file the repository configuration was read from,
-    /// a root BUILD file that now pins another formatting profile or
-    /// gains or loses the `glob_ownership` directive, or one of the
-    /// directories to update or a directory above one.
+    /// a root BUILD file that gains or loses the `glob_ownership` directive,
+    /// or one of the directories to update or a directory above one.
     pub(crate) fn changes_setup(&self, rel: &str) -> bool {
         const FILES: &[&str] = &[
             "MODULE.bazel",
@@ -2067,22 +2055,13 @@ impl Base {
             "WORKSPACE.bazel",
             "WORKSPACE.bzlmod",
         ];
-        let repins = || {
+        let switches_globs = || {
             self.options.build_file_names.iter().any(|n| n == rel)
-                && (config::pinned_profile(
-                    &self.run.root,
-                    &self.options.build_file_names,
-                    &self.requested_profile,
-                )
-                .map_or(true, |p| p.name != self.options.profile.name)
-                    || config::root_globs(
-                        &self.run.root,
-                        &self.options.build_file_names,
-                        &self.options.profile,
-                    ) != (self.root_config.globs == GlobMode::Generator))
+                && config::root_globs(&self.run.root, &self.options.build_file_names)
+                    != (self.root_config.globs == GlobMode::Generator)
         };
         FILES.contains(&rel)
-            || repins()
+            || switches_globs()
             || self.setup_files.iter().any(|f| {
                 f.strip_prefix(&self.run.root)
                     .is_ok_and(|p| p == Path::new(rel))
@@ -2176,22 +2155,6 @@ impl Base {
         }
         let (work_dir, resolved_work_dir) = check!(work_dirs(options));
         let root = check!(repo_root(options, &work_dir));
-        let profile = check!(config::pinned_profile(
-            &root,
-            &options.build_file_names,
-            &options.profile
-        ));
-        let requested_profile = options.profile.clone();
-        let pinned;
-        let options = if Arc::ptr_eq(&profile, &options.profile) {
-            options
-        } else {
-            pinned = Options {
-                profile,
-                ..options.clone()
-            };
-            &pinned
-        };
         let repo_name = check!(
             config::repo_name(&root).map_err(|e| format!("failed to extract repository name: {e}"))
         );
@@ -2241,16 +2204,8 @@ impl Base {
             (false, false) => WalkMode::UpdateDirs,
         };
 
-        let langs = check!(
-            Languages::new(
-                specs,
-                &orion_extract::Context {
-                    starlark: options.profile.features
-                }
-            )
-            .map_err(|e| e.to_string())
-        );
-        let globs = if config::root_globs(&root, &options.build_file_names, &options.profile) {
+        let langs = check!(Languages::new(specs).map_err(|e| e.to_string()));
+        let globs = if config::root_globs(&root, &options.build_file_names) {
             GlobMode::Generator
         } else if !render
             && recurse
@@ -2319,14 +2274,9 @@ impl Base {
         if options.aspect_gazelle {
             known.insert(REMOVED_GITIGNORE.to_owned(), true);
         }
-        let cache = match options
-            .prefetch
-            .as_ref()
-            .and_then(|p| p.take(&root, &options.profile.name))
-        {
+        let cache = match options.prefetch.as_ref().and_then(|p| p.take(&root)) {
             Some(cache) => cache,
-            None => DirCache::new(&root, root_walk, &options.profile, options.inherit_git_env)
-                .with_threads(threads),
+            None => DirCache::new(&root, root_walk, options.inherit_git_env).with_threads(threads),
         };
         let extract_cache = options
             .extract_cache
@@ -2337,7 +2287,6 @@ impl Base {
             cache: extract_cache.clone(),
             dirs: cache.clone(),
             extract: langs.langs.iter().map(|l| l.extract.clone()).collect(),
-            profile: options.profile.clone(),
             kinds: langs.kinds.clone(),
             globs,
         });
@@ -2347,10 +2296,7 @@ impl Base {
         let (repos, setup_files) = match &options.repo_config {
             Some(p) => {
                 let path = resolved_work_dir.join(p);
-                (
-                    check!(crate::repos::load(&path, &options.profile)),
-                    vec![path],
-                )
+                (check!(crate::repos::load(&path)), vec![path])
             }
             None if bzlmod => {
                 let derived = check!(crate::go_deps::config(&root).map_err(|e| format!(
@@ -2358,24 +2304,19 @@ impl Base {
                 )));
                 let repos = check!(crate::repos::load_data(
                     &root.join("MODULE.bazel"),
-                    derived.config.into_bytes(),
-                    &options.profile
+                    derived.config.into_bytes()
                 ));
                 (repos, derived.files)
             }
             None => {
                 let path = config::workspace_file(&root);
-                (
-                    check!(crate::repos::load(&path, &options.profile)),
-                    vec![path],
-                )
+                (check!(crate::repos::load(&path)), vec![path])
             }
         };
         Ok(Base {
             run: Run {
                 langs,
                 files,
-                profile: options.profile.clone(),
                 root: root.clone(),
                 merge: MergeOptions {
                     remove_noop_keep_comments: options.remove_noop_keep_comments
@@ -2404,7 +2345,6 @@ impl Base {
             dir_cache: cache,
             setup_log,
             setup_files,
-            requested_profile,
         })
     }
 }
@@ -3475,7 +3415,6 @@ impl Pipeline for Session {
             if withheld.is_empty() {
                 let name = self.root_config.default_build_file_name();
                 let mut f = File::empty(self.run.root.join(name), "");
-                f.profile = self.run.profile.clone();
                 f.add_directive(config::GLOB_OWNERSHIP, config::GLOB_OWNERSHIP_GENERATOR);
                 let emitted = emit(&self.options, &self.run.root, &mut f);
                 if let Ok(Emission {
@@ -3644,7 +3583,6 @@ fn render_generated(
                 return (events, None, up, generated_dirs);
             }
             let mut f = File::empty(run.root.join(&d.visit.rel).join("BUILD.want"), "");
-            f.profile = run.profile.clone();
             for mut r in out.rules {
                 let imports = r
                     .private
@@ -4554,7 +4492,6 @@ fn merge_dir(run: &Run, v: &Visit<Config>, g: Generated) -> (Visited, Vec<Event>
         None => {
             let path = run.root.join(&v.rel).join(c.default_build_file_name());
             let mut f = File::empty(path, &v.rel);
-            f.profile = run.profile.clone();
             rules_gen = g
                 .rules_gen
                 .into_iter()

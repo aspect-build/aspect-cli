@@ -13,7 +13,7 @@ cc_library(
     name = "app",
     srcs = ["util.cc"],
     hdrs = ["util.h"],
-    implementation_deps = ["@zlib"],
     visibility = ["//visibility:public"],
     deps = ["@fmt"],
+    implementation_deps = ["@zlib"],
 )

@@ -21,10 +21,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use bazel_starlark::Profile;
 use serde::{Deserialize, Serialize};
 use starlark_cst::Expr;
 
@@ -97,12 +95,6 @@ impl SetupStop {
     pub fn follow_advice(self, root: &Path, target: &str, extensions: &[&str]) -> Result<()> {
         match self {
             SetupStop::OwnBinaryDefaultLanguages => {
-                let profile = orion_core::config::pinned_profile(
-                    root,
-                    &["BUILD.bazel".to_owned(), "BUILD".to_owned()],
-                    &bazel_starlark::profiles::default_profile(),
-                )
-                .map_err(anyhow::Error::msg)?;
                 let (pkg, name) = orion_core::gazelle::split_label(root, target)?;
                 let rel = ["BUILD.bazel", "BUILD"]
                     .iter()
@@ -118,7 +110,7 @@ impl SetupStop {
                 let path = root.join(&rel);
                 let text = fs::read_to_string(&path)
                     .with_context(|| format!("reading {}", path.display()))?;
-                let edited = with_listed_binary(&rel, &text, &name, extensions, &profile)?;
+                let edited = with_listed_binary(&rel, &text, &name, extensions)?;
                 fs::write(&path, edited).with_context(|| format!("writing {}", path.display()))
             }
         }
@@ -137,8 +129,8 @@ impl SetupStop {
 /// first of those instead, on a line of its own when that starts its line,
 /// and that line changes. The `gazelle_binary` load goes on
 /// a line of its own after the rule's load, and the `gazelle_binary` after
-/// the rule. When `text` is formatted under `profile`, as setup's own edits
-/// keep it, so is the result, which then loads both symbols in one `load`
+/// the rule. When `text` is formatted as `aspect generate` formats BUILD
+/// files, as setup's own edits keep it, so is the result, which then loads both symbols in one `load`
 /// and spreads the rule over lines. Fails
 /// when the rule is not such a rule, when `<name>_binary` exists or
 /// `gazelle_binary` is bound to another symbol, and for an extension that is
@@ -148,10 +140,8 @@ pub fn with_listed_binary(
     text: &str,
     name: &str,
     extensions: &[&str],
-    profile: &Arc<Profile>,
 ) -> Result<String> {
-    let parsed = bazel_starlark::parse_with(rel, text, profile.clone())
-        .map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
+    let parsed = bazel_starlark::parse(rel, text).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
     let file = &parsed.file;
     let named = |n: &str| {
         file.calls()
@@ -270,7 +260,7 @@ pub fn with_listed_binary(
     for (at, insert) in edits {
         out.insert_str(at, &insert);
     }
-    let format = |t: &str| bazel_starlark::format_with(rel, t.as_bytes(), profile.as_ref());
+    let format = |t: &str| bazel_starlark::format(rel, t.as_bytes());
     if format(text).ok().as_deref() == Some(text.as_bytes()) {
         let formatted = format(&out).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
         out = String::from_utf8(formatted).expect("the formatter writes UTF-8");
@@ -283,8 +273,7 @@ mod tests {
     use super::*;
 
     fn edited(text: &str, extensions: &[&str]) -> Result<String> {
-        let profile = bazel_starlark::profiles::default_profile();
-        with_listed_binary("BUILD.bazel", text, "gazelle", extensions, &profile)
+        with_listed_binary("BUILD.bazel", text, "gazelle", extensions)
     }
 
     #[test]
@@ -377,18 +366,13 @@ mod tests {
                 "gazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    **kwargs\n)\n",
             ),
             (
-                "\ngazelle(\n    name = \"gazelle\",\n    **kwargs\n)\n",
-                "load(\"@gazelle//:def.bzl\", \"gazelle\", \"gazelle_binary\")\n\ngazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    **kwargs\n)\n",
+                "\ngazelle(\n    name = \"gazelle\",\n    **kwargs,\n)\n",
+                "load(\"@gazelle//:def.bzl\", \"gazelle\", \"gazelle_binary\")\n\ngazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    **kwargs,\n)\n",
             ),
         ] {
             let got = edited(&format!("{load}{rule}"), &["go"]).unwrap();
             assert!(got.contains(want), "{rule}\n=>\n{got}");
-            bazel_starlark::parse_with(
-                "BUILD.bazel",
-                &got,
-                bazel_starlark::profiles::default_profile(),
-            )
-            .unwrap();
+            bazel_starlark::parse("BUILD.bazel", &got).unwrap();
         }
     }
 

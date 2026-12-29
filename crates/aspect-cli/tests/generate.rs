@@ -10,8 +10,8 @@
 //! `ctx.aspect.generate.run(driver = ...)`.
 //!
 //! While watching, a rescan finds changes the file watcher did not report and
-//! prints nothing when it finds none. A root `# aspect:format_profile`
-//! directive pins the formatting profile; `aspect setup generate` moves a
+//! prints nothing when it finds none. BUILD files parse and format as
+//! buildifier v10.3.0 parses and formats them; `aspect setup generate` moves a
 //! Gazelle target's arguments to root directives once, but for a value a root
 //! directive already replaces, and writes its language
 //! order to the root `MODULE.aspect`, counting the languages a module declares
@@ -529,36 +529,18 @@ fn assert_ok(output: &Output) {
 }
 
 #[test]
-fn a_root_format_profile_directive_pins_the_formatting_profile() {
-    // `X = ...` parses with the default profile, buildifier 10.2.0's, and not
-    // with buildtools 2eb4fccefb52's, the one Gazelle v2 vendors, under
-    // which the run reports the file and leaves it alone.
-    let tree = |root: &'static str| {
-        vec![
-            ("MODULE.aspect", ""),
-            ("MODULE.bazel", ""),
-            ("BUILD.bazel", root),
-            ("pkg/BUILD.bazel", "X = ...\n"),
-        ]
-    };
-    let syntax_error = "pkg/BUILD.bazel:1:7: syntax error near .";
-    let output = run(&tree(""), &["generate", "--mode=diff"]);
-    assert_ok(&output);
-    assert!(!String::from_utf8_lossy(&output.stderr).contains(syntax_error));
-    let output = run(
-        &tree("# aspect:format_profile buildtools_2eb4fccefb52\n"),
-        &["generate", "--mode=diff"],
-    );
+fn build_files_parse_as_buildifier_parses_them() {
+    // `X = ...` parses with buildifier v10.3.0's grammar.
+    let tree = [
+        ("MODULE.aspect", ""),
+        ("MODULE.bazel", ""),
+        ("BUILD.bazel", ""),
+        ("pkg/BUILD.bazel", "X = ...\n"),
+    ];
+    let output = run(&tree, &["generate", "--mode=diff"]);
     assert_ok(&output);
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(err.contains(syntax_error), "{err}");
-    assert_exit_1_with(
-        &run(
-            &tree("# aspect:format_profile nope\n"),
-            &["generate", "--mode=diff"],
-        ),
-        &["format_profile \"nope\" is not a builtin formatting profile"],
-    );
+    assert!(!err.contains("syntax error"), "{err}");
 }
 
 const GAZELLE_BUILD: &str = r#"gazelle_binary(
@@ -1715,18 +1697,18 @@ fn setup_generate_leaves_out_only_the_runner_options_the_runner_reads() {
 }
 
 /// A failure after the run order is worked out, here a root
-/// `format_profile` directive naming no profile, leaves `MODULE.aspect` as
-/// it was too.
+/// `directive_file` that cannot be read, leaves `MODULE.aspect` as it was
+/// too.
 #[test]
 fn setup_generate_writes_nothing_when_the_root_build_file_fails() {
-    let build = format!("# aspect:format_profile nonesuch\n\n{GAZELLE_BUILD}");
+    let build = format!("# gazelle:directive_file nonesuch\n\n{GAZELLE_BUILD}");
     let (output, out, read) = setup_gazelle(&[
         ("MODULE.aspect", USE_VISIBILITY),
         ("BUILD.bazel", build.as_str()),
     ]);
     assert_ne!(output.status.code(), Some(0), "{out}");
     assert!(
-        out.contains("\"nonesuch\" is not a builtin formatting profile"),
+        out.contains("reading nonesuch, a directive_file of BUILD.bazel: "),
         "{out}"
     );
     assert!(out.contains(" Nothing was written.\n"), "{out}");

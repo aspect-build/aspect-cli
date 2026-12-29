@@ -1,25 +1,24 @@
-//! The feature fingerprints of formatter corpus cases, for
+//! The fingerprints of formatter corpus cases, for
 //! `orion/parity/buildfile/minimise.py`, which keeps the smallest set of cases whose
 //! fingerprints cover those of the full set.
 //!
 //! Usage:
 //!
 //! ```text
-//! corpus_features features SET_DIR...   one line per case: id, then its features
-//! corpus_features run SET_DIR LIST      format the cases LIST names, one per line
+//! corpus_fingerprints fingerprints SET_DIR...   one line per case: id, then its fingerprint
+//! corpus_fingerprints run SET_DIR LIST          format the cases LIST names, one per line
 //! ```
 //!
-//! A case is formatted with every builtin profile of a buildtools commit, and its
-//! features are, with each (prefixed with the profile's commit): its file type; the
-//! parent and child kinds of every node of its tree in the file's layout style; the
-//! comment slots it fills (before, suffix, after and the closing bracket's, by node
-//! kind); the printer and rewrite decisions `starlark_cst::trace` records while it
-//! is formatted (in a second run, since tracing prints the file after every rewrite
-//! step); and, when the binary is built with `-C instrument-coverage --cfg
-//! orion_coverage`, every coverage counter of starlark-cst and bazel-starlark that
-//! formatting it with any of them increments. `run` formats with each without
-//! resetting counters, so the profile it writes on exit covers the listed cases
-//! together.
+//! A case is formatted with buildifier's profile, and its fingerprint is: its file
+//! type; the parent and child kinds of every node of its tree in the file's layout
+//! style; the comment slots it fills (before, suffix, after and the closing
+//! bracket's, by node kind); the printer and rewrite decisions
+//! `starlark_cst::trace` records while it is formatted (in a second run, since
+//! tracing prints the file after every rewrite step); and, when the binary is
+//! built with `-C instrument-coverage --cfg orion_coverage`, every coverage
+//! counter of starlark-cst and bazel-starlark that formatting it increments. `run`
+//! formats without resetting counters, so the profile it writes on exit covers the
+//! listed cases together.
 //!
 //! Build with `--features trace`.
 
@@ -27,12 +26,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use bazel_starlark::starlark_cst::{Comments, Expr, Features, File, for_each_child_with, trace};
+use bazel_starlark::starlark_cst::{Comments, Expr, File, for_each_child, trace};
 use bazel_starlark::{FileType, Profile, parse_with, profiles};
-
-fn commit_profiles() -> Vec<Arc<Profile>> {
-    profiles::buildtools().cloned().collect()
-}
 
 #[cfg(orion_coverage)]
 mod counters {
@@ -109,13 +104,7 @@ fn comment_slots(out: &mut BTreeSet<String>, at: &str, c: &Comments) {
     }
 }
 
-fn node_features(
-    out: &mut BTreeSet<String>,
-    features: Features,
-    style: &str,
-    parent: &str,
-    x: &Expr,
-) {
+fn node_fingerprint(out: &mut BTreeSet<String>, style: &str, parent: &str, x: &Expr) {
     let kind = x.kind_name();
     out.insert(format!("node {style} {parent}>{kind}"));
     comment_slots(out, &format!("{parent}>{kind}"), x.comments());
@@ -142,53 +131,43 @@ fn node_features(
             }
         }
     }
-    for_each_child_with(x, features, &mut |c| {
-        node_features(out, features, style, kind, c)
-    });
+    for_each_child(x, &mut |c| node_fingerprint(out, style, kind, c));
 }
 
-fn features(name: &str, data: &[u8]) -> BTreeSet<String> {
-    let mut all = BTreeSet::new();
+fn fingerprint(name: &str, data: &[u8]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let profile = profiles::default_profile();
     counters::reset();
-    let profiles = commit_profiles();
-    let parsed: Vec<_> = profiles
-        .iter()
-        .map(|p| format_case(name, data, p))
-        .collect();
+    let parsed = format_case(name, data, &profile);
     let hit = counters::hit();
-    all.extend(hit.into_iter().map(|i| format!("cov {i}")));
-    for (profile, parsed) in profiles.iter().zip(parsed) {
-        let prefix = format!("{} ", &profile.buildtools[..12]);
-        let mut out = BTreeSet::new();
-        // Outside the counter window: tracing prints each rewrite step's result.
-        let (_, events) = trace::capture(|| format_case(name, data, profile));
-        match parsed {
-            None => {
-                out.insert("parse error".to_string());
-            }
-            Some((file, ty)) => {
-                let style = format!("{:?}", profile.style(ty));
-                out.insert(format!("type {ty:?}"));
-                comment_slots(&mut out, "File", &file.comments);
-                for s in &file.stmts {
-                    node_features(&mut out, profile.features, &style, "File", s);
-                }
-                out.extend(events.into_iter().map(|e| format!("trace {e}")));
-            }
+    out.extend(hit.into_iter().map(|i| format!("cov {i}")));
+    // Outside the counter window: tracing prints each rewrite step's result.
+    let (_, events) = trace::capture(|| format_case(name, data, &profile));
+    match parsed {
+        None => {
+            out.insert("parse error".to_string());
         }
-        all.extend(out.into_iter().map(|f| format!("{prefix}{f}")));
+        Some((file, ty)) => {
+            let style = format!("{:?}", profile.style(ty));
+            out.insert(format!("type {ty:?}"));
+            comment_slots(&mut out, "File", &file.comments);
+            for s in &file.stmts {
+                node_fingerprint(&mut out, &style, "File", s);
+            }
+            out.extend(events.into_iter().map(|e| format!("trace {e}")));
+        }
     }
-    all
+    out
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("features") => {
+        Some("fingerprints") => {
             for dir in &args[1..] {
                 for (id, name, input) in set_cases(Path::new(dir)) {
                     let data = std::fs::read(&input).expect("input");
-                    let f: Vec<String> = features(&name, &data).into_iter().collect();
+                    let f: Vec<String> = fingerprint(&name, &data).into_iter().collect();
                     println!("{id}\t{}", f.join("\t"));
                 }
             }
@@ -198,13 +177,11 @@ fn main() {
             let list = std::fs::read_to_string(&args[2]).expect("list");
             for name in list.lines().filter(|l| !l.is_empty()) {
                 let data = std::fs::read(dir.join(format!("{name}.in"))).expect("input");
-                for profile in commit_profiles() {
-                    format_case(name, &data, &profile);
-                }
+                format_case(name, &data, &profiles::default_profile());
             }
         }
         _ => {
-            eprintln!("usage: corpus_features features SET_DIR... | run SET_DIR LIST");
+            eprintln!("usage: corpus_fingerprints fingerprints SET_DIR... | run SET_DIR LIST");
             std::process::exit(2);
         }
     }

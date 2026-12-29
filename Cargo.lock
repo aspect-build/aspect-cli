@@ -410,8 +410,6 @@ dependencies = [
  "axl-types",
  "base64 0.22.1",
  "bazel",
- "bazel-starlark",
- "bazel-starlark-profile",
  "blake2",
  "chrono",
  "clap",
@@ -646,7 +644,6 @@ dependencies = [
 name = "bazel-starlark"
 version = "0.0.0-dev"
 dependencies = [
- "serde_json",
  "starlark-cst",
 ]
 

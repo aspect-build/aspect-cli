@@ -318,7 +318,7 @@ fn print(path: &str, file: File) -> String {
     bazel_starlark::print(&bazel_starlark::BazelFile {
         file,
         ty: bazel_starlark::file_type(path),
-        profile: bazel_starlark::IntoProfile::into_profile(bazel_starlark::Buildtools::default()),
+        profile: bazel_starlark::profiles::default_profile(),
     })
 }
 

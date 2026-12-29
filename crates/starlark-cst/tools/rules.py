@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Lists the rules of goyacc grammars by number, and numbers their actions.
+"""Lists the rules of a goyacc grammar by number, or how a new grammar
+renumbers them.
 
-Usage: python3 -I rules.py PARSE_Y [OTHER_PARSE_Y...]
+Usage: python3 -I rules.py PARSE_Y
+       python3 -I rules.py OLD_PARSE_Y NEW_PARSE_Y
 
 Numbers the rules of buildtools' `build/parse.y` as goyacc does (in order of
-appearance, from 1). With one grammar it prints `number<TAB>rule`. With a chain
-of grammars, oldest first, it prints for each rule of each grammar
-`grammar<TAB>number<TAB>action<TAB>rule`, where `action` is the number of the
-grammar action in `src/parse.rs` the rule runs (see `action_ids`).
+appearance, from 1), the numbers `reduce` in `src/parse.rs` matches on. With one
+grammar it prints `number<TAB>rule`. With two, the synced grammar and a new
+one, it prints `old<TAB>new<TAB>rule` for each rule of the new grammar, `old`
+being the number of the same rule in the old grammar or `-` for a rule the new
+grammar adds, then `old<TAB>-<TAB>rule` for each rule it drops: the
+renumbering a new grammar's `reduce` needs.
 """
 
 import re
@@ -92,43 +96,23 @@ def text(rule):
     return "%s: %s" % (rule[0], " ".join(rule[1]))
 
 
-def action_ids(paths):
-    """The grammar action each rule of each grammar in `paths` (oldest first)
-    runs, as one list per grammar. A rule runs the action of the same rule in an
-    earlier grammar; else, with the same left side, length and action code as
-    an earlier grammar's rule, that rule's action; else a new action numbered
-    `200 * k + rule` for the k-th grammar (the oldest grammar's rules are their
-    own actions). A rule whose action changed between grammars keeps one
-    number; `src/parse.rs` tells the variants apart by feature."""
-    by_text, by_code, out = {}, {}, []
-    for k, path in enumerate(paths):
-        rs = rules(path)
-        ids = []
-        for i, r in enumerate(rs, 1):
-            code_key = (r[0], len(r[1]), r[2])
-            if text(r) in by_text:
-                ids.append(by_text[text(r)])
-            elif r[2] is not None and code_key in by_code:
-                ids.append(by_code[code_key])
-            else:
-                ids.append(200 * k + i)
-        for r, a in zip(rs, ids):
-            by_text.setdefault(text(r), a)
-            if r[2] is not None:
-                by_code.setdefault((r[0], len(r[1]), r[2]), a)
-        out.append(ids)
-    return out
-
-
 def main():
     paths = sys.argv[1:]
     if len(paths) == 1:
         for i, r in enumerate(rules(paths[0]), 1):
             print("%d\t%s" % (i, text(r)))
         return
-    for k, (path, ids) in enumerate(zip(paths, action_ids(paths))):
-        for i, (r, a) in enumerate(zip(rules(path), ids), 1):
-            print("%d\t%d\t%d\t%s" % (k, i, a, text(r)))
+    if len(paths) != 2:
+        raise SystemExit(__doc__.split("\n\n")[1])
+    old = {text(r): i for i, r in enumerate(rules(paths[0]), 1)}
+    kept = set()
+    for i, r in enumerate(rules(paths[1]), 1):
+        n = old.get(text(r))
+        kept.add(text(r))
+        print("%s\t%d\t%s" % ("-" if n is None else n, i, text(r)))
+    for t, n in sorted(old.items(), key=lambda kv: kv[1]):
+        if t not in kept:
+            print("%d\t-\t%s" % (n, t))
 
 
 if __name__ == "__main__":

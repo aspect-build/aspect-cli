@@ -117,10 +117,10 @@ pub fn resolution_of(spec: &LanguageSpec) -> Resolution {
 }
 
 impl Languages {
-    /// The tables for `specs`, in run order, with their extractions compiled
-    /// for a run with `ctx`. Fails when two languages declare one kind in
+    /// The tables for `specs`, in run order, with their extractions compiled.
+    /// Fails when two languages declare one kind in
     /// ways that conflict ([`KindSpec::combine`]), naming both.
-    pub fn new(specs: &[LanguageSpec], ctx: &orion_extract::Context) -> anyhow::Result<Languages> {
+    pub fn new(specs: &[LanguageSpec]) -> anyhow::Result<Languages> {
         let mut out = Languages::default();
         for g in ["alias", "filegroup"] {
             out.kinds
@@ -170,11 +170,9 @@ impl Languages {
                 .extract
                 .iter()
                 .map(|(key, e)| {
-                    let compiled = Registry::builtin()
-                        .compile_in(&e.spec, ctx)
-                        .map_err(|err| {
-                            anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name)
-                        })?;
+                    let compiled = Registry::builtin().compile(&e.spec).map_err(|err| {
+                        anyhow::anyhow!("language `{}`: extract `{key}`: {err}", spec.name)
+                    })?;
                     Ok((key.clone(), Arc::new(compiled)))
                 })
                 .collect::<anyhow::Result<_>>()?;

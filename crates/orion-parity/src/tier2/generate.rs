@@ -20,16 +20,17 @@
 //! 3. `aspect generate --mode=diff` with the flags the migration leaves on
 //!    the command line ([`orion_core::gazelle::migrate`]), such as `--fix`.
 //!
-//! The diff must be empty. When it is not, the root BUILD file gets the
-//! `format_profile` of the buildtools commit the reference vendors and the run
-//! goes again, which says whether the default profile's formatting was all
-//! that differed. A repository whose no-op expectation is a baseline patch
-//! (the pinned reference does not restore its checked-in files) is held to
-//! that instead, first with the default profile, then pinned: a fix-mode run
-//! must leave each BUILD file as the baseline has it, or as checked in, since
-//! the reference binary is not the repository's own (it has more languages,
-//! and another Gazelle version), with the root BUILD file's added
-//! directives.
+//! The diff must be empty. When it is not, each checked-in BUILD file is
+//! formatted as `aspect generate` formats it (buildifier at the synced
+//! buildtools release) and the run goes again, as a user who commits the
+//! first run's one-time layout changes on their own would see it; this says
+//! whether formatting was all that differed. A repository whose no-op
+//! expectation is a baseline patch (the pinned reference does not restore its
+//! checked-in files) is held to that instead, first as checked in, then
+//! formatted: a fix-mode run must leave each BUILD file as the baseline has
+//! it, or as checked in, since the reference binary is not the repository's
+//! own (it has more languages, and another Gazelle version), with the root
+//! BUILD file's added directives.
 //!
 //! The CLI runs with `ASPECT_CLI_CACHE` in the work directory, and each copy
 //! is removed when its repository is done.
@@ -41,7 +42,6 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use bazel_starlark::{Buildtools, IntoProfile};
 
 use super::invocation::{Invocations, Recorded};
 use super::manifest::{CHECKED_IN, Manifest, RepoCases};
@@ -54,17 +54,18 @@ use crate::repos::{Repo, Repos};
 /// What the check found on one repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// No diff with the default formatting profile.
+    /// No diff.
     Empty,
-    /// No diff once the root BUILD file pins this profile.
-    EmptyPinned(String),
-    /// A fix-mode run, with the root BUILD file pinning `profile` when
-    /// given, leaves each BUILD file as the recorded baseline has it, or,
-    /// for those of `as_checked_in`, as the repository has it: where the
-    /// pinned reference's output differs from the repository's own
-    /// generator's, the run may side with either.
+    /// No diff once the checked-in BUILD files are formatted as `aspect
+    /// generate` formats them.
+    EmptyFormatted,
+    /// A fix-mode run, on the checked-in BUILD files as formatted by `aspect
+    /// generate` when `formatted`, leaves each BUILD file as the recorded
+    /// baseline has it, or, for those of `as_checked_in`, as the repository
+    /// has it: where the pinned reference's output differs from the
+    /// repository's own generator's, the run may side with either.
     Baseline {
-        profile: Option<String>,
+        formatted: bool,
         as_checked_in: Vec<String>,
     },
     /// These BUILD files differ.
@@ -80,14 +81,14 @@ impl Outcome {
     fn describe(&self) -> String {
         match self {
             Outcome::Empty => "empty".into(),
-            Outcome::EmptyPinned(p) => format!("empty with format_profile {p}"),
+            Outcome::EmptyFormatted => "empty once formatted".into(),
             Outcome::Baseline {
-                profile,
+                formatted,
                 as_checked_in,
             } => {
                 let mut text = "the recorded baseline".to_owned();
-                if let Some(p) = profile {
-                    text.push_str(&format!(" with format_profile {p}"));
+                if *formatted {
+                    text.push_str(" once formatted");
                 }
                 if !as_checked_in.is_empty() {
                     text.push_str(&format!(
@@ -254,7 +255,7 @@ impl Check<'_> {
                 .expected
                 .as_deref()
                 .context("the no-op case is not settled")?;
-            self.outcome(repo, rc, expected, &pristine, &root, &migration)
+            self.outcome(repo, expected, &pristine, &root, &migration)
         })();
         fetch::remove_tree(&base)?;
         result
@@ -356,7 +357,6 @@ impl Check<'_> {
     fn outcome(
         &self,
         repo: &Repo,
-        rc: &RepoCases,
         expected: &str,
         pristine: &Path,
         root: &Path,
@@ -366,32 +366,19 @@ impl Check<'_> {
         if self.diff(root, flags)?.0 {
             return Ok(Outcome::Empty);
         }
-        let profile = match rc.reference.as_str() {
-            "aspect-gazelle" => Buildtools::AtEaa4d125,
-            _ => Buildtools::At2eb4fcc,
-        }
-        .into_profile();
         let root_build = orion_core::gazelle::root_build_file(root, &migration.directives)?;
         let root_build = root_build.as_str();
-        let pin = [(
-            orion_core::config::FORMAT_PROFILE.to_owned(),
-            profile.name.clone(),
-        )];
-        // The profile setup formatted the root BUILD file with, read before
-        // any run below rewrites it.
-        let setup_profile = orion_core::config::pinned_profile(
-            root,
-            &[root_build.to_owned()],
-            &bazel_starlark::profiles::default_profile(),
-        )
-        .map_err(anyhow::Error::msg)?;
         // The BUILD files as set up: `pristine`'s, or `patched` by the
-        // baseline, with the setup's directives and, when `pinned`, the pin.
-        let set_up = |patched: bool, pinned: bool| -> Result<Files> {
+        // baseline, each formatted as `aspect generate` formats it when
+        // `formatted`, with the setup's directives.
+        let set_up = |patched: bool, formatted: bool| -> Result<Files> {
             let mut files = tree::build_files(pristine)?;
             if patched {
                 let p = fs::read(self.parity_dir.join(expected))?;
                 patch::apply(&mut files, &p).with_context(|| format!("applying {expected}"))?;
+            }
+            if formatted {
+                format_build_files(&mut files);
             }
             let text = String::from_utf8(files.get(root_build).cloned().unwrap_or_default())?;
             let (directives, _) = orion_core::gazelle::not_overridden_by_root(
@@ -399,19 +386,9 @@ impl Check<'_> {
                 root_build,
                 &text,
                 &migration.directives,
-                &setup_profile,
             )?;
-            let mut text = orion_core::gazelle::with_directives(
-                root_build,
-                &text,
-                &directives,
-                &setup_profile,
-            )?
-            .unwrap_or(text);
-            if pinned {
-                text = orion_core::gazelle::with_directives(root_build, &text, &pin, &profile)?
-                    .unwrap_or(text);
-            }
+            let text = orion_core::gazelle::with_directives(root_build, &text, &directives)?
+                .unwrap_or(text);
             files.insert(root_build.to_owned(), text.into_bytes());
             Ok(files)
         };
@@ -430,7 +407,7 @@ impl Check<'_> {
             reset(&set_up(false, true)?)?;
             let (empty, diff) = self.diff(root, flags)?;
             if empty {
-                return Ok(Outcome::EmptyPinned(profile.name.clone()));
+                return Ok(Outcome::EmptyFormatted);
             }
             self.keep(repo, &diff)?;
             let files: BTreeSet<String> = diff
@@ -440,9 +417,9 @@ impl Check<'_> {
                 .collect();
             return Ok(Outcome::Differs(files.into_iter().collect()));
         }
-        for pinned in [false, true] {
-            let own = set_up(false, pinned)?;
-            let reference = set_up(true, pinned)?;
+        for formatted in [false, true] {
+            let own = set_up(false, formatted)?;
+            let reference = set_up(true, formatted)?;
             reset(&own)?;
             let mut args = vec!["generate"];
             args.extend(flags.iter().map(String::as_str));
@@ -471,11 +448,11 @@ impl Check<'_> {
             }
             if differing.is_empty() {
                 return Ok(Outcome::Baseline {
-                    profile: pinned.then(|| profile.name.clone()),
+                    formatted,
                     as_checked_in,
                 });
             }
-            if pinned {
+            if formatted {
                 self.keep(
                     repo,
                     &String::from_utf8_lossy(&patch::diff(&reference, &got)),
@@ -483,7 +460,7 @@ impl Check<'_> {
                 return Ok(Outcome::Differs(differing));
             }
         }
-        unreachable!("the pinned attempt returns")
+        unreachable!("the formatted attempt returns")
     }
 
     /// Writes `diff` to `<out>/<repo>.diff` when there is an output directory.
@@ -492,5 +469,15 @@ impl Check<'_> {
             fs::write(out.join(format!("{}.diff", repo.id)), diff)?;
         }
         Ok(())
+    }
+}
+
+/// Formats each of `files` as `aspect generate` formats a BUILD file, leaving
+/// any that does not parse as it is.
+fn format_build_files(files: &mut Files) {
+    for (path, bytes) in files.iter_mut() {
+        if let Ok(formatted) = bazel_starlark::format(path, bytes) {
+            *bytes = formatted;
+        }
     }
 }

@@ -22,9 +22,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(test)]
-use bazel_starlark::Buildtools;
-use bazel_starlark::{IntoProfile, Profile};
 use orion_axl::{AttrValue, ExprValue, RuleView};
 
 use crate::directive::Directive;
@@ -33,31 +30,24 @@ use crate::walk;
 
 /// The repositories of the repo config file at `path`; none when it does
 /// not exist or is a directory.
-pub fn load(path: &Path, profile: impl IntoProfile) -> Result<Vec<Arc<RuleView>>, String> {
+pub fn load(path: &Path) -> Result<Vec<Arc<RuleView>>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let profile = profile.into_profile();
-    let f = File::load(path, "", &profile).map_err(|e| e.to_string())?;
-    from_file(path, f, profile)
+    let f = File::load(path, "").map_err(|e| e.to_string())?;
+    from_file(path, f)
 }
 
 /// The repositories of `data`, read as a repo config file at `path`, whose
 /// directory `repository_macro` paths are relative to.
-pub fn load_data(
-    path: &Path,
-    data: Vec<u8>,
-    profile: impl IntoProfile,
-) -> Result<Vec<Arc<RuleView>>, String> {
-    let profile = profile.into_profile();
-    let f = File::from_data_with(path, "", data, &profile).map_err(|e| e.to_string())?;
-    from_file(path, f, profile)
+pub fn load_data(path: &Path, data: Vec<u8>) -> Result<Vec<Arc<RuleView>>, String> {
+    let f = File::from_data(path, "", data).map_err(|e| e.to_string())?;
+    from_file(path, f)
 }
 
-fn from_file(path: &Path, f: File, profile: Arc<Profile>) -> Result<Vec<Arc<RuleView>>, String> {
+fn from_file(path: &Path, f: File) -> Result<Vec<Arc<RuleView>>, String> {
     let mut l = Loader {
         root: path.parent().map(Path::to_owned).unwrap_or_default(),
-        profile,
         repos: Vec::new(),
         visited: HashSet::new(),
     };
@@ -105,7 +95,6 @@ fn parse_macro_directive(value: &str) -> Result<Macro, String> {
 /// a directive declared it, and the macros read.
 struct Loader {
     root: PathBuf,
-    profile: Arc<Profile>,
     repos: Vec<(RuleView, bool)>,
     visited: HashSet<(PathBuf, String)>,
 }
@@ -148,7 +137,7 @@ impl Loader {
         if !self.visited.insert((f.clone(), m.def_name.clone())) {
             return Ok(());
         }
-        let file = File::load_macro(&f, &m.def_name, &self.profile).map_err(|e| {
+        let file = File::load_macro(&f, &m.def_name).map_err(|e| {
             format!(
                 "failed to load {} in repoRoot {}: {e}",
                 f.display(),
@@ -275,17 +264,13 @@ mod tests {
              # gazelle:repository go_repository name=c importpath=example.com/c build_naming_convention=import\n",
         )
         .unwrap();
-        let repos = load(&ws, Buildtools::default()).unwrap();
+        let repos = load(&ws).unwrap();
         let names: Vec<&str> = repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b", "c"]);
         assert_eq!(attr(&repos[0], "importpath"), "example.com/a2");
         assert_eq!(repos[1].kind, "http_archive");
         assert_eq!(attr(&repos[2], "build_naming_convention"), "import");
-        assert!(
-            load(&dir.path().join("missing"), Buildtools::default())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(load(&dir.path().join("missing")).unwrap().is_empty());
     }
 
     #[test]
@@ -297,13 +282,13 @@ mod tests {
             "go_repository(name = \"a\")\ngo_repository(name = \"a\")\n",
         )
         .unwrap();
-        assert!(load(&ws, Buildtools::default()).is_err());
+        assert!(load(&ws).is_err());
         std::fs::write(
             &ws,
             "go_repository(name = \"a\")\n# gazelle:repository go_repository name=a prefix_dir=x\n",
         )
         .unwrap();
-        assert_eq!(load(&ws, Buildtools::default()).unwrap().len(), 2);
+        assert_eq!(load(&ws).unwrap().len(), 2);
     }
 
     #[test]
@@ -334,11 +319,7 @@ mod tests {
         )
         .unwrap();
         let names = |ws: &Path| -> Vec<String> {
-            load(ws, Buildtools::default())
-                .unwrap()
-                .iter()
-                .map(|r| r.name.clone())
-                .collect()
+            load(ws).unwrap().iter().map(|r| r.name.clone()).collect()
         };
         assert_eq!(names(&ws), vec!["a", "b", "d", "c"]);
 
@@ -353,16 +334,9 @@ mod tests {
             "go_repository(name = \"b\")\n# gazelle:repository_macro deps.bzl%go_deps\n",
         )
         .unwrap();
-        assert_eq!(
-            load(&ws, Buildtools::default()).unwrap_err(),
-            "found duplicate repo \"b\""
-        );
+        assert_eq!(load(&ws).unwrap_err(), "found duplicate repo \"b\"");
 
         std::fs::write(&ws, "# gazelle:repository_macro missing.bzl%go_deps\n").unwrap();
-        assert!(
-            load(&ws, Buildtools::default())
-                .unwrap_err()
-                .starts_with("failed to load ")
-        );
+        assert!(load(&ws).unwrap_err().starts_with("failed to load "));
     }
 }

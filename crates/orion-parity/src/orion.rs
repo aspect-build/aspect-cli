@@ -55,7 +55,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bazel_starlark::{Buildtools, IntoProfile};
 use orion_axl::ExtensionRef;
 use orion_core::failure;
 use orion_core::gazelle::{self, Arity, Flag};
@@ -321,11 +320,6 @@ fn options(input: &EngineInput<'_>) -> Result<Options, ArgError> {
         recursive: if v1 { Recursive::True } else { Recursive::Auto },
         aspect_gazelle: input.reference == "aspect-gazelle",
         gitignore: input.reference == "aspect-gazelle",
-        profile: if input.reference == "aspect-gazelle" {
-            Buildtools::AtEaa4d125.into_profile()
-        } else {
-            Buildtools::default().into_profile()
-        },
         ..Options::default()
     };
     let mut args = input.arguments;
@@ -698,7 +692,6 @@ mod tests {
         let o = opts("aspect-gazelle", &[]).unwrap();
         assert_eq!(o.index, Index::All);
         assert_eq!(o.recursive, Recursive::True);
-        assert_eq!(o.profile.name, "buildtools_eaa4d125b423");
         assert_eq!(o.bzlmod, Some(true));
         assert!(o.aspect_gazelle && o.gitignore);
         assert!(
