@@ -1339,10 +1339,7 @@ impl Unstarted {
                 // BES sinks never fail the build; their warnings are how the
                 // user learns of a lost copy or upload.
                 bazel::bes::sink::set_warn(crate::diag::warn);
-                // What Bazel's command line hides, its rc files' entries'
-                // too, is the run's secrets from then on.
-                let stream =
-                    BuildEventStream::new().hidden_values(|values| crate::out::add_secrets(values));
+                let stream = BuildEventStream::new();
                 let stream = match max_message_bytes {
                     Some(n) => stream.max_message_bytes(n),
                     None => stream,
@@ -1748,10 +1745,18 @@ impl Build {
             startup_flags.iter().chain(&flags).map(String::as_str),
         );
         // The run's from now on, so all it shows after (its output files,
-        // the logs it uploads, a failure's snippet) is redacted of them too;
-        // those its rc files give Bazel join them as the stream tells them
-        // (`hidden_values`, below).
-        crate::out::add_secrets(flag_values_to_scrub.iter().cloned());
+        // the logs it uploads, a failure's snippet) is redacted of them too.
+        // A rendered rc's entries are among the flags; where none was
+        // rendered, the rc files Bazel reads itself are read here as it
+        // will read them, so theirs are noted before it prints anything (an
+        // rc that cannot be read adds none, and Bazel says why).
+        crate::out::add_secrets(flag_values_to_scrub);
+        if option_origins.rc_read_by_bazel
+            && let Some(root) = workspace_of(directory.as_deref())
+            && let Ok(rc) = bazel::rc::Bazelrc::new(&root, &startup_flags, &[])
+        {
+            crate::out::add_secrets(bazel::bes::redact::values_to_scrub(rc.all_option_values()));
+        }
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
@@ -1856,10 +1861,11 @@ impl Build {
         // lines, build metadata, workspace status and make variables redacted
         // as any shown command line is), scrubbed of the run's secrets that
         // reached Bazel's command line (a typed variable's value, a secret
-        // flag's) and of the secrets a shown command line hides of Bazel's
-        // (`flag_values_to_scrub`: a header's value, a URL's credentials, a
-        // secret-named setting's value, an rc entry's alike, those that read
-        // as credentials), as the TUI shows it live and reopened from this
+        // flag's) and of the secrets a shown command line hides of Bazel's,
+        // which are the run's since the build started (above: a secret
+        // header's value, a URL's credentials, a secret-named setting's
+        // value, an rc entry's alike, those that read as credentials), as
+        // the TUI shows it live and reopened from this
         // copy; every other sink gets the stream as Bazel sent it. Bazel's own
         // file is a temp file the reader moves away at each attempt and
         // removes, since nothing reads it by path once the stream is over.
@@ -1877,10 +1883,7 @@ impl Build {
             .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
         // The telemetry the stream becomes (`tracing_sink`) is scrubbed of
         // the same secrets.
-        let run_secrets: Vec<String> = crate::out::secrets()
-            .into_iter()
-            .chain(flag_values_to_scrub)
-            .collect();
+        let run_secrets: Vec<String> = crate::out::secrets();
         if let Some(path) = &kept_build_events {
             file_sinks.push(FileSink {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),

@@ -589,11 +589,9 @@ impl Early {
 /// carriage return in one overwriting only that part, and a secret a colour
 /// change splits right at the cut between parts can be written unredacted.
 /// `secrets` (its record's: its secret flags' and its typed variables')
-/// are noted as the run's ([`add_secrets`]), so all it shows is redacted
-/// of them too, and the files are redacted of every secret the run has, one
-/// it notes later from then on (those
-/// [`task_record::scrubs`](crate::engine::task_record::scrubs)); each
-/// file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
+/// are noted as the run's ([`add_secrets`]). The files are redacted of
+/// every secret the run has, and of each it notes later from when it is
+/// noted; each file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
 /// plain text, every escape and control character (C1 included) but tab
 /// and newline dropped. [`OUTPUT_ANSI`] is the same text with its colour
 /// (SGR, `ESC [ ... m`). A secret is found in the plain text, so one split
@@ -601,9 +599,11 @@ impl Early {
 /// first character.
 pub fn keep_output(dir: &std::path::Path, secrets: Vec<String>) -> std::io::Result<u64> {
     add_secrets(secrets);
-    let log = OutputLog::open(dir, self::secrets())?;
+    let mut log = OutputLog::open(dir, self::secrets())?;
     let generation = log.generation;
     if let Ok(mut copies) = OUTPUT.lock() {
+        // Any noted since it opened, which `add_secrets` gave no log.
+        log.note_secrets(self::secrets());
         copies.keep(log);
     }
     copy_axl_output();
@@ -756,10 +756,10 @@ static SECRETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// match too much that is not it): its typed variables' (as soon as the
 /// CLI starts), its secret flags' (once its flags are read), its record's
 /// ([`keep_output`]) and what each Bazel build's flags and rc files hide
-/// (as the build starts, and as its stream tells them). What everything
-/// the run shows from then on is redacted of ([`secrets`]), whether or not
-/// it keeps a history entry: its output files too, which have already
-/// written what came before.
+/// (as the build starts, before Bazel runs). What all the run keeps and
+/// sends from then on is redacted of ([`secrets`]), whether or not it keeps
+/// a history entry: its output files too, which have already written what
+/// came before. Never what it writes to the terminal.
 pub fn add_secrets(values: impl IntoIterator<Item = String>) {
     let mut added = vec![];
     {

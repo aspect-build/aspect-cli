@@ -1281,14 +1281,28 @@ pub fn values_to_scrub<'a>(args: impl IntoIterator<Item = &'a str>) -> Vec<Strin
 fn collect_values_to_scrub(args: &[&str], out: &mut Vec<String>) {
     let stream = redact_command_args(args, &["*"]);
     let mut owner: Option<String> = None;
+    let mut header_next = false;
     for (&given, streamed) in args.iter().zip(&stream) {
         let owned_by = owner.take();
-        let mut hidden: Vec<&str> = hidden_ranges(given, streamed)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| &given[r])
-            .collect();
         let option = innermost_option(given);
+        // A header's value only where the header reads as a secret's.
+        let header = match option.split_once('=') {
+            Some((name, value)) if is_header_flag(name.trim_start_matches('-')) => Some(value),
+            _ if header_next => Some(option),
+            _ => None,
+        };
+        header_next = option.starts_with("--")
+            && !option.contains('=')
+            && is_header_flag(option.trim_start_matches('-'));
+        let mut hidden: Vec<&str> = if header.is_some_and(|h| !secret_header(h)) {
+            vec![]
+        } else {
+            hidden_ranges(given, streamed)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| &given[r])
+                .collect()
+        };
         owner = owner_of_next(option).or_else(|| owner_of_next(innermost_option(streamed)));
         let outer = given.split_once('=');
         if let Some((name, value)) = option.split_once('=') {
@@ -1315,6 +1329,25 @@ fn collect_values_to_scrub(args: &[&str], out: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Whether `header` (`Name=Value` or `Name: Value`, a header flag's value)
+/// holds a secret: its name reads as a secret's ([`secret_name`]:
+/// `Authorization`, `x-api-key`, `Cookie`) or its value starts with an
+/// auth scheme ([`AUTH_SCHEMES`]); `x-platform=linux-x86_64` holds none.
+fn secret_header(header: &str) -> bool {
+    let sep = [header.find('='), header.find(':')]
+        .into_iter()
+        .flatten()
+        .min();
+    let Some(i) = sep else {
+        return true;
+    };
+    let value = header[i + 1..].trim_start();
+    secret_name(header[..i].trim())
+        || value
+            .split_once(' ')
+            .is_some_and(|(scheme, _)| AUTH_SCHEMES.iter().any(|s| s.eq_ignore_ascii_case(scheme)))
 }
 
 /// The token a hidden span is scrubbed by, if any: the span itself when it
@@ -1365,7 +1398,9 @@ fn url_passwords(s: &str) -> Vec<&str> {
 
 /// Whether `value`, a secret a shown command line hides, may be scrubbed
 /// wherever else it is in a copy: [`MIN_SCRUBBED_LEN`] long or more, one
-/// word, with no `/` (a path or a URL) and no `:` (a label), not led by `@`
+/// word, with no `/` (a path or a URL) unless it reads as base64
+/// ([`base64_shaped`]: a key such as `wJalrXUtnFEMI/K7MDENG+bPxRfi`), and
+/// no `:` (a label), not led by `@`
 /// or `-` (a label, a flag), not all digits and `.`, `-`, `_`, `+` (a
 /// number, a date, `1.2.3`), and not all lowercase letters, `_` and `-`
 /// (`production`). Such a value is still hidden wherever a command line is
@@ -1375,7 +1410,8 @@ fn url_passwords(s: &str) -> Vec<&str> {
 /// `v2.0.1-rc1`): an accepted cost, as a token may hold dots too (a JWT).
 fn token_shaped(value: &str) -> bool {
     value.len() >= MIN_SCRUBBED_LEN
-        && !value.contains(|c: char| c.is_whitespace() || c == '/' || c == ':')
+        && !value.contains(|c: char| c.is_whitespace() || c == ':')
+        && (!value.contains('/') || base64_shaped(value))
         && !value.contains(REDACTED)
         && !value.starts_with(['@', '-'])
         && !value
@@ -1384,6 +1420,22 @@ fn token_shaped(value: &str) -> bool {
         && !value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+}
+
+/// Whether `value`, a word with a `/`, reads as base64 rather than a path:
+/// 16 long or more, no `.` (a file's extension) or `//` (a URL), not led
+/// by `/` or `~`, with upper and lower case letters and a digit, `+` or
+/// `=` among them.
+fn base64_shaped(value: &str) -> bool {
+    value.len() >= 16
+        && !value.contains('.')
+        && !value.contains("//")
+        && !value.starts_with(['/', '~'])
+        && value.bytes().any(|b| b.is_ascii_uppercase())
+        && value.bytes().any(|b| b.is_ascii_lowercase())
+        && value
+            .bytes()
+            .any(|b| b.is_ascii_digit() || b == b'+' || b == b'=')
 }
 
 /// Where in `original` each [`REDACTED`] in `redacted` stands for, in
@@ -4203,6 +4255,51 @@ mod tests {
                 "--remote_header=x-env=production",
             ])
             .is_empty()
+        );
+    }
+
+    /// A header's value is a secret only where the header reads as one's,
+    /// by its name or an auth scheme; given as the next argument too.
+    #[test]
+    fn only_a_secret_headers_value_is_scrubbed() {
+        assert_eq!(
+            values_to_scrub([
+                "--remote_exec_header=x-platform=linux-x86_64",
+                "--remote_header=x-instance=Prod-us-east1",
+                "--bes_header",
+                "x-build-group=Group12345",
+                "--remote_header=x-trace=Bearer TraceTok3n99",
+                "--default_override=0:build=--remote_header=x-cache-api-key=RcK3yValue99",
+                "--remote_header",
+                "Cookie: session=Ses5ionValue1",
+            ]),
+            [
+                "TraceTok3n99",
+                "RcK3yValue99",
+                "session=Ses5ionValue1",
+                "Ses5ionValue1"
+            ]
+        );
+    }
+
+    /// A secret with a `/` that reads as base64 is scrubbed; a path or a
+    /// URL is not.
+    #[test]
+    fn a_base64_secret_with_a_slash_is_scrubbed() {
+        assert_eq!(
+            values_to_scrub([
+                "--remote_header=Authorization=Basic dXNlcjpwYXNz/d29yZDEyMw==",
+                "--define=AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "--define=API_KEY_FILE=certs/Prod/key2.pem",
+                "--define=SECRET_DIR=/Users/Runner/Secrets2",
+                "--define=TOKEN_URL=Https//Host/Path2",
+                "--define=AUTH_PATH=~/Keys/Deploy2Key",
+                "--define=KEY_NAME=lowercase/path/only1",
+            ]),
+            [
+                "dXNlcjpwYXNz/d29yZDEyMw==",
+                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            ]
         );
     }
 

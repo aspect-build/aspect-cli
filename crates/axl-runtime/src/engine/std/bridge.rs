@@ -25,7 +25,8 @@
 //! the bridge was accepted, and on some, `epoch_ms`, the wall clock then),
 //! and redacted of the run's secrets as its output files are (the
 //! runtime's one set, [`crate::out::secrets`], which the CLI notes as it
-//! starts, a run that keeps no history included), so what the TUI shows
+//! starts and as each build starts, a run that keeps no history
+//! included), so what the TUI shows
 //! live is what it shows reopened. Each line a message carries is timed
 //! by when it ended (`times`: the CLI's lines in
 //! [`crate::engine::std::term::lines_linked_and_coloured`], Bazel's in
@@ -714,7 +715,8 @@ struct Outgoing {
 /// `message` stamped ([`MessageLog::stamp`], `ms` since the bridge's
 /// [`Accepted::started`], or at `at`), redacted of the run's secrets
 /// ([`crate::out::secrets`]: its typed variables' values from the start,
-/// its secret flags' once its flags are read) and kept in `ui.jsonl`
+/// its secret flags' once its flags are read, what a build's flags and rc
+/// files hide once it starts) and kept in `ui.jsonl`
 /// ([`MessageLog::keep`]), `log` held by the caller: what to write to the
 /// bridge ([`pipe_lines`]), so the TUI shows live what a run reopened
 /// shows.

@@ -1383,23 +1383,19 @@ fn a_refused_command_line_says_so() {
     assert!(line.ends_with(" · Command line error"), "{line:?}");
 }
 
-/// What a build's flags and rc files hide (a header's value) is the run's
-/// secret once the build starts: what the task redacts after it
+/// What a build's flags and rc files hide (a secret header's value) is the
+/// run's secret once the build starts: what the task redacts after it
 /// (`ctx.std.io.redact`, as its uploads and failure snippets are) and its
-/// `output.log` hide it: from its flags as it starts, and from the command
-/// line its event stream reports (`BASIL_COMMAND_LINE`), each alone.
+/// `output.log` hide it, though neither did before. Whether the CLI renders
+/// the rc (`aspect build`) or Bazel reads it itself (a task's own
+/// `ctx.bazel.build`, which basil does not, so only the CLI's reading of
+/// it can find the rc's value).
 #[test]
 fn a_builds_hidden_flag_values_are_the_runs_secrets() {
-    for reported in [false, true] {
-        a_builds_hidden_flag_values_are_secrets(reported);
-    }
-}
-
-fn a_builds_hidden_flag_values_are_secrets(reported: bool) {
-    let ws = workspace("config.axl", |_| {
-        r#"load("@aspect//traits.axl", "BazelTrait")
-
-SEEN = "f flagHdr1234567 r rcHdr7654321"
+    for (task, config) in [
+        (
+            "build",
+            r#"load("@aspect//traits.axl", "BazelTrait")
 
 def _after(ctx, code):
     print("AFTER=%s" % ctx.std.io.redact(SEEN))
@@ -1410,40 +1406,72 @@ def config(ctx: ConfigContext):
     t.extra_flags.append("--scenario=success")
     t.extra_flags.append("--remote_header=x-api-key=flagHdr1234567")
     t.build_end.append(_after)
-"#
-        .to_string()
-    });
-    let root = ws.path();
-    std::fs::write(
-        root.join(".bazelrc"),
-        "build --remote_header=x-api-key=rcHdr7654321\n",
+"#,
+        ),
+        (
+            "own",
+            r#"
+def _impl(ctx):
+    print("BEFORE=%s" % ctx.std.io.redact(SEEN))
+    build = ctx.bazel.build(
+        "//x",
+        flags = ["--scenario=success", "--remote_header=x-api-key=flagHdr1234567"],
     )
-    .unwrap();
-    let mut build = aspect(root, "build");
-    build
-        .arg("//x")
-        .env("BASIL_OUTPUT_BASE", root.join("base"))
-        .env("TMPDIR", root);
-    if reported {
-        build.env("BASIL_COMMAND_LINE", "1");
+    build.wait()
+    print("AFTER=%s" % ctx.std.io.redact(SEEN))
+    print("raw %s" % SEEN)
+    return 0
+
+own = task(implementation = _impl, summary = "A build of its own")
+"#,
+        ),
+    ] {
+        let file = if task == "build" {
+            "config.axl"
+        } else {
+            "tasks.axl"
+        };
+        let ws = workspace(file, |_| {
+            format!("SEEN = \"f flagHdr1234567 r rcHdr7654321\"\n{config}")
+        });
+        let root = ws.path();
+        std::fs::write(
+            root.join(".bazelrc"),
+            "build --remote_header=x-api-key=rcHdr7654321\n",
+        )
+        .unwrap();
+        let mut run = aspect(root, task);
+        if task == "build" {
+            run.arg("//x");
+        }
+        let out = run
+            .env("BASIL_OUTPUT_BASE", root.join("base"))
+            .env("TMPDIR", root)
+            .output()
+            .expect("aspect");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{task}: {stderr}");
+        if task == "own" {
+            assert!(
+                stderr.contains("BEFORE=f flagHdr1234567 r rcHdr7654321\n"),
+                "no secret before the build: {stderr}"
+            );
+        }
+        assert!(
+            stderr.contains("AFTER=f <REDACTED> r <REDACTED>\n"),
+            "{task}: {stderr}"
+        );
+        let logs: Vec<_> = walk(&root.join("history"))
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == "output.log"))
+            .collect();
+        assert_eq!(logs.len(), 1, "{task}: {logs:?}");
+        let log = std::fs::read_to_string(&logs[0]).unwrap();
+        assert!(
+            log.contains("raw f <REDACTED> r <REDACTED>\n"),
+            "{task} output.log: {log}"
+        );
     }
-    let out = build.output().expect("aspect build");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    assert!(
-        stderr.contains("AFTER=f <REDACTED> r <REDACTED>\n"),
-        "both ({reported}): {stderr}"
-    );
-    let logs: Vec<_> = walk(&root.join("history"))
-        .into_iter()
-        .filter(|p| p.file_name().is_some_and(|n| n == "output.log"))
-        .collect();
-    assert_eq!(logs.len(), 1, "{logs:?}");
-    let log = std::fs::read_to_string(&logs[0]).unwrap();
-    assert!(
-        log.contains("raw f <REDACTED> r <REDACTED>\n"),
-        "output.log ({reported}): {log}"
-    );
 }
 
 /// Every file under `dir`.
