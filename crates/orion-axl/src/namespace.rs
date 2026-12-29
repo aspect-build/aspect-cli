@@ -129,8 +129,9 @@ fn generate_members(builder: &mut GlobalsBuilder) {
     /// host refused it; and its `# aspect:<name>` switch takes no
     /// `# gazelle:` spelling, which Gazelle's languages do not define.
     /// `index_with_generate_rules` indexes each package the run indexes but
-    /// does not update by calling `generate_rules` there and keeping only
-    /// what it provides; it needs `generate_rules`.
+    /// does not update, whose BUILD file has a rule of a kind a language
+    /// without `gazelle_resolution` indexes, by calling `generate_rules`
+    /// there and keeping only what it provides; it needs `generate_rules`.
     #[allow(clippy::too_many_arguments)]
     fn language<'v>(
         #[starlark(require = named)] name: String,

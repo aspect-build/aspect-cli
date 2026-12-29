@@ -1041,7 +1041,11 @@ too. An extension ported to `imports` can describe an existing rule, but not wha
 `ctx.targets.provide` declares, which exists only while generating. A language
 declared with `index_with_generate_rules = True` (which needs `generate_rules`) gets
 the reference's behaviour: in each package the run indexes but does not update, with
-a BUILD file, the core calls `generate_rules` of every such language enabled there,
+a BUILD file holding a rule of a kind a language not declared with
+`gazelle_resolution` indexes (the reference ran `declare` there only when Gazelle
+asked it for the imports of a rule of an extension's kind,
+`orion-regressions/orion_port_index_by_generating_trigger`), the core calls
+`generate_rules` of every such language enabled there,
 in run order, each seeing the rules the ones before it generated and no
 contributions from below. What they declare with `ctx.targets.provide` is indexed;
 an existing rule that a generated rule matches by name and kind (its `map_kind`
@@ -1842,7 +1846,8 @@ an existing rule of its name and of a kind no such language declares fails the r
 with `<lang>/name-clash` (see `ctx.targets.add` under [Callbacks](#callbacks)), and
 `# gazelle:` spells its switch too (see The language switch below).
 `index_with_generate_rules = True` indexes
-each package the run does not update by running `generate_rules` there; it needs
+each package the run does not update, whose BUILD file has a rule of an extension
+language's kind, by running `generate_rules` there; it needs
 `generate_rules`, and costs a generation per such package (see
 [Index and resolve](#index-and-resolve)).
 

@@ -4640,8 +4640,11 @@ fn index_dir(
 /// Indexes directory `v`, which the run indexes but does not update, whose
 /// BUILD file is `file`, by calling the `generate_rules` of each language
 /// enabled there that indexes with it (`index_with_generate_rules`), as
-/// aspect-gazelle's orion host indexed a package it did not generate: what
-/// they provide (`ctx.targets.provide`) goes to `records`, and so does each
+/// aspect-gazelle's orion host indexed a package it did not generate: only
+/// when `file` has a rule of a kind a language not declared with
+/// `gazelle_resolution` indexes, as the host ran only when Gazelle asked it
+/// for the imports of a rule of an extension's kind. What the languages
+/// provide (`ctx.targets.provide`) goes to `records`, and so does each
 /// rule of `file` a generated rule of its name and kind matches, with what
 /// the generated rule provides; the generated rules are dropped. Each
 /// language sees the rules the languages before it generated, and no
@@ -4664,7 +4667,12 @@ fn index_by_generating(
     let langs = &run.langs.langs;
     let to_index =
         |(li, l): (usize, &Language)| l.spec.index_with_generate_rules && c.runs(li, &l.spec.name);
-    if !langs.iter().enumerate().any(to_index) {
+    let extension_rule = |r: &Rule| {
+        state
+            .resolver(&run.langs, r)
+            .is_some_and(|(li, _)| !langs[li].spec.gazelle_resolution)
+    };
+    if !langs.iter().enumerate().any(to_index) || !file.rules.iter().any(extension_rule) {
         return HashSet::new();
     }
     let srcs: Vec<LangSources> = langs
