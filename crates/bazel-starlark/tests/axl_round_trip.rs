@@ -1,20 +1,24 @@
 //! Every `.axl` file in the repository's crates parses under the builtin `axl`
 //! profile, and printing it with that profile (without rewriting) reproduces it
-//! byte for byte. The files are kept formatted by buildifier, so this checks
-//! that parsing loses nothing (comments, blank lines, layout) and that AXL
-//! syntax such as typed parameters, `->` return types and annotated
+//! byte for byte. CI formats the files with buildifier 8.5.1 and the profile
+//! follows buildifier v10.2.0, so this checks that the two agree on every
+//! file, that parsing loses nothing (comments, blank lines, layout) and that
+//! AXL syntax such as typed parameters, `->` return types and annotated
 //! assignments is covered.
 //!
 //! The profile, not a fixed feature set, decides the grammar: it is the profile
 //! `bazel-starlark` formats `.axl` files with, so a file it accepts is valid AXL
 //! here even where an older buildtools grammar would reject it. The grammar is
-//! buildifier's, not starlark-rust's: `cast` and `isinstance` are keywords
-//! (`cast_isinstance`), so a file using either as a name (`cast = 1`,
-//! `def f(cast):`) fails here though AXL accepts it, and has to be renamed or
-//! left out of the walk. Every `.axl` file under `crates/` is a real source
-//! (the CLI's and the runtime's builtins and `crates/aspect-cli/.aspect/`); a
-//! deliberately malformed `.axl` fixture added there would have to be left out
-//! of the walk too.
+//! buildifier v10.2.0's, not starlark-rust's: `cast` and `isinstance` are
+//! keywords (`cast_isinstance`), so a file that uses either as a name,
+//! attribute or keyword argument (`cast = 1`, `x.cast`, `f(isinstance = 1)`),
+//! or calls one with a type argument that is not a type expression
+//! (`isinstance(x, type(y))`; the type is the second argument of `isinstance`
+//! and the first of `cast`), fails here though AXL accepts it, and has to be
+//! rewritten or left out of the walk. Every `.axl` file under `crates/` is a
+//! real source (the CLI's and the runtime's builtins and
+//! `crates/aspect-cli/.aspect/`); a deliberately malformed `.axl` fixture
+//! added there would have to be left out of the walk too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,27 +51,32 @@ fn round_trip(name: &str, text: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{name}: output differs at line {}; not printer-canonical: run `aspect buildifier` \
-         on it; if buildifier leaves it unchanged, it is a printer bug",
+        "{name}: output differs at line {}; if buildifier v10.2.0 leaves the file \
+         unchanged, it is a printer bug",
         first_difference(&out, text)
     ))
 }
 
-/// The 1-based line where two different texts first differ. Where the lines
-/// they share all match (a missing final newline, extra trailing blank lines),
-/// it is the line after the last shared one.
+/// The 1-based line where two different texts first differ. Lines are compared
+/// with their terminators, so a line ending that differs (`\r\n` against `\n`,
+/// or a missing final newline) names that line. Where one text's lines are all
+/// the other's first lines (extra trailing blank lines), it is the first line
+/// the longer text adds.
 fn first_difference(a: &str, b: &str) -> usize {
-    a.lines()
-        .zip(b.lines())
+    let a: Vec<&str> = a.split_inclusive('\n').collect();
+    let b: Vec<&str> = b.split_inclusive('\n').collect();
+    a.iter()
+        .zip(&b)
         .position(|(x, y)| x != y)
-        .unwrap_or_else(|| a.lines().count().min(b.lines().count()))
+        .unwrap_or(a.len().min(b.len()))
         + 1
 }
 
 #[test]
 fn first_difference_names_the_line() {
     assert_eq!(first_difference("a\nb\n", "a\nc\n"), 2);
-    assert_eq!(first_difference("x = 1\n", "x = 1"), 2);
+    assert_eq!(first_difference("x = 1\n", "x = 1"), 1);
+    assert_eq!(first_difference("a = 1\nb = 2\n", "a = 1\r\nb = 2\r\n"), 1);
     assert_eq!(first_difference("x = 1\n", "x = 1\n\n\n"), 2);
     assert_eq!(first_difference("", "x = 1\n"), 1);
 }
@@ -76,8 +85,14 @@ fn first_difference_names_the_line() {
 /// starlark-rust reserves neither; see the module docstring.
 #[test]
 fn cast_and_isinstance_are_keywords() {
-    assert!(parse_with("x.axl", "cast = 1\n", axl_profile()).is_err());
-    assert!(parse_with("x.axl", "def f(isinstance):\n    pass\n", axl_profile()).is_err());
+    let parses = |src: &str| parse_with("x.axl", src, axl_profile()).is_ok();
+    assert!(!parses("cast = 1\n"));
+    assert!(!parses("def f(isinstance):\n    pass\n"));
+    assert!(!parses("y = x.cast\n"));
+    assert!(!parses("f(isinstance = 1)\n"));
+    assert!(!parses("ok = isinstance(x, type(y))\n"));
+    assert!(parses("ok = isinstance(x, list[int])\n"));
+    assert!(parses("y = cast(int, x)\n"));
 }
 
 #[test]
