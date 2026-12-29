@@ -48,7 +48,7 @@ use crate::engine::history::{History, Retention};
 use crate::engine::store::Env;
 use crate::eval::api::{dialect, get_globals};
 use crate::eval::{Loader, ModuleEnv, MultiPhaseEval, PhaseFailures};
-use crate::module::Mod;
+use crate::module::{Mod, UseKind};
 
 /// Turn whatever a tolerant phase came back with into the test's error.
 ///
@@ -484,9 +484,11 @@ impl EvalBuilder {
             tmp.path().to_path_buf(),
         );
         for symbol in &self.features {
-            root_mod
-                .features
-                .push((script_path.clone(), symbol.clone()));
+            root_mod.declare(
+                UseKind::Feature,
+                "test.axl".to_owned(),
+                vec![symbol.clone()],
+            )?;
         }
         // Declared before the runtime, so it is dropped after it.
         let mut loader_slot = None;
