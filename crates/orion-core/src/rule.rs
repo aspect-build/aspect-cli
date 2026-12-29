@@ -111,7 +111,8 @@ pub struct Private {
     pub map_kind_key: Option<String>,
     /// Whether the rule is a `ctx.targets.remove` mark, which the merge
     /// keeps only where it knows the mark's kind from a declaration or from
-    /// a rule it maps to the kind (see `orion_axl::generate::Empty`).
+    /// the last rule it maps to the kind, when that rule's kind is declared
+    /// (see `orion_axl::generate::Empty`).
     pub declared_only: bool,
     /// What the rule provides to the index.
     pub provides: Arc<[Symbol]>,

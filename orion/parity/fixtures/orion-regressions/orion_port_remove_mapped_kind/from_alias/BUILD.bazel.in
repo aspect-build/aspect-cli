@@ -1,0 +1,14 @@
+load("//tools:al.bzl", "my_alias")
+
+# gazelle:map_kind lint_test my_alias //tools:al.bzl
+# gazelle:map_kind alias my_alias //tools:al.bzl
+
+my_alias(
+    name = "stale",
+    actual = ":a",
+)
+
+alias(
+    name = "other",
+    actual = ":b",
+)

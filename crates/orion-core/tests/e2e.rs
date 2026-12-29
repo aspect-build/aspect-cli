@@ -3585,6 +3585,71 @@ lang = generate.language(
     );
 }
 
+/// `ctx.targets.remove(name)` of a rule whose kind is a `map_kind` target
+/// keeps it where the directory's merge maps only rules of a `filegroup` or
+/// `alias` no language declares to that kind, the last mapping included:
+/// aspect-gazelle's merge took the mapped kind's info from its kind table,
+/// which held no generic kind, so it cleared no attribute of the rule.
+#[test]
+fn remove_keeps_a_mapped_kind_whose_info_comes_from_an_undeclared_generic_kind() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let chained = "# gazelle:map_kind lint_test filegroup //tools:lint.bzl\n\
+                   # gazelle:map_kind filegroup my_fg //tools:fg.bzl\n\n\
+                   filegroup(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n";
+    let filegroup = "load(\"//tools:fg.bzl\", \"my_fg\")\n\n\
+                     # gazelle:map_kind lint_test my_fg //tools:fg.bzl\n\
+                     # gazelle:map_kind filegroup my_fg //tools:fg.bzl\n\n\
+                     my_fg(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n\n\
+                     filegroup(\n    name = \"other\",\n    srcs = [\"b.txt\"],\n)\n";
+    let alias = "load(\"//tools:al.bzl\", \"my_alias\")\n\n\
+                 # gazelle:map_kind lint_test my_alias //tools:al.bzl\n\
+                 # gazelle:map_kind alias my_alias //tools:al.bzl\n\n\
+                 my_alias(\n    name = \"stale\",\n    actual = \":a\",\n)\n\n\
+                 alias(\n    name = \"other\",\n    actual = \":b\",\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("chained/BUILD.bazel", chained),
+            ("filegroup/BUILD.bazel", filegroup),
+            ("alias/BUILD.bazel", alias),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "chained/BUILD.bazel"),
+        format!(
+            "load(\"//tools:fg.bzl\", \"my_fg\")\n\n{}",
+            chained.replace("filegroup(", "my_fg(")
+        )
+    );
+    assert_eq!(
+        read_in(&root, "filegroup/BUILD.bazel"),
+        filegroup.replace("filegroup(", "my_fg(")
+    );
+    assert_eq!(
+        read_in(&root, "alias/BUILD.bazel"),
+        alias.replace("\nalias(", "\nmy_alias(")
+    );
+}
+
 /// A `None` value in a dict attribute value leaves its entry out of the
 /// written dict, where aspect-gazelle panicked (`type not supported: <nil>`).
 #[test]

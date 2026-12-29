@@ -23,5 +23,12 @@ declared kind to it, so both tools delete `stale` there and keep it elsewhere:
   declaration.
 - `to_filegroup_mapped`: the BUILD file also has a `lint_test`, which the merge maps
   to `filegroup`, so `stale` goes.
+- `from_filegroup`, `from_alias`: `map_kind` maps both `lint_test` and `filegroup`
+  (or `alias`) to `my_fg` (or `my_alias`), and the merge maps only a `filegroup` (or
+  `alias`) there, a kind neither tool declares, whose info aspect-gazelle's kind
+  table lacked, so `stale` stays, though Orion knows both kinds.
+- `through_filegroup`: `map_kind` maps `lint_test` to `filegroup` and that to
+  `my_fg`; `stale` is a `filegroup`, which the merge maps on to `my_fg` with no
+  declared kind's info, so it stays.
 - `by_kind`: `remove("stale", "lint_test")` names the declared kind, which the merge
   maps, so `stale` goes, and so does its load.
