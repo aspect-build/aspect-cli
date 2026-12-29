@@ -1149,19 +1149,13 @@ mod tests {
             let fx = crate::tests::Fixture::new(&[("ab.axl", file(compatible).as_str())]);
             assert!(fx.load("ab.axl", &["a", "b"]).is_ok(), "{compatible}");
         }
-        for (conflicting, why) in [(
-            "generate.kind(name = \"k\", select_merge = \"any\")",
-            "select_merge \"platforms\" and \"any\"",
-        )] {
-            let fx = crate::tests::Fixture::new(&[("ab.axl", file(conflicting).as_str())]);
-            let err = fx.load("ab.axl", &["a", "b"]).unwrap_err().to_string();
-            assert_eq!(
-                err,
-                format!(
-                    "kind `k` is declared by language `a` (ab.axl of module fixture) and language `b` (ab.axl of module fixture) with {why}; declare it alike in both, or in one of them only"
-                )
-            );
-        }
+        let conflicting = "generate.kind(name = \"k\", select_merge = \"any\")";
+        let fx = crate::tests::Fixture::new(&[("ab.axl", file(conflicting).as_str())]);
+        let err = fx.load("ab.axl", &["a", "b"]).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "kind `k` is declared by language `a` (ab.axl of module fixture) and language `b` (ab.axl of module fixture) with select_merge \"platforms\" and \"any\"; declare it alike in both, or in one of them only"
+        );
     }
 
     #[test]
