@@ -4014,6 +4014,9 @@ fn generate_langs(
                     out.rules.push(r);
                 }
                 for e in o.empty {
+                    if e.declared_only && !langs.builtins.contains_key(&e.kind) {
+                        continue;
+                    }
                     let mut r = Rule::new(&e.kind, &e.name);
                     r.private.lang = Some(li);
                     r.private.kind = langs.kind_of(li, &e.kind);

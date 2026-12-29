@@ -1,4 +1,9 @@
-"""Removes the rule `deleteme` of each directory's BUILD file whatever its kind, and `deleteme-filegroup` and `deleteme-copy_to_bin` when they have those kinds."""
+"""Removes the rule `deleteme` of each directory's BUILD file whatever its kind, and `deleteme-filegroup` and `deleteme-copy_to_bin` when they have those kinds.
+
+The case's expected output is that of a binary whose kind table holds Gazelle's
+generic `filegroup`, which `ctx.targets.remove` deletes only when a language of
+the run declares it, so this one does.
+"""
 
 load("@aspect//generate/api.axl", "generate")
 
@@ -11,6 +16,7 @@ rm_test = generate.language(
     name = "rm_test",
     api = 0,
     kinds = [
+        generate.kind(name = "filegroup", non_empty = ["srcs"], mergeable = ["srcs"]),
         generate.kind(
             name = "copy_to_bin",
             loaded_from = "@bazel_lib//lib:copy_to_bin.bzl",

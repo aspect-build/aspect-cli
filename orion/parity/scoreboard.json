@@ -755,6 +755,8 @@
     "orion-regressions/orion_port_package_scripts": "pass",
     "orion-regressions/orion_port_property_types": "pass",
     "orion-regressions/orion_port_relative_symbols": "pass",
+    "orion-regressions/orion_port_remove_core_kinds": "pass",
+    "orion-regressions/orion_port_remove_declared_core_kinds": "pass",
     "orion-regressions/orion_port_resolve_by_import_type": "pass",
     "orion-regressions/orion_port_rule_removal": "pass",
     "orion-regressions/orion_port_shared_kind": "pass",

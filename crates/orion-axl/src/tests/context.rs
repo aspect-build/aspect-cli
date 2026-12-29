@@ -533,6 +533,7 @@ fn files_kinds_and_rule_markers_reach_callbacks() {
         name: name.into(),
         map_kind_key: key.map(str::to_owned),
         change_kind,
+        declared_only: false,
     };
     assert_eq!(
         out.empty,
@@ -907,9 +908,10 @@ def _generate_rules(ctx):
 "#;
 
 /// `ctx.targets.remove(name, kind = None)` marks the BUILD file's first rule
-/// of the name empty, as a rule of `kind` or of its own kind, which needs no
-/// declaration; a name the file lacks, or a directory without a BUILD file,
-/// marks nothing, and an empty name fails.
+/// of the name empty, as a rule of `kind` or of its own kind, declared or
+/// not, with `declared_only` for the core to drop the mark when no language
+/// of the run declares the kind; a name the file lacks, or a directory
+/// without a BUILD file, marks nothing, and an empty name fails.
 #[test]
 fn remove_marks_the_build_files_rule_of_the_name_empty() {
     let kwargs = r#"api = 0, generate_rules = _generate_rules"#;
@@ -941,6 +943,7 @@ fn remove_marks_the_build_files_rule_of_the_name_empty() {
         name: name.into(),
         map_kind_key: None,
         change_kind: false,
+        declared_only: true,
     };
     assert_eq!(
         generate(&spec, &request).unwrap().empty,

@@ -19,6 +19,5 @@ merge would delete it:
 - `mapped`: the rule's kind is the `map_kind` target of `lint_test`, which no
   language declares, so it stays.
 
-A `filegroup` is left out: the reference's kind table lacks Gazelle's generic kinds,
-so it never deletes one, where Orion deletes an emptied `filegroup` as Gazelle does
-(`aspect-gazelle-orion/starzelle/rule-removal`).
+A `filegroup` or `alias` is left out: `orion_port_remove_core_kinds` and
+`orion_port_remove_declared_core_kinds` cover them.

@@ -333,7 +333,8 @@ pub enum Provider {
     Import(Import),
 }
 
-/// A rule a `generate_rules` call marked for deletion with `ctx.targets.empty`.
+/// A rule a `generate_rules` call marked for deletion with `ctx.targets.empty`
+/// or `ctx.targets.remove`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Empty {
     pub kind: String,
@@ -345,6 +346,12 @@ pub struct Empty {
     /// rule's kind first, so the merge can empty it (see
     /// `orion_core::kind_change`).
     pub change_kind: bool,
+    /// Whether the core drops the mark when no language of the run declares
+    /// `kind`, as for `ctx.targets.remove`: aspect-gazelle's merge knew only
+    /// the kinds its languages declared, so it never deleted a rule of
+    /// another kind, not even of a Gazelle generic kind (`alias`,
+    /// `filegroup`), which the core knows without a declaration.
+    pub declared_only: bool,
 }
 
 /// What one `generate_rules` call emitted.
@@ -1304,6 +1311,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
             name: name.to_owned(),
             map_kind_key,
             change_kind,
+            declared_only: false,
         });
         Ok(starlark::values::none::NoneType)
     }
@@ -1312,12 +1320,14 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     /// aspect-gazelle's `ctx.targets.remove`: mark the file's first rule of
     /// that name empty (see `empty`) as a rule of `kind`, or of its own kind
     /// when `kind` is None. Nothing happens when the directory has no BUILD
-    /// file or the file no rule of that name. The merge then empties the
-    /// rule and deletes it unless something keeps it: `# keep`, a kind
+    /// file, the file no rule of that name, or no language of the run
+    /// declares the kind: aspect-gazelle's merge knew no other kind, so it
+    /// never deleted such a rule, an `alias` or `filegroup` included (see
+    /// [`Empty::declared_only`]). The merge then empties
+    /// the rule and deletes it unless something keeps it: `# keep`, a kind
     /// other than `kind`, or an attribute its kind's `non_empty` names. A
-    /// kind without `non_empty`, such as one no language declares, keeps
-    /// every rule, as in Gazelle, but for `alias` and `filegroup`, its
-    /// generic kinds.
+    /// kind without `non_empty` keeps every rule, as in Gazelle, but for
+    /// `alias` and `filegroup`, its generic kinds.
     fn remove<'v>(
         this: Value<'v>,
         name: &str,
@@ -1337,6 +1347,7 @@ fn targets_methods(registry: &mut MethodsBuilder) {
                 name: name.to_owned(),
                 map_kind_key: None,
                 change_kind: false,
+                declared_only: true,
             });
         }
         Ok(starlark::values::none::NoneType)
