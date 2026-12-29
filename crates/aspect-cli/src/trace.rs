@@ -3,10 +3,12 @@
 //! Initialization is deferred — at startup we install the tracing-subscriber
 //! registry with an `OpenTelemetryLayer` / `OpenTelemetryTracingBridge` whose
 //! exporters are `BufferingSpanExporter` / `BufferingLogExporter` (which
-//! accumulate everything in memory) plus a `FileSinksLayer` that buffers
-//! until a file exporter is registered. The tracer provider is also installed
-//! as the global one, so spans built with `global::tracer` (those that carry
-//! times from Bazel's events) share the layer's pipeline and parentage.
+//! accumulate everything in memory), an `AxlEventLayer` that turns
+//! `trace.event` into log-based events on the same logger provider, plus a
+//! `FileSinksLayer` that buffers until a file exporter is registered. The
+//! tracer provider is also installed as the global one, so spans built with
+//! `global::tracer` (those that carry times from Bazel's events) share the
+//! layer's pipeline and parentage.
 //!
 //! After phase 3 of the axl runtime, `install_late_exporters(specs)` is
 //! called with the set of `ExporterSpec`s collected from
@@ -14,7 +16,7 @@
 //! exporter; the buffer is replayed. Each file spec adds a sink (stderr, stdout
 //! or a file path) to the file-sinks layer. A console spec adds a console span
 //! exporter (`crate::console_exporter`) for traces, a console metric reader
-//! for metrics, and a compact stderr sink for log records and span events.
+//! for metrics, and a compact stderr sink for log records and events.
 //! `ASPECT_DEBUG=1` and `OTEL_<SIGNAL>_EXPORTER=console` register console
 //! specs from the Telemetry feature's .axl; there's no env-var special-casing
 //! in this binary.
@@ -28,12 +30,16 @@ use axl_runtime::engine::telemetry::{
     ExporterSpec, FileDestination, FileSpec, OtlpProtocol, OtlpSpec,
 };
 use axl_runtime::errln;
-use opentelemetry::{KeyValue, global, trace::TracerProvider as _};
+use opentelemetry::{
+    Key, KeyValue, global,
+    logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity},
+    trace::{TraceContextExt as _, TracerProvider as _},
+};
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 use opentelemetry_sdk::{
     Resource,
-    logs::{LogExporter as _, SdkLoggerProvider},
+    logs::{LogExporter as _, SdkLogger, SdkLoggerProvider},
     metrics::{MeterProviderBuilder, PeriodicReader, SdkMeterProvider, Temporality},
     trace::{
         BatchConfigBuilder, BatchSpanProcessor, OTEL_BSP_MAX_EXPORT_BATCH_SIZE,
@@ -45,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::{Arc, Mutex, OnceLock};
 use tonic::metadata::{MetadataKey, MetadataMap, MetadataValue};
 use tracing_core::Level;
-use tracing_opentelemetry::OpenTelemetryLayer;
+use tracing_opentelemetry::{OpenTelemetryLayer, OpenTelemetrySpanExt as _};
 use tracing_subscriber::{
     Layer,
     filter::{self, Targets},
@@ -64,12 +70,16 @@ use axl_runtime::engine::telemetry::{FileFormat, Signals};
 
 /// One installed file/stderr/stdout sink. Each `ExporterSpec::File`
 /// registered via `ctx.telemetry.exporters.add(file=..., format=..., signals=[...])`
-/// becomes one entry here. The layer walks this list per event and
-/// writes to whichever sinks accept the event's target.
+/// becomes one entry here, as does a console exporter's stderr sink. The
+/// layer walks this list per event and writes to whichever sinks accept the
+/// event's target.
 struct Sink {
     writer: SinkWriter,
     format: FileFormat,
-    signals: Signals,
+    /// Takes `trace.log` records.
+    logs: bool,
+    /// Takes `trace.event` records.
+    events: bool,
 }
 
 enum SinkWriter {
@@ -137,7 +147,11 @@ struct BufferedEvent {
 /// between live emission (`FileSinksLayer::on_event`) and buffer replay
 /// (`drain_buffer_to_sinks`) so the wire format stays consistent.
 fn write_event_to_sink(sink: &Sink, kind: RecordKind, fields: &VisitedFields) {
-    if !sink_accepts(sink.signals, kind) {
+    let accepts = match kind {
+        RecordKind::Log => sink.logs,
+        RecordKind::Event => sink.events,
+    };
+    if !accepts {
         return;
     }
     let line = match sink.format {
@@ -221,6 +235,7 @@ impl<S: tracing_core::Subscriber> Layer<S> for FileSinksLayer {
         // sink immediately or to buffer for later replay.
         let mut visited = VisitedFields::default();
         event.record(&mut visited);
+        visited.level = event.metadata().level().as_str().to_owned();
 
         // If sinks are installed, write directly. Otherwise (and only
         // before `install_late_exporters` has run), buffer for replay.
@@ -252,31 +267,146 @@ impl<S: tracing_core::Subscriber> Layer<S> for FileSinksLayer {
     }
 }
 
+/// Turns each `axl.event` (`trace.event`, the start-up event) into an
+/// OpenTelemetry log-based event: a log record whose event name is the
+/// event's name, severity its level and body its description, with each entry
+/// of its `fields` JSON object as an attribute (nested maps and lists kept,
+/// nulls left out), `category` as `axl.category`, `error` as
+/// `exception.message`, and the trace and span IDs of the span it was emitted
+/// in. The `tracing` appender bridge can't do this: it gives a record one
+/// attribute per `tracing` field, and those names are fixed at compile time.
+struct AxlEventLayer {
+    logger: SdkLogger,
+}
+
+impl<S: tracing_core::Subscriber> Layer<S> for AxlEventLayer {
+    fn on_event(
+        &self,
+        event: &tracing_core::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut v = VisitedFields::default();
+        event.record(&mut v);
+        let level = *event.metadata().level();
+        let now = std::time::SystemTime::now();
+
+        let mut record = self.logger.create_log_record();
+        record.set_event_name(event_name(&v.message));
+        record.set_timestamp(now);
+        record.set_observed_timestamp(now);
+        record.set_severity_number(severity(level));
+        record.set_severity_text(level.as_str());
+        if !v.description.is_empty() {
+            record.set_body(AnyValue::from(v.description));
+        }
+        if let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(&v.fields) {
+            for (key, value) in fields {
+                if let Some(value) = any_value(value) {
+                    record.add_attribute(key, value);
+                }
+            }
+        }
+        if !v.category.is_empty() {
+            record.add_attribute("axl.category", v.category);
+        }
+        if !v.error.is_empty() {
+            record.add_attribute("exception.message", v.error);
+        }
+        let cx = tracing::Span::current().context();
+        let span_context = cx.span().span_context().clone();
+        if span_context.is_valid() {
+            record.set_trace_context(
+                span_context.trace_id(),
+                span_context.span_id(),
+                Some(span_context.trace_flags()),
+            );
+        }
+        self.logger.emit(record);
+    }
+}
+
+/// Distinct event names kept before further ones share [`OVERFLOW_EVENT_NAME`].
+const EVENT_NAME_CAP: usize = 1024;
+
+/// The event name of a record whose name is past [`EVENT_NAME_CAP`].
+const OVERFLOW_EVENT_NAME: &str = "axl.event";
+
+/// `name` as the `&'static str` an OTel event name must be. Each distinct name
+/// is leaked once; `trace.event` asks for fixed names, and past
+/// [`EVENT_NAME_CAP`] of them every new one maps to [`OVERFLOW_EVENT_NAME`],
+/// so a script that builds names at run time can't grow memory without bound.
+fn event_name(name: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    match NAMES.lock() {
+        Ok(mut names) => intern_event_name(&mut names, name, EVENT_NAME_CAP),
+        Err(_) => OVERFLOW_EVENT_NAME,
+    }
+}
+
+/// [`event_name`] over `names`, keeping at most `cap` of them.
+fn intern_event_name(names: &mut BTreeSet<&'static str>, name: &str, cap: usize) -> &'static str {
+    if let Some(known) = names.get(name) {
+        return known;
+    }
+    if names.len() >= cap {
+        return OVERFLOW_EVENT_NAME;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
+fn severity(level: Level) -> Severity {
+    match level {
+        Level::TRACE => Severity::Trace,
+        Level::DEBUG => Severity::Debug,
+        Level::INFO => Severity::Info,
+        Level::WARN => Severity::Warn,
+        Level::ERROR => Severity::Error,
+    }
+}
+
+/// `value` as an OTel attribute value, or None for a JSON null.
+fn any_value(value: serde_json::Value) -> Option<AnyValue> {
+    use serde_json::Value;
+    Some(match value {
+        Value::Null => return None,
+        Value::Bool(b) => AnyValue::Boolean(b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => AnyValue::Int(i),
+            None => AnyValue::Double(n.as_f64()?),
+        },
+        Value::String(s) => AnyValue::from(s),
+        Value::Array(items) => {
+            AnyValue::ListAny(Box::new(items.into_iter().filter_map(any_value).collect()))
+        }
+        Value::Object(entries) => AnyValue::Map(Box::new(
+            entries
+                .into_iter()
+                .filter_map(|(k, v)| Some((Key::from(k), any_value(v)?)))
+                .collect(),
+        )),
+    })
+}
+
 #[derive(Copy, Clone)]
 enum RecordKind {
     Log,
     Event,
 }
 
-fn sink_accepts(signals: Signals, kind: RecordKind) -> bool {
-    match kind {
-        RecordKind::Log => signals.logs,
-        // `axl.event` is span-event-shaped; routed under the `traces`
-        // signal in OTLP. File sinks mirror the same gate.
-        RecordKind::Event => signals.traces,
-    }
-}
-
 #[derive(Default)]
 struct VisitedFields {
     /// For `axl.log`: the formatted log message body. For `axl.event`:
-    /// the event name (which we routed onto tracing's `message` field
-    /// so `tracing-opentelemetry` uses it as the OTel span event name).
+    /// the event name.
     message: String,
     description: String,
     category: String,
     error: String,
+    /// A JSON object, or empty.
     fields: String,
+    /// The `tracing` level, as `TRACE` .. `ERROR`.
+    level: String,
 }
 
 impl tracing_core::field::Visit for VisitedFields {
@@ -343,12 +473,15 @@ fn format_compact(kind: RecordKind, v: &VisitedFields) -> String {
 /// JSONL: one JSON object per line. Keys consistent across records so
 /// downstream consumers can expect a stable schema.
 fn format_jsonl(kind: RecordKind, v: &VisitedFields) -> String {
-    use serde_json::{Map, Value, json};
+    use serde_json::{Map, Value};
     let mut obj = Map::new();
     obj.insert(
         "ts".to_string(),
         Value::String(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
     );
+    if !v.level.is_empty() {
+        obj.insert("level".to_string(), Value::String(v.level.clone()));
+    }
     match kind {
         RecordKind::Log => {
             obj.insert("kind".to_string(), Value::String("log".to_string()));
@@ -370,14 +503,12 @@ fn format_jsonl(kind: RecordKind, v: &VisitedFields) -> String {
                 obj.insert("error".to_string(), Value::String(v.error.clone()));
             }
             if !v.fields.is_empty() {
-                // `fields` is a Starlark `repr(...)` string; surface as a
-                // single string attribute. Backends that want per-key
-                // queryability can re-parse on their side.
-                obj.insert("fields".to_string(), Value::String(v.fields.clone()));
+                let fields = serde_json::from_str(&v.fields)
+                    .unwrap_or_else(|_| Value::String(v.fields.clone()));
+                obj.insert("fields".to_string(), fields);
             }
         }
     }
-    let _ = json!(null); // pull `json!` macro into use; placeholder for future per-field handling
     Value::Object(obj).to_string()
 }
 
@@ -537,25 +668,25 @@ pub fn init() -> OtelGuard {
     let tracer = tracer_provider.tracer("tracing-otel-subscriber");
 
     // The trace builtin (axl-runtime) emits via the tracing macros on two
-    // targets:
-    // - `axl.log`  → free-form log lines, routed to OTel logs (LogRecord)
-    //   via the appender bridge. Filtered out of the span-event sink so
-    //   they don't double-emit.
-    // - `axl.event` → structured span events, routed to the
-    //   OpenTelemetryLayer (span-event sink) which calls
-    //   `span.add_event(name, attributes)` on the active span. Filtered
-    //   out of the appender bridge so they don't also become LogRecords.
-    let otel_layer =
-        OpenTelemetryLayer::new(tracer).with_filter(filter::filter_fn(|m| m.target() != "axl.log"));
+    // targets, both routed to OTel logs and kept out of the span pipeline:
+    // - `axl.log`  → free-form log lines, LogRecords via the appender bridge.
+    // - `axl.event` → log-based events, built by `AxlEventLayer`.
+    let otel_layer = OpenTelemetryLayer::new(tracer).with_filter(filter::filter_fn(|m| {
+        m.target() != "axl.log" && m.target() != "axl.event"
+    }));
     let log_bridge = OpenTelemetryTracingBridge::new(&logger_provider)
         .with_filter(filter::filter_fn(|m| m.target() != "axl.event"));
+    let event_layer = AxlEventLayer {
+        logger: logger_provider.logger("axl"),
+    }
+    .with_filter(filter::filter_fn(|m| m.target() == "axl.event"));
 
-    // `axl.event` always emits at INFO (span events have no severity in
-    // OTel, so the trace builtin doesn't take a `level=` arg). `axl.log`
-    // emits at TRACE so its target floor must be lowered explicitly.
+    // `axl.log` emits at TRACE and `axl.event` at the level its caller
+    // chose, so their floors are lowered explicitly.
     let level_targets = Targets::new()
         .with_default(Level::INFO)
-        .with_target("axl.log", Level::TRACE);
+        .with_target("axl.log", Level::TRACE)
+        .with_target("axl.event", Level::TRACE);
 
     // The file-sinks layer is always wired into the subscriber but
     // stays a no-op until `install_late_exporters` populates `SINKS`
@@ -569,6 +700,7 @@ pub fn init() -> OtelGuard {
         .with(level_targets)
         .with(otel_layer)
         .with(log_bridge)
+        .with(event_layer)
         .with(file_sinks_layer)
         .init();
 
@@ -741,7 +873,7 @@ fn metadata_from(headers: &BTreeMap<String, String>) -> anyhow::Result<MetadataM
 /// `FileSinksLayer`. Stderr / stdout / file path are all live; format
 /// (`compact` or `jsonl`) and signals filter (`logs` / `traces`) are
 /// honored per-sink.
-fn activate_file_spec(spec: &FileSpec) -> anyhow::Result<()> {
+fn activate_file_spec(spec: &FileSpec, events: bool) -> anyhow::Result<()> {
     let writer = match &spec.destination {
         FileDestination::Stderr => SinkWriter::Stderr,
         FileDestination::Stdout => SinkWriter::Stdout,
@@ -761,7 +893,8 @@ fn activate_file_spec(spec: &FileSpec) -> anyhow::Result<()> {
     let sink = Sink {
         writer,
         format: spec.format,
-        signals: spec.signals,
+        logs: spec.signals.logs,
+        events,
     };
     if let Ok(mut sinks) = SINKS.lock() {
         sinks.push(sink);
@@ -840,7 +973,7 @@ async fn install_late_exporters_async(specs: Vec<ExporterSpec>) -> anyhow::Resul
                 }
             }
             ExporterSpec::File(file) => {
-                activate_file_spec(file)?;
+                activate_file_spec(file, file.signals.logs)?;
                 any_file = true;
             }
             ExporterSpec::Console(console) => {
@@ -851,17 +984,22 @@ async fn install_late_exporters_async(specs: Vec<ExporterSpec>) -> anyhow::Resul
                 if signals.metrics {
                     console_metrics = true;
                 }
-                // Span events and log records print as they happen.
+                // Events print as they happen under either signal, so
+                // `ASPECT_DEBUG=1` (traces and metrics) shows them; log
+                // records only under `logs`.
                 if signals.traces || signals.logs {
-                    activate_file_spec(&FileSpec {
-                        destination: FileDestination::Stderr,
-                        format: FileFormat::Compact,
-                        signals: Signals {
-                            metrics: false,
-                            ..signals
+                    activate_file_spec(
+                        &FileSpec {
+                            destination: FileDestination::Stderr,
+                            format: FileFormat::Compact,
+                            signals: Signals {
+                                metrics: false,
+                                ..signals
+                            },
+                            resource_attributes: BTreeMap::new(),
                         },
-                        resource_attributes: BTreeMap::new(),
-                    })?;
+                        true,
+                    )?;
                     any_file = true;
                 }
             }
@@ -1177,7 +1315,8 @@ mod tests {
             description: "user requested cancel".to_string(),
             category: "bazel.runner".to_string(),
             error: "ctrl-c".to_string(),
-            fields: r#"{"cancelling": True}"#.to_string(),
+            fields: r#"{"cancelling":true}"#.to_string(),
+            level: "WARN".to_string(),
         }
     }
 
@@ -1202,7 +1341,7 @@ mod tests {
         // `name [category] "description" error="…" fields=…`
         assert_eq!(
             s,
-            r#"build.cancel [bazel.runner] "user requested cancel" error="ctrl-c" fields={"cancelling": True}"#
+            r#"build.cancel [bazel.runner] "user requested cancel" error="ctrl-c" fields={"cancelling":true}"#
         );
     }
 
@@ -1240,7 +1379,8 @@ mod tests {
         assert_eq!(obj["description"], "user requested cancel");
         assert_eq!(obj["category"], "bazel.runner");
         assert_eq!(obj["error"], "ctrl-c");
-        assert_eq!(obj["fields"], r#"{"cancelling": True}"#);
+        assert_eq!(obj["fields"], serde_json::json!({"cancelling": true}));
+        assert_eq!(obj["level"], "WARN");
     }
 
     #[test]
@@ -1260,21 +1400,141 @@ mod tests {
     }
 
     #[test]
-    fn sink_accepts_routes_signals_to_kinds() {
-        let logs_only = Signals {
-            traces: false,
-            logs: true,
-            metrics: false,
+    fn a_sink_writes_only_the_kinds_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = |name: &str, logs: bool, events: bool| {
+            let path = dir.path().join(name);
+            let f = std::fs::File::create(&path).unwrap();
+            let sink = Sink {
+                writer: SinkWriter::File(std::sync::Mutex::new(f)),
+                format: FileFormat::Compact,
+                logs,
+                events,
+            };
+            write_event_to_sink(&sink, RecordKind::Log, &sample_log_fields());
+            write_event_to_sink(&sink, RecordKind::Event, &sample_event_fields());
+            std::fs::read_to_string(path).unwrap()
         };
-        let traces_only = Signals {
-            traces: true,
-            logs: false,
-            metrics: false,
+        let both = sink("both", true, true);
+        assert!(both.contains("loaded module foo") && both.contains("build.cancel"));
+        let logs = sink("logs", true, false);
+        assert!(logs.contains("loaded module foo") && !logs.contains("build.cancel"));
+        let events = sink("events", false, true);
+        assert!(!events.contains("loaded module foo") && events.contains("build.cancel"));
+    }
+
+    /// Emit `f`'s `axl.event`s through an `AxlEventLayer` inside a span, and
+    /// return the records an in-memory exporter received and the span's
+    /// trace and span IDs.
+    fn emit_axl_events(
+        f: impl FnOnce(),
+    ) -> (
+        Vec<opentelemetry_sdk::logs::in_memory_exporter::LogDataWithResource>,
+        opentelemetry::trace::SpanContext,
+    ) {
+        use opentelemetry_sdk::logs::InMemoryLogExporter;
+        let exporter = InMemoryLogExporter::default();
+        let logger_provider = SdkLoggerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let tracer_provider = SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                OpenTelemetryLayer::new(tracer_provider.tracer("test"))
+                    .with_filter(filter::filter_fn(|m| m.target() != "axl.event")),
+            )
+            .with(AxlEventLayer {
+                logger: logger_provider.logger("axl"),
+            });
+        let span_context = tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("task");
+            let _entered = span.enter();
+            f();
+            span.context().span().span_context().clone()
+        });
+        (exporter.get_emitted_logs().unwrap(), span_context)
+    }
+
+    #[test]
+    fn an_axl_event_becomes_a_log_based_event() {
+        let (logs, span) = emit_axl_events(|| {
+            tracing::warn!(
+                target: "axl.event",
+                message = "deploy.finished",
+                description = %"deployed api",
+                category = %"deploy",
+                error = %"one region lagged",
+                fields = %r#"{"service":"api","retries":2,"ratio":0.5,"skip":null,"jobs":[{"name":"lint","ok":true}]}"#,
+            );
+        });
+        assert_eq!(logs.len(), 1);
+        let record = &logs[0].record;
+        assert_eq!(record.event_name(), Some("deploy.finished"));
+        assert_eq!(record.severity_number(), Some(Severity::Warn));
+        assert_eq!(record.severity_text(), Some("WARN"));
+        assert_eq!(record.body(), Some(&AnyValue::from("deployed api")));
+        let attributes: BTreeMap<String, AnyValue> = record
+            .attributes_iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        assert_eq!(attributes["service"], AnyValue::from("api"));
+        assert_eq!(attributes["retries"], AnyValue::Int(2));
+        assert_eq!(attributes["ratio"], AnyValue::Double(0.5));
+        assert!(!attributes.contains_key("skip"));
+        assert_eq!(attributes["axl.category"], AnyValue::from("deploy"));
+        assert_eq!(
+            attributes["exception.message"],
+            AnyValue::from("one region lagged")
+        );
+        let AnyValue::ListAny(jobs) = &attributes["jobs"] else {
+            panic!("jobs: {:?}", attributes["jobs"]);
         };
-        assert!(sink_accepts(logs_only, RecordKind::Log));
-        assert!(!sink_accepts(logs_only, RecordKind::Event));
-        assert!(!sink_accepts(traces_only, RecordKind::Log));
-        assert!(sink_accepts(traces_only, RecordKind::Event));
+        let AnyValue::Map(job) = &jobs[0] else {
+            panic!("job: {:?}", jobs[0]);
+        };
+        assert_eq!(job[&Key::from("name")], AnyValue::from("lint"));
+        assert_eq!(job[&Key::from("ok")], AnyValue::Boolean(true));
+        let trace = record.trace_context().expect("trace context");
+        assert!(span.is_valid());
+        assert_eq!(trace.trace_id, span.trace_id());
+        assert_eq!(trace.span_id, span.span_id());
+    }
+
+    #[test]
+    fn an_axl_event_without_optional_slots_has_no_body_or_attributes() {
+        let (logs, _) = emit_axl_events(|| {
+            tracing::info!(
+                target: "axl.event",
+                message = "boot",
+                description = %"",
+                category = %"",
+                error = %"",
+                fields = %"",
+            );
+        });
+        let record = &logs[0].record;
+        assert_eq!(record.event_name(), Some("boot"));
+        assert_eq!(record.severity_number(), Some(Severity::Info));
+        assert_eq!(record.body(), None);
+        assert_eq!(record.attributes_iter().count(), 0);
+    }
+
+    #[test]
+    fn event_names_are_interned_up_to_the_cap() {
+        let mut names = BTreeSet::new();
+        let a = intern_event_name(&mut names, "a", 2);
+        assert!(std::ptr::eq(a, intern_event_name(&mut names, "a", 2)));
+        assert_eq!(intern_event_name(&mut names, "b", 2), "b");
+        assert_eq!(intern_event_name(&mut names, "c", 2), OVERFLOW_EVENT_NAME);
+        assert_eq!(intern_event_name(&mut names, "a", 2), "a");
+        assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn json_numbers_past_i64_become_doubles() {
+        let big = serde_json::json!(u64::MAX);
+        assert_eq!(any_value(big), Some(AnyValue::Double(u64::MAX as f64)));
+        assert_eq!(any_value(serde_json::Value::Null), None);
     }
 
     #[test]
@@ -1294,7 +1554,7 @@ mod tests {
         };
         // `activate_file_spec` pushes into SINKS — we drain after to
         // avoid leaking into other tests.
-        activate_file_spec(&spec).unwrap();
+        activate_file_spec(&spec, true).unwrap();
         assert!(path.exists(), "expected file at {:?}", path);
         // Verify the freshly-pushed sink writes through.
         if let Ok(mut sinks) = SINKS.lock() {
@@ -1345,7 +1605,7 @@ mod tests {
             signals: Signals::all(),
             resource_attributes: Default::default(),
         };
-        activate_file_spec(&spec).unwrap();
+        activate_file_spec(&spec, true).unwrap();
         drain_buffer_to_sinks();
 
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -1416,7 +1676,7 @@ mod tests {
             signals: Signals::all(),
             resource_attributes: Default::default(),
         };
-        let res = activate_file_spec(&spec);
+        let res = activate_file_spec(&spec, true);
         assert!(
             res.is_err(),
             "expected error for missing dir, got: {:?}",

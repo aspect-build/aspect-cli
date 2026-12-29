@@ -747,6 +747,20 @@ rust_test(
     ],
 )
 
+rust_test(
+    name = "trace_event_test",
+    srcs = ["tests/trace_event.rs"] + INTEGRATION_TEST_COMMON_SRCS,
+    crate_root = "tests/trace_event.rs",
+    data = [":aspect-cli"],
+    env = {
+        "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
+    },
+    deps = INTEGRATION_TEST_DEPS + [
+        "@crates//serde_json",
+        "@crates//tempfile",
+    ],
+)
+
 multi_platform_rust_binaries(
     name = "bins",
     tags = ["no-macos"],
