@@ -600,6 +600,36 @@ mod tests {
         assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
     }
 
+    /// A MODULE.aspect sees exactly AXL's base globals and its own
+    /// declarations, and its dialect is AXL's without `def`, `lambda` or
+    /// `load`.
+    #[test]
+    fn module_globals_are_the_base_globals_and_the_declarations() {
+        let names = |globals: Globals| {
+            let mut names: Vec<String> = globals.names().map(|n| n.to_string()).collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        let mut expected = names(axl_types::base::globals().build());
+        expected.extend(names(GlobalsBuilder::new().with(register_globals).build()));
+        expected.sort();
+        expected.dedup();
+        assert_eq!(names(get_globals()), expected);
+
+        let dialect = ModEvaluator::dialect();
+        assert!(!dialect.enable_def && !dialect.enable_lambda && !dialect.enable_load);
+        assert_eq!(
+            Dialect {
+                enable_def: true,
+                enable_lambda: true,
+                enable_load: true,
+                ..dialect
+            },
+            axl_types::base::dialect(),
+        );
+    }
+
     /// `auto_use_tasks`, `auto_use_features` and
     /// `auto_use_generate_languages` each set their own part of a
     /// dependency's [`AutoUse`], on both kinds of dependency, and all

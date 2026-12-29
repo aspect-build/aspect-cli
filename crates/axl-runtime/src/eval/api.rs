@@ -20,8 +20,9 @@ pub fn dialect() -> Dialect {
 
 #[cfg(test)]
 mod tests {
-    /// Task files see every one of AXL's base globals, which the generate
-    /// engine's languages see too.
+    /// Task files and `config.axl`, which both evaluate with these globals,
+    /// see every one of AXL's base globals, which the generate engine's
+    /// languages see too.
     #[test]
     fn task_globals_hold_the_base_globals() {
         let task = super::get_globals().build();
