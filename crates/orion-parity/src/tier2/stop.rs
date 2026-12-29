@@ -37,15 +37,19 @@ const NOTHING_WRITTEN: &str = "Nothing was written";
 /// printing the stop's reason and that nothing was written, and the result
 /// is the stop. Fails, saying which and with what setup printed, when setup
 /// stops without a recorded stop, runs through despite one, or stops
-/// otherwise than recorded.
+/// otherwise than recorded; a run that fails without saying nothing was
+/// written is no stop, and fails as such.
 pub fn held_to(recorded: Option<SetupStop>, code: i32, printed: &str) -> Result<Option<SetupStop>> {
     let Some(stop) = recorded else {
-        if code != 0 {
-            bail!(
-                "aspect setup generate stopped, and invocations.json records no setup_stop for the repository; record one if the stop is by design:\n{printed}"
-            );
+        if code == 0 {
+            return Ok(None);
         }
-        return Ok(None);
+        if !printed.contains(NOTHING_WRITTEN) {
+            bail!("aspect setup generate failed:\n{printed}");
+        }
+        bail!(
+            "aspect setup generate stopped, and invocations.json records no setup_stop for the repository; record one if the stop is by design:\n{printed}"
+        );
     };
     let reason = stop.reason();
     if code == 0 {
@@ -123,12 +127,15 @@ impl SetupStop {
 /// The BUILD file `text` (at `rel`) with its bazel-gazelle `gazelle` or
 /// `gazelle_test` rule `name`, which names no `gazelle`, running a new
 /// `gazelle_binary` `<name>_binary` that lists the language labels of
-/// `extensions`, by the repository name the rule's kind is loaded by. Only
-/// the lines it adds and the rule's closing parenthesis change: the
-/// `gazelle_binary` load goes on a line of its own after the rule's load,
-/// and the `gazelle_binary` after the rule. When `text` is formatted under
-/// `profile`, as setup's own edits keep it, so is the result, which then
-/// loads both symbols in one `load` and spreads the rule over lines. Fails
+/// `extensions`, by the repository name the rule's kind is loaded by.
+/// Besides the lines it adds, at most the line of the rule's last argument
+/// (of its parentheses, with none) changes: the `gazelle` argument follows
+/// that argument and its comma, ahead of any comment, on a line of its own
+/// when the rule closes on a later line; the `gazelle_binary` load goes on
+/// a line of its own after the rule's load, and the `gazelle_binary` after
+/// the rule. When `text` is formatted under `profile`, as setup's own edits
+/// keep it, so is the result, which then loads both symbols in one `load`
+/// and spreads the rule over lines. Fails
 /// when the rule is not such a rule, when `<name>_binary` exists or
 /// `gazelle_binary` is bound to another symbol, and for an extension that is
 /// no language of bazel-gazelle's.
@@ -212,14 +219,21 @@ pub fn with_listed_binary(
         ));
     }
     let paren = rule.end.pos.byte as usize;
-    let before = text[..paren].trim_end();
     let arg = format!("gazelle = \":{binary}\"");
-    edits.push(if before.ends_with('(') {
-        (paren, arg)
-    } else if before.ends_with(',') {
-        (before.len(), format!("\n    {arg},"))
-    } else {
-        (before.len(), format!(", {arg}"))
+    edits.push(match rule.list.last() {
+        None => (paren, arg),
+        Some(last) => {
+            let after = last.span().1.byte as usize;
+            let gap = &text[after..paren];
+            let comma = after + gap.len() - gap.trim_start().len();
+            if !gap.trim_start().starts_with(',') {
+                (after, format!(", {arg}"))
+            } else if !text[comma..paren].contains('\n') {
+                (comma + 1, format!(" {arg},"))
+            } else {
+                (line_end(comma), format!("    {arg},\n"))
+            }
+        }
     });
     let end = line_end(paren);
     let sep = if text[..end].ends_with('\n') {
@@ -291,6 +305,45 @@ mod tests {
     }
 
     #[test]
+    fn names_the_binary_past_comments_before_the_closing_parenthesis() {
+        let load = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n";
+        for (rule, want) in [
+            (
+                "gazelle(\n    name = \"gazelle\",  # the CI target\n)\n",
+                "gazelle(\n    name = \"gazelle\",  # the CI target\n    gazelle = \":gazelle_binary\",\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\"  # the CI target\n)\n",
+                "gazelle(\n    name = \"gazelle\", gazelle = \":gazelle_binary\"  # the CI target\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\",\n    # prefix = \"example.com/m\",\n)\n",
+                "gazelle(\n    name = \"gazelle\",\n    gazelle = \":gazelle_binary\",\n    # prefix = \"example.com/m\",\n)\n",
+            ),
+            (
+                "gazelle(\n    name = \"gazelle\"  # the CI target, by name\n)\n",
+                "gazelle(\n    name = \"gazelle\", gazelle = \":gazelle_binary\"  # the CI target, by name\n)\n",
+            ),
+            (
+                "gazelle(name = \"gazelle\",)\n",
+                "gazelle(name = \"gazelle\", gazelle = \":gazelle_binary\",)\n",
+            ),
+        ] {
+            let got = edited(&format!("{load}{rule}"), &["go"]).unwrap();
+            assert!(got.contains(want), "{rule}\n=>\n{got}");
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("BUILD.bazel"), &got).unwrap();
+            let m = orion_core::gazelle::migrate(dir.path(), "//:gazelle").unwrap();
+            let reason = SetupStop::OwnBinaryDefaultLanguages.reason();
+            assert!(
+                !m.unsupported.iter().any(|u| u.contains(reason)),
+                "{got}\n{:?}",
+                m.unsupported
+            );
+        }
+    }
+
+    #[test]
     fn refuses_what_the_advice_does_not_cover() {
         let load = "load(\"@gazelle//:def.bzl\", \"gazelle\")\n";
         let refused = |text: &str, exts: &[&str]| edited(text, exts).unwrap_err().to_string();
@@ -319,6 +372,12 @@ mod tests {
             held_to(recorded, code, printed).unwrap_err().to_string()
         };
         assert!(failed(None, 1, &stopped).contains("records no setup_stop"));
+        let crashed = failed(None, 101, "thread 'main' panicked at src/main.rs:1:1\n");
+        assert!(
+            crashed.starts_with("aspect setup generate failed"),
+            "{crashed}"
+        );
+        assert!(!crashed.contains("setup_stop"), "{crashed}");
         assert!(failed(Some(stop), 0, "").contains("but it ran through"));
         let other = "ERROR: //:gazelle is a filegroup\nERROR: Nothing was written; fix the above and run it again.\n";
         assert!(failed(Some(stop), 1, other).contains("stopped otherwise than"));
