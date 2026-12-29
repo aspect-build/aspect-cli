@@ -776,15 +776,14 @@ impl Bazelrc {
 
     /// Each section's option values of the rc files Bazel reads in `root`
     /// for `startup_flags`, the sections in name order and each as
-    /// written; each file read alone, so one that cannot be read or parsed
-    /// costs only its own. For what they hide, never to run with.
-    pub fn option_values_leniently<S: AsRef<str>>(
+    /// written; each file read alone, so one that is missing or cannot be
+    /// read or parsed costs only its own. For what they hide, never to run
+    /// with.
+    pub fn values_by_section_leniently<S: AsRef<str>>(
         root: &Path,
         startup_flags: &[S],
     ) -> Vec<Vec<String>> {
-        let Ok(files) = discover::discover_rc_files(root, startup_flags) else {
-            return vec![];
-        };
+        let files = discover::discover_rc_files_leniently(root, startup_flags);
         let mut sections: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for path in files {
             let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
@@ -5434,7 +5433,8 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
     }
 
     /// Every section's values, sections in name order and each as written;
-    /// a file that cannot be parsed loses only its own.
+    /// a file that cannot be parsed, or a named one that is missing, loses
+    /// only its own.
     #[test]
     fn option_values_come_a_section_at_a_time_in_order() {
         let dir = make_workspace();
@@ -5447,14 +5447,16 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         let bad = root.join("bad.rc");
         fs::write(&bad, "build --lost\nimport\n").unwrap();
         let bazelrc = format!("--bazelrc={}", bad.display());
+        let missing = format!("--bazelrc={}", root.join("missing.rc").display());
         let mut flags: Vec<&str> = ISOLATE.to_vec();
         flags.push(&bazelrc);
+        flags.push(&missing);
         assert!(
             Bazelrc::new(root, &flags, &[]).is_err(),
             "bad.rc fails a whole read"
         );
         assert_eq!(
-            Bazelrc::option_values_leniently(root, &flags),
+            Bazelrc::values_by_section_leniently(root, &flags),
             vec![
                 vec!["--jobs=4".to_string()],
                 vec![

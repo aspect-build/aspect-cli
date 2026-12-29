@@ -751,12 +751,17 @@ pub fn output_ansi_path() -> Option<std::path::PathBuf> {
 /// own.
 static SECRETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// How many times [`add_secrets`] added to [`SECRETS`], changed under its
+/// lock: a [`LogRedactor`] that follows the run's secrets reloads them when
+/// it moves.
+static SECRETS_ADDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Note values the run must show nowhere, each once and only those
 /// [`crate::engine::task_record::scrubs`] scrubs (a shorter one would
 /// match too much that is not it): its typed variables' (as soon as the
 /// CLI starts), its secret flags' (once its flags are read), its record's
 /// ([`keep_output`]) and what each Bazel build's flags and rc files hide
-/// (as the build starts, before Bazel runs). What all the run keeps and
+/// (once its flags are resolved, before Bazel runs for it). What all the run keeps and
 /// sends from then on is redacted of ([`secrets`]), whether or not it keeps
 /// a history entry: its output files too, which have already written what
 /// came before. Never what it writes to the terminal.
@@ -769,6 +774,9 @@ pub fn add_secrets(values: impl IntoIterator<Item = String>) {
                 kept.push(v.clone());
                 added.push(v);
             }
+        }
+        if !added.is_empty() {
+            SECRETS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
     if added.is_empty() {
@@ -789,6 +797,15 @@ pub fn secrets() -> Vec<String> {
     SECRETS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// [`secrets`] and the [`SECRETS_ADDED`] count they are as of.
+fn secrets_as_of() -> (Vec<String>, usize) {
+    let kept = SECRETS.lock().unwrap_or_else(|p| p.into_inner());
+    (
+        kept.clone(),
+        SECRETS_ADDED.load(std::sync::atomic::Ordering::Acquire),
+    )
+}
+
 /// Where `output.ansi` is and the secrets its files redact, for a file
 /// kept beside them and redacted alike ([`redact_shown`]).
 pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
@@ -801,7 +818,9 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 
 /// One stream's bytes on their way to a file of their own
 /// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the output
-/// files are ([`redact_line`]). With no secrets they pass through as they come;
+/// files are ([`redact_line`]), each from when it is noted, as a build that
+/// starts after the stream does notes its own. With no secrets they pass
+/// through as they come;
 /// with some, a line is held until it ends (past [`MAX_PENDING`], all but what
 /// could begin a secret), so one split across reads is found whole. A line is
 /// searched as written and, its escapes skipped, as shown; one with a byte that
@@ -815,6 +834,9 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
+    /// For one that follows the run's secrets ([`Default`]), the
+    /// [`SECRETS_ADDED`] count `secrets` are as of.
+    as_of: Option<usize>,
     xml: bool,
     redacted: bool,
 }
@@ -825,8 +847,13 @@ pub struct LogRedactor {
 pub const XML_REDACTED: &str = "(REDACTED)";
 
 impl Default for LogRedactor {
+    /// One that follows the run's secrets, those noted later included.
     fn default() -> LogRedactor {
-        LogRedactor::with(secrets())
+        let (secrets, as_of) = secrets_as_of();
+        LogRedactor {
+            as_of: Some(as_of),
+            ..LogRedactor::with(secrets)
+        }
     }
 }
 
@@ -835,6 +862,7 @@ impl LogRedactor {
         LogRedactor {
             stream: Stream::default(),
             secrets,
+            as_of: None,
             xml: false,
             redacted: false,
         }
@@ -855,6 +883,12 @@ impl LogRedactor {
 
     /// What of `bytes`, after what is held, can be written now.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if let Some(as_of) = self.as_of
+            && SECRETS_ADDED.load(std::sync::atomic::Ordering::Acquire) != as_of
+        {
+            let (secrets, as_of) = secrets_as_of();
+            (self.secrets, self.as_of) = (secrets, Some(as_of));
+        }
         if self.secrets.is_empty() {
             return bytes.to_vec();
         }
@@ -3356,6 +3390,25 @@ mod output_log_tests {
             "no secrets: as it comes"
         );
         assert!(r.finish().is_empty());
+    }
+
+    /// One that follows the run's secrets redacts one noted after it
+    /// started, from then on, as a build that starts later notes its own.
+    #[test]
+    fn a_log_redactor_follows_a_secret_noted_later() {
+        let mut r = crate::out::LogRedactor::default();
+        let mut out = r.push(b"before L4terN0tedS3cret\n");
+        crate::out::add_secrets(vec!["L4terN0tedS3cret".to_string()]);
+        out.extend(r.push(b"after L4terN0tedS3cret\n"));
+        out.extend(r.finish());
+        assert_eq!(out, b"before L4terN0tedS3cret\nafter <REDACTED>\n");
+        let mut fixed = crate::out::LogRedactor::with(vec![]);
+        crate::out::add_secrets(vec!["F1xedN0tFollowed".to_string()]);
+        assert_eq!(
+            fixed.push(b"F1xedN0tFollowed\n"),
+            b"F1xedN0tFollowed\n",
+            "one given its secrets keeps them"
+        );
     }
 
     #[test]

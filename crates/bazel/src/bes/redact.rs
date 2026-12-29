@@ -1437,15 +1437,15 @@ fn token_shaped(value: &str) -> bool {
 }
 
 /// Whether `value`, a word with a `/`, reads as base64 rather than a path:
-/// 16 long or more, no `.` (a file's extension) or `//` (a URL), not led
-/// by `/` or `~`, with upper and lower case letters and a digit, `+` or
-/// `=` among them. A mixed-case relative path with a digit and no
-/// extension (`Config/Release2/Keys`) reads as one too, and is scrubbed
-/// where it is a secret's: the cost of finding a key with a `/` in it.
+/// 16 long or more, no `.` (a file's extension), not led by `/` or `~` (an
+/// absolute or home path), with upper and lower case letters and a digit,
+/// `+` or `=` among them. A URL or label is never one, having a `:`
+/// ([`token_shaped`]). A mixed-case relative path with a digit and no
+/// extension (`Config/Release2/Keys`) reads as one too, and a key that
+/// starts with `/` does not: the cost of telling keys from paths.
 fn base64_shaped(value: &str) -> bool {
     value.len() >= 16
         && !value.contains('.')
-        && !value.contains("//")
         && !value.starts_with(['/', '~'])
         && value.bytes().any(|b| b.is_ascii_uppercase())
         && value.bytes().any(|b| b.is_ascii_lowercase())
@@ -4293,6 +4293,10 @@ mod tests {
                 "--bes_header",
                 "x-goog-request-params=key=Value12345Next",
                 "--test_arg=--remote_header=x-api-key=NestedK3yValue",
+                "--default_override=0:build=--remote_header",
+                "--default_override=0:build=x-platform=Linux1234Split",
+                "--default_override=0:build=--remote_header",
+                "--default_override=0:build=x-api-key=SplitRcK3y99",
             ]),
             [
                 "TraceTok3n99",
@@ -4300,7 +4304,8 @@ mod tests {
                 "session=Ses5ionValue1",
                 "Ses5ionValue1",
                 "NestedK3yValue",
-                "x-api-key=NestedK3yValue"
+                "x-api-key=NestedK3yValue",
+                "SplitRcK3y99"
             ]
         );
     }
@@ -4315,13 +4320,14 @@ mod tests {
                 "--define=AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
                 "--define=API_KEY_FILE=certs/Prod/key2.pem",
                 "--define=SECRET_DIR=/Users/Runner/Secrets2",
-                "--define=TOKEN_URL=Https//Host/Path2",
+                "--define=SECRET_KEY=wJalrXUtnFEMI//K7MDENG+bPxRfiCYEXAMPLEKEY",
                 "--define=AUTH_PATH=~/Keys/Deploy2Key",
                 "--define=KEY_NAME=lowercase/path/only1",
             ]),
             [
                 "dXNlcjpwYXNz/d29yZDEyMw==",
                 "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                "wJalrXUtnFEMI//K7MDENG+bPxRfiCYEXAMPLEKEY",
             ]
         );
     }

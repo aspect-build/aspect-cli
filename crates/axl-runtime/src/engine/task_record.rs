@@ -446,10 +446,7 @@ impl TaskRecord {
         );
         self.typed_argv = redact_typed(&self.typed_argv, &argv);
         self.argv = argv;
-        let text = scrub(
-            &[self.error.clone(), self.conclusion.clone()],
-            &with_run_secrets(&values),
-        );
+        let text = scrub(&[self.error.clone(), self.conclusion.clone()], &values);
         (self.error, self.conclusion) = (text[0].clone(), text[1].clone());
         self.values.clear();
         self.argv_redacted = true;
@@ -474,9 +471,10 @@ pub fn scrubs(value: &str) -> bool {
     value.chars().count() >= MIN_SCRUBBED
 }
 
-/// `values` and the run's secrets ([`crate::out::secrets`]: those a build
-/// noted, what its flags and rc files hide), each once: what a record's
-/// error and conclusion are scrubbed of, as its output files are.
+/// `values` and the run's secrets ([`crate::out::secrets`]: its secret
+/// flags' and typed variables' values, what its builds' flags and rc files
+/// hide), each once: what the run's own record's error and conclusion are
+/// scrubbed of as it is written, as its output files are.
 fn with_run_secrets(values: &[String]) -> Vec<String> {
     let mut all = values.to_vec();
     for secret in crate::out::secrets() {
@@ -2115,7 +2113,8 @@ mod tests {
     }
 
     /// The run's secrets (a build's flags' and rc files') are scrubbed from
-    /// the error and conclusion, written and shown, as from its output files.
+    /// its record's error and conclusion as it is written, as from its
+    /// output files.
     #[test]
     fn the_runs_secrets_are_scrubbed_from_the_end_text() {
         crate::out::add_secrets(vec!["RunS3cretFromRc".to_string()]);
@@ -2133,12 +2132,6 @@ mod tests {
             !r.error.contains("RunS3cretFromRc") && !r.conclusion.contains("RunS3cretFromRc"),
             "{r:?}"
         );
-        let shown = TaskRecord {
-            error: "failed with RunS3cretFromRc".into(),
-            ..Default::default()
-        }
-        .redacted();
-        assert_eq!(shown.error, "failed with <REDACTED>");
     }
 
     #[test]

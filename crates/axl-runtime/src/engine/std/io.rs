@@ -121,10 +121,11 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// replaced by `<REDACTED>`, one a colour change splits found too. The
     /// secrets are the values of the task's arguments declared `secret = True`,
     /// of the variables a command typed in the TUI expands, and, from when a
-    /// Bazel build starts, what its flags and rc files hide that reads as a
-    /// credential (one word of 8 characters or more: a secret header's
-    /// value, a URL's password whatever its shape, a secret-named setting's); each found within
-    /// an escape too, or where one swallowed its start. A line at a time, as an
+    /// Bazel build starts, what its flags and rc files hide: a secret
+    /// header's or secret-named setting's value that reads as a credential
+    /// (one word of 8 characters or more, as the history's README says), and
+    /// a URL's password of 8 characters or more; each found within an
+    /// escape too, or where one swallowed its start. A line at a time, as an
     /// output file is, so a secret that holds a newline is not found. With
     /// `xml`, for XML, a secret is also found where character references spell
     /// it, and is replaced by `(REDACTED)`, which is well formed where

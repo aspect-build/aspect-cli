@@ -1407,6 +1407,34 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
 /// The workspace a Bazel command run in `directory` (the CLI's own cwd when
 /// `None`) belongs to, found from where its client works: absolute, with
 /// symlinks resolved. See [`crate::project_root::find_bazel_root`].
+/// Note what a build's `startup_flags` and `flags` hide that reads as a
+/// credential ([`bazel::bes::redact::values_to_scrub`]) as the run's secrets
+/// ([`crate::out::add_secrets`]), so all the run keeps and sends after (its
+/// output files, the logs it uploads, a failure's snippet, its record) is
+/// redacted of it. Called once the flags are resolved, before any Bazel
+/// that could print them runs for the build (its aspect, `info` and `run`
+/// probes). A rendered rc's entries are among the flags; where
+/// `rc_read_by_bazel`, the rc files Bazel reads in `directory`'s workspace
+/// are read too, every section of them, a file that cannot be read or
+/// parsed adding none.
+pub(crate) fn note_flag_secrets(
+    startup_flags: &[String],
+    flags: &[String],
+    rc_read_by_bazel: bool,
+    directory: Option<&str>,
+) {
+    crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+        startup_flags.iter().chain(flags).map(String::as_str),
+    ));
+    if rc_read_by_bazel && let Some(root) = workspace_of(directory) {
+        for section in bazel::rc::Bazelrc::values_by_section_leniently(&root, startup_flags) {
+            crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+                section.iter().map(String::as_str),
+            ));
+        }
+    }
+}
+
 pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
     let dir = match directory {
         Some(dir) => std::env::current_dir().ok()?.join(dir),
@@ -1598,25 +1626,6 @@ impl Build {
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
         let workspace = workspace_of(directory.as_deref());
-        // What the flags hide is the run's secrets from now on, before any
-        // Bazel runs (the `info` probe below included), so all the run keeps
-        // and sends after (its output files, the logs it uploads, a
-        // failure's snippet, its record) is redacted of it. A rendered rc's
-        // entries are among the flags; where none was rendered, the rc files
-        // Bazel reads itself are read here too, every section of them, a
-        // file that cannot be read or parsed adding none.
-        crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
-            startup_flags.iter().chain(&flags).map(String::as_str),
-        ));
-        if option_origins.rc_read_by_bazel
-            && let Some(root) = workspace.as_deref()
-        {
-            for section in bazel::rc::Bazelrc::option_values_leniently(root, &startup_flags) {
-                crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
-                    section.iter().map(String::as_str),
-                ));
-            }
-        }
         let requested_execlog_path = bazel::execlog::requested_path(
             &flags,
             verb,

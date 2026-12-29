@@ -176,6 +176,11 @@ fn resolve_import_path(raw: &str, workspace_root: &Path) -> PathBuf {
     }
 }
 
+/// Whether `path` is a file that can be read: what a `try-import` imports.
+fn readable_file(path: &Path) -> bool {
+    path.is_file() && std::fs::File::open(path).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,9 +292,4 @@ mod tests {
         let err = parse(&a, root).unwrap_err();
         assert!(matches!(err, BazelrcError::ImportCycle { .. }));
     }
-}
-
-/// Whether `path` is a file that can be read: what a `try-import` imports.
-fn readable_file(path: &Path) -> bool {
-    path.is_file() && std::fs::File::open(path).is_ok()
 }

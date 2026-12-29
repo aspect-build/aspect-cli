@@ -941,6 +941,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             Some(&flag_origins.items),
         )?;
+        let directory = directory.into_option();
+        build::note_flag_secrets(
+            &invocation.startup,
+            &invocation.flags,
+            invocation.rc_read_by_bazel,
+            directory.as_deref(),
+        );
         let (mut resolved_flags, resolved_startup_flags) = (
             std::mem::take(&mut invocation.flags),
             std::mem::take(&mut invocation.startup),
@@ -952,7 +959,6 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
-        let directory = directory.into_option();
         let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
@@ -1190,6 +1196,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             Some(&flag_origins.items),
         )?;
+        let directory = directory.into_option();
+        build::note_flag_secrets(
+            &invocation.startup,
+            &invocation.flags,
+            invocation.rc_read_by_bazel,
+            directory.as_deref(),
+        );
         let (mut resolved_flags, resolved_startup_flags) = (
             std::mem::take(&mut invocation.flags),
             std::mem::take(&mut invocation.startup),
@@ -1201,7 +1214,6 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
-        let directory = directory.into_option();
         let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
