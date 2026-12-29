@@ -2875,6 +2875,24 @@ fn a_kind_declared_in_conflicting_ways_fails_the_run() {
     );
 }
 
+/// A kind two languages declare with their own `loaded_from` loads, for
+/// each, from its own file with its own `workspace_repo`: another
+/// language's `workspace_repo` names the repository of another file.
+#[test]
+fn a_shared_kind_loads_with_the_workspace_repo_of_its_own_load() {
+    let src = "load(\"@aspect//generate/api.axl\", \"generate\")\n\ndef _generate(ctx):\n    if ctx.rel == \"\":\n        ctx.targets.add(\"grp\", \"g\")\n\na = generate.language(name = \"a\", api = 0, kinds = [generate.kind(name = \"grp\", loaded_from = \"@mod_a//:a.bzl\")], generate_rules = _generate)\nb = generate.language(name = \"b\", api = 0, kinds = [generate.kind(name = \"grp\", loaded_from = \"@mod_b//:b.bzl\", workspace_repo = \"repo_b\")])\n";
+    let (_dir, specs) = inline_languages(src, &["a", "b"]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "BUILD.bazel"),
+        "load(\"@mod_a//:a.bzl\", \"grp\")\n\ngrp(name = \"g\")\n"
+    );
+}
+
 const SWITCHED: &str = r#"
 load("@aspect//generate/api.axl", "generate")
 

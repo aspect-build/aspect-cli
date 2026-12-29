@@ -82,11 +82,11 @@ impl KindSpec {
     /// attribute list is the union of both, in order of first appearance;
     /// `non_empty` left out declares no list, so it takes the other's;
     /// `match_any` and `qualified_map_kind` hold when either declares them.
-    /// `loaded_from` and `workspace_repo` are `other`'s, or this one's when
-    /// `other` leaves them out: each language loads the kind as it declares
-    /// it, and the last declaration gives the load of a rule no language
-    /// generated. Two different `select_merge` values, which no single kind
-    /// can honour, are an error naming them.
+    /// `loaded_from` with its `workspace_repo` are `other`'s, or this one's
+    /// when `other` has no `loaded_from`: each language loads the kind as it
+    /// declares it, and the last declaration gives the load of a rule no
+    /// language generated. Two different `select_merge` values, which no
+    /// single kind can honour, are an error naming them.
     pub fn combine(&self, other: &KindSpec) -> Result<KindSpec, String> {
         fn union(a: &[String], b: &[String]) -> Vec<String> {
             let mut out = a.to_vec();
@@ -99,16 +99,15 @@ impl KindSpec {
                 self.select_merge, other.select_merge
             ));
         }
+        let load = if other.loaded_from.is_some() {
+            other
+        } else {
+            self
+        };
         Ok(KindSpec {
             name: self.name.clone(),
-            loaded_from: other
-                .loaded_from
-                .clone()
-                .or_else(|| self.loaded_from.clone()),
-            workspace_repo: other
-                .workspace_repo
-                .clone()
-                .or_else(|| self.workspace_repo.clone()),
+            loaded_from: load.loaded_from.clone(),
+            workspace_repo: load.workspace_repo.clone(),
             match_any: self.match_any || other.match_any,
             match_attrs: union(&self.match_attrs, &other.match_attrs),
             non_empty: match (&self.non_empty, &other.non_empty) {

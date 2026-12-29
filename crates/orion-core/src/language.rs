@@ -152,12 +152,10 @@ impl Languages {
             let mut spec = spec.clone();
             for k in &mut spec.kinds {
                 let sum = &combined[k.name.as_str()].0;
+                let load = if k.loaded_from.is_some() { &*k } else { sum };
                 *k = KindSpec {
-                    loaded_from: k.loaded_from.clone().or_else(|| sum.loaded_from.clone()),
-                    workspace_repo: k
-                        .workspace_repo
-                        .clone()
-                        .or_else(|| sum.workspace_repo.clone()),
+                    loaded_from: load.loaded_from.clone(),
+                    workspace_repo: load.workspace_repo.clone(),
                     ..sum.clone()
                 };
             }
