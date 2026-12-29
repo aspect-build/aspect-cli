@@ -630,7 +630,9 @@ def _take_pending(ws: struct) -> WatchChanges | None:
     external changes, one per path, in the order each path first changed
     and as it last changed (`_latest_per_path`), so a path removed and then
     created again reads created; and `rescan` when any batch had it. None
-    when no batch is ready."""
+    when no batch is ready. The kind kept is the last batch's, which can
+    differ from how one batch would have merged the same edits: a path
+    created in one batch and modified in the next reads modified."""
     events = []
     external_changes = []
     rescan = False

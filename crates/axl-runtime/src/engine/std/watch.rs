@@ -211,9 +211,9 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// disk that the OS or watchman has not reported yet does not count, so
     /// this can be True while such a change is on its way.
     ///
-    /// False is no promise of a batch: on macOS a late report of a change
-    /// made before the watch started or last drained reads False until
-    /// `try_pop` takes it, drops it and returns None, and then True.
+    /// False is no promise of a batch: on an APFS volume a late report of a
+    /// change made before the watch started or last drained reads False
+    /// until `try_pop` takes it, drops it and returns None, and then True.
     fn idle<'v>(this: values::Value<'v>) -> anyhow::Result<bool> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         Ok(watch.inner.borrow().idle())

@@ -92,9 +92,9 @@ pub trait Subscription: Send {
     /// A change already on disk that the backend has not reported yet
     /// (FSEvents latency, watchman settling, a queued inotify event) does
     /// not count, so this can hold while such a change is on its way. A report
-    /// that `try_recv` leaves out of its batch (an FSEvents report, late,
-    /// of a change made before the watch started or drained) counts until
-    /// the `try_recv` that takes it.
+    /// that `try_recv` leaves out of its batch (on an APFS volume, an
+    /// FSEvents report, late, of a change made before the watch started or
+    /// drained) counts until the `try_recv` that takes it.
     fn idle(&self) -> bool;
 }
 

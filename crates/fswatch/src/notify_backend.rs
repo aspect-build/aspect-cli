@@ -664,6 +664,7 @@ mod tests {
         let root = PathBuf::from("/nonexistent-fswatch-root");
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::from_secs(60);
+        config.max_delay = Duration::from_secs(120);
         let mut sub = NotifySubscription {
             watcher: None,
             pending: Arc::default(),
