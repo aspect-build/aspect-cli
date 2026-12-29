@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       prerelease:
-        description: 'Stamp the version as <version>-pre, as a fixed pre-release does'
+        description: 'Stamp the version as <version>-pre, as every pre-release does'
         required: false
         type: boolean
         default: false
@@ -25,7 +25,7 @@ on:
         type: boolean
         default: false
       prerelease:
-        description: 'Stamp the version as <version>-pre, for a release tagged v<version>-pre'
+        description: 'Stamp the version as <version>-pre. Set for every pre-release: v<version>-pre and the rolling prerelease/<branch> builds.'
         required: false
         type: boolean
         default: false

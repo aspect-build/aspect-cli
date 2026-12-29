@@ -90,7 +90,8 @@ workflow again.
 ### Pre-releases
 
 Every push to `main` (and a manual run of the "Pre-release Build" workflow for a
-branch) replaces the rolling `prerelease/<branch>` release. For a build that
+branch) replaces the rolling `prerelease/<branch>` release. Its binaries report
+the version with `-pre`, as every pre-release's do. For a build that
 stays put for longer testing, run the same "Tag a Release" workflow with
 **Cut a pre-release** checked. It tags `v<version>-pre` (for example
 `v2026.38.30-pre`) and publishes a GitHub pre-release, which is never marked
