@@ -2987,6 +2987,46 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
     }
 }
 
+/// The switch of a language declared with `gazelle_resolution`, which
+/// mirrors a Gazelle language that defines no directive of its name, is an
+/// `aspect generate` directive: `# aspect:` spells it, and `# gazelle:` is
+/// reported as for any directive Gazelle does not define.
+#[test]
+fn a_gazelle_languages_switch_is_spelled_with_aspect_only() {
+    let (_dir, specs) = inline_language(&SWITCHED.replace(
+        "    generate_rules = _generate,\n",
+        "    generate_rules = _generate,\n    gazelle_resolution = True,\n",
+    ));
+    for (prefix, error) in [("aspect", false), ("gazelle", true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let build = format!("# {prefix}:bundles disabled\n");
+        write_tree(
+            &root,
+            &[("WORKSPACE", ""), ("BUILD.bazel", &build), ("a.src", "")],
+        );
+        let out = run(
+            &specs,
+            &Options {
+                strict: true,
+                ..options(&root)
+            },
+        );
+        if error {
+            assert_eq!(out.exit_code, 1, "{}", out.stderr);
+            assert!(
+                out.stderr
+                    .contains("gazelle:bundles is a directive of `aspect generate`"),
+                "{}",
+                out.stderr
+            );
+        } else {
+            assert_eq!(out.exit_code, 0, "{}", out.stderr);
+            assert_eq!(read_in(&root, "BUILD.bazel"), build);
+        }
+    }
+}
+
 /// A directive another language declares with a language's name is that
 /// language's directive, not the language's switch: its value is no switch
 /// value, and the language keeps running.

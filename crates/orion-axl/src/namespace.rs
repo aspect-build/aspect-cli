@@ -126,7 +126,8 @@ fn generate_members(builder: &mut GlobalsBuilder) {
     /// it generates over an existing rule of its name and of a kind no
     /// language without the flag declares is dropped by the merge, where by
     /// default it fails the run with `<lang>/name-clash`, as aspect-gazelle's
-    /// host refused it.
+    /// host refused it; and its `# aspect:<name>` switch takes no
+    /// `# gazelle:` spelling, which Gazelle's languages do not define.
     /// `index_with_generate_rules` indexes each package the run indexes but
     /// does not update by calling `generate_rules` there and keeping only
     /// what it provides; it needs `generate_rules`.

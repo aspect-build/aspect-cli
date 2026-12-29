@@ -271,8 +271,10 @@ impl Languages {
     /// it: the core's and the walk's, which Gazelle defines but for
     /// [`crate::config::ORION_CORE_DIRECTIVES`], the languages', and the
     /// on/off directive of each language with a switch, which aspect-gazelle
-    /// defined for its extensions. A directive several languages declare may
-    /// use `# gazelle:` when one of them allows it.
+    /// defined for its extensions, so `# gazelle:` may spell it but for a
+    /// language declared with `gazelle_resolution`, whose Gazelle
+    /// counterpart defines no such directive. A directive several languages
+    /// declare may use `# gazelle:` when one of them allows it.
     pub fn known_directives(&self) -> BTreeMap<String, bool> {
         let mut known: BTreeMap<String, bool> = crate::config::CORE_DIRECTIVES
             .iter()
@@ -291,7 +293,7 @@ impl Languages {
         }
         for (l, switch) in self.langs.iter().zip(&self.switches) {
             if *switch {
-                known.insert(l.spec.name.clone(), true);
+                known.insert(l.spec.name.clone(), !l.spec.gazelle_resolution);
             }
         }
         known

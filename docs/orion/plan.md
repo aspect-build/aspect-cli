@@ -1839,7 +1839,9 @@ three-argument form), and every language's `ctx.find` reads the language's recor
 as aspect-gazelle's orion host ran its extensions (see
 [Index and resolve](#index-and-resolve)); as that host did, a rule it generates over
 an existing rule of its name and of a kind no such language declares fails the run
-with `<lang>/name-clash` (see `ctx.targets.add` under [Callbacks](#callbacks)). `index_with_generate_rules = True` indexes
+with `<lang>/name-clash` (see `ctx.targets.add` under [Callbacks](#callbacks)), and
+`# gazelle:` spells its switch too (see The language switch below).
+`index_with_generate_rules = True` indexes
 each package the run does not update by running `generate_rules` there; it needs
 `generate_rules`, and costs a generation per such package (see
 [Index and resolve](#index-and-resolve)).
@@ -1882,7 +1884,9 @@ parent's until a line of the directory sets it, and a value the type refuses is 
 language of the run declares (so one that declares a directive of its own name keeps
 it), nor one of the core's or the walk's directives (`lang`, `exclude`, ...), the core
 reads `# aspect:<name> enabled|disabled`, also under
-`# gazelle:`, as aspect-gazelle read an extension's switch: `disabled` turns the
+`# gazelle:` for a language declared without `gazelle_resolution`, as aspect-gazelle
+read an extension's switch (Gazelle's own languages define no such directive, so
+`# gazelle:go disabled` is reported as one `aspect generate` defines): `disabled` turns the
 language off in the directory and the directories below, until `enabled` turns it on
 again. It reads `true` as `enabled` and `false` as `disabled`, and the four values in
 any case (`orion-regressions/orion_port_switch_values`). Where it is off, the language's `configure` does not run (`ctx.data` stays its
