@@ -1,0 +1,64 @@
+--- Title
+2 targets failed to build, 1 test failed
+--- Details: default
+### Failures
+
+**`//uni:привет`**: failed to build (genrule)
+```text
+ошибка: всё сломалось ✗ 中文
+```
+
+**`//uni:café`**: failed to build (genrule)
+```text
+café broke
+```
+
+**`//uni:тест`**: failed in 47ms (cc_test)
+```text
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //uni:тест
+-----------------------------------------------------------------------------
+тест сломан
+```
+
+--- Details: full
+### 🎯 Bazel targets (3)
+
+<details open>
+<summary>💥 2 Build Failures</summary>
+
+❌ genrule `//uni:привет` failed to build:
+```text
+ошибка: всё сломалось ✗ 中文
+```
+
+❌ genrule `//uni:café` failed to build:
+```text
+café broke
+```
+
+</details>
+
+<details open>
+<summary>❌ 1 Test Failure</summary>
+
+❌ cc_test `//uni:тест` failed in 47ms:
+```text
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //uni:тест
+-----------------------------------------------------------------------------
+тест сломан
+```
+
+</details>
+
+--- PR comment snippets
+build genrule //uni:привет -
+  │ ошибка: всё сломалось ✗ 中文
+build genrule //uni:café -
+  │ café broke
+test cc_test //uni:тест -
+  │ exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+  │ Executing tests from //uni:тест
+  │ -----------------------------------------------------------------------------
+  │ тест сломан

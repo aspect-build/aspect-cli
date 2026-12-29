@@ -62,6 +62,12 @@ def _test_impl(ctx):
         "p/t/shard_2/test.xml": xml["s2_a1"],
     })
 
+    # Bazel's events spell `//p:café` each UTF-8 byte as a Latin-1 character;
+    # its file goes under the label as meant.
+    _eq("a non-ASCII label as meant", _collect(ctx, [_event("//p:caf\u00c3\u00a9", 1, 1, "failed", xml["s1"])], "failed", False), {
+        "p/caf\u00e9/test.xml": xml["s1"],
+    })
+
     ctx.std.fs.remove_dir_all(tmp)
     print("circleci_test_results.axl: OK")
     return 0

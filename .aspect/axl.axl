@@ -10,7 +10,7 @@ load(
     "version_gte",
     "version_tuple",
 )
-load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_add_target_output = "testonly_add_target_output", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_spawn_deliverable = "testonly_spawn_deliverable", delivery_summary_table = "testonly_summary_table")
+load("@aspect//delivery.axl", delivery_METADATA_MAX_BYTES = "METADATA_MAX_BYTES", delivery_UncacheableAction = "UncacheableAction", delivery_add_target_output = "testonly_add_target_output", delivery_collect_blocking_culprits = "collect_blocking_culprits", delivery_count_unexplained_unresolved = "count_unexplained_unresolved", delivery_default_connect = "testonly_default_connect", delivery_delivered_dict = "testonly_delivered_dict", delivery_drop_declared_opt_outs = "drop_declared_opt_outs", delivery_fire_target_hook = "testonly_fire_target_hook", delivery_fmt_elapsed = "fmt_elapsed", delivery_forced_keys = "testonly_forced_keys", delivery_metadata_to_store = "testonly_metadata_to_store", delivery_prior_deliveries = "testonly_prior_deliveries", delivery_read_metadata_file = "testonly_read_metadata_file", delivery_record_build_failure = "testonly_record_build_failure", delivery_record_delivery_exit = "testonly_record_delivery_exit", delivery_record_outcome = "testonly_record_outcome", delivery_relative_forced = "testonly_relative_forced", delivery_resolve_skip_policies = "testonly_resolve_skip_policies", delivery_resolve_skip_policy = "testonly_resolve_skip_policy", delivery_should_surface_phase2_stderr = "should_surface_phase2_stderr", delivery_should_upload_grpc_log = "should_upload_grpc_log", delivery_skip_delivery = "testonly_skip_delivery", delivery_spawn_deliverable = "testonly_spawn_deliverable", delivery_summary_table = "testonly_summary_table", delivery_unmatched_forced = "testonly_unmatched_forced")
 load("@aspect//delivery_state.axl", "delivery_api", "delivery_state", "deliveryd")
 load("@aspect//feature/github_status_comments.axl", "dropped_terminal_contribute_warning", "result_cell_text", "results_subset", "terminal_post_withheld_error")
 load(
@@ -2055,6 +2055,21 @@ def test_delivery_skip_policy(tc: int) -> int:
     tc = test_case(tc, delivery_resolve_skip_policy(struct(skip_policy = hook), "//apps/y", ["delivery:once_per_digest"]) == "once_per_digest", "skip policy: hook None keeps the tag's")
     policies = delivery_resolve_skip_policies(no_hook, ["//pkg:push", "//pkg:app"], {"@@//pkg:push": ["delivery:once_per_digest"]})
     tc = test_case(tc, policies == {"//pkg:push": "once_per_digest", "//pkg:app": "when_changed"}, "skip policy: tags keyed by a BEP label find the target (got %r)" % policies)
+
+    # Bazel 7's query spells each UTF-8 byte of `//uni:café` as a Latin-1
+    # character; the tags are keyed by the label decoded.
+    policies = delivery_resolve_skip_policies(no_hook, ["//uni:caf\u00c3\u00a9"], {"//uni:caf\u00e9": ["delivery:once_per_digest"]})
+    tc = test_case(tc, policies == {"//uni:caf\u00c3\u00a9": "once_per_digest"}, "skip policy: a Latin-1-spelled query label finds its decoded tags (got %r)" % policies)
+
+    # `--force-target` is matched as delivery matches every label: decoded and
+    # normalized, so a typed `//uni:café` or `//svc` names a Bazel 7 query's
+    # Latin-1 `//uni:caf\u00c3\u00a9` and `//svc:svc`.
+    forced = ["//uni:caf\u00e9", "//svc", "//typo:x"]
+    tc = test_case(tc, delivery_unmatched_forced(forced, ["//uni:caf\u00c3\u00a9", "//svc:svc"]) == ["//typo:x"], "force-target: only the typo is unmatched")
+    keys = delivery_forced_keys(forced)
+    tc = test_case(tc, "//uni:caf\u00e9" in keys and "//svc:svc" in keys, "force-target: keyed decoded and normalized (got %r)" % keys)
+    relative = delivery_relative_forced([":x", "sub:x", "//sub:x", "@repo//:y", "@@repo+//:y"])
+    tc = test_case(tc, relative == [":x", "sub:x"], "force-target: a relative label is refused, not read from the root (got %r)" % relative)
     err, _ = catch(delivery_resolve_skip_policy, struct(skip_policy = lambda t: "always"), "//a", [])
     tc = test_case(tc, err != None and "skip_policy" in err.message, "skip policy: an unknown policy fails")
 
@@ -2175,6 +2190,14 @@ def test_delivery_count_unexplained_unresolved(tc: int) -> int:
         "count_unexplained: one explained, one unexplained → 1",
     )
 
+    # A Bazel 7 query's Latin-1 spelling of `//uni:café` is explained by its
+    # miss, which the gRPC log's entries key decoded.
+    tc = test_case(
+        tc,
+        delivery_count_unexplained_unresolved(["//uni:caf\u00c3\u00a9"], {}, {"//uni:caf\u00e9": ["X"]}) == 0,
+        "count_unexplained: a Latin-1-spelled target explained by its decoded miss → 0",
+    )
+
     # All unresolved, none explained → all unexplained.
     tc = test_case(
         tc,
@@ -2237,6 +2260,22 @@ def test_delivery_collect_blocking_culprits(tc: int) -> int:
 
     # Nothing uncacheable → empty.
     tc = test_case(tc, delivery_collect_blocking_culprits([], {}, ["//pkg:a"]) == {}, "collect_culprits: none → empty")
+
+    # One non-ASCII target named by every source, some spelling each of its
+    # UTF-8 bytes as a Latin-1 character: one culprit, and a deliverable's
+    # own miss is still left out.
+    sent, meant = "//uni:caf\u00c3\u00a9", "//uni:caf\u00e9"
+    culprits3 = delivery_collect_blocking_culprits([delivery_UncacheableAction(label = meant, action = "Genrule")], {sent: ["PyWriteData"]}, ["//pkg:a"])
+    tc = test_case(tc, culprits3 == {meant: ["Genrule", "PyWriteData"]}, "collect_culprits: a non-ASCII target named once (got %r)" % culprits3)
+    tc = test_case(tc, delivery_collect_blocking_culprits([], {meant: ["X"]}, [sent]) == {}, "collect_culprits: a Latin-1-spelled deliverable's own miss excluded")
+
+    # Phase 1's exec log spells a non-ASCII target's label in Latin-1 (and a
+    # main-repo one canonically); its declared opt-out still drops the miss.
+    misses = {meant: ["Genrule", "PyWriteData"], "//pkg:a": ["Genrule"]}
+    spawns = [(sent, "Genrule", False), (sent, "PyWriteData", True), ("@@//pkg:a", "Genrule", False)]
+    tc = test_case(tc, delivery_drop_declared_opt_outs(misses, spawns) == {meant: ["PyWriteData"]}, "opt-outs: a Latin-1 or canonical exec-log label's opt-out dropped (got %r)" % delivery_drop_declared_opt_outs(misses, spawns))
+    tc = test_case(tc, delivery_drop_declared_opt_outs(misses, []) == misses, "opt-outs: a miss the exec log does not name kept")
+    tc = test_case(tc, delivery_drop_declared_opt_outs({"//pkg:a": ["Genrule"]}, [("//pkg:a", "Genrule", False), ("//pkg:a", "Genrule", True)]) == {"//pkg:a": ["Genrule"]}, "opt-outs: the last spawn of an action decides")
 
     return tc
 
