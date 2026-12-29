@@ -12,7 +12,11 @@
 //!    `gazelle_binary` always includes it);
 //! 2. `aspect setup generate <target>`, which moves the Gazelle target's
 //!    arguments to root directives, unless the rule is recorded in
-//!    `invocations.json` because no BUILD file of the repository holds it;
+//!    `invocations.json` because no BUILD file of the repository holds it.
+//!    Setup must run through, unless `invocations.json` records a stop it
+//!    makes on the target by design: then it must make that stop, write
+//!    nothing, and run through once the stop's advice is followed, as a
+//!    user would follow it ([`super::stop`]);
 //! 3. `aspect generate --mode=diff` with the flags the migration leaves on
 //!    the command line ([`orion_core::gazelle::migrate`]), such as `--fix`.
 //!
@@ -39,10 +43,11 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use bazel_starlark::{Buildtools, IntoProfile};
 
-use super::invocation::Invocations;
+use super::invocation::{Invocations, Recorded};
 use super::manifest::{CHECKED_IN, Manifest, RepoCases};
 use super::mutate::Mutation;
 use super::patch::{self, Files};
+use super::stop;
 use super::{Selection, fetch, tier2_dir, tree};
 use crate::repos::{Repo, Repos};
 
@@ -145,14 +150,20 @@ pub fn command(
                     .unwrap_or_else(|e| Outcome::Error(format!("{e:#}")))
             }
         };
+        let mut described = outcome.describe();
         if !outcome.passed() {
             failed += 1;
+        } else if invocations
+            .repos
+            .get(&repo.id)
+            .is_some_and(|r| r.setup_stop.is_some())
+        {
+            described.push_str(", after setup's recorded stop");
         }
         println!(
-            "{:<40} {:>6.1}s  {}",
+            "{:<40} {:>6.1}s  {described}",
             repo.id,
             start.elapsed().as_secs_f64(),
-            outcome.describe()
         );
     }
     let _ = fs::remove_dir_all(work.join("cache"));
@@ -162,6 +173,21 @@ pub fn command(
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The Orion extensions `rc` runs, in the generator's order: visibility first
+/// for Gazelle v2, whose `gazelle_binary` always includes it.
+fn languages(rc: &RepoCases) -> Vec<&str> {
+    let mut langs: Vec<&str> = Vec::new();
+    if rc.reference == "gazelle-v2" {
+        langs.push("visibility");
+    }
+    for l in &rc.languages {
+        if !langs.contains(&l.as_str()) {
+            langs.push(l);
+        }
+    }
+    langs
 }
 
 struct Check<'a> {
@@ -206,8 +232,14 @@ impl Check<'_> {
         let root = base.join(root_name);
         let result = (|| {
             fetch::working_copy(&pristine, &root)?;
-            self.declare_languages(&root, rc)?;
+            let languages = languages(rc);
+            self.declare_languages(&root, &languages)?;
             let migration = match &rec.rule {
+                Some(_) if rec.setup_stop.is_some() => {
+                    bail!(
+                        "invocations.json records a rule and a setup_stop, but setup does not run on a recorded rule"
+                    )
+                }
                 Some(_) => orion_core::gazelle::Migration {
                     flags: if rc.arguments.first().map(String::as_str) == Some("fix") {
                         vec!["--fix".to_owned()]
@@ -216,15 +248,7 @@ impl Check<'_> {
                     },
                     ..Default::default()
                 },
-                None => {
-                    let m = orion_core::gazelle::migrate(&root, &rec.target)?;
-                    let (code, stdout, stderr) =
-                        self.cli(&root, &["setup", "generate", &rec.target])?;
-                    if code != 0 {
-                        bail!("aspect setup generate failed:\n{stdout}{stderr}");
-                    }
-                    m
-                }
+                None => self.set_up(&root, rec, &languages)?,
             };
             let expected = noop
                 .expected
@@ -236,20 +260,50 @@ impl Check<'_> {
         result
     }
 
-    /// Writes the `MODULE.aspect` declaring `rc`'s languages.
-    fn declare_languages(&self, root: &Path, rc: &RepoCases) -> Result<()> {
-        let mut langs: Vec<&str> = Vec::new();
-        if rc.reference == "gazelle-v2" {
-            langs.push("visibility");
+    /// Runs `aspect setup generate` on `rec`'s target in the copy `root`,
+    /// whose `MODULE.aspect` declares `languages`, and returns the migration
+    /// it makes. Setup must run through, unless `rec` records a stop: then
+    /// it must stop as [`stop::held_to`] says and leave the copy as it was,
+    /// and once the stop's advice is followed
+    /// ([`stop::SetupStop::follow_advice`]) it must run through.
+    fn set_up(
+        &self,
+        root: &Path,
+        rec: &Recorded,
+        languages: &[&str],
+    ) -> Result<orion_core::gazelle::Migration> {
+        let setup = ["setup", "generate", rec.target.as_str()];
+        let before = match rec.setup_stop {
+            Some(_) => Some(tree::stat(root)?),
+            None => None,
+        };
+        let migration = orion_core::gazelle::migrate(root, &rec.target)?;
+        let (code, stdout, stderr) = self.cli(root, &setup)?;
+        let Some(stopped) = stop::held_to(rec.setup_stop, code, &format!("{stdout}{stderr}"))?
+        else {
+            return Ok(migration);
+        };
+        if before != Some(tree::stat(root)?) {
+            bail!(
+                "aspect setup generate stopped as recorded, saying nothing was written, but changed the copy"
+            );
         }
-        for l in &rc.languages {
-            if !langs.contains(&l.as_str()) {
-                langs.push(l);
-            }
+        stopped.follow_advice(root, &rec.target, languages)?;
+        let migration = orion_core::gazelle::migrate(root, &rec.target)?;
+        let (code, stdout, stderr) = self.cli(root, &setup)?;
+        if code != 0 {
+            bail!(
+                "aspect setup generate stopped after its recorded stop's advice was followed:\n{stdout}{stderr}"
+            );
         }
+        Ok(migration)
+    }
+
+    /// Writes the `MODULE.aspect` declaring `languages`.
+    fn declare_languages(&self, root: &Path, languages: &[&str]) -> Result<()> {
         let path = root.join("MODULE.aspect");
         let mut text = fs::read_to_string(&path).unwrap_or_default();
-        for l in langs {
+        for &l in languages {
             let dir = self.extensions.join(l);
             if !dir.is_dir() {
                 bail!(

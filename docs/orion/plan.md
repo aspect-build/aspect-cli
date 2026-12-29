@@ -2929,14 +2929,25 @@ translates from the reference's invocation; `orion-parity tier2 generate`
 user supplies. In a copy of each repository's no-op tree it declares the languages
 in `MODULE.aspect` (module dependencies on `orion/extensions/<lang>`, in the
 generator's order), runs `aspect setup generate` on the CI target, then
-`aspect generate --mode=diff` with the flags setup printed. The diff must be empty;
+`aspect generate --mode=diff` with the flags setup printed. Where setup stops on the
+target by design, `invocations.json` records the stop as `setup_stop`: setup must
+then exit non-zero with that stop's reason and "Nothing was written", leave the copy
+as it was, and run through once the harness follows the stop's advice in the copy.
+For `own-binary-default-languages` (a `gazelle` rule that runs bazel-gazelle's own
+binary, whose `DEFAULT_LANGUAGES` setup knows only from bazel-gazelle 0.46.0 on), the
+advice is a `gazelle_binary` listing the language labels, named in the rule's
+`gazelle`; the harness lists the corpus's languages for the repository. go-zserio
+(gazelle 0.44.0) and cockroach (no `MODULE.bazel`) record it. A stop that is not
+recorded, one that does not happen, or one with another reason fails the run. The
+diff must be empty;
 otherwise the root BUILD file pins the reference's buildtools profile and the run
 goes again. A repository whose no-op expectation is a baseline patch must instead
 leave each BUILD file as the baseline has it or as checked in: the reference binary
 has every language Orion ports and Gazelle v2, the repository's own may not (cockroach's
 binary has no `gazelle_cc`, whose load fixer adds the baseline's `cc_library`
 load). At the pinned commits every repository passes with the default profile:
-46 with no diff, and cockroach, gascity and cpp_formatting with their baselines.
+46 with no diff (go-zserio after its recorded setup stop), and cockroach (after its
+recorded setup stop), gascity and cpp_formatting with their baselines.
 
 **Tier 3: differential fuzzing.**
 

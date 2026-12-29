@@ -10,7 +10,8 @@
 //!   `orion/parity/tier2/kinds/gen.sh` ([`kinds`]).
 //! - `orion/parity/tier2/invocations.json`: per repository, the generator target
 //!   and arguments of its CI command, from which the reference invocation is
-//!   derived ([`invocation`]).
+//!   derived ([`invocation`]), and any stop `aspect setup generate` makes on the
+//!   target by design ([`stop`]).
 //! - `orion/parity/tier2/cases.json`: the case recipes ([`manifest`]).
 //! - `orion/parity/baselines/<repo>/...patch`: where the pinned reference does not
 //!   restore the checked-in files, the patch from them to what it produces
@@ -43,8 +44,9 @@
 //! # The `aspect generate` task
 //!
 //! [`generate`] runs the CLI's `aspect generate` on each repository's no-op
-//! tree as a user would, after the one-time setup a user does, and holds it
-//! to the same expectation.
+//! tree as a user would, after the one-time setup a user does (following the
+//! advice of a stop setup makes by design, [`stop`]), and holds it to the
+//! same expectation.
 //!
 //! # Performance
 //!
@@ -65,6 +67,7 @@ pub mod mutate;
 pub mod patch;
 pub mod run;
 pub mod settle;
+pub mod stop;
 pub mod tree;
 pub mod watch;
 
