@@ -439,11 +439,13 @@ fn read_startup_flags<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>
 /// own, so what that hides is noted first ([`build::note_command_secrets`];
 /// an active rc's was noted as `use_rc` set it).
 fn read_startup_flags_noted<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
-    let startup_flags = read_startup_flags(this)?;
-    if read_active_rc(this).is_none() {
-        build::note_command_secrets(&startup_flags, &[], true, None);
-    }
-    Ok(startup_flags)
+    Ok(match read_active_rc(this) {
+        Some(rc) => rc.invocation_startup_flags(),
+        None => {
+            build::note_command_secrets(&[], &[], true, None);
+            Vec::new()
+        }
+    })
 }
 
 /// Gate everything that reaches a Bazel server on the passthrough claim
@@ -1635,7 +1637,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
     ) -> anyhow::Result<wrappers::SandboxRecoveryResult> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags_noted(this)?;
+        let startup_flags = read_startup_flags(this)?;
         let Some(output_base) = bazel::server::sandbox::output_base_from_flags(&startup_flags)
         else {
             return Ok(wrappers::SandboxRecoveryResult::skipped());

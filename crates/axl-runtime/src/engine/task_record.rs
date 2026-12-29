@@ -25,9 +25,10 @@
 //! the task ended on are scrubbed of all the run's secrets as the run writes
 //! its record ([`crate::out::secrets`]: those values, its typed variables',
 //! and what its Bazel commands' flags and rc files hide), and again of the
-//! secret flags' and typed values wherever the record is shown. A Bazel invocation's flags are kept redacted by the
-//! same rules, an rc entry (`--default_override=N:section=<flag>`) as its
-//! flag typed. Once a prune removes the entry's other files
+//! secret flags' and typed variables' values wherever the record is shown.
+//! A Bazel invocation's flags are kept redacted by the same rules, an rc
+//! entry (`--default_override=N:section=<flag>`) as its flag typed. Once a
+//! prune removes the entry's other files
 //! ([`TaskRecord::evict`]), the command line is redacted in place, so a
 //! secret outlives the run's files by no more than they did; a run that
 //! kept no files keeps it as typed until its record goes, after 90 days at

@@ -122,7 +122,9 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// secrets are the values of the task's arguments declared `secret = True`,
     /// of the variables a command typed in the TUI expands, and, from when a
     /// Bazel command starts (a build, test, run, query or `info`; the active
-    /// rc's startup flags from `use_rc`), what its flags and rc files hide:
+    /// rc's startup flags from `use_rc`; with no rc set, Bazel's own rc files
+    /// before a command that talks to its server, such as `shutdown`), what
+    /// its flags and rc files hide:
     /// a secret header's, secret-named setting's or URL's secret query
     /// value (`?token=…`) that reads as a credential (one word of 8
     /// characters or more, as the history's README says), and a URL's

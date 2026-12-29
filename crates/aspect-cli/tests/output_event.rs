@@ -1463,6 +1463,13 @@ def config(ctx: ConfigContext):
         ),
         (
             "own",
+            own(
+                "ctx.bazel.use_rc(ctx.bazel.new_rc(startup_flags = [\"--host_jvm_args=-Dapi_token=flagHdr1234567\"]))\n    ctx.bazel.health_check()",
+            ),
+            "f <REDACTED> r rcHdr7654321 s subHdr9876543",
+        ),
+        (
+            "own",
             own("ctx.bazel.build(\"//x\", flags = FLAGS, directory = \"sub\").wait()"),
             "f <REDACTED> r rcHdr7654321 s <REDACTED>",
         ),
@@ -1476,11 +1483,17 @@ def config(ctx: ConfigContext):
             format!("SEEN = \"f flagHdr1234567 r rcHdr7654321 s subHdr9876543\"\n{config}")
         });
         let root = ws.path();
-        std::fs::write(
-            root.join(".bazelrc"),
-            "build --remote_header=x-api-key=rcHdr7654321\n",
-        )
-        .unwrap();
+        // Where Bazel reads the rc itself, it also try-imports a file the
+        // CLI cannot read (not UTF-8): the rc's value before it still counts.
+        let rc = "build --remote_header=x-api-key=rcHdr7654321\n";
+        let import = "try-import %workspace%/latin1.bazelrc\n";
+        let rc = if task == "own" {
+            format!("{rc}{import}")
+        } else {
+            rc.to_string()
+        };
+        std::fs::write(root.join(".bazelrc"), rc).unwrap();
+        std::fs::write(root.join("latin1.bazelrc"), b"# caf\xe9\n").unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/MODULE.bazel"), "").unwrap();
         std::fs::write(
