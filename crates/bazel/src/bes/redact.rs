@@ -1730,7 +1730,12 @@ pub fn redaction_ranges(hay: &[u8], secrets: &[String]) -> Vec<std::ops::Range<u
         .iter()
         .filter(|s| !s.is_empty())
         .flat_map(|s| memmem::find_iter(hay, s.as_bytes()).map(move |i| i..i + s.len()))
-        .filter(|r| !marked.iter().any(|m| r.start < m.end && m.start < r.end))
+        .filter(|r| {
+            // The first marker that ends past the match's start: they are
+            // in order and apart.
+            let m = marked.partition_point(|m| m.end <= r.start);
+            marked.get(m).is_none_or(|m| r.end <= m.start)
+        })
         .collect();
     found.sort_by_key(|r| r.start);
     let mut merged: Vec<std::ops::Range<usize>> = vec![];

@@ -2989,7 +2989,7 @@ const TALKS: &str = r#"def _impl(ctx):
         child = ctx.std.history.command(ctx.args.again, drop = ["--task:id"], task_id = ctx.args.new_id or None).stdout("null").stderr("null").spawn()
         return child.wait().code
     if ctx.args.probe:
-        # The bridge's own redaction, `redact()` and a line `cli_lines`
+        # The bridge's redaction, `ctx.std.io.redact()` and a line `cli_lines`
         # cuts at every width (drained here, before the lines below), then
         # a line past the feed's 64 KiB cap ending in the secret, the cap
         # inside it.
@@ -2997,7 +2997,7 @@ const TALKS: &str = r#"def _impl(ctx):
         values = [ctx.args.token, ctx.args.define.removeprefix("X=")]
         said = []
         for v in values:
-            said.append("redact " + ("kept" if v in bridge.redact("tok " + v) else "gone"))
+            said.append("redact " + ("kept" if v in ctx.std.io.redact("tok " + v) else "gone"))
             for width in range(30, 90):
                 print("xx" + v + "y" * 40)
                 cut = str(bridge.cli_lines(max_chars = width))
@@ -3076,7 +3076,7 @@ fn a_typed_runs_variables_values_are_kept_nowhere() {
 /// A run the TUI typed with variables, of a task that keeps no history,
 /// sends the TUI nothing of its secret flag's value nor of its variable's,
 /// though it printed both: what it sends is redacted with no `ui.jsonl` to
-/// open, and so are what `redact()` gives, a line `cli_lines(max_chars=)`
+/// open, and so are what `ctx.std.io.redact()` gives, a line `cli_lines(max_chars=)`
 /// cuts, whatever the width, and one past the feed's 64 KiB cap, the cap
 /// inside a secret: no part of either is left.
 #[test]

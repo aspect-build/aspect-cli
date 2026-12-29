@@ -88,7 +88,7 @@ printed the task's closing line, last.
 its cap, but for the `exit` after it.
 
 A line cut to fit a message is redacted of the task's secret values first
-(`bridge.redact`), as a cut could split one where `ui.jsonl`'s redaction
+(`ctx.std.io.redact`), as a cut could split one where `ui.jsonl`'s redaction
 would no longer find it.
 """
 
@@ -196,7 +196,7 @@ def cli_messages(cli: list, cap = _FRAME_CHARS, redact = None) -> list:
     """The CLI's own lines (`bridge.cli_lines()`) as `cli` messages of at
     most `cap` characters each, as JSON writes them, with their times
     (`_wire`): a burst as several, a line longer than one cut, redacted
-    whole first by `redact` (a function of a string, `bridge.redact`),
+    whole first by `redact` (a function of a string, `ctx.std.io.redact`),
     when given."""
     entries = [list(e) for e in cli]
 
@@ -226,7 +226,7 @@ def frames(feed: dict, cli: list = [], cap = _FRAME_CHARS, all_actions = True, r
     stretch of both, each with its lines' times (`cli_times`, and `times`
     where every Bazel line has one, `runs`); a line longer than one frame cut
     (its colour and links dropped), redacted whole first by `redact` (a
-    function of a string, `bridge.redact`), when given; the lines dropped
+    function of a string, `ctx.std.io.redact`), when given; the lines dropped
     (the oldest of the drain, let go before these) on the first, so a
     reader counts them where they were."""
     lines = list(feed["lines"])
@@ -314,7 +314,7 @@ def _bridge_impl(ctx: FeatureContext):
     }
 
     def send_cli():
-        messages = cli_messages(bridge.cli_lines(max_chars = _FRAME_CHARS), redact = bridge.redact)
+        messages = cli_messages(bridge.cli_lines(max_chars = _FRAME_CHARS), redact = ctx.std.io.redact)
         dropped = bridge.cli_dropped()
         if dropped:
             # Let go before these lines: said on the first.
@@ -355,7 +355,7 @@ def _bridge_impl(ctx: FeatureContext):
         feed = dict(feed, dropped = feed["dropped"] + bridge.cli_dropped())
         if cli or feed["lines"] or feed["dropped"] or feed["progress"] != state["progress"]:
             state["progress"] = feed["progress"]
-            for message in frames(feed, cli, all_actions = state["published"].get("all_actions", True), redact = bridge.redact):
+            for message in frames(feed, cli, all_actions = state["published"].get("all_actions", True), redact = ctx.std.io.redact):
                 bridge.send(message)
         send_spawns()
 

@@ -201,6 +201,18 @@ def _upload_bundle(ctx, kind, name, entries):
         detail(ctx.std, "Uploaded %s." % name)
     return True
 
+def _redacted_source(ctx, src, copy, xml = False):
+    """`(path, err)`: the file to upload for `src`, a file a program wrote.
+
+    `copy`, made redacted of the run's secrets (`ctx.std.fs.redacted_path`,
+    `xml` for an XML file), when `src` holds one of them, else `src`. None
+    and the error when `src` could not be checked: such a file is not to be
+    uploaded. `copy` must not exist."""
+    err, path = catch(lambda: ctx.std.fs.redacted_path(src, copy, xml = xml))
+    if err:
+        return None, err.message
+    return path, ""
+
 def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = "", failures = None):
     """Encode and upload the structured task report, returning its URL or "".
 
@@ -253,6 +265,7 @@ artifacts = struct(
     # artifacts). See `_upload_bundle`.
     upload_bundle = _upload_bundle,  # (ctx, kind, name, entries) -> bool
     can_upload = _can_upload,  # (ctx) -> bool
+    redacted_source = _redacted_source,  # (ctx, src, copy, xml) -> (str | None, str)
 
     # Encode + upload the structured task report. See `_upload_report`.
     upload_report = _upload_report,  # (ctx, data, status, …)  -> str
@@ -674,9 +687,33 @@ def pending_testlogs(state, label, run_count, shard_count):
             out.append((p["dest"], path))
     return out
 
-def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state):
+# Test outputs that hold what the test printed, uploaded redacted of the
+# run's secrets. The rest (the undeclared outputs' archive and manifest,
+# coverage, the cache status) go as Bazel wrote them.
+_REDACTED_TEST_FILES = ["test.log", "test.xml"]
+
+def _add_test_entry(ctx, test_entries, skipped_files, scratch_dir, label, src, dest):
+    """Append the test output `src` to `test_entries` as `dest`: a
+    `_REDACTED_TEST_FILES` one that holds one of the run's secrets as a
+    redacted copy under `scratch_dir`, in a folder numbered by how many
+    files it was given before, so a dest Bazel reports twice (a retried
+    build) gets a copy of its own. One that cannot be checked is left out,
+    with a warning."""
+    name = dest.rsplit("/", 1)[-1]
+    if name in _REDACTED_TEST_FILES:
+        copy = "%s/%d/%s" % (scratch_dir, len(test_entries) + len(skipped_files), dest)
+        checked, err = _redacted_source(ctx, src, copy, xml = name.endswith(".xml"))
+        if checked == None:
+            warn(ctx.std, "Test log %s of %s is left out of the upload: it could not be checked for secrets (%s)." % (name, label, err))
+            skipped_files.append({"label": label, "name": dest, "reason": "not redacted: " + err, "raw": src})
+            return
+        src = checked
+    test_entries.append({"src": src, "dest": dest, "label": label, "name": name})
+
+def _collect_test_files(ctx, event, strategy, scratch_dir, test_entries, skipped_files, state):
     """Append testlog entries (+ skip reasons) from BES test events into the
-    closure-private lists.
+    closure-private lists, through `_add_test_entry` (`scratch_dir` holds
+    its redacted copies).
 
     A test_result's outputs are entered as soon as their URI resolves to a
     file on disk. Bazel reports outputs it uploaded to a remote cache as
@@ -708,7 +745,7 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
             bes_get(event.payload, "shard_count", 0) or 0,
         ):
             if ctx.std.fs.exists(src):
-                test_entries.append({"src": src, "dest": dest, "label": label, "name": dest.rsplit("/", 1)[-1]})
+                _add_test_entry(ctx, test_entries, skipped_files, scratch_dir, label, src, dest)
             else:
                 skipped_files.append({"label": label, "name": dest, "reason": "not found", "raw": src})
         return
@@ -738,7 +775,7 @@ def _collect_test_files(ctx, event, strategy, test_entries, skipped_files, state
         if not src:
             src = "/".join(file.path_prefix) + "/" + file.name
         if src and ctx.std.fs.exists(src):
-            test_entries.append({"src": src, "dest": dest_dir + "/" + file.name, "label": label, "name": file.name})
+            _add_test_entry(ctx, test_entries, skipped_files, scratch_dir, label, src, dest_dir + "/" + file.name)
             continue
         if logs_dir and type(raw_uri) == "string" and raw_uri.startswith("bytestream://") and not file.path_prefix:
             state["pending"].setdefault(label, []).append({
@@ -829,21 +866,25 @@ def _build_log_body(ctx, raw):
     `raw` is the BES `File.file` oneof value: a URI string (read the capped
     prefix off disk) or inlined `File.contents` bytes. Both are truncated to the
     cap before decoding — the byte slice keeps an oversized inline stream (BES
-    stderr hits 40+ MB) off the Starlark heap. Returns "" when neither yields
-    content: the stream was empty or absent.
+    stderr hits 40+ MB) off the Starlark heap. Whether it was cut is decided
+    by bytes (the file's size, the inline stream's length); a cut one is
+    redacted as cut (`ctx.std.io.redact(..., cut = True)`), as the cut could
+    split a secret that redaction would then miss. Returns "" when neither
+    yields content: the stream was empty or absent.
     """
     if type(raw) == "string":
         if not raw:
             return ""
-
-        # Read one past the cap so an exactly-cap-sized log isn't misflagged.
-        text = ctx.std.fs.try_read_to_string_capped(file_uri_to_path(ctx.std.env, raw), _MAX_BUILD_LOG_BYTES + 1)
+        path = file_uri_to_path(ctx.std.env, raw)
+        text = ctx.std.fs.try_read_to_string_capped(path, _MAX_BUILD_LOG_BYTES)
+        cut = ctx.std.fs.exists(path) and ctx.std.fs.metadata(path).size > _MAX_BUILD_LOG_BYTES
     elif raw != None:
-        text = str(raw[:_MAX_BUILD_LOG_BYTES + 1])  # slice bytes before decoding
+        cut = len(raw) > _MAX_BUILD_LOG_BYTES
+        text = str(raw[:_MAX_BUILD_LOG_BYTES])  # slice bytes before decoding
     else:
         return ""
-    if len(text) > _MAX_BUILD_LOG_BYTES:
-        return text[:_MAX_BUILD_LOG_BYTES] + "\n[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
+    if cut:
+        return ctx.std.io.redact(text, cut = True) + "\n[truncated by aspect: log exceeded %d bytes]\n" % _MAX_BUILD_LOG_BYTES
     return text
 
 def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, build_entries):
@@ -860,8 +901,9 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
     self-describing file: a `build_log_header` provenance block (target / action
     / output / stream) + separator, then the raw output — read (capped) from the
     stream's URI, or decoded from inlined `File.contents`, or empty when the
-    action produced none. Both streams are always emitted so the archive
-    positively shows each was checked. Dests are target-based
+    action produced none — redacted of the run's secrets (`ctx.std.io.redact`).
+    Both streams are always emitted so the archive positively shows each was
+    checked. Dests are target-based
     (`build_log_relpath`), deduped so no two actions overwrite each other.
 
     Field reads go through `bes_get`, so a schema mismatch no-ops.
@@ -898,7 +940,7 @@ def collect_build_action_logs(ctx, event, strategy, scratch_dir, seen_dests, bui
 
         src = scratch_dir + "/" + dest
         ctx.std.fs.create_dir_all(src.rsplit("/", 1)[0])
-        ctx.std.fs.write(src, build_log_header(label, mnemonic, primary_output, stream) + _build_log_body(ctx, raw))
+        ctx.std.fs.write(src, ctx.std.io.redact(build_log_header(label, mnemonic, primary_output, stream) + _build_log_body(ctx, raw)))
         build_entries.append({"src": src, "dest": dest, "label": label, "name": name})
 
 def _new_upload_group():
@@ -934,6 +976,7 @@ def publish_group_artifacts(group, archive_kind, archive_name, file_kind, append
 # Exercise the real upload/publish path with a fake provider, without CI or S3.
 testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
+testonly_add_test_entry = _add_test_entry
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):
     """Optional per-task debug summary, when an exporter takes it
@@ -971,7 +1014,7 @@ def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_pa
 _LogChannel = record(
     # (ctx, event) -> None: append this stream's entries for a BES event.
     collect = field(typing.Callable),
-    # (ctx) -> None: reap any scratch this stream staged. No-op for most.
+    # (ctx) -> None: reap any scratch this stream staged, as the task ends.
     cleanup = field(typing.Callable),
     # Shared entry list [{src, dest, label, name}] the collect closure fills.
     entries = field(list),
@@ -1074,6 +1117,9 @@ def _artifact_upload_impl(ctx: FeatureContext):
     # uuid-namespaced so concurrent same-task runs don't share a tree.
     build_log_scratch = tmpdir + "/" + uuid + ".build-logs"
 
+    # And for the redacted copies of test logs that hold a secret.
+    testlog_scratch = tmpdir + "/" + uuid + ".test-logs"
+
     # Where the profile lands, settled once the rc is resolved.
     profile = {"path": profile_path}
 
@@ -1112,8 +1158,8 @@ def _artifact_upload_impl(ctx: FeatureContext):
         test_entries = []
         testlog_state = new_testlog_state()
         channels.append(_LogChannel(
-            collect = lambda ctx, event: _collect_test_files(ctx, event, upload_test_logs, test_entries, skipped_files, testlog_state),
-            cleanup = lambda ctx: None,
+            collect = lambda ctx, event: _collect_test_files(ctx, event, upload_test_logs, testlog_scratch, test_entries, skipped_files, testlog_state),
+            cleanup = lambda ctx: ctx.std.fs.remove_dir_all(testlog_scratch) if ctx.std.fs.exists(testlog_scratch) else None,
             entries = test_entries,
             group = _new_upload_group(),
             basename = "testlogs",
@@ -1140,7 +1186,16 @@ def _artifact_upload_impl(ctx: FeatureContext):
             file_kind = "build_log_file",
         ))
 
+    # Channel scratch is reaped as the task ends, whether or not a build
+    # ends first: each build's end re-archives every entry the task
+    # collected, its earlier builds' staged files too.
+    scratch_reaped = [False]
+
     def _on_build_event(ctx, event):
+        if not scratch_reaped[0]:
+            scratch_reaped[0] = True
+            for channel in channels:
+                ctx.defer(channel.cleanup, ctx)
         for channel in channels:
             channel.collect(ctx, event)
             _flush(ctx, channel, final = False)
@@ -1179,11 +1234,6 @@ def _artifact_upload_impl(ctx: FeatureContext):
 
         _trace_summary(ctx, items, channels, skipped_files, profile["path"], execlog_path, bep_path, not is_local)
 
-        # Reap channel scratch unconditionally — even when check() skipped the
-        # upload, build events may have already staged log files.
-        for channel in channels:
-            channel.cleanup(ctx)
-
     bazel_trait.build_event.append(_on_build_event)
     bazel_trait.build_end.append(_on_build_end)
 
@@ -1198,10 +1248,12 @@ ArtifactUpload = feature(
         # Risk, highest to lowest:
         #   upload_exec_log  — action env vars + command lines; no on-disk
         #                      redaction yet. Highest risk.
-        #   upload_test_logs — test stdout/stderr/XML may echo secrets.
+        #   upload_test_logs — test stdout/stderr/XML may echo secrets;
+        #                      redacted of the run's own (its secret flags'
+        #                      and typed variables' values), not of others.
         #   upload_build_logs — build actions' stdout/stderr; a compiler
         #                       or codegen command can echo secrets from env or
-        #                       argv, same as a test.
+        #                       argv, same as a test, and is redacted alike.
         #   upload_bep       — redacted at the stream source
         #                      (stream/redaction.rs); low but nonzero.
         #   upload_profile   — labels/paths/timings; no env/command lines,
@@ -1212,7 +1264,9 @@ ArtifactUpload = feature(
             description = "Which test logs to upload as artifacts. " +
                           "'none' (default) uploads nothing. 'failed' uploads " +
                           "only non-passing tests. 'executed' uploads every test " +
-                          "that ran in this build (skips results from a local or remote cache). 'all' uploads everything.",
+                          "that ran in this build (skips results from a local or remote cache). 'all' uploads everything. " +
+                          "A test.log or test.xml is uploaded redacted of the run's secrets; " +
+                          "the undeclared outputs (outputs.zip) and coverage go as the test wrote them.",
         ),
         "upload_build_logs": args.string(
             default = "none",
@@ -1225,7 +1279,8 @@ ArtifactUpload = feature(
                           "build action Bazel reports unsuccessful. 'all' uploads every " +
                           "action's that wrote any, adding --build_event_publish_all_actions " +
                           "so Bazel reports them to this task; BES backends the CLI streams to " +
-                          "and BEP files it writes get them only if your own flags or rc ask.",
+                          "and BEP files it writes get them only if your own flags or rc ask. " +
+                          "Each is uploaded redacted of the run's secrets.",
         ),
         "upload_profile": args.boolean(
             default = False,

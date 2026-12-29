@@ -46,11 +46,11 @@
 //! No part of a secret survives a cut: a CLI line cut to fit a message is
 //! redacted whole before the cut, the feed's lines are drained with the
 //! task's secrets, so one the feed cut ends short of a secret it split
-//! ([`Feed::drain_with`]), and `redact()` lets `feature/bridge.axl` redact
-//! a line before it cuts one. At the process's end [`finish`] sends what is
-//! left of the feed (`{"t": "cli", "lines": ..., "times": ...}`, split to
-//! stay under [`MAX_MESSAGE_BYTES`] each) and then `{"t": "exit", "code": N,
-//! "cancelled": B, "closing_line_printed": C}`.
+//! ([`Feed::drain_with`]), and `feature/bridge.axl` redacts a line
+//! (`ctx.std.io.redact`) before it cuts one. At the process's end
+//! [`finish`] sends what is left of the feed (`{"t": "cli", "lines": ...,
+//! "times": ...}`, split to stay under [`MAX_MESSAGE_BYTES`] each) and then
+//! `{"t": "exit", "code": N, "cancelled": B, "closing_line_printed": C}`.
 //!
 //! Writes are lines under one process-wide lock, the bridge's write end
 //! non-blocking, a full pipe waited on in short polls: a slow parent
@@ -1882,22 +1882,6 @@ fn bridge_methods(registry: &mut MethodsBuilder) {
             }
         }
         Ok(heap.alloc(serde_json::Value::Array(lines)))
-    }
-
-    /// `text` redacted of the run's secret values, as its output files and
-    /// `ui.jsonl` redact them (`<REDACTED>`, a secret a colour change
-    /// splits found too, a `<REDACTED>` already there left whole): for a
-    /// line about to be cut, as a cut could split one where `ui.jsonl`'s
-    /// redaction would no longer find it. The secrets are the runtime's one
-    /// set ([`crate::out::secrets`]): its typed variables' values from the
-    /// CLI's start, its secret flags' once its flags are read, whether or
-    /// not the run keeps a history entry.
-    fn redact<'v>(
-        this: Value<'v>,
-        #[starlark(require = pos)] text: &str,
-    ) -> anyhow::Result<String> {
-        this.downcast_ref_err::<Bridge>().into_anyhow_result()?;
-        Ok(crate::out::redact_shown(text, &crate::out::secrets()).into_owned())
     }
 
     /// How many of the CLI's lines were let go since the last call, unsent:
