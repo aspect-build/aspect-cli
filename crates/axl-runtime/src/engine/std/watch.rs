@@ -229,8 +229,8 @@ pub(crate) fn watch_methods(registry: &mut MethodsBuilder) {
     /// Stop the watch and release what it holds: the OS watches and their
     /// thread, or watchman's `--persistent` client. Returns at once; the
     /// stop finishes on a thread of its own, as stopping can take seconds.
-    /// A closed watch pops None, drains nothing and has nothing pending; closing it
-    /// again does nothing.
+    /// A closed watch pops None, drains nothing and has nothing pending;
+    /// closing it again does nothing.
     fn close<'v>(this: values::Value<'v>) -> anyhow::Result<NoneType> {
         let watch = this.downcast_ref_err::<Watch>().into_anyhow_result()?;
         if !watch.closed.replace(true) {
