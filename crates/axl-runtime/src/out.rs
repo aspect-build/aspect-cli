@@ -588,19 +588,20 @@ impl Early {
 /// no terminal. An unended line past [`MAX_PENDING`] is written in parts, a
 /// carriage return in one overwriting only that part, and a secret a colour
 /// change splits right at the cut between parts can be written unredacted.
-/// `secrets` (the run's secret values: its secret flags' and its typed
-/// variables', those
-/// [`task_record::scrubs`](crate::engine::task_record::scrubs)) are
-/// redacted, and noted as the run's ([`add_secrets`]), so all it shows is
-/// redacted of them too; each file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
+/// `secrets` (its record's: its secret flags' and its typed variables')
+/// are noted as the run's ([`add_secrets`]), so all it shows is redacted
+/// of them too, and the files are redacted of every secret the run has, one
+/// it notes later from then on (those
+/// [`task_record::scrubs`](crate::engine::task_record::scrubs)); each
+/// file stops at [`MAX_OUTPUT_LOG`]. [`OUTPUT_LOG`] is
 /// plain text, every escape and control character (C1 included) but tab
 /// and newline dropped. [`OUTPUT_ANSI`] is the same text with its colour
 /// (SGR, `ESC [ ... m`). A secret is found in the plain text, so one split
 /// by a colour change is redacted too, `<REDACTED>` in the colour of its
 /// first character.
 pub fn keep_output(dir: &std::path::Path, secrets: Vec<String>) -> std::io::Result<u64> {
-    add_secrets(secrets.iter().cloned());
-    let log = OutputLog::open(dir, secrets)?;
+    add_secrets(secrets);
+    let log = OutputLog::open(dir, self::secrets())?;
     let generation = log.generation;
     if let Ok(mut copies) = OUTPUT.lock() {
         copies.keep(log);
@@ -753,15 +754,30 @@ static SECRETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// Note values the run must show nowhere, each once and only those
 /// [`crate::engine::task_record::scrubs`] scrubs (a shorter one would
 /// match too much that is not it): its typed variables' (as soon as the
-/// CLI starts), its secret flags' (once its flags are read) and its
-/// record's ([`keep_output`]). What everything the run shows is redacted
-/// of ([`secrets`]), whether or not it keeps a history entry.
+/// CLI starts), its secret flags' (once its flags are read), its record's
+/// ([`keep_output`]) and what each Bazel build's flags and rc files hide
+/// (as the build starts, and as its stream tells them). What everything
+/// the run shows from then on is redacted of ([`secrets`]), whether or not
+/// it keeps a history entry: its output files too, which have already
+/// written what came before.
 pub fn add_secrets(values: impl IntoIterator<Item = String>) {
-    let mut kept = SECRETS.lock().unwrap_or_else(|p| p.into_inner());
-    for v in values {
-        if crate::engine::task_record::scrubs(&v) && !kept.contains(&v) {
-            kept.push(v);
+    let mut added = vec![];
+    {
+        let mut kept = SECRETS.lock().unwrap_or_else(|p| p.into_inner());
+        for v in values {
+            if crate::engine::task_record::scrubs(&v) && !kept.contains(&v) {
+                kept.push(v.clone());
+                added.push(v);
+            }
         }
+    }
+    if added.is_empty() {
+        return;
+    }
+    if let Ok(mut copies) = OUTPUT.lock()
+        && let Some(log) = copies.log.as_mut()
+    {
+        log.note_secrets(added);
     }
 }
 
@@ -1440,6 +1456,17 @@ pub fn flush_output(generation: u64) {
 }
 
 impl OutputLog {
+    /// Redact `secrets` too ([`add_secrets`] has checked each), from what
+    /// is still to be written on: the part of a line held back included,
+    /// what is written already not.
+    fn note_secrets(&mut self, secrets: Vec<String>) {
+        for v in secrets {
+            if !self.secrets.contains(&v) {
+                self.secrets.push(v);
+            }
+        }
+    }
+
     fn open(dir: &std::path::Path, secrets: Vec<String>) -> std::io::Result<OutputLog> {
         Ok(OutputLog {
             generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -3295,6 +3322,23 @@ mod tests {
 #[cfg(test)]
 mod output_log_tests {
     use super::{Copies, Early, MAX_PENDING, OUTPUT_ANSI, OUTPUT_LOG, OutputLog, redact_shown};
+
+    /// A secret noted after the log opened is redacted from what it has
+    /// still to write, a line it holds back included.
+    #[test]
+    fn an_output_log_redacts_a_secret_noted_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = OutputLog::open(dir.path(), vec![]).unwrap();
+        log.push(b"before k3yNotedLater9\nheld k3yNoted");
+        log.note_secrets(vec!["k3yNotedLater9".to_string()]);
+        log.push(b"Later9\nafter k3yNotedLater9\n");
+        log.flush();
+        let plain = std::fs::read_to_string(dir.path().join(OUTPUT_LOG)).unwrap();
+        assert_eq!(
+            plain, "before k3yNotedLater9\nheld <REDACTED>\nafter <REDACTED>\n",
+            "what was written before stays as it was"
+        );
+    }
 
     #[test]
     fn a_log_redactor_finds_a_secret_split_across_pushes() {

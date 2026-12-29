@@ -1383,6 +1383,83 @@ fn a_refused_command_line_says_so() {
     assert!(line.ends_with(" · Command line error"), "{line:?}");
 }
 
+/// What a build's flags and rc files hide (a header's value) is the run's
+/// secret once the build starts: what the task redacts after it
+/// (`ctx.std.io.redact`, as its uploads and failure snippets are) and its
+/// `output.log` hide it: from its flags as it starts, and from the command
+/// line its event stream reports (`BASIL_COMMAND_LINE`), each alone.
+#[test]
+fn a_builds_hidden_flag_values_are_the_runs_secrets() {
+    for reported in [false, true] {
+        a_builds_hidden_flag_values_are_secrets(reported);
+    }
+}
+
+fn a_builds_hidden_flag_values_are_secrets(reported: bool) {
+    let ws = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+SEEN = "f flagHdr1234567 r rcHdr7654321"
+
+def _after(ctx, code):
+    print("AFTER=%s" % ctx.std.io.redact(SEEN))
+    print("raw %s" % SEEN)
+
+def config(ctx: ConfigContext):
+    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--scenario=success")
+    t.extra_flags.append("--remote_header=x-api-key=flagHdr1234567")
+    t.build_end.append(_after)
+"#
+        .to_string()
+    });
+    let root = ws.path();
+    std::fs::write(
+        root.join(".bazelrc"),
+        "build --remote_header=x-api-key=rcHdr7654321\n",
+    )
+    .unwrap();
+    let mut build = aspect(root, "build");
+    build
+        .arg("//x")
+        .env("BASIL_OUTPUT_BASE", root.join("base"))
+        .env("TMPDIR", root);
+    if reported {
+        build.env("BASIL_COMMAND_LINE", "1");
+    }
+    let out = build.output().expect("aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("AFTER=f <REDACTED> r <REDACTED>\n"),
+        "both ({reported}): {stderr}"
+    );
+    let logs: Vec<_> = walk(&root.join("history"))
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == "output.log"))
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let log = std::fs::read_to_string(&logs[0]).unwrap();
+    assert!(
+        log.contains("raw f <REDACTED> r <REDACTED>\n"),
+        "output.log ({reported}): {log}"
+    );
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// What a build exports to telemetry (spans, span events and log records,
 /// through the console exporters) holds none of the secrets an rc file
 /// gives Bazel: the build's span, the `bazel.flags` event and the spawn's

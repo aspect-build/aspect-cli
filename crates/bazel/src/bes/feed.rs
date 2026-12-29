@@ -21,6 +21,7 @@ use super::sink::downstream::Trim;
 use crate::fanout::{Broadcaster, Subscriber, SubscriberFilter};
 use crate::stream::Gate;
 use crate::stream::file::Reservation;
+use axl_proto::build_event_stream::build_event::Payload;
 
 /// Set once, when the feed has flushed the raw file a file sink mirrors the
 /// stream to, so whoever waits on that sink learns whether the copy is whole.
@@ -310,6 +311,8 @@ pub struct BuildEventStream {
     end: Arc<OnceLock<End>>,
     /// The size [`cap_event`] holds each event to.
     event_limit: usize,
+    /// Told what Bazel's command line hides ([`hidden_values`](Self::hidden_values)).
+    on_hidden: Option<fn(Vec<String>)>,
 }
 
 impl BuildEventStream {
@@ -330,7 +333,19 @@ impl BuildEventStream {
             broadcaster: Some(Broadcaster::new()),
             end: Arc::new(OnceLock::new()),
             event_limit: super::cap::MAX_EVENT_BYTES,
+            on_hidden: None,
         }
+    }
+
+    /// Tell `note` the secret values Bazel's own command line holds (the
+    /// `unstructured_command_line` event's, which has its rc files' entries
+    /// too), as a shown command line hides them
+    /// ([`values_to_scrub`](super::redact::values_to_scrub)), before
+    /// redaction takes them out and before any consumer sees that event or a
+    /// later one. Not told when there are none.
+    pub fn hidden_values(mut self, note: fn(Vec<String>)) -> Self {
+        self.on_hidden = Some(note);
+        self
     }
 
     /// Hold events to what fits in a message of `max_message_bytes`, the
@@ -372,6 +387,7 @@ impl BuildEventStream {
             .expect("a stream is started before it is joined");
         let thread_end = self.end.clone();
         let event_limit = self.event_limit;
+        let on_hidden = self.on_hidden;
         let file = file.follow(gate);
         self.handle = Some(thread::spawn(move || {
             let broadcaster = thread_broadcaster;
@@ -398,6 +414,14 @@ impl BuildEventStream {
                 let payload = frame.payload_bytes();
                 let ends_build = frame.ends_build();
                 let mut event = frame.event;
+                if let Some(note) = on_hidden
+                    && let Some(Payload::UnstructuredCommandLine(cl)) = event.payload.as_ref()
+                {
+                    let hidden = super::redact::values_to_scrub(cl.args.iter().map(String::as_str));
+                    if !hidden.is_empty() {
+                        note(hidden);
+                    }
+                }
                 let redacted = redact_event(&mut event);
                 let mut changed = redacted;
                 let len = if changed {
@@ -501,7 +525,6 @@ mod tests {
     use crate::stream::pid_pair::PidPair;
     use crate::stream::testing::test_windows;
     use axl_proto::build_event_stream::BuildEvent;
-    use axl_proto::build_event_stream::build_event::Payload;
     use std::fs::OpenOptions;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -1309,6 +1332,46 @@ mod tests {
         assert!(err.contains("cannot open"), "{err}");
         assert!(!bad_path.exists());
         assert_eq!(written, encoded_all(&attempt2()));
+    }
+
+    /// What Bazel's command line hides, an rc file's entry's too, is told
+    /// before any subscriber sees that event, which then comes redacted.
+    #[test]
+    fn the_command_lines_hidden_values_are_told_before_it_is_sent() {
+        use axl_proto::build_event_stream::UnstructuredCommandLine;
+        static TOLD: Mutex<Vec<String>> = Mutex::new(vec![]);
+        let command_line = BuildEvent {
+            payload: Some(Payload::UnstructuredCommandLine(UnstructuredCommandLine {
+                args: [
+                    "bazel",
+                    "test",
+                    "--default_override=0:build=--remote_header=x-api-key=k3yFromRcFile99",
+                    "--remote_header=x-api-key=k3yFromFlag1234",
+                    "//...",
+                ]
+                .map(String::from)
+                .to_vec(),
+            })),
+            ..Default::default()
+        };
+        let client = sleeper();
+        let rig = Rig::of(
+            BuildEventStream::new().hidden_values(|v| TOLD.lock().unwrap().extend(v)),
+            client.id(),
+            client.id(),
+            vec![],
+        );
+        rig.attempt(&[started(), command_line, build_finished(0, true)]);
+        let got = rig.recv(2);
+        let told = TOLD.lock().unwrap().clone();
+        let (joined, _, _) = rig.finish();
+        stop(client);
+        assert_eq!(joined, Ok(()));
+        assert_eq!(told, ["k3yFromRcFile99", "k3yFromFlag1234"]);
+        let Some(Payload::UnstructuredCommandLine(cl)) = &got[1].payload else {
+            panic!("the command line: {:?}", got[1]);
+        };
+        assert!(!cl.args.join(" ").contains("k3yFrom"), "{:?}", cl.args);
     }
 
     /// An event redaction changes reaches the sink re-encoded, and after a

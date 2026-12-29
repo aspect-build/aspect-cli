@@ -1339,7 +1339,10 @@ impl Unstarted {
                 // BES sinks never fail the build; their warnings are how the
                 // user learns of a lost copy or upload.
                 bazel::bes::sink::set_warn(crate::diag::warn);
-                let stream = BuildEventStream::new();
+                // What Bazel's command line hides, its rc files' entries'
+                // too, is the run's secrets from then on.
+                let stream =
+                    BuildEventStream::new().hidden_values(|values| crate::out::add_secrets(values));
                 let stream = match max_message_bytes {
                     Some(n) => stream.max_message_bytes(n),
                     None => stream,
@@ -1744,6 +1747,11 @@ impl Build {
         let flag_values_to_scrub = bazel::bes::redact::values_to_scrub(
             startup_flags.iter().chain(&flags).map(String::as_str),
         );
+        // The run's from now on, so all it shows after (its output files,
+        // the logs it uploads, a failure's snippet) is redacted of them too;
+        // those its rc files give Bazel join them as the stream tells them
+        // (`hidden_values`, below).
+        crate::out::add_secrets(flag_values_to_scrub.iter().cloned());
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
