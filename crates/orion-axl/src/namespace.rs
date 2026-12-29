@@ -122,7 +122,11 @@ fn generate_members(builder: &mut GlobalsBuilder) {
     /// by default it also answers when it names `orion` or the import's own
     /// language, as aspect-gazelle's orion host matched them; and another
     /// language's `ctx.find` reads the rules it indexes only when it names
-    /// it as `provider`, where by default every lookup reads them.
+    /// it as `provider`, where by default every lookup reads them; and a rule
+    /// it generates over an existing rule of its name and of a kind no
+    /// language without the flag declares is dropped by the merge, where by
+    /// default it fails the run with `<lang>/name-clash`, as aspect-gazelle's
+    /// host refused it.
     /// `index_with_generate_rules` indexes each package the run indexes but
     /// does not update by calling `generate_rules` there and keeping only
     /// what it provides; it needs `generate_rules`.

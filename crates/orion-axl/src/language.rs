@@ -83,7 +83,9 @@ pub struct LanguageData {
     /// and `resolve_regexp` directives match by its name alone, and only
     /// its own lookups, or one naming it as the provider, read the rules it
     /// indexes. Otherwise it resolves as aspect-gazelle's orion host
-    /// resolved for its extensions.
+    /// resolved for its extensions, and a rule it generates over an existing
+    /// rule of its name and of a kind no such language declares fails the
+    /// run (`<lang>/name-clash`).
     pub gazelle_resolution: bool,
     /// Whether a package the run indexes but does not update is indexed by
     /// calling the language's `generate_rules` there and keeping what it
