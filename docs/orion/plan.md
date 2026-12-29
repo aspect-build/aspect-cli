@@ -2711,7 +2711,8 @@ the reference's messages by cause (see Gates).
 | `core/emit` | a file cannot be written |
 | `core/diff` | diff mode found a BUILD file to change |
 | `core/driver` | the driver failed |
-| `core/unmergeable-expression`, `core/duplicate-label` | diagnostics only, never failures: an attribute value the merge leaves as it is, a second rule of a label the index holds |
+| `core/unmergeable-expression` | an existing attribute value the merge cannot merge, which it leaves as it is: an error, which fails the run under `strict`; under `aspect_gazelle` a diagnostic only, never a failure (see Unmergeable values) |
+| `core/duplicate-label` | a second rule of a label the index holds: a diagnostic only, never a failure |
 | `<lang>/callback-error` | a callback failed without a code |
 | `<lang>/report-error` | a callback reported an error without a code |
 | `<lang>/name-clash` | a generated rule's name is an existing rule's of a kind no language declared without `gazelle_resolution` declares (see `ctx.targets.add`) |
