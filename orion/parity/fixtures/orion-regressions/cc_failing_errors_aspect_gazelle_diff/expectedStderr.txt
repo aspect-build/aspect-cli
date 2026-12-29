@@ -1,0 +1,2 @@
+aspect-gazelle: Found 1 error(s):
+aspect-gazelle:   //a: could not find a library providing header - '#include "missing_a.h"' at a/a.cc:1

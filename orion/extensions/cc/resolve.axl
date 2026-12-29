@@ -33,7 +33,7 @@ def _clean(p: typing.Any) -> str:
     return paths.clean(p) if type(p) == "string" and p != "" else ""
 
 def _expand_glob(ctx: generate.RuleContext, expr: typing.Any) -> list[str]:
-    """`expandGlob`: the files of the package and its subdirectories a `glob()` matches, sorted; a subdirectory with a BUILD file is another package."""
+    """`expandGlob`: the files of the package and its subdirectories a `glob()` matches, sorted; a subdirectory with a BUILD file among its files is another package, so one whose BUILD file an `exclude` or a `.gitignore` leaves out of them is not, as gazelle_cc reads it."""
     g = expr.glob
     if g == None or not g.patterns:
         return []
