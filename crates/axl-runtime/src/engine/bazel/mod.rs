@@ -434,6 +434,18 @@ fn read_startup_flags<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>
         .unwrap_or_default())
 }
 
+/// [`read_startup_flags`] for a command that runs with them alone
+/// (`health_check`, `shutdown`, ...): with no active rc, Bazel reads its
+/// own, so what that hides is noted first ([`build::note_command_secrets`];
+/// an active rc's was noted as `use_rc` set it).
+fn read_startup_flags_noted<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
+    let startup_flags = read_startup_flags(this)?;
+    if read_active_rc(this).is_none() {
+        build::note_command_secrets(&startup_flags, &[], true, None);
+    }
+    Ok(startup_flags)
+}
+
 /// Gate everything that reaches a Bazel server on the passthrough claim
 /// contract: a flag the task collected and never claimed would be silently
 /// absent from the command line we are about to run, so refuse here rather than
@@ -685,27 +697,24 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// Set the `Bazelrc` that subsequent `build` / `test` / `query` on this
     /// context run under (read back with `active_rc`). Callable repeatedly to
     /// swap rcs between phases. A per-call `rc=` on an invocation overrides it;
-    /// with neither, Bazel runs vanilla (reads its own `.bazelrc`).
+    /// with neither, Bazel runs vanilla (reads its own `.bazelrc`). What its
+    /// startup flags hide is the run's secret from when it is set
+    /// ([`build::note_command_secrets`]), for the commands that run with
+    /// them alone (`health_check`, `shutdown`).
     fn use_rc<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] rc: values::Value<'v>,
     ) -> anyhow::Result<NoneType> {
-        if rc.downcast_ref::<bazel::rc::Bazelrc>().is_none() {
+        let Some(parsed) = rc.downcast_ref::<bazel::rc::Bazelrc>() else {
             return Err(anyhow::anyhow!(
                 "use_rc expects a Bazelrc (from parse_rc / new_rc), got {}",
                 rc.get_type()
             ));
-        }
+        };
         let bazel = this
             .downcast_ref::<Bazel>()
             .ok_or_else(|| anyhow::anyhow!("use_rc: ctx.bazel is frozen"))?;
-        // The commands that run with its startup flags alone (a health check,
-        // `shutdown`) note nothing of their own.
-        if let Some(rc) = rc.downcast_ref::<bazel::rc::Bazelrc>() {
-            crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
-                rc.invocation_startup_flags().iter().map(String::as_str),
-            ));
-        }
+        build::note_command_secrets(&parsed.invocation_startup_flags(), &[], false, None);
         bazel.active_rc.replace(Some(rc));
         Ok(NoneType)
     }
@@ -1458,7 +1467,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<i32> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags(this)?;
+        let startup_flags = read_startup_flags_noted(this)?;
 
         let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
@@ -1550,7 +1559,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<wrappers::HealthCheckResult> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags(this)?;
+        let startup_flags = read_startup_flags_noted(this)?;
         let signals = Env::from_eval(eval)?.signals.clone();
         let Some(log) = log.into_option() else {
             return Ok(wrappers::health_check(
@@ -1626,7 +1635,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
     ) -> anyhow::Result<wrappers::SandboxRecoveryResult> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags(this)?;
+        let startup_flags = read_startup_flags_noted(this)?;
         let Some(output_base) = bazel::server::sandbox::output_base_from_flags(&startup_flags)
         else {
             return Ok(wrappers::SandboxRecoveryResult::skipped());
@@ -1801,7 +1810,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<cancel::Cancellation> {
         require_claimed_flags(this)?;
-        let all_flags = read_startup_flags(this)?;
+        let all_flags = read_startup_flags_noted(this)?;
         let force_kill_after_ms = force_kill_after_ms.max(0) as u64;
         let signals = Env::from_eval(eval)?.signals.clone();
 

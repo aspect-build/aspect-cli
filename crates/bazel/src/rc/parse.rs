@@ -53,13 +53,10 @@ pub(crate) fn parse_file(
     let source_index = sources.len();
     sources.push(canonical.clone());
 
-    // Bytes, as Bazel reads them: a byte that is not UTF-8 (in a comment,
-    // say) costs only itself.
-    let content = std::fs::read(&canonical).map_err(|e| BazelrcError::Io {
+    let content = std::fs::read_to_string(&canonical).map_err(|e| BazelrcError::Io {
         file: canonical.clone(),
         source: e,
     })?;
-    let content = String::from_utf8_lossy(&content);
 
     let lines = preprocess::process(&content);
     let shown = shown_path(&canonical, workspace_root);

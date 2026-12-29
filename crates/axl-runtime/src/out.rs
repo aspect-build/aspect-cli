@@ -754,7 +754,7 @@ static SECRETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// How many times [`add_secrets`] added to [`SECRETS`], changed under its
 /// lock: a [`LogRedactor`] that follows the run's secrets reloads them when
 /// it moves.
-static SECRETS_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SECRETS_CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Note values the run must show nowhere, each once and only those
 /// [`crate::engine::task_record::scrubs`] scrubs (a shorter one would
@@ -777,7 +777,7 @@ pub fn add_secrets(values: impl IntoIterator<Item = String>) {
             }
         }
         if !added.is_empty() {
-            SECRETS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            SECRETS_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
     if added.is_empty() {
@@ -798,12 +798,12 @@ pub fn secrets() -> Vec<String> {
     SECRETS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-/// [`secrets`] and the [`SECRETS_GENERATION`] count they are as of.
+/// [`secrets`] and the [`SECRETS_CHANGES`] count they are as of.
 fn secrets_as_of() -> (Vec<String>, usize) {
     let kept = SECRETS.lock().unwrap_or_else(|p| p.into_inner());
     (
         kept.clone(),
-        SECRETS_GENERATION.load(std::sync::atomic::Ordering::Acquire),
+        SECRETS_CHANGES.load(std::sync::atomic::Ordering::Acquire),
     )
 }
 
@@ -835,7 +835,7 @@ pub struct LogRedactor {
     stream: Stream,
     secrets: Vec<String>,
     /// For one that follows the run's secrets ([`Default`]), the
-    /// [`SECRETS_GENERATION`] count `secrets` are as of.
+    /// [`SECRETS_CHANGES`] count `secrets` are as of.
     as_of: Option<usize>,
     xml: bool,
     redacted: bool,
@@ -884,7 +884,7 @@ impl LogRedactor {
     /// What of `bytes`, after what is held, can be written now.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
         if let Some(as_of) = self.as_of
-            && SECRETS_GENERATION.load(std::sync::atomic::Ordering::Acquire) != as_of
+            && SECRETS_CHANGES.load(std::sync::atomic::Ordering::Acquire) != as_of
         {
             let (secrets, as_of) = secrets_as_of();
             (self.secrets, self.as_of) = (secrets, Some(as_of));

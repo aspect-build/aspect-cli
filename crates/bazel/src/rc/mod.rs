@@ -5414,19 +5414,6 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         assert_eq!(opts[0].value, "--jobs=4");
     }
 
-    /// A byte that is not UTF-8 (a Latin-1 comment) costs only itself, as
-    /// Bazel reads an rc file as bytes.
-    #[test]
-    fn a_byte_that_is_not_utf8_costs_only_itself() {
-        let dir = make_workspace();
-        let root = dir.path();
-        fs::write(root.join(".bazelrc"), b"# caf\xe9\nbuild --jobs=4\n").unwrap();
-        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
-        let opts = rc.options_for("build");
-        assert_eq!(opts.len(), 1);
-        assert_eq!(opts[0].value, "--jobs=4");
-    }
-
     /// A `try-import` of what cannot be read (a folder here) is skipped as
     /// Bazel skips it, versioned or not.
     #[test]

@@ -1388,9 +1388,10 @@ fn a_refused_command_line_says_so() {
 /// it (`ctx.std.io.redact`, as its uploads and failure snippets are) and its
 /// `output.log` hide it, though neither did before. Whether the CLI renders
 /// the rc (`aspect build`) or Bazel reads it itself (a task's own
-/// `ctx.bazel.build`, `test`, `query` or `info`, which basil does not, so
-/// only the CLI's reading of it can find the rc's value), that of the
-/// workspace the command runs in (`directory =`).
+/// `ctx.bazel.build`, `test`, `query`, `info` or `health_check`, which
+/// basil does not, so only the CLI's reading of it can find the rc's
+/// value), that of the workspace the command runs in (`directory =`); and
+/// an rc set with `use_rc`, its startup flags from then on.
 #[test]
 fn a_bazel_commands_hidden_values_are_the_runs_secrets() {
     let own = |call: &str| {
@@ -1447,6 +1448,18 @@ def config(ctx: ConfigContext):
             "own",
             own("ctx.bazel.info(keys = [\"output_base\"])"),
             "f flagHdr1234567 r <REDACTED> s subHdr9876543",
+        ),
+        (
+            "own",
+            own("ctx.bazel.health_check()"),
+            "f flagHdr1234567 r <REDACTED> s subHdr9876543",
+        ),
+        (
+            "own",
+            own(
+                "ctx.bazel.use_rc(ctx.bazel.new_rc(startup_flags = [\"--host_jvm_args=-Dapi_token=flagHdr1234567\"]))",
+            ),
+            "f <REDACTED> r rcHdr7654321 s subHdr9876543",
         ),
         (
             "own",

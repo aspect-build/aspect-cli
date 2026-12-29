@@ -121,7 +121,8 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
     /// replaced by `<REDACTED>`, one a colour change splits found too. The
     /// secrets are the values of the task's arguments declared `secret = True`,
     /// of the variables a command typed in the TUI expands, and, from when a
-    /// Bazel build, query or `info` starts, what its flags and rc files hide:
+    /// Bazel command starts (a build, test, run, query or `info`; the active
+    /// rc's startup flags from `use_rc`), what its flags and rc files hide:
     /// a secret header's, secret-named setting's or URL's secret query
     /// value (`?token=…`) that reads as a credential (one word of 8
     /// characters or more, as the history's README says), and a URL's

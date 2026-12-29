@@ -1879,8 +1879,8 @@ impl Build {
         // typed variable's value, a secret flag's, and what the flags and rc
         // files of each Bazel command it ran so far, this one's included,
         // hide that reads as a credential (a secret header's value, a URL's
-        // password, a secret-named setting's value), as the TUI shows it live and
-        // reopened from this copy; every other sink gets the stream as Bazel
+        // password, a secret-named setting's value), as the TUI shows it live
+        // and reopened from this copy; every other sink gets the stream as Bazel
         // sent it. Bazel's own file is a temp file the reader moves away at
         // each attempt and removes, since nothing reads it by path once the
         // stream is over.
