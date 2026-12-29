@@ -2020,8 +2020,8 @@ expression inside parentheses) and `.keep`
       resolves the rule. It is indexed by its `provides`, a symbol naming a `file`
       only while the merged rule holds the file (see
       [Index and resolve](#index-and-resolve)), or without them through the
-      `imports` hook of each language that declares its kind, as Gazelle indexes a
-      rule by its kind.
+      `imports` hook of the emitting language when it declares the kind, else of
+      the last language that declares it, as Gazelle indexes a rule by its kind.
     - Attribute values are bools, ints, strings, lists, string-keyed dicts,
       `generate.Expr` values, `generate.Import(...)` placeholders, `generate.Select(branches)`
       (a `select`; `+` concatenates it with lists and other selects, written as
