@@ -656,14 +656,23 @@ mod tests {
     }
 
     /// A recorded change leaves the subscription busy, settled or not, until
-    /// a `try_recv` takes it or a drain discards it.
+    /// a `try_recv` takes it or a drain discards it. The subscription has no
+    /// watcher and takes the FSEvents drain, which only clears `pending`, so
+    /// nothing but the recorded change reaches it.
     #[test]
     fn idle_until_a_change_is_recorded() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = PathBuf::from("/nonexistent-fswatch-root");
         let mut config = WatchConfig::new(root.clone());
         config.debounce = Duration::from_secs(60);
-        let mut sub = new_subscription(config).unwrap();
+        let mut sub = NotifySubscription {
+            watcher: None,
+            pending: Arc::default(),
+            error: Arc::default(),
+            new_dirs: Arc::default(),
+            config,
+            fsevents: true,
+            cutoff: None,
+        };
         let record = |sub: &NotifySubscription| {
             sub.pending
                 .lock()

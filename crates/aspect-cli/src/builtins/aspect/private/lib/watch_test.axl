@@ -60,6 +60,20 @@ def _test_take_pending_merges_queued_batches(_ctx):
     _eq("next batch", [e.path for e in watch.take_pending(ws).events], ["a"])
     _eq("none ready", watch.take_pending(ws), None)
 
+def _test_take_pending_keeps_the_last_change_per_path(_ctx):
+    removed = struct(path = "a", kind = "removed")
+    created = struct(path = "a", kind = "created")
+    b = struct(path = "b", kind = "modified")
+    gone = ExternalChange(path = "external/r/x", removed = True)
+    back = ExternalChange(path = "external/r/x")
+    merged = watch.take_pending(_session([
+        WatchChanges(events = [removed, b], external_changes = [gone]),
+        WatchChanges(events = [created], external_changes = [back]),
+        None,
+    ]))
+    _eq("one event per path, the latest, in first-seen order", merged.events, [created, b])
+    _eq("one external change per path, the latest", merged.external_changes, [back])
+
 def _cancelled_spawn():
     fail(BazelSpawnCancelled("bazel build did not start: the task was cancelled"))
 
@@ -263,8 +277,10 @@ def _fake_watches(fail_on = [], exists = None):
     `{directory: struct(serial, ignore, queue)}`, `serial` counting the
     watches started, and fails for each directory in `fail_on`, and with
     `exists`, as `fs.watch` does, for one that does not exist. A watch on a
-    directory in `broken` fails every pop. Every `drain()` is recorded in
-    `drained` and every `close()` in `closed`; a closed watch pops None."""
+    directory in `broken` fails every pop. Every `drain()` empties the
+    queue and is recorded in `drained`, and every `close()` in `closed`; a
+    watch is idle while its queue is empty, and a closed watch pops None and
+    is idle."""
     started = {}
     broken = {}
     drained = []
@@ -286,11 +302,15 @@ def _fake_watches(fail_on = [], exists = None):
                 fail("watch on %s failed" % directory)
             return queue.pop(0) if queue else None
 
+        def drain():
+            queue.clear()
+            drained.append(directory)
+
         def close():
             is_closed[0] = True
             closed.append(directory)
 
-        return struct(try_pop = try_pop, idle = lambda: not queue, drain = lambda: drained.append(directory), close = close)
+        return struct(try_pop = try_pop, idle = lambda: is_closed[0] or not queue, drain = drain, close = close)
 
     return started, watch_directory, broken, drained, closed
 
@@ -676,6 +696,7 @@ _UNIT_TESTS = [
     _test_batch_runs_once,
     _test_queued_batches_are_coalesced,
     _test_take_pending_merges_queued_batches,
+    _test_take_pending_keeps_the_last_change_per_path,
     _test_a_cycle_whose_spawn_was_cancelled_ends_quietly,
     _test_any_other_cycle_failure_raises,
     _test_bazel_symlink_ignores_follow_resolved_prefix,
