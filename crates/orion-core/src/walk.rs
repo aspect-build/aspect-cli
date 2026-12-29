@@ -45,7 +45,7 @@
 //! v2's walk visits `RelsToVisit`: each with the unvisited directories above
 //! it, configured from its parent and only indexed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -343,8 +343,13 @@ pub struct WalkConfig {
     /// to their parent's package.
     pub update_only: bool,
     ignore_filter: Arc<IgnoreFilter>,
-    /// `exclude` globs, relative to the repository root.
-    pub excludes: Vec<String>,
+    /// The `exclude` patterns without glob syntax, relative to the
+    /// repository root, which match only themselves: one lookup matches
+    /// them all, as in Gazelle. Shared with the parent's configuration
+    /// until a directive adds one.
+    literal_excludes: Arc<HashSet<String>>,
+    /// The other `exclude` patterns.
+    glob_excludes: Vec<String>,
     /// `ignore`: the directory is not updated.
     pub ignore: bool,
     /// `follow` globs.
@@ -368,16 +373,42 @@ impl WalkConfig {
         gitignore: bool,
         log: &mut Vec<String>,
     ) -> WalkConfig {
-        WalkConfig {
+        let mut wc = WalkConfig {
             update_only: false,
             ignore_filter: Arc::new(IgnoreFilter::load(root, log)),
-            excludes: excludes.to_vec(),
+            literal_excludes: Arc::default(),
+            glob_excludes: Vec::new(),
             ignore: false,
             follow: Vec::new(),
             valid_build_file_names: build_file_names.to_vec(),
             gitignore: gitignore.then(GitIgnore::default),
             gitignored: false,
+        };
+        wc.add_excludes(excludes.to_vec());
+        wc
+    }
+
+    /// Adds `exclude` patterns, as Gazelle's `addExcludes`: one without
+    /// glob syntax or an escape matches by equality, so it goes in the set.
+    fn add_excludes(&mut self, patterns: Vec<String>) {
+        let mut literals: Option<HashSet<String>> = None;
+        for p in patterns {
+            if p.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+                self.glob_excludes.push(p);
+            } else {
+                literals
+                    .get_or_insert_with(|| (*self.literal_excludes).clone())
+                    .insert(p);
+            }
         }
+        if let Some(literals) = literals {
+            self.literal_excludes = Arc::new(literals);
+        }
+    }
+
+    /// Whether an `exclude` pattern matches `p`.
+    fn is_excluded_by_pattern(&self, p: &str) -> bool {
+        self.literal_excludes.contains(p) || glob::matches_any(&self.glob_excludes, p)
     }
 
     /// Whether `.gitignore` patterns leave out `p`, an entry of this
@@ -393,7 +424,7 @@ impl WalkConfig {
     pub fn is_excluded_dir(&self, p: &str) -> bool {
         p.rsplit('/').next() == Some(".git")
             || self.ignore_filter.is_dir_ignored(p)
-            || glob::matches_any(&self.excludes, p)
+            || self.is_excluded_by_pattern(p)
     }
 
     /// Whether `.bazelignore` or `REPO.bazel` leave out directory `p`, which
@@ -405,7 +436,7 @@ impl WalkConfig {
 
     /// Whether the walk leaves out file `p`.
     pub fn is_excluded_file(&self, p: &str) -> bool {
-        self.ignore_filter.is_file_ignored(p) || glob::matches_any(&self.excludes, p)
+        self.ignore_filter.is_file_ignored(p) || self.is_excluded_by_pattern(p)
     }
 
     fn should_follow(&self, p: &str) -> bool {
@@ -425,6 +456,7 @@ impl WalkConfig {
         let mut wc = self.clone();
         wc.ignore = false;
         let Some(f) = f else { return Ok(wc) };
+        let mut excludes = Vec::new();
         for d in &f.directives {
             match d.key.as_str() {
                 "build_file_name" => {
@@ -448,7 +480,7 @@ impl WalkConfig {
                         )));
                         continue;
                     }
-                    wc.excludes.push(p);
+                    excludes.push(p);
                 }
                 "follow" => {
                     let p = join(rel, &d.value);
@@ -472,6 +504,7 @@ impl WalkConfig {
                 _ => {}
             }
         }
+        wc.add_excludes(excludes);
         Ok(wc)
     }
 }
@@ -1766,6 +1799,41 @@ mod tests {
                 ("", false)
             ])
         );
+    }
+
+    #[test]
+    fn exclude_patterns_match_literals_by_lookup_and_globs_by_matching() {
+        let dir = tree(&[("WORKSPACE", "")]);
+        let mut log = Vec::new();
+        let names = vec!["BUILD.bazel".to_owned()];
+        let excludes = ["lit/a.txt".to_owned(), "g/*.txt".to_owned()];
+        let root = WalkConfig::root(dir.path(), &excludes, &names, false, &mut log);
+        assert_eq!(root.literal_excludes.len(), 1);
+        assert_eq!(root.glob_excludes, vec!["g/*.txt"]);
+        let f = File::from_data(
+            Path::new("d/BUILD.bazel"),
+            "d",
+            b"# gazelle:exclude b.txt\n# gazelle:exclude c[x].txt\n".to_vec(),
+        )
+        .unwrap();
+        let child = root.child("d", Some(&f), &mut Vec::new()).unwrap();
+        for (p, excluded) in [
+            ("lit/a.txt", true),
+            ("g/b.txt", true),
+            ("d/b.txt", true),
+            ("d/cx.txt", true),
+            ("d/c.txt", false),
+            ("b.txt", false),
+        ] {
+            assert_eq!(child.is_excluded_file(p), excluded, "{p}");
+        }
+        assert!(!root.is_excluded_file("d/b.txt"));
+        assert_eq!(root.literal_excludes.len(), 1);
+        let unchanged = root.child("e", None, &mut Vec::new()).unwrap();
+        assert!(Arc::ptr_eq(
+            &unchanged.literal_excludes,
+            &root.literal_excludes
+        ));
     }
 
     #[test]
