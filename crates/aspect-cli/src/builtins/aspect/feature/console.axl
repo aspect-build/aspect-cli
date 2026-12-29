@@ -570,7 +570,7 @@ def _console_impl(ctx: FeatureContext):
             return
         err = task_ctx.std.io.stderr
         size = task_ctx.std.term.size() if err.is_tty else None
-        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), hooked_events = hooked_events):
+        for line in failures.failure_summary(state, failures.history_id(task_ctx), err.is_tty, build.output_log or "", task_ctx.std.io.linked, task_ctx.std.excerpt, size[0] if size else 100, build.exit_code, max_entries = console_settings.recap_max(task_ctx), log_named = build.output_log_kept, history_command = failures.history_command(task_ctx.std), hooked_events = hooked_events, linked_to = task_ctx.std.io.linked_to):
             err.write(line + "\n")
 
     def _last_build_failures(_task_ctx):

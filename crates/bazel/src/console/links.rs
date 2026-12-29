@@ -740,6 +740,22 @@ impl Linker {
         self.link_with(record, &[])
     }
 
+    /// `shown` linked to the file `path` names ([`Linker::link`]): the URL
+    /// of the one link `path` gets, when it starts `path` (an absolute
+    /// `path:line:col`, its path linked), in this linker's style, so a
+    /// shorter name of a file opens it as its whole path does; None where
+    /// `path` gets no such link, and for a relative `path`, which would
+    /// name whatever file it reaches from this linker's directories.
+    pub fn link_to(&mut self, shown: &[u8], path: &[u8]) -> Option<Vec<u8>> {
+        if !path.starts_with(b"/") {
+            return None;
+        }
+        match links_in(&self.link(path)).as_slice() {
+            [one] if one.at == 0 => Some(self.made(&one.url, shown, b"")),
+            _ => None,
+        }
+    }
+
     /// [`Linker::link`], with `known` links put back where they were: each
     /// at its byte offset among `record`'s text (its escapes not counted),
     /// whatever its text would otherwise link to, but a `file:` one,
@@ -1382,6 +1398,38 @@ mod tests {
             "\x1b]8;;edit://{}/{rel}\x1b\\{shown}\x1b]8;;\x1b\\",
             dir.display()
         )
+    }
+
+    #[test]
+    fn a_shorter_name_links_where_its_whole_path_does() {
+        let (dir, mut l) = linker();
+        let target = format!("{}/src/a.cc:3:4", dir.path().display());
+        let linked = l.link_to(b"external/r/src/a.cc:3:4", target.as_bytes());
+        assert_eq!(
+            linked.map(|b| String::from_utf8(b).unwrap()),
+            Some(format!(
+                "\x1b]8;;edit://{}/src/a.cc\x1b\\external/r/src/a.cc:3:4\x1b]8;;\x1b\\",
+                dir.path().display()
+            )),
+            "the whole text, to the whole path's URL"
+        );
+        let gone = format!("{}/src/gone.cc:3:4", dir.path().display());
+        assert_eq!(
+            l.link_to(b"src/gone.cc:3:4", gone.as_bytes()),
+            None,
+            "nothing to open"
+        );
+        assert_eq!(
+            l.link_to(b"external/r/src/a.cc:3:4", b"src/a.cc:3:4"),
+            None,
+            "a relative path, though it reaches a file from the linker's directory"
+        );
+        l.set_format(LinkFormat::None);
+        assert_eq!(
+            l.link_to(b"src/a.cc:3:4", target.as_bytes()),
+            None,
+            "files not linked"
+        );
     }
 
     #[test]

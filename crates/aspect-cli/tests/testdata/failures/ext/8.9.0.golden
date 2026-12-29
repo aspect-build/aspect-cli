@@ -1,6 +1,6 @@
 exit 1
 ── Failures (3) ──
-✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
+✗ @@ext+//q:x  loading · external/ext+/q/BUILD.bazel:1:8
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
   ○ blocked: //d:d
 
@@ -27,7 +27,7 @@ ERROR: Traceback (most recent call last):
   │ Error in fail: ext macro refuses y
 0 built, 3 failed, 3 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/8.9.0.console
 --- Failures tab
-✗ @@ext+//q:x  loading · ${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8
+✗ @@ext+//q:x  loading · external/ext+/q/BUILD.bazel:1:8
   │ @@ext+//q:x: no such attribute 'bogus' in 'genrule' rule
 ✗ @@ext+//s:z  loading · d/BUILD.bazel:3:8
   │ no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUIL…
@@ -39,7 +39,7 @@ ERROR: Traceback (most recent call last):
 ! Traceback (most recent call last):
 ! Traceback (most recent call last):
 --- Report
-target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/q/BUILD.bazel:1:8","message":"@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":["@@ext+//q:x"],"failure_code":""}
+target_failures: {"cause":"analysis","label":"@@ext+//q:x","patterns":[],"location":"external/ext+/q/BUILD.bazel:1:8","message":"@@ext+//q:x: no such attribute 'bogus' in 'genrule' rule","root_causes":["@@ext+//q:x"],"failure_code":""}
 target_failures: {"cause":"analysis","label":"@@ext+//s:z","patterns":[],"location":"d/BUILD.bazel:3:8","message":"no such target '@@ext+//s:z': target 'z' not declared in package 's' defined by ${OUTPUT_BASE}/external/ext+/s/BUILD.bazel","root_causes":[],"failure_code":""}
 target_failures: {"cause":"analysis","label":"@@ext+//r:y","patterns":[],"location":"d/BUILD.bazel:2:8","message":"no such target '@@ext+//r:y': target 'y' not declared in package 'r' defined by ${OUTPUT_BASE}/external/ext+/r/BUILD.bazel","root_causes":[],"failure_code":""}
 blocked_targets: {"label":"//d:d","blocked_by":["@@ext+//q:x"]}

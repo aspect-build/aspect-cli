@@ -3,10 +3,10 @@ exit 1
 ✗ //d:e
   │ missing input file '@@ext+//a:gone.txt'
 
-✗ @@ext+//a:s  ${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:5:4
+✗ @@ext+//a:s  external/ext+/a/BUILD.bazel:5:4
   │ missing input file '@@ext+//a:gone.txt'
 
-✗ @@ext+//a:m  ${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:3:8
+✗ @@ext+//a:m  external/ext+/a/BUILD.bazel:3:8
   │ missing input file '@@ext+//a:nope.txt'
 
 ✗ //d:d
@@ -15,15 +15,15 @@ exit 1
 --- Failures tab
 ✗ //d:e
   │ missing input file '@@ext+//a:gone.txt'
-✗ @@ext+//a:s  ${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:5:4
+✗ @@ext+//a:s  external/ext+/a/BUILD.bazel:5:4
   │ missing input file '@@ext+//a:gone.txt'
-✗ @@ext+//a:m  ${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:3:8
+✗ @@ext+//a:m  external/ext+/a/BUILD.bazel:3:8
   │ missing input file '@@ext+//a:nope.txt'
 ✗ //d:d
   │ missing input file '@@ext+//a:nope.txt'
 --- Report
 target_failures: {"cause":"missing_input","label":"//d:e","patterns":[],"location":"","message":"missing input file '@@ext+//a:gone.txt'","root_causes":["@@ext+//a:gone.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
-target_failures: {"cause":"missing_input","label":"@@ext+//a:s","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:5:4","message":"missing input file '@@ext+//a:gone.txt'","root_causes":["@@ext+//a:gone.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
-target_failures: {"cause":"missing_input","label":"@@ext+//a:m","patterns":[],"location":"${OUTPUT_BASE}/external/ext+/a/BUILD.bazel:3:8","message":"missing input file '@@ext+//a:nope.txt'","root_causes":["@@ext+//a:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"@@ext+//a:s","patterns":[],"location":"external/ext+/a/BUILD.bazel:5:4","message":"missing input file '@@ext+//a:gone.txt'","root_causes":["@@ext+//a:gone.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"@@ext+//a:m","patterns":[],"location":"external/ext+/a/BUILD.bazel:3:8","message":"missing input file '@@ext+//a:nope.txt'","root_causes":["@@ext+//a:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
 target_failures: {"cause":"missing_input","label":"//d:d","patterns":[],"location":"","message":"missing input file '@@ext+//a:nope.txt'","root_causes":["@@ext+//a:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
 bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '@@ext+//a:gone.txt'","last_lines":[]}

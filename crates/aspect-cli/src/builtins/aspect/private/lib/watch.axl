@@ -5,6 +5,7 @@ load("@aspect//bazel/invocation.axl", "BazelSpawnCancelled")
 load("@aspect//bazel/trait.axl", "BazelTrait")
 load("@std//time.axl", "sleep_iter")
 load("./bazel_ignores.axl", "bazel_ignores")
+load("./bazel_paths.axl", "output_base_of_exec_root")
 load("./environment.axl", "detect_ci", "warn")
 
 # Workspace entries never worth a rebuild: VCS internals and bazel's
@@ -404,8 +405,9 @@ def _repository_listing(update) -> struct:
     """`BazelTrait` hooks that have a session update its local repositories
     with `update(output_base)`, which lists them or plans the last listing
     again (`_local_repository_watch`): once the first build's
-    `workspace_config` event names the output base, then as every later
-    build starts, so edits during it are seen, and as every build ends.
+    `workspace_config` event names the output base (its exec root's,
+    `output_base_of_exec_root`), then as every later build starts, so
+    edits during it are seen, and as every build ends.
 
     Returns `struct(build_event, build_start, build_end, output_base)`;
     `output_base()` is None until it is known, and `build_event` is needed
@@ -414,12 +416,11 @@ def _repository_listing(update) -> struct:
 
     def build_event(_ctx, event):
         if event.kind == "workspace_config" and dirs["output_base"] == None:
-            exec_root = getattr(event.payload, "local_exec_root", "") or ""
-            if exec_root:
-                # `<output_base>/execroot/<workspace name>`. Links from
-                # earlier builds are there already.
-                dirs["output_base"] = exec_root.rstrip("/").rsplit("/", 2)[0]
-                update(dirs["output_base"])
+            # Links from earlier builds are there already.
+            base = output_base_of_exec_root(getattr(event.payload, "local_exec_root", "") or "")
+            if base:
+                dirs["output_base"] = base
+                update(base)
 
     def build_start(_ctx):
         if dirs["output_base"] != None:
