@@ -1,6 +1,15 @@
 load("@bazelrc-preset.bzl", "bazelrc_preset")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 bazelrc_preset(
     name = "defaults",
     strict = True,
+)
+
+sh_test(
+    name = "workspace_status_test",
+    size = "small",
+    srcs = ["workspace_status_test.sh"],
+    args = ["$(rootpath :workspace_status.sh)"],
+    data = [":workspace_status.sh"],
 )

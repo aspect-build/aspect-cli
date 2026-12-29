@@ -2,8 +2,8 @@
 //! it, in place of this one.
 //!
 //! CI jobs can write the bucket and the restore runs as root, so a stored CLI
-//! runs only when it is a newer release built for this runner, signed by a
-//! release key, and its bytes match the signed digest. Unless it restores an
+//! runs only when it is a newer release or pre-release built for this runner,
+//! signed by a release key, and its bytes match the signed digest. Unless it restores an
 //! archive, the restore is left to this CLI.
 
 use std::io::Write;
@@ -171,10 +171,14 @@ async fn run_stored<S: Store>(
 }
 
 /// Whether dotted version `a` is newer than `b`; false when either is not all
-/// numbers, as an unstamped build's `0.0.0-dev` is not.
+/// numbers, as an unstamped build's `0.0.0-dev` is not. A pre-release's
+/// trailing `-pre` is ignored: `<version>-pre` and `<version>` are built from
+/// the same commit, so neither is newer than the other.
 fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| {
-        v.split('.')
+        v.strip_suffix("-pre")
+            .unwrap_or(v)
+            .split('.')
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
             .ok()
@@ -348,6 +352,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runs_a_stored_pre_release() {
+        let scratch = tempfile::tempdir().unwrap();
+        let setup = Setup::new(&recorder(scratch.path(), 10), "2026.1.2-pre", TARGET).await;
+        let (code, err) = setup.delegate().await;
+        assert_eq!(code, Delegation::Restored(10), "{err}");
+        assert_eq!(
+            err,
+            "[WARMING] Restoring with aspect-cli 2026.1.2-pre stored in version 100\n"
+        );
+    }
+
+    #[tokio::test]
     async fn runs_the_stored_cli_from_an_owner_only_directory() {
         let scratch = tempfile::tempdir().unwrap();
         let out = scratch.path().join("mode");
@@ -428,6 +444,12 @@ mod tests {
         assert!(!is_newer("2026.2.x", "2026.1.0"));
         assert!(!is_newer("2026.2.0", "0.0.0-dev"));
         assert!(!is_newer("0.0.0-dev", "2026.1.0"));
+        assert!(is_newer("2026.2.0-pre", "2026.1.9"));
+        assert!(is_newer("2026.2.0", "2026.1.9-pre"));
+        assert!(!is_newer("2026.2.0-pre", "2026.2.0"));
+        assert!(!is_newer("2026.2.0", "2026.2.0-pre"));
+        assert!(!is_newer("2026.2.0-pre-pre", "2026.1.0"));
+        assert!(!is_newer("-pre", "2026.1.0"));
     }
 
     #[tokio::test]

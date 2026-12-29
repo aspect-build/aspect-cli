@@ -84,8 +84,8 @@ environment, which admits only `main`, and a tag can name any commit.
 The tag is pushed before the release is built. If the run fails, "Re-run failed
 jobs" reuses the tag for a week, while the build's artifacts are kept. After
 that, or if the binaries report a version that does not match the tag (without
-its `v` and any `-pre`; a new weekly tag landed on the same commit), delete the
-tag and run the workflow again.
+its `v`; a new weekly tag landed on the same commit), delete the tag and run the
+workflow again.
 
 ### Pre-releases
 
