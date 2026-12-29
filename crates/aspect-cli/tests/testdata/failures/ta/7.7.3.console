@@ -1,0 +1,56 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[1A[K[31m[1mERROR: [0m${WORKSPACE}/ta/BUILD.bazel:3:12: in script_test rule //ta:refuses: 
+Traceback (most recent call last):
+	File "${WORKSPACE}/ta/defs.bzl", line 3, column 13, in _script_test
+		fail("script_test refuses " + ctx.label.name)
+Error in fail: script_test refuses refuses
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0mno such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - ${WORKSPACE}/ta/none
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/ta/BUILD.bazel:4:12: no such package 'ta/none': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - ${WORKSPACE}/ta/none and referenced by '//ta:nodata'
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/ta/BUILD.bazel:3:12: Analysis of target '//ta:refuses' failed
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[32m[5 / 6][0m Testing //ta:ok; 0s darwin-sandbox
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//ta:refuses', it will not be built.
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[1A[K[32mINFO: [0mAnalyzed 3 targets (0 packages loaded, 0 targets configured).
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//ta:nodata', it will not be built.
+Analysis failed
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[32mINFO: [0mAnalysis succeeded for only 1 of 3 top-level targets
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[32mINFO: [0mFound 1 test target...
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[KTarget //ta:ok up-to-date:
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K  bazel-bin/ta/ok.sh
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[32mINFO: [0mElapsed time: 0.368s, Critical Path: 0.29s
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[32mINFO: [0m6 processes: 4 internal, 2 darwin-sandbox.
+[32m[6 / 6][0m 1 / 1 tests;[0m no actions running[0m; last test: [32m//ta:ok[0m
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

@@ -44,6 +44,12 @@ load("./private/lib/sarif.axl", "format_location", "get_sarif_summary", "parse_s
 load("./private/lib/tar.axl", "tar_create")
 load("./private/lib/text.axl", "did_you_mean_then", "pluralize")
 
+# Downloads rules_lint outputs (`<name>.AspectRulesLint<Tool>.<ext>`) under
+# minimal download modes. Bazel matches it against the whole exec path, so
+# `[^/]*` keeps it to the file name and leaves a directory that merely contains
+# the marker alone; `[.]` needs no escape in Starlark or a bazelrc.
+_LINT_DOWNLOAD_REGEX = ".*[.]AspectRulesLint[^/]*"
+
 # Poll budget for pending lint files after build.wait(): remote downloads are
 # async and the BES event can arrive before the file lands. 30s is generous.
 _POST_BUILD_DOWNLOAD_TIMEOUT_MS = 30000
@@ -831,7 +837,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["target_pattern"] = " ".join(resolve_targets(ctx, None, "build")[0])
 
     # Base flags computed before phases.setup, which forwards them to bazel_rc.setup.
-    base_flags = ["--remote_download_regex='.*AspectRulesLint.*'"]
+    base_flags = ["--remote_download_regex=" + _LINT_DOWNLOAD_REGEX]
     for aspect in ctx.args.aspects:
         base_flags.append("--aspects=" + aspect)
 

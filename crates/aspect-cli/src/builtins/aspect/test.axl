@@ -125,6 +125,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         status,
         command = command,
         targets = targets,
+        failures = ctx.traits[BazelTrait].last_build_failures,
     ))
     bz = bazel_invocation.test(ctx, checked_sidecars = ["info"] if ctx.args.coverage else [])
 

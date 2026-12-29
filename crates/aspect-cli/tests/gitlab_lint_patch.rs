@@ -4,8 +4,10 @@
 //! GitLab lint comments post fixes as suggestions, so a run that can post
 //! asks Bazel for rules_lint's patches. One that can't (no credentials) must
 //! not: the fix flag names a rules_lint label that a repository's rules_lint
-//! may not have, and Bazel fails the build on it. basil's argv record shows
-//! the flags; a fake GitLab API on a local port answers the credentialed run.
+//! may not have, and Bazel fails the build on it. Every run also passes the
+//! download regex for rules_lint outputs bare, beside the user's own, and it
+//! matches rules_lint's output names only. basil's argv record shows the
+//! flags; a fake GitLab API on a local port answers the credentialed run.
 
 #![cfg(unix)]
 
@@ -160,6 +162,66 @@ fn build_flags(run: &Run) -> Vec<String> {
         .find(|line| line.split_whitespace().any(|word| word == "build"))
         .unwrap_or_else(|| panic!("never built:\n{}\n{}", run.argv, run.stderr));
     line.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn lint_passes_the_report_regex_and_user_download_flags_to_bazel() {
+    let user_regex = "--remote_download_regex=.*custom-artifact.*";
+    let download_outputs = "--remote_download_outputs=minimal";
+    let run = lint_on_a_merge_request(&[user_regex, download_outputs], &[]);
+    let flags = build_flags(&run);
+    let regexes: Vec<_> = flags
+        .iter()
+        .map(String::as_str)
+        .filter(|flag| flag.starts_with("--remote_download_regex="))
+        .collect();
+    assert_eq!(
+        regexes,
+        [
+            "--remote_download_regex=.*[.]AspectRulesLint[^/]*",
+            user_regex
+        ],
+        "{flags:?}\n{}",
+        run.stderr
+    );
+    assert!(
+        flags.iter().any(|flag| flag == download_outputs),
+        "{flags:?}"
+    );
+}
+
+/// The regex lint passes, anchored at both ends as Bazel matches it against an
+/// output's whole exec path, takes every rules_lint output name and nothing
+/// that merely has the marker in a directory name or without its dot.
+#[test]
+fn the_lint_download_regex_matches_only_rules_lint_outputs() {
+    let run = lint_on_a_merge_request(&[], &[]);
+    let flags = build_flags(&run);
+    let pattern = flags
+        .iter()
+        .find_map(|flag| flag.strip_prefix("--remote_download_regex="))
+        .unwrap_or_else(|| panic!("no download regex: {flags:?}"));
+    let regex = regex::Regex::new(&format!("^(?:{pattern})$")).expect("valid regex");
+    let bin = "bazel-out/k8-fastbuild/bin/pkg";
+    for name in [
+        "hello.AspectRulesLintRuff.report",
+        "hello.AspectRulesLintRuff.report.exit_code",
+        "hello.AspectRulesLintRuff.out",
+        "hello.AspectRulesLintRuff.out.exit_code",
+        "hello.AspectRulesLintRuff.patch",
+        "x_rules_lint/src/a.py.AspectRulesLintClangTidy.patch",
+    ] {
+        let path = format!("{bin}/{name}");
+        assert!(regex.is_match(&path), "{pattern} misses {path}");
+    }
+    for name in [
+        "AspectRulesLintDir/other.txt",
+        "x.AspectRulesLint/other.txt",
+        "helloAspectRulesLintRuff.report",
+    ] {
+        let path = format!("{bin}/{name}");
+        assert!(!regex.is_match(&path), "{pattern} matches {path}");
+    }
 }
 
 #[test]

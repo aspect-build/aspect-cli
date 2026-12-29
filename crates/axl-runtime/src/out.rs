@@ -766,6 +766,65 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
         .map(|log| (log.ansi.path.clone(), log.secrets.clone()))
 }
 
+/// One stream's bytes on their way to a file of their own
+/// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the
+/// output files are ([`redact_shown`]). With no secrets they pass through
+/// as they come; with some, a line is held until it ends (past
+/// [`MAX_PENDING`], all but what could begin a secret), so one split across
+/// reads is found whole. A line is searched as text, its escapes skipped;
+/// one with a byte that is not UTF-8 is searched with each such byte as
+/// U+FFFD, and written so only if a secret is found in it.
+pub struct LogRedactor {
+    stream: Stream,
+    secrets: Vec<String>,
+}
+
+impl Default for LogRedactor {
+    fn default() -> LogRedactor {
+        LogRedactor::with(secrets())
+    }
+}
+
+impl LogRedactor {
+    fn with(secrets: Vec<String>) -> LogRedactor {
+        LogRedactor {
+            stream: Stream::default(),
+            secrets,
+        }
+    }
+
+    /// What of `bytes`, after what is held, can be written now.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.secrets.is_empty() {
+            return bytes.to_vec();
+        }
+        self.stream.pending.extend_from_slice(bytes);
+        self.take(false)
+    }
+
+    /// What is held, at the stream's end.
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.take(true)
+    }
+
+    fn take(&mut self, all: bool) -> Vec<u8> {
+        let Some(bytes) = self.stream.take(&self.secrets, all) else {
+            return Vec::new();
+        };
+        // A line at a time, so a byte that is not UTF-8 changes no other
+        // line.
+        let mut out = Vec::with_capacity(bytes.len());
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let text = String::from_utf8_lossy(line);
+            match redact_shown(&text, &self.secrets) {
+                std::borrow::Cow::Owned(redacted) => out.extend_from_slice(redacted.as_bytes()),
+                std::borrow::Cow::Borrowed(_) => out.extend_from_slice(line),
+            }
+        }
+        out
+    }
+}
+
 /// `text` without its escape sequences, as a pipe shows it.
 pub fn strip_escapes(text: &str) -> String {
     String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned()
@@ -2728,6 +2787,51 @@ mod tests {
 #[cfg(test)]
 mod output_log_tests {
     use super::{Copies, Early, MAX_PENDING, OUTPUT_ANSI, OUTPUT_LOG, OutputLog, redact_shown};
+
+    #[test]
+    fn a_log_redactor_finds_a_secret_split_across_pushes() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut out = r.push(b"first line\nkey s3cr3");
+        assert_eq!(out, b"first line\n", "the unended line is held");
+        out.extend(r.push(b"tvalue after\nnext"));
+        out.extend(r.push(b" \xff end"));
+        out.extend(r.finish());
+        assert_eq!(out, b"first line\nkey <REDACTED> after\nnext \xff end");
+        let mut r = crate::out::LogRedactor::with(vec![]);
+        assert_eq!(
+            r.push(b"no line end"),
+            b"no line end",
+            "no secrets: as it comes"
+        );
+        assert!(r.finish().is_empty());
+    }
+
+    #[test]
+    fn a_log_redactor_finds_a_secret_a_colour_change_or_a_bad_byte_is_near() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut out = r.push(b"a s3cr\x1b[31m3tvalue b\n\xff s3cr\x1b[1m3tvalue\n\xfe kept\n");
+        out.extend(r.finish());
+        let mut want = b"a <REDACTED>\x1b[31m b\n".to_vec();
+        want.extend_from_slice("\u{FFFD} <REDACTED>\x1b[1m\n".as_bytes());
+        want.extend_from_slice(b"\xfe kept\n");
+        assert_eq!(out, want, "a line with no secret keeps its bytes");
+    }
+
+    #[test]
+    fn a_log_redactor_holds_back_a_secret_cut_at_a_long_lines_limit() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut long = vec![b'x'; MAX_PENDING];
+        long.extend_from_slice(b"s3cr3t");
+        let mut out = r.push(&long);
+        assert!(
+            !out.is_empty(),
+            "past the limit, an unended line is written"
+        );
+        out.extend(r.push(b"value\n"));
+        let mut want = vec![b'x'; MAX_PENDING];
+        want.extend_from_slice(b"<REDACTED>\n");
+        assert_eq!(out, want);
+    }
 
     /// Its own log, not the process's, which other tests replace.
     fn open_log(secrets: &[&str]) -> (tempfile::TempDir, OutputLog) {

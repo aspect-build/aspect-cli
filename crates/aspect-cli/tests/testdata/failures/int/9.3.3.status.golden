@@ -1,0 +1,27 @@
+--- Title
+
+--- Details: default
+> ⚠️ **Task aborted**: user_interrupted
+
+--- Details: full
+### 🎯 Bazel targets (2)
+
+<details>
+<summary>✅ 1 Target Built</summary>
+
+<pre>Label    | Target Type
+---------+------------
+//int:ok | genrule    </pre>
+
+</details>
+
+<details>
+<summary>⤵️ 1 Target Skipped</summary>
+
+<pre>Label      | Target Type
+-----------+------------
+//int:slow | genrule    </pre>
+
+</details>
+
+--- PR comment snippets

@@ -8,10 +8,11 @@ Covers:
     falls back to local `git diff`).
   - `detect_synthesized_merge_sha` — `GITHUB_SHA` on `pull_request`, `""`
     elsewhere (notably `pull_request_target`, where it's the base tip).
+  - `detect_commit_sha` on GitHub Actions and on Buildkite merge-ref builds.
   - `head_is_synthesized_merge` — the per-source gate that decides
     whether HEAD's first parent is a safe diff base, including the
     PR-head-checkout, base-advance-race, `pull_request_target`-base-merge,
-    and batched-merge_group cases.
+    batched-merge_group and Buildkite merge-ref cases.
   - Local `git diff --unified=0` parsing (`github.parse_local_diff`),
     including deleted files, header-shaped hunk content and quoted names.
   - `list_pull_request_files` auth fallback + rate-limit bucketing.
@@ -19,19 +20,24 @@ Covers:
     mint, `resolve_api_base` precedence, Enterprise repo detection, the
     github.com-only gate, and binding every token to the repository's host.
   - `changed_files_listing_lines`: every path in the listing `unlinked`.
+  - PR Files API bucketing (`bucket_pr_files_for_test`): a `modified` +0/-0
+    entry is a stale-diff suspect unless the file is binary at HEAD.
 
 Most cases are env- and event-file-driven, so they stub `std` with a
 fake env (dict-backed), a fake fs (path → content dict) and a process
 whose `origin` remote comes from the env dict (`_fake_process`). The
-integration section is the exception: it builds real scratch git repos
-with `git` subprocesses to exercise diff-base resolution end to end —
+exceptions build real scratch git repos with `git` subprocesses: the PR
+Files API binary check, and the integration section, which exercises
+diff-base resolution end to end —
 `_resolve_merge_base` (merge-base / HEAD^1, incl. the developer-merge
 under-scoping case and the stale-`origin/<base>` over-detection case on
 reused persistent-runner clones), the synthesized-merge-by-SHA path
 (`synthesized_merge_diff_for_test`), and the working-tree diff
 (`local_git_diff_for_test`) under git config and `GIT_DIFF_OPTS` that
 rewrite porcelain output, for names git C-quotes, and under the user's
-`diff.renames`.
+`diff.renames`. A Buildkite merge-ref checkout with an
+unreachable origin (`_test_buildkite_merge_ref_offline`) resolves its base
+from the merge's first parent alone.
 
 Run with:
   aspect dev test-github-detect
@@ -43,6 +49,7 @@ load("./auth_fakes.axl", "FAKE_ASPECT_CLOUD_DEPLOYMENT", "fake_auth")
 load("./git_scratch.axl", "git_run", "write_output_rewriting_diff_config")
 load(
     "./github.axl",
+    "bucket_pr_files_for_test",
     "changed_files_listing_lines",
     "detect_ci_base_ref",
     "detect_commit_sha",
@@ -50,6 +57,7 @@ load(
     "detect_github_repo",
     "detect_merge_group_base_sha",
     "detect_synthesized_merge_sha",
+    "fetch_failure_cause_for_test",
     "github",
     "head_is_synthesized_merge",
     "local_git_diff_for_test",
@@ -474,6 +482,99 @@ def _test_impl(ctx):
         False,
     )
 
+    # Buildkite GitHub pipeline with BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC:
+    # the agent fetches refs/pull/<n>/merge and checks out BUILDKITE_COMMIT,
+    # which is that merge. HEAD must be BUILDKITE_COMMIT, and the merge's
+    # second parent the PR head when the agent was given it, so a custom
+    # checkout that leaves another commit at HEAD is rejected.
+    merge = "cccccccccccccccccccccccccccccccccccccccc"
+    bk_pr = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": merge,
+    }
+    _expect_head_synthesized(
+        "Buildkite PR merge ref checkout (HEAD == BUILDKITE_COMMIT) is trusted",
+        bk_pr,
+        {},
+        [base, head],
+        True,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref whose second parent is BUILDKITE_PULL_REQUEST_HEAD_COMMIT is trusted",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST_HEAD_COMMIT = head),
+        {},
+        [base, head],
+        True,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref whose second parent isn't BUILDKITE_PULL_REQUEST_HEAD_COMMIT is rejected",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST_HEAD_COMMIT = prior_tip),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite non-GitHub pipeline (the agent checks out the PR head) is rejected",
+        dict(bk_pr, BUILDKITE_PIPELINE_PROVIDER = "bitbucket"),
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite BUILDKITE_COMMIT=HEAD (never resolved) is rejected",
+        dict(bk_pr, BUILDKITE_COMMIT = "HEAD"),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref, HEAD is another merge (custom checkout) is rejected",
+        bk_pr,
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = "9999999999999999999999999999999999999999",
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref without head_sha is rejected",
+        bk_pr,
+        {},
+        [base, head],
+        False,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR head checkout (no merge refspec) of a developer merge is rejected",
+        {k: v for k, v in bk_pr.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
+        {},
+        [prior_tip, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite non-PR build (BUILDKITE_PULL_REQUEST=false) is rejected",
+        dict(bk_pr, BUILDKITE_PULL_REQUEST = "false"),
+        {},
+        [base, head],
+        False,
+        head_sha = merge,
+    )
+    _expect_head_synthesized(
+        "Buildkite PR merge ref with a single-parent HEAD is rejected",
+        bk_pr,
+        {},
+        [base],
+        False,
+        head_sha = merge,
+    )
+
     # Non-PR, non-merge contexts never trust a 2-parent HEAD.
     _expect_head_synthesized(
         "push build: 2-parent HEAD is rejected",
@@ -526,6 +627,47 @@ def _test_impl(ctx):
         push_vars,
         push_files,
         "3333333333333333333333333333333333333333",
+    )
+
+    # Buildkite merge-ref build: BUILDKITE_COMMIT is GitHub's merge, which
+    # the PR's checks don't show, so the PR head is reported instead.
+    bk_merge_ref = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST": "42",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": "4444444444444444444444444444444444444444",
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": "5555555555555555555555555555555555555555",
+    }
+    _expect_commit_sha(
+        "Buildkite merge-ref build: detect_commit_sha is BUILDKITE_PULL_REQUEST_HEAD_COMMIT",
+        bk_merge_ref,
+        {},
+        "5555555555555555555555555555555555555555",
+    )
+    _expect_commit_sha(
+        "Buildkite merge-ref build without BUILDKITE_PULL_REQUEST_HEAD_COMMIT: detect_commit_sha is BUILDKITE_COMMIT",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_HEAD_COMMIT"},
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite PR-head build (no merge refspec): detect_commit_sha is BUILDKITE_COMMIT",
+        {k: v for k, v in bk_merge_ref.items() if k != "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC"},
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite non-GitHub pipeline: detect_commit_sha is BUILDKITE_COMMIT",
+        dict(bk_merge_ref, BUILDKITE_PIPELINE_PROVIDER = "bitbucket"),
+        {},
+        "4444444444444444444444444444444444444444",
+    )
+    _expect_commit_sha(
+        "Buildkite non-PR build: detect_commit_sha is BUILDKITE_COMMIT",
+        dict(bk_merge_ref, BUILDKITE_PULL_REQUEST = "false"),
+        {},
+        "4444444444444444444444444444444444444444",
     )
 
     # ── read_github_event edge cases ────────────────────────────────
@@ -766,14 +908,74 @@ def _test_impl(ctx):
     # ── pr_file_is_skipped bucketing decision ─────────────────────────
     _test_pr_file_is_skipped()
 
+    # ── PR Files API +0/-0 suspects vs binary files ───────────────────
+    _test_bucket_pr_files_binary(ctx)
+
     # ── local `git diff --unified=0` parsing ──────────────────────────
     _test_parse_local_diff()
 
     # ── _resolve_merge_base end-to-end against real scratch repos ─────
     _test_resolve_merge_base_integration(ctx)
 
+    # ── Buildkite merge ref, offline, end to end ──────────────────────
+    _test_buildkite_merge_ref_offline(ctx)
+
+    # ── a failed fetch's error in the resolution failure reason ───────
+    _test_fetch_failure_cause()
+    _test_fetch_error_in_reason(ctx)
+
     print("github_detect.axl smoke: OK")
     return 0
+
+def _test_bucket_pr_files_binary(ctx):
+    """GitHub's PR Files API reports +0/-0 for a modified binary file, and
+    for a text file when its PR diff cache is stale. Only the text file is a
+    suspect (which makes format and lint report no change set); a binary,
+    by content or by a `binary` attribute, leaves the edited text file
+    scoped. Also run from a subdirectory, where the workspace prefix is
+    stripped but the binary check still sees git-root-relative paths."""
+    repo = ctx.std.fs.mkdtemp(prefix = "axl-github-detect-pr-files-binary-test-")
+    _git_ok(ctx, repo, ["init", "-q", "--initial-branch=main"])
+    ctx.std.fs.create_dir_all(repo + "/sub")
+    ctx.std.fs.write(repo + "/.gitattributes", "marked.dat binary\n")
+    ctx.std.fs.write(repo + "/sub/lib.so", "a\x00c")
+    ctx.std.fs.write(repo + "/marked.dat", "text, but marked binary\n")
+    ctx.std.fs.write(repo + "/stale.txt", "text\n")
+    ctx.std.fs.write(repo + "/sub/edited.bzl", "x = 2\n")
+    _git_ok(ctx, repo, ["add", "."])
+    _git_ok(ctx, repo, ["commit", "-q", "-m", "head"])
+
+    binaries = [
+        {"filename": "sub/lib.so", "status": "modified", "additions": 0, "deletions": 0},
+        {"filename": "marked.dat", "status": "modified", "additions": 0, "deletions": 0},
+    ]
+    edited = {"filename": "sub/edited.bzl", "status": "modified", "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@\n-x = 1\n+x = 2"}
+    stale = {"filename": "stale.txt", "status": "modified", "additions": 0, "deletions": 0}
+    missing = {"filename": "gone.txt", "status": "modified", "additions": 0, "deletions": 0}
+
+    files, skipped, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "", False, repo)
+    _eq("binary +0/-0 (format) - no suspects", suspects, [])
+    _eq("binary +0/-0 (format) - the edited text file is scoped", files, ["sub/edited.bzl"])
+    _eq("binary +0/-0 (format) - binaries are skipped", skipped, ["sub/lib.so", "marked.dat"])
+
+    files, skipped, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "", True, repo)
+    _eq("binary +0/-0 (lint) - no suspects", suspects, [])
+    _eq("binary +0/-0 (lint) - the edited text file is scoped", [(e["file"], e["lines"]) for e in files], [("sub/edited.bzl", [0])])
+
+    files, _, suspects = bucket_pr_files_for_test(ctx, binaries + [edited], "sub/", False, repo + "/sub")
+    _eq("binary +0/-0 (format, from sub/) - no suspects", suspects, [])
+    _eq("binary +0/-0 (format, from sub/) - prefix stripped", files, ["edited.bzl"])
+
+    _, _, suspects = bucket_pr_files_for_test(ctx, binaries + [edited, stale, missing], "", False, repo)
+    _eq(
+        "text +0/-0 - still a stale-diff suspect",
+        suspects,
+        [
+            "stale.txt: API says modified with +0/-0 (no line diff to operate on)",
+            "gone.txt: API says modified with +0/-0 (no line diff to operate on)",
+        ],
+    )
+    ctx.std.fs.remove_dir_all(repo)
 
 def _test_parse_local_diff():
     """`github.parse_local_diff` over hand-written `git diff --unified=0`
@@ -1542,6 +1744,175 @@ def _branch_off_and_checkout(ctx, repo, upstream, branch, name, content):
     _git_ok(ctx, repo, fetch + ["origin", pr_tip])
     _git_ok(ctx, repo, ["checkout", "-q", pr_tip])
     return pr_tip
+
+_CI_ENV_NAMES = [
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "BUILDKITE_PULL_REQUEST",
+    "BUILDKITE_PIPELINE_PROVIDER",
+    "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC",
+    "BUILDKITE_PULL_REQUEST_HEAD_COMMIT",
+    "BUILDKITE_COMMIT",
+]
+
+def _with_ci_env(ctx, values, fn):
+    """Run `fn()` with exactly `values` set among `_CI_ENV_NAMES` (the rest
+    unset, so the host CI running this suite can't steer the gate), then
+    restore the host's values. Returns `fn()`'s result."""
+    prior = {name: ctx.std.env.var(name) for name in _CI_ENV_NAMES}
+    for name in _CI_ENV_NAMES:
+        if name in values:
+            ctx.std.env.set_var(name, values[name])
+        else:
+            ctx.std.env.remove_var(name)
+    result = fn()
+    for name, value in prior.items():
+        if value == None:
+            ctx.std.env.remove_var(name)
+        else:
+            ctx.std.env.set_var(name, value)
+    return result
+
+def _test_buildkite_merge_ref_offline(ctx):
+    """A Buildkite PR build with the merge refspec: the agent fetches
+    `refs/pull/<n>/merge` with `--depth=2`, checks out `BUILDKITE_COMMIT`
+    (that merge), then drops its credentials, so every later fetch from
+    origin fails.
+    The base branch is another PR's branch (a stacked PR), so no
+    `origin/<base>` exists locally either. The merge's first parent is
+    still local, and the change set must come from it with no network:
+    the PR's own file, not the base branch's."""
+    upstream, _ = _init_repo(ctx)
+    _git_ok(ctx, upstream, ["checkout", "-q", "-b", "stack-03"])
+    stack_tip = _commit_file(ctx, upstream, "stack.txt", "stack\n", "the base PR's change")
+    _git_ok(ctx, upstream, ["checkout", "-q", "-b", "stack-04"])
+    pr_head = _commit_file(ctx, upstream, "pr.txt", "pr\n", "this PR's change")
+    _git_ok(ctx, upstream, ["checkout", "-q", "--detach", stack_tip])
+    _git_ok(ctx, upstream, ["merge", "-q", "--no-ff", "--no-edit", "stack-04"])
+    _git_ok(ctx, upstream, ["update-ref", "refs/pull/4/merge", "HEAD"])
+    _git_ok(ctx, upstream, ["checkout", "-q", "main"])
+
+    repo = ctx.std.fs.mkdtemp(prefix = "axl-github-detect-buildkite-merge-ref-test-")
+    _git_ok(ctx, repo, ["init", "-q"])
+    _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + upstream])
+    _git_ok(ctx, repo, ["fetch", "-q", "--depth=2", "origin", "refs/pull/4/merge"])
+    _git_ok(ctx, repo, ["checkout", "-q", "--detach", "FETCH_HEAD"])
+    _git_ok(ctx, repo, ["remote", "set-url", "origin", "file://" + repo + "/no-such-remote"])
+    merge = _git_ok(ctx, repo, ["rev-parse", "HEAD"])
+
+    bk_env = {
+        "BUILDKITE": "true",
+        "BUILDKITE_PIPELINE_PROVIDER": "github",
+        "BUILDKITE_PULL_REQUEST_HEAD_COMMIT": pr_head,
+        "BUILDKITE_PULL_REQUEST": "4",
+        "BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC": "true",
+        "BUILDKITE_COMMIT": merge,
+    }
+    diff_base, source = _with_ci_env(ctx, bk_env, lambda: resolve_merge_base_for_test(ctx, "origin/stack-03", repo))
+    _eq("Buildkite merge ref - base is the merge's first parent", diff_base, stack_tip)
+    if "CI-synthesized merge" not in source:
+        fail("Buildkite merge ref - expected the synthesized-merge source, got %r" % source)
+    _eq("Buildkite merge ref - only the PR's own file", _changed_files(ctx, repo, diff_base), ["pr.txt"])
+
+    # Without the merge refspec the merge isn't trusted, and with origin
+    # unreachable nothing else resolves.
+    no_refspec = dict(bk_env)
+    no_refspec.pop("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC")
+    diff_base, _ = _with_ci_env(ctx, no_refspec, lambda: resolve_merge_base_for_test(ctx, "origin/stack-03", repo))
+    _eq("Buildkite without merge refspec - merge not trusted, no base", diff_base, "")
+    ctx.std.fs.remove_dir_all(repo)
+    ctx.std.fs.remove_dir_all(upstream)
+
+def _test_fetch_failure_cause():
+    """A failed fetch's stderr becomes one fixed cause, so nothing git printed,
+    such as a token in the remote URL, reaches the reason."""
+    no_creds = "the remote refused the credentials, or none were available"
+    not_found = "the remote repository wasn't found, or isn't visible with these credentials"
+    fallback = "run it by hand to see git's error"
+    cases = [
+        ("no branch", "fatal: couldn't find remote ref nico/qwen36\nfatal: the remote end hung up unexpectedly\n", "the remote has no such branch"),
+        (
+            "no SSH key",
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
+            "the remote refused the SSH key, or none was available",
+        ),
+        (
+            "unknown SSH host key",
+            "No ED25519 host key is known for [127.0.0.1]:22966 and you have requested strict checking.\nHost key verification failed.\nfatal: Could not read from remote repository.\n",
+            "this machine doesn't trust the remote's SSH host key",
+        ),
+        (
+            "changed SSH host key, strict checking",
+            "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\nfatal: Could not read from remote repository.\n",
+            "this machine doesn't trust the remote's SSH host key",
+        ),
+        (
+            "changed SSH host key warning under StrictHostKeyChecking=no, then the key refused",
+            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nPassword authentication is disabled to avoid man-in-the-middle attacks.\ngit@127.0.0.1: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
+            "the remote refused the SSH key, or none was available",
+        ),
+        ("no origin remote", "fatal: 'origin' does not appear to be a git repository\nfatal: Could not read from remote repository.\n", "this checkout has no `origin` remote"),
+        ("ssh refused", "ssh: connect to host 127.0.0.1 port 1: Connection refused\n", "couldn't connect to the remote (or its proxy)"),
+        ("Linux DNS", "fatal: unable to access 'https://nohost/': Could not resolve host: nohost (Name or service not known)\n", "the remote's host name didn't resolve"),
+        ("ssh DNS on Linux", "ssh: Could not resolve hostname nohost: Temporary failure in name resolution\n", "the remote's host name didn't resolve"),
+        ("HTTP 401 status", "fatal: unable to access 'https://h/r/': The requested URL returned error: 401\n", no_creds),
+        ("TLS verify", "fatal: unable to access 'https://h/': server certificate verification failed. CAfile: none\n", "the TLS connection to the remote failed"),
+        ("HTTP 401", "fatal: Authentication failed for 'http://127.0.0.1:8/r/'\n", no_creds),
+        ("no credentials", "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n", no_creds),
+        ("HTTP 403", "fatal: unable to access 'https://h/o/r/': The requested URL returned error: 403\n", no_creds),
+        ("GitHub not found", "remote: Repository not found.\nfatal: repository 'https://h/o/r/' not found\n", not_found),
+        ("plain HTTP 404", "fatal: repository 'http://127.0.0.1:8/r/' not found\n", not_found),
+        ("not a repo", "fatal: '/x/no-such-remote' does not appear to be a git repository\n", not_found),
+        ("DNS", "fatal: unable to access 'https://nohost/': Could not resolve host: nohost\n", "the remote's host name didn't resolve"),
+        ("ssh DNS", "ssh: Could not resolve hostname nohost: nodename nor servname provided, or not known\n", "the remote's host name didn't resolve"),
+        ("refused", "fatal: unable to access 'https://127.0.0.1:1/r/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n", "couldn't connect to the remote (or its proxy)"),
+        (
+            "curl connect timeout without the words timed out",
+            "fatal: unable to access 'https://10.255.255.1/r/': Failed to connect to 10.255.255.1 port 443 after 75001 ms: Couldn't connect to server\n",
+            "couldn't connect to the remote (or its proxy)",
+        ),
+        (
+            "curl connect timeout that says so wins over failed to connect",
+            "fatal: unable to access 'https://h/r/': Failed to connect to h port 443: Connection timed out\n",
+            "the connection to the remote timed out",
+        ),
+        ("ssh timeout", "ssh: connect to host h port 22: Operation timed out\n", "the connection to the remote timed out"),
+        ("TLS certificate", "fatal: unable to access 'https://h/': SSL certificate problem: self-signed certificate\n", "the TLS connection to the remote failed"),
+        ("TLS reset", "fatal: unable to access 'https://127.0.0.1:8/r/': LibreSSL SSL_connect: SSL_ERROR_SYSCALL in connection to 127.0.0.1:8\n", "the TLS connection to the remote failed"),
+        (
+            "redirect to a login page, raw credential in it",
+            "fatal: unable to update url base from redirection:\n  asked for: http://u:S'EC@h/r/info/refs?service=git-upload-pack\n   redirect: http://h/login\n",
+            fallback,
+        ),
+        ("HTTP 500", "fatal: unable to access 'http://127.0.0.1:8/r/': The requested URL returned error: 500\n", fallback),
+        ("empty", "", fallback),
+    ]
+    for label, stderr, want in cases:
+        _eq("fetch failure cause - " + label, fetch_failure_cause_for_test(stderr), want)
+
+def _test_fetch_error_in_reason(ctx):
+    """When base resolution fails, the reason ends with why the fetch failed,
+    so a remote the job can't reach says why, and a token in the remote URL
+    stays out of it."""
+    repo, _ = _init_repo(ctx)
+    _git_ok(ctx, repo, ["remote", "add", "origin", "file://" + repo + "/no-such-remote"])
+    diff_base, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
+    _eq("fetch error - no base", diff_base, "")
+    if not reason.endswith("none succeeded (`git fetch` failed: the remote repository wasn't found, or isn't visible with these credentials)"):
+        fail("fetch error - expected the not-found cause, got %r" % reason)
+    ctx.std.fs.remove_dir_all(repo)
+
+    # A token in the remote URL never reaches the reason. The remote refuses
+    # at once: nothing listens on 127.0.0.1:1.
+    repo, _ = _init_repo(ctx)
+    _git_ok(ctx, repo, ["remote", "add", "origin", "https://u:s3cret@127.0.0.1:1/s3cret/o/r?token=s3cret"])
+    _, reason = resolve_merge_base_for_test(ctx, "origin/main", repo)
+    if "s3cret" in reason:
+        fail("fetch error - the remote URL's token leaked into the reason: %r" % reason)
+    if not reason.endswith("(`git fetch` failed: couldn't connect to the remote (or its proxy))"):
+        fail("fetch error - expected the refused cause, got %r" % reason)
+    ctx.std.fs.remove_dir_all(repo)
 
 def _test_resolve_merge_base_integration(ctx):
     # (1) The reported bug: a developer's own merge of the base branch

@@ -22,11 +22,11 @@ renderer modules can re-export them. A new renderer's `details` ends with
 Artifacts / Task timing / Bazel targets / Bazel details tail as every other
 task.
 
-Live configs `.replace()` fragments of these strings, loaded through the
-aliases `bazel_results.TITLE_TEMPLATE`, each `*_results.SUMMARY_TEMPLATE` and
-`DETAILS_TEMPLATE`, and `github_status_comments.DEFAULT_BODY_TEMPLATE`, behind
-their own load-time `fail()` guards. Changing a byte here is a config-load
-failure for them.
+The strings are loadable through the aliases `bazel_results.TITLE_TEMPLATE`,
+each `*_results.SUMMARY_TEMPLATE` and `DETAILS_TEMPLATE`, and
+`github_status_comments.DEFAULT_BODY_TEMPLATE`. A config may `.replace()` a
+fragment of one; the text is not a stable interface, so such a config can need
+updating when a template here changes.
 """
 
 load("./links.axl", "INSTALL_LINK_MARKDOWN")
@@ -122,12 +122,27 @@ Reproduce with:
 {% endif %}{%- endfor %}
 {%- endmacro %}"""
 
-# Bazel-targets detail block: build failures (root + dep-broken),
-# failed/timeout/flaky tests, optional repro/fix (gated by
-# render_repro_in_targets), built-targets / cached-tests tables. Split out of
-# SHARED so build/test render it as slot 1 while non-bazel tasks render it as
-# slot 4 (via the `include_bazel_targets` flag in SHARED).
-BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
+# Bazel-targets detail block: build failures (root + dep-broken), Bazel's
+# own text (its other errors, its last lines), failed/timeout/flaky tests,
+# optional repro/fix (gated by render_repro_in_targets), built-targets /
+# cached-tests tables. Split out of SHARED so build/test render it as slot 1
+# while non-bazel tasks render it as slot 4 (via the `include_bazel_targets`
+# flag in SHARED). It defines its own `bazel_quote` macro, which draws a
+# quote of Bazel's text open under its summary.
+BAZEL_TARGETS_TEMPLATE = """{% macro bazel_quote(summary, text, fence, overflow_note) %}
+<details open>
+<summary>{{ summary }}</summary>
+
+{{ fence }}text
+{{ text }}
+{{ fence }}
+{% if overflow_note %}
+{{ overflow_note }}
+{% endif %}
+</details>
+
+{% endmacro -%}
+### 🎯 Bazel targets ({{ total_targets }})
 
 {% if no_targets_info %}
 {%- if targets_pending %}
@@ -141,10 +156,16 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 {% if build_failures_snippet_overflow %}_+ {{ build_failures_snippet_overflow }} more failure{{ build_failures_snippet_overflow_plural }}, output not shown._
 
 {% endif %}
-{%- if build_failures %}<pre>
-{{- build_failures_table_head }}
-{{ build_failures_table_sep }}
-{%- for t in build_failures %}
+{%- for t in target_failures %}
+- `{{ t.label }}`: {{ t.verb }}
+{%- if loop.last %}
+
+{% endif %}
+{%- endfor %}
+{%- if action_failures %}<pre>
+{{- action_failures_table_head }}
+{{ action_failures_table_sep }}
+{%- for t in action_failures %}
 {{ t.aligned_label }} | {{ t.aligned_kind }} | {{ t.aligned_mnemonic }}
 {%- endfor %}</pre>
 {% endif %}
@@ -158,7 +179,7 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 {{- derived_failures_table_head }}
 {{ derived_failures_table_sep }}
 {%- for t in derived_failures %}
-{{ t.aligned_label }} | {{ t.aligned_kind }}
+{{ t.aligned_label }} | {{ t.aligned_kind }}{% if t.aligned_blocked_by %} | {{ t.aligned_blocked_by }}{% endif %}
 {%- endfor %}</pre>
 {% if derived_failures_overflow_note %}
 {{ derived_failures_overflow_note }}
@@ -168,6 +189,8 @@ BAZEL_TARGETS_TEMPLATE = """### 🎯 Bazel targets ({{ total_targets }})
 </details>
 
 {% endif %}
+{%- if other_errors %}{{ bazel_quote("⚠️ Other errors from Bazel", other_errors, other_errors_fence, other_errors_overflow_note) }}{% endif %}
+{%- if bazel_last_lines %}{{ bazel_quote("💥 " ~ bazel_last_lines_header, bazel_last_lines, bazel_last_lines_fence, bazel_last_lines_overflow_note) }}{% endif %}
 {%- if failed_tests or failed_tests_snippets %}
 <details open>
 <summary>{{ failed_tests_icon }} {{ failed_tests_header }}</summary>

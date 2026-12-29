@@ -110,8 +110,8 @@ def _record(data: dict, outcomes: dict, label: str, outcome: str, **kwargs) -> N
     outcomes[normalize_label(label)] = outcome
     add_result(data, label, outcome, **kwargs)
 
-def _cleanup(ctx: TaskContext, runs, xl: struct, running: list) -> None:
-    """Deferred cleanup for every dispatch: cancel the release build and running deliveries, drain the exec log, wait, and remove captured output.
+def _cleanup(ctx: TaskContext, runs, xl: struct, running: list, keep_output: bool = False) -> None:
+    """Deferred cleanup for every dispatch: cancel the release build and running deliveries, drain the exec log, wait, and remove captured output (kept with `keep_output`, for a later defer to upload).
 
     After a normal finish the build has ended and `running` is empty, so this
     only drains the already-closed exec log and repeats the build wait.
@@ -128,10 +128,11 @@ def _cleanup(ctx: TaskContext, runs, xl: struct, running: list) -> None:
     for entry in running:
         entry[4].wait()
     runs.wait()
-    for entry in running:
-        for path in [entry[5], entry[6]]:
-            if path != None and ctx.std.fs.exists(path):
-                ctx.std.fs.remove_file(path)
+    if not keep_output:
+        for entry in running:
+            for path in [entry[5], entry[6]]:
+                if path != None and ctx.std.fs.exists(path):
+                    ctx.std.fs.remove_file(path)
     if close_error != None:
         fail(close_error.message)
 

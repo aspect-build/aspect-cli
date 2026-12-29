@@ -1,0 +1,34 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 2 targets (0 packages loaded, 0 targets configured)
+[1A[K[32mAnalyzing:[0m 2 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mAnalyzed 2 targets (0 packages loaded, 0 targets configured).
+
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//inc:top', it will not be built.
+Target //inc:top is incompatible and cannot be built, but was explicitly requested.
+Dependency chain:
+    //inc:top (7f8856)
+    //inc:x (7f8856)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never
+
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//inc:x', it will not be built.
+Target //inc:x is incompatible and cannot be built, but was explicitly requested.
+Dependency chain:
+    //inc:x (7f8856)   <-- target platform (@@platforms//host:host) didn't satisfy constraint //inc:never
+
+[1A[K[32mINFO: [0mFound 2 targets...
+
+[1A[KUse --verbose_failures to see the command lines of failed build steps.
+
+[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+
+[1A[K[32mINFO: [0mElapsed time: 0.099s, Critical Path: 0.00s
+
+[1A[K[32mINFO: [0m1 process: 1 internal.
+
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

@@ -892,13 +892,29 @@ def _pull_request_event_sha(std, side):
     pr = read_github_event(std).get("pull_request", {}) or {}
     return (pr.get(side, {}) or {}).get("sha", "") or ""
 
+def is_buildkite_merge_ref_build(env):
+    """Whether this is a Buildkite PR build (`BUILDKITE_PULL_REQUEST` is a PR
+    number) on a GitHub pipeline with
+    `BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC=true`. Unless a custom
+    `BUILDKITE_REFSPEC` overrides it, the agent then fetches GitHub's
+    `refs/pull/<n>/merge` and checks out `BUILDKITE_COMMIT`, which is that
+    merge; `BUILDKITE_PULL_REQUEST_HEAD_COMMIT`, when the agent was given
+    it, is the PR head."""
+    if not env.var("BUILDKITE"):
+        return False
+    return ((env.var("BUILDKITE_PULL_REQUEST") or "").isdigit() and
+            "github" in (env.var("BUILDKITE_PIPELINE_PROVIDER") or "") and
+            env.var("BUILDKITE_PULL_REQUEST_USING_MERGE_REFSPEC") == "true")
+
 def detect_commit_sha(std):
     """Detect commit SHA from CI env vars.
 
-    On GHA pull_request / pull_request_target, GITHUB_SHA is a synthetic
-    merge commit not in the PR's commit list — check runs / review
-    comments on it are silently hidden in the UI, so use the PR head SHA
-    from the event payload instead.
+    On GHA pull_request GITHUB_SHA is a synthetic merge commit not in the
+    PR's commit list, and on pull_request_target it is the base tip; check
+    runs and review comments on either are hidden on the PR, so use the PR
+    head SHA from the event payload instead. A Buildkite merge-ref build
+    (`is_buildkite_merge_ref_build`) is the same: `BUILDKITE_COMMIT` is the
+    merge, so `BUILDKITE_PULL_REQUEST_HEAD_COMMIT` is used when set.
     """
     env = std.env
     event_name = env.var("GITHUB_EVENT_NAME") or ""
@@ -906,6 +922,8 @@ def detect_commit_sha(std):
         head_sha = _pull_request_event_sha(std, "head")
         if head_sha:
             return head_sha
+    if is_buildkite_merge_ref_build(env) and env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT"):
+        return env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT")
     return (
         env.var("GITHUB_SHA") or
         env.var("BUILDKITE_COMMIT") or
@@ -978,6 +996,14 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
         tip; the first parent is the prior group's HEAD).
       - GitLab merged_result / merge_train: GitLab-controlled refs, so
         ≥2 parents is GitLab-made and parents[0] is the base.
+      - Buildkite merge-ref build (`is_buildkite_merge_ref_build`), where
+        `BUILDKITE_COMMIT` is GitHub's merge. Trusted when
+        `head_sha == BUILDKITE_COMMIT` and, when
+        `BUILDKITE_PULL_REQUEST_HEAD_COMMIT` is set, `parents[1]` is that PR
+        head (the check the agent itself runs on `BUILDKITE_COMMIT=HEAD`
+        builds). Hooks can rewrite these variables, so this is weaker than
+        the `GITHUB_SHA` check; a checkout that leaves anything else at HEAD
+        falls through.
     """
     if len(parents) < 2:
         return False
@@ -991,6 +1017,11 @@ def head_is_synthesized_merge(std, parents, head_sha = ""):
             base = _pull_request_event_sha(std, "base")
             return base != "" and parents[0] == base
         return event_name == "merge_group"
+    if env.var("BUILDKITE"):
+        pr_head = env.var("BUILDKITE_PULL_REQUEST_HEAD_COMMIT") or ""
+        return (is_buildkite_merge_ref_build(env) and
+                head_sha == env.var("BUILDKITE_COMMIT") and
+                (pr_head == "" or parents[1] == pr_head))
     return is_gitlab_synthesized_merge_pipeline(std)
 
 _CI_BASE_BRANCH_PROBES = [
@@ -1333,6 +1364,9 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
        `_ensure_local_sha` fetches the parent object on shallow checkouts.
     3. `git fetch --depth=1 origin <base_ref>` then retry merge-base; apply
        step-1 handling (single-parent HEAD^1 now safe — `head_on_base` confirmed).
+    When every step fails and the fetch did too, `reason` ends with why the
+    fetch failed (`_fetch_failure_cause`), such as a remote that refuses the
+    job's credentials.
     """
     process = ctx.std.process
     cwd = _git_cwd(ctx, cwd)
@@ -1378,7 +1412,65 @@ def _resolve_merge_base(ctx, base_ref, cwd = None):
                 if _ensure_local_sha(ctx, parent_sha, cwd = cwd):
                     return parent_sha, "git rev-parse HEAD^1 (HEAD on %s, confirmed after `git fetch origin %s`)" % (base_ref, remote_ref)
 
-    return "", "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    reason = "tried `git merge-base HEAD %s`, `git rev-parse HEAD^1`, and `git fetch --depth=1 origin %s`; none succeeded" % (base_ref, remote_ref)
+    if not fetch.status.success:
+        reason += " (`git fetch` failed: %s)" % _fetch_failure_cause(fetch.stderr)
+    return "", reason
+
+# `(cause, git stderr fragments)`, matched in order, first match wins:
+# a missing `origin` before a missing repository, and a timeout before a
+# connect failure, since older curl prints "Failed to connect ... Connection
+# timed out". ssh prints "Host key verification failed." only when it
+# aborts on the host key; its "identification has changed" banner alone is
+# a warning before it goes on to authenticate, so the banner isn't matched.
+_FETCH_FAILURE_CAUSES = [
+    ("the remote has no such branch", ["couldn't find remote ref"]),
+    ("this checkout has no `origin` remote", ["'origin' does not appear to be a git repository"]),
+    ("this machine doesn't trust the remote's SSH host key", ["host key verification failed"]),
+    ("the remote refused the SSH key, or none was available", ["permission denied (publickey"]),
+    ("the remote refused the credentials, or none were available", [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+    ]),
+    ("the remote repository wasn't found, or isn't visible with these credentials", [
+        "repository not found",
+        "does not appear to be a git repository",
+        "' not found",
+    ]),
+    ("the remote's host name didn't resolve", [
+        "could not resolve host",
+        "name or service not known",
+        "nodename nor servname provided",
+        "temporary failure in name resolution",
+    ]),
+    ("the connection to the remote timed out", ["timed out"]),
+    ("couldn't connect to the remote (or its proxy)", ["connection refused", "couldn't connect to server", "failed to connect"]),
+    ("the TLS connection to the remote failed", ["ssl certificate", "certificate verify", "ssl_connect", "server certificate"]),
+]
+
+def _fetch_failure_cause(stderr):
+    """Why `git fetch` failed, as one of the fixed causes in
+    `_FETCH_FAILURE_CAUSES` matched against git's `stderr`, else a pointer
+    to run the fetch by hand.
+
+    The cause reaches PR comments and check runs, so none of git's own text
+    is quoted: git prints the remote URL, which can carry a token, in more
+    forms than a redactor can recognise."""
+    text = stderr.lower()
+    for cause, fragments in _FETCH_FAILURE_CAUSES:
+        for fragment in fragments:
+            if fragment in text:
+                return cause
+    return "run it by hand to see git's error"
+
+def fetch_failure_cause_for_test(stderr):
+    """Test seam for `_fetch_failure_cause`."""
+    return _fetch_failure_cause(stderr)
 
 def resolve_merge_base_for_test(ctx, base_ref, cwd):
     """Test seam for `_resolve_merge_base` against a scratch repo at `cwd`.
@@ -1568,7 +1660,8 @@ def _pr_file_is_skipped(status, additions, deletions, line_level):
 
     Skipped:
       - `removed`: no content to lint/format.
-      - `modified`/`added` with `+0/-0`: rebase-stale/empty — no line diff.
+      - `modified`/`added` with `+0/-0`: binary, rebase-stale or empty, so
+        no line diff.
       - `renamed` `+0/-0` with `line_level=True` (lint): the local
         `--unified=0` path emits no `+++ b/...` for a 100%-rename either,
         and including it would regress `--strategy=hold-the-file`.
@@ -1581,6 +1674,95 @@ def _pr_file_is_skipped(status, additions, deletions, line_level):
         return False
     return additions + deletions == 0
 
+def _binary_paths_at_head(ctx, paths, cwd = None):
+    """The subset of `paths` (git-root-relative) that git counts as binary
+    at HEAD, as a dict keyed by path.
+
+    `git diff --numstat` of the empty tree against HEAD prints `-` counts
+    for a binary file, whether from its content or a `binary` / `-diff`
+    attribute, as GitHub does when it reports +0/-0. Only HEAD is checked,
+    since the base blob is usually missing from the shallow checkouts that
+    reach the API fallback, so a file binary only at the base reads as
+    text. A checkout usually holds HEAD's blobs; a blobless partial clone
+    fetches the ones it lacks. Empty when git fails."""
+    if not paths:
+        return {}
+    cwd = _git_cwd(ctx, cwd)
+    top = ctx.std.process.command("git").args(["rev-parse", "--show-toplevel"]).current_dir(cwd).stdout("piped").stderr("null").spawn().wait_with_output()
+    empty_tree = ctx.std.process.command("git").args(["hash-object", "-t", "tree", "/dev/null"]).current_dir(cwd).stdout("piped").stderr("null").spawn().wait_with_output()
+    if not top.status.success or not empty_tree.status.success:
+        return {}
+    out = run_git_diff(ctx, top.stdout.strip(), "--numstat", "-z", empty_tree.stdout.strip(), "HEAD", "--", *paths)
+    if not out.status.success:
+        return {}
+    binary = {}
+    for record in out.stdout.split("\x00"):
+        parts = record.split("\t", 2)
+        if len(parts) == 3 and parts[0] == "-" and parts[1] == "-":
+            binary[parts[2]] = True
+    return binary
+
+def _bucket_pr_files(ctx, api_files, prefix, line_level, cwd = None):
+    """Split PR Files API entries into `(files, skipped, suspects)`.
+
+    `files` and `skipped` follow `_pr_file_is_skipped`; each entry is a
+    dict (see `detect_changed_files`) when `line_level`, else the bare
+    filename, with `prefix` (the workspace's `git rev-parse --show-prefix`)
+    stripped. `suspects` describes the entries GitHub calls `modified` with
+    +0/-0 although the file is not binary at HEAD (see
+    `_binary_paths_at_head`): GitHub's PR diff cache is likely stale
+    (common after a rebase). A binary file gets +0/-0 for any edit, so it
+    is not a suspect; `added` and `removed` +0/-0 entries are legitimate
+    empty files. `cwd` is any directory in the checkout."""
+    files = []
+    skipped = []
+    zero_count_modified = []
+    for f in api_files:
+        api_filename = f.get("filename", "")
+        filename = api_filename
+        if prefix and filename.startswith(prefix):
+            filename = filename[len(prefix):]
+        previous_filename = f.get("previous_filename", "") or ""
+        if prefix and previous_filename.startswith(prefix):
+            previous_filename = previous_filename[len(prefix):]
+        status = f.get("status", "") or ""
+        additions = f.get("additions", 0) or 0
+        deletions = f.get("deletions", 0) or 0
+
+        if status == "modified" and additions == 0 and deletions == 0:
+            zero_count_modified.append((api_filename, filename))
+
+        if line_level:
+            added_lines, hunk_lines = _parse_github_pr_patch(f.get("patch", "") or "")
+            entry = {
+                "file": filename,
+                "lines": added_lines,
+                "hunk_lines": hunk_lines,
+                "additions": additions,
+                "deletions": deletions,
+                "status": status,
+                "previous_filename": previous_filename,
+            }
+        else:
+            entry = filename
+        if _pr_file_is_skipped(status, additions, deletions, line_level):
+            skipped.append(entry)
+        else:
+            files.append(entry)
+
+    binary = _binary_paths_at_head(ctx, [api for api, _ in zero_count_modified], cwd = cwd)
+    suspects = [
+        "%s: API says modified with +0/-0 (no line diff to operate on)" % filename
+        for api, filename in zero_count_modified
+        if api not in binary
+    ]
+    return files, skipped, suspects
+
+def bucket_pr_files_for_test(ctx, api_files, prefix, line_level, cwd):
+    """Test seam for `_bucket_pr_files` against a scratch repo at `cwd`.
+    Production goes through `detect_changed_files`."""
+    return _bucket_pr_files(ctx, api_files, prefix, line_level, cwd = cwd)
+
 def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = None):
     """Detect changed files for a build.
 
@@ -1591,8 +1773,8 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
       3. GitLab `detached` MR → diff against `CI_MERGE_REQUEST_DIFF_BASE_SHA`
          (fires when step 2 missed: HEAD is the source-branch head).
       4. `_resolve_merge_base(ctx, base_ref)` → diff against the merge-base.
-         Covers Buildkite/CircleCI PR builds, overridden `ref:`, push-to-base,
-         local dev.
+         Covers Buildkite PR-head and CircleCI PR builds, overridden `ref:`,
+         push-to-base, local dev.
       5. GHA synthesized merge by SHA (`_diff_synthesized_merge`):
          deterministic and checkout-independent. The git-only guarantee for
          GHA PRs; also covers fork PRs that can't reach the App-quota API.
@@ -1704,49 +1886,11 @@ def detect_changed_files(ctx, line_level = True, base_ref = "", merge_base = Non
                 # GitHub-API paths line up with local relative paths.
                 git_out = ctx.std.process.command("git").arg("rev-parse").arg("--show-prefix").current_dir(ctx.std.env.aspect_root_dir()).stdout("piped").stderr("null").spawn().wait_with_output()
                 prefix = git_out.stdout.strip() if git_out.status.success else ""
-                files = []
-                skipped = []
-                suspects = []
-                for f in result["files"]:
-                    filename = f.get("filename", "")
-                    if prefix and filename.startswith(prefix):
-                        filename = filename[len(prefix):]
-                    previous_filename = f.get("previous_filename", "") or ""
-                    if prefix and previous_filename.startswith(prefix):
-                        previous_filename = previous_filename[len(prefix):]
-                    status = f.get("status", "") or ""
-                    additions = f.get("additions", 0) or 0
-                    deletions = f.get("deletions", 0) or 0
+                files, skipped, suspects = _bucket_pr_files(ctx, result["files"], prefix, line_level, cwd = ctx.std.env.aspect_root_dir())
 
-                    # Flag broken responses: a `modified` file always has
-                    # line changes, so +0/-0 means GitHub's diff cache is
-                    # stale (post-rebase). `added`/`removed` +0/-0 are NOT
-                    # flagged (legitimate empty-file changes).
-                    if status == "modified" and additions == 0 and deletions == 0:
-                        suspects.append("%s: API says modified with +0/-0 (no line diff to operate on)" % filename)
-
-                    if line_level:
-                        added_lines, hunk_lines = _parse_github_pr_patch(f.get("patch", "") or "")
-                        entry = {
-                            "file": filename,
-                            "lines": added_lines,
-                            "hunk_lines": hunk_lines,
-                            "additions": additions,
-                            "deletions": deletions,
-                            "status": status,
-                            "previous_filename": previous_filename,
-                        }
-                    else:
-                        entry = filename
-                    if _pr_file_is_skipped(status, additions, deletions, line_level):
-                        skipped.append(entry)
-                    else:
-                        files.append(entry)
-
-                # `modified` +0/-0 → stale diff cache; local git already
-                # exhausted (step 4). Visible-broken entries are a canary
-                # for silently-omitted ones, so report no change set
-                # rather than ship a partial list.
+                # Local git is exhausted (steps 1-5). Visible-broken
+                # entries are a canary for silently-omitted ones, so report
+                # no change set rather than ship a partial list.
                 if suspects:
                     suspect_count = pluralize(len(suspects), "entry", plural = "entries")
                     suspect_lines = "\n  ".join(suspects)
@@ -1812,8 +1956,8 @@ def changed_files_listing_lines(detect_result: dict, color: bool) -> list:
           path/to/baz.txt [-9] (deleted)
 
     Renames split into `(deleted)` old + `(added)` new rows so they sort
-    naturally. Sort spans `files` + `skipped` so rebase-stale `[+0/-0]`
-    entries surface inline.
+    naturally. Sort spans `files` + `skipped` so `[+0/-0]` entries (binary
+    or empty files) surface inline.
 
     Handles both `detect_changed_files` shapes (line_level=True dicts with
     counts; False bare filenames, no brackets). When `unscoped`, only the

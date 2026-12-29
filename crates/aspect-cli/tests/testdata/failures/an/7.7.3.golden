@@ -9,7 +9,7 @@ exit 1
 ✗ //an:missing  an/BUILD.bazel:1:8
   │ missing input file '//an:nope.txt'
 
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 0 built, 3 failed, 1 blocked · 0 tests passed, 0 failed · Bazel's raw log: ${FIXTURE}/7.7.3.console
 --- Failures tab
@@ -18,6 +18,12 @@ exit 1
   │  - nowhere
 ✗ //an:missing  an/BUILD.bazel:1:8
   │ missing input file '//an:nope.txt'
-✗ //an:dep  an/BUILD.bazel:1:8
+✗ //an:dep
   │ missing input file '//an:nope.txt'
 ○ //an:badlabel  blocked by //nowhere:x
+--- Report
+target_failures: {"cause":"analysis","label":"//nowhere:x","patterns":[],"location":"an/BUILD.bazel:3:8","message":"no such package 'nowhere': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.\n - nowhere","root_causes":[],"failure_code":""}
+target_failures: {"cause":"missing_input","label":"//an:missing","patterns":[],"location":"an/BUILD.bazel:1:8","message":"missing input file '//an:nope.txt'","root_causes":["//an:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+target_failures: {"cause":"missing_input","label":"//an:dep","patterns":[],"location":"","message":"missing input file '//an:nope.txt'","root_causes":["//an:nope.txt"],"failure_code":"SOURCE_INPUT_MISSING"}
+blocked_targets: {"label":"//an:badlabel","blocked_by":["//nowhere:x"]}
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"SOURCE_INPUT_MISSING","message":"missing input file '//an:nope.txt'","last_lines":[]}

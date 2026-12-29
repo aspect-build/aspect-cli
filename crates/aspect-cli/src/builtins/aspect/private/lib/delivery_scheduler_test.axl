@@ -282,6 +282,17 @@ def _cleanup(ctx: TaskContext) -> None:
     _equal(ctx.std.fs.exists(stdout_path), False)
     _equal(ctx.std.fs.exists(stderr_path), False)
 
+def _cleanup_keeps_output(ctx: TaskContext) -> None:
+    events = []
+    root = ctx.std.fs.mkdtemp()
+    ctx.defer(lambda: ctx.std.fs.remove_dir_all(root))
+    log_path = root + "/a.log"
+    ctx.std.fs.write(log_path, "output")
+    running = [_child("A", events, log_path, None)]
+    delivery_scheduler.cleanup(ctx, _runs(events), _xl(lambda _ctx, _entry: None), running, True)
+    _equal(events, ["cancel build", "cancel A", "wait A", "wait build"])
+    _equal(ctx.std.fs.exists(log_path), True)
+
 def _cleanup_after_completion(ctx: TaskContext) -> None:
     events = []
     delivery_scheduler.cleanup(ctx, _runs(events, done = True), _xl(lambda _ctx, _entry: events.append("exec log")), [])
@@ -328,6 +339,7 @@ _TESTS = [
     _public_normalize_label,
     _factory_results,
     _cleanup,
+    _cleanup_keeps_output,
     _cleanup_after_completion,
     _cleanup_exec_log_failure,
 ]

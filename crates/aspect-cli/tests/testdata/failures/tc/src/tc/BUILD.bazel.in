@@ -1,0 +1,4 @@
+load(":defs.bzl", "needs_tc")
+toolchain_type(name = "tt")
+needs_tc(name = "x")
+genrule(name = "top", srcs = [":x"], outs = ["top.txt"], cmd = "cat $(SRCS) > $@")

@@ -43,3 +43,5 @@ exit 1
   │ dying by 9
 ✗ //sig:s6  Genrule · aborted · sig/BUILD.bazel:1:9
   │ dying by 6
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"bash failed: error executing Genrule command (from genrule rule target //sig:s11) /bin/bash -c 'source external/bazel_tools/tools/genrule/genrule-setup.sh; echo '\\''dying by 11'\\'' >&2; kill -11 $$'\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

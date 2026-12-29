@@ -1,0 +1,4 @@
+def _impl(ctx):
+    fail("refuse refuses " + ctx.label.name)
+
+refuse = rule(implementation = _impl)
