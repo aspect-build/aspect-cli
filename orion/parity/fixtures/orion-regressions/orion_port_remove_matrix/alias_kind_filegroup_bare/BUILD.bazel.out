@@ -1,0 +1,8 @@
+load("//tools:fg.bzl", "my_fg")
+
+# gazelle:alias_kind my_fg filegroup
+
+my_fg(
+    name = "stale",
+    data = ["a.txt"],
+)

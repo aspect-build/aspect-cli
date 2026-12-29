@@ -3876,6 +3876,53 @@ lang = generate.language(
     assert_eq!(read_in(&root, "lib/BUILD.bazel"), format!("{head}{full}"));
 }
 
+/// The kind a wrapper wraps decides its rule's emptiness by the kind table
+/// the mark merges with: `ctx.targets.empty` of an `alias_kind` wrapper of
+/// `filegroup` deletes a rule of the wrapper without `srcs` by the generic
+/// kind's info, as Gazelle's merge does, while `ctx.targets.remove` keeps
+/// one, as aspect-gazelle's table lacked the generic kinds.
+#[test]
+fn a_wrapper_of_filegroup_is_left_empty_by_the_mark_s_kind_table() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.empty("my_fg", "emptied")
+    ctx.targets.remove("removed")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let head = "load(\"//tools:fg.bzl\", \"my_fg\")\n\n\
+                # gazelle:alias_kind my_fg filegroup\n\n";
+    let removed = "my_fg(\n    name = \"removed\",\n    data = [\"b.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "lib/BUILD.bazel",
+                &format!(
+                    "{head}my_fg(\n    name = \"emptied\",\n    data = [\"a.txt\"],\n)\n\n{removed}"
+                ),
+            ),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "lib/BUILD.bazel"),
+        format!("{head}{removed}")
+    );
+}
+
 /// A rule `ctx.targets.remove` names and the merge keeps is indexed as an
 /// existing rule nothing touched: a rule of a kind no language declares is
 /// not, though the removing language indexes every rule `imports` asks it

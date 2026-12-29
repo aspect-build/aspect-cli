@@ -69,6 +69,9 @@ only declared kinds:
 | `alias_kind` | `my_wrap`, an `alias_kind` of `lint_test`, `srcs` | | `my_wrap`, none | kept |
 | `alias_kind_by_kind` | the same | | `lint_test` named, its own | deleted |
 | `alias_kind_bare` | `my_wrap`, an `alias_kind` of `lint_test`, `tags` | | `my_wrap`, none, emptiness by `lint_test`'s | deleted |
+| `alias_kind_filegroup_bare` | `my_fg`, an `alias_kind` of `filegroup`, `data` | | `my_fg`, none, emptiness by `filegroup`'s: none | kept |
+| `alias_kind_mapped_bare` | `my_wrap`, an `alias_kind` of `my_lint_test`, `tags`, beside a `lint_test` | `lint_test` to `my_lint_test` | `my_wrap`, none, emptiness by `my_lint_test`'s: `lint_test`'s, the `lint_test` mapped | deleted |
+| `alias_kind_mapped_alone_bare` | `my_wrap`, an `alias_kind` of `my_lint_test`, `tags` | the same | `my_wrap`, none, emptiness by `my_lint_test`'s: none, nothing mapped | kept |
 | `self_map` | `lint_test`, `srcs` | `lint_test` to `lint_test` | `lint_test`, its own | deleted |
 | `maybe_declared` | `my_lint_test`, `srcs`, beside a `maybe(lint_test, ...)` | `lint_test` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the argument mapped | deleted, the argument mapped |
 | `existing_undeclared_last` | `my_lint_test`, `srcs`, beside a `my_rule` | `lint_test` and `my_rule` to `my_lint_test` | `my_lint_test`, none: the `my_rule` mapped last | kept |
