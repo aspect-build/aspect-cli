@@ -28,6 +28,14 @@ else
     monorepo_version="${year}.${week}.0+${git_commit:0:8}"
 fi
 
+# A fixed pre-release (tagged v<version>-pre) sets MONOREPO_PRERELEASE=true, so
+# its binaries report the tag's version, e.g. 2026.38.1-pre+201b9a8. The
+# environment says so rather than a tag on HEAD: a release and a pre-release
+# can tag the same commit.
+if [[ "${MONOREPO_PRERELEASE:-}" == true ]]; then
+    monorepo_version="${monorepo_version/+/-pre+}"
+fi
+
 # A short variant of the monorepo version that drops the +build metadata. For example, 2026.38.0.
 monorepo_short_version=$(sed 's/+.*//' <<<"$monorepo_version")
 

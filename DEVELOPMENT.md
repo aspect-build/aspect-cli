@@ -95,7 +95,8 @@ stays put for longer testing, run the same "Tag a Release" workflow with
 **Cut a pre-release** checked. It tags `v<version>-pre` (for example
 `v2026.38.30-pre`) and publishes a GitHub pre-release, which is never marked
 latest, so `install.aspect.build`, Homebrew, and unpinned launchers ignore it.
-Its binaries report, and are signed under, the version without `-pre`.
+Its binaries report, and are signed under, the version with `-pre`
+(`aspect --version` prints `2026.38.30-pre`).
 Testers opt in by pinning it in `.aspect/version.axl`:
 
 ```python

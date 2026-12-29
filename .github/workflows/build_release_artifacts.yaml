@@ -19,6 +19,11 @@ on:
         required: false
         type: boolean
         default: false
+      prerelease:
+        description: 'Stamp the version as <version>-pre, for a release tagged v<version>-pre'
+        required: false
+        type: boolean
+        default: false
     outputs:
       linux:
         description: "Linux and MacOS binaries"
@@ -50,6 +55,8 @@ jobs:
       # Release builds read no cache, this one or setup-aspect's: branch builds
       # can write both, and publish_release.yaml signs what a release builds.
       ASPECT_HAS_API_TOKEN: ${{ secrets.ASPECT_CLOUD_API_TOKEN != '' && !inputs.release }}
+      # Read by bazel/workspace_status.sh.
+      MONOREPO_PRERELEASE: ${{ inputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

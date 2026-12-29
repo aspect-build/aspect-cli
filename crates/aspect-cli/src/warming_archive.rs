@@ -157,7 +157,8 @@ struct ThisCli {
 /// Where releases publish `v<version>/aspect-cli-<target>.sig`.
 struct SignatureSource {
     releases_url: String,
-    /// Whether it also hosts pre-releases' signatures, under `v<version>-pre/`.
+    /// Whether it also hosts pre-releases' signatures, whose versions end in
+    /// `-pre`.
     has_pre_releases: bool,
 }
 
@@ -207,11 +208,14 @@ async fn store_cli<S: Store>(store: &S, version: &str, cli: &ThisCli) -> Result<
 }
 
 /// `cli` with the first signature from `this.signature_sources` that
-/// verifies, and its URL. A source's pre-release is tried only after its
-/// release answered 404 or did not verify; a pre-release's binaries report
-/// its version without `-pre`.
+/// verifies, and its URL. A release's signature is under `v<version>/`. A
+/// pre-release's version ends in `-pre`, as its tag does, and only sources
+/// that host pre-releases are asked for one.
 async fn release_signature(cli: &StoredCli, this: &ThisCli) -> Result<(StoredCli, String), String> {
-    if cli.version.is_empty() || !cli.version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    let core = cli.version.strip_suffix("-pre");
+    let pre_release = core.is_some();
+    let core = core.unwrap_or(&cli.version);
+    if core.is_empty() || !core.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return Err(format!("{:?} is not a release version", cli.version));
     }
     let client = reqwest::Client::builder().timeout(SIGNATURE_TIMEOUT);
@@ -221,33 +225,29 @@ async fn release_signature(cli: &StoredCli, this: &ThisCli) -> Result<(StoredCli
     let client = client.build().map_err(|e| e.to_string())?;
     let mut failures = Vec::new();
     for source in &this.signature_sources {
-        let suffixes: &[&str] = if source.has_pre_releases {
-            &["", "-pre"]
-        } else {
-            &[""]
-        };
-        for suffix in suffixes {
-            let url = format!(
-                "{}/v{}{suffix}/aspect-cli-{}.sig",
-                source.releases_url.trim_end_matches('/'),
-                cli.version,
-                cli.target
-            );
-            let signed = match download(&client, &url).await {
-                Ok(Some(signature)) => cli.clone().with_signature(&signature),
-                Ok(None) => {
-                    failures.push(format!("{url} answered 404 Not Found"));
-                    continue;
-                }
-                Err(e) => {
-                    failures.push(e);
-                    break;
-                }
-            };
-            match signed.verify(&this.release_keys) {
-                Ok(()) => return Ok((signed, url)),
-                Err(e) => failures.push(format!("{url}: {e}")),
+        if pre_release && !source.has_pre_releases {
+            continue;
+        }
+        let url = format!(
+            "{}/v{}/aspect-cli-{}.sig",
+            source.releases_url.trim_end_matches('/'),
+            cli.version,
+            cli.target
+        );
+        let signed = match download(&client, &url).await {
+            Ok(Some(signature)) => cli.clone().with_signature(&signature),
+            Ok(None) => {
+                failures.push(format!("{url} answered 404 Not Found"));
+                continue;
             }
+            Err(e) => {
+                failures.push(e);
+                continue;
+            }
+        };
+        match signed.verify(&this.release_keys) {
+            Ok(()) => return Ok((signed, url)),
+            Err(e) => failures.push(format!("{url}: {e}")),
         }
     }
     if failures.is_empty() {
@@ -758,12 +758,11 @@ mod tests {
         const RELEASE: &str = "/v2026.1.2/aspect-cli-x86_64-unknown-linux-musl.sig";
         const PRE_RELEASE: &str = "/v2026.1.2-pre/aspect-cli-x86_64-unknown-linux-musl.sig";
 
-        // GitHub is down, which skips its pre-release; then it serves a bad
-        // signature and no pre-release. The mirror answers both times.
+        // GitHub is down, then serves a bad signature. The mirror answers
+        // both times.
         let (primary, primary_paths) = serve(vec![
             ("503 Service Unavailable", vec![]),
             ("200 OK", b"<html>rate limited</html>".to_vec()),
-            ("404 Not Found", b"Not Found".to_vec()),
         ]);
         let (mirror, mirror_paths) = serve(vec![
             ("200 OK", signature.clone()),
@@ -784,70 +783,41 @@ mod tests {
             let stored = stored_cli::stored(&store, version).await.unwrap().unwrap();
             stored.verify(&[public]).unwrap();
         }
-        assert_eq!(
-            *primary_paths.lock().unwrap(),
-            [RELEASE, RELEASE, PRE_RELEASE]
-        );
+        assert_eq!(*primary_paths.lock().unwrap(), [RELEASE, RELEASE]);
         assert_eq!(*mirror_paths.lock().unwrap(), [RELEASE, RELEASE]);
 
-        // Before its release exists, a pre-release's signature is stored.
-        let (pre, pre_paths) = serve(vec![
-            ("404 Not Found", b"Not Found".to_vec()),
-            ("200 OK", signature.clone()),
-        ]);
-        let store = LocalStore::new(scratch.path().join("pre"));
-        let url = store_cli(
-            &store,
-            "150",
-            &test_cli(
-                exe.clone(),
-                vec![SignatureSource::with_pre_releases(&pre)],
-                vec![public],
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(url, format!("{pre}{PRE_RELEASE}"));
-        let stored = stored_cli::stored(&store, "150").await.unwrap().unwrap();
-        stored.verify(&[public]).unwrap();
-        assert_eq!(*pre_paths.lock().unwrap(), [RELEASE, PRE_RELEASE]);
-
-        // A release of the same version signs another binary, so the
-        // pre-release's signature is the one stored.
-        let other = key
+        // A pre-release reports its version with `-pre`, and its signature
+        // covers that version. Only a source with pre-releases is asked.
+        let pre_signature = key
             .sign(
-                StoredCli::of(b"other", "2026.1.2", "x86_64-unknown-linux-musl")
+                StoredCli::of(b"cli", "2026.1.2-pre", "x86_64-unknown-linux-musl")
                     .signed_message()
                     .as_bytes(),
             )
             .as_ref()
             .to_vec();
-        let (both, both_paths) = serve(vec![("200 OK", other), ("200 OK", signature.clone())]);
-        let store = LocalStore::new(scratch.path().join("both"));
-        let url = store_cli(
-            &store,
-            "160",
-            &test_cli(
-                exe.clone(),
-                vec![SignatureSource::with_pre_releases(&both)],
-                vec![public],
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(url, format!("{both}{PRE_RELEASE}"));
-        let stored = stored_cli::stored(&store, "160").await.unwrap().unwrap();
+        let (cdn, cdn_paths) = serve(vec![]);
+        let (github, github_paths) = serve(vec![("200 OK", pre_signature)]);
+        let mut pre = test_cli(
+            exe.clone(),
+            vec![
+                SignatureSource::releases_only(&cdn),
+                SignatureSource::with_pre_releases(&github),
+            ],
+            vec![public],
+        );
+        pre.version = "2026.1.2-pre".into();
+        let store = LocalStore::new(scratch.path().join("pre"));
+        let url = store_cli(&store, "150", &pre).await.unwrap();
+        assert_eq!(url, format!("{github}{PRE_RELEASE}"));
+        let stored = stored_cli::stored(&store, "150").await.unwrap().unwrap();
+        assert_eq!(stored.version, "2026.1.2-pre");
         stored.verify(&[public]).unwrap();
-        assert_eq!(*both_paths.lock().unwrap(), [RELEASE, PRE_RELEASE]);
+        assert_eq!(*github_paths.lock().unwrap(), [PRE_RELEASE]);
+        assert!(cdn_paths.lock().unwrap().is_empty());
 
-        // Without a signature that verifies, the CLI is not stored. A 404
-        // leads to the pre-release, but not on a source without them.
-        let not_found = || {
-            serve(vec![
-                ("404 Not Found", b"Not Found".to_vec()),
-                ("404 Not Found", b"Not Found".to_vec()),
-            ])
-        };
+        // Without a signature that verifies, the CLI is not stored.
+        let not_found = || serve(vec![("404 Not Found", b"Not Found".to_vec())]);
         let (github, github_paths) = not_found();
         let (cdn, cdn_paths) = not_found();
         let store = LocalStore::new(scratch.path().join("300"));
@@ -866,7 +836,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(why.contains("answered 404"), "{why}");
-        assert_eq!(*github_paths.lock().unwrap(), [RELEASE, PRE_RELEASE]);
+        assert_eq!(*github_paths.lock().unwrap(), [RELEASE]);
         assert_eq!(*cdn_paths.lock().unwrap(), [RELEASE]);
         assert_eq!(stored_cli::stored(&store, "300").await.unwrap(), None);
         assert!(
@@ -884,6 +854,11 @@ mod tests {
         );
         dev.version = "0.0.0-dev".into();
         let why = store_cli(&LocalStore::new(scratch.path().join("400")), "400", &dev)
+            .await
+            .unwrap_err();
+        assert!(why.contains("is not a release version"), "{why}");
+        dev.version = "-pre".into();
+        let why = store_cli(&LocalStore::new(scratch.path().join("500")), "500", &dev)
             .await
             .unwrap_err();
         assert!(why.contains("is not a release version"), "{why}");
