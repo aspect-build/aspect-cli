@@ -298,17 +298,12 @@ def _unset_impl(ctx: TaskContext) -> int:
     repo = ctx.args.repo
     if _checked(ctx) == None:
         return 1
-
-    # Whether it removed anything is whether the key's value in the file
-    # changed, another writer's keys aside; a value no reader takes
-    # (`"theme": 5`) is no source, so the file is read for it.
-    path = ctx.aspect.settings.repo_write_path if repo else ctx.aspect.settings.user_path
-    before = _text(ctx, path)
+    was_set = _set_in_file(ctx, key, repo)
     err = ctx.aspect.settings.unset(key, repo = repo)
     if err != None:
         error(ctx.std, err)
         return 1
-    if setting_in(_text(ctx, path), key) == setting_in(before, key):
+    if not was_set:
         print("%s is not set in %s." % (key, _file(ctx, repo)))
         return 0
     print("Unset %s in %s." % (key, _file(ctx, repo)))
@@ -318,6 +313,27 @@ def _unset_impl(ctx: TaskContext) -> int:
     if first:
         print("  It is now %s, from %s." % (_value(first["value"]), _where(ctx, first)))
     return 0
+
+def _set_in_file(ctx: TaskContext, key: str, repo: bool) -> bool:
+    """Whether the file `unset` writes holds `key`, before it writes: one of
+    the key's sources is that file. A source is any value a reader finds,
+    ignored or not, a number too large for a float included (as its text).
+    `theme` is the whole theme, so any of its fields; a `"theme"` no reader
+    takes (`5`, `{}`) is no source, so the file is read for it. A
+    repository file the readers name no path for (`repo_read_path`) is the
+    user's own, through a `~/.aspect` linked to the repository's, so its
+    sources are `user_config`."""
+    which = "repo_config" if repo and ctx.aspect.settings.repo_read_path != None else "user_config"
+    keys = [key]
+    if key == _THEME:
+        keys = [k["name"] for k in _SETTINGS if k["name"].startswith(_THEME + ".")]
+    for k in keys:
+        if [s for s in ctx.aspect.settings.sources(k) if s["source"] == which]:
+            return True
+    if key != _THEME:
+        return False
+    path = ctx.aspect.settings.repo_write_path if repo else ctx.aspect.settings.user_path
+    return setting_in(_text(ctx, path), _THEME) != None
 
 def _text(ctx: TaskContext, path: str | None) -> str | None:
     """The file at `path` as it is now, None when there is none or it cannot
