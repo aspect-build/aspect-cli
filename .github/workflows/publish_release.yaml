@@ -23,10 +23,10 @@ permissions:
 jobs:
   build_release_artifacts:
     uses: ./.github/workflows/build_release_artifacts.yaml
+    # No secrets: this job runs the build scripts of every dependency.
     with:
       release: true
       prerelease: ${{ endsWith(inputs.tag_name, '-pre') }}
-    # No secrets: this job runs the build scripts of every dependency.
   # Runs the new binary in a job of its own, since a process it starts would
   # outlive its step and could read the signing key in the release job.
   check_version:
