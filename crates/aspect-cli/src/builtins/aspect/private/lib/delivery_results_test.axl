@@ -18,8 +18,9 @@ Two test tasks live in this file:
       9. build-failed     — delivery aborted before any targets ran (synthetic warns)
 
   test-delivery-results — focused unit tests for `init_data`, `add_result`,
-    `build_manifest` and `target_event`. Locks the manifest schema so a future field rename
-    surfaces here instead of breaking customer manifests in the wild.
+    `build_manifest` and `target_event`. Locks the manifest schema so a
+    future field rename surfaces here instead of breaking customer manifests
+    in the wild.
 """
 
 load("./check_dispatch.axl", "resolve_templates")

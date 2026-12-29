@@ -14,7 +14,9 @@
 //! processor's queue, the start-up buffer, and a failed export. A
 //! [`SpanTally`] counts each, shared by the exporter and the
 //! [`CountingSpanProcessor`] in front of the batch processor, so the CLI can
-//! say how many never arrived.
+//! say how many never arrived. A [`LogTally`], shared the same way by
+//! [`BufferingLogExporter`] and [`CountingLogProcessor`], counts log records
+//! the batch processor's queue dropped.
 //!
 //! A failed export's error otherwise goes only to the SDK's internal log, so
 //! the tally, [`BufferingLogExporter`] and [`RecordingMetricExporter`] keep
@@ -186,7 +188,9 @@ pub struct LogTally {
 
 impl LogTally {
     /// Records emitted but never handed to the exporter: the batch queue was
-    /// full, or shutdown timed out before it drained.
+    /// full, shutdown timed out before it drained, or the record was emitted
+    /// after the batch processor shut down. Records evicted from the full
+    /// start-up buffer were handed over, so they aren't counted.
     pub fn dropped(&self) -> u64 {
         let received = self.received.load(Ordering::Relaxed);
         self.emitted
@@ -449,6 +453,13 @@ impl<E: LogExporter> BufferingLogExporter<E> {
         let pairs: Vec<(&SdkLogRecord, &InstrumentationScope)> =
             buffer.iter().map(|(r, s)| (r, s)).collect();
         self.fan_out(&arc_exporters, &pairs).await;
+    }
+
+    /// Log records the batch queue dropped (see [`LogTally::dropped`]), or
+    /// None when no exporter was installed for them to reach.
+    pub fn dropped(&self) -> Option<u64> {
+        let st = self.inner.lock().expect("log buffer mutex poisoned");
+        (!st.late.is_empty()).then(|| self.tally.dropped())
     }
 
     /// The error of the first log export that failed, if any did.
@@ -759,8 +770,8 @@ mod tests {
 
     #[test]
     fn log_records_the_processor_never_hands_on_are_counted_as_dropped() {
-        use opentelemetry_sdk::logs::SimpleLogProcessor;
-        let buffer: BufferingLogExporter = BufferingLogExporter::new();
+        use opentelemetry_sdk::logs::{InMemoryLogExporter, SimpleLogProcessor};
+        let buffer: BufferingLogExporter<InMemoryLogExporter> = BufferingLogExporter::new();
         let delivered = SdkLoggerProvider::builder()
             .with_log_processor(CountingLogProcessor::new(
                 SimpleLogProcessor::new(buffer.clone()),
@@ -776,6 +787,13 @@ mod tests {
             .build();
         emit_log(&dropped);
         assert_eq!(buffer.tally().dropped(), 1);
+        assert_eq!(
+            buffer.dropped(),
+            None,
+            "no exporter for the records to reach"
+        );
+        futures::executor::block_on(buffer.install_late(vec![InMemoryLogExporter::default()]));
+        assert_eq!(buffer.dropped(), Some(1));
     }
 
     /// A metric exporter whose exports fail while `fail` is set.

@@ -1,6 +1,6 @@
 //! `trace.event` is an OpenTelemetry log-based event: an exporter of `logs`
-//! receives it, with its level and its `fields` as structured data, and an
-//! exporter of only `traces` does not.
+//! receives it, with its level and its `fields` as structured data, and a
+//! file exporter of only `traces` writes nothing and is warned about.
 //!
 //! Spawns the real CLI in a scratch workspace whose `config.axl` registers two
 //! JSONL file exporters, one per signal, and whose task emits one event.
@@ -88,8 +88,16 @@ fn an_event_reaches_exporters_of_logs_with_structured_fields() {
     assert!(event["fields"]["skipped"].is_null());
 
     assert!(
-        records(&traces).iter().all(|r| r["kind"] != "event"),
-        "no event for an exporter of traces: {:?}",
+        records(&traces).is_empty(),
+        "nothing for a file exporter of traces: {:?}",
         records(&traces)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "the file exporter for {} writes nothing",
+            traces.display()
+        )),
+        "a warning about the exporter of traces: {stderr}"
     );
 }

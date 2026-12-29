@@ -67,7 +67,7 @@ use crate::console_exporter::{ConsoleMetricExporter, ConsoleSpanExporter};
 use crate::otlp_http::OtlpHttpClient;
 use crate::trace_buffer::{
     BufferingLogExporter, BufferingSpanExporter, CountingLogProcessor, CountingSpanProcessor,
-    FirstError, LogTally, RecordingMetricExporter, SpanLoss, SpanTally,
+    FirstError, RecordingMetricExporter, SpanLoss, SpanTally,
 };
 
 use axl_runtime::engine::telemetry::{FileFormat, Signals};
@@ -278,7 +278,9 @@ impl<S: tracing_core::Subscriber> Layer<S> for FileSinksLayer {
 /// [`CATEGORY_KEY`] and `error` as [`ERROR_KEY`]. Nested maps and lists are
 /// kept; a null is left out, inside a list too, since an attribute value can't
 /// be null. Where a field has the name of an attribute set from another slot,
-/// that slot's value wins. The SDK logger sets the trace and span IDs of the
+/// that slot's value wins. An event past the name cap keeps its name in
+/// [`NAME_KEY`], and `fields` that aren't a JSON object go in [`FIELDS_KEY`]
+/// as text. The SDK logger sets the trace and span IDs of the
 /// span the event was emitted in. The `tracing` appender bridge can't do this:
 /// it gives a record one attribute per `tracing` field, and those names are
 /// fixed at compile time.
@@ -692,7 +694,6 @@ pub fn init() -> OtelGuard {
         .build();
 
     let log_queue_size = env_usize(env_var, OTEL_BLRP_MAX_QUEUE_SIZE, LOG_QUEUE_SIZE);
-    let log_tally = log_buffer.tally();
     let log_batch = BatchLogProcessor::builder(log_buffer.clone())
         .with_batch_config(
             LogBatchConfigBuilder::default()
@@ -702,7 +703,7 @@ pub fn init() -> OtelGuard {
         .build();
     let logger_provider = SdkLoggerProvider::builder()
         .with_resource(base_resource())
-        .with_log_processor(CountingLogProcessor::new(log_batch, Arc::clone(&log_tally)))
+        .with_log_processor(CountingLogProcessor::new(log_batch, log_buffer.tally()))
         .build();
 
     SPAN_BUFFER
@@ -760,7 +761,6 @@ pub fn init() -> OtelGuard {
         logger_provider,
         span_buffer,
         queue_size,
-        log_tally,
         log_queue_size,
     }
 }
@@ -797,9 +797,9 @@ fn log_loss_report(dropped: u64, queue_size: usize) -> Option<String> {
 }
 
 /// `name` parsed as a count, or `default` when it is unset or not a number.
-/// The SDK reads the `OTEL_BSP_*` settings too, but an explicit value wins, so
-/// `init` resolves them here to set its own defaults and name the queue size in
-/// the loss report.
+/// The SDK reads the `OTEL_BSP_*` and `OTEL_BLRP_*` settings too, but an
+/// explicit value wins, so `init` resolves them here to set its own defaults
+/// and name the queue size in the loss reports.
 fn env_usize(env: impl Fn(&str) -> Option<String>, name: &str, default: usize) -> usize {
     env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
 }
@@ -1075,6 +1075,7 @@ async fn install_late_exporters_async(specs: Vec<ExporterSpec>) -> anyhow::Resul
                          signals leave `logs` out",
                         destination_name(&file.destination)
                     );
+                    continue;
                 }
                 activate_file_spec(file)?;
                 any_file = true;
@@ -1185,7 +1186,6 @@ pub(crate) struct OtelGuard {
     logger_provider: SdkLoggerProvider,
     span_buffer: SpanBuffer,
     queue_size: usize,
-    log_tally: Arc<LogTally>,
     log_queue_size: usize,
 }
 
@@ -1227,7 +1227,8 @@ impl Drop for OtelGuard {
         let shutdown = self.logger_provider.shutdown_with_timeout(timeout);
         let log_error = LOG_BUFFER.get().and_then(BufferingLogExporter::first_error);
         errors.extend(shutdown_report("logger", shutdown, log_error));
-        if let Some(line) = log_loss_report(self.log_tally.dropped(), self.log_queue_size) {
+        let log_dropped = LOG_BUFFER.get().and_then(BufferingLogExporter::dropped);
+        if let Some(line) = log_loss_report(log_dropped.unwrap_or(0), self.log_queue_size) {
             errln!("telemetry: {line}");
         }
 
