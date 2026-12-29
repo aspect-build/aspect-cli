@@ -4250,7 +4250,7 @@ struct KindMapping {
 /// before its merge, and records each kind a replacement maps to with the
 /// kind info of the kind mapped. A generated or existing rule takes the
 /// whole chain, by its `map_kind_key` when a directive maps it, and so does
-/// the kind in the first argument of an existing rule (`maybe(kind, ...)`).
+/// a known kind in a rule's first argument (`maybe(kind, ...)`).
 ///
 /// An empty rule takes one step, as in Gazelle, unless it asks for the
 /// kind-change step or a directive maps its key: it then follows the whole

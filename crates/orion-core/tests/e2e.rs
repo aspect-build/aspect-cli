@@ -3664,7 +3664,7 @@ lang = generate.language(
 /// aspect-gazelle's merge took the mapped kind's info from its kind table,
 /// which held no generic kind, so it cleared no attribute of the rule.
 #[test]
-fn remove_keeps_a_mapped_kind_whose_info_comes_from_an_undeclared_generic_kind() {
+fn remove_keeps_a_rule_of_a_kind_mapped_from_an_undeclared_generic_kind() {
     let (_dir, specs) = inline_language(
         r#"
 load("@aspect//generate/api.axl", "generate")
