@@ -15,5 +15,7 @@ elsewhere:
 - `chained`: `map_kind` maps `lint_test` to `mid_lint_test` and that to
   `my_lint_test`; the merge follows the chain to map the existing `lint_test`, so
   `stale` goes.
+- `replaced`: the extension adds a `lint_test` named `stale`, which the merge maps,
+  so the old `stale` goes, its `tags` with it, and the new one takes its place.
 - `by_kind`: `remove("stale", "lint_test")` names the declared kind, which the merge
   maps, so `stale` goes, and so does its load.

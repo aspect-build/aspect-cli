@@ -1,0 +1,9 @@
+load("//tools:lint.bzl", "my_lint_test")
+
+# gazelle:map_kind lint_test my_lint_test //tools:lint.bzl
+
+my_lint_test(
+    name = "stale",
+    srcs = ["a.txt"],
+    tags = ["manual"],
+)

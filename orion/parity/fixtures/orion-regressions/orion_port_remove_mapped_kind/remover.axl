@@ -4,12 +4,14 @@ load("@aspect//generate/api.axl", "generate")
 
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     d = ctx.rel
-    if d in ["generated", "existing", "alone", "chained"]:
+    if d in ["generated", "existing", "alone", "chained", "replaced"]:
         ctx.targets.remove("stale")
     elif d == "by_kind":
         ctx.targets.remove("stale", "lint_test")
     if d == "generated":
         ctx.targets.add("lint_test", "fresh", attrs = {"srcs": ["b.txt"]})
+    if d == "replaced":
+        ctx.targets.add("lint_test", "stale", attrs = {"srcs": ["b.txt"]})
 
 remover = generate.language(
     name = "remover",
