@@ -63,11 +63,11 @@ def _should_skip_subdirectory(ctx: generate.GenerateRulesContext, cfg: dict[str,
     return config.matches_include(cfg, name) or config.matches_src(cfg, name) or config.matches_test(cfg, name)
 
 def _subdir_kind(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], subdir: str) -> str:
-    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all; a subdirectory with a BUILD file is a package of its own."""
+    """`checkSubdirKind`: how a subdirectory's files join this directory's rules in `subdirectory` grouping, `""` for not at all; a subdirectory with a BUILD file is a package of its own, also when a `.gitignore` leaves the file out of its files, as the walk still reads it."""
     if cfg["group"] != "subdirectory":
         return ""
     d = ctx.dir(paths.join(ctx.rel, subdir))
-    if d != None and [f for f in d.regular if f in cfg["build_file_names"]]:
+    if d != None and d.build_file_name != None:
         return ""
     kinds = []
     if config.matches_src(cfg, subdir):

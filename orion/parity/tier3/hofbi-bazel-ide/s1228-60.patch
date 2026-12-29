@@ -1,0 +1,12 @@
+--- a/.gitignore
++++ b/.gitignore
+@@ -170,3 +170,4 @@
+ 
+ # Mac
+ .DS_Store
++*.bazel
+--- /dev/null
++++ b/examples/cpp/tests/BUILD.bazel
+@@ -0,0 +1,2 @@
++filegroup(
++)

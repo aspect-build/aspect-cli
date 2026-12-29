@@ -109,7 +109,12 @@ pub struct Options {
     /// `strict`; stop at the runner's removed `gitignore` directive; log an
     /// unknown directive, failing only under `strict`, and a malformed core
     /// directive (`map_kind`, `alias_kind`, `resolve`, `resolve_regexp`),
-    /// where v2 reports them as errors.
+    /// where v2 reports them as errors; keep a `# keep` that keeps nothing in
+    /// fix mode, as v1 has no `-remove_noop_keep_comments`, which v2's fix
+    /// turns on; and, when a language reported an error of severity failing,
+    /// fail the run before it writes, after every language's `on_finish`, as
+    /// v1 calls `AfterResolvingDeps`, where gazelle_cc exits 1, before it
+    /// emits, and v2 calls it after.
     pub aspect_gazelle: bool,
     /// Allow destructive fixes.
     pub fix: bool,
@@ -151,7 +156,8 @@ pub struct Options {
     pub print0: bool,
     /// In diff mode, write the diff to this file instead of stdout.
     pub patch: Option<PathBuf>,
-    /// Drop `# keep` comments that keep nothing.
+    /// Drop `# keep` comments that keep nothing. Fix mode turns this on too,
+    /// except under `aspect_gazelle`.
     pub remove_noop_keep_comments: bool,
     /// What every logged message starts with.
     pub log_prefix: String,

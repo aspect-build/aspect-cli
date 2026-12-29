@@ -1,0 +1,17 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+# gazelle:cc_group subdirectory
+# gazelle:cc_group_subdirectory_test tests
+
+cc_library(
+    name = "lib",
+    srcs = ["lib.cc"],
+    hdrs = ["lib.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "lib_test",
+    srcs = ["tests/lib_test.cc"],
+    deps = [":lib"],
+)
