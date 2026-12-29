@@ -426,7 +426,6 @@ fn check_shared_kinds(languages: &[LoadedLanguage]) -> anyhow::Result<()> {
 /// Evaluates the files of extension modules, each once, one at a time.
 pub(crate) struct Loader {
     dialect: Dialect,
-    globals: Globals,
     /// Every file evaluated so far, by absolute path.
     modules: RefCell<HashMap<PathBuf, FrozenModule>>,
     /// The data files the evaluated files declared (`generate.data_file`).
@@ -451,7 +450,6 @@ impl Loader {
     pub(crate) fn new() -> Loader {
         Loader {
             dialect: dialect(),
-            globals: globals(),
             modules: RefCell::new(HashMap::new()),
             data_files: RefCell::new(Vec::new()),
             stack: RefCell::new(Vec::new()),
@@ -483,11 +481,7 @@ impl Loader {
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         let ast = AstModule::parse(&path.to_string_lossy(), source, &self.dialect)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let globals = if is_bzl(path) {
-            bzl_globals()
-        } else {
-            self.globals.clone()
-        };
+        let globals = globals_for(path);
         self.stack
             .borrow_mut()
             .push((root.to_path_buf(), path.to_path_buf()));
