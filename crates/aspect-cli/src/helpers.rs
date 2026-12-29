@@ -234,11 +234,18 @@ mod tests {
     }
 
     /// A `.aspect` that can be listed but not searched fails on its first
-    /// `.axl` entry, naming it, rather than leaving every task and config out.
+    /// `.axl` entry by path, naming it, rather than leaving every task and
+    /// config out. The entries are created out of order.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unsearchable_directory_names_its_entry() {
-        let (_tmp, root) = setup(&[".aspect/config.axl"]).await;
+        let (_tmp, root) = setup(&[
+            ".aspect/task.axl",
+            ".aspect/config.axl",
+            ".aspect/build.axl",
+            ".aspect/lint.axl",
+        ])
+        .await;
         let dir = root.join(".aspect");
         if permissions_ignored(&dir) {
             return;
@@ -248,7 +255,7 @@ mod tests {
             err,
             format!(
                 "failed to read {}: Permission denied (os error 13)",
-                dir.join("config.axl").display()
+                dir.join("build.axl").display()
             )
         );
     }
