@@ -103,29 +103,24 @@ impl Languages {
             out.kinds
                 .insert(g.to_owned(), Arc::new(generic_kind(g).unwrap()));
         }
-        // Each kind's declarations combined in run order, with the languages
-        // that declared it so far.
-        let mut combined: BTreeMap<&str, (KindSpec, Vec<usize>)> = BTreeMap::new();
+        // Each kind's declarations combined in run order, with the first
+        // language to declare it, whose `select_merge` every later one shares.
+        let mut combined: BTreeMap<&str, (KindSpec, usize)> = BTreeMap::new();
         for (i, spec) in specs.iter().enumerate() {
             for k in &spec.kinds {
                 out.builtins.insert(k.name.clone(), i);
-                let Some((sum, owners)) = combined.get_mut(k.name.as_str()) else {
-                    combined.insert(&k.name, (k.clone(), vec![i]));
+                let Some((sum, first)) = combined.get_mut(k.name.as_str()) else {
+                    combined.insert(&k.name, (k.clone(), i));
                     continue;
                 };
-                for &j in owners.iter() {
-                    let earlier = specs[j].kinds.iter().find(|e| e.name == k.name);
-                    if let Some(Err(e)) = earlier.map(|e| e.combine(k)) {
-                        anyhow::bail!(
-                            "kind `{}` is declared by languages `{}` and `{}` with {e}; declare it alike in both, or in one of them only",
-                            k.name,
-                            specs[j].name,
-                            spec.name
-                        );
-                    }
-                }
-                *sum = sum.combine(k).map_err(anyhow::Error::msg)?;
-                owners.push(i);
+                *sum = sum.combine(k).map_err(|e| {
+                    anyhow::anyhow!(
+                        "kind `{}` is declared by languages `{}` and `{}` with {e}; declare it alike in both, or in one of them only",
+                        k.name,
+                        specs[*first].name,
+                        spec.name
+                    )
+                })?;
             }
         }
         for (name, (k, _)) in &combined {
