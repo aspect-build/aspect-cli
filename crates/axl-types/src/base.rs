@@ -95,19 +95,20 @@ fn register_json(globals: &mut GlobalsBuilder) {
             Ok(String::from_utf8(buf)?)
         }
 
-        /// Decode a JSON string. Raises on parse failure. Mirrors the
-        /// Starlark stdlib's `json.decode`. Use `try_decode` instead at
-        /// I/O boundaries where a malformed input would otherwise crash
-        /// the caller.
+        /// Decode a JSON string. Raises on parse failure, and on a
+        /// number that is neither an integer nor in a float's range, such
+        /// as `1e400`. Mirrors the Starlark stdlib's `json.decode`. Use
+        /// `try_decode` instead at I/O boundaries where a malformed input
+        /// would otherwise crash the caller.
         fn decode<'v>(
             #[starlark(require = pos)] x: &str,
             heap: Heap<'v>,
         ) -> anyhow::Result<Value<'v>> {
-            Ok(heap.alloc(serde_json::from_str::<serde_json::Value>(x)?))
+            Ok(heap.alloc(parse(x)?))
         }
 
-        /// Decode a JSON string. Returns `default` (None by default) on
-        /// parse failure instead of raising. Distinguishing "parse
+        /// Decode a JSON string. Returns `default` (None by default)
+        /// instead of raising where `decode` raises. Distinguishing "parse
         /// failed" from "valid `null` parse": both produce None unless
         /// the caller passes a sentinel `default`.
         ///
@@ -117,6 +118,7 @@ fn register_json(globals: &mut GlobalsBuilder) {
         /// json.try_decode('{"a": 1}')        # {"a": 1}
         /// json.try_decode("not json")        # None
         /// json.try_decode("not json", {})    # {}
+        /// json.try_decode("1e400", {})       # {}  (too large for a float)
         /// json.try_decode("null")            # None  (valid parse)
         /// json.try_decode("null", "MISS")    # None  (still valid; not the sentinel)
         /// ```
@@ -125,7 +127,7 @@ fn register_json(globals: &mut GlobalsBuilder) {
             #[starlark(require = pos)] default: Option<Value<'v>>,
             heap: Heap<'v>,
         ) -> anyhow::Result<Value<'v>> {
-            match serde_json::from_str::<serde_json::Value>(x) {
+            match parse(x) {
                 Ok(v) => Ok(heap.alloc(v)),
                 Err(_) => Ok(default.unwrap_or_else(Value::new_none)),
             }
@@ -134,14 +136,44 @@ fn register_json(globals: &mut GlobalsBuilder) {
     globals.namespace("json", json_members);
 }
 
+/// Parses `x` as JSON for `json.decode` and `json.try_decode`, refusing a
+/// document with an [`unrepresentable_number`].
+fn parse(x: &str) -> anyhow::Result<serde_json::Value> {
+    let value = serde_json::from_str(x)?;
+    if let Some(n) = unrepresentable_number(&value) {
+        anyhow::bail!("JSON number {n} is too large for a float");
+    }
+    Ok(value)
+}
+
+/// The first number in `value` that Starlark cannot hold, which its
+/// conversion from JSON would panic on.
+///
+/// Starlark (which turns on serde_json's `arbitrary_precision`) converts a
+/// JSON number to an int if it fits in 64 bits, else to a float if it is
+/// finite as an `f64`, else to a big int if its text is an integer. What is
+/// left is a number with a fraction or an exponent beyond the range of an
+/// `f64`, such as `1e400` or `-1e309`.
+fn unrepresentable_number(value: &serde_json::Value) -> Option<&serde_json::Number> {
+    match value {
+        serde_json::Value::Number(n) => {
+            (n.as_f64().is_none() && n.to_string().contains(['.', 'e', 'E'])).then_some(n)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(unrepresentable_number),
+        serde_json::Value::Object(fields) => fields.values().find_map(unrepresentable_number),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use starlark::environment::Module;
     use starlark::eval::Evaluator;
     use starlark::syntax::AstModule;
 
-    /// What `expr` evaluates to with the base globals, as its repr.
-    fn eval(expr: &str) -> String {
+    /// What `expr` evaluates to with the base globals, as its repr, or the
+    /// error it raises.
+    fn try_eval(expr: &str) -> Result<String, String> {
         let ast = AstModule::parse("t.axl", expr.to_owned(), &super::dialect()).unwrap();
         let globals = super::globals().build();
         Module::with_temp_heap(|module| {
@@ -150,7 +182,11 @@ mod tests {
                 .map(|v| v.to_repr())
                 .map_err(|e| e.to_string())
         })
-        .unwrap()
+    }
+
+    /// What `expr` evaluates to with the base globals, as its repr.
+    fn eval(expr: &str) -> String {
+        try_eval(expr).unwrap()
     }
 
     #[test]
@@ -166,6 +202,59 @@ mod tests {
             eval(r#"json.encode({"a": [1]}, indent = 2)"#),
             r#""{\n  \"a\": [\n    1\n  ]\n}""#
         );
+    }
+
+    /// Documents holding a number that is not an integer and is out of a
+    /// float's range, at the top level and nested.
+    const OUT_OF_RANGE: [(&str, &str); 4] = [
+        ("1e400", "1e400"),
+        (r#"{"a": {"b": 1E400}}"#, "1E400"),
+        ("[1, -1e309]", "-1e309"),
+        ("[2.5e400]", "2.5e400"),
+    ];
+
+    #[test]
+    fn json_decode_raises_on_a_number_too_large_for_a_float() {
+        for (doc, number) in OUT_OF_RANGE {
+            let err = try_eval(&format!("json.decode({doc:?})")).unwrap_err();
+            assert!(
+                err.contains(&format!("JSON number {number} is too large for a float")),
+                "{doc}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_try_decode_falls_back_on_a_number_too_large_for_a_float() {
+        for (doc, _) in OUT_OF_RANGE {
+            assert_eq!(
+                eval(&format!("json.try_decode({doc:?}, 'MISS')")),
+                r#""MISS""#
+            );
+            assert_eq!(eval(&format!("json.try_decode({doc:?})")), "None");
+        }
+    }
+
+    #[test]
+    fn json_decodes_every_number_starlark_can_hold() {
+        let huge_int = format!("1{}", "0".repeat(400));
+        for (doc, repr) in [
+            ("1.5", "1.5"),
+            ("-0.0", "-0.0"),
+            ("1e308", "1e+308"),
+            ("1e-400", "0.0"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("-9223372036854775808", "-9223372036854775808"),
+            ("123456789012345678901234567890", "1.234568e+29"),
+            (huge_int.as_str(), huge_int.as_str()),
+        ] {
+            assert_eq!(eval(&format!("json.decode({doc:?})")), repr, "{doc}");
+            assert_eq!(
+                eval(&format!("json.try_decode({doc:?}, 'MISS')")),
+                repr,
+                "{doc}"
+            );
+        }
     }
 
     #[test]
