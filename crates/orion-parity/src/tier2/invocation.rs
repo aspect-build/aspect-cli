@@ -3,8 +3,10 @@
 //!
 //! `orion/parity/tier2/invocations.json` records, per repository, the one thing
 //! that is not structured data: which target its CI runs and the arguments after
-//! `--`, transcribed from the CI command in `repos.json`. Everything else is
-//! derived from the repository at its pinned commit:
+//! `--`, transcribed from the CI command in `repos.json`, and, for `tier2
+//! generate`, a stop `aspect setup generate` makes on that target by design
+//! ([`super::stop`]). Everything else is derived from the repository at its
+//! pinned commit:
 //!
 //! - The target's rule and its languages, read as `aspect setup generate`
 //!   reads them ([`orion_core::gazelle`]). A repository whose rule is not in a
@@ -25,6 +27,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use orion_core::gazelle::{self, GazelleRule};
 use serde::{Deserialize, Serialize};
+
+use super::stop::SetupStop;
 
 /// `invocations.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -47,8 +51,13 @@ pub struct Recorded {
     /// the BUILD file would give them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<RecordedRule>,
-    /// Why the target or rule is recorded as it is, when the CI command does
-    /// not name it directly.
+    /// The stop `aspect setup generate` makes on the target by design, which
+    /// `tier2 generate` holds it to before following the stop's advice
+    /// ([`super::stop`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_stop: Option<SetupStop>,
+    /// Why the target, rule or setup stop is recorded as it is, when the CI
+    /// command does not name it directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -183,6 +192,7 @@ mod tests {
             target: target.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
             rule: None,
+            setup_stop: None,
             note: None,
         }
     }

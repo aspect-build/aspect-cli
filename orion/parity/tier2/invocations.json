@@ -63,7 +63,9 @@
     },
     "cockroachdb-cockroach": {
       "target": "//:gazelle",
-      "args": []
+      "args": [],
+      "setup_stop": "own-binary-default-languages",
+      "note": "//:gazelle names no gazelle, so it runs bazel-gazelle's own binary, and the repository has no MODULE.bazel to say which release's DEFAULT_LANGUAGES that is"
     },
     "cognitedata-bazel-snapshots": {
       "target": "//:gazelle_check",
@@ -238,7 +240,9 @@
     },
     "woven-by-toyota-go-zserio": {
       "target": "//:gazelle",
-      "args": []
+      "args": [],
+      "setup_stop": "own-binary-default-languages",
+      "note": "//:gazelle names no gazelle, so it runs bazel-gazelle's own binary, and MODULE.bazel takes gazelle 0.44.0, whose DEFAULT_LANGUAGES predate those setup knows (0.46.0 on)"
     },
     "yugui-go-beancount": {
       "target": "//:gazelle",
