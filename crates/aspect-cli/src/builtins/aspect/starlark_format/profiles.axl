@@ -2,6 +2,9 @@
 
 `DEFAULT` is the profile for user-facing formatting. Derive a profile with
 `profiles.derive` (see profile.axl).
+
+New and experimental: these profiles are not documented yet, and their schema
+(`Profile`, `Tables`, `derive`) may change without notice.
 """
 
 load("@aspect//starlark_format/axl.axl", _axl = "PROFILE")

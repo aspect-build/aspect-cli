@@ -5,11 +5,11 @@ __pycache__
 
 # Bazel symlink directories
 bazel-*
-# Sources whose names start with bazel-: crates, and Orion's parity data, which is
-# named after upstream repos.
+# Sources whose names start with bazel-: crates, and Orion's parity data, whose
+# directories are named after upstream repos.
 !/crates/bazel-starlark/
 !/crates/bazel-starlark-profile/
-!/orion/**/bazel-*
+!/orion/**/bazel-*/
 
 # Cargo output directory
 target/

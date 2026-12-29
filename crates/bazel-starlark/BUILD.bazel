@@ -27,3 +27,14 @@ rust_test(
         "@crates//serde_json",
     ],
 )
+
+rust_test(
+    name = "axl_round_trip_test",
+    size = "small",
+    srcs = ["tests/axl_round_trip.rs"],
+    data = [
+        "//crates/aspect-cli:axl_files",
+        "//crates/axl-runtime:axl_files",
+    ],
+    deps = [":bazel-starlark"],
+)
