@@ -1,0 +1,21 @@
+# Adds an `x_lib` in `café` and `café/naïve` whose attributes are labels of this and other packages.
+
+aspect.gazelle_rule_kind("x_lib", {
+    "From": "@acme_rules//:defs.bzl",
+})
+
+def declare(ctx):
+    if ctx.rel in ["café", "café/naïve"]:
+        ctx.targets.add(name = "lib", kind = "x_lib", attrs = {
+            "same": aspect.Label(pkg = ctx.rel, name = "b"),
+            "default": aspect.Label(pkg = ctx.rel, name = ctx.rel.split("/")[-1]),
+            "parent": aspect.Label(pkg = "café", name = "c"),
+            "child": aspect.Label(pkg = "café/naïve", name = "naïve"),
+            "repo": aspect.Label(repo = "r", pkg = ctx.rel, name = "d"),
+            "deps": [
+                aspect.Label(pkg = ctx.rel, name = "é"),
+                aspect.Label(pkg = "", name = "root"),
+            ],
+        })
+
+aspect.orion_extension(id = "checks", declare = declare)

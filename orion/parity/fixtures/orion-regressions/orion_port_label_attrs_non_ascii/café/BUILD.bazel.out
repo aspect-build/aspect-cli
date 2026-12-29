@@ -1,0 +1,14 @@
+load("@acme_rules//:defs.bzl", "x_lib")
+
+x_lib(
+    name = "lib",
+    child = "//caf\303\251/na\303\257ve",
+    default = ":caf\303\251",
+    parent = ":c",
+    repo = "@r//caf\303\251:d",
+    same = ":b",
+    deps = [
+        ":\303\251",
+        "//:root",
+    ],
+)

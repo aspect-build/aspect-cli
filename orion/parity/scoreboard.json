@@ -770,6 +770,7 @@
     "orion-regressions/orion_port_index_by_generating": "pass",
     "orion-regressions/orion_port_index_by_generating_trigger": "pass",
     "orion-regressions/orion_port_kind_by_property": "pass",
+    "orion-regressions/orion_port_label_attrs_non_ascii": "pass",
     "orion-regressions/orion_port_language_switch": "pass",
     "orion-regressions/orion_port_marker_sets": "pass",
     "orion-regressions/orion_port_name_clash": "pass",
