@@ -886,41 +886,29 @@ mod tests {
         }
     }
 
-    /// A `strip_prefix` naming a folder nested in the archive, as a GitHub
-    /// source archive's `<top>/orion/extensions/<lang>`, unpacks that folder
+    /// A `strip_prefix` naming a folder nested in the archive, such as
+    /// `<top>/modules/<name>` of a GitHub source archive, unpacks that folder
     /// alone: not a sibling whose name it starts with, nor the archive's
     /// `pax_global_header`. A `..` under it is refused as at the top.
     #[tokio::test]
     async fn unpacks_a_folder_nested_in_the_archive() {
         use tar::EntryType::{Directory, Regular, XGlobalHeader};
         let dir = tempfile::tempdir().unwrap();
-        let prefix = "aspect-cli-1.2.3/orion/extensions/go";
+        let prefix = "repo-1.2.3/modules/go";
         let entries = [
             ("pax_global_header", XGlobalHeader, "52 comment=0123\n"),
-            ("aspect-cli-1.2.3/", Directory, ""),
-            ("aspect-cli-1.2.3/MODULE.aspect", Regular, "top\n"),
-            ("aspect-cli-1.2.3/orion/extensions/go/", Directory, ""),
+            ("repo-1.2.3/", Directory, ""),
+            ("repo-1.2.3/MODULE.aspect", Regular, "top\n"),
+            ("repo-1.2.3/modules/go/", Directory, ""),
+            ("repo-1.2.3/modules/go/MODULE.aspect", Regular, "go\n"),
+            ("repo-1.2.3/modules/go/sub/", Directory, ""),
+            ("repo-1.2.3/modules/go/sub/x.axl", Regular, "x\n"),
             (
-                "aspect-cli-1.2.3/orion/extensions/go/MODULE.aspect",
-                Regular,
-                "go\n",
-            ),
-            ("aspect-cli-1.2.3/orion/extensions/go/sub/", Directory, ""),
-            (
-                "aspect-cli-1.2.3/orion/extensions/go/sub/x.axl",
-                Regular,
-                "x\n",
-            ),
-            (
-                "aspect-cli-1.2.3/orion/extensions/golang/MODULE.aspect",
+                "repo-1.2.3/modules/golang/MODULE.aspect",
                 Regular,
                 "golang\n",
             ),
-            (
-                "aspect-cli-1.2.3/orion/extensions/proto/MODULE.aspect",
-                Regular,
-                "proto\n",
-            ),
+            ("repo-1.2.3/modules/proto/MODULE.aspect", Regular, "proto\n"),
         ];
         let (store, result) = expand_archive(&dir, raw_tarball_of(&entries), prefix).await;
         result.unwrap();

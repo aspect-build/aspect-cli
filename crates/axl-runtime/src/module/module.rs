@@ -68,7 +68,7 @@ impl UseKind {
 
 /// A `use_task`, `use_feature` or `use_generate_language` declaration: a
 /// file of the module and the symbols of it to use.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Use {
     pub kind: UseKind,
     /// The file as the declaration names it, relative to the module's
@@ -134,15 +134,14 @@ impl Mod {
             }
         }
         let path = join_confined(&self.root, Path::new(&label))?;
-        if kind == UseKind::Task {
-            if let Some(u) = self
+        if kind == UseKind::Task
+            && let Some(u) = self
                 .uses
                 .iter_mut()
                 .find(|u| u.kind == kind && u.path == path)
-            {
-                u.symbols.extend(symbols);
-                return Ok(());
-            }
+        {
+            u.symbols.extend(symbols);
+            return Ok(());
         }
         self.uses.push(Use {
             kind,

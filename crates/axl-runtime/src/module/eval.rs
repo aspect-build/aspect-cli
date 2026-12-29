@@ -477,13 +477,20 @@ mod tests {
     }
 
     /// `use_task`, `use_feature` and `use_generate_language` take one path:
-    /// each is recorded in declaration order with the file joined onto the
-    /// module root and the deps declared before it, and `use_task` lines
-    /// naming one file share its first declaration.
+    /// each is recorded in declaration order, kinds interleaved, with the
+    /// file joined onto the module root and the deps declared before it, and
+    /// `use_task` lines naming one file share its first declaration.
     #[test]
     fn every_use_is_one_declaration_in_order() {
         let m = evaluate(
-            "use_task(\"t.axl\", \"a\")\naxl_local_dep(name = \"mine\", path = \"dep\")\nuse_feature(\"f.axl\", \"F\")\nuse_generate_language(\"g.axl\", \"g\", \"h\")\nuse_task(\"./t.axl\", \"b\")\n",
+            r#"
+use_feature("f.axl", "F")
+use_task("t.axl", "a")
+axl_local_dep(name = "mine", path = "dep")
+use_feature("g.axl", "G")
+use_generate_language("l.axl", "g", "h")
+use_task("./t.axl", "b")
+"#,
         )
         .unwrap();
         let uses: Vec<_> = m
@@ -503,6 +510,13 @@ mod tests {
             uses,
             [
                 (
+                    UseKind::Feature,
+                    "f.axl",
+                    PathBuf::from("f.axl"),
+                    "F".to_owned(),
+                    0
+                ),
+                (
                     UseKind::Task,
                     "t.axl",
                     PathBuf::from("t.axl"),
@@ -511,15 +525,15 @@ mod tests {
                 ),
                 (
                     UseKind::Feature,
-                    "f.axl",
-                    PathBuf::from("f.axl"),
-                    "F".to_owned(),
+                    "g.axl",
+                    PathBuf::from("g.axl"),
+                    "G".to_owned(),
                     1
                 ),
                 (
                     UseKind::GenerateLanguage,
-                    "g.axl",
-                    PathBuf::from("g.axl"),
+                    "l.axl",
+                    PathBuf::from("l.axl"),
                     "g,h".to_owned(),
                     1
                 ),
@@ -630,6 +644,27 @@ mod tests {
         );
     }
 
+    /// A second dependency of a name declared already is refused, whichever
+    /// kinds the two are.
+    #[test]
+    fn a_duplicate_dep_name_is_refused() {
+        let local = r#"axl_local_dep(name = "x", path = "dep")"#;
+        let archive = r#"axl_archive_dep(name = "x", urls = ["https://x/a.tar.gz"], dev = True)"#;
+        for (first, second) in [
+            (local, local),
+            (local, archive),
+            (archive, local),
+            (archive, archive),
+        ] {
+            let module_aspect = format!("{first}\n{second}\n");
+            let err = evaluate(&module_aspect).expect_err("a duplicate dep is refused");
+            assert!(
+                format!("{err:?}").contains("duplicate axl dep `x` was declared previously."),
+                "{module_aspect}: {err:?}"
+            );
+        }
+    }
+
     /// `auto_use_tasks`, `auto_use_features` and
     /// `auto_use_generate_languages` each set their own part of a
     /// dependency's [`AutoUse`], on both kinds of dependency, and all
@@ -659,7 +694,7 @@ mod tests {
                 ),
             ] {
                 let r#mod = evaluate(&rule).unwrap_or_else(|e| panic!("{rule}: {e:?}"));
-                let dep = r#mod.deps.iter().next().expect("one dep");
+                let dep = r#mod.deps.first().expect("one dep");
                 assert_eq!(dep.auto_use(), want, "{rule}");
             }
         }
