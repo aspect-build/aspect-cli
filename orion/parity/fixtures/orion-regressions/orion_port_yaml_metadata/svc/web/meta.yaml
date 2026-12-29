@@ -1,0 +1,4 @@
+# No alerts groups: partial metadata adds no attribute.
+service-info:
+  project: WEB
+  team: frontend

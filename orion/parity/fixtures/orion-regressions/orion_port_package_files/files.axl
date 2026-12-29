@@ -1,0 +1,52 @@
+"""In each package with `.cfg` files, its own or those of subdirectories without a BUILD file: a `files_index` of the BUILD file and every `.cfg` file, a `bundle_check` with no attribute, and where the package itself has a `copy.marker`, a `copy_to_bin` of the `.cfg` files that are not tests.
+
+`files_index` and `bundle_check` are removed together where the package has no `.cfg`
+file, the `copy_to_bin` where it has no marker, and the `legacy_copy` it replaces
+always. `copy_to_bin`, which aspect-gazelle knew without registration, is declared as
+it declared it. Under `generation_mode update_only`, `generate.match.files` also
+claims a marker in a subdirectory without a BUILD file, which the old
+`aspect.SourceFiles` did not, so only the package's own counts.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+MARKER = "copy.marker"
+
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name)` did: only when the file has one."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    _remove(ctx, "legacy_copy", "legacy_files")
+    cfg = sorted([s.path for s in ctx.sources.cfg])
+    if not cfg:
+        _remove(ctx, "files_index", "index")
+        _remove(ctx, "bundle_check", "check")
+        return
+    ctx.targets.add("files_index", "index", attrs = {"srcs": ["BUILD.bazel"] + cfg})
+    ctx.targets.add("bundle_check", "check", attrs = {})
+    if [s for s in ctx.sources.marker if s.path == MARKER]:
+        ctx.targets.add(
+            "copy_to_bin",
+            "files",
+            attrs = {"srcs": [p for p in cfg if not p.endswith("_test.cfg")]},
+        )
+    else:
+        _remove(ctx, "copy_to_bin", "files")
+
+package_files = generate.language(
+    name = "package_files",
+    api = 0,
+    kinds = [
+        generate.kind(name = "files_index", loaded_from = "//tools:files.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "bundle_check", loaded_from = "//tools:files.bzl", non_empty = []),
+        generate.kind(name = "legacy_copy", loaded_from = "//tools:files.bzl", non_empty = [], mergeable = ["srcs"]),
+        generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+    ],
+    sources = {
+        "cfg": generate.match.globs("**/*.cfg"),
+        "marker": generate.match.files(MARKER),
+    },
+    generate_rules = _generate_rules,
+)

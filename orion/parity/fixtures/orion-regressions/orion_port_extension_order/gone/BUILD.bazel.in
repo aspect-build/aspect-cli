@@ -1,0 +1,11 @@
+load("//tools:items.bzl", "alpha_rule", "mid_rule")
+
+alpha_rule(
+    name = "a",
+    srcs = ["gone.item"],
+)
+
+mid_rule(
+    name = "m",
+    srcs = ["gone.item"],
+)

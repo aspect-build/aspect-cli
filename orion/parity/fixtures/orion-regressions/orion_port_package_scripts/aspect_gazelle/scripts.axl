@@ -1,0 +1,93 @@
+# In each package with a package.json:
+#
+# - a `lint_test` named after the directory when its `lint` script is set and does not
+#   start with `echo`, its `config` taken from the script's `--config=<file>`,
+#   `--config <file>` or `-c <file>` and `fix` from a `--fix` flag;
+# - an `entry_point` when package.json names a `main`;
+# - in the package named `@demo/report`, a `report_bundle`, which is never removed.
+#
+# The first two are removed where their condition does not hold, a package without a
+# package.json included.
+
+aspect.gazelle_rule_kind("lint_test", {
+    "From": "//tools:lint.bzl",
+    "MergeableAttrs": ["srcs", "config", "fix", "data"],
+})
+
+aspect.gazelle_rule_kind("entry_point", {
+    "From": "//tools:entry.bzl",
+    "MergeableAttrs": ["main"],
+})
+
+aspect.gazelle_rule_kind("report_bundle", {
+    "From": "//tools:report.bzl",
+    "MergeableAttrs": ["env", "extra_env"],
+})
+
+MANIFEST = "package.json"
+REPORT_PACKAGE = "@demo/report"
+
+def prepare(_):
+    return aspect.PrepareResult(
+        sources = [aspect.SourceFiles(MANIFEST)],
+        queries = {
+            "name": aspect.JsonQuery(filter = MANIFEST, query = ".name"),
+            "main": aspect.JsonQuery(filter = MANIFEST, query = ".main"),
+            "lint": aspect.JsonQuery(filter = MANIFEST, query = ".scripts.lint"),
+        },
+    )
+
+def first(results):
+    return results[0] if results else None
+
+def flag_value(words, long, short):
+    for i, word in enumerate(words):
+        if word.startswith(long + "="):
+            return word[len(long) + 1:]
+        if word in (long, short) and i + 1 < len(words):
+            return words[i + 1]
+    return None
+
+def declare(ctx):
+    lint_name = path.base(ctx.rel) + "_check"
+    if not ctx.sources:
+        ctx.targets.remove(lint_name)
+        ctx.targets.remove("entry")
+        return
+
+    manifest = ctx.sources[0]
+    name = first(manifest.query_results["name"])
+    main = first(manifest.query_results["main"])
+    lint = first(manifest.query_results["lint"])
+
+    if lint and not lint.startswith("echo"):
+        words = lint.split()
+        ctx.targets.add(
+            name = lint_name,
+            kind = "lint_test",
+            attrs = {
+                "srcs": [manifest.path],
+                "config": flag_value(words, "--config", "-c"),
+                "fix": "--fix" in words,
+                "data": ["//tools:lint_rules", ":" + manifest.path],
+            },
+        )
+    else:
+        ctx.targets.remove(lint_name)
+
+    if main:
+        ctx.targets.add(name = "entry", kind = "entry_point", attrs = {"main": main})
+    else:
+        ctx.targets.remove("entry")
+
+    if name == REPORT_PACKAGE:
+        ctx.targets.add(
+            name = "report",
+            kind = "report_bundle",
+            attrs = {
+                "env": {"PACKAGE": name, "MODE": "full"},
+                "extra_env": {},
+            },
+        )
+
+aspect.orion_extension(id = "package_scripts", prepare = prepare, declare = declare)

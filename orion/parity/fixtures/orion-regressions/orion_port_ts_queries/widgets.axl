@@ -1,0 +1,80 @@
+"""In each directory with TypeScript or JavaScript sources, a `widget_lib` of the sources other than specs, a `widget_specs` of the `.spec.ts` sources, removed where there are none, and a `class_manifest` whose `outs` name a `.json` file per exported class or const.
+
+The `widget_lib` takes `elements` from a `defineElements([...])` call, the names
+parsed in AXL from a regex capture, and `registered` from the first tag of each
+`register(...)` call. aspect-gazelle gave a quantified capture's first node as a
+string; `captures` lists every node, so the port reads `[0].text`. It parsed `.js`
+files with the TypeScript grammar too, so both AST extractions name that grammar
+and take no filter.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+EXPORTS = """
+(export_statement declaration: (class_declaration name: (type_identifier) @name))
+(export_statement declaration: (lexical_declaration (variable_declarator name: (identifier) @name)))
+"""
+
+REGISTER = """
+(call_expression
+    function: (identifier) @fn
+    arguments: (arguments (string)+ @tags)
+    (#eq? @fn "register"))
+"""
+
+def _parse_names(text):
+    """The quoted names of a comma-separated list."""
+    return [n.strip().strip("\"'") for n in text.split(",") if n.strip()]
+
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name)` did: only when the file has one."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.code:
+        return
+    lib = []
+    specs = []
+    elements = []
+    registered = []
+    outs = []
+    for src in sorted(ctx.sources.code, key = lambda s: s.path):
+        if src.path.endswith(".spec.ts"):
+            specs.append(src.path)
+            continue
+        lib.append(src.path)
+        for m in src.extracted.elements or []:
+            elements.extend(_parse_names(m.named["names"]))
+        for m in src.extracted.register or []:
+            registered.append(m.captures["tags"][0].text.strip("\"'"))
+        for m in src.extracted.exports or []:
+            outs.append(m.captures["name"][0].text + ".json")
+
+    ctx.targets.add(
+        "widget_lib",
+        "lib",
+        attrs = {"srcs": lib, "elements": elements or None, "registered": registered or None},
+    )
+    if specs:
+        ctx.targets.add("widget_specs", "specs", attrs = {"srcs": specs})
+    else:
+        _remove(ctx, "widget_specs", "specs")
+    ctx.targets.add("class_manifest", "classes", attrs = {"outs": outs})
+
+widgets = generate.language(
+    name = "widgets",
+    api = 0,
+    kinds = [
+        generate.kind(name = "widget_lib", loaded_from = "//tools:widgets.bzl", mergeable = ["srcs", "elements", "registered"]),
+        generate.kind(name = "widget_specs", loaded_from = "//tools:widgets.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
+        generate.kind(name = "class_manifest", loaded_from = "//tools:widgets.bzl", mergeable = ["outs"]),
+    ],
+    sources = {"code": generate.match.extensions(".ts", ".js")},
+    extract = {
+        "exports": generate.extract.ast("typescript", EXPORTS),
+        "register": generate.extract.ast("typescript", REGISTER),
+        "elements": generate.extract.regex("defineElements\\(\\[(?P<names>[^\\]]*)\\]\\)", filter = "*.ts"),
+    },
+    generate_rules = _generate_rules,
+)

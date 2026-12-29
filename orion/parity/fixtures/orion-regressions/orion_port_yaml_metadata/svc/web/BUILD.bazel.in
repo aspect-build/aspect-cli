@@ -1,0 +1,8 @@
+load("//tools:svc.bzl", "svc_test")
+
+svc_test(
+    name = "test",
+    srcs = ["old.test.js"],
+    meta_project = "OLD",
+    size = "small",
+)

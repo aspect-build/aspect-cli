@@ -1,0 +1,7 @@
+load("//tools:entry.bzl", "entry_point")
+
+entry_point(
+    name = "entry",
+    main = "old.js",
+    visibility = ["//visibility:public"],
+)

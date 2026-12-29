@@ -1,0 +1,9 @@
+load("//tools:svc.bzl", "svc_test")
+
+svc_test(
+    name = "test",
+    srcs = ["api.test.js"],
+    meta_group = "backend",
+    meta_project = "CORE",
+    meta_team = "platform",
+)

@@ -1,0 +1,8 @@
+{
+  "name": "@demo/alpha",
+  "main": "index.js",
+  "scripts": {
+    "build": "tsc",
+    "lint": "lint-tool --config=lint.json --fix"
+  }
+}

@@ -1,0 +1,19 @@
+"""An `alpha_rule` of each directory's `.item` files, with the shared `item_tier`, which this language declares too."""
+
+load("@aspect//generate/api.axl", "generate")
+load("lib/common.axl", "ITEM_SOURCES", "TIER_DIRECTIVE", "item_attrs", "remove")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if ctx.sources.items:
+        ctx.targets.add("alpha_rule", "a", attrs = item_attrs(ctx, True))
+    else:
+        remove(ctx, "alpha_rule", "a")
+
+alpha = generate.language(
+    name = "alpha",
+    api = 0,
+    kinds = [generate.kind(name = "alpha_rule", loaded_from = "//tools:items.bzl", non_empty = [], mergeable = ["srcs", "tier"])],
+    directives = TIER_DIRECTIVE,
+    sources = ITEM_SOURCES,
+    generate_rules = _generate_rules,
+)

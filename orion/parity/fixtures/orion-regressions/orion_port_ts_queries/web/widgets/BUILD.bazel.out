@@ -1,0 +1,34 @@
+load("//tools:widgets.bzl", "class_manifest", "widget_lib", "widget_specs")
+
+widget_lib(
+    name = "lib",
+    srcs = [
+        "button.ts",
+        "elements.ts",
+        "icon.js",
+    ],
+    elements = [
+        "card",
+        "chip",
+        "badge",
+    ],
+    registered = [
+        "button",
+        "icon",
+    ],
+)
+
+widget_specs(
+    name = "specs",
+    srcs = ["button.spec.ts"],
+)
+
+class_manifest(
+    name = "classes",
+    outs = [
+        "BUTTON_SIZE.json",
+        "Button.json",
+        "ButtonGroup.json",
+        "Icon.json",
+    ],
+)

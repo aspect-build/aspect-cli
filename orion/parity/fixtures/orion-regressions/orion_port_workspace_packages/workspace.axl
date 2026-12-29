@@ -1,0 +1,79 @@
+"""A `workspace_package` in each package with a package.json, providing its package name, with `deps` on the packages it depends on through a `workspace:` version, and at the root a `workspace_set` of two fixed entries and the package of each path `workspace.yaml` lists.
+
+aspect-gazelle wrote an attribute's constants first and its resolved labels after
+them, deduplicated and sorted; the default chain replaces each import where it
+stands. `members` is no attribute the formatter sorts, so its imports go in the order
+of their package paths, which here is their labels' order. A listed path with no
+package is an optional import, left out.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+MANIFEST = "package.json"
+WORKSPACE = "workspace.yaml"
+PROVIDER = "npm_workspace"
+
+def _linked_deps(deps):
+    """The names of `deps`, a package.json dependency map or None, whose version is a `workspace:` one."""
+    return [name for name, version in (deps or {}).items() if version.startswith("workspace:")]
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.manifest:
+        doc = src.extracted.manifest.value if src.extracted.manifest else None
+        if doc == None:
+            continue
+        deps = _linked_deps(doc.get("dependencies")) + _linked_deps(doc.get("devDependencies"))
+        ctx.targets.add(
+            "workspace_package",
+            "pkg",
+            attrs = {
+                "package_json": MANIFEST,
+                "deps": [generate.Import(PROVIDER, d) for d in deps],
+            },
+            provides = [
+                generate.Symbol(PROVIDER, doc["name"]),
+                generate.Symbol(PROVIDER, "dir:" + ctx.rel),
+            ],
+        )
+    for src in ctx.sources.workspace:
+        doc = src.extracted.workspace.value if src.extracted.workspace else None
+        packages = (doc or {}).get("packages") or []
+        ctx.targets.add(
+            "workspace_set",
+            "all",
+            attrs = {
+                "members": [WORKSPACE, "//tools:workspace_base"] + [
+                    generate.Import(PROVIDER, "dir:" + p, optional = True)
+                    for p in sorted(packages)
+                ],
+            },
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+workspace_packages = generate.language(
+    name = "workspace_packages",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "workspace_package",
+            loaded_from = "//tools:workspace.bzl",
+            non_empty = ["package_json"],
+            mergeable = ["package_json"],
+            resolve = ["deps"],
+        ),
+        generate.kind(name = "workspace_set", loaded_from = "//tools:workspace.bzl", resolve = ["members"]),
+    ],
+    sources = {
+        "manifest": generate.match.files(MANIFEST),
+        "workspace": generate.match.files(WORKSPACE),
+    },
+    extract = {
+        "manifest": generate.extract.jsonc(filter = MANIFEST),
+        "workspace": generate.extract.yaml_document(filter = WORKSPACE),
+    },
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)

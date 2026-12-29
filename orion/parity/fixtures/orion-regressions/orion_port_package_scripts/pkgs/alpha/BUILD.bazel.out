@@ -1,0 +1,18 @@
+load("//tools:entry.bzl", "entry_point")
+load("//tools:lint.bzl", "lint_test")
+
+lint_test(
+    name = "alpha_check",
+    srcs = ["package.json"],
+    config = "lint.json",
+    data = [
+        ":package.json",
+        "//tools:lint_rules",
+    ],
+    fix = True,
+)
+
+entry_point(
+    name = "entry",
+    main = "index.js",
+)

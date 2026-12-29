@@ -1,0 +1,21 @@
+"""What the three item languages share: the `item_tier` directive, which two of them declare, the `.item` source group and the attributes of an item rule."""
+
+load("@aspect//generate/api.axl", "generate")
+
+TIER = "item_tier"
+
+TIER_DIRECTIVE = {TIER: generate.directive.string(default = "basic", gazelle_prefix = True)}
+
+ITEM_SOURCES = {"items": generate.match.extensions(".item")}
+
+def item_attrs(ctx, with_tier):
+    """The `srcs` of an item rule, and its `tier` when `with_tier`."""
+    attrs = {"srcs": [s.path for s in ctx.sources.items]}
+    if with_tier:
+        attrs["tier"] = getattr(ctx.config, TIER)
+    return attrs
+
+def remove(ctx, kind, name):
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name)` did: only when the file has one."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)

@@ -1,0 +1,14 @@
+load("//tools:app.bzl", "app_unit")
+
+app_unit(
+    name = "unit",
+    srcs = ["x.src"],
+    config = "//apps/a:config",
+    extra = [
+        "//lib:x",
+        "//lib:y",
+    ],
+    jobs = 8,
+    mode = "release",
+    strict = False,
+)

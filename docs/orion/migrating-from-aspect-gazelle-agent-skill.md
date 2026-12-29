@@ -102,8 +102,10 @@ Check each one. If any fails, stop and report which.
    `use_generate_language("<path from the repository root>", "<exported name>", ...)`,
    naming every language the file exports. Do not declare a file that is only
    loaded by others. aspect-gazelle ran its orion extensions where the generator
-   lists its `orion` language, or else after its other languages, and the run
-   order decides where new rules land in a BUILD file, so they go there.
+   lists its `orion` language, or else after its other languages, and among
+   themselves in the order `ORION_EXTENSIONS` lists them, then those of
+   `ORION_EXTENSIONS_DIR` by file name. The run order decides where new rules land
+   in a BUILD file, so they go there, in that order.
 
    Then run `aspect setup generate <the generator target CI runs>`. It writes the
    `# aspect:` directives that replace the rule's arguments into the root BUILD
@@ -171,7 +173,7 @@ Check each one. If any fails, stop and report which.
 | `aspect.gazelle_rule_kind(k, {From, NonEmptyAttrs, MergeableAttrs, ResolveAttrs})` | `generate.kind(name = k, loaded_from, non_empty, mergeable, resolve)` |
 | a kind without `NonEmptyAttrs` | `generate.kind(..., non_empty = [])` |
 | `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
-| an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind` |
+| an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind`; `copy_to_bin` was `generate.kind(name = "copy_to_bin", loaded_from = "@bazel_lib//lib:copy_to_bin.bzl", non_empty = ["srcs"], mergeable = ["srcs"])` |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
 | `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
 | `SourceFiles("a")` matching only the package's own `a` | `generate.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
@@ -179,7 +181,7 @@ Check each one. If any fails, stop and report which.
 | `dir(ctx.sources)`, `getattr(ctx.sources, g)`, `len(ctx.sources)` over named groups | the group names `configure` kept in `ctx.data`, the files each matched; `len` counted every group's sources together |
 | unnamed sources, `for f in ctx.sources` | a named group, `for f in ctx.sources.<group>` |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `generate.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
-| `aspect.AstQuery(query, grammar, filter)` | `generate.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text` |
+| `aspect.AstQuery(query, grammar, filter)` | `generate.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text`, the first node a quantified capture took; without a grammar, `.js`, `.mjs` and `.cjs` files were `typescript` and `.jsx` files `tsx` |
 | `aspect.RawQuery()` | `generate.extract.raw()` |
 | `aspect.JsonQuery(q)` / `YamlQuery(q)` | `generate.extract.jsonc()` / `yaml_document()` plus the query written in AXL over `.value` |
 | plain-text `content_filter` | `prefilter` |
@@ -187,6 +189,8 @@ Check each one. If any fails, stop and report which.
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
 | `ctx.targets.remove(n)` / `remove(n, kind)` | `ctx.targets.empty(kind or <kind of rule n>, n)`, only when `ctx.build_file.rules` has a rule named `n` |
 | an attribute value `[]` | `None` (aspect-gazelle left an empty list out) |
+| a source as an attribute value | its `.path` |
+| constants and imports in one attribute other than `srcs`, `deps` and the others the formatter sorts | the imports in their labels' order, once each (aspect-gazelle wrote the constants, then the resolved labels sorted) |
 | `aspect.Symbol(id = i, provider = p)` | `generate.Symbol(p, i)` |
 | `aspect.Import(id = i, provider = p, ...)` | `generate.Import(p, i, ...)` |
 | `ctx.add_symbol(i, p, aspect.Label(pkg = ctx.rel, name = n))` | `ctx.targets.provide(n, [generate.Symbol(p, i)])` |
@@ -194,6 +198,7 @@ Check each one. If any fails, stop and report which.
 | `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(generate.Import(...), [generate.Symbol(p, i)])` |
 | `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@aspect//generate/labels.axl` |
 | `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": generate.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
+| one property in the `properties` of several extensions | each language declares the directive |
 | `aspect.Property(type = "[]string")` | `generate.directive.string(gazelle_prefix = True)`; in `configure`, `[d.value for d in ctx.directives if d.key == "p"]` into `ctx.data` when not empty |
 | `ctx.properties.is_local(p)` | in `configure`: `[d for d in ctx.directives if d.key == "p"]`, kept in `ctx.data` |
 | `ctx.data[k] = v` in `prepare` | `ctx.data[k] = v` in `configure` only |

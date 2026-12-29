@@ -1,0 +1,7 @@
+{
+  "name": "@demo/epsilon",
+  "main": "lib/main.js",
+  "scripts": {
+    "lint": "lint-tool --config strict.json"
+  }
+}

@@ -1,0 +1,18 @@
+# A `zeta_rule` of each directory's `.item` files, with the shared `item_tier`.
+
+load("./lib/common.axl", "TIER", "item_attrs", "item_prepare")
+
+aspect.gazelle_rule_kind("zeta_rule", {"From": "//tools:items.bzl", "MergeableAttrs": ["srcs", "tier"]})
+
+def declare(ctx):
+    if ctx.sources:
+        ctx.targets.add(name = "z", kind = "zeta_rule", attrs = item_attrs(ctx, True))
+    else:
+        ctx.targets.remove("z")
+
+aspect.orion_extension(
+    id = "zeta",
+    properties = {TIER: aspect.Property(type = "string", default = "basic")},
+    prepare = item_prepare,
+    declare = declare,
+)

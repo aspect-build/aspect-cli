@@ -1,0 +1,9 @@
+load("//tools:svc.bzl", "svc_test")
+
+svc_test(
+    name = "test",
+    srcs = [
+        "batch.test.js",
+        "slow.test.js",
+    ],
+)

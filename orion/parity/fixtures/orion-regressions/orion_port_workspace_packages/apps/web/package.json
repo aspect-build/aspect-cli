@@ -1,0 +1,9 @@
+{
+  "name": "@demo/web",
+  "dependencies": {
+    "@demo/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@demo/util": "workspace:^"
+  }
+}

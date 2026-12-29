@@ -1,0 +1,12 @@
+load("//tools:lint.bzl", "lint_test")
+
+lint_test(
+    name = "delta_check",
+    srcs = ["package.json"],
+)
+
+genrule(
+    name = "notes",
+    outs = ["notes.txt"],
+    cmd = "touch $@",
+)
