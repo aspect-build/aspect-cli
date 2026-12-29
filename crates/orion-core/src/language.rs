@@ -152,12 +152,10 @@ impl Languages {
             let mut spec = spec.clone();
             for k in &mut spec.kinds {
                 let sum = &combined[k.name.as_str()].0;
+                let load = if k.loaded_from.is_some() { &*k } else { sum };
                 *k = KindSpec {
-                    loaded_from: k.loaded_from.clone().or_else(|| sum.loaded_from.clone()),
-                    workspace_repo: k
-                        .workspace_repo
-                        .clone()
-                        .or_else(|| sum.workspace_repo.clone()),
+                    loaded_from: load.loaded_from.clone(),
+                    workspace_repo: load.workspace_repo.clone(),
                     ..sum.clone()
                 };
             }
@@ -204,13 +202,19 @@ impl Languages {
     }
 
     /// The on/off directive lines of language `lang` among `directives`, in
-    /// file order; none for a language whose switch the core does not read.
+    /// file order, under a prefix [`Languages::known_directives`] accepts for
+    /// it; none for a language whose switch the core does not read.
     pub fn switch_lines<'d>(&self, lang: usize, directives: &'d [Directive]) -> Vec<&'d Directive> {
         if !self.switches[lang] {
             return Vec::new();
         }
-        let name = &self.langs[lang].spec.name;
-        directives.iter().filter(|d| d.key == *name).collect()
+        let spec = &self.langs[lang].spec;
+        directives
+            .iter()
+            .filter(|d| {
+                d.key == spec.name && (d.prefix == Prefix::Aspect || !spec.gazelle_resolution)
+            })
+            .collect()
     }
 
     /// The kind info language `lang` declares for `kind`.

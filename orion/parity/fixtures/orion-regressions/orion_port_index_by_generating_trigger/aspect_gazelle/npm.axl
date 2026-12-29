@@ -1,0 +1,20 @@
+aspect.gazelle_rule_kind("npm_pkg", {"From": "@t//:r.bzl", "ResolveAttrs": []})
+aspect.gazelle_rule_kind("app", {"From": "@t//:r.bzl", "ResolveAttrs": ["deps"]})
+
+def declare(ctx):
+    if ctx.rel in ["lib", "tools"]:
+        ctx.add_symbol(id = "@x/" + ctx.rel, provider_type = "npm", label = aspect.Label(pkg = "", name = "node_modules/@x/" + ctx.rel))
+    if ctx.rel == "lib":
+        ctx.targets.add(name = "lib", kind = "npm_pkg", symbols = [aspect.Symbol(id = "lib", provider = "pkg")])
+    if ctx.rel == "web":
+        ctx.targets.add(
+            name = "web",
+            kind = "app",
+            attrs = {"deps": [
+                aspect.Import(id = "@x/lib", provider = "npm", optional = True),
+                aspect.Import(id = "@x/tools", provider = "npm", optional = True),
+                aspect.Import(id = "lib", provider = "pkg", optional = True),
+            ]},
+        )
+
+aspect.orion_extension(id = "npm", declare = declare)

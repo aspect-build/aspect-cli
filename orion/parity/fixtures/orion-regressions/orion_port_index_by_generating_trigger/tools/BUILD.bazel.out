@@ -1,0 +1,4 @@
+sh_binary(
+    name = "run",
+    srcs = ["run.sh"],
+)

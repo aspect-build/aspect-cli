@@ -87,9 +87,10 @@ pub struct LanguageData {
     /// rule of its name and of a kind no such language declares fails the
     /// run (`<lang>/name-clash`).
     pub gazelle_resolution: bool,
-    /// Whether a package the run indexes but does not update is indexed by
-    /// calling the language's `generate_rules` there and keeping what it
-    /// provides.
+    /// Whether a package the run indexes but does not update, whose BUILD
+    /// file has a rule of a kind a language without `gazelle_resolution`
+    /// indexes, is indexed by calling the language's `generate_rules` there
+    /// and keeping what it provides.
     pub index_with_generate_rules: bool,
 }
 

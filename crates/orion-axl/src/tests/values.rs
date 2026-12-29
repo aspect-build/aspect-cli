@@ -390,3 +390,40 @@ fn a_language_declares_how_it_resolves_and_indexes() {
         "{err}"
     );
 }
+
+/// Two declarations of a kind combine with the load of the later one that
+/// has a `loaded_from`, its `workspace_repo` with it: a `workspace_repo`
+/// names the repository of its own declaration's file only.
+#[test]
+fn a_combined_kind_keeps_each_load_with_its_workspace_repo() {
+    use crate::values::KindSpec;
+    let kind = |loaded_from: Option<&str>, workspace_repo: Option<&str>| KindSpec {
+        name: "k".into(),
+        loaded_from: loaded_from.map(str::to_owned),
+        workspace_repo: workspace_repo.map(str::to_owned),
+        match_any: false,
+        match_attrs: Vec::new(),
+        non_empty: None,
+        mergeable: Vec::new(),
+        resolve: Vec::new(),
+        substitute: Vec::new(),
+        select_merge: Default::default(),
+        qualified_map_kind: false,
+    };
+    let load = |k: KindSpec| (k.loaded_from, k.workspace_repo);
+    let a = kind(Some("@mod_a//:a.bzl"), Some("repo_a"));
+    let b = kind(Some("@mod_b//:b.bzl"), None);
+    let none = kind(None, None);
+    assert_eq!(
+        load(a.combine(&b).unwrap()),
+        (Some("@mod_b//:b.bzl".into()), None)
+    );
+    assert_eq!(
+        load(b.combine(&a).unwrap()),
+        (Some("@mod_a//:a.bzl".into()), Some("repo_a".into()))
+    );
+    assert_eq!(
+        load(a.combine(&none).unwrap()),
+        (Some("@mod_a//:a.bzl".into()), Some("repo_a".into()))
+    );
+}
