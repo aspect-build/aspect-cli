@@ -369,10 +369,10 @@ fn messages_quote_as_their_references_go_does() {
 }
 
 /// Messages name a rule of a package a label parser refuses, here a
-/// non-ASCII one, from the label the index holds, as their references
-/// print Gazelle's label values: Kotlin's ambiguous import with the module
-/// name, as aspect-gazelle prints it, and the JS validation error for a
-/// provider lacking the imported file without it, as for any package.
+/// non-ASCII one, from the label the index holds: Kotlin's ambiguous
+/// import with the module name, as aspect-gazelle prints Gazelle's label
+/// values, and Orion's own JS validation error for a provider lacking the
+/// imported file without it, as for any package.
 #[test]
 fn messages_name_rules_of_non_ascii_packages() {
     let kotlin = repo_languages(&[("extensions/kotlin", "kotlin.axl", "kotlin")]);
