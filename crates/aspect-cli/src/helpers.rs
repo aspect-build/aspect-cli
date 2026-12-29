@@ -46,8 +46,12 @@ pub fn get_default_axl_search_paths(
 }
 
 /// The `.axl` scripts and the `config.axl` files directly in each of `search_paths` that
-/// exists as a directory, `version.axl` left out, or the error of a filesystem operation
-/// that failed.
+/// exists as a directory, `version.axl` left out.
+///
+/// A directory that exists but cannot be listed, such as a `.aspect` without read
+/// permission, fails with an error naming it, and so does a `.axl` entry whose type cannot
+/// be read, such as one in a `.aspect` without search permission: either would otherwise
+/// leave its tasks and config out of the run without a word.
 ///
 /// Both lists follow `search_paths` order. Within one directory the scripts are sorted by
 /// path, so the order they load in does not depend on the filesystem, and neither does
@@ -55,7 +59,9 @@ pub fn get_default_axl_search_paths(
 #[instrument]
 pub async fn search_sources(
     search_paths: &Vec<PathBuf>,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>), std::io::Error> {
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), anyhow::Error> {
+    let unreadable =
+        |path: &Path, e: std::io::Error| anyhow::anyhow!("failed to read {}: {e}", path.display());
     let mut found: Vec<PathBuf> = vec![];
     let mut configs: Vec<PathBuf> = vec![];
 
@@ -63,21 +69,26 @@ pub async fn search_sources(
         let dir_metadata = fs::metadata(&dir).await;
 
         if dir_metadata.map_or_else(|_| false, |meta| meta.is_dir()) {
-            let mut entries = fs::read_dir(&dir).await?;
+            let mut entries = fs::read_dir(&dir).await.map_err(|e| unreadable(dir, e))?;
             let mut scripts = vec![];
-            while let Ok(Some(entry)) = entries.next_entry().await {
+            while let Some(entry) = entries.next_entry().await.map_err(|e| unreadable(dir, e))? {
                 let path = entry.path();
-                if !path.is_file() {
+                let is_config = path.ends_with(AXL_CONFIG_EXTENSION);
+                let is_script = !path.ends_with(AXL_VERSION_EXTENSION)
+                    && path.extension().is_some_and(|e| e == AXL_SCRIPT_EXTENSION);
+                if !is_config && !is_script {
                     continue;
                 }
-                if path.ends_with(AXL_VERSION_EXTENSION) {
-                    // version.axl files are not evaluated
-                } else if path.ends_with(AXL_CONFIG_EXTENSION) {
+                match fs::metadata(&path).await {
+                    Ok(meta) if meta.is_file() => {}
+                    Ok(_) => continue,
+                    // A link to nothing, or a file removed since the listing.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(unreadable(&path, e)),
+                }
+                if is_config {
                     configs.push(path);
-                } else if path
-                    .extension()
-                    .map_or(false, |e| e == AXL_SCRIPT_EXTENSION)
-                {
+                } else {
                     scripts.push(path);
                 }
             }
@@ -167,5 +178,80 @@ mod tests {
             .map(|p| root.join(p))
         );
         assert_eq!(configs, [root.join("a/config.axl")]);
+    }
+
+    /// The error a search of `dir`, chmod-ed to `mode`, ends with. `None` when it
+    /// succeeds. The mode is restored before returning, so the temp dir can be removed.
+    #[cfg(unix)]
+    async fn search_error_with_mode(dir: &Path, mode: u32) -> Option<String> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let result = search_sources(&vec![dir.to_path_buf()]).await;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        result.err().map(|e| format!("{e:?}"))
+    }
+
+    /// Whether this process ignores file permissions, as root does, so the
+    /// permission tests have nothing to check.
+    #[cfg(unix)]
+    fn permissions_ignored(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(dir).is_ok();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        readable
+    }
+
+    /// A `.aspect` that exists but cannot be listed fails the search with an
+    /// error naming it, not a bare "Permission denied".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unlistable_directory_is_named() {
+        let (_tmp, root) = setup(&[".aspect/config.axl", ".aspect/task.axl"]).await;
+        let dir = root.join(".aspect");
+        if permissions_ignored(&dir) {
+            return;
+        }
+        let err = search_error_with_mode(&dir, 0o000).await.expect("an error");
+        assert_eq!(
+            err,
+            format!(
+                "failed to read {}: Permission denied (os error 13)",
+                dir.display()
+            )
+        );
+    }
+
+    /// A `.aspect` that can be listed but not searched fails on its first
+    /// `.axl` entry, naming it, rather than leaving every task and config out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsearchable_directory_names_its_entry() {
+        let (_tmp, root) = setup(&[".aspect/config.axl"]).await;
+        let dir = root.join(".aspect");
+        if permissions_ignored(&dir) {
+            return;
+        }
+        let err = search_error_with_mode(&dir, 0o444).await.expect("an error");
+        assert_eq!(
+            err,
+            format!(
+                "failed to read {}: Permission denied (os error 13)",
+                dir.join("config.axl").display()
+            )
+        );
+    }
+
+    /// Entries that are not `.axl` sources are never checked, so an
+    /// unsearchable directory holding none still searches cleanly.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unsearchable_directory_without_sources_is_empty() {
+        let (_tmp, root) = setup(&[".aspect/version.axl", ".aspect/config.json"]).await;
+        let dir = root.join(".aspect");
+        if permissions_ignored(&dir) {
+            return;
+        }
+        assert_eq!(search_error_with_mode(&dir, 0o444).await, None);
     }
 }
