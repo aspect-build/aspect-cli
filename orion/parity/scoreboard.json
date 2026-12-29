@@ -736,6 +736,7 @@
     "orion-regressions/kotlin_map_kind_chain_generated_provider": "pass",
     "orion-regressions/kotlin_map_kind_one_step_generated": "pass",
     "orion-regressions/kotlin_map_kind_one_step_generated_ambiguous": "pass",
+    "orion-regressions/kotlin_non_ascii_ambiguous": "pass",
     "orion-regressions/literal_none_attrs": "pass",
     "orion-regressions/load_for_disabled_language": "pass",
     "orion-regressions/orion_deferred_import_ambiguous": "pass",

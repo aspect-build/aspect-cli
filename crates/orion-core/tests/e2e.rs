@@ -368,6 +368,66 @@ fn messages_quote_as_their_references_go_does() {
     }
 }
 
+/// Messages name a rule of a package a label parser refuses, here a
+/// non-ASCII one, from the label the index holds, as their references
+/// print Gazelle's label values: Kotlin's ambiguous import with the module
+/// name, as aspect-gazelle prints it, and the JS validation error for a
+/// provider lacking the imported file without it, as for any package.
+#[test]
+fn messages_name_rules_of_non_ascii_packages() {
+    let kotlin = repo_languages(&[("extensions/kotlin", "kotlin.axl", "kotlin")]);
+    let js = repo_languages(&[("extensions/js", "js.axl", "js")]);
+    let cases = [
+        (
+            &kotlin,
+            vec![
+                ("caf\u{e9}/Lib.kt", "package x.lib\n\nclass Lib\n"),
+                ("th\u{e9}/Other.kt", "package x.lib\n\nclass Other\n"),
+                (
+                    "app/Helper.kt",
+                    "package x.app\n\nimport x.lib.Other\n\nclass Helper(val o: Other)\n",
+                ),
+            ],
+            "resolved to multiple targets (@m//caf\u{e9}, @m//th\u{e9})",
+            "kotlin/ambiguous-import",
+        ),
+        (
+            &js,
+            vec![
+                (
+                    "caf\u{e9}/BUILD.bazel",
+                    "load(\"@aspect_rules_ts//ts:defs.bzl\", \"ts_project\")\n\nts_project(\n    name = \"caf\u{e9}\",\n    # keep\n    srcs = [\"index.ts\"],\n)\n",
+                ),
+                (
+                    "caf\u{e9}/index.ts",
+                    "import data from \"./data.json\";\n\nexport const lib = data;\n",
+                ),
+                ("caf\u{e9}/data.json", "{}\n"),
+                (
+                    "app/main.ts",
+                    "import data from \"../caf\u{e9}/data.json\";\n\nexport const app = data;\n",
+                ),
+            ],
+            ": //caf\u{e9}'s kept srcs don't hold data.json; add it to //caf\u{e9}'s srcs",
+            "js/provider-lacks-file",
+        ),
+    ];
+    for (specs, files, want, code) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(&root, &[("MODULE.bazel", "module(name = \"m\")\n")]);
+        write_tree(&root, &files);
+        let out = run(specs, &options(&root));
+        assert_eq!(out.exit_code, 1, "{}", out.stderr);
+        assert!(
+            out.stderr.contains(want),
+            "want {want:?} in:\n{}",
+            out.stderr
+        );
+        assert_eq!(out.failure_codes, codes(&[code]), "{}", out.stderr);
+    }
+}
+
 #[test]
 fn go_takes_a_directory_named_like_a_source_for_no_source() {
     let go = repo_languages(&[("extensions/go", "go.axl", "go")]);
