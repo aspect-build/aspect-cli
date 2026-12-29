@@ -152,7 +152,7 @@ fn emit_event(
 ///
 /// Entry points:
 ///
-/// * `trace(*args)` / `trace.log(*args)` — free-form log line. The bare
+/// * `trace(*args)` / `trace.log(*args)`: a free-form log line. The bare
 ///   call is an alias for `trace.log`. Prints nothing itself: a file or
 ///   console exporter of `logs` (`OTEL_LOGS_EXPORTER=console`) prints it,
 ///   and with OTLP active (any endpoint registered via
@@ -160,14 +160,14 @@ fn emit_event(
 ///   LogRecord. `debug()` in `lib/environment.axl` adds a `DEBUG:` line.
 ///   Keyword arguments are not accepted on the log path; route structured
 ///   data through `trace.event`.
-/// * `trace.event(name, *, message=None, level="info", category=None, error=None, fields=None)`
-///   — structured event, an OpenTelemetry log-based event (`axl.event`
-///   target): a log record named `name` at `level`, with `message` as its
-///   body and each `fields` entry as an attribute. An OTLP exporter of
+/// * `trace.event(name, *, message=None, level="info", category=None, error=None, fields=None)`:
+///   a structured event, an OpenTelemetry log-based event (`axl.event`
+///   target), which is a log record named `name` at `level`, with `message`
+///   as its body and each `fields` entry as an attribute. An OTLP exporter of
 ///   `logs` sends it, tied to the active span; a file exporter of `logs`
 ///   writes it; a console exporter of `traces` or `logs` (`ASPECT_DEBUG=1`,
 ///   `OTEL_LOGS_EXPORTER=console`) prints a compact line to stderr.
-/// * `trace.enabled` — `True` when either sink is active.
+/// * `trace.enabled`: `True` when either sink is active.
 #[derive(Debug, Clone, Copy, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct Trace;
 
@@ -265,10 +265,12 @@ fn trace_methods(registry: &mut MethodsBuilder) {
     /// `level` is its severity: `"trace"`, `"debug"`, `"info"` (default),
     /// `"warn"` or `"error"`. `category` records who emitted it (a feature,
     /// plugin or hook) and `error` describes a failure; they become the
-    /// `axl.category` and `exception.message` attributes. `fields` is a dict
-    /// of everything else: each entry becomes an attribute, nested dicts and
-    /// lists included, and a value JSON cannot encode is sent as its
-    /// `repr()` string. A `None` value is left out.
+    /// `axl.category` and `exception.message` attributes, and win over a
+    /// `fields` entry of the same name. `fields` is a dict of everything
+    /// else: each entry becomes an attribute, nested dicts and lists
+    /// included, and a value JSON cannot encode is sent as its `repr()`
+    /// string. A `None`, at any depth, is left out of the record, since an
+    /// attribute can't be null; a `jsonl` file exporter keeps it.
     ///
     /// ```starlark
     /// trace.event("deploy.finished", level = "warn", fields = {

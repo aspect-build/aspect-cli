@@ -16,15 +16,16 @@
 //! exporter; the buffer is replayed. Each file spec adds a sink (stderr, stdout
 //! or a file path) to the file-sinks layer. A console spec adds a console span
 //! exporter (`crate::console_exporter`) for traces, a console metric reader
-//! for metrics, and a compact stderr sink for log records and events.
-//! `ASPECT_DEBUG=1` and `OTEL_<SIGNAL>_EXPORTER=console` register console
-//! specs from the Telemetry feature's .axl; there's no env-var special-casing
-//! in this binary.
+//! for metrics, and a compact stderr sink that prints events under `traces`
+//! or `logs` and log records only under `logs`. `ASPECT_DEBUG=1` and
+//! `OTEL_<SIGNAL>_EXPORTER=console` register console specs from the Telemetry
+//! feature's .axl; there's no env-var special-casing in this binary.
 //!
 //! At exit, `OtelGuard` reports any spans that never reached a collector (see
-//! `trace_buffer::SpanLoss`) and the setting that would have kept them, and
-//! each signal's first export error: for spans with the loss lines, for logs
-//! and metrics next to their provider's shutdown error.
+//! `trace_buffer::SpanLoss`) and any log records the batch queue dropped, with
+//! the setting that would have kept them, and each signal's first export
+//! error: for spans with the loss lines, for logs and metrics next to their
+//! provider's shutdown error.
 
 use axl_runtime::engine::telemetry::{
     ExporterSpec, FileDestination, FileSpec, OtlpProtocol, OtlpSpec,
@@ -33,13 +34,16 @@ use axl_runtime::errln;
 use opentelemetry::{
     Key, KeyValue, global,
     logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity},
-    trace::{TraceContextExt as _, TracerProvider as _},
+    trace::TracerProvider as _,
 };
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig, WithTonicConfig};
 use opentelemetry_sdk::{
     Resource,
-    logs::{LogExporter as _, SdkLogger, SdkLoggerProvider},
+    logs::{
+        BatchConfigBuilder as LogBatchConfigBuilder, BatchLogProcessor, LogExporter as _,
+        OTEL_BLRP_MAX_QUEUE_SIZE, SdkLogger, SdkLoggerProvider,
+    },
     metrics::{MeterProviderBuilder, PeriodicReader, SdkMeterProvider, Temporality},
     trace::{
         BatchConfigBuilder, BatchSpanProcessor, OTEL_BSP_MAX_EXPORT_BATCH_SIZE,
@@ -51,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::{Arc, Mutex, OnceLock};
 use tonic::metadata::{MetadataKey, MetadataMap, MetadataValue};
 use tracing_core::Level;
-use tracing_opentelemetry::{OpenTelemetryLayer, OpenTelemetrySpanExt as _};
+use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::{
     Layer,
     filter::{self, Targets},
@@ -62,8 +66,8 @@ use tracing_subscriber::{
 use crate::console_exporter::{ConsoleMetricExporter, ConsoleSpanExporter};
 use crate::otlp_http::OtlpHttpClient;
 use crate::trace_buffer::{
-    BufferingLogExporter, BufferingSpanExporter, CountingSpanProcessor, FirstError,
-    RecordingMetricExporter, SpanLoss, SpanTally,
+    BufferingLogExporter, BufferingSpanExporter, CountingLogProcessor, CountingSpanProcessor,
+    FirstError, LogTally, RecordingMetricExporter, SpanLoss, SpanTally,
 };
 
 use axl_runtime::engine::telemetry::{FileFormat, Signals};
@@ -270,14 +274,30 @@ impl<S: tracing_core::Subscriber> Layer<S> for FileSinksLayer {
 /// Turns each `axl.event` (`trace.event`, the start-up event) into an
 /// OpenTelemetry log-based event: a log record whose event name is the
 /// event's name, severity its level and body its description, with each entry
-/// of its `fields` JSON object as an attribute (nested maps and lists kept,
-/// nulls left out), `category` as `axl.category`, `error` as
-/// `exception.message`, and the trace and span IDs of the span it was emitted
-/// in. The `tracing` appender bridge can't do this: it gives a record one
-/// attribute per `tracing` field, and those names are fixed at compile time.
+/// of its `fields` JSON object as an attribute, `category` as
+/// [`CATEGORY_KEY`] and `error` as [`ERROR_KEY`]. Nested maps and lists are
+/// kept; a null is left out, inside a list too, since an attribute value can't
+/// be null. Where a field has the name of an attribute set from another slot,
+/// that slot's value wins. The SDK logger sets the trace and span IDs of the
+/// span the event was emitted in. The `tracing` appender bridge can't do this:
+/// it gives a record one attribute per `tracing` field, and those names are
+/// fixed at compile time.
 struct AxlEventLayer {
     logger: SdkLogger,
 }
+
+/// The attribute holding an event's `category`.
+const CATEGORY_KEY: &str = "axl.category";
+
+/// The attribute holding an event's `error`, by the OTel semantic convention.
+const ERROR_KEY: &str = "exception.message";
+
+/// The attribute holding an event's name when the record's event name is
+/// [`OVERFLOW_EVENT_NAME`].
+const NAME_KEY: &str = "axl.event.name";
+
+/// The attribute holding `fields` as text when it isn't a JSON object.
+const FIELDS_KEY: &str = "axl.fields";
 
 impl<S: tracing_core::Subscriber> Layer<S> for AxlEventLayer {
     fn on_event(
@@ -290,39 +310,57 @@ impl<S: tracing_core::Subscriber> Layer<S> for AxlEventLayer {
         let level = *event.metadata().level();
         let now = std::time::SystemTime::now();
 
+        let name = event_name(&v.message);
         let mut record = self.logger.create_log_record();
-        record.set_event_name(event_name(&v.message));
+        record.set_event_name(name);
         record.set_timestamp(now);
         record.set_observed_timestamp(now);
         record.set_severity_number(severity(level));
         record.set_severity_text(level.as_str());
         if !v.description.is_empty() {
-            record.set_body(AnyValue::from(v.description));
+            record.set_body(AnyValue::from(v.description.clone()));
         }
-        if let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(&v.fields) {
-            for (key, value) in fields {
-                if let Some(value) = any_value(value) {
-                    record.add_attribute(key, value);
-                }
-            }
-        }
-        if !v.category.is_empty() {
-            record.add_attribute("axl.category", v.category);
-        }
-        if !v.error.is_empty() {
-            record.add_attribute("exception.message", v.error);
-        }
-        let cx = tracing::Span::current().context();
-        let span_context = cx.span().span_context().clone();
-        if span_context.is_valid() {
-            record.set_trace_context(
-                span_context.trace_id(),
-                span_context.span_id(),
-                Some(span_context.trace_flags()),
-            );
+        for (key, value) in event_attributes(&v, name) {
+            record.add_attribute(key, value);
         }
         self.logger.emit(record);
     }
+}
+
+/// The attributes of the log record for an event visited into `v` and named
+/// `name` (its [`event_name`]); see [`AxlEventLayer`].
+fn event_attributes(v: &VisitedFields, name: &str) -> Vec<(Key, AnyValue)> {
+    let mut slots: Vec<(&'static str, String)> = Vec::new();
+    if !v.category.is_empty() {
+        slots.push((CATEGORY_KEY, v.category.clone()));
+    }
+    if !v.error.is_empty() {
+        slots.push((ERROR_KEY, v.error.clone()));
+    }
+    if name != v.message {
+        slots.push((NAME_KEY, v.message.clone()));
+    }
+    let mut attributes = Vec::new();
+    match serde_json::from_str(&v.fields) {
+        Ok(serde_json::Value::Object(fields)) => {
+            for (key, value) in fields {
+                if slots.iter().any(|(slot, _)| *slot == key) {
+                    continue;
+                }
+                if let Some(value) = any_value(value) {
+                    attributes.push((Key::from(key), value));
+                }
+            }
+        }
+        _ if v.fields.is_empty() => {}
+        _ => slots.push((FIELDS_KEY, v.fields.clone())),
+    }
+    attributes.extend(
+        slots
+            .into_iter()
+            .map(|(key, value)| (Key::from_static_str(key), AnyValue::from(value))),
+    );
+    attributes
 }
 
 /// Distinct event names kept before further ones share [`OVERFLOW_EVENT_NAME`].
@@ -437,13 +475,17 @@ impl tracing_core::field::Visit for VisitedFields {
 
 /// Compact one-line format:
 /// - `axl.log`: `<message>`
-/// - `axl.event`: `<name> [<category>] "<description>" error="<error>" fields=<fields>`
-///   (empty slots elided)
+/// - `axl.event`: `<LEVEL> <name> [<category>] "<description>" error="<error>" fields=<fields>`
+///   (empty slots elided, and the level too when it is INFO)
 fn format_compact(kind: RecordKind, v: &VisitedFields) -> String {
     match kind {
         RecordKind::Log => v.message.clone(),
         RecordKind::Event => {
             let mut buf = String::with_capacity(v.message.len() + 8);
+            if !v.level.is_empty() && v.level != "INFO" {
+                buf.push_str(&v.level);
+                buf.push(' ');
+            }
             buf.push_str(&v.message);
             if !v.category.is_empty() {
                 buf.push_str(" [");
@@ -649,9 +691,18 @@ pub fn init() -> OtelGuard {
         .with_span_processor(CountingSpanProcessor::new(batch, span_buffer.tally()))
         .build();
 
+    let log_queue_size = env_usize(env_var, OTEL_BLRP_MAX_QUEUE_SIZE, LOG_QUEUE_SIZE);
+    let log_tally = log_buffer.tally();
+    let log_batch = BatchLogProcessor::builder(log_buffer.clone())
+        .with_batch_config(
+            LogBatchConfigBuilder::default()
+                .with_max_queue_size(log_queue_size)
+                .build(),
+        )
+        .build();
     let logger_provider = SdkLoggerProvider::builder()
         .with_resource(base_resource())
-        .with_batch_exporter(log_buffer.clone())
+        .with_log_processor(CountingLogProcessor::new(log_batch, Arc::clone(&log_tally)))
         .build();
 
     SPAN_BUFFER
@@ -709,6 +760,8 @@ pub fn init() -> OtelGuard {
         logger_provider,
         span_buffer,
         queue_size,
+        log_tally,
+        log_queue_size,
     }
 }
 
@@ -725,6 +778,23 @@ const SPAN_QUEUE_SIZE: usize = 8_192;
 const SPAN_EXPORT_BATCH_SIZE: usize = 2_048;
 
 const _: () = assert!(SPAN_EXPORT_BATCH_SIZE <= SPAN_QUEUE_SIZE);
+
+/// Log records the batch processor queues for export, unless
+/// `OTEL_BLRP_MAX_QUEUE_SIZE` sets it; a record emitted while the queue is full
+/// is dropped. The SDK's 2048 overflows when `aspect delivery` emits one event
+/// per target over a large set of targets. Dropped records are reported at exit.
+const LOG_QUEUE_SIZE: usize = 8_192;
+
+/// The exit report for log records the batch queue dropped, if any were.
+fn log_loss_report(dropped: u64, queue_size: usize) -> Option<String> {
+    (dropped > 0).then(|| {
+        format!(
+            "{dropped} log record(s) were dropped: the export queue of {queue_size} was full, \
+             or did not drain before shutdown. Raise OTEL_BLRP_MAX_QUEUE_SIZE or \
+             ASPECT_TELEMETRY_SHUTDOWN_TIMEOUT_MS to keep them."
+        )
+    })
+}
 
 /// `name` parsed as a count, or `default` when it is unset or not a number.
 /// The SDK reads the `OTEL_BSP_*` settings too, but an explicit value wins, so
@@ -869,11 +939,39 @@ fn metadata_from(headers: &BTreeMap<String, String>) -> anyhow::Result<MetadataM
     Ok(m)
 }
 
-/// Activate a file exporter spec — register a sink with the
-/// `FileSinksLayer`. Stderr / stdout / file path are all live; format
-/// (`compact` or `jsonl`) and signals filter (`logs` / `traces`) are
-/// honored per-sink.
-fn activate_file_spec(spec: &FileSpec, events: bool) -> anyhow::Result<()> {
+/// Register `sink` with the `FileSinksLayer`.
+fn install_sink(sink: Sink) {
+    if let Ok(mut sinks) = SINKS.lock() {
+        sinks.push(sink);
+    }
+}
+
+/// The compact stderr sink of a console exporter for `signals`, if it takes
+/// any. Events print as they happen under `traces` or `logs`, so
+/// `ASPECT_DEBUG=1` (traces and metrics) shows them; log records only under
+/// `logs`.
+fn console_sink(signals: Signals) -> Option<Sink> {
+    (signals.traces || signals.logs).then_some(Sink {
+        writer: SinkWriter::Stderr,
+        format: FileFormat::Compact,
+        logs: signals.logs,
+        events: true,
+    })
+}
+
+/// `stderr`, `stdout`, or the path, for messages about a file exporter.
+fn destination_name(destination: &FileDestination) -> String {
+    match destination {
+        FileDestination::Stderr => "stderr".to_owned(),
+        FileDestination::Stdout => "stdout".to_owned(),
+        FileDestination::Path(p) => p.display().to_string(),
+    }
+}
+
+/// Activate a file exporter spec: open its destination (stderr, stdout, or a
+/// file path appended to) and install a sink in its format (`compact` or
+/// `jsonl`) that takes log records and events when its signals include `logs`.
+fn activate_file_spec(spec: &FileSpec) -> anyhow::Result<()> {
     let writer = match &spec.destination {
         FileDestination::Stderr => SinkWriter::Stderr,
         FileDestination::Stdout => SinkWriter::Stdout,
@@ -890,15 +988,12 @@ fn activate_file_spec(spec: &FileSpec, events: bool) -> anyhow::Result<()> {
             SinkWriter::File(std::sync::Mutex::new(f))
         }
     };
-    let sink = Sink {
+    install_sink(Sink {
         writer,
         format: spec.format,
         logs: spec.signals.logs,
-        events,
-    };
-    if let Ok(mut sinks) = SINKS.lock() {
-        sinks.push(sink);
-    }
+        events: spec.signals.logs,
+    });
     Ok(())
 }
 
@@ -973,7 +1068,15 @@ async fn install_late_exporters_async(specs: Vec<ExporterSpec>) -> anyhow::Resul
                 }
             }
             ExporterSpec::File(file) => {
-                activate_file_spec(file, file.signals.logs)?;
+                if !file.signals.logs {
+                    errln!(
+                        "telemetry: the file exporter for {} writes nothing: it takes \
+                         log records and events, which are under `logs`, and its \
+                         signals leave `logs` out",
+                        destination_name(&file.destination)
+                    );
+                }
+                activate_file_spec(file)?;
                 any_file = true;
             }
             ExporterSpec::Console(console) => {
@@ -984,22 +1087,8 @@ async fn install_late_exporters_async(specs: Vec<ExporterSpec>) -> anyhow::Resul
                 if signals.metrics {
                     console_metrics = true;
                 }
-                // Events print as they happen under either signal, so
-                // `ASPECT_DEBUG=1` (traces and metrics) shows them; log
-                // records only under `logs`.
-                if signals.traces || signals.logs {
-                    activate_file_spec(
-                        &FileSpec {
-                            destination: FileDestination::Stderr,
-                            format: FileFormat::Compact,
-                            signals: Signals {
-                                metrics: false,
-                                ..signals
-                            },
-                            resource_attributes: BTreeMap::new(),
-                        },
-                        true,
-                    )?;
+                if let Some(sink) = console_sink(signals) {
+                    install_sink(sink);
                     any_file = true;
                 }
             }
@@ -1096,6 +1185,8 @@ pub(crate) struct OtelGuard {
     logger_provider: SdkLoggerProvider,
     span_buffer: SpanBuffer,
     queue_size: usize,
+    log_tally: Arc<LogTally>,
+    log_queue_size: usize,
 }
 
 impl Drop for OtelGuard {
@@ -1136,6 +1227,9 @@ impl Drop for OtelGuard {
         let shutdown = self.logger_provider.shutdown_with_timeout(timeout);
         let log_error = LOG_BUFFER.get().and_then(BufferingLogExporter::first_error);
         errors.extend(shutdown_report("logger", shutdown, log_error));
+        if let Some(line) = log_loss_report(self.log_tally.dropped(), self.log_queue_size) {
+            errln!("telemetry: {line}");
+        }
 
         if any_otel {
             let elapsed_ms = start.elapsed().as_millis();
@@ -1163,6 +1257,8 @@ impl Drop for OtelGuard {
 mod tests {
     use super::*;
     use axl_runtime::engine::telemetry::{FileFormat, Signals};
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
     /// Process-wide lock serializing tests that touch shared globals
     /// (`SINKS`, `EVENT_BUFFER`, `BUFFER_DRAINED`). Cargo runs unit tests
@@ -1338,11 +1434,21 @@ mod tests {
     fn compact_event_renders_full_line() {
         let v = sample_event_fields();
         let s = format_compact(RecordKind::Event, &v);
-        // `name [category] "description" error="…" fields=…`
+        // `LEVEL name [category] "description" error="…" fields=…`
         assert_eq!(
             s,
-            r#"build.cancel [bazel.runner] "user requested cancel" error="ctrl-c" fields={"cancelling":true}"#
+            r#"WARN build.cancel [bazel.runner] "user requested cancel" error="ctrl-c" fields={"cancelling":true}"#
         );
+    }
+
+    #[test]
+    fn compact_event_leaves_out_the_info_level() {
+        let v = VisitedFields {
+            message: "boot".to_string(),
+            level: "INFO".to_string(),
+            ..VisitedFields::default()
+        };
+        assert_eq!(format_compact(RecordKind::Event, &v), "boot");
     }
 
     #[test]
@@ -1423,6 +1529,27 @@ mod tests {
         assert!(!events.contains("loaded module foo") && events.contains("build.cancel"));
     }
 
+    #[test]
+    fn a_console_sink_prints_events_under_traces_or_logs() {
+        let signals = |traces, logs, metrics| Signals {
+            traces,
+            logs,
+            metrics,
+        };
+        let traces = console_sink(signals(true, false, true)).expect("a sink for traces");
+        assert!(traces.events && !traces.logs);
+        let logs = console_sink(signals(false, true, false)).expect("a sink for logs");
+        assert!(logs.events && logs.logs);
+        assert!(console_sink(signals(false, false, true)).is_none());
+    }
+
+    #[test]
+    fn log_loss_report_names_the_setting() {
+        assert_eq!(log_loss_report(0, 10), None);
+        let line = log_loss_report(3, 10).expect("a report");
+        assert!(line.starts_with("3 log record(s)") && line.contains("OTEL_BLRP_MAX_QUEUE_SIZE"));
+    }
+
     /// Emit `f`'s `axl.event`s through an `AxlEventLayer` inside a span, and
     /// return the records an in-memory exporter received and the span's
     /// trace and span IDs.
@@ -1464,7 +1591,7 @@ mod tests {
                 description = %"deployed api",
                 category = %"deploy",
                 error = %"one region lagged",
-                fields = %r#"{"service":"api","retries":2,"ratio":0.5,"skip":null,"jobs":[{"name":"lint","ok":true}]}"#,
+                fields = %r#"{"service":"api","retries":2,"ratio":0.5,"skip":null,"tags":["a",null,"b"],"jobs":[{"name":"lint","ok":true}]}"#,
             );
         });
         assert_eq!(logs.len(), 1);
@@ -1481,6 +1608,11 @@ mod tests {
         assert_eq!(attributes["retries"], AnyValue::Int(2));
         assert_eq!(attributes["ratio"], AnyValue::Double(0.5));
         assert!(!attributes.contains_key("skip"));
+        assert_eq!(
+            attributes["tags"],
+            AnyValue::ListAny(Box::new(vec![AnyValue::from("a"), AnyValue::from("b")])),
+            "a null in a list is left out"
+        );
         assert_eq!(attributes["axl.category"], AnyValue::from("deploy"));
         assert_eq!(
             attributes["exception.message"],
@@ -1519,6 +1651,66 @@ mod tests {
         assert_eq!(record.attributes_iter().count(), 0);
     }
 
+    fn attributes_of(v: &VisitedFields, name: &str) -> BTreeMap<String, AnyValue> {
+        let attributes = event_attributes(v, name);
+        let map: BTreeMap<String, AnyValue> = attributes
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        assert_eq!(
+            map.len(),
+            attributes.len(),
+            "duplicate keys: {attributes:?}"
+        );
+        map
+    }
+
+    #[test]
+    fn a_slot_wins_over_a_field_of_the_same_name() {
+        let v = VisitedFields {
+            message: "deploy".to_string(),
+            category: "deploy".to_string(),
+            fields: r#"{"axl.category":"mine","exception.message":"kept","n":1}"#.to_string(),
+            ..VisitedFields::default()
+        };
+        let attributes = attributes_of(&v, "deploy");
+        assert_eq!(attributes["axl.category"], AnyValue::from("deploy"));
+        assert_eq!(
+            attributes["exception.message"],
+            AnyValue::from("kept"),
+            "a field keeps a slot's name when that slot is empty"
+        );
+        assert_eq!(attributes["n"], AnyValue::Int(1));
+    }
+
+    #[test]
+    fn an_overflowed_event_keeps_its_name_as_an_attribute() {
+        let v = VisitedFields {
+            message: "deploy.api".to_string(),
+            fields: r#"{"axl.event.name":"mine"}"#.to_string(),
+            ..VisitedFields::default()
+        };
+        let attributes = attributes_of(&v, OVERFLOW_EVENT_NAME);
+        assert_eq!(attributes["axl.event.name"], AnyValue::from("deploy.api"));
+        assert_eq!(
+            attributes_of(&v, "deploy.api")["axl.event.name"],
+            AnyValue::from("mine"),
+            "a field keeps the name when the event's own name fits"
+        );
+    }
+
+    #[test]
+    fn fields_that_are_not_a_json_object_are_kept_as_text() {
+        let v = VisitedFields {
+            message: "deploy".to_string(),
+            fields: "[1,2]".to_string(),
+            ..VisitedFields::default()
+        };
+        let attributes = attributes_of(&v, "deploy");
+        assert_eq!(attributes["axl.fields"], AnyValue::from("[1,2]"));
+        assert_eq!(attributes.len(), 1);
+    }
+
     #[test]
     fn event_names_are_interned_up_to_the_cap() {
         let mut names = BTreeSet::new();
@@ -1554,7 +1746,7 @@ mod tests {
         };
         // `activate_file_spec` pushes into SINKS — we drain after to
         // avoid leaking into other tests.
-        activate_file_spec(&spec, true).unwrap();
+        activate_file_spec(&spec).unwrap();
         assert!(path.exists(), "expected file at {:?}", path);
         // Verify the freshly-pushed sink writes through.
         if let Ok(mut sinks) = SINKS.lock() {
@@ -1605,7 +1797,7 @@ mod tests {
             signals: Signals::all(),
             resource_attributes: Default::default(),
         };
-        activate_file_spec(&spec, true).unwrap();
+        activate_file_spec(&spec).unwrap();
         drain_buffer_to_sinks();
 
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -1676,7 +1868,7 @@ mod tests {
             signals: Signals::all(),
             resource_attributes: Default::default(),
         };
-        let res = activate_file_spec(&spec, true);
+        let res = activate_file_spec(&spec);
         assert!(
             res.is_err(),
             "expected error for missing dir, got: {:?}",

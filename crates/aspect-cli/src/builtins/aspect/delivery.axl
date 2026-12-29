@@ -305,7 +305,7 @@ load("./private/lib/aspect_flags.axl", "apply_output_base_suffix")
 load("./private/lib/bazel_results.axl", "BES_DRAIN_TICK_MS", "MIN_HEARTBEAT_INTERVAL_MS", "archive_bazel_attempt", "bes_get", "now_ms", "process_event", "usable_bb_clientd_root", bazel_init_data = "init_data")
 load("./private/lib/ci.axl", "detect_repository", "resolve_build_url")
 load("./private/lib/delivery_api.axl", "delivery_api")
-load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data")
+load("./private/lib/delivery_results.axl", delivery_build_manifest = "build_manifest", delivery_conclusion = "conclusion", delivery_init_data = "init_data", delivery_target_event = "target_event")
 load("./private/lib/delivery_scheduler.axl", "delivery_scheduler", _DeliveryPlan = "DeliveryPlan", _DeliverySelector = "DeliverySelector")
 load("./private/lib/delivery_state.axl", "DeliveryState", "delivery_state")
 load("./private/lib/deliveryd.axl", "deliveryd")
@@ -1427,14 +1427,15 @@ def _same_dict(a: dict, b: dict) -> bool:
 def _fire_target_hook(data, delivery_trait, runnables, label, skip_policies = {}):
     """Enrich the most-recent outcome entry with its skip policy and on-disk
     paths, fire the `delivery_target` hook, merging its returned dict into
-    `entry["metadata"]`, and send the outcome as an `aspect.delivery.target`
-    event (`_emit_target_event`), also when the hook fails. A hook that rebinds `entry["metadata"]` (or its alias
-    `entry["custom"]`) to a new dict replaces the metadata with a copy of it,
-    so a rebind can drop keys; `metadata` wins when both are rebound. Both are
-    re-pointed at the result, which must encode as JSON: it is stored and
-    written to the manifest. A hook that raises, returns something else, or
-    leaves metadata JSON cannot encode fails here, with the entry's metadata
-    put back as it was before the hook ran.
+    `entry["metadata"]`, and send the outcome as a `delivery.target` event
+    (`_emit_target_event`), also when the hook fails. A hook that rebinds
+    `entry["metadata"]` (or its alias `entry["custom"]`) to a new dict
+    replaces the metadata with a copy of it, so a rebind can drop keys;
+    `metadata` wins when both are rebound. Both are re-pointed at the result,
+    which must encode as JSON: it is stored and written to the manifest. A
+    hook that raises, returns something else, or leaves metadata JSON cannot
+    encode fails here, with the entry's metadata put back as it was before
+    the hook ran.
     `runnables` maps normalized labels to the `Runnable` phase 3 built; a label
     missing from it (an early failure, a target that never built) gets
     None/empty path fields. `skip_policy` is None before policies are known."""
@@ -1458,42 +1459,13 @@ def _fire_target_hook(data, delivery_trait, runnables, label, skip_policies = {}
     entry["custom"] = metadata
     _emit_target_event(data, entry)
 
-# The `aspect.delivery.target` event's level for each outcome; others are info.
-_EVENT_LEVELS = {"fail": "error", "warn": "warn"}
-
 def _emit_target_event(data, entry: dict) -> None:
-    """Send `entry`'s outcome as one `aspect.delivery.target` event, which an
-    exporter of `logs` receives as a log record. Its fields are the entry's
-    manifest fields that describe the delivery (no paths on this runner), with
-    the metadata as a nested attribute, plus the run's CI host, build URL,
-    commit, change-detection prefix, mode and dry run. Fired after the
-    `delivery_target` hook, so the metadata includes what it added."""
-    if not trace.enabled:
-        return
-    run = data["delivery"]
-    outcome = entry["outcome"]
-    trace.event(
-        "aspect.delivery.target",
-        message = "{} {}".format(entry["label"], outcome),
-        level = _EVENT_LEVELS.get(outcome, "info"),
-        category = "delivery",
-        fields = {
-            "label": entry["label"],
-            "outcome": outcome,
-            "message": entry["message"],
-            "output_sha": entry["output_sha"],
-            "is_forced": entry["is_forced"],
-            "skip_policy": entry.get("skip_policy"),
-            "metadata": entry["metadata"],
-            "delivered": entry.get("delivered"),
-            "ci_host": run.get("ci_host"),
-            "build_url": run.get("build_url"),
-            "commit_sha": run.get("commit_sha"),
-            "prefix": run.get("prefix"),
-            "mode": run.get("mode"),
-            "dry_run": run.get("dry_run"),
-        },
-    )
+    """Send `entry`'s outcome as one `delivery.target` event (see
+    `target_event`), which an exporter of `logs` receives as a log record.
+    Fired after the `delivery_target` hook, so the metadata includes what it
+    added."""
+    if trace.enabled:
+        trace.event("delivery.target", **delivery_target_event(data, entry))
 
 def _run_target_hook(delivery_trait, entry: dict, original: dict) -> dict:
     """`_fire_target_hook`'s call into the hook: the entry's metadata after it."""

@@ -206,6 +206,41 @@ def build_manifest(data):
         "deliveries": [dict(e) for e in (d.get("deliveries", []) or [])],
     }
 
+# The `delivery.target` event's level for each outcome; others are info.
+_TARGET_EVENT_LEVELS = {"fail": "error", "warn": "warn"}
+
+def target_event(data, entry):
+    """The `delivery.target` event for `entry`, a delivery recorded in
+    `data`, as the keyword arguments `trace.event("delivery.target", ...)`
+    takes. Its fields are the entry's manifest fields that describe the
+    delivery (not the runner's on-disk paths), with the metadata as a nested
+    attribute, plus the run's CI host, build URL, commit, change-detection
+    prefix, mode and dry run. Warn and fail outcomes are at warn and error
+    level."""
+    run = data["delivery"]
+    outcome = entry["outcome"]
+    return {
+        "message": "{} {}".format(entry["label"], outcome),
+        "level": _TARGET_EVENT_LEVELS.get(outcome, "info"),
+        "category": "delivery",
+        "fields": {
+            "label": entry["label"],
+            "outcome": outcome,
+            "message": entry["message"],
+            "output_sha": entry["output_sha"],
+            "is_forced": entry["is_forced"],
+            "skip_policy": entry.get("skip_policy"),
+            "metadata": entry["metadata"],
+            "delivered": entry.get("delivered"),
+            "ci_host": run.get("ci_host"),
+            "build_url": run.get("build_url"),
+            "commit_sha": run.get("commit_sha"),
+            "prefix": run.get("prefix"),
+            "mode": run.get("mode"),
+            "dry_run": run.get("dry_run"),
+        },
+    }
+
 # ─── Title ────────────────────────────────────────────────────────────────────
 
 def delivery_summary_title(data, status, target_pattern = "", task_kind = ""):
