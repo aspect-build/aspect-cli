@@ -52,18 +52,21 @@ use super::template::json_to_minijinja;
 ///   whatever the layout args say, a typed `template_preset` included.
 /// - **Links**: what a link to a file opens is set for the process
 ///   (`file_hyperlink_format`, see `crate::out::set_link_format`) whether or
-///   not the feature is enabled. `config_editor` is the `editor` of the
+///   not the feature is enabled. `config_editor` is the `console.editor` of the
 ///   user's `~/.aspect/config.json`, else of the repository's
 ///   `.aspect/config.json` (`crate::out::config_link_format`); it beats a
 ///   `config.axl`'s arg and loses to the command line and the environment.
+///   Whether a link's URL is written beside it in Terminal.app
+///   (`write_link_urls`, see [`write_link_urls`]) is set for the process the
+///   same way, in the same order.
 ///
 /// Fails on a malformed `templates`, `task_presets`, `task_templates`,
-/// `verbose`, `file_hyperlink_format`, `buildkite_groups`, `github_groups`,
-/// `expand_groups` or `collapse_groups` value and on everything
-/// [`Surface::resolve`] refuses. The surface carries a warning for each
-/// `task_presets` / `task_templates` key that is a near miss of one of
-/// `task_paths`, the command paths of the repo's tasks, except for a pinned
-/// task, whose output another program copies into its own.
+/// `verbose`, `file_hyperlink_format`, `write_link_urls`, `buildkite_groups`,
+/// `github_groups`, `expand_groups` or `collapse_groups` value and on
+/// everything [`Surface::resolve`] refuses. The surface carries a warning
+/// for each `task_presets` / `task_templates` key that is a near miss of one
+/// of `task_paths`, the command paths of the repo's tasks, except for a
+/// pinned task, whose output another program copies into its own.
 pub fn from_feature_args(
     args: &Arguments<'_>,
     task: TaskIdentity,
@@ -72,11 +75,17 @@ pub fn from_feature_args(
     task_paths: &[String],
     config_editor: Option<Option<bazel::console::links::LinkFormat>>,
 ) -> Result<Surface, String> {
+    record_link_args(args);
     crate::out::set_link_format(file_hyperlink_format(
         args,
         crate::out::env_link_format(),
         config_editor,
     )?);
+    crate::out::set_write_link_urls(Some(write_link_urls(
+        args,
+        crate::out::env_write_link_urls(),
+        crate::out::config_write_link_urls(),
+    )?));
     if !args
         .get("enabled")
         .and_then(|v| v.unpack_bool())
@@ -162,10 +171,11 @@ pub fn from_feature_args(
 /// What a link to a file opens, `None` for `auto` (`LinkFormat::auto`):
 /// the `file_hyperlink_format` arg typed on the command line, else `env`
 /// (`ASPECT_FILE_HYPERLINK_FORMAT`, see `crate::out::env_link_format`), else
-/// `config` (the `editor` of the user's `~/.aspect/config.json`, else of the
+/// `config` (the `console.editor` of the user's `~/.aspect/config.json`, else of the
 /// repository's `.aspect/config.json`, see `crate::out::config_link_format`),
 /// else the arg a `config.axl` set, else `auto`. Fails on an invalid arg or
-/// `env`; an invalid `editor` was warned about and reaches here as unset.
+/// `env`; an invalid `console.editor` was warned about and reaches here as unset.
+/// Records the typed and configured args (`crate::out::set_link_args`).
 fn file_hyperlink_format(
     args: &Arguments<'_>,
     env: Option<Result<Option<bazel::console::links::LinkFormat>, String>>,
@@ -175,12 +185,68 @@ fn file_hyperlink_format(
         .get("file_hyperlink_format")
         .and_then(|v| v.unpack_str())
     {
-        None | Some("auto") => Ok(None),
-        Some(value) => bazel::console::links::LinkFormat::parse(value)
-            .map(Some)
-            .map_err(|e| format!("Console file_hyperlink_format: {e}")),
+        None => Ok(None),
+        // One wording for a bad value wherever it is given
+        // (`crate::out::parse_link_format`).
+        Some(value) => crate::out::parse_link_format(value, false).map_err(|e| {
+            format!(
+                "Console file_hyperlink_format: {e}{}",
+                crate::suggest::did_you_mean(value, crate::out::link_format_names())
+            )
+        }),
     };
     if args.is_explicit_key("file_hyperlink_format") {
+        return arg();
+    }
+    if let Some(chosen) = env {
+        return chosen;
+    }
+    match config {
+        Some(chosen) => Ok(chosen),
+        None => arg(),
+    }
+}
+
+/// Record the `file_hyperlink_format` and `write_link_urls` args typed on
+/// the command line and set by a `config.axl` (`crate::out::set_link_args`),
+/// for `aspect settings show`.
+fn record_link_args(args: &Arguments<'_>) {
+    let text = |v: Value| v.unpack_str().map(str::to_owned);
+    let typed = |key: &str| {
+        args.is_explicit_key(key)
+            .then(|| args.get(key).and_then(text))
+            .flatten()
+    };
+    let configured = |key: &str| args.configured_value(key).and_then(text);
+    crate::out::set_link_args(crate::out::LinkArgs {
+        format_flag: typed("file_hyperlink_format"),
+        format_config_axl: configured("file_hyperlink_format"),
+        urls_flag: typed("write_link_urls"),
+        urls_config_axl: configured("write_link_urls"),
+    });
+}
+
+/// Whether a link's URL is written beside it where the terminal shows no
+/// link: the `write_link_urls` arg typed on the command line, else `env`
+/// (`ASPECT_WRITE_LINK_URLS`, see `crate::out::env_write_link_urls`), else
+/// `config` (the user's `~/.aspect/config.json`, else the repository's
+/// `.aspect/config.json`, see `crate::out::config_write_link_urls`), else
+/// the arg a `config.axl` set, else `auto`: the order
+/// [`file_hyperlink_format`] takes. Fails on an invalid arg or `env`; an
+/// invalid `config.json` value was warned about and reaches here as unset.
+fn write_link_urls(
+    args: &Arguments<'_>,
+    env: Option<Result<crate::out::WriteLinkUrls, String>>,
+    config: Option<crate::out::WriteLinkUrls>,
+) -> Result<crate::out::WriteLinkUrls, String> {
+    let arg = || match args.get("write_link_urls").and_then(|v| v.unpack_str()) {
+        None => Ok(crate::out::WriteLinkUrls::Auto),
+        // The arg's `values` refuses any other on the command line and in a
+        // config.axl; kept as a guard.
+        Some(value) => crate::out::WriteLinkUrls::parse(value)
+            .map_err(|e| format!("Console write_link_urls: {e}")),
+    };
+    if args.is_explicit_key("write_link_urls") {
         return arg();
     }
     if let Some(chosen) = env {
@@ -255,20 +321,30 @@ fn expand_last_phase_group_on_failure(args: &Arguments<'_>) -> Result<Option<boo
     }
 }
 
-/// Set what links to files open for the process from the `Console`
-/// feature's merged `args`, as [`from_feature_args`] does, and nothing
-/// else: for a task whose console is not the feature's (an internal task's
-/// `bare` one). An arg or env value that cannot be used falls back to what
-/// the environment and `config.json` say, quietly.
-pub fn link_format_only(
+/// Set what links to files open, and whether their URLs are written out,
+/// for the process from the `Console` feature's merged `args`, as
+/// [`from_feature_args`] does, and nothing else: for a task whose console is
+/// not the feature's (an internal task's `bare` one). An arg or env value
+/// that cannot be used falls back to what the environment and `config.json`
+/// say, quietly.
+pub fn set_links_only(
     args: &Arguments<'_>,
     config_editor: Option<Option<bazel::console::links::LinkFormat>>,
 ) {
+    record_link_args(args);
     crate::out::set_link_format(link_format_or_unconfigured(
         args,
         crate::out::env_link_format(),
         config_editor,
     ));
+    crate::out::set_write_link_urls(
+        write_link_urls(
+            args,
+            crate::out::env_write_link_urls(),
+            crate::out::config_write_link_urls(),
+        )
+        .ok(),
+    );
 }
 
 /// [`file_hyperlink_format`], else, when that cannot be used, what the
@@ -416,26 +492,34 @@ fn console_methods(registry: &mut MethodsBuilder) {
         Ok(downcast(this)?.0.preset())
     }
 
-    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and
-    /// a space under the `emoji` preset, the one `template_preset` names;
-    /// `""` under every other, so a line reads the same less its icon:
+    /// A line's lead: the icon named `name` ([`crate::console::ICONS`]) and a space under
+    /// the `emoji` preset, the one `template_preset` names, and under every
+    /// other but `agent` when the theme sets `show_icons`; `""` elsewhere,
+    /// so a line reads the same less its icon:
     ///
     /// ```python
     /// print(ctx.console.icon("lint") + "Linters (2): ruff, shellcheck")
     /// ```
     ///
-    /// Names: `lint` (🧹, the linters that ran), `release` (📦, a release's
-    /// details), `dependency` (📐, a dependency added), `fix` (🛠️, commands that
-    /// fix what failed), `reproduce` (🔁, commands that reproduce the run).
+    /// Names: `task` (🎬, the task's header), `lint` (🧹, the linters that ran),
+    /// `release` (📦, a release's details), `dependency` (📐, a dependency
+    /// added), `fix` (🛠️, commands that fix what failed), `reproduce` (🔁,
+    /// commands that reproduce the run), `day` (none unless a theme sets one,
+    /// the full-screen console's day dividers'), `tip` (none unless a theme
+    /// sets one, a tip's first line's). The theme's `icons` replace
+    /// them by name, and `""` there hides one.
     /// An unknown name fails, naming the near miss.
     fn icon<'v>(this: Value<'v>, #[starlark(require = pos)] name: &str) -> anyhow::Result<String> {
-        crate::console::icon(downcast(this)?.0.preset(), name)
+        downcast(this)?
+            .0
+            .icon(name)
             .map_err(|e| anyhow::anyhow!("console.icon: {e}"))
     }
 
     /// The mark of a `verdict` (`passed`, `flagged`, `failed` or
-    /// `cancelled`): `✓`, `✓`, `✗` or `■`, in the theme's `verdict.success`,
-    /// `verdict.failure` or `verdict.cancelled` role when stderr takes colour.
+    /// `cancelled`): `✓`, `✓`, `✗` or `■`, or the theme's `marks`, in the
+    /// theme's `verdict.success`, `verdict.failure` or `verdict.cancelled`
+    /// role when stderr takes colour.
     /// The same under every preset, as the presets' own verdicts draw it, for
     /// a task line that reports a pass or a failure:
     ///
@@ -536,8 +620,9 @@ fn console_methods(registry: &mut MethodsBuilder) {
     /// whether it opened (or continues), so what follows prints in it; a slot
     /// that renders blank opens nothing. On Buildkite a `---` or `+++`
     /// section; on GitHub Actions, where `github_groups` is on, a folded group
-    /// opens `::group::<title>` (rendered with `group_title` true, its escapes
-    /// dropped) and a shown one ends the open group, printing nothing. One
+    /// opens `::group::<title>` (rendered with `group_title` and
+    /// `github_group_title` true, its escapes dropped) and a shown one ends
+    /// the open group, printing nothing. One
     /// group is open at a time, each running to the next; a group of the same
     /// `id` (a phase's name), `title` and `text` still open is kept. Nothing
     /// opens elsewhere, or once the task's own code has ended: what prints
@@ -908,7 +993,7 @@ templates = {"header": "T"}"#,
                 &answer,
                 false
             ),
-            "emoji|→ 🎬 Running L"
+            "emoji|▸ 🎬 Running L"
         );
         assert_eq!(
             resolve(
@@ -918,7 +1003,7 @@ task_presets = {"auth status": "emoji"}"#,
                 &answer,
                 false
             ),
-            "emoji|→ 🎬 Running L"
+            "emoji|▸ 🎬 Running L"
         );
         // 1: a typed preset beats everything.
         assert_eq!(
@@ -1320,7 +1405,7 @@ task_templates = {"check": {"progress": "mine"}}"#;
     }
 
     /// An internal task's console is `bare`, but what a link to a file
-    /// opens is still the `config.axl`'s (`link_format_only`), and one that
+    /// opens is still the `config.axl`'s (`set_links_only`), and one that
     /// cannot be used falls back to the environment's.
     #[test]
     fn a_bare_console_still_takes_the_configs_link_format() {
@@ -1392,6 +1477,62 @@ task_templates = {"check": {"progress": "mine"}}"#;
         );
         let err = link_format_from("bogus", "config", None, None).unwrap_err();
         assert!(err.starts_with("Console file_hyperlink_format: "), "{err}");
+    }
+
+    /// `write_link_urls` takes its sources in `file_hyperlink_format`'s
+    /// order: the command line, the environment, the `config.json` files,
+    /// a `config.axl`, the default.
+    #[test]
+    fn write_link_urls_takes_the_command_line_then_env_then_config_json_then_config_axl() {
+        use crate::out::WriteLinkUrls::{Auto, Never};
+        let chosen = |value: &str, source: &str, env, user| {
+            crate::test::eval(&format!("value = {value:?}")).with_value("value", |bound| {
+                let args = Arguments::new();
+                args.insert("write_link_urls".into(), bound);
+                match source {
+                    "cli" => args.mark_explicit("write_link_urls".into()),
+                    "config" => args.mark_configured("write_link_urls".into()),
+                    _ => {}
+                }
+                write_link_urls(&args, env, user)
+            })
+        };
+        assert_eq!(
+            chosen("auto", "cli", Some(Ok(Never)), Some(Never)),
+            Ok(Auto),
+            "CLI > env, user"
+        );
+        assert_eq!(
+            chosen("auto", "config", Some(Ok(Never)), Some(Auto)),
+            Ok(Never),
+            "env > user, config"
+        );
+        assert_eq!(
+            chosen("auto", "config", None, Some(Never)),
+            Ok(Never),
+            "user > config"
+        );
+        assert_eq!(
+            chosen("never", "config", None, None),
+            Ok(Never),
+            "config with no user setting"
+        );
+        assert_eq!(chosen("auto", "", None, None), Ok(Auto), "auto by default");
+        let err = chosen("sometimes", "config", None, None).unwrap_err();
+        assert_eq!(
+            err,
+            "Console write_link_urls: \"sometimes\" is neither auto nor never"
+        );
+        assert_eq!(
+            chosen(
+                "auto",
+                "config",
+                Some(Err("ASPECT_WRITE_LINK_URLS: bad".into())),
+                None
+            ),
+            Err("ASPECT_WRITE_LINK_URLS: bad".into()),
+            "an invalid environment fails"
+        );
     }
 
     #[test]
@@ -1480,13 +1621,14 @@ check = task(implementation = _impl)
     }
 
     /// `ctx.console.buildkite` and the section titles follow the same host
-    /// snapshot: on Buildkite a phase is its section's title, with no glyph.
+    /// snapshot: on Buildkite a phase is its section's title, `▸ Build`, with
+    /// no blank line before it.
     #[test]
     fn a_buildkite_snapshot_opens_sections() {
         let code = r#"
 def _impl(ctx):
     line = ctx.console.render("phase", title = "Build", emoji = "", highlight_style = "", highlight_reset = "", text = "")
-    return (2 if ctx.console.buildkite else 0) + (1 if "Build" in line and "\u25b8" not in line else 0)
+    return (2 if ctx.console.buildkite else 0) + (1 if "\u25b8" in line and "Build" in line and not line.startswith("\n") else 0)
 
 check = task(implementation = _impl)
 "#;

@@ -402,8 +402,10 @@ the TUI prints the exit recap: the session's commands, each with its line
 It has a `── Failures (N) ──` section when anything failed, a
 `── Other errors from Bazel ──` section when Bazel wrote errors no entry claims
 (on a passing build too), for a build Bazel was interrupted in a
-`■ Bazel was interrupted (exit 8)` line after both, then on every build the
-counts line. A task that keeps a history (any but one declared
+`■ Bazel was interrupted (exit 8)` line after both, then the counts line,
+with counts where the build's events reached a `BazelTrait.build_event` hook
+(every built-in task's build), else naming only Bazel's raw log. A task that
+keeps a history (any but one declared
 `task(keep_history = False)`, seen by `ctx.std.history.entry()`,
 `failures.history_id`) and ran a build ends, once, with
 `INFO: Full logs and results: aspect history info <id>`.
@@ -416,12 +418,12 @@ Entries come from build events alone, never from guessing at text:
 |---|---|---|
 | Aborted `unconfigured_label` | A root whose loading failed (`loading`), unless every target naming it as a root cause has an entry of its own, as each target of a missing source file does (`_target_entry`) | target |
 | Aborted `configured_label` with reason `analysis_failure` or `loading_failure` | A root whose analysis failed (`analysis`) | target |
-| Aborted `pattern_expanded` with a failing reason and a description | The pattern (`loading`) | target |
+| Aborted `pattern_expanded` with a failing reason and a description | The target patterns (`target pattern`) | target |
 | Aborted `target_configured` or `target_completed` (not an aspect's) with a failing reason and a description | The target (`analysis`) | target |
 | `TargetComplete` failed, with no failed action among its children and a `failure_detail` message | The target, its message quoted (`missing input file '//a:b'`) | target |
 | `ActionExecuted` failed | The action | action |
 | `TestResult` not `PASSED` (one of the failed statuses above) | The test: the last attempt of its first failed shard or run stands for it (`test_group`) | test |
-| A failed target none of those is about and no root cause blocks | `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
+| A failed target none of those is about and no root cause blocks | The lines of its own error the console ties to it (Console ties), else `Bazel's events give no reason; its error is in the console` (`_NO_REASON`) | target, after the tests |
 | None of those, no other errors, and Bazel exited non-zero | `✗ Bazel exited N`, quoting the raw log's last `ERROR:` lines, else a crashed server's `FATAL:` lines, else its last lines but progress (`_last_words`) | target |
 | `BuildFinished` with an exit code named `INTERRUPTED` (a Ctrl+C), or none, the task cancelled and Bazel's client exiting 8, `INTERRUPTED`'s code (a Ctrl+C before Bazel published one, computing the main repo mapping) | `■ Bazel was interrupted (exit 8)`, its code the one Bazel's client exited with (a Ctrl+C that ended in the server being killed exits 1), else `BuildFinished`'s, after whatever else is listed and in place of the entry above; it counts as no failure (`counted`) | last |
 
@@ -452,7 +454,8 @@ Each entry has a heading, `✗ <label>  <kind> · <details>`:
   `failed 2 of 2 attempts` and the time (from 0.1s), or
   `timed out after 5.0s`.
 - **a target:** `analysis` or `loading` and its location; a missing source's
-  has no kind.
+  has no kind; target patterns that failed say `target pattern`, since a
+  pattern can read as a label (`//nope:x` for a missing package).
 
 The first five entries (`_EXCERPTED`) get an excerpt behind `│`: at most five
 rows (`_EXCERPT_LINES`), each line at most 300 bytes and three rows, `│ …` where
@@ -470,7 +473,8 @@ remote cache`.
   out, at most two lines of a timed-out one.
 - **a target's excerpt:** Bazel's description, a Starlark `Traceback` cut as
   the console's recap cuts one, then the lines its ties quote. A target that is
-  its own root cause with no description says `its package has an error`.
+  its own root cause with no description, and no line of its own tied, says
+  `its package has an error`.
 
 Past `--console:recap-max` entries (10 by default; `console_settings.recap_max`), the
 heading says `Failures (first 10 of 14)` and the rest are counted:
@@ -496,15 +500,18 @@ action's output (`_absorb_tails`, which needs every action's events).
 | Every action of a target | Every header naming `target <label>)`, where they all give one location | Location |
 | A root whose analysis or loading failed | The one header with a location whose text is its description's first line (also after `Skipping '<pattern>': ` and Bazel's `Failed to parse target pattern even though …: ` for a pattern) | Location |
 | A target named by its own error | Each `<label>: …` line (an attribute error) | The lines, quoted; location where they agree |
+| A target a line names as its subject, a failed target with no record of its own too | Each `in <rule class> rule <label>: …` (a cycle, a rule's error) or `While resolving toolchains for target <label> (<config>): …` line, but one whose text is the target's description's first line again | The lines with the lines Bazel wrote with them, quoted; location where they agree |
 | A target that failed with no action of its own | The one line ending `<label> failed: <message>`, else the one ending `failed: <message>` | Location |
-| A root cause no line ties | The one line ending `and referenced by '<target>'` of the first target naming it alone | The line without that end, quoted; location |
+| A root cause no line ties | For each target naming it alone, the one line ending `and referenced by '<target>'` | The lines without that end, quoted; location where they agree |
 
 Some lines are claimed without being quoted, so they are not listed again: a
 line restating an action's message at its location;
 `package contains errors: <pkg>: <text>` where an entry of that package quotes
-`<text>`, or, with no text, says its package has an error;
-`… <label> failed: …` and `Analysis of target '<label>' … failed` for a listed
-label; `package contains errors: <pkg>: Traceback …` where a block listed or
+`<text>`, or, with no text, is its own root cause with no description;
+a line naming a target as its subject that says the target's description
+again; `… <label> failed: …`, `Analysis of target '<label>' … failed` and,
+with `--nokeep_going`, `Analysis of target '<label>' failed; build aborted`
+for a label listed as a failure of its own; `package contains errors: <pkg>: Traceback …` where a block listed or
 quoted already has that `Traceback`; and, for an interrupted build, the one
 line whose text is `BuildFinished`'s `failure_detail` message (`ERROR: build
 interrupted`), Bazel restating the outcome the mark says (`_claim_interrupted`;
@@ -517,8 +524,10 @@ Every `ERROR:` block no tie claimed, but Bazel's closing lines (`Build did NOT
 complete successfully` and the like) and any inside a tool's output, is listed
 once under `── Other errors from Bazel ──` (`_other_errors`): its line and the
 lines Bazel wrote with it (a `Traceback`'s frames), the workspace's path left
-out, capped as the entries are. A broken BUILD file has no event, so its errors
-land here. What the collector's caps left out is counted on a line of its own.
+out (the one `BuildStarted` names, else, for a build whose events reach no
+`BazelTrait.build_event` hook, the CLI's `bazel_root_dir()`), capped as the
+entries are. A broken BUILD file has no event, so its errors land here. What
+the collector's caps left out is counted on a line of its own.
 
 ### The counts line
 
@@ -527,12 +536,22 @@ land here. What the collector's caps left out is counted on a line of its own.
 ```
 
 `built` is each target whose `TargetComplete` succeeded; `failed` each label
-with an entry that is no test's; `blocked` the blocked targets;
-the tests' counts are the Tests row's (`summary_counts`). It starts with
+with an entry that is no test's and no target pattern's (a pattern is a
+failure, counted in `── Failures (N) ──` and the run's pair, but no target);
+`blocked` the blocked targets;
+the tests' counts are the Tests row's (`summary_counts`). On a terminal each
+count is tinted as the TUI's Targets and Tests rows tint it, through the same
+function (`term_text.tinted_count`): a non-zero built or passed count in
+`success`, failed in `error`, flaky in `warning`; zeros, blocked and skipped
+plain. With colour off the line is plain. It starts with
 `interrupted · ` where `BuildFinished` says `INTERRUPTED` or the task was
 cancelled. The raw log is named when it is kept (`build.output_log_kept`): always in
 the history; for a task that keeps none, in a temp folder kept when the build
 failed or the console hid lines, and otherwise removed when the task ends.
+The counts come from build events alone: a build whose events reach no
+`BazelTrait.build_event` hook (a task's own `ctx.bazel.build` that hands them
+to none) has none, and its line is `Bazel's raw log: <path>`, or no line where
+the log is not named.
 
 ### The Failures tab
 
@@ -561,19 +580,24 @@ builds, each a record's build summary or a live build's
 (`failures.summary_of_build`), so a run read back says what it said live:
 
 - **Across builds, each label once.** `failed` is the distinct labels of the
-  rows the line lists with a failure of their own (`✗`); `blocked` the
+  rows the line lists with a failure of their own (`✗`, target patterns that
+  failed among them, which the counts line counts as no target); `blocked` the
   distinct labels of its blocked rows (`○`), a label failed in any build of
   the run counted failed, its `○` row dropped.
 - **The remainder.** Each build adds what it counted but named nowhere: its
-  targets with a failure of their own (`targets_failed_own`) and failed tests
-  (a test that failed to build once, `tests_failed_to_build`) less the labels
-  it named failed, and its `targets_blocked` less those it named blocked.
+  targets with a failure of their own (`targets_failed_own`), its failed
+  target pattern entries (`target_pattern_failures`) and failed tests (a test
+  that failed to build once, `tests_failed_to_build`) less the labels it named
+  failed, and its `targets_blocked` less those it named blocked. Builds a run
+  dropped, keeping only its newest, are counted by these sums alone.
 - **The cap.** A summary lists 1,000 failures (`MAX_FAILURES`); past them it
   keeps their labels only (`unlisted_failed`, `unlisted_blocked`, a flaky
   test's dropped), which count as named, so a build run twice counts each
   label once, as the live run, which lists them all, does.
   `failures_not_listed` counts attempts, a flaky test's among them, and is
   not used for this CLI's summaries.
+- **An older summary** with no `target_pattern_failures` counts its target
+  patterns in `targets_failed_own`, so it adds none.
 - **An older summary** (no `targets_failed_own`) counts each label it listed
   as its own, plus `failures_not_listed`; where it listed none, every failed
   target and test it counted. An empty summary (`{}`) counts none.
@@ -727,6 +751,7 @@ mapping` is listed, the mark after it.
 | `aspect dev test-failure-replay` (`feature/failure_replay_test.axl`) | Every recorded failure through the summary and the Failures tab, against its golden; the counts and the parts' sum |
 | `aspect dev test-failures` (`private/lib/failures_test.axl`) | One synthetic case per record, tie and entry rule |
 | `aspect dev test-tui-actions` (`private/tui/actions_test.axl`) | The split, the evaluated count (`build_progress`, `evaluated_count`), the parts and evaluated only, the hit rate, the bar, the Targets rows and the `?` overlay, against real Bazel 9.3.3 builds' `BuildMetrics` (`_REAL`) and live event sequences; every row as wide as the screen from 40 to 200 columns |
+| `aspect dev test-counts-tint` (`private/tui/actions_test.axl`) | The counts' tint, under a pinned theme: the failure summary's counts line and the TUI's Tests and Targets rows alike, zeros plain, and plain with colour off |
 | `aspect dev test-tui` (`private/tui/render_test.axl`) | Layout, keys and golden frames (`crates/aspect-cli/tests/testdata/tui`) |
 | `aspect dev test-tui-runs` (`private/tui/runs_list_test.axl`) | The bridge's messages into a run, and a run read back from what it sent equal to it live |
 | `aspect dev test-bazel-console`, `cargo test -p axl-runtime`, `cargo test -p bazel` | The capture's `--show_progress_rate_limit=0.2` after the user's flags, none for a console shown as Bazel wrote it, and plain lines paced to the user's rate |

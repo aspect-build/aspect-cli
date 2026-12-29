@@ -428,14 +428,14 @@ impl Arg {
             }
             Self::TrailingVarArgs { .. } => {
                 return Err(anyhow::anyhow!(
-                    "arg {:?}: cannot override a trailing_var_args default — \
+                    "arg {:?}: cannot override a trailing_var_args default: \
                      the schema does not carry one",
                     arg_name,
                 ));
             }
             Self::Passthrough { .. } => {
                 return Err(anyhow::anyhow!(
-                    "arg {:?}: cannot override a passthrough default — it holds \
+                    "arg {:?}: cannot override a passthrough default: it holds \
                      whatever the command line was not otherwise able to parse",
                     arg_name,
                 ));
@@ -664,7 +664,7 @@ fn validated_config_only(
     if config_only && (required || !short.is_none() || !long.is_none()) {
         return Err(starlark::Error::new_kind(starlark::ErrorKind::Function(
             anyhow::anyhow!(
-                "`config_only` cannot be combined with `required`, `short` or `long` — \
+                "`config_only` cannot be combined with `required`, `short` or `long`: \
                  the arg has no command-line spelling to require or name."
             ),
         )));

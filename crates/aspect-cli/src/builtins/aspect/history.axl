@@ -37,12 +37,12 @@ the builds a task dropped are summed up in `dropped`. Both print only that:
 no header or verdict line around it.
 
 `open` opens one run, found as `info` finds it, in the Aspect terminal UI's
-run view, as it ran, whatever the `tui` setting: it execs a bare `aspect`
-with `ASPECT_TUI_OPEN` naming the run (main.rs reads and clears it), and
-Esc there leaves the TUI. An unknown run exits 1. Where the TUI cannot
-open (`std.history.open_refusal`: `--tui=false`, a pipe, CI, a coding agent,
-`TERM` unset or `dumb`, a terminal under 40x12) it refuses, saying why and
-pointing at `info`, and exits 2.
+run view, as it ran, whatever the `console.tui` setting: it execs a bare
+`aspect` with `ASPECT_TUI_OPEN` naming the run (main.rs reads and clears
+it), and Esc there leaves the TUI. An unknown run exits 1. Where the TUI
+cannot open (`std.history.open_refusal`: `--tui=false`, a pipe, CI, a coding
+agent, `TERM` unset or `dumb`, a terminal under 40x12) it refuses, saying
+why and pointing at `info`, and exits 2.
 
 The Aspect terminal UI (a bare `aspect` on a terminal) lists the same runs
 full-screen and opens one as it ran (`private/tui/`); `history open <id>`
@@ -208,7 +208,7 @@ history_open = task(
     kind = "open",
     group = ["history"],
     summary = "Open one task run from the history in the terminal UI's run view.",
-    description = "Open one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history info` finds it), in the Aspect terminal UI's run view, as it ran, whatever the `tui` setting; Esc leaves. It needs a terminal the TUI can take: it refuses with `--tui=false`, in a pipe, in CI, under a coding agent, with `TERM` unset or `dumb`, or on a terminal under 40x12, saying why, points at `aspect history info` and exits 2; an unknown run exits 1.",
+    description = "Open one task run the history keeps, in any workspace, by its task ID or the start of one (as `aspect history info` finds it), in the Aspect terminal UI's run view, as it ran, whatever the `console.tui` setting; Esc leaves. It needs a terminal the TUI can take: it refuses with `--tui=false`, in a pipe, in CI, under a coding agent, with `TERM` unset or `dumb`, or on a terminal under 40x12, saying why, points at `aspect history info` and exits 2; an unknown run exits 1.",
     implementation = _open_impl,
     keep_history = False,
     console_template_preset = "answer",

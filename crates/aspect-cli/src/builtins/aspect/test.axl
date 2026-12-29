@@ -83,6 +83,7 @@ def _run_tests(bz, rs):
             sp.on_event(event)  # build_event, exec_log_event, output_intercept and output_frame hooks
             rs.process(event)
         w = sp.wait()
+        rs.invocation(sp)  # the link moves to the last run Bazel made of the build
         if w.success or not bz.should_retry(sp, w):
             break
 
@@ -124,6 +125,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         status,
         command = command,
         targets = targets,
+        failures = ctx.traits[BazelTrait].last_build_failures,
     ))
     bz = bazel_invocation.test(ctx, checked_sidecars = ["info"] if ctx.args.coverage else [])
 

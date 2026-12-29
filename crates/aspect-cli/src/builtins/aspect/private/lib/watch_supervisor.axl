@@ -56,8 +56,9 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
     that changed something it uses (its runfiles, default outputs or launch
     state), counting what the failed builds before it changed, or whose
     changes cannot be known (a watcher rescan, an unreadable execution log,
-    an analysis file edited during a failed build, a build that did not fail
-    normally), whatever its update mode.
+    a build that did not fail normally, an edit to a file that changes the
+    build's dependencies, such as `MODULE.bazel`, or a change to
+    `MODULE.bazel.lock`'s content), whatever its update mode.
     A build that changed none of those keeps it stopped, so a program that
     writes files it does not use does not rerun itself, and what it left
     running in its process group keeps running until the next restart or

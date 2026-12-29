@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::Streaming;
 
+use super::attempts::InvocationIds;
 use super::retry::{RetainedEvent, RetryBuffer, RetryConfig, SinkStats, backoff, is_retryable};
 use crate::bes::BuildEventEnvelope;
 use crate::bes::client::{Client, ClientError, build_tool, lifecycle};
@@ -54,10 +55,13 @@ impl DriveOutcome {
 }
 
 impl Grpc {
-    /// Spawn a gRPC BES forwarding thread. All sinks for a single build
-    /// share `invocation_id` so every backend indexes it under one UUID.
-    /// Transport / BES errors never panic; they surface as `SinkOutcome`
-    /// for the caller's `sink.wait()` to inspect. With `trim`, the backend
+    /// Spawn a gRPC BES forwarding thread. Each attempt of the build streams
+    /// as an invocation of its own, under its ID in `ids`, which every sink
+    /// of the build shares so every backend indexes an attempt under one
+    /// UUID. Transport / BES errors never panic; they surface as `SinkOutcome`
+    /// for the caller's `sink.wait()` to inspect. A failed upload's thread
+    /// runs on until the build's event stream closes, counting the events it
+    /// never sent (see `count_unsent`). With `trim`, the backend
     /// gets the stream through a [`Trim`](super::downstream::Trim), as it
     /// would have been without the actions the CLI asked Bazel for.
     pub fn spawn(
@@ -65,13 +69,11 @@ impl Grpc {
         recv: Subscriber<Arc<BuildEventEnvelope>>,
         endpoint: String,
         headers: HashMap<String, String>,
-        invocation_id: String,
+        ids: Arc<InvocationIds>,
         retry: RetryConfig,
         trim: bool,
     ) -> JoinHandle<(SinkStats, SinkOutcome)> {
-        thread::spawn(move || {
-            rt.block_on(work(recv, endpoint, headers, invocation_id, retry, trim))
-        })
+        thread::spawn(move || rt.block_on(work(recv, endpoint, headers, ids, retry, trim)))
     }
 }
 
@@ -178,9 +180,9 @@ fn intake(
     req
 }
 
-/// Per-sink stream state that survives across `drive_stream` reconnect
-/// attempts: the unacked-event replay buffer plus the sequence/ack counters
-/// every attempt shares.
+/// The stream state of one attempt of the build that survives across
+/// `drive_stream` reconnects: the unacked-event replay buffer plus the
+/// sequence/ack counters every reconnect shares.
 struct StreamState {
     buffer: RetryBuffer,
     /// Next unused sequence number (BES streams are 1-based).
@@ -192,6 +194,16 @@ struct StreamState {
 }
 
 impl StreamState {
+    /// The state of a stream that has sent nothing yet.
+    fn new(retry: &RetryConfig) -> Self {
+        Self {
+            buffer: RetryBuffer::new(retry.retry_max_buffer_bytes),
+            next_seq: 1,
+            max_acked: 0,
+            last_message_sent: false,
+        }
+    }
+
     /// Apply a server ack and report whether it advances `max_acked`.
     fn record_ack(&mut self, seq: i64) -> bool {
         let advanced = seq > self.max_acked;
@@ -201,14 +213,18 @@ impl StreamState {
     }
 }
 
+/// The receiving end of one attempt's events.
+type AttemptRx = tokio::sync::mpsc::UnboundedReceiver<SinkEvent>;
+
 async fn work(
     recv: Subscriber<Arc<BuildEventEnvelope>>,
     endpoint: String,
     headers: HashMap<String, String>,
-    invocation_id: String,
+    ids: Arc<InvocationIds>,
     retry: RetryConfig,
     trim: bool,
 ) -> (SinkStats, SinkOutcome) {
+    let invocation_id = ids.get(1);
     dbg(
         &endpoint,
         &invocation_id,
@@ -220,20 +236,41 @@ async fn work(
         ),
     );
 
-    // Forward the synchronous broadcaster `recv` into a tokio mpsc so
-    // `drive_stream` can pull from `event_rx` inside `tokio::select!`.
-    // The forwarder runs once for the whole sink lifetime — events
-    // queue up on `event_rx` even when no bidi stream is open, ready
-    // for the next `drive_stream` iteration to drain.
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<SinkEvent>();
+    // Forward the synchronous broadcaster `recv` into a tokio mpsc per
+    // attempt, so `drive_stream` can pull from it inside `tokio::select!`.
+    // The forwarder runs once for the whole sink lifetime: events queue up
+    // even when no bidi stream is open, ready for the next `drive_stream`
+    // iteration to drain. Each attempt after the first gets a channel of its
+    // own, handed over `attempts_rx` with the attempt's number when its
+    // first event arrives; the previous attempt's channel closes then.
+    // `ended_tx` tells `build_end_deadline` the build is over: the last
+    // event of an attempt bazel may retry does not end it.
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<SinkEvent>();
+    let (attempts_tx, mut attempts_rx) = tokio::sync::mpsc::unbounded_channel::<(u32, AttemptRx)>();
+    let (ended_tx, ended_rx) = tokio::sync::watch::channel(false);
     let _forwarder = tokio::task::spawn_blocking(move || {
         let open = std::cell::Cell::new(true);
+        let mut event_tx = event_tx;
+        let mut attempt = 1;
         let mut forward = |envelope: Arc<BuildEventEnvelope>| {
+            if envelope.attempt != attempt {
+                attempt = envelope.attempt;
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                event_tx = tx;
+                if attempts_tx.send((attempt, rx)).is_err() {
+                    open.set(false);
+                    return;
+                }
+            }
             let ev = SinkEvent {
                 encoded: envelope.encoded.clone(),
                 last_message: envelope.event.last_message,
             };
+            let ends_build = envelope.ends_build;
             drop(envelope);
+            if ends_build {
+                ended_tx.send_replace(true);
+            }
             if event_tx.send(ev).is_err() {
                 open.set(false);
             }
@@ -249,8 +286,19 @@ async fn work(
         };
         // Woken while the stream is quiet, so a hold ends on time.
         let tick = super::downstream::MAX_HOLD / 4;
+        let mut trim_attempt = 1;
         loop {
             match recv.recv_timeout(tick) {
+                // An attempt's stream is trimmed on its own: every event it
+                // held is sent before the next attempt's first, and what it
+                // learned of the attempt's actions is forgotten, as the next
+                // attempt runs them again.
+                Ok(envelope) if envelope.attempt != trim_attempt => {
+                    trim.flush(&mut forward);
+                    trim = super::downstream::Trim::new();
+                    trim_attempt = envelope.attempt;
+                    trim.push(envelope, &mut forward);
+                }
                 Ok(envelope) => trim.push(envelope, &mut forward),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => trim.tick(&mut forward),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -305,54 +353,218 @@ async fn work(
         ),
     );
 
-    let build_id = invocation_id.clone();
-
-    if let Err(e) = send_lifecycle_logged(
-        "build_enqueued",
-        &retry,
-        &mut client,
-        lifecycle::build_enqueued(build_id.clone(), invocation_id.clone()),
-        &endpoint,
-        &invocation_id,
-    )
-    .await
-    {
-        return (SinkStats::default(), Err(e));
-    }
-    if let Err(e) = send_lifecycle_logged(
-        "invocation_started",
-        &retry,
-        &mut client,
-        lifecycle::invocation_started(build_id.clone(), invocation_id.clone()),
-        &endpoint,
-        &invocation_id,
-    )
-    .await
-    {
-        return (SinkStats::default(), Err(e));
-    }
-
-    let mut state = StreamState {
-        buffer: RetryBuffer::new(retry.retry_max_buffer_bytes),
-        next_seq: 1,
-        max_acked: 0,
-        last_message_sent: false,
+    let mut uploads = Uploads {
+        build_id: invocation_id,
+        ids,
+        attempt: 1,
+        event_rx,
+        state: StreamState::new(&retry),
+        done: SinkStats::default(),
     };
-    // Consecutive reconnect attempts without ack progress; see
+    let upload_or_timeout = tokio::select! {
+        outcome = uploads.run(&mut client, &mut attempts_rx, &endpoint, &retry) => Ok(outcome),
+        timeout = build_end_deadline(retry.timeout, ended_rx) => Err(timeout),
+    };
+    uploads.note_acked();
+    let Uploads {
+        mut event_rx,
+        state,
+        done,
+        ..
+    } = uploads;
+    let streaming = SinkStats::from_counters(state.next_seq, state.max_acked);
+    let mut stats = SinkStats {
+        sent: done.sent + streaming.sent,
+        acked: done.acked + streaming.acked,
+    };
+    // The replay buffer can hold hundreds of MiB, and the build may run on
+    // long after the upload stopped.
+    drop(state);
+    drop(client);
+    // The attempts bazel had begun that the upload never reached.
+    let mut later: Vec<AttemptRx> = std::iter::from_fn(|| attempts_rx.try_recv().ok())
+        .map(|(_, rx)| rx)
+        .collect();
+    let outcome = match upload_or_timeout {
+        Ok(outcome) => outcome,
+        Err(timeout) => {
+            let queued = stats.sent
+                + event_rx.len() as u64
+                + later.iter().map(|rx| rx.len() as u64).sum::<u64>();
+            Err(timed_out(&endpoint, timeout, stats.acked, queued))
+        }
+    };
+    // A sink that never streamed an event reports none, which reads as a
+    // failure to connect rather than a partial upload; it does not wait for
+    // the build to count events it will not report.
+    if outcome.is_err() && stats.sent > 0 {
+        stats.sent += count_unsent(&mut event_rx).await;
+        for rx in &mut later {
+            stats.sent += count_unsent(rx).await;
+        }
+        while let Some((_, mut rx)) = attempts_rx.recv().await {
+            stats.sent += count_unsent(&mut rx).await;
+        }
+    }
+    (stats, outcome)
+}
+
+/// A sink's uploads, one per attempt of the build, and where they stand.
+/// Kept outside the future that runs them, so the sink can read how far they
+/// got when the deadline cuts them short.
+struct Uploads {
+    /// The first attempt's invocation ID: every attempt's build ID.
+    build_id: String,
+    ids: Arc<InvocationIds>,
+    /// The attempt being uploaded, from 1.
+    attempt: u32,
+    /// Its events.
+    event_rx: AttemptRx,
+    /// Its stream.
+    state: StreamState,
+    /// The counts of the attempts already uploaded.
+    done: SinkStats,
+}
+
+impl Uploads {
+    /// List the attempt being uploaded with the build's IDs once the backend
+    /// acknowledged one of its events.
+    fn note_acked(&self) {
+        if self.state.max_acked > 0 {
+            self.ids.acked(self.attempt);
+        }
+    }
+
+    /// Upload each attempt in turn, until the build's event stream closes or
+    /// an upload fails. A failure ends the sink: the attempts after it are
+    /// not uploaded.
+    async fn run(
+        &mut self,
+        client: &mut Client,
+        attempts_rx: &mut tokio::sync::mpsc::UnboundedReceiver<(u32, AttemptRx)>,
+        endpoint: &str,
+        retry: &RetryConfig,
+    ) -> SinkOutcome {
+        loop {
+            let invocation_id = self.ids.get(self.attempt);
+            upload(
+                client,
+                &self.build_id,
+                &invocation_id,
+                self.attempt,
+                &mut self.event_rx,
+                &mut self.state,
+                endpoint,
+                retry,
+            )
+            .await?;
+            let Some((attempt, next)) = attempts_rx.recv().await else {
+                return Ok(());
+            };
+            self.note_acked();
+            let finished = SinkStats::from_counters(self.state.next_seq, self.state.max_acked);
+            self.done.sent += finished.sent;
+            self.done.acked += finished.acked;
+            self.attempt = attempt;
+            self.event_rx = next;
+            self.state = StreamState::new(retry);
+            dbg(
+                endpoint,
+                &self.build_id,
+                &format!(
+                    "bazel retried the build; streaming attempt {} as {}",
+                    self.attempt,
+                    self.ids.get(self.attempt)
+                ),
+            );
+        }
+    }
+}
+
+/// The events of an attempt a failed upload never sent: those still queued,
+/// and every one the build writes to the attempt until its channel closes.
+/// With them, `sent` is the whole build, and `sent - acked` what the backend
+/// is missing.
+async fn count_unsent(event_rx: &mut AttemptRx) -> u64 {
+    let mut unsent = 0;
+    while event_rx.recv().await.is_some() {
+        unsent += 1;
+    }
+    unsent
+}
+
+/// The error for an upload `timeout` cut short after the build ended, `acked`
+/// of the `total` events the build had written by then acknowledged.
+fn timed_out(endpoint: &str, timeout: std::time::Duration, acked: u64, total: u64) -> SinkError {
+    let cause = format!(
+        "timeout ({timeout:?}) reached after the build ended, with {acked} of {total} events acknowledged",
+    );
+    if total == 0 || acked < total {
+        return finalize(endpoint, cause);
+    }
+    fail(
+        endpoint,
+        &format!(
+            "every build event was delivered, but the backend did not confirm the end of the build within the timeout ({timeout:?})"
+        ),
+        cause,
+    )
+}
+
+/// Everything a sink sends for one attempt of the build once its client is
+/// built: the opening lifecycle events, the event stream with its reconnects
+/// and replays, and the closing lifecycle events. Once the build has ended,
+/// each wait inside is bounded, but a backend that keeps acking, however
+/// slowly, keeps it going; [`work`] puts the `timeout` deadline around it.
+#[allow(clippy::too_many_arguments)]
+async fn upload(
+    client: &mut Client,
+    build_id: &str,
+    invocation_id: &str,
+    attempt_number: u32,
+    event_rx: &mut AttemptRx,
+    state: &mut StreamState,
+    endpoint: &str,
+    retry: &RetryConfig,
+) -> SinkOutcome {
+    send_lifecycle_logged(
+        "build_enqueued",
+        retry,
+        client,
+        lifecycle::build_enqueued(build_id.to_string(), invocation_id.to_string()),
+        endpoint,
+        invocation_id,
+    )
+    .await?;
+    send_lifecycle_logged(
+        "invocation_started",
+        retry,
+        client,
+        lifecycle::invocation_started(
+            build_id.to_string(),
+            invocation_id.to_string(),
+            attempt_number.into(),
+        ),
+        endpoint,
+        invocation_id,
+    )
+    .await?;
+
+    // Consecutive reconnects without ack progress; see
     // `RetryConfig::max_retries` for the progress-reset contract.
-    let mut attempt: u32 = 0;
-    // Warn at most once per sink, and only for no-progress retries: a
+    let mut reconnects: u32 = 0;
+    // Warn at most once per attempt, and only for no-progress retries: a
     // flapping or slow backend gets an early user-facing signal, while
     // routine server-initiated stream sheds stay quiet.
     let mut warned_transient = false;
 
     'reconnect: loop {
         dbg(
-            &endpoint,
-            &invocation_id,
+            endpoint,
+            invocation_id,
             &format!(
-                "entering drive_stream (attempt={}, next_seq={}, buffered={} events / {} bytes)",
-                attempt,
+                "entering drive_stream (reconnects={}, next_seq={}, buffered={} events / {} bytes)",
+                reconnects,
                 state.next_seq,
                 state.buffer.len(),
                 state.buffer.bytes(),
@@ -361,18 +573,18 @@ async fn work(
         let acked_before = state.max_acked;
         let drive_started = std::time::Instant::now();
         let outcome = drive_stream(
-            &mut client,
-            &build_id,
-            &invocation_id,
-            &mut event_rx,
-            &mut state,
-            &endpoint,
-            &retry,
+            client,
+            build_id,
+            invocation_id,
+            event_rx,
+            state,
+            endpoint,
+            retry,
         )
         .await;
         dbg(
-            &endpoint,
-            &invocation_id,
+            endpoint,
+            invocation_id,
             &format!(
                 "drive_stream returned after {:?}: outcome={}",
                 drive_started.elapsed(),
@@ -388,26 +600,22 @@ async fn work(
                 let made_progress = state.max_acked > acked_before;
                 if made_progress && retry.max_retries > 0 {
                     dbg(
-                        &endpoint,
-                        &invocation_id,
+                        endpoint,
+                        invocation_id,
                         &format!(
                             "acks advanced to {} since last connect — resetting retry budget: {err}",
                             state.max_acked
                         ),
                     );
-                    attempt = 0;
-                } else if attempt >= retry.max_retries {
-                    let stats = SinkStats::from_counters(state.next_seq, state.max_acked);
-                    return (
-                        stats,
-                        Err(finalize(
-                            &endpoint,
-                            format!("giving up after {attempt} attempts: {err}"),
-                        )),
-                    );
+                    reconnects = 0;
+                } else if reconnects >= retry.max_retries {
+                    return Err(finalize(
+                        endpoint,
+                        format!("giving up after {reconnects} attempts: {err}"),
+                    ));
                 } else if !warned_transient {
                     warn(
-                        &endpoint,
+                        endpoint,
                         &format!(
                             "backend unreachable, retrying (up to {} times): {err}",
                             retry.max_retries
@@ -415,83 +623,70 @@ async fn work(
                     );
                     warned_transient = true;
                 }
-                let delay = backoff(retry.retry_min_delay, attempt);
+                let delay = backoff(retry.retry_min_delay, reconnects);
                 dbg(
-                    &endpoint,
-                    &invocation_id,
-                    &format!("backoff {:?} before retry {}", delay, attempt + 1),
+                    endpoint,
+                    invocation_id,
+                    &format!("backoff {:?} before retry {}", delay, reconnects + 1),
                 );
                 tokio::time::sleep(delay).await;
                 if !made_progress {
-                    attempt += 1;
+                    reconnects += 1;
                 }
                 continue 'reconnect;
             }
             DriveOutcome::Fatal(err) => {
-                let stats = SinkStats::from_counters(state.next_seq, state.max_acked);
-                return (
-                    stats,
-                    Err(finalize(&endpoint, format!("non-retryable: {err}"))),
-                );
+                return Err(finalize(endpoint, format!("non-retryable: {err}")));
             }
         }
     }
 
-    // Post-stream lifecycle. The user's `bes_timeout` knob lands here:
-    // it mirrors Bazel's `--bes_timeout`, the deadline for BES upload
-    // completion *after* the build and tests finish. When unset (or
-    // explicitly `"0s"`, which the Starlark surface maps to None and
-    // documents as "no deadline"), no deadline applies — matching the
-    // documented behavior even at the cost of a possible hang against a
-    // silent backend. The events themselves were already streamed, so
-    // failing these is non-fatal under the `Warn` default.
-    //
     // Bazel's exit code lives on the parent process and isn't reachable
     // from here, so we submit a successful BuildStatus unconditionally.
-    let post_stream = async {
-        send_lifecycle_logged(
-            "invocation_finished",
-            &retry,
-            &mut client,
-            lifecycle::invocation_finished(
-                build_id.clone(),
-                invocation_id.clone(),
-                BuildStatus {
-                    result: 0,
-                    final_invocation_id: build_id.clone(),
-                    build_tool_exit_code: Some(0),
-                    error_message: String::new(),
-                    details: None,
-                },
-            ),
-            &endpoint,
-            &invocation_id,
-        )
-        .await?;
-        send_lifecycle_logged(
-            "build_finished",
-            &retry,
-            &mut client,
-            lifecycle::build_finished(build_id.clone(), invocation_id.clone()),
-            &endpoint,
-            &invocation_id,
-        )
-        .await?;
-        Ok::<(), SinkError>(())
+    send_lifecycle_logged(
+        "invocation_finished",
+        retry,
+        client,
+        lifecycle::invocation_finished(
+            build_id.to_string(),
+            invocation_id.to_string(),
+            BuildStatus {
+                result: 0,
+                final_invocation_id: invocation_id.to_string(),
+                build_tool_exit_code: Some(0),
+                error_message: String::new(),
+                details: None,
+            },
+        ),
+        endpoint,
+        invocation_id,
+    )
+    .await?;
+    send_lifecycle_logged(
+        "build_finished",
+        retry,
+        client,
+        lifecycle::build_finished(build_id.to_string(), invocation_id.to_string()),
+        endpoint,
+        invocation_id,
+    )
+    .await
+}
+
+/// Resolve to `timeout` once it has passed since the build ended, which
+/// `ended` reports: the forwarder sets it on Bazel's last event and drops it
+/// when the build's event stream closes. With no timeout it never resolves.
+async fn build_end_deadline(
+    timeout: Option<std::time::Duration>,
+    mut ended: tokio::sync::watch::Receiver<bool>,
+) -> std::time::Duration {
+    let Some(timeout) = timeout else {
+        return std::future::pending().await;
     };
-    let outcome = match retry.timeout {
-        Some(d) => match tokio::time::timeout(d, post_stream).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(finalize(
-                &endpoint,
-                format!("post-stream lifecycle exceeded {d:?} budget"),
-            )),
-        },
-        None => post_stream.await,
-    };
-    let stats = SinkStats::from_counters(state.next_seq, state.max_acked);
-    (stats, outcome)
+    // An error means the forwarder dropped the sender: the stream closed.
+    let _ = ended.wait_for(|ended| *ended).await;
+    tokio::time::sleep(timeout).await;
+    timeout
 }
 
 /// Bound for the `event_rx.recv()` wait inside `preload_first_event`.
@@ -1269,20 +1464,46 @@ mod tests {
         /// only after the client's send has already given up — the status
         /// lands while the client is draining the last acks.
         StopReadingThenFatalLate(u32),
+        /// Ack every request, each after this delay: a backend that keeps
+        /// making progress, too slowly for a backlog to drain soon.
+        AckSlowly(Duration),
+        /// Ack the requests of the named invocation, and reject the stream of
+        /// any other with a non-retryable status before acking anything.
+        AckOnly(&'static str),
     }
 
     struct TestServer {
         mode: ServerMode,
         /// Each event an `Ack` server read, with its sequence number.
         seen: Arc<std::sync::Mutex<Vec<(i64, BuildEvent)>>>,
+        /// What an `Ack` server was sent, a line each: `<invocation> <seq>`
+        /// for an event, `<build>/<invocation> <lifecycle event>` for the
+        /// rest.
+        log: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     #[tonic::async_trait]
     impl PublishBuildEvent for TestServer {
         async fn publish_lifecycle_event(
             &self,
-            _request: Request<PublishLifecycleEventRequest>,
+            request: Request<PublishLifecycleEventRequest>,
         ) -> Result<Response<()>, Status> {
+            use axl_proto::google::devtools::build::v1::build_event::Event;
+            let ordered = request.into_inner().build_event.unwrap_or_default();
+            let id = ordered.stream_id.unwrap_or_default();
+            let what = match ordered.event.and_then(|e| e.event) {
+                Some(Event::BuildEnqueued(_)) => "build_enqueued".to_string(),
+                Some(Event::InvocationAttemptStarted(s)) => {
+                    format!("invocation_started {}", s.attempt_number)
+                }
+                Some(Event::InvocationAttemptFinished(_)) => "invocation_finished".to_string(),
+                Some(Event::BuildFinished(_)) => "build_finished".to_string(),
+                other => format!("{other:?}"),
+            };
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("{}/{} {what}", id.build_id, id.invocation_id));
             Ok(Response::new(()))
         }
 
@@ -1392,15 +1613,62 @@ mod tests {
                 ServerMode::Ack => {
                     let (ack_tx, ack_rx) = tokio::sync::mpsc::channel(16);
                     let seen = self.seen.clone();
+                    let log = self.log.clone();
                     tokio::spawn(async move {
                         while let Some(Ok(req)) = inbound.next().await {
                             let seq = req
                                 .ordered_build_event
                                 .as_ref()
                                 .map_or(0, |e| e.sequence_number);
+                            let invocation = req
+                                .ordered_build_event
+                                .as_ref()
+                                .and_then(|e| e.stream_id.as_ref())
+                                .map(|id| id.invocation_id.clone())
+                                .unwrap_or_default();
+                            log.lock().unwrap().push(format!("{invocation} {seq}"));
                             if let Some(event) = bazel_event_of(&req) {
                                 seen.lock().unwrap().push((seq, event));
                             }
+                            let ack = PublishBuildToolEventStreamResponse {
+                                stream_id: None,
+                                sequence_number: seq,
+                            };
+                            if ack_tx.send(Ok(ack)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    Ok(Response::new(Box::pin(ReceiverStream::new(ack_rx))))
+                }
+                ServerMode::AckOnly(accepted) => {
+                    let (ack_tx, ack_rx) = tokio::sync::mpsc::channel(16);
+                    tokio::spawn(async move {
+                        while let Some(Ok(req)) = inbound.next().await {
+                            let event = req.ordered_build_event.unwrap_or_default();
+                            let invocation = event.stream_id.unwrap_or_default().invocation_id;
+                            let reply = if invocation == accepted {
+                                Ok(PublishBuildToolEventStreamResponse {
+                                    stream_id: None,
+                                    sequence_number: event.sequence_number,
+                                })
+                            } else {
+                                Err(Status::permission_denied("not this invocation"))
+                            };
+                            let rejected = reply.is_err();
+                            if ack_tx.send(reply).await.is_err() || rejected {
+                                break;
+                            }
+                        }
+                    });
+                    Ok(Response::new(Box::pin(ReceiverStream::new(ack_rx))))
+                }
+                ServerMode::AckSlowly(delay) => {
+                    let (ack_tx, ack_rx) = tokio::sync::mpsc::channel(16);
+                    tokio::spawn(async move {
+                        while let Some(Ok(req)) = inbound.next().await {
+                            tokio::time::sleep(delay).await;
+                            let seq = req.ordered_build_event.map_or(0, |e| e.sequence_number);
                             let ack = PublishBuildToolEventStreamResponse {
                                 stream_id: None,
                                 sequence_number: seq,
@@ -1453,18 +1721,32 @@ mod tests {
     async fn start_recording_server(
         mode: ServerMode,
     ) -> (String, Arc<std::sync::Mutex<Vec<(i64, BuildEvent)>>>) {
+        let (endpoint, seen, _) = start_logging_server(mode).await;
+        (endpoint, seen)
+    }
+
+    /// A server, the events it reads in `Ack` mode, and its `log`.
+    async fn start_logging_server(
+        mode: ServerMode,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<Vec<(i64, BuildEvent)>>>,
+        Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let log = Arc::new(std::sync::Mutex::new(vec![]));
         tokio::spawn(
             tonic::transport::Server::builder()
                 .add_service(PublishBuildEventServer::new(TestServer {
                     mode,
                     seen: seen.clone(),
+                    log: log.clone(),
                 }))
                 .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
         );
-        (format!("http://{addr}"), seen)
+        (format!("http://{addr}"), seen, log)
     }
 
     /// The Bazel event a publish request carries.
@@ -1481,6 +1763,10 @@ mod tests {
             Event::BazelEvent(any) => BuildEvent::decode(any.value.as_slice()).ok(),
             _ => None,
         }
+    }
+
+    fn test_ids() -> Arc<InvocationIds> {
+        Arc::new(InvocationIds::new("test-invocation".to_string()))
     }
 
     fn sink_event(event: &BuildEvent) -> SinkEvent {
@@ -1834,14 +2120,7 @@ mod tests {
         broadcaster.close();
         tokio::time::timeout(
             Duration::from_secs(30),
-            work(
-                recv,
-                endpoint,
-                HashMap::new(),
-                "test-invocation".to_string(),
-                retry,
-                trim,
-            ),
+            work(recv, endpoint, HashMap::new(), test_ids(), retry, trim),
         )
         .await
         .expect("work did not complete within the test bound")
@@ -1882,7 +2161,7 @@ mod tests {
             recv,
             endpoint,
             HashMap::new(),
-            "test-invocation".to_string(),
+            test_ids(),
             RetryConfig::default(),
             true,
         ));
@@ -2054,6 +2333,495 @@ mod tests {
         assert_eq!(stats.acked, 0);
     }
 
+    /// A sink the backend rejects partway through the build still counts the
+    /// events the build writes after, so the summary says how much of the
+    /// build the backend is missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_upload_counts_the_rest_of_the_build() {
+        let endpoint = start_server(ServerMode::StopReadingThenFatal(5)).await;
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            test_ids(),
+            RetryConfig::default(),
+            false,
+        ));
+        for _ in 0..10 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        // Well past the rejection, which comes 300ms after the fifth ack.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..39 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        let mut last = progress_event(64);
+        last.last_message = true;
+        broadcaster.send(envelope(last));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        let err = outcome.expect_err("the backend rejected the stream");
+        assert!(
+            err.last_error.contains("non-retryable"),
+            "{}",
+            err.last_error
+        );
+        assert_eq!(stats, SinkStats { sent: 50, acked: 5 });
+    }
+
+    /// A sink that streamed nothing reports nothing sent, which the summary
+    /// reads as a failure to connect, however many events the build wrote.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_upload_that_never_streamed_counts_nothing() {
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let mut events: Vec<BuildEvent> = (0..3).map(|_| progress_event(64)).collect();
+        events.last_mut().unwrap().last_message = true;
+        // A port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (stats, outcome) =
+            work_against(format!("http://127.0.0.1:{port}"), events, retry).await;
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats::default());
+    }
+
+    /// An upload that fails with every event it streamed acknowledged still
+    /// reports the rest of the build as missing, rather than a clean upload.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failure_after_every_streamed_event_was_acked_counts_the_rest() {
+        let endpoint = start_server(ServerMode::AckThenShed(3)).await;
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            test_ids(),
+            retry,
+            false,
+        ));
+        for _ in 0..3 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        // The server acks the three, then sheds the stream; no retry follows.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for _ in 0..6 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        let mut last = progress_event(64);
+        last.last_message = true;
+        broadcaster.send(envelope(last));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats { sent: 10, acked: 3 });
+    }
+
+    /// A failed trimmed upload counts the trimmed stream: the successful
+    /// action the trim drops after the failure is not part of what the
+    /// backend is missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_trimmed_upload_counts_the_trimmed_stream() {
+        let endpoint = start_server(ServerMode::AckThenShed(1)).await;
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            test_ids(),
+            retry,
+            true,
+        ));
+        broadcaster.send(envelope(progress_event(1)));
+        // The server acks it, then sheds the stream; no retry follows.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut last = progress_event(1);
+        last.last_message = true;
+        for event in [
+            announcing(progress_event(1), &["ok", "bad"]),
+            action("ok", true),
+            action("bad", false),
+            last,
+        ] {
+            broadcaster.send(envelope(event));
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats { sent: 4, acked: 1 });
+    }
+
+    /// `event` as a feed hands it to subscribers in `attempt`.
+    fn in_attempt(event: BuildEvent, attempt: u32) -> Arc<BuildEventEnvelope> {
+        let encoded = Bytes::from(event.encode_to_vec());
+        Arc::new(BuildEventEnvelope {
+            event,
+            encoded,
+            attempt,
+            ends_build: false,
+        })
+    }
+
+    /// The build's last event, in `attempt`.
+    fn last_of_build(attempt: u32) -> Arc<BuildEventEnvelope> {
+        let mut event = progress_event(1);
+        event.last_message = true;
+        let encoded = Bytes::from(event.encode_to_vec());
+        Arc::new(BuildEventEnvelope {
+            event,
+            encoded,
+            attempt,
+            ends_build: true,
+        })
+    }
+
+    /// How bazel ends an attempt it retries after a remote cache eviction:
+    /// the `BuildFinished` marker, then the tail of events it announced, the
+    /// last with `last_message`.
+    fn retried_attempt_end() -> [BuildEvent; 2] {
+        let mut tail = progress_event(1);
+        tail.last_message = true;
+        [retry_marker(), tail]
+    }
+
+    /// The `BuildFinished` that ends an attempt bazel retries.
+    fn retry_marker() -> BuildEvent {
+        use axl_proto::build_event_stream::{BuildFinished, build_finished::ExitCode};
+        BuildEvent {
+            payload: Some(Payload::Finished(BuildFinished {
+                exit_code: Some(ExitCode {
+                    name: "REMOTE_CACHE_EVICTED".to_string(),
+                    code: crate::bes::binary_file::REMOTE_CACHE_EVICTED,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// Each attempt bazel makes streams as an invocation of its own: a new
+    /// invocation ID with its own lifecycle and sequence numbers from 1,
+    /// filed under the first attempt's as its build ID. The gap between the
+    /// attempts, longer than the timeout, does not cut the upload short: the
+    /// first attempt's `last_message`, on the tail after its retry marker,
+    /// does not end the build.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_attempt_streams_as_an_invocation_of_its_own() {
+        let (endpoint, _, log) = start_logging_server(ServerMode::Ack).await;
+        let retry = RetryConfig {
+            timeout: Some(Duration::from_millis(300)),
+            ..Default::default()
+        };
+        let ids = test_ids();
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            ids.clone(),
+            retry,
+            false,
+        ));
+        broadcaster.send(in_attempt(progress_event(1), 1));
+        for event in retried_attempt_end() {
+            broadcaster.send(in_attempt(event, 1));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for event in [progress_event(1), progress_event(1)] {
+            broadcaster.send(in_attempt(event, 2));
+        }
+        broadcaster.send(last_of_build(2));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(stats, SinkStats { sent: 6, acked: 6 });
+        let all = ids.all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], "test-invocation");
+        let second = &all[1];
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "test-invocation/test-invocation build_enqueued".to_string(),
+                "test-invocation/test-invocation invocation_started 1".to_string(),
+                "test-invocation 1".to_string(),
+                "test-invocation 2".to_string(),
+                "test-invocation 3".to_string(),
+                "test-invocation/test-invocation invocation_finished".to_string(),
+                "test-invocation/test-invocation build_finished".to_string(),
+                format!("test-invocation/{second} build_enqueued"),
+                format!("test-invocation/{second} invocation_started 2"),
+                format!("{second} 1"),
+                format!("{second} 2"),
+                format!("{second} 3"),
+                format!("test-invocation/{second} invocation_finished"),
+                format!("test-invocation/{second} build_finished"),
+            ]
+        );
+    }
+
+    /// An upload that fails in the first attempt uploads no later one, and
+    /// counts the later attempts' events as missing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_upload_counts_the_attempts_after_it() {
+        let endpoint = start_server(ServerMode::AckThenShed(1)).await;
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let ids = test_ids();
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            ids.clone(),
+            retry,
+            false,
+        ));
+        broadcaster.send(in_attempt(progress_event(1), 1));
+        // The server acks it, then sheds the stream; no retry follows.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for event in retried_attempt_end() {
+            broadcaster.send(in_attempt(event, 1));
+        }
+        broadcaster.send(in_attempt(progress_event(1), 2));
+        broadcaster.send(last_of_build(2));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(stats, SinkStats { sent: 5, acked: 1 });
+        assert_eq!(ids.all().len(), 1, "no later attempt was streamed");
+    }
+
+    /// An attempt whose stream the backend sheds reconnects and finishes
+    /// with every event acked, while the next attempt's events queue behind
+    /// it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_attempt_reconnects_while_the_next_one_queues() {
+        let endpoint = start_server(ServerMode::AckThenShed(2)).await;
+        let retry = RetryConfig {
+            retry_min_delay: Duration::from_millis(10),
+            ..Default::default()
+        };
+        let ids = test_ids();
+        let mut envelopes: Vec<Arc<BuildEventEnvelope>> = (0..4)
+            .map(|_| in_attempt(progress_event(64), 1))
+            .chain(retried_attempt_end().map(|e| in_attempt(e, 1)))
+            .chain((0..4).map(|_| in_attempt(progress_event(64), 2)))
+            .collect();
+        envelopes.push(last_of_build(2));
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for envelope in envelopes {
+            broadcaster.send(envelope);
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(
+            Duration::from_secs(30),
+            work(recv, endpoint, HashMap::new(), ids.clone(), retry, false),
+        )
+        .await
+        .expect("work did not complete within the test bound");
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(
+            stats,
+            SinkStats {
+                sent: 11,
+                acked: 11
+            }
+        );
+        assert_eq!(ids.all().len(), 2);
+    }
+
+    /// An attempt whose upload fails before the backend acknowledged any of
+    /// its events is not listed: no link names a page the backend lacks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_attempt_no_backend_acknowledged_is_not_listed() {
+        let endpoint = start_server(ServerMode::AckOnly("test-invocation")).await;
+        let retry = RetryConfig {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let ids = test_ids();
+        let mut envelopes: Vec<Arc<BuildEventEnvelope>> =
+            std::iter::once(in_attempt(progress_event(1), 1))
+                .chain(retried_attempt_end().map(|e| in_attempt(e, 1)))
+                .collect();
+        envelopes.push(last_of_build(2));
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for envelope in envelopes {
+            broadcaster.send(envelope);
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(
+            Duration::from_secs(30),
+            work(recv, endpoint, HashMap::new(), ids.clone(), retry, false),
+        )
+        .await
+        .expect("work did not complete within the test bound");
+        assert!(outcome.is_err());
+        // Attempt 2's event was streamed, so its ID was minted.
+        assert_eq!(stats, SinkStats { sent: 4, acked: 3 });
+        assert_eq!(ids.all(), ["test-invocation"]);
+    }
+
+    /// Every attempt the backend acknowledged is listed, in order: the
+    /// position of a retry's ID is its number.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_acknowledged_attempt_is_listed_in_order() {
+        let (endpoint, _, log) = start_logging_server(ServerMode::Ack).await;
+        let ids = test_ids();
+        let mut envelopes: Vec<Arc<BuildEventEnvelope>> = Vec::new();
+        for attempt in 1..=2 {
+            envelopes.push(in_attempt(progress_event(1), attempt));
+            envelopes.extend(retried_attempt_end().map(|e| in_attempt(e, attempt)));
+        }
+        envelopes.push(last_of_build(3));
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for envelope in envelopes {
+            broadcaster.send(envelope);
+        }
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(
+            Duration::from_secs(30),
+            work(
+                recv,
+                endpoint,
+                HashMap::new(),
+                ids.clone(),
+                RetryConfig::default(),
+                false,
+            ),
+        )
+        .await
+        .expect("work did not complete within the test bound");
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(stats, SinkStats { sent: 7, acked: 7 });
+        let all = ids.all();
+        assert_eq!(all.len(), 3);
+        let started: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(" invocation_started "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            started,
+            [
+                format!("test-invocation/{} invocation_started 1", all[0]),
+                format!("test-invocation/{} invocation_started 2", all[1]),
+                format!("test-invocation/{} invocation_started 3", all[2]),
+            ]
+        );
+    }
+
+    /// A trimmed upload trims each attempt on its own: an action the first
+    /// attempt announced and held is sent before the second attempt begins.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_trimmed_upload_trims_each_attempt_on_its_own() {
+        let (endpoint, seen, log) = start_logging_server(ServerMode::Ack).await;
+        let ids = test_ids();
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            ids.clone(),
+            RetryConfig::default(),
+            true,
+        ));
+        // The announced action never comes in the first attempt: the trim
+        // holds the announcement until the attempt ends.
+        broadcaster.send(in_attempt(announcing(progress_event(1), &["bad"]), 1));
+        for event in retried_attempt_end() {
+            broadcaster.send(in_attempt(event, 1));
+        }
+        broadcaster.send(last_of_build(2));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(stats, SinkStats { sent: 4, acked: 4 });
+        // The held announcement goes first, the attempt's `last_message` last.
+        let shape: Vec<(i64, bool, bool)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(seq, e)| (*seq, !e.children.is_empty(), e.last_message))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (1, true, false),
+                (2, false, false),
+                (3, false, true),
+                (1, false, true)
+            ]
+        );
+        let second = &ids.all()[1];
+        let events: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.split(' ')
+                    .nth(1)
+                    .is_some_and(|w| w.parse::<i64>().is_ok())
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            events,
+            [
+                "test-invocation 1".to_string(),
+                "test-invocation 2".to_string(),
+                "test-invocation 3".to_string(),
+                format!("{second} 1"),
+            ]
+        );
+    }
+
     /// The backend pod is terminated mid-stream: tonic maps the h2 protocol
     /// error to UNKNOWN. The stream never reached the application beyond the
     /// acked prefix, so the sink must reconnect and replay the rest.
@@ -2080,6 +2848,144 @@ mod tests {
                 acked: 10
             }
         );
+    }
+
+    /// `timeout` bounds the rest of the upload once the build has ended, not
+    /// just its closing lifecycle events: a backend that acks a backlog slowly
+    /// but steadily is given up on when it runs out, the sink reporting how
+    /// far it got.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_bounds_a_slow_drain_after_the_build_ends() {
+        let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
+        let retry = RetryConfig {
+            timeout: Some(Duration::from_millis(300)),
+            ..Default::default()
+        };
+        let mut events: Vec<BuildEvent> = (0..200).map(|_| progress_event(64)).collect();
+        events.last_mut().unwrap().last_message = true;
+        let started = std::time::Instant::now();
+        let (stats, outcome) = work_against(endpoint, events, retry).await;
+        let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
+        assert!(
+            err.last_error.contains(&format!(
+                "timeout (300ms) reached after the build ended, with {} of 200 events acknowledged",
+                stats.acked
+            )),
+            "{}",
+            err.last_error
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(stats.sent, 200, "every event of the build is counted");
+        assert!(stats.acked < 200, "{stats:?}");
+    }
+
+    /// A build whose event stream closes without a last event (Bazel was
+    /// killed) starts the deadline too, trimmed or not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_starts_when_the_stream_closes_without_a_last_message() {
+        for trim in [false, true] {
+            let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
+            let retry = RetryConfig {
+                timeout: Some(Duration::from_millis(300)),
+                ..Default::default()
+            };
+            let events: Vec<BuildEvent> = (0..200).map(|_| progress_event(64)).collect();
+            let (_, outcome) = work_against_trimmed(endpoint, events, retry, trim).await;
+            let err = outcome.expect_err("a 10s drain must not fit in a 300ms timeout");
+            assert!(
+                err.last_error.contains("timeout (300ms)"),
+                "trim={trim}: {}",
+                err.last_error
+            );
+        }
+    }
+
+    /// The deadline starts when Bazel's last event arrives, even while the
+    /// build's event stream is still open behind it. The sink then counts the
+    /// events it never sent until the stream closes, here 4s in: started at
+    /// the last event, a 3s deadline has passed by then, so the sink ends
+    /// with the close, not 3s after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_starts_at_the_last_message() {
+        let endpoint = start_server(ServerMode::AckSlowly(Duration::from_millis(50))).await;
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        for _ in 0..199 {
+            broadcaster.send(envelope(progress_event(64)));
+        }
+        let mut last = progress_event(64);
+        last.last_message = true;
+        broadcaster.send(envelope(last));
+        let retry = RetryConfig {
+            timeout: Some(Duration::from_secs(3)),
+            ..Default::default()
+        };
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            test_ids(),
+            retry,
+            false,
+        ));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        broadcaster.close();
+        let closed = std::time::Instant::now();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        // Half the timeout: room for a loaded machine, none for a deadline
+        // that started at the close.
+        assert!(
+            closed.elapsed() < Duration::from_millis(1500),
+            "the deadline started at the close, not the last event: {:?} after it",
+            closed.elapsed()
+        );
+        let err = outcome.expect_err("a 10s drain must not fit in a 3s timeout");
+        assert!(
+            err.last_error.contains("timeout (3s)"),
+            "{}",
+            err.last_error
+        );
+        assert_eq!(stats.sent, 200, "every event of the build is counted");
+    }
+
+    /// The deadline does not run while the build does: a build that lasts
+    /// longer than `timeout` still uploads in full.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn timeout_waits_for_the_build_to_end() {
+        let endpoint = start_server(ServerMode::Ack).await;
+        let broadcaster = Broadcaster::new();
+        let recv = broadcaster.subscribe();
+        let retry = RetryConfig {
+            timeout: Some(Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let work = tokio::spawn(work(
+            recv,
+            endpoint,
+            HashMap::new(),
+            test_ids(),
+            retry,
+            false,
+        ));
+        broadcaster.send(envelope(progress_event(64)));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let mut last = progress_event(64);
+        last.last_message = true;
+        broadcaster.send(envelope(last));
+        broadcaster.close();
+        let (stats, outcome) = tokio::time::timeout(Duration::from_secs(30), work)
+            .await
+            .expect("work did not complete within the test bound")
+            .unwrap();
+        assert!(outcome.is_ok(), "{:?}", outcome.unwrap_err());
+        assert_eq!(stats, SinkStats { sent: 2, acked: 2 });
     }
 
     #[test]

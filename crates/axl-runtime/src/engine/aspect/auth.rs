@@ -467,11 +467,11 @@ fn config_path() -> anyhow::Result<PathBuf> {
 }
 
 /// The `deployments` of the `config.json` at `path`: none for a missing or
-/// empty file. Read through [`crate::config_json::object`], so a file it
+/// empty file. Read through [`crate::config_json::snapshot`], so a file it
 /// refuses (a byte order mark, a comment, not an object) is refused here
 /// with the same reason.
 fn load_config_file(path: &PathBuf) -> anyhow::Result<Vec<Deployment>> {
-    let Some(object) = crate::config_json::object(path).map_err(|e| anyhow::anyhow!(e))? else {
+    let Some(object) = crate::config_json::snapshot(path).map_err(|e| anyhow::anyhow!(e))? else {
         return Ok(Vec::new());
     };
     let cfg: DeploymentsConfig = serde_json::from_value(serde_json::Value::Object(object))
@@ -1880,11 +1880,11 @@ impl CredentialsEntry {
         let auth_domain = self
             .auth_domain
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no auth_domain stored — cannot refresh"))?;
+            .ok_or_else(|| anyhow::anyhow!("no auth_domain stored; cannot refresh"))?;
         let client_id = self
             .auth_client_id
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("no auth_client_id stored — cannot refresh"))?;
+            .ok_or_else(|| anyhow::anyhow!("no auth_client_id stored; cannot refresh"))?;
         Ok((auth_domain, client_id))
     }
 
@@ -3611,7 +3611,7 @@ async fn select_tenant(
 ) -> anyhow::Result<CredentialsEntry> {
     let (auth_domain, client_id) = entry.refresh_target()?;
     if entry.refresh_token.is_empty() {
-        return Err(anyhow::anyhow!("no refresh token stored — cannot re-mint"));
+        return Err(anyhow::anyhow!("no refresh token stored; cannot re-mint"));
     }
     let recorded = entry
         .recorded_token_endpoint(owner)
@@ -4964,7 +4964,7 @@ fn auth_methods(registry: &mut MethodsBuilder) {
         let redirect_uri = login_redirect_uri(&selected).ok_or_else(|| {
             TaskExit::error(format!(
                 "deployment {:?} advertises no login redirect URI and serves no endpoint to \
-                 derive one from — re-run `aspect auth configure <host>` to refresh it",
+                 derive one from; re-run `aspect auth configure <host>` to refresh it",
                 selected.name
             ))
         })?;
@@ -5536,7 +5536,7 @@ mod tests {
         };
         std::fs::write(
             &path,
-            r#"{"editor": "zed", "tips": {"silence": ["a"]}, "deployments": [{"name": "old"}]}"#,
+            r#"{"settings": {"tips": {"silence": ["a"]}}, "deployments": [{"name": "old"}]}"#,
         )
         .unwrap();
         modify_deployments(&path, |d| {
@@ -5545,8 +5545,7 @@ mod tests {
         })
         .unwrap();
         let written = read();
-        assert_eq!(written["editor"], "zed");
-        assert_eq!(written["tips"]["silence"][0], "a");
+        assert_eq!(written["settings"]["tips"]["silence"][0], "a");
         assert_eq!(written["deployments"].as_array().unwrap().len(), 1);
         assert_eq!(written["deployments"][0]["name"], "new");
 
@@ -5616,7 +5615,7 @@ mod tests {
             })
             .unwrap_err();
             assert!(
-                err.to_string().contains("not writing it"),
+                err.to_string().contains("nothing written"),
                 "{existing}: {err}"
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);

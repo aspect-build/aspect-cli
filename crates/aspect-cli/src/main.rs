@@ -9,6 +9,8 @@ mod helpers;
 mod otlp_http;
 mod trace;
 mod trace_buffer;
+mod warming_archive;
+mod warming_restore;
 
 /// Use mimalloc rather than the platform allocator.
 ///
@@ -166,7 +168,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
     let current_work_dir = std::env::current_dir().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             anyhow::Error::from(err).context(
-                "the current directory no longer exists — if it was a worktree that was released, \
+                "the current directory no longer exists; if it was a worktree that was released, \
                  `cd` back into the clone",
             )
         } else {
@@ -385,6 +387,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 );
                 return Ok(ExitCode::from(2));
             }
+            let typed_argv = argv.clone();
             let argv = cmd.route_unrecognized_flags(&root_cmd, argv);
             let typed: Vec<String> = argv
                 .iter()
@@ -436,6 +439,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         return Err(err);
                     }
                     let err = cmd::reword_unrecognized_command(err, &help_surface()?);
+                    let err = cmd.reword_namespaced_value(&root_cmd, &typed_argv, err);
                     print_clap_error(&err);
                     return Ok(ExitCode::from(err.exit_code() as u8));
                 }
@@ -467,7 +471,11 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
 
             match matches.subcommand_name() {
                 Some(cmd::VERSION_COMMAND) => {
+                    // Integrations parse the first line as a bare version.
                     outln!("{}", cargo_pkg_display_version());
+                    if let Ok(v) = std::env::var("ASPECT_LAUNCHER_VERSION") {
+                        outln!("aspect launcher {v}");
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
                 Some(cmd::HELP_COMMAND) => {
@@ -552,7 +560,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 }
             }
 
-            // `--tui` (or `"tui": "auto"`) runs the command as the TUI's
+            // `--tui` (or `console.tui` set to `auto`) runs the command as the TUI's
             // first run, where the TUI can take the terminal.
             let tui_opens =
                 !cmd.tasks[dispatch.task_id].internal() && tui_takes_command(&cmd, &dispatch);
@@ -626,6 +634,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                 dispatch.task_id,
                 &dispatch.task_name,
                 dispatch.task_name_meaningful,
+                machine_output(&cmd, &dispatch).is_some(),
             ) {
                 return record_stop_or(&mut mpe, &cmd, &dispatch, e.into());
             }
@@ -669,7 +678,7 @@ async fn run() -> Result<ExitCode, anyhow::Error> {
                         if file.destination == FileDestination::Stdout {
                             errln!(
                                 "warning: a stdout telemetry exporter is configured, but \
-                                 {owner} — redirecting it to stderr."
+                                 {owner}; redirecting it to stderr."
                             );
                             file.destination = FileDestination::Stderr;
                         }
@@ -898,8 +907,8 @@ impl Unloadable {
             _ => None,
         });
         let blame = match cause {
-            Some(failure) => format!("{} — fix that first", failure.path.display()),
-            None => "the failures above — fix those first".to_owned(),
+            Some(failure) => format!("{}; fix that first", failure.path.display()),
+            None => "the failures above; fix those first".to_owned(),
         };
         let paths: Vec<String> = self
             .configs
@@ -1136,7 +1145,8 @@ fn screen_check() -> &'static ScreenCheck {
     })
 }
 
-/// The user's `"tui"` ([`axl_runtime::config_json::tui_mode`]), read once,
+/// The `console.tui` setting, the user's `config.json`'s over the
+/// repository's ([`axl_runtime::config_json::tui_mode`]), read once,
 /// as [`screen_check`] is, so a config edit between the TUI's tasks loading
 /// and the command running changes neither. `Off` in a bridged child,
 /// which never opens the TUI: the file is not read, so a bad value is
@@ -1167,7 +1177,8 @@ fn screen_check_of(
     ttys: [bool; 3],
     size: Option<(i32, i32)>,
 ) -> ScreenCheck {
-    if ttys.contains(&false) || var("CI").is_some_and(|v| !v.is_empty()) {
+    let ci = var("CI").filter(|v| !v.is_empty());
+    if ttys.contains(&false) || axl_runtime::ci::ci_value_marks_ci(ci) {
         return ScreenCheck::Silent;
     }
     let Some((cols, rows)) = size else {
@@ -1195,7 +1206,7 @@ fn screen_check_of(
 /// task files (and all they load) cost only a run that may run it
 /// (`MultiPhaseEval::load_internal_tasks`): no bridged child, no
 /// `--tui=false`, a terminal the TUI can take ([`screen_check`]), and a
-/// bare `aspect`, `--tui`, or the user's `"tui": "auto"`. Where it is
+/// bare `aspect`, `--tui`, or `console.tui` set to `auto`. Where it is
 /// false, neither [`opens_tui_bare`] nor [`tui_takes_command`] opens it.
 fn tui_may_open() -> bool {
     use axl_runtime::config_json::TuiMode;
@@ -1206,8 +1217,20 @@ fn tui_may_open() -> bool {
     args().len() == 1 || flag == Some(true) || tui_mode() == TuiMode::Auto
 }
 
+/// Whether the TUI asks the terminal's background itself, so the run's
+/// theme does not: a bare `aspect` that may open it, decided before the
+/// theme is first looked up (if the TUI then cannot open, as after a config
+/// error, the help printed instead is not asked). A command (`--tui`, or
+/// one `console.tui` set to `auto` sends to the TUI) is known to
+/// open it only once parsed, which is after the first theme lookup, and the
+/// TUI may yet refuse it; its run asks as a plain one would, and the TUI
+/// reads that answer rather than asking again.
+fn tui_asks_background() -> bool {
+    args().len() == 1 && tui_may_open()
+}
+
 /// Whether a bare `aspect` opens the TUI: not `--tui=false` (whatever the
-/// user's `"tui"`), every file loaded (`loaded`), and a terminal the TUI
+/// `console.tui`), every file loaded (`loaded`), and a terminal the TUI
 /// can take ([`screen_check`]). Else it prints the help, after one line
 /// on stderr saying why on a terminal ([`ScreenCheck::Note`]'s reason, or
 /// a task or config file that did not load): `ignored --tui: <reason>`
@@ -1233,7 +1256,7 @@ fn opens_tui_bare(loaded: bool) -> bool {
 }
 
 /// Whether the TUI runs the task `dispatch` selected, as its first run:
-/// wanted (`--tui`, else the user's `"tui": "auto"`,
+/// wanted (`--tui`, else `console.tui` set to `auto`,
 /// [`axl_runtime::config_json::tui_mode`], for a task that keeps history),
 /// this process no bridged child, the run's output no program's
 /// ([`machine_output`]), the task not one that needs the terminal
@@ -1396,6 +1419,9 @@ fn main() -> ExitCode {
     };
     let _ = ARGS.set(args);
     axl_runtime::engine::set_tui_can_open(tui_can_open());
+    if tui_asks_background() {
+        axl_runtime::theme::leave_background_to_the_tui();
+    }
     axl_runtime::engine::history::set_tui_refusal_reason(tui_refusal_reason());
     axl_runtime::startup::mark_process_start();
     axl_runtime::out::copy_axl_output();
@@ -1417,6 +1443,19 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    // The bootstrap's warming restore runs as root while the caches it clears
+    // are unsafe to read (see `warming_restore`).
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if warming_restore::is_invocation(&args) {
+            return warming_restore::run(&args[2..]);
+        }
+    }
+    // Likewise the warming archiver (see `warming_archive`).
+    if warming_archive::is_invocation() {
+        return warming_archive::run();
     }
 
     let result = exit_after_startup_stop(run());
@@ -3342,6 +3381,11 @@ mod tui_tests {
             screen_check_of(env(&[("TERM", "xterm"), ("CI", "")]), ttys, Some((80, 24))),
             ScreenCheck::Open,
             "an empty CI is none"
+        );
+        assert_eq!(
+            screen_check_of(env(&[("TERM", "xterm"), ("CI", "0")]), ttys, Some((80, 24))),
+            ScreenCheck::Open,
+            "CI=0 is none"
         );
         assert_eq!(
             screen_check_of(

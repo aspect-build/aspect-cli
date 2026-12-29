@@ -1,4 +1,4 @@
- ✔ aspect build · 0ms
+ ✓ aspect build · 0ms
 ┌─ Output ───────────────────────────────────────────────────────────────────────────── following ─┐
 │ INFO: Analyzed 3 targets (12 packages loaded).                                                   │
 │ INFO: Found 3 targets...                                                                         │

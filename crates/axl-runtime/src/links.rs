@@ -10,6 +10,10 @@
 /// The CLI docs landing page.
 pub const CLI: &str = "https://aspect.build/go/cli";
 
+/// The themes guide's section on a theme's icons and verdict marks, with the
+/// worked examples.
+pub const THEME_ICONS: &str = "https://aspect.build/go/cli-theme-icons";
+
 /// The Build Results API guide: where it is available and how to enable it.
 pub const BUILD_RESULTS_API: &str = "https://aspect.build/go/build-results-api";
 

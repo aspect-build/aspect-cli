@@ -10,9 +10,13 @@
 //!   about the declarations [`GroupIndex`] sets aside.
 //!   `route_unrecognized_flags()` pre-processes argv so flags the selected task
 //!   does not declare reach its `args.passthrough()` buckets instead of failing
-//!   the parse. `feature_flag_conflict()`, which `main` calls before
-//!   dispatching, fails a command line whose `--<name>` and `--<name>:enabled`
-//!   disagree with a clap usage error (exit 2). `dispatch()` turns parsed
+//!   the parse, and moves flags typed between its positionals out of their
+//!   run. `reword_namespaced_value()` rewords Clap's refusal of a
+//!   `--<namespace>:` token typed as a forwarded flag's separate value
+//!   (`--test_arg --workflows:x`) to say to attach it.
+//!   `feature_flag_conflict()`, which `main` calls before dispatching, fails a
+//!   command line whose `--<name>` and `--<name>:enabled` disagree with a
+//!   clap usage error (exit 2). `dispatch()` turns parsed
 //!   [`ArgMatches`] into a [`Dispatch`].
 //!   `print_feature_help()` renders `aspect feature [<name>]`, the discovery
 //!   surface for feature flags (which are hidden from each task's `--help`)
@@ -37,7 +41,7 @@
 //! Everything else in this module is private.
 
 use axl_runtime::{errln, out, outln};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -1442,7 +1446,9 @@ fn with_override(mut clap_arg: ClapArg, arg: &Arg, override_strings: &[String]) 
 // like `--help` — is excluded from routing the moment it is declared, with no
 // second place to update. Clap propagates only globals into a subcommand, so a
 // root-only flag (`--version`) is recognized before the task name and forwarded
-// after it, matching what Clap itself would accept in each position.
+// after it, matching what Clap itself would accept in each position. The same
+// surface names this CLI's flag namespaces (`--workflows:`, `--task:`), and a
+// flag typed in one is never forwarded, declared or not.
 //
 // That is also the contract for the flags handled *outside* Clap. The argv
 // inspection that precedes parsing is the credential-helper interception in
@@ -1508,7 +1514,16 @@ fn recognized_flags(cmd: &Command) -> impl Iterator<Item = &ClapArg> {
 /// The span is what both scans advance by: a declared flag's value must never be
 /// examined as a flag of its own (`--coverage-tool genhtml`) or mistaken for a
 /// command name (`--task:name build build`).
-fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
+///
+/// `next` is the token after the flag. A flag whose value is optional and may
+/// be a separate token (`args.boolean_list`: `--flags false`) takes it the way
+/// Clap does, when it is not hyphen-led. Passing `None` never takes it.
+fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>, next: Option<&str>) -> Option<usize> {
+    let takes_next = |arg: &ClapArg| {
+        takes_separate_value(arg)
+            || (takes_optional_separate_value(arg)
+                && next.is_some_and(|next| !next.starts_with('-')))
+    };
     match flag {
         Flag::Long { name, has_value } => {
             let arg = declared.iter().copied().find(|arg| {
@@ -1517,9 +1532,9 @@ fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
                         .get_all_aliases()
                         .is_some_and(|aliases| aliases.contains(name))
             })?;
-            Some(1 + usize::from(!has_value && takes_separate_value(arg)))
+            Some(1 + usize::from(!has_value && takes_next(arg)))
         }
-        Flag::Short(shorts) => short_span(declared, shorts),
+        Flag::Short(shorts) => short_span(declared, shorts, takes_next),
     }
 }
 
@@ -1530,7 +1545,13 @@ fn declared_span(declared: &[&ClapArg], flag: &Flag<'_>) -> Option<usize> {
 /// the whole of it is: `-vv` is two declared `-v`, while `-vx` is neither a
 /// cluster nor a value and must be treated as unknown. The first character that
 /// takes a value ends the walk — the rest of the token is that value.
-fn short_span(declared: &[&ClapArg], shorts: &str) -> Option<usize> {
+/// `takes_next` says whether a short whose value is not attached takes the
+/// token after it.
+fn short_span(
+    declared: &[&ClapArg],
+    shorts: &str,
+    takes_next: impl Fn(&ClapArg) -> bool,
+) -> Option<usize> {
     for (offset, c) in shorts.char_indices() {
         let arg = declared.iter().copied().find(|arg| {
             arg.get_short() == Some(c)
@@ -1538,9 +1559,9 @@ fn short_span(declared: &[&ClapArg], shorts: &str) -> Option<usize> {
                     .get_all_short_aliases()
                     .is_some_and(|aliases| aliases.contains(&c))
         })?;
-        if takes_separate_value(arg) {
+        if takes_separate_value(arg) || takes_optional_separate_value(arg) {
             let value_attached = offset + c.len_utf8() < shorts.len();
-            return Some(if value_attached { 1 } else { 2 });
+            return Some(1 + usize::from(!value_attached && takes_next(arg)));
         }
     }
     Some(1)
@@ -1558,6 +1579,15 @@ fn takes_separate_value(arg: &ClapArg) -> bool {
         // take one, none for the flag-shaped actions.
         None => matches!(arg.get_action(), ArgAction::Set | ArgAction::Append),
     }
+}
+
+/// Whether this arg's value is optional and, when given, may be the next argv
+/// token (`num_args(0..=1)` without `require_equals`).
+fn takes_optional_separate_value(arg: &ClapArg) -> bool {
+    !arg.is_require_equals_set()
+        && arg
+            .get_num_args()
+            .is_some_and(|range| range.min_values() == 0 && range.max_values() >= 1)
 }
 
 /// The `tasks` index a task command carries in its hidden id arg — the same
@@ -1700,7 +1730,7 @@ fn select_command<'c>(root: &'c Command, tokens: &[Option<&str>]) -> Option<Sele
             break;
         }
         if let Some(flag) = parse_flag(token) {
-            let span = declared_span(&anywhere, &flag);
+            let span = declared_span(&anywhere, &flag, None);
             after_unrecognized_flag = span.is_none();
             index += span.unwrap_or(1);
             continue;
@@ -1739,6 +1769,28 @@ fn select_command<'c>(root: &'c Command, tokens: &[Option<&str>]) -> Option<Sele
 }
 
 impl Selection<'_> {
+    /// Whether `flag` is spelled `--<namespace>:<name>` in a namespace the
+    /// path declares flags in: a feature's (`--workflows:`) or the task
+    /// options' (`--task:`). Such a flag is this CLI's, so one nothing declares
+    /// is a typo or a removed option. Bazel's own flags never take that shape;
+    /// a Starlark flag's label (`--//pkg:flag`) has a colon, but its part
+    /// before it names no namespace.
+    fn in_declared_namespace(&self, flag: &Flag<'_>) -> bool {
+        let Flag::Long { name, .. } = flag else {
+            return false;
+        };
+        let Some((namespace, _)) = name.split_once(':') else {
+            return false;
+        };
+        self.declared_anywhere
+            .iter()
+            .filter_map(|arg| arg.get_long())
+            .any(|long| {
+                long.split_once(':')
+                    .is_some_and(|(declared, _)| declared == namespace)
+            })
+    }
+
     /// Index of the token naming the leaf task command. Routed pre-command flags
     /// are re-inserted just after it, where Clap attributes them to the task.
     fn leaf_token(&self) -> usize {
@@ -1748,7 +1800,8 @@ impl Selection<'_> {
             .expect("a selection always names at least the task command")
     }
 
-    /// The argv indices to route from one slot, stopping at `--`.
+    /// Walk one slot and sort its tokens into a [`Routing`]. Past a `--`
+    /// every token is bare.
     ///
     /// The slot decides both halves at once — which tokens are in range, and
     /// which declared flags they are judged against — so the two cannot be
@@ -1759,12 +1812,15 @@ impl Selection<'_> {
     /// `value_flags`, carries no attached value, and what follows is neither
     /// hyphen-led nor part of the command path. Nothing is rewritten beyond the
     /// channel prefix, so what reaches the wrapped tool is what was typed.
+    ///
+    /// A flag in one of this CLI's namespaces is never routed, declared or not
+    /// (see [`Selection::in_declared_namespace`]).
     fn routable(
         &self,
         tokens: &[Option<&str>],
         slot: PassthroughPosition,
         value_flags: &[String],
-    ) -> Vec<usize> {
+    ) -> Routing {
         let (range, declared) = match slot {
             PassthroughPosition::PreCommand => (1..self.leaf_token(), &self.declared_anywhere),
             PassthroughPosition::PostCommand => {
@@ -1772,38 +1828,75 @@ impl Selection<'_> {
             }
         };
 
-        let mut routing = Vec::new();
+        let mut routing = Routing::default();
         let mut index = range.start;
         while index < range.end {
             let Some(token) = tokens[index] else {
+                routing.bare.push(index);
                 index += 1;
                 continue;
             };
             if token == "--" {
+                routing.bare.extend(index + 1..range.end);
                 break;
             }
             let Some(flag) = parse_flag(token) else {
+                routing.bare.push(index);
                 index += 1;
                 continue;
             };
-            if let Some(span) = declared_span(declared, &flag) {
+            if let Some(span) =
+                declared_span(declared, &flag, tokens.get(index + 1).copied().flatten())
+            {
+                routing.flags.extend(index..(index + span).min(range.end));
                 index += span;
                 continue;
             }
-            routing.push(index);
-            index += 1;
-            if !flag.has_attached_value()
-                && value_flags.iter().any(|listed| listed == token)
-                && let Some(value) = tokens.get(index).copied().flatten()
-                && !value.starts_with('-')
-                && !self.command_path.contains(&index)
-            {
-                routing.push(index);
+            routing.flags.push(index);
+            if self.in_declared_namespace(&flag) {
                 index += 1;
+                continue;
+            }
+            routing.routed.push(index);
+            index += 1;
+            if flag.has_attached_value() || !value_flags.iter().any(|listed| listed == token) {
+                continue;
+            }
+            match tokens.get(index).copied().flatten() {
+                Some(value) if !value.starts_with('-') && !self.command_path.contains(&index) => {
+                    routing.flags.push(index);
+                    routing.routed.push(index);
+                    index += 1;
+                }
+                Some(value)
+                    if parse_flag(value).is_some_and(|next| self.in_declared_namespace(&next)) =>
+                {
+                    routing.namespaced_values.push(index);
+                }
+                _ => {}
             }
         }
         routing
     }
+}
+
+/// What [`Selection::routable`] finds in one slot.
+#[derive(Default)]
+struct Routing {
+    /// Every flag before any `--`, declared or not, with the values it takes.
+    flags: Vec<usize>,
+    /// The subset of `flags` to route: unrecognized flags and the values they
+    /// take.
+    routed: Vec<usize>,
+    /// The tokens that are neither flags nor a flag's value, in order, and
+    /// every token past `--`. After the task name these are what Clap reads as
+    /// positionals.
+    bare: Vec<usize>,
+    /// Tokens in one of this CLI's namespaces typed as the separate value of a
+    /// listed value flag (`--test_arg --workflows:x`). The flag does not take
+    /// them, so Clap parses each as a flag of its own, refusing one nothing
+    /// declares.
+    namespaced_values: Vec<usize>,
 }
 
 impl<'a, 'v> Cmd<'a, 'v> {
@@ -1813,21 +1906,29 @@ impl<'a, 'v> Cmd<'a, 'v> {
     /// Call with the [`Cmd::build`] command **after** [`Command::build`], before
     /// handing argv to Clap: recognition is read off that surface, and the args
     /// Clap generates rather than takes (`--help`, `-h`) are only on it once
-    /// built. Returns argv unchanged whenever there is nothing to route —
-    /// including for a task that declares no bucket — so an unroutable command
-    /// line still gets Clap's own error.
+    /// built. A flag with no bucket to go to is left as typed, so an
+    /// unroutable command line still gets Clap's own error.
     ///
     /// Flags typed before the leaf command name go to the `pre_command` bucket
     /// and move to just after it, where Clap will attribute them to the
     /// subcommand; flags typed after it go to the `post_command` bucket and are
     /// rewritten in place, since a wrapped tool's flags are order-sensitive.
+    ///
+    /// The one exception is a flag typed between two positionals, routed or
+    /// declared (`aspect build //a --keep_going //b`, `aspect build //a --watch
+    /// //b`): Clap reads a positional's values as one run, even across `--`,
+    /// so every flag inside the run moves, with its value, to just before the
+    /// first positional. They keep the order they were typed in, so the bucket
+    /// and any repeated flag still read in that order.
     /// "Before" spans the whole command path, so with a grouped task
     /// (`aspect --a cache --b diff`) both `--a` and `--b` are pre-command. A
     /// `--` ends routing on both sides: past it every token is a value.
     ///
     /// A flag the task *declares* is never routed, even typed on the wrong side
     /// of the command name (`aspect --deployment=prod build`) — Clap reports the
-    /// misplacement, with the suggestion it can make and we cannot.
+    /// misplacement, with the suggestion it can make and we cannot. Nor is an
+    /// undeclared flag in one of this CLI's namespaces (`--workflows:<name>`,
+    /// `--task:<name>`): Clap reports it as unexpected, rather than Bazel.
     ///
     /// Beyond the flags in the bucket's `value_flags` list, a routed flag never
     /// claims the token after it: the arity of a flag this CLI has never heard
@@ -1845,14 +1946,38 @@ impl<'a, 'v> Cmd<'a, 'v> {
         let overrides = stringify_overrides(task.overrides());
         let pre = bucket(*task, PassthroughPosition::PreCommand, &overrides);
         let post = bucket(*task, PassthroughPosition::PostCommand, &overrides);
-        let routing = |slot, bucket: Option<&Bucket>| {
-            bucket.map_or_else(Vec::new, |bucket| {
-                selection.routable(&tokens, slot, &bucket.value_flags)
-            })
+        let pre_routing = pre.as_ref().map_or_else(Vec::new, |bucket| {
+            selection
+                .routable(
+                    &tokens,
+                    PassthroughPosition::PreCommand,
+                    &bucket.value_flags,
+                )
+                .routed
+        });
+        // The slot after the task name is walked even without a bucket: its
+        // positionals and declared flags decide what has to move out of the
+        // run.
+        let post_value_flags = post.as_ref().map_or(&[][..], |bucket| &bucket.value_flags);
+        let Routing {
+            flags: post_flags,
+            routed: post_routing,
+            bare: positionals,
+            ..
+        } = selection.routable(&tokens, PassthroughPosition::PostCommand, post_value_flags);
+        let post_routing = if post.is_some() {
+            post_routing
+        } else {
+            Vec::new()
         };
-        let pre_routing = routing(PassthroughPosition::PreCommand, pre.as_ref());
-        let post_routing = routing(PassthroughPosition::PostCommand, post.as_ref());
-        if pre_routing.is_empty() && post_routing.is_empty() {
+        let run = positionals.first().zip(positionals.last());
+        let splits =
+            |index: usize| run.is_some_and(|(&first, &last)| first < index && index < last);
+        let lifting: Vec<usize> = post_flags
+            .into_iter()
+            .filter(|&index| splits(index))
+            .collect();
+        if pre_routing.is_empty() && post_routing.is_empty() && lifting.is_empty() {
             return argv;
         }
 
@@ -1865,21 +1990,110 @@ impl<'a, 'v> Cmd<'a, 'v> {
             .iter()
             .map(|&index| route_onto(&pre_channel, &argv[index]))
             .collect();
+        let post_token = |index: usize, token: &OsStr| {
+            if post_routing.contains(&index) {
+                route_onto(&post_channel, token)
+            } else {
+                token.to_owned()
+            }
+        };
+        let lifted: Vec<OsString> = lifting
+            .iter()
+            .map(|&index| post_token(index, &argv[index]))
+            .collect();
         let mut routed = Vec::with_capacity(argv.len() + moved.len());
-        for (index, token) in argv.into_iter().enumerate() {
-            if pre_routing.contains(&index) {
+        for (index, token) in argv.iter().enumerate() {
+            if run.is_some_and(|(&first, _)| first == index) {
+                routed.extend(lifted.iter().cloned());
+            }
+            if pre_routing.contains(&index) || lifting.contains(&index) {
                 continue;
             }
-            if post_routing.contains(&index) {
-                routed.push(route_onto(&post_channel, &token));
-            } else {
-                routed.push(token);
-            }
+            routed.push(post_token(index, token));
             if index == selection.leaf_token() {
                 routed.extend(moved.iter().cloned());
             }
         }
         routed
+    }
+
+    /// `err` with a tip to attach the value, when the token Clap refused (the
+    /// first of its name) is one in this CLI's namespaces typed as the
+    /// separate value of a forwarded value flag: for `--test_arg
+    /// --workflows:x`, write `--test_arg=--workflows:x`. Clap's own tip would
+    /// name the closest declared flag (`--workflows`), which is not what was
+    /// meant. Any other error is returned unchanged.
+    ///
+    /// `argv` is the command line as typed, before
+    /// [`Cmd::route_unrecognized_flags`]; `root` is the surface it was routed
+    /// against.
+    pub fn reword_namespaced_value(
+        &self,
+        root: &Command,
+        argv: &[OsString],
+        err: clap::Error,
+    ) -> clap::Error {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+        if err.kind() != ErrorKind::UnknownArgument {
+            return err;
+        }
+        let Some(ContextValue::String(refused)) = err.get(ContextKind::InvalidArg) else {
+            return err;
+        };
+        let tokens: Vec<Option<&str>> = argv.iter().map(|token| token.to_str()).collect();
+        let Some(selection) = select_command(root, &tokens) else {
+            return err;
+        };
+        let Some(task) = self.tasks.get(selection.task_index) else {
+            return err;
+        };
+        let overrides = stringify_overrides(task.overrides());
+        // Clap refuses the first token of that name, which is the one to
+        // reword only when it is a forwarded flag's value.
+        let name = |token: &str| token.split('=').next().map(str::to_owned);
+        let Some(index) = tokens
+            .iter()
+            .take_while(|token| **token != Some("--"))
+            .skip(1)
+            .position(|token| token.and_then(name) == name(refused))
+            .map(|position| position + 1)
+        else {
+            return err;
+        };
+        let is_value = [
+            PassthroughPosition::PreCommand,
+            PassthroughPosition::PostCommand,
+        ]
+        .into_iter()
+        .any(|slot| {
+            bucket(*task, slot, &overrides).is_some_and(|bucket| {
+                selection
+                    .routable(&tokens, slot, &bucket.value_flags)
+                    .namespaced_values
+                    .contains(&index)
+            })
+        });
+        if !is_value {
+            return err;
+        }
+        let (flag, value) = (
+            tokens[index - 1].unwrap_or_default(),
+            tokens[index].unwrap_or_default(),
+        );
+
+        let styles = root.get_styles();
+        let (valid, invalid, literal) = (
+            styles.get_valid(),
+            styles.get_invalid(),
+            styles.get_literal(),
+        );
+        let msg = format!(
+            "unexpected argument '{invalid}{value}{invalid:#}' found\n\n  \
+             {valid}tip:{valid:#} to pass it as the value of '{literal}{flag}{literal:#}', \
+             write '{valid}{flag}={value}{valid:#}'"
+        );
+        with_usage_and_help(ErrorKind::UnknownArgument, msg, &err, root)
     }
 }
 
@@ -2525,7 +2739,7 @@ fn describe_index(
         "builtins": describe_builtins(),
         "features": features.iter().filter(|f| !internal_feature(**f, modules)).map(|f| f.name()).collect::<Vec<_>>(),
         "next": {
-            "task_detail": "aspect describe '<command without the leading `aspect `>' — e.g. aspect describe 'cache diff'",
+            "task_detail": "aspect describe '<command without the leading `aspect `>', e.g. aspect describe 'cache diff'",
             "feature_detail": "aspect describe 'feature <name>' - e.g. aspect describe 'feature console'",
             "feature_flags": "aspect feature <name>",
         },
@@ -3037,7 +3251,7 @@ fn tui_arg() -> ClapArg {
         .require_equals(true)
         .default_missing_value("true")
         .hide_possible_values(true)
-        .help("Run in the Aspect terminal UI (experimental)")
+        .help("Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command")
 }
 
 /// The `--task:*` flags, which identify and tune one task invocation.
@@ -3907,11 +4121,7 @@ pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Err
         return err;
     };
     let styles = cmd.get_styles();
-    let (valid, invalid, literal) = (
-        styles.get_valid(),
-        styles.get_invalid(),
-        styles.get_literal(),
-    );
+    let (valid, invalid) = (styles.get_valid(), styles.get_invalid());
     let quoted = |s: &str| format!("'{valid}{s}{valid:#}'");
     let mut msg = format!("unrecognized command '{invalid}{name}{invalid:#}'");
     let similar = match err.get(ContextKind::SuggestedSubcommand) {
@@ -3940,23 +4150,48 @@ pub fn reword_unrecognized_command(err: clap::Error, cmd: &Command) -> clap::Err
             let _ = write!(msg, "\n  {valid}tip:{valid:#} {}", tip.ansi());
         }
     }
+    with_usage_and_help(ErrorKind::InvalidSubcommand, msg, &err, cmd)
+}
+
+/// A reworded Clap error: `msg`, then `err`'s usage and the `--help` pointer
+/// Clap ends its own errors with.
+fn with_usage_and_help(
+    kind: clap::error::ErrorKind,
+    mut msg: String,
+    err: &clap::Error,
+    cmd: &Command,
+) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+    use std::fmt::Write as _;
+
     if let Some(ContextValue::StyledStr(usage)) = err.get(ContextKind::Usage) {
         let _ = write!(msg, "\n\n{}", usage.ansi());
     }
+    let literal = cmd.get_styles().get_literal();
     let _ = writeln!(
         msg,
         "\n\nFor more information, try '{literal}--help{literal:#}'."
     );
-    clap::Error::raw(ErrorKind::InvalidSubcommand, msg).with_cmd(cmd)
+    clap::Error::raw(kind, msg).with_cmd(cmd)
 }
 
-/// Warn that a task has no `summary`, which will become required.
+/// Warn that a task has no `summary`, which will become required. Once per
+/// task per process: the CLI builds its command tree more than once (to
+/// parse, then again to render help or a parse error).
 fn warn_missing_summary(kind: &str, defined_in: &str) {
-    diag::warn(&format!(
-        "task {kind:?} in {defined_in} has no summary, so it shows as \
-         \"{kind} task defined in {defined_in}\" in `aspect --help`. \
-         Add summary = \"…\" to task(...) — this becomes an error in a future release."
-    ));
+    static WARNED: std::sync::Mutex<BTreeSet<(String, String)>> =
+        std::sync::Mutex::new(BTreeSet::new());
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((kind.to_owned(), defined_in.to_owned()));
+    if first {
+        diag::warn(&format!(
+            "task {kind:?} in {defined_in} has no summary, so it shows as \
+             \"{kind} task defined in {defined_in}\" in `aspect --help`. \
+             Add summary = \"…\" to task(...); this becomes an error in a future release."
+        ));
+    }
 }
 
 /// Undocumented, and defined in this repo rather than a module (`@mod//…`) —
@@ -6338,7 +6573,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no generic options heading: {help}"));
         assert_eq!(
             tail,
-            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+            "      --tui[=<true|false>]  Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command\n  \
                -h, --help                Print help\n\
              \n\
              Set in .aspect/config.axl:\n      \
@@ -6369,7 +6604,7 @@ mod tests {
             "      --recipient <recipient>  [default: world]\n\
              \n\
              Options:\n      \
-                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental)\n  \
+                   --tui[=<true|false>]  Run in the Aspect terminal UI (experimental); `aspect settings set console.tui auto` opens it for every command\n  \
                -h, --help                Print help\n",
         );
     }
@@ -7532,6 +7767,100 @@ mod tests {
         route_with(&cmd, argv)
     }
 
+    /// A flag in one of this CLI's namespaces that nothing declares, such as a
+    /// removed feature option or a mistyped task option, is left for Clap to
+    /// reject on either side of the task name, never forwarded to Bazel. A
+    /// Starlark flag's label, or a namespace this CLI does not use, is still
+    /// forwarded.
+    #[test]
+    fn leaves_an_undeclared_namespaced_flag_for_clap() {
+        let task = routing_task("build", &[]);
+        // A declared feature flag for Clap to suggest in place of a typo.
+        let mut args: SmallMap<String, Arg> = SmallMap::new();
+        args.insert("remote_exec".to_owned(), arg_string(""));
+        let workflows = feature_with_args("Workflows", "", args);
+        let cmd = Cmd {
+            tasks: vec![&task],
+            features: vec![&workflows],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
+        };
+        assert_eq!(
+            route_with(
+                &cmd,
+                &[
+                    "aspect",
+                    "--workflows:startup=1",
+                    "build",
+                    "--workflows:bes-timeout=60s",
+                    "--task:nmae=x",
+                    "--//pkg:flag=1",
+                    "--@repo//pkg:flag",
+                    "--other:x",
+                    "//..."
+                ]
+            ),
+            [
+                "aspect",
+                "--workflows:startup=1",
+                "build",
+                "--workflows:bes-timeout=60s",
+                "--task:nmae=x",
+                "--bazel-passthrough-flags=--//pkg:flag=1",
+                "--bazel-passthrough-flags=--@repo//pkg:flag",
+                "--bazel-passthrough-flags=--other:x",
+                "//..."
+            ]
+        );
+        for argv in [
+            &["aspect", "build", "--workflows:bes-timeout=60s", "//..."][..],
+            &["aspect", "--workflows:bes-timeout=60s", "build", "//..."],
+            &["aspect", "build", "--task:nmae=x", "//..."],
+        ] {
+            let mut root = cmd.build("0.0.0").expect("build ok");
+            root.build();
+            let err = root
+                .try_get_matches_from(route_with(&cmd, argv))
+                .expect_err("an undeclared namespaced flag is refused");
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
+        }
+
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let err = root
+            .try_get_matches_from(route_with(
+                &cmd,
+                &["aspect", "build", "--workflows:remote-exc=1", "//..."],
+            ))
+            .expect_err("a mistyped feature flag is refused");
+        assert!(
+            err.to_string().contains("'--workflows:remote-exec'"),
+            "Clap suggests the declared flag: {err}"
+        );
+
+        // Before a grouped task, the namespaces are still known.
+        let diff = routing_task("diff", &["cache"]);
+        assert_eq!(
+            route(
+                &diff,
+                &["aspect", "--task:nmae=x", "cache", "diff", "--keep_going"]
+            ),
+            [
+                "aspect",
+                "--task:nmae=x",
+                "cache",
+                "diff",
+                "--bazel-passthrough-flags=--keep_going"
+            ]
+        );
+    }
+
     /// A flag typed after the task name keeps its place in argv — it is a
     /// command option of the wrapped tool, and the tool's own flags are
     /// order-sensitive.
@@ -8208,6 +8537,416 @@ mod tests {
             );
             assert_eq!(list("targets"), ["//foo/..."]);
         });
+    }
+
+    /// A routed flag typed between two positionals moves to just before them,
+    /// since Clap reads a positional's values as one run. Routed flags before
+    /// the first positional or after the last keep their place, and the bucket
+    /// keeps the order they were typed in.
+    #[test]
+    fn lifts_a_flag_typed_between_positionals_out_of_the_run() {
+        let task = routing_task("build", &[]);
+        assert_eq!(
+            route(
+                &task,
+                &["aspect", "build", "//app:a", "--keep_going", "//app:b"]
+            ),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--keep_going",
+                "//app:a",
+                "//app:b"
+            ]
+        );
+
+        let task = value_flag_task(&["-c", "--jobs"]);
+        assert_eq!(
+            route(
+                &task,
+                &[
+                    "aspect", "build", "--stamp", "//a", "--jobs", "8", "//b", "-c", "opt", "//c",
+                    "--x"
+                ]
+            ),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--stamp",
+                "--bazel-passthrough-flags=--jobs",
+                "--bazel-passthrough-flags=8",
+                "--bazel-passthrough-flags=-c",
+                "--bazel-passthrough-flags=opt",
+                "//a",
+                "//b",
+                "//c",
+                "--bazel-passthrough-flags=--x"
+            ]
+        );
+    }
+
+    /// The run of positionals continues past `--`, so a flag typed before it
+    /// still moves out of the run (`//... --keep_going -- -//foo/...`).
+    #[test]
+    fn lifts_a_flag_typed_between_a_positional_and_dash_dash() {
+        let task = routing_task("build", &[]);
+        let argv = [
+            "aspect",
+            "build",
+            "//...",
+            "--keep_going",
+            "--",
+            "-//foo/...",
+        ];
+        assert_eq!(
+            route(&task, &argv),
+            [
+                "aspect",
+                "build",
+                "--bazel-passthrough-flags=--keep_going",
+                "//...",
+                "--",
+                "-//foo/..."
+            ]
+        );
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("the flag before `--` parses");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "targets"),
+            ["//...", "-//foo/..."]
+        );
+    }
+
+    /// A declared flag whose value is optional takes the next token the way
+    /// Clap does (`--flags false`), so that value is not a positional and a
+    /// flag typed after it stays put.
+    #[test]
+    fn a_declared_optional_value_is_not_a_positional() {
+        let mut args: SmallMap<String, Arg> = SmallMap::new();
+        args.insert("targets".to_owned(), arg_positional());
+        args.insert(
+            "flags".to_owned(),
+            Arg::BooleanList {
+                required: false,
+                default: vec![],
+                short: None,
+                long: None,
+                description: None,
+                config_only: false,
+            },
+        );
+        args.insert(
+            "bazel_passthrough_flags".to_owned(),
+            arg_passthrough(PassthroughPosition::PostCommand),
+        );
+        let task = stub_task("build", &[], args);
+        let argv = ["aspect", "build", "--flags", "false", "--x", "//a"];
+        assert_eq!(
+            route(&task, &argv),
+            [
+                "aspect",
+                "build",
+                "--flags",
+                "false",
+                "--bazel-passthrough-flags=--x",
+                "//a"
+            ]
+        );
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("parses");
+        let dispatch = cmd.dispatch(matches.clone()).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(&task, heap);
+            assert_eq!(merged.get("flags").expect("present").to_repr(), "[False]");
+        });
+        assert_eq!(resolved_list(&cmd, &task, matches, "targets"), ["//a"]);
+    }
+
+    /// Parse `argv` for `task` the way `main` does, routing first.
+    fn parse_routed<'t>(
+        task: &'t StubTask,
+        argv: &[&str],
+    ) -> (Cmd<'t, 't>, Result<ArgMatches, clap::Error>) {
+        let cmd = Cmd {
+            tasks: vec![task],
+            features: vec![],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
+        };
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let routed = cmd.route_unrecognized_flags(&root, argv.iter().map(OsString::from).collect());
+        let parsed = root.try_get_matches_from(routed);
+        (cmd, parsed)
+    }
+
+    /// The string list `name` resolves to for the task `matches` selects.
+    fn resolved_list(
+        cmd: &Cmd<'_, '_>,
+        task: &StubTask,
+        matches: ArgMatches,
+        name: &str,
+    ) -> Vec<String> {
+        let dispatch = cmd.dispatch(matches).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(task, heap);
+            ListRef::from_value(merged.get(name).expect("present"))
+                .expect("list")
+                .iter()
+                .map(|v| v.unpack_str().expect("str").to_owned())
+                .collect()
+        })
+    }
+
+    /// Bazel accepts its flags between target patterns, and so does a
+    /// Bazel-wrapping task: the targets and the forwarded flags both arrive
+    /// whole, including a value flag's separate value.
+    #[test]
+    fn a_bazel_task_parses_flags_between_its_targets() {
+        let task = value_flag_task(&["-c", "--jobs"]);
+        let (cmd, parsed) = parse_routed(
+            &task,
+            &[
+                "aspect",
+                "build",
+                "//app:a",
+                "--keep_going",
+                "//app:b",
+                "--jobs",
+                "8",
+                "//app:c",
+            ],
+        );
+        let matches = parsed.expect("interleaved flags parse");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches.clone(), "targets"),
+            ["//app:a", "//app:b", "//app:c"]
+        );
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "bazel_passthrough_flags"),
+            ["--keep_going", "--jobs", "8"]
+        );
+    }
+
+    /// A task of the user's own with a positional and a passthrough bucket
+    /// parses a forwarded flag between its positionals the same way, and its
+    /// `maximum` still counts every positional value.
+    #[test]
+    fn a_user_task_parses_flags_between_its_positionals() {
+        let task_with_maximum = |maximum| {
+            let mut args: SmallMap<String, Arg> = SmallMap::new();
+            args.insert(
+                "items".to_owned(),
+                Arg::Positional {
+                    minimum: 1,
+                    maximum,
+                    default: None,
+                    description: None,
+                },
+            );
+            args.insert(
+                "rest".to_owned(),
+                arg_passthrough(PassthroughPosition::PostCommand),
+            );
+            stub_task("t1", &[], args)
+        };
+
+        let task = task_with_maximum(8);
+        let (cmd, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--zz", "b", "--yy"]);
+        let matches = parsed.expect("interleaved flags parse");
+        assert_eq!(
+            resolved_list(&cmd, &task, matches.clone(), "items"),
+            ["a", "b"]
+        );
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "rest"),
+            ["--zz", "--yy"]
+        );
+
+        let task = task_with_maximum(2);
+        let (_, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--zz", "b", "c"]);
+        let err = parsed.expect_err("three values exceed a maximum of two");
+        assert_eq!(err.kind(), clap::error::ErrorKind::TooManyValues, "{err}");
+    }
+
+    /// A flag the task declares, typed between positionals, moves out of the
+    /// run with its value just as a routed one does, in the order typed.
+    #[test]
+    fn a_bazel_task_parses_declared_flags_between_its_targets() {
+        let mut task = routing_task("build", &[]);
+        task.args.insert(
+            "watch".to_owned(),
+            Arg::Boolean {
+                required: false,
+                default: false,
+                short: None,
+                long: None,
+                description: None,
+                config_only: false,
+            },
+        );
+        let argv = [
+            "aspect",
+            "build",
+            "//a",
+            "--watch",
+            "//b",
+            "--deployment",
+            "prod",
+            "--keep_going",
+            "//c",
+        ];
+        assert_eq!(
+            route(&task, &argv),
+            [
+                "aspect",
+                "build",
+                "--watch",
+                "--deployment",
+                "prod",
+                "--bazel-passthrough-flags=--keep_going",
+                "//a",
+                "//b",
+                "//c"
+            ]
+        );
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("declared flags between targets parse");
+        let dispatch = cmd.dispatch(matches.clone()).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(&task, heap);
+            assert_eq!(merged.get("watch").expect("present").to_repr(), "True");
+            assert_eq!(
+                merged.get("deployment").expect("present").to_repr(),
+                "\"prod\""
+            );
+        });
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "targets"),
+            ["//a", "//b", "//c"]
+        );
+    }
+
+    /// A task of the user's own with no passthrough bucket parses its declared
+    /// flags between its positionals too, including a `boolean_list` with a
+    /// separate value, and its `maximum` still counts every positional.
+    #[test]
+    fn a_user_task_parses_declared_flags_between_its_positionals() {
+        let task_with_maximum = |maximum| {
+            let mut args: SmallMap<String, Arg> = SmallMap::new();
+            args.insert(
+                "items".to_owned(),
+                Arg::Positional {
+                    minimum: 1,
+                    maximum,
+                    default: None,
+                    description: None,
+                },
+            );
+            args.insert("mode".to_owned(), arg_string(""));
+            args.insert(
+                "flags".to_owned(),
+                Arg::BooleanList {
+                    required: false,
+                    default: vec![],
+                    short: None,
+                    long: None,
+                    description: None,
+                    config_only: false,
+                },
+            );
+            stub_task("t1", &[], args)
+        };
+
+        let task = task_with_maximum(8);
+        let argv = [
+            "aspect", "t1", "a", "--mode", "fast", "b", "--flags", "false", "c",
+        ];
+        let (cmd, parsed) = parse_routed(&task, &argv);
+        let matches = parsed.expect("declared flags between positionals parse");
+        let dispatch = cmd.dispatch(matches.clone()).expect("dispatch ok");
+        Heap::temp(|heap| {
+            let merged = dispatch.task_args(&task, heap);
+            assert_eq!(merged.get("mode").expect("present").to_repr(), "\"fast\"");
+            assert_eq!(merged.get("flags").expect("present").to_repr(), "[False]");
+        });
+        assert_eq!(
+            resolved_list(&cmd, &task, matches, "items"),
+            ["a", "b", "c"]
+        );
+
+        let task = task_with_maximum(2);
+        let (_, parsed) = parse_routed(&task, &["aspect", "t1", "a", "--mode=x", "b", "c"]);
+        let err = parsed.expect_err("three values exceed a maximum of two");
+        assert_eq!(err.kind(), clap::error::ErrorKind::TooManyValues, "{err}");
+    }
+
+    /// A token in one of this CLI's namespaces typed as a forwarded value
+    /// flag's separate value is refused, with a tip to attach it rather than
+    /// Clap's nearest declared flag. Other refusals keep Clap's own tip.
+    #[test]
+    fn a_refused_namespaced_value_gets_a_tip_to_attach_it() {
+        let task = value_flag_task(&["--test_arg"]);
+        let mut feature_args: SmallMap<String, Arg> = SmallMap::new();
+        feature_args.insert("remote_exec".to_owned(), arg_string(""));
+        let workflows = feature_with_args("Workflows", "", feature_args);
+        let cmd = Cmd {
+            tasks: vec![&task],
+            features: vec![&workflows],
+            aspect_root: Path::new("/repo"),
+            modules: &[],
+            groups: vec![],
+            layout: Layout::PIPED,
+        };
+        let mut root = cmd.build("0.0.0").expect("build ok");
+        root.build();
+        let refused = |argv: &[&str]| {
+            let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
+            let err = root
+                .clone()
+                .try_get_matches_from(cmd.route_unrecognized_flags(&root, argv.clone()))
+                .expect_err("the namespaced token is refused");
+            cmd.reword_namespaced_value(&root, &argv, err).to_string()
+        };
+
+        for (argv, write) in [
+            (
+                &["aspect", "build", "--test_arg", "--workflows:x", "//..."][..],
+                "--test_arg=--workflows:x",
+            ),
+            (
+                &["aspect", "build", "//...", "--test_arg", "--workflows:x=1"],
+                "--test_arg=--workflows:x=1",
+            ),
+        ] {
+            let msg = refused(argv);
+            assert!(msg.contains(&format!("write '{write}'")), "{argv:?}: {msg}");
+            assert!(!msg.contains("a similar argument"), "{argv:?}: {msg}");
+        }
+
+        let msg = refused(&[
+            "aspect",
+            "build",
+            "--keep_going",
+            "--workflows:remote-exc=1",
+        ]);
+        assert!(
+            msg.contains("a similar argument exists: '--workflows:remote-exec'"),
+            "{msg}"
+        );
+
+        // Clap refuses the first `--workflows:typo`, which stands on its own.
+        let msg = refused(&[
+            "aspect",
+            "build",
+            "--workflows:typo",
+            "//...",
+            "--test_arg",
+            "--workflows:typo",
+        ]);
+        assert!(!msg.contains("write '"), "{msg}");
     }
 
     /// Without `bare`, a string flag still requires its value — the pre-existing

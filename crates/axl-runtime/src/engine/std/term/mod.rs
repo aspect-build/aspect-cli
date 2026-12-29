@@ -44,11 +44,13 @@
 //! and `fit`, which measure text in cells ([`register_globals`]).
 //!
 //! Here: the held screen, its Starlark `Term` and `Screen`, and taking,
-//! suspending, resuming and releasing it. Beside it: [`capture`] (fds 1
-//! and 2 sent into pipes, their replay, the CLI output's route), [`fd`]
-//! (raw descriptor helpers), [`keys`] (keys, the mouse and pastes as
-//! `key()` names them), [`replies`] (the terminal's answers to the screen's
-//! queries), [`dump`] (the task's output written to the scrollback),
+//! suspending, resuming and releasing it; and, with no screen, a plain
+//! run's background query ([`terminal_background`]). Beside it:
+//! [`capture`] (fds 1 and 2 sent into pipes, their replay, the CLI output's
+//! route), [`fd`] (raw descriptor helpers), [`keys`] (keys, the mouse and
+//! pastes as `key()` names them), [`replies`] (the terminal's answers to
+//! the screen's queries), [`plain`] (a plain run's background query),
+//! [`dump`] (the task's output written to the scrollback),
 //! [`crash`] (the terminal given back after a crash or a panic),
 //! [`rows`] (a frame drawn as rows, only those that changed written) and
 //! [`width`] (text in cells).
@@ -58,9 +60,10 @@ mod crash;
 mod dump;
 mod fd;
 mod keys;
+mod plain;
 mod replies;
 mod rows;
-mod width;
+pub(crate) mod width;
 
 use std::fs::File;
 use std::io::Write;
@@ -85,9 +88,7 @@ use capture::{
     Order, ROUTER, Redirect, SWITCH_WAIT, give_back_descriptors, mark_captured, same_file,
 };
 use crash::{crash_alternate, forget_for_crash, install_panic_hook, remember_for_crash};
-use dump::{
-    DUMP_LINES, DUMP_WRITTEN, dump_output_turned, dump_ready, older_lines_note, set_dump_mark,
-};
+use dump::{DUMP_LINES, dump_output_turned, dump_ready, older_lines_note, set_dump_mark};
 use fd::{drain_output, hung_up, in_foreground, size_of, tty_readable};
 use keys::{KEY_SLICE, Keys};
 use replies::{
@@ -284,6 +285,55 @@ pub fn terminal_size() -> Option<(i32, i32)> {
         .and_then(|tty| size_of(tty.as_raw_fd()))
 }
 
+/// The controlling terminal's background as it answers now, with no screen
+/// held, for a plain run's theme ([`crate::theme`]): asked as a take asks
+/// ([`plain::ask`]), the modes back as they were before this returns. A
+/// take later in the run reads what the theme learnt of it rather than
+/// asking again ([`screen_background`]). None while a screen is held or
+/// being taken (its lock is waited for only briefly: the theme's caller
+/// holds the theme's lock, which a take takes under this one), when stdin
+/// is not the controlling terminal with this process its foreground job,
+/// or when the terminal does not say within [`BACKGROUND_WAIT`].
+pub(crate) fn terminal_background() -> Option<aspect_theme::Appearance> {
+    if !screen_free() || !in_foreground(0) {
+        return None;
+    }
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    let dark = plain::ask(&mut tty, BACKGROUND_WAIT)?;
+    Some(if dark {
+        aspect_theme::Appearance::Dark
+    } else {
+        aspect_theme::Appearance::Light
+    })
+}
+
+/// Whether no screen is held, its lock waited for [`SCREEN_FREE_WAIT`] at
+/// most: false while another thread holds it longer.
+fn screen_free() -> bool {
+    lock_until(&HELD, Instant::now() + SCREEN_FREE_WAIT).is_some_and(|held| held.is_none())
+}
+
+/// How long [`screen_free`] waits for the screen's lock.
+const SCREEN_FREE_WAIT: Duration = Duration::from_millis(50);
+
+/// The background for a take: the one the terminal said already in this
+/// process (`learnt`: a plain run's query, an earlier take's, the TUI's
+/// through the bridge), else asked now ([`query_background`]), with what
+/// was typed meanwhile.
+fn screen_background(
+    tty: &mut File,
+    learnt: Option<aspect_theme::Appearance>,
+) -> (Option<bool>, Vec<u8>) {
+    match learnt {
+        Some(bg) => (Some(bg == aspect_theme::Appearance::Dark), vec![]),
+        None => query_background(tty, BACKGROUND_WAIT),
+    }
+}
+
 /// A screen method's terminal write or mode change, done; one a terminal
 /// gone refused ([`hung_up`]) as well.
 fn gone_is_fine(done: std::io::Result<()>) -> anyhow::Result<NoneType> {
@@ -424,8 +474,9 @@ fn take(alternate: bool, interrupts: bool) -> anyhow::Result<u64> {
         let _ = termios::tcsetattr(&tty, SetArg::TCSANOW, &saved_termios);
         return Err(e.into());
     }
-    // Asked once the modes are set, so the answer is read, not echoed.
-    let (dark, typed) = query_background(&mut tty, BACKGROUND_WAIT);
+    // Asked once the modes are set, so the answer is read, not echoed; not
+    // again where the terminal said it already.
+    let (dark, typed) = screen_background(&mut tty, crate::theme::learnt_background());
     if let Some(dark) = dark {
         crate::theme::learn_background(if dark {
             aspect_theme::Appearance::Dark
@@ -1322,13 +1373,31 @@ fn term_methods(registry: &mut MethodsBuilder) {
         Ok(NoneOr::from_option(terminal_size()))
     }
 
-    /// How many URLs the scrollback a screen left (its dump) has
-    /// written out beside its links, as a terminal that shows no link (the
-    /// macOS Terminal) has them: a build's console wrote none out while the
-    /// screen held the terminal. 0 elsewhere.
+    /// How many URLs the CLI's own lines (`print()`, the banner, a
+    /// screen's dump) have written out beside their links so far, as a
+    /// terminal that shows no link (the macOS Terminal) has them; a build's
+    /// console counts its own (`build.output_links_written`). A screen's
+    /// dump counts once it is written, when the screen is released: a
+    /// screen the task still holds at its end dumps after the task's own
+    /// end hooks read this. 0 elsewhere.
     #[starlark(attribute)]
     fn links_written<'v>(#[allow(unused)] this: values::Value<'v>) -> anyhow::Result<u64> {
-        Ok(DUMP_WRITTEN.load(Ordering::SeqCst))
+        Ok(crate::out::links_written())
+    }
+
+    /// The `console.write_link_urls` setting as it decides now: `"auto"`,
+    /// where a link's URL is written beside it in a terminal that shows no
+    /// link, or `"never"`. The task's Console resolves it from its arg, the
+    /// environment and the `config.json` files; before that (a config.axl's
+    /// own lines), only the environment and the files decide.
+    #[starlark(attribute)]
+    fn write_link_urls<'v>(
+        #[allow(unused)] this: values::Value<'v>,
+    ) -> anyhow::Result<&'static str> {
+        Ok(match crate::out::write_link_urls() {
+            crate::out::WriteLinkUrls::Auto => "auto",
+            crate::out::WriteLinkUrls::Never => "never",
+        })
     }
 
     /// Whether a screen is held now, by any feature.

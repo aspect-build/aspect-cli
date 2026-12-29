@@ -1,0 +1,34 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+[1A[K[31m[1mERROR: [0m${WORKSPACE}/tc/BUILD.bazel:3:9: While resolving toolchains for target //tc:x (7f8856b): No matching toolchains found for types:
+  //tc:tt
+To debug, rerun with --toolchain_resolution_debug='//tc:tt'
+For more information on platforms or toolchains see https://bazel.build/concepts/platforms-intro.
+[32mAnalyzing:[0m 3 targets (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mAnalyzed 3 targets (0 packages loaded, 0 targets configured).
+
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//tc:top', it will not be built.
+Analysis failed
+[32m[1 / 1][0m no actions running
+[1A[K[35mWARNING: [0merrors encountered while analyzing target '//tc:x', it will not be built.
+[32m[1 / 1][0m no actions running
+[1A[K[32mINFO: [0mBuild succeeded for only 1 of 3 top-level targets
+[32m[1 / 1][0m no actions running
+[1A[K[32mINFO: [0mFound 1 target...
+[32m[1 / 1][0m no actions running
+[1A[KTarget //tc:tt up-to-date (nothing to build)
+[32m[1 / 1][0m no actions running
+[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+[32m[1 / 1][0m no actions running
+[1A[K[32mINFO: [0mElapsed time: 0.058s, Critical Path: 0.00s
+[32m[1 / 1][0m no actions running
+[1A[K[32mINFO: [0m1 process: 1 internal.
+[32m[1 / 1][0m no actions running
+[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

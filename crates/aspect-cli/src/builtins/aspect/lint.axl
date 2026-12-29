@@ -24,9 +24,9 @@ Usage:
     aspect lint --fix --rules-lint-fix-flag=@rules_lint//lint:fix
 """
 
-load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "summarize_bes_upload")
+load("@aspect//bazel/build_events.axl", "announce_bes_sinks", "bes_args", "bes_link_data", "collect_bes_sinks", "last_sink_invocation_id", "summarize_bes_upload")
 load("@aspect//bazel/invocation.axl", "resolve_targets")
-load("@aspect//bazel/rc.axl", "flags_and_origins")
+load("@aspect//bazel/rc.axl", "announce_added_flags", "flags_and_origins", "resolve_rc")
 load("@aspect//bazel.axl", "BazelTrait", "bazel_announce", "bazel_exec_log", "bazel_flags", "bazel_invocation", "bazel_rc", "dispatch_bazel_attempt_end", "dispatch_bazel_build_end", "exit_code_of")
 load("@std//time.axl", "sleep", "sleep_iter")
 load("./private/lib/ansi.axl", "ansi")
@@ -43,6 +43,12 @@ load("./private/lib/repro_commands.axl", "build_aspect_command", "explicit_flags
 load("./private/lib/sarif.axl", "format_location", "get_sarif_summary", "parse_sarif", "sarif_diagnostics", "scope_files")
 load("./private/lib/tar.axl", "tar_create")
 load("./private/lib/text.axl", "did_you_mean_then", "pluralize")
+
+# Downloads rules_lint outputs (`<name>.AspectRulesLint<Tool>.<ext>`) under
+# minimal download modes. Bazel matches it against the whole exec path, so
+# `[^/]*` keeps it to the file name and leaves a directory that merely contains
+# the marker alone; `[.]` needs no escape in Starlark or a bazelrc.
+_LINT_DOWNLOAD_REGEX = ".*[.]AspectRulesLint[^/]*"
 
 # Poll budget for pending lint files after build.wait(): remote downloads are
 # async and the BES event can arrive before the file lands. 30s is generous.
@@ -284,6 +290,9 @@ LintEndResult = record(
 # Fired by the `lint` task.
 LintTrait = trait(
     # Lifecycle hooks. Each is a list of callables; features append to compose.
+    # A `lint_start` hook may append `lint_report` and `lint_patch` hooks, for
+    # a surface that learns only then whether it can post: the task asks for
+    # their output groups after `lint_start` too.
 
     # Once before the build, after change detection. (ctx, LintStartInfo) -> None
     lint_start = attr(list[typing.Callable[[TaskContext, LintStartInfo], None]], default = []),
@@ -499,7 +508,7 @@ def _print_relevant_findings(ctx, relevant, strategy_label):
             parts.append(rule_id)
         head = " · ".join(parts)
         if message:
-            print("  " + head + " — " + message)
+            print("  " + head + ": " + message)
         else:
             print("  " + head)
 
@@ -828,7 +837,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     data["target_pattern"] = " ".join(resolve_targets(ctx, None, "build")[0])
 
     # Base flags computed before phases.setup, which forwards them to bazel_rc.setup.
-    base_flags = ["--remote_download_regex='.*AspectRulesLint.*'"]
+    base_flags = ["--remote_download_regex=" + _LINT_DOWNLOAD_REGEX]
     for aspect in ctx.args.aspects:
         base_flags.append("--aspects=" + aspect)
 
@@ -836,9 +845,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     # requires --fix; a hook-only run produces patches without touching the tree.
     fix_apply = ctx.args.fix
     fix_produce = fix_apply or bool(lint_trait.lint_patch)
+    patch_flags = ["--output_groups=rules_lint_patch", "--" + ctx.args.rules_lint_fix_flag]
     if fix_produce:
-        base_flags.append("--output_groups=rules_lint_patch")
-        base_flags.append("--" + ctx.args.rules_lint_fix_flag)
+        base_flags.extend(patch_flags)
 
     # rules_lint_human / rules_lint_machine are separate action sets (requesting
     # both runs each linter twice): human = colored terminal output, machine =
@@ -846,7 +855,8 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     is_interactive = ctx.std.io.stdout.is_tty and not detect_ci(ctx.std.env)
     if is_interactive:
         base_flags.append("--output_groups=rules_lint_human")
-    if lint_trait.lint_report or not is_interactive:
+    machine_output = bool(lint_trait.lint_report) or not is_interactive
+    if machine_output:
         base_flags.append("--output_groups=rules_lint_machine")
 
     # Pre-task setup phase (status surface, rc parse, health checks); returns
@@ -857,9 +867,9 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     (build_flags, build_flag_origins) = flags_and_origins(hook_flags = bazel_rc.hook_flags(ctx, rc, "build"), own_flags = pattern_flags)
     data["target_pattern"] = " ".join(targets)
 
-    # Detect changed files BEFORE lint_start hooks, which receive them. Prefers
-    # the GitHub PR Files API, falls back to local `git diff <base> --unified=0`.
-    # Lives in lib/github.axl (format wants it too).
+    # Detect changed files BEFORE lint_start hooks, which receive them. Local
+    # `git diff <base> --unified=0` first, the GitHub PR Files API only when no
+    # local diff works. Lives in lib/github.axl (format wants it too).
     status = _pick_status(data, had_failure = False, terminal = False)
     ph.update(
         status,
@@ -909,6 +919,20 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     start_info = LintStartInfo(changed_files = changed_files, scoped = not unscoped)
     for hook in lint_trait.lint_start:
         hook(ctx, start_info)
+
+    # Output groups for hooks a `lint_start` hook registered, added to the
+    # task's base flags as if known at setup, so the user's flags still win.
+    late_flags = []
+    if not fix_produce and lint_trait.lint_patch:
+        fix_produce = True
+        late_flags.extend(patch_flags)
+    if not machine_output and lint_trait.lint_report:
+        late_flags.append("--output_groups=rules_lint_machine")
+    if late_flags:
+        base_flags.extend(late_flags)
+        rc = resolve_rc(ctx, "build", base_flags = base_flags, quiet = True, trace_role = "task-late")
+        ctx.bazel.use_rc(rc)
+        announce_added_flags(ctx, "build", late_flags)
 
     bes_sinks = collect_bes_sinks(ctx, bazel_trait, rc)
     data.update(bes_link_data(bazel_trait, rc, bes_sinks))
@@ -1069,6 +1093,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
     for sink in bes_sinks:
         sink.wait()
     summarize_bes_upload(ctx, bes_sinks)
+    data["sink_invocation_id"] = last_sink_invocation_id(build)
 
     dispatch_bazel_attempt_end(ctx, bazel_trait, exit_code_of(build_status))
 
@@ -1306,7 +1331,7 @@ lint = task(
                 "When omitted, the lint task still produces fix patches " +
                 "if a feature consumes them (e.g. GithubLintComments " +
                 "turns each hunk into a PR review comment with a " +
-                "`suggestion` block) — it just doesn't apply them " +
+                "`suggestion` block); it just doesn't apply them " +
                 "locally. Pass `--fix` to apply on top of producing."
             ),
         ),
@@ -1325,10 +1350,10 @@ lint = task(
             values = ["soft", "hard", "hold-the-line", "hold-the-file"],
             description = (
                 "How lint diagnostics drive the exit code. " +
-                "'hold-the-line' (default): line-level — fails only on " +
+                "'hold-the-line' (default): line-level, failing only on " +
                 "error-severity diagnostics inside a displayed hunk on " +
                 "a changed file (matches what PR comments and annotations " +
-                "can surface). 'hold-the-file': file-level — fails on " +
+                "can surface). 'hold-the-file': file-level, failing on " +
                 "errors anywhere in a changed file, even outside the diff " +
                 "window (broader; rendered details list these but per-line " +
                 "surfaces can't show them). 'hard': fails on any error and " +
@@ -1368,7 +1393,7 @@ lint = task(
             description = "Base ref for the changed-file set, " + BASE_REF_DESCRIPTION_TAIL,
         ),
         "merge_base": args.string(
-            description = "Explicit merge-base SHA for the local-git fallback's diff base. When set, skips the `git merge-base HEAD <base-ref>` resolution and uses this SHA directly. Ignored on the GitHub PR Files API path.",
+            description = "Explicit merge-base SHA to diff against. When set, it is the only base tried: `git diff` runs against this SHA, with no `git merge-base HEAD <base-ref>` resolution and no GitHub PR Files API, and if that diff fails the changed files are unknown.",
         ),
         # TODO: Support - (list from stdin)
         "targets": args.positional(

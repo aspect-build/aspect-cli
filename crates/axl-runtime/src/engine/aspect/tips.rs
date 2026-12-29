@@ -1,5 +1,6 @@
 //! `ctx.aspect.tips`: the tips silenced in the `config.json` files, and the
-//! writer that silences one for this user (see `crate::user_config`).
+//! writer that silences one for this user, in the `tips.silence` setting
+//! (see `crate::user_config`; `ctx.aspect.settings` writes it too).
 
 use std::path::{Path, PathBuf};
 
@@ -39,13 +40,23 @@ fn chosen(path: NoneOr<String>, default: impl FnOnce() -> Option<PathBuf>) -> Op
     }
 }
 
-/// `warnings` less those already shown in this process
-/// (`crate::config_json::first_time`), so each shows once however many
-/// readers meet it.
-fn unseen(warnings: Vec<String>) -> Vec<String> {
+/// `warnings`' words less those already returned in this process; with
+/// `queue`, warnings about the run's own files, each kept for the run to print
+/// before the task's output (`crate::config_json::queue_warning`).
+fn unseen(warnings: Vec<crate::config_json::Warning>, queue: bool) -> Vec<String> {
+    static RETURNED: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    let mut returned = RETURNED.lock().unwrap_or_else(|e| e.into_inner());
+    let returned = returned.get_or_insert_with(Default::default);
     warnings
         .into_iter()
-        .filter(|w| crate::config_json::first_time(w))
+        .filter_map(|w| {
+            let text = w.text.clone();
+            if queue {
+                crate::config_json::queue_warning(w);
+            }
+            returned.insert(text.clone()).then_some(text)
+        })
         .collect()
 }
 
@@ -59,11 +70,12 @@ fn set<'v>(
         Either::Left(id) => vec![id],
         Either::Right(ids) => ids.items,
     };
+    let run_file = path.is_none();
     let result = crate::user_config::path_or_user(path.into_option().as_deref())
         .and_then(|path| crate::user_config::set_tips_silenced(Path::new(&path), &ids, silence));
     match result {
         Ok(_) => Value::new_none(),
-        Err(e) => heap.alloc(e.to_string()),
+        Err(e) => heap.alloc(crate::config_json::write_error(&e, run_file)),
     }
 }
 
@@ -79,32 +91,42 @@ fn tips_methods(registry: &mut MethodsBuilder) {
     }
 
     /// The tips the `config.json` files silence, as a struct: `user`, the
-    /// ids in `tips.silence` of the user's `~/.aspect/config.json`; `repo`,
+    /// ids in the `tips.silence` setting of the user's
+    /// `~/.aspect/config.json` (under `"settings"`); `repo`,
     /// those of the repository's `.aspect/config.json`; and `warnings`, what
     /// is wrong with an invalid one, whose ids are left out, each warning
-    /// returned once per process. `user` and `repo` name other files (`""`
-    /// for none).
+    /// returned once per process. For the run's own files the run prints
+    /// them itself, once, before the task's own output; a caller need not.
+    /// `user` and `repo` name other files (`""` for none), whose warnings
+    /// are the caller's alone.
     fn config_silence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = named, default = NoneOr::None)] user: NoneOr<String>,
         #[starlark(require = named, default = NoneOr::None)] repo: NoneOr<String>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<Value<'v>> {
+        let run = user.is_none() && repo.is_none();
         let user = chosen(user, || crate::config_json::user_path().ok());
         let repo = chosen(repo, crate::config_json::repo_path);
         let found = crate::user_config::config_silence(user.as_deref(), repo.as_deref());
         Ok(heap.alloc(AllocStruct([
             ("user", heap.alloc(AllocList(found.user))),
             ("repo", heap.alloc(AllocList(found.repo))),
-            ("warnings", heap.alloc(AllocList(unseen(found.warnings)))),
+            (
+                "warnings",
+                heap.alloc(AllocList(unseen(found.warnings, run))),
+            ),
         ])))
     }
 
-    /// Add `id` (one id, or a list) to `tips.silence` of the user's
-    /// `~/.aspect/config.json` (or the file at `path`) in one write, creating
-    /// it when missing, under a lock and atomically, every other key kept.
+    /// Add `id` (one id, or a list) to the `tips.silence` setting of the
+    /// user's `~/.aspect/config.json` (or the file at `path`) in one write,
+    /// under `"settings"`, creating the file when missing, under a lock and
+    /// atomically, every other key kept.
     /// `None` when done, already silenced included; else why not, as a
-    /// string, and nothing written (one bad id writes none).
+    /// string, and nothing written (one bad id writes none). The reason may
+    /// refer back to a warning the run already printed; pass `path` to get
+    /// it in full.
     fn silence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] id: Either<String, UnpackListOrTuple<String>>,
@@ -114,10 +136,11 @@ fn tips_methods(registry: &mut MethodsBuilder) {
         Ok(set(id, path, true, heap))
     }
 
-    /// Remove `id` (one id, or a list) from `tips.silence` of the user's
+    /// Remove `id` (one id, or a list) from the `tips.silence` setting of the user's
     /// `~/.aspect/config.json` (or the file at `path`), as `silence` writes
     /// it. `None` when done, already absent included; else why not, as a
-    /// string, and nothing written.
+    /// string, and nothing written. The reason may refer back to a warning
+    /// the run already printed; pass `path` to get it in full.
     fn unsilence<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] id: Either<String, UnpackListOrTuple<String>>,

@@ -22,3 +22,11 @@ ERROR: package contains errors: le: syntax error at 'newline': expected ,
 ○ //q:on_le  blocked by //le:x
 ! le/BUILD.bazel:2:1: syntax error at 'newline': expected ,
 ! package contains errors: le: syntax error at 'newline': expected ,
+--- Report
+target_failures: {"cause":"analysis","label":"//le/sub:nothere","patterns":[],"location":"q/BUILD.bazel:2:8","message":"no such target '//le/sub:nothere': target 'nothere' not declared in package 'le/sub' defined by le/sub/BUILD.bazel","root_causes":[],"failure_code":""}
+target_failures: {"cause":"analysis","label":"//le:x","patterns":[],"location":"q/BUILD.bazel:1:8","message":"no such target '//le:x': target 'x' not declared in package 'le' defined by le/BUILD.bazel","root_causes":[],"failure_code":""}
+blocked_targets: {"label":"//q:on_sub","blocked_by":["//le/sub:nothere"]}
+blocked_targets: {"label":"//q:on_le","blocked_by":["//le:x"]}
+other_errors: "le/BUILD.bazel:2:1: syntax error at 'newline': expected ,"
+other_errors: "package contains errors: le: syntax error at 'newline': expected ,"
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"TARGET_PATTERN_PARSE_FAILURE","message":"command succeeded, but there were errors parsing the target pattern","last_lines":[]}

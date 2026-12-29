@@ -11,9 +11,7 @@ below the summary line is delivery-specific:
 
 load(
     "./bazel_results.axl",
-    "FIX_COMMANDS_BLOCK",
-    "REPRO_COMMANDS_BLOCK",
-    "SHARED_DETAILS_BODY_TEMPLATE",
+    "PRESET_TEMPLATES_KEY",
     "active_phase_data",
     "build_details_data",
     "build_summary_data",
@@ -22,14 +20,19 @@ load(
     "html_escape",
     "render_details_or_fallback",
     "render_summary_or_fallback",
+    "renderer_templates",
     _SUMMARY_TEMPLATE = "SUMMARY_TEMPLATE",
     bazel_init_data = "init_data",
 )
 load("./result_text.axl", "cancelled_in", "emoji_for_status")
+load("./template_preset_full.axl", "FULL_TEMPLATES")
 load("./text.axl", "truncate_for_title")
 
-# Re-exported so a config can patch the shared summary template from any kind.
+# `full`'s summary and delivery details under the names configs load them by
+# from here, to `.replace()` a fragment; the strings live in
+# `template_preset_full.axl`.
 SUMMARY_TEMPLATE = _SUMMARY_TEMPLATE
+DETAILS_TEMPLATE = FULL_TEMPLATES["delivery_results"]["details"]
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -314,30 +317,6 @@ def _plural(count, singular, plural = None):
         return str(count) + " " + singular
     return str(count) + " " + plural
 
-# ─── Templates ────────────────────────────────────────────────────────────────
-
-DETAILS_TEMPLATE = """{% if total == 0 %}### 🚀 No deliveries
-
-_No targets selected for delivery._{% else %}### 🚀 Delivery results
-
-**Summary**
-{% for s in summary_rows %}
-- {{ s.icon }} **{{ s.count }}** {{ s.label }}{% if s.note %} ({{ s.note }}){% endif %}{% endfor %}
-
-{% for group in groups %}
-<details{% if group.open %} open{% endif %}>
-<summary>{{ group.icon }} {{ group.count }} {{ group.heading }}</summary>
-
-<pre>
-{{ group.table }}
-</pre>
-{% if group.overflow %}
-_… {{ group.overflow }} more {{ group.label_singular }} not shown._
-{% endif %}
-</details>
-{% endfor %}{% endif %}
-""" + FIX_COMMANDS_BLOCK + REPRO_COMMANDS_BLOCK + SHARED_DETAILS_BODY_TEMPLATE
-
 # ─── Details body ─────────────────────────────────────────────────────────────
 
 def _pad_right(s, width):
@@ -542,7 +521,7 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     can dispatch by task_update.kind interchangeably. snippet_options/max_snippets
     are accepted for parity and ignored (delivery has no log snippets).
     """
-    t = templates or {}
+    t = renderer_templates(templates, "delivery_results")
     run_date = format_run_date(ctx, data.get("start_time_ms", 0))
     summary_data = build_summary_data(
         ctx,
@@ -571,10 +550,9 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     details_data = dict(shared_data)
     details_data.update(_build_details_data(data, render_ctx, status))
 
-    summary_tmpl = t.get("summary") or SUMMARY_TEMPLATE
-    details_tmpl = t.get("details") or DETAILS_TEMPLATE
+    details_tmpl = t["details"]
 
-    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, summary_tmpl, summary_data, surface = "delivery")
+    (summary_text, _summary_ok) = render_summary_or_fallback(ctx, t["summary"], summary_data, surface = "delivery", preset_template = t[PRESET_TEMPLATES_KEY]["summary"])
 
     # Re-render via the fallback helper: the trim cascade mutates details_data,
     # so a template that only errors on a trimmed shape must still degrade
@@ -620,12 +598,13 @@ def render_check_output(ctx, data, status, render_ctx, links, templates = None, 
     return {
         "title": compose_title(
             ctx,
-            t.get("title"),
+            t["title"],
             status,
             delivery_summary_title_state(data, status),
             target_pattern = target_pattern,
             task_kind = task_kind,
             cancelled = cancelled_in(render_ctx),
+            preset_template = t[PRESET_TEMPLATES_KEY]["title"],
         ),
         "summary": summary_text,
         "text": details_text,

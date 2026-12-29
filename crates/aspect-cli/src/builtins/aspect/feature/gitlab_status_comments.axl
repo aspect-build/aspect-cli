@@ -40,12 +40,15 @@ Reuses every render helper from `GithubStatusComments` (loaded via
 public re-exports). The body template, status badges, and state
 serialization are VCS-agnostic — only the create/update/list/delete API
 surface differs. See `feature/github_status_comments.axl` for the
-template's variable contract.
+template's variable contract. The body is the selected `template_preset`'s
+unless `templates` sets one; `STATUS_TEMPLATE_PRESETS`, loaded from here,
+holds each preset's, `["full"]["body"]` among them.
 
 ## Out of scope vs GH counterpart
 
-* No inline failure-snippet / repro / fix sections — GitLab renders the
-  entries table only.
+* No inline failure snippets: `build_snippets` and `test_snippets` stay
+  empty, so the note has the entries table, tips, and the fix and repro
+  sections.
 * No per-task check-run deep link — the GitlabCommitStatuses feature
   doesn't publish a per-task page URL (commit_status `target_url` points
   at the CI job, not a per-status page). The `check_run_url` field on
@@ -54,7 +57,6 @@ template's variable contract.
 
 load(
     "@aspect//feature/github_status_comments.axl",
-    "DEFAULT_BODY_TEMPLATE",
     "absorb_duplicate_states",
     "bucket_entries",
     "contribute_rejected",
@@ -79,12 +81,12 @@ load(
 load("@std//time.axl", "monotonic", "sleep")
 load("../private/lib/bazel_results.axl", "format_run_date", "now_ms")
 load("../private/lib/ci.axl", "detect_ci_host")
-load("../private/lib/environment.axl", "feature_logger")
+load("../private/lib/environment.axl", "ci_var_marks_ci", "feature_logger")
 load("../private/lib/github.axl", "github")
 load("../private/lib/gitlab.axl", "gitlab")
 load("../private/lib/gitlab_detect.axl", "detect_gitlab_mr")
 load("../private/lib/gitlab_token_cache.axl", "gitlab_token_cache")
-load("../private/lib/lifecycle.axl", "Phases")
+load("../private/lib/lifecycle.axl", "Phases", "on_first_update")
 load(
     "../private/lib/rate_limit.axl",
     "BUCKET_APP",
@@ -93,7 +95,7 @@ load(
     "epoch_now_s",
     "should_emit_phase_change",
 )
-load("../private/lib/template_presets.axl", "template_presets")
+load("../private/lib/template_presets.axl", "template_presets", _STATUS_TEMPLATE_PRESETS = "STATUS_TEMPLATE_PRESETS")
 
 _LOG = feature_logger("GitLab status comments")
 
@@ -144,20 +146,25 @@ def _own_entry(ctx, _state, run_id, run_attempt, job_name):
 
 def _gitlab_status_comments(ctx: FeatureContext):
     lifecycle = ctx.traits[Phases]
-    body_template = template_presets.comment_body("GitlabStatusComments", ctx.args, DEFAULT_BODY_TEMPLATE)
+    body_template = template_presets.comment_body("GitlabStatusComments", ctx.args)
     status_badges = status_badges_for("GitlabStatusComments", ctx.args.status_badges)
 
     mode = ctx.args.mode
-    is_ci = bool(ctx.std.env.var("CI"))
+    is_ci = ci_var_marks_ci(ctx.std.env)
     if mode == "ci-only" and not is_ci:
         return
     if mode == "local-only" and is_ci:
         return
 
+    lifecycle.task_update.append(on_first_update(lambda: _start_for_task(ctx, body_template, status_badges)))
+
+def _start_for_task(ctx: FeatureContext, body_template, status_badges):
+    """This task's MR-note handler, or None when the run has no MR to post
+    to. Runs at the task's first phase update (`on_first_update`)."""
     mr, reason = detect_gitlab_mr(ctx.std)
     if mr == None:
         _LOG.debug(ctx.std, "No GitLab MR context - skipping. (%s)" % reason)
-        return
+        return None
 
     project_path = mr["project_path"]
     project_id = mr.get("project_id")
@@ -225,7 +232,7 @@ def _gitlab_status_comments(ctx: FeatureContext):
             _extra = auth_extra,
         )
         if not token:
-            _LOG.warn(ctx.std, "Authentication failed for %s — %s" % (
+            _LOG.warn(ctx.std, "Authentication failed for %s: %s" % (
                 project_path,
                 auth_reason.get("reason", "unknown"),
             ))
@@ -654,11 +661,15 @@ def _gitlab_status_comments(ctx: FeatureContext):
 
         _publish(ctx, final = final)
 
-    lifecycle.task_update.append(_task_update)
+    return _task_update
 
 # ─── Public test hooks ────────────────────────────────────────────────────────
 
 MARKER_FMT = _MARKER_FMT
+
+# Every built-in status template preset, preset name to templates; see the
+# module docstring.
+STATUS_TEMPLATE_PRESETS = _STATUS_TEMPLATE_PRESETS
 
 GitlabStatusComments = feature(
     summary = "Post live task status as a GitLab MR comment.",
@@ -691,7 +702,8 @@ GitlabStatusComments = feature(
                           "(`aspect feature github-status-comments` lists them), except that `build_snippets`, " +
                           "`test_snippets`, the `*_overflow_note` lines, `last_updated_at` and " +
                           "`api_usage` are always empty here. " +
-                          "Empty dict → the selected `template_preset`.",
+                          "Empty dict → the selected `template_preset`'s body. Each preset's is " +
+                          "`STATUS_TEMPLATE_PRESETS[<preset>][\"body\"]`, loaded next to this feature.",
         ),
         "status_badges": args.custom(
             dict,

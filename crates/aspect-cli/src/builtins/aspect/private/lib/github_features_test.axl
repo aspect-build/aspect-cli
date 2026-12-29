@@ -235,9 +235,15 @@ def config(ctx):
         ctx.std.env.set_var("CIRCLE_PULL_REQUEST", "https://ghes.example.mil/fixture/repo/pull/1")
 """)
     ctx.std.fs.write(root + "/.aspect/probe.axl", """
-load("@aspect//traits.axl", "LintTrait")
+load("@aspect//traits.axl", "LintStartInfo", "LintTrait", "Phases", "TaskUpdate")
 
 def _impl(ctx):
+    # Both surfaces speak only once a task reports: the status comment at the
+    # first phase update, lint comments at lint start.
+    for handler in ctx.traits[Phases].task_update:
+        handler(ctx, TaskUpdate(kind = "lint_results", status = "running"))
+    for hook in ctx.traits[LintTrait].lint_start:
+        hook(ctx, LintStartInfo(changed_files = [], scoped = False))
     return 0
 
 probe = task(kind = "probe", summary = "Check GitHub feature startup.", implementation = _impl)

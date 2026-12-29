@@ -117,7 +117,7 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "timed out"))
 }
 
-/// How often a blocking network wait checks the root cancellation token.
+/// How often a blocking network wait checks whether the body is forced.
 pub(super) const NET_SLICE: Duration = Duration::from_millis(100);
 
 /// The `io::Error` a cancelled wait carries: the task's exit, which
@@ -127,7 +127,7 @@ pub(super) fn cancelled(signals: &Signals) -> io::Error {
 }
 
 /// Turn a failed network call into the error AXL sees: the task's exit when
-/// the call was a safe point that saw the root cancelled, else a
+/// the call was a safe point that saw the body forced, else a
 /// `std.io.Error` with the right `kind`.
 pub(super) fn io_error(e: io::Error) -> anyhow::Error {
     if let Some(exit) = e
@@ -142,8 +142,8 @@ pub(super) fn io_error(e: io::Error) -> anyhow::Error {
 /// Run `f`, giving up with `timed_out` at `deadline`. For the blocking calls
 /// Rust offers no timeout for (name resolution, a Unix connect): `f` runs on
 /// its own thread, which a timeout, or a cancelled run, abandons to finish on
-/// its own. A safe point: once the root token is cancelled the task's exit
-/// comes back.
+/// its own. A safe point: once the body is forced the task's exit comes
+/// back.
 fn within<T: Send + 'static>(
     signals: &Signals,
     deadline: Option<Instant>,

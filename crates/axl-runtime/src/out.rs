@@ -766,6 +766,65 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
         .map(|log| (log.ansi.path.clone(), log.secrets.clone()))
 }
 
+/// One stream's bytes on their way to a file of their own
+/// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the
+/// output files are ([`redact_shown`]). With no secrets they pass through
+/// as they come; with some, a line is held until it ends (past
+/// [`MAX_PENDING`], all but what could begin a secret), so one split across
+/// reads is found whole. A line is searched as text, its escapes skipped;
+/// one with a byte that is not UTF-8 is searched with each such byte as
+/// U+FFFD, and written so only if a secret is found in it.
+pub struct LogRedactor {
+    stream: Stream,
+    secrets: Vec<String>,
+}
+
+impl Default for LogRedactor {
+    fn default() -> LogRedactor {
+        LogRedactor::with(secrets())
+    }
+}
+
+impl LogRedactor {
+    fn with(secrets: Vec<String>) -> LogRedactor {
+        LogRedactor {
+            stream: Stream::default(),
+            secrets,
+        }
+    }
+
+    /// What of `bytes`, after what is held, can be written now.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.secrets.is_empty() {
+            return bytes.to_vec();
+        }
+        self.stream.pending.extend_from_slice(bytes);
+        self.take(false)
+    }
+
+    /// What is held, at the stream's end.
+    pub fn finish(&mut self) -> Vec<u8> {
+        self.take(true)
+    }
+
+    fn take(&mut self, all: bool) -> Vec<u8> {
+        let Some(bytes) = self.stream.take(&self.secrets, all) else {
+            return Vec::new();
+        };
+        // A line at a time, so a byte that is not UTF-8 changes no other
+        // line.
+        let mut out = Vec::with_capacity(bytes.len());
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let text = String::from_utf8_lossy(line);
+            match redact_shown(&text, &self.secrets) {
+                std::borrow::Cow::Owned(redacted) => out.extend_from_slice(redacted.as_bytes()),
+                std::borrow::Cow::Borrowed(_) => out.extend_from_slice(line),
+            }
+        }
+        out
+    }
+}
+
 /// `text` without its escape sequences, as a pipe shows it.
 pub fn strip_escapes(text: &str) -> String {
     String::from_utf8_lossy(&bazel::console::ansi::strip(text.as_bytes())).into_owned()
@@ -1657,12 +1716,44 @@ pub(crate) fn terminal_links() -> bool {
 
 /// What a link to a file opens, as the Console feature's `file_hyperlink_format`
 /// says once a task resolves it ([`set_link_format`]); until then
-/// `ASPECT_FILE_HYPERLINK_FORMAT`, else the `config.json` files' `editor`
+/// `ASPECT_FILE_HYPERLINK_FORMAT`, else the `config.json` files' `console.editor`
 /// ([`config_link_format`]); and for `auto`, the editor
 /// `LinkFormat::auto` finds (its terminal's, `$VISUAL`/`$EDITOR`'s, one
 /// installed, on `PATH` or as a macOS app), else none.
 static LINK_FORMAT: std::sync::RwLock<Option<bazel::console::links::LinkFormat>> =
     std::sync::RwLock::new(None);
+
+/// The `file_hyperlink_format` and `write_link_urls` the Console feature's
+/// args give this process's task, as written: `format_flag` and `urls_flag`
+/// typed on the command line, and `format_config_axl` and `urls_config_axl`
+/// assigned by a `config.axl` whether or not the flag beat it. Recorded as
+/// the task's Console is resolved (`crate::engine::console`), for `aspect
+/// settings show` (`crate::settings`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LinkArgs {
+    pub format_flag: Option<String>,
+    pub format_config_axl: Option<String>,
+    pub urls_flag: Option<String>,
+    pub urls_config_axl: Option<String>,
+}
+
+static LINK_ARGS: std::sync::Mutex<LinkArgs> = std::sync::Mutex::new(LinkArgs {
+    format_flag: None,
+    format_config_axl: None,
+    urls_flag: None,
+    urls_config_axl: None,
+});
+
+/// Record the Console's link args ([`LinkArgs`]).
+pub(crate) fn set_link_args(args: LinkArgs) {
+    *LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
+}
+
+/// The Console's `file_hyperlink_format` and `write_link_urls` args, as
+/// last recorded ([`LinkArgs`]).
+pub(crate) fn link_args() -> LinkArgs {
+    LINK_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Make links to files in `format` from now on, for Bazel's console and the
 /// CLI's own lines; `None` for `auto`.
@@ -1676,7 +1767,7 @@ pub(crate) fn set_link_format(format: Option<bazel::console::links::LinkFormat>)
 
 /// What a link to a file opens now; see [`LINK_FORMAT`]. Before a task
 /// resolves the Console, [`unconfigured_link_format`] of the `config.json`
-/// files' `editor`.
+/// files' `console.editor`.
 pub(crate) fn link_format() -> bazel::console::links::LinkFormat {
     LINK_FORMAT
         .read()
@@ -1687,16 +1778,17 @@ pub(crate) fn link_format() -> bazel::console::links::LinkFormat {
 }
 
 /// Make links to files in [`unconfigured_link_format`] of `config` from now
-/// on: for a task whose run has no Console feature to resolve them.
-pub(crate) fn set_unconfigured_link_format(
-    config: Option<Option<bazel::console::links::LinkFormat>>,
-) {
+/// on, and write their URLs out as the environment and `config.json` say
+/// ([`unconfigured_write_link_urls`]): for a task whose run has no Console
+/// feature to resolve them.
+pub(crate) fn set_unconfigured_links(config: Option<Option<bazel::console::links::LinkFormat>>) {
     set_link_format(unconfigured_link_format(config));
+    set_write_link_urls(None);
 }
 
 /// What a link to a file opens with no Console arg to say:
 /// `ASPECT_FILE_HYPERLINK_FORMAT` when it is a format or `auto`, else
-/// `config` (the `config.json` files' `editor`, [`config_link_format`]);
+/// `config` (the `config.json` files' `console.editor`, [`config_link_format`]);
 /// `None` for `auto`.
 pub(crate) fn unconfigured_link_format(
     config: Option<Option<bazel::console::links::LinkFormat>>,
@@ -1707,7 +1799,7 @@ pub(crate) fn unconfigured_link_format(
     }
 }
 
-/// The `editor` of the `config.json` files ([`layered_editor`] of the
+/// The `console.editor` of the `config.json` files ([`layered_editor`] of the
 /// user's `~/.aspect/config.json` and the repository's
 /// `.aspect/config.json`), read once for the process. Each invalid one is a
 /// warning, once. Unit tests read none, so they never depend on the real
@@ -1720,16 +1812,16 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
             }
             let user = crate::config_json::user_path().ok();
             let repo = crate::config_json::repo_path();
-            layered_editor(user.as_deref(), repo.as_deref(), |w| {
-                if crate::config_json::first_time(w) {
-                    crate::diag::warn(w)
-                }
-            })
+            layered_editor(
+                user.as_deref(),
+                repo.as_deref(),
+                crate::config_json::queue_warning,
+            )
         });
     CONFIG.clone()
 }
 
-/// The `editor` of the `config.json` at `user`, else of the one at `repo`, a
+/// The `console.editor` of the `config.json` at `user`, else of the one at `repo`, a
 /// team's default: `None` when neither sets one, else a format or `None` for
 /// `auto`. The repository's takes an editor's name, `auto` or `none` only,
 /// never a URL template, so a cloned repository's data cannot make a click
@@ -1738,46 +1830,117 @@ pub(crate) fn config_link_format() -> Option<Option<bazel::console::links::LinkF
 pub(crate) fn layered_editor(
     user: Option<&std::path::Path>,
     repo: Option<&std::path::Path>,
-    mut warn: impl FnMut(&str),
+    mut warn: impl FnMut(crate::config_json::Warning),
 ) -> Option<Option<bazel::console::links::LinkFormat>> {
     [(user, false), (repo, true)]
         .into_iter()
         .filter_map(|(path, named_only)| Some((path?, named_only)))
         .find_map(|(path, named_only)| {
             editor_link_format(path, named_only).unwrap_or_else(|warning| {
-                warn(&warning);
+                warn(warning);
                 None
             })
         })
 }
 
-/// The `editor` in the `config.json` at `path`: `None` when the file or the
-/// key is missing, else a format or `None` for `auto`, or a warning naming the
-/// file when the file is unreadable or not a JSON object (worded as every
-/// reader of the file words it, see `crate::config_json::object`) or the
-/// value is not a format (`file` and every `file://` one are not), or, with
-/// `named_only`, is a URL template.
+/// The `console.editor` setting in the `config.json` at `path`: `None` when
+/// the file or the key is missing, else a format or `None` for `auto`, or a
+/// warning naming the file when the file is unreadable or not a JSON object
+/// (worded as every reader of the file words it, see
+/// `crate::config_json::snapshot`) or the value is not one [`parse_link_format`]
+/// takes.
 pub(crate) fn editor_link_format(
     path: &std::path::Path,
     named_only: bool,
-) -> Result<Option<Option<bazel::console::links::LinkFormat>>, String> {
-    let ignored = |e: String| format!("{e}; ignoring it");
-    let Some(value) = crate::config_json::editor(path).map_err(ignored)? else {
+) -> Result<Option<Option<bazel::console::links::LinkFormat>>, crate::config_json::Warning> {
+    let warning = |breaks_at: Option<crate::config_json::ShapeBreak>, e: String| {
+        crate::config_json::Warning {
+            path: path.to_path_buf(),
+            breaks_at,
+            text: format!("{e}; ignoring it"),
+        }
+    };
+    let value = crate::config_json::editor(path).map_err(|e| {
+        warning(
+            Some(crate::config_json::file_shape_break(path, "console.editor")),
+            e,
+        )
+    })?;
+    let Some(value) = value else {
         return Ok(None);
     };
+    parse_link_format(&value, named_only)
+        .map(Some)
+        .map_err(|e| {
+            // The hint last, after what is done about it.
+            let near = crate::suggest::closest(&value, link_format_names())
+                .map(|n| format!(". Did you mean {n:?}?"))
+                .unwrap_or_default();
+            crate::config_json::Warning {
+                path: path.to_path_buf(),
+                breaks_at: None,
+                text: format!(
+                    "{} {}: {e}; ignoring it{near}",
+                    crate::config_json::tilde(path),
+                    crate::config_json::spelled("console.editor")
+                ),
+            }
+        })
+}
+
+/// The names a link format takes, for a "did you mean": `auto`, `none` and
+/// the editors'.
+pub(crate) fn link_format_names() -> impl Iterator<Item = &'static str> {
+    ["auto", "none"].into_iter().chain(
+        bazel::console::links::LinkFormat::ALIASES
+            .iter()
+            .map(|(name, _, _)| *name),
+    )
+}
+
+/// A `console.editor` value, or `ASPECT_FILE_HYPERLINK_FORMAT`'s or the
+/// Console's `file_hyperlink_format` (one wording for a bad one wherever it
+/// is given): `auto` (`None`), else a format (`file` and every `file://`
+/// one are not). With `named_only`, for a repository's
+/// `config.json`, an editor's name, `auto` or `none` only, never a URL
+/// template, so a cloned repository's data cannot make a click open any
+/// scheme it likes.
+pub(crate) fn parse_link_format(
+    value: &str,
+    named_only: bool,
+) -> Result<Option<bazel::console::links::LinkFormat>, String> {
+    use bazel::console::links::LinkFormat;
     if value == "auto" {
-        return Ok(Some(None));
+        return Ok(None);
     }
-    let format = bazel::console::links::LinkFormat::parse(&value)
-        .map_err(|e| ignored(format!("{} \"editor\": {e}", path.display())))?;
-    if named_only && !repository_may_choose(&value, &format) {
-        return Err(ignored(format!(
-            "{} \"editor\": a repository's config.json takes auto, none or an editor's name, \
-             not {value:?}; a URL template belongs in your own ~/.aspect/config.json",
-            path.display()
-        )));
+    let editors = LinkFormat::ALIASES
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let named = format!("auto, none or an editor's name ({editors})");
+    let file = value == "file" || value == "kitty" || value.trim_start().starts_with("file:");
+    let format = LinkFormat::parse(value).map_err(|_| {
+        if file {
+            format!(
+                "{value:?} is not {named}: a file:// link has the system open the file, which \
+                 may run it"
+            )
+        } else if named_only {
+            format!("{value:?} is not {named}")
+        } else {
+            format!(
+                "{value:?} is not auto, none, an editor's name ({editors}) or a URL template \
+                 naming {{path}}"
+            )
+        }
+    })?;
+    if named_only && !repository_may_choose(value, &format) {
+        return Err(format!(
+            "{value:?} is not {named}; a URL template belongs in your own ~/.aspect/config.json"
+        ));
     }
-    Ok(Some(Some(format)))
+    Ok(Some(format))
 }
 
 /// Whether a repository's `config.json` may choose `value` (parsed as
@@ -1794,12 +1957,151 @@ fn repository_may_choose(value: &str, format: &bazel::console::links::LinkFormat
 }
 
 /// Whether links' URLs are written beside them too: Terminal.app, which
-/// shows no OSC 8 link but opens a URL written out by Cmd+double-click;
-/// never in the TUI's bridged child, whose links the TUI marks and opens
-/// itself.
+/// shows no OSC 8 link but opens a URL written out by Cmd+double-click,
+/// unless `console.write_link_urls` is `never` ([`write_link_urls`]); never in the
+/// TUI's bridged child, whose links the TUI marks and opens itself.
 pub(crate) fn links_as_text() -> bool {
     std::env::var_os("TERM_PROGRAM").is_some_and(|t| t == "Apple_Terminal")
         && crate::engine::bridge::accepted().is_none()
+        && write_link_urls() == WriteLinkUrls::Auto
+}
+
+/// The `console.write_link_urls` setting: whether a link's URL is written beside it
+/// where the terminal shows no link (Terminal.app). `Auto` writes it there,
+/// `Never` nowhere; a link itself, and what it opens, are left as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteLinkUrls {
+    Auto,
+    Never,
+}
+
+impl WriteLinkUrls {
+    /// Every value, as typed.
+    pub(crate) const VALUES: [&'static str; 2] = ["auto", "never"];
+
+    /// `value` as typed, else why not, naming the valid values.
+    pub(crate) fn parse(value: &str) -> Result<WriteLinkUrls, String> {
+        match value {
+            "auto" => Ok(WriteLinkUrls::Auto),
+            "never" => Ok(WriteLinkUrls::Never),
+            other => Err(format!("{other:?} is neither auto nor never")),
+        }
+    }
+}
+
+/// `write_link_urls` as the Console feature resolves it for this process's
+/// task ([`set_write_link_urls`]); `None` until then, or for a task with no
+/// Console, when [`unconfigured_write_link_urls`] of the environment and
+/// the `config.json` files decides.
+static WRITE_LINK_URLS: std::sync::RwLock<Option<WriteLinkUrls>> = std::sync::RwLock::new(None);
+
+/// Write links' URLs out as `value` says from now on, for Bazel's console,
+/// the CLI's own lines and a screen's dump; `None` for what the environment
+/// and `config.json` say ([`unconfigured_write_link_urls`]).
+pub(crate) fn set_write_link_urls(value: Option<WriteLinkUrls>) {
+    if let Ok(mut slot) = WRITE_LINK_URLS.write() {
+        *slot = value;
+    }
+}
+
+/// Whether links' URLs are written out now; see [`WRITE_LINK_URLS`].
+pub(crate) fn write_link_urls() -> WriteLinkUrls {
+    WRITE_LINK_URLS
+        .read()
+        .ok()
+        .and_then(|v| *v)
+        .or_else(|| unconfigured_write_link_urls(env_write_link_urls(), config_write_link_urls()))
+        .unwrap_or(WriteLinkUrls::Auto)
+}
+
+/// `write_link_urls` with no Console arg to say: `env`
+/// (`ASPECT_WRITE_LINK_URLS`, [`env_write_link_urls`]) when it is valid,
+/// else `config` (the `config.json` files', [`config_write_link_urls`]);
+/// `None` when neither sets it.
+pub(crate) fn unconfigured_write_link_urls(
+    env: Option<Result<WriteLinkUrls, String>>,
+    config: Option<WriteLinkUrls>,
+) -> Option<WriteLinkUrls> {
+    match env {
+        Some(Ok(value)) => Some(value),
+        _ => config,
+    }
+}
+
+/// `ASPECT_WRITE_LINK_URLS`, when set and not empty: its value, or why it
+/// is none.
+pub(crate) fn env_write_link_urls() -> Option<Result<WriteLinkUrls, String>> {
+    let value = std::env::var("ASPECT_WRITE_LINK_URLS")
+        .ok()
+        .filter(|v| !v.is_empty())?;
+    Some(WriteLinkUrls::parse(&value).map_err(|e| format!("ASPECT_WRITE_LINK_URLS: {e}")))
+}
+
+/// The `console.write_link_urls` of the user's `~/.aspect/config.json`,
+/// else of the repository's `.aspect/config.json`, read once for the
+/// process; `None` when neither sets it. Each invalid one is a warning
+/// (`crate::config_json::queue_warning`) and reads as unset, so the next
+/// decides. Unit tests read none, so they never depend on the real `HOME`.
+pub(crate) fn config_write_link_urls() -> Option<WriteLinkUrls> {
+    static CONFIG: std::sync::LazyLock<Option<WriteLinkUrls>> = std::sync::LazyLock::new(|| {
+        if cfg!(test) {
+            return None;
+        }
+        let user = crate::config_json::user_path().ok();
+        let repo = crate::config_json::repo_path();
+        [user, repo].into_iter().flatten().find_map(|path| {
+            json_write_link_urls(&path).unwrap_or_else(|warning| {
+                crate::config_json::queue_warning(warning);
+                None
+            })
+        })
+    });
+    *CONFIG
+}
+
+/// The `console.write_link_urls` setting in the `config.json` at `path`:
+/// `None` when the file or the key is missing, else its value, or a warning
+/// naming the file when the file is unreadable or not a JSON object
+/// (worded as every reader of the file words it, see
+/// `crate::config_json::snapshot`), a step on the way is not an object, or
+/// the value is not one [`WriteLinkUrls::parse`] takes.
+fn json_write_link_urls(
+    path: &std::path::Path,
+) -> Result<Option<WriteLinkUrls>, crate::config_json::Warning> {
+    const KEY: &str = "console.write_link_urls";
+    let warning = |breaks_at: Option<crate::config_json::ShapeBreak>, e: String| {
+        crate::config_json::Warning {
+            path: path.to_path_buf(),
+            breaks_at,
+            text: format!("{e}; ignoring it"),
+        }
+    };
+    let shape = |e: String| warning(Some(crate::config_json::file_shape_break(path, KEY)), e);
+    let Some(object) = crate::config_json::snapshot(path).map_err(shape)? else {
+        return Ok(None);
+    };
+    let Some(value) = crate::config_json::setting(&object, KEY)
+        .map_err(|e| shape(format!("{} {e}", crate::config_json::tilde(path))))?
+    else {
+        return Ok(None);
+    };
+    let spelled = format!(
+        "{} {}",
+        crate::config_json::tilde(path),
+        crate::config_json::spelled(KEY)
+    );
+    let Some(text) = value.as_str() else {
+        return Err(shape(format!("{spelled} is {value}, not a string")));
+    };
+    WriteLinkUrls::parse(text).map(Some).map_err(|e| {
+        // The hint last, after what is done about it, as `console.editor`'s.
+        let near = crate::suggest::closest(text, WriteLinkUrls::VALUES)
+            .map(|n| format!(". Did you mean {n:?}?"))
+            .unwrap_or_default();
+        let mut warning = warning(None, format!("{spelled}: {e}"));
+        warning.text.push_str(&near);
+        warning
+    })
 }
 
 /// `auto`'s format for this process: its environment, and the editors
@@ -1819,15 +2121,16 @@ pub(crate) fn env_link_format() -> Option<Result<Option<bazel::console::links::L
     let value = std::env::var("ASPECT_FILE_HYPERLINK_FORMAT")
         .ok()
         .filter(|v| !v.is_empty())?;
-    Some(match value.as_str() {
-        "auto" => Ok(None),
-        value => bazel::console::links::LinkFormat::parse(value)
-            .map(Some)
-            .map_err(|e| format!("ASPECT_FILE_HYPERLINK_FORMAT: {e}")),
-    })
+    Some(parse_link_format(&value, false).map_err(|e| {
+        format!(
+            "ASPECT_FILE_HYPERLINK_FORMAT: {e}{}",
+            crate::suggest::did_you_mean(&value, link_format_names())
+        )
+    }))
 }
 
-/// Links what the CLI's own lines name, when [`terminal_links`] holds.
+/// Links what the CLI's own lines name, when [`terminal_links`] holds; each
+/// use sets its format and whether it writes URLs out ([`set_print_links`]).
 static PRINT_LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console::links::Linker>>> =
     std::sync::LazyLock::new(|| {
         if !terminal_links() {
@@ -1836,12 +2139,19 @@ static PRINT_LINKER: std::sync::LazyLock<Option<std::sync::Mutex<bazel::console:
         let base = std::env::current_dir().ok()?;
         Some(std::sync::Mutex::new(
             bazel::console::links::Linker::new(vec![base]).with_files(
-                bazel::console::links::FileLinks::none()
-                    .written(links_as_text())
-                    .counted(PRINT_WRITTEN.clone()),
+                bazel::console::links::FileLinks::none().counted(PRINT_WRITTEN.clone()),
             ),
         ))
     });
+
+/// `linker` (the [`PRINT_LINKER`]) linking as the run says now: in
+/// [`link_format`], styled as [`print_link_style`], with URLs written out
+/// where [`links_as_text`] holds.
+fn set_print_links(linker: &mut bazel::console::links::Linker) {
+    linker.set_format(link_format());
+    linker.set_style(print_link_style());
+    linker.set_written(links_as_text());
+}
 
 /// The URLs [`PRINT_LINKER`] has written out beside its links (the macOS
 /// Terminal's), for a count of what one pass of it wrote ([`links_written`]).
@@ -1867,8 +2177,7 @@ fn print_link_style() -> Option<bazel::console::links::LinkStyle> {
 pub(crate) fn linked(line: &str) -> String {
     match PRINT_LINKER.as_ref().and_then(|l| l.lock().ok()) {
         Some(mut linker) => {
-            linker.set_format(link_format());
-            linker.set_style(print_link_style());
+            set_print_links(&mut linker);
             String::from_utf8(linker.link_written(line.as_bytes()))
                 .unwrap_or_else(|_| line.to_string())
         }
@@ -1883,8 +2192,7 @@ impl starlark::PrintHandler for TolerantPrintHandler {
     fn println(&self, text: &str) -> starlark::Result<()> {
         let mut marked = match PRINT_LINKER.as_ref().and_then(|l| l.lock().ok()) {
             Some(mut linker) => {
-                linker.set_format(link_format());
-                linker.set_style(print_link_style());
+                set_print_links(&mut linker);
                 linker.link_written_marked(text.as_bytes())
             }
             None => text.as_bytes().to_vec(),
@@ -1953,6 +2261,72 @@ pub fn panicking_print_macros(sources: &include_dir::Dir<'_>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use bazel::console::links::LinkFormat;
+
+    /// One wording wherever a link format is given; a `config.json`'s
+    /// warning names the closest last, after what is done about it.
+    #[test]
+    fn a_link_format_names_the_closest() {
+        let err = super::parse_link_format("vscod", false).unwrap_err();
+        assert!(
+            err.starts_with("\"vscod\" is not auto, none, an editor's name (vscode")
+                && err.ends_with("naming {path}"),
+            "{err}"
+        );
+        assert_eq!(super::parse_link_format("auto", false), Ok(None));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "zedd"}}}"#).unwrap();
+        let warning = super::editor_link_format(&path, true).unwrap_err();
+        assert!(
+            warning
+                .text
+                .ends_with("; ignoring it. Did you mean \"zed\"?"),
+            "{}",
+            warning.text
+        );
+        assert_eq!(warning.breaks_at, None, "a value, not a shape");
+    }
+
+    /// A `config.json`'s invalid `console.write_link_urls` names the closest
+    /// value last, after what is done about it, as `console.editor`'s does.
+    #[test]
+    fn a_config_json_write_link_urls_names_the_closest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"write_link_urls": "nevr"}}}"#,
+        )
+        .unwrap();
+        let warning = super::json_write_link_urls(&path).unwrap_err();
+        assert!(
+            warning.text.ends_with(
+                "\"settings\".\"console\".\"write_link_urls\": \"nevr\" is neither auto nor \
+                 never; ignoring it. Did you mean \"never\"?"
+            ),
+            "{}",
+            warning.text
+        );
+        assert_eq!(warning.breaks_at, None, "a value, not a shape");
+    }
+
+    /// With no Console arg, `write_link_urls` is the environment's when it
+    /// is valid, else the `config.json` files'; an invalid environment value
+    /// falls through to them, and neither leaves it unset.
+    #[test]
+    fn unconfigured_write_link_urls_takes_the_env_then_config_json() {
+        use super::WriteLinkUrls::{Auto, Never};
+        use super::unconfigured_write_link_urls as unconfigured;
+        assert_eq!(unconfigured(Some(Ok(Never)), Some(Auto)), Some(Never));
+        assert_eq!(unconfigured(None, Some(Never)), Some(Never));
+        assert_eq!(
+            unconfigured(Some(Err("ASPECT_WRITE_LINK_URLS: bad".into())), Some(Never)),
+            Some(Never),
+            "an invalid env value falls through to config.json"
+        );
+        assert_eq!(unconfigured(Some(Err("bad".into())), None), None);
+        assert_eq!(unconfigured(None, None), None);
+    }
 
     /// `parts` written to a task's files one after the other: what
     /// `output.log` and a dump from the start have. Guards whole-line
@@ -2288,14 +2662,18 @@ mod tests {
             Ok(None),
             "missing key"
         );
-        std::fs::write(&path, r#"{"editor": "auto"}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "auto"}}}"#).unwrap();
         assert_eq!(super::editor_link_format(&path, false), Ok(Some(None)));
-        std::fs::write(&path, r#"{"editor": "zed"}"#).unwrap();
+        std::fs::write(&path, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
         assert_eq!(
             super::editor_link_format(&path, false),
             Ok(Some(Some(LinkFormat::parse("zed").unwrap())))
         );
-        std::fs::write(&path, r#"{"editor": "myeditor://{path}"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
+        )
+        .unwrap();
         assert_eq!(
             super::editor_link_format(&path, false),
             Ok(Some(Some(LinkFormat::Template("myeditor://{path}".into()))))
@@ -2307,9 +2685,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let file = path.display().to_string();
-        for content in [r#"{"editor": "nope"}"#, r#"{"editor": 1}"#, "{", "[]"] {
+        for content in [
+            r#"{"settings": {"console": {"editor": "nope"}}}"#,
+            r#"{"settings": {"console": {"editor": 1}}}"#,
+            "{",
+            "[]",
+        ] {
             std::fs::write(&path, content).unwrap();
-            let warning = super::editor_link_format(&path, false).unwrap_err();
+            let warning = super::editor_link_format(&path, false).unwrap_err().text;
             assert!(warning.contains(&file), "{content}: {warning}");
         }
     }
@@ -2323,20 +2706,19 @@ mod tests {
         let cursor = Some(Some(LinkFormat::parse("cursor").unwrap()));
         let layered = || {
             let mut warnings = Vec::new();
-            let format =
-                super::layered_editor(Some(&user), Some(&repo), |w| warnings.push(w.to_owned()));
+            let format = super::layered_editor(Some(&user), Some(&repo), |w| warnings.push(w.text));
             (format, warnings)
         };
         assert_eq!(layered(), (None, vec![]), "neither file");
-        std::fs::write(&repo, r#"{"editor": "zed"}"#).unwrap();
+        std::fs::write(&repo, r#"{"settings": {"console": {"editor": "zed"}}}"#).unwrap();
         assert_eq!(layered(), (zed.clone(), vec![]), "the repository's default");
-        std::fs::write(&user, r#"{"editor": "cursor"}"#).unwrap();
+        std::fs::write(&user, r#"{"settings": {"console": {"editor": "cursor"}}}"#).unwrap();
         assert_eq!(layered(), (cursor, vec![]), "the user's beats it");
-        std::fs::write(&user, r#"{"editor": "nope"}"#).unwrap();
+        std::fs::write(&user, r#"{"settings": {"console": {"editor": "nope"}}}"#).unwrap();
         let (format, warnings) = layered();
         assert_eq!(format, zed, "an invalid user's falls through");
         assert!(warnings[0].contains("user.json"), "{warnings:?}");
-        std::fs::write(&repo, r#"{"editor": "nope"}"#).unwrap();
+        std::fs::write(&repo, r#"{"settings": {"console": {"editor": "nope"}}}"#).unwrap();
         let (format, warnings) = layered();
         assert_eq!(format, None);
         assert!(warnings[1].contains("repo.json"), "{warnings:?}");
@@ -2348,11 +2730,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         for named in ["auto", "none", "zed", "cursor"] {
-            std::fs::write(&path, format!(r#"{{"editor": "{named}"}}"#)).unwrap();
+            std::fs::write(
+                &path,
+                format!(r#"{{"settings": {{"console": {{"editor": "{named}"}}}}}}"#),
+            )
+            .unwrap();
             assert!(super::editor_link_format(&path, true).is_ok(), "{named}");
         }
         for refused in ["file", "kitty", "file://{path}"] {
-            std::fs::write(&path, format!(r#"{{"editor": "{refused}"}}"#)).unwrap();
+            std::fs::write(
+                &path,
+                format!(r#"{{"settings": {{"console": {{"editor": "{refused}"}}}}}}"#),
+            )
+            .unwrap();
             for named_only in [true, false] {
                 assert!(
                     super::editor_link_format(&path, named_only).is_err(),
@@ -2360,9 +2750,16 @@ mod tests {
                 );
             }
         }
-        std::fs::write(&path, r#"{"editor": "myeditor://{path}"}"#).unwrap();
-        let warning = super::editor_link_format(&path, true).unwrap_err();
-        assert!(warning.contains("not \"myeditor://{path}\""), "{warning}");
+        std::fs::write(
+            &path,
+            r#"{"settings": {"console": {"editor": "myeditor://{path}"}}}"#,
+        )
+        .unwrap();
+        let warning = super::editor_link_format(&path, true).unwrap_err().text;
+        assert!(
+            warning.contains("\"myeditor://{path}\" is not auto, none or an editor's name"),
+            "{warning}"
+        );
         assert!(warning.contains(&path.display().to_string()), "{warning}");
         assert!(
             super::editor_link_format(&path, false).is_ok(),
@@ -2370,8 +2767,7 @@ mod tests {
         );
         let user = dir.path().join("user.json");
         let mut warnings = Vec::new();
-        let format =
-            super::layered_editor(Some(&user), Some(&path), |w| warnings.push(w.to_owned()));
+        let format = super::layered_editor(Some(&user), Some(&path), |w| warnings.push(w.text));
         assert_eq!(format, None, "the repository's template is refused");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
     }
@@ -2391,6 +2787,51 @@ mod tests {
 #[cfg(test)]
 mod output_log_tests {
     use super::{Copies, Early, MAX_PENDING, OUTPUT_ANSI, OUTPUT_LOG, OutputLog, redact_shown};
+
+    #[test]
+    fn a_log_redactor_finds_a_secret_split_across_pushes() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut out = r.push(b"first line\nkey s3cr3");
+        assert_eq!(out, b"first line\n", "the unended line is held");
+        out.extend(r.push(b"tvalue after\nnext"));
+        out.extend(r.push(b" \xff end"));
+        out.extend(r.finish());
+        assert_eq!(out, b"first line\nkey <REDACTED> after\nnext \xff end");
+        let mut r = crate::out::LogRedactor::with(vec![]);
+        assert_eq!(
+            r.push(b"no line end"),
+            b"no line end",
+            "no secrets: as it comes"
+        );
+        assert!(r.finish().is_empty());
+    }
+
+    #[test]
+    fn a_log_redactor_finds_a_secret_a_colour_change_or_a_bad_byte_is_near() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut out = r.push(b"a s3cr\x1b[31m3tvalue b\n\xff s3cr\x1b[1m3tvalue\n\xfe kept\n");
+        out.extend(r.finish());
+        let mut want = b"a <REDACTED>\x1b[31m b\n".to_vec();
+        want.extend_from_slice("\u{FFFD} <REDACTED>\x1b[1m\n".as_bytes());
+        want.extend_from_slice(b"\xfe kept\n");
+        assert_eq!(out, want, "a line with no secret keeps its bytes");
+    }
+
+    #[test]
+    fn a_log_redactor_holds_back_a_secret_cut_at_a_long_lines_limit() {
+        let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+        let mut long = vec![b'x'; MAX_PENDING];
+        long.extend_from_slice(b"s3cr3t");
+        let mut out = r.push(&long);
+        assert!(
+            !out.is_empty(),
+            "past the limit, an unended line is written"
+        );
+        out.extend(r.push(b"value\n"));
+        let mut want = vec![b'x'; MAX_PENDING];
+        want.extend_from_slice(b"<REDACTED>\n");
+        assert_eq!(out, want);
+    }
 
     /// Its own log, not the process's, which other tests replace.
     fn open_log(secrets: &[&str]) -> (tempfile::TempDir, OutputLog) {

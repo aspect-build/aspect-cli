@@ -1,6 +1,8 @@
-"""The failure summary (`failure_summary`, `── Failures (N) ──`) and its
-entries (`failure_entries`), from the records `failure_records.axl`
-collects and the console text `failure_ties.axl` ties to them."""
+"""The failure summary (`failure_summary`, `── Failures (N) ──`), its
+entries (`failure_entries`) and what `aspect-report.json` carries of them
+(`report_failures`), which the CI status surfaces list too
+(`bazel_results.axl`), from the records `failure_records.axl` collects and
+the console text `failure_ties.axl` ties to them."""
 
 load("@aspect//bazel/console.axl", "RECAP_MAX")
 load("@aspect//bazel/trait.axl", "exit_codes")
@@ -14,6 +16,7 @@ load("./term_text.axl", "term_text")
 _c = term_text.c
 _counts = term_text.counts
 _tenths = term_text.tenths
+_tinted_count = term_text.tinted_count
 _RESET = term_text.RESET
 _text_width = term_text.text_width
 _wrap_line = term_text.wrap_line
@@ -35,6 +38,11 @@ _console_ties = failure_ties.console_ties
 
 # What a flaky test's failed attempt says of it.
 FLAKY_NOTE = "flaky, passed on a later attempt"
+
+# What target patterns that failed are called: their entry's heading kind
+# and their `detail` in a record's failures (`build_failures`; the BES
+# summary's `PATTERN_DETAIL`).
+PATTERN_KIND = "target pattern"
 
 def _more_lines(n: int) -> str:
     """`… 3 more lines`: what an excerpt leaves out after its last row,
@@ -79,32 +87,44 @@ _TEST_LOG_PREAMBLE = ["exec ${PAGER", "Executing tests from", "-----"]
 # An excerpt's row standing for lines left out between two it shows.
 _GAP_ROW = "\x00gap"
 
+def _own_failed(state: dict) -> tuple:
+    """`(targets, patterns)`: the labels with an entry of their own that
+    is no test's, by label, apart by whether the entry is a target
+    pattern's (`target_counts`, `summary_of_build`)."""
+    targets = {}
+    patterns = {}
+    for e in failure_entries(state)["entries"]:
+        if e["group"] != "test" and e["label"]:
+            (patterns if e["pattern"] else targets)[e["label"]] = True
+    return targets, patterns
+
 def target_counts(state: dict) -> tuple:
     """`(built, failed, blocked)` targets, from the failure entries: the
-    labels with an entry of their own that is no test's are failed (a
-    target pattern's and a label that failed loading among them, so every
-    `✗` row of a target counts), each once however many entries it has;
-    one that failed for a failed dependency (`blocked_targets`) is
-    blocked."""
-    found = failure_entries(state)
-    failed = {}
-    for e in found["entries"]:
-        if e["group"] != "test" and e["label"]:
-            failed[e["label"]] = True
-    return (state["counts"]["built"], len(failed), len(_blocked_targets(state)))
+    labels with an entry of their own that is no test's and no target
+    pattern's are failed (a label that failed loading among them), each
+    once however many entries it has; one that failed for a failed
+    dependency (`blocked_targets`) is blocked. A target pattern that failed
+    is a failure (`── Failures (N) ──` lists it, `build_pair` counts it)
+    but no target."""
+    return (state["counts"]["built"], len(_own_failed(state)[0]), len(_blocked_targets(state)))
 
 def summary_of_build(state: dict) -> dict:
     """A build the TUI shows (`state`, live or folded), as its summary in
     a record counts it (`history_query.failure_pair`): its targets that
-    failed themselves and those blocked (`target_counts`), its failed
-    tests and those that failed to build, and its failures listed as a
-    record's are (`build_failures`). A build kept with no failure records
-    counts its failed targets as its own."""
+    failed themselves and those blocked (`target_counts`), its target
+    patterns that failed, its failed tests and those that failed to
+    build, and its failures listed as a record's are (`build_failures`).
+    A build kept with no failure records counts its failed targets as its
+    own."""
     c = state.get("counts") or {}
-    err, counted = catch(lambda: target_counts(state)) if state.get("fails") != None and c else (None, None)
-    own, blocked = (counted[1], counted[2]) if err == None and counted != None else (c.get("failed", 0), 0)
+    err, found = catch(lambda: _own_failed(state)) if state.get("fails") != None and c else (None, None)
+    if err == None and found != None:
+        own, patterns, blocked = len(found[0]), len(found[1]), len(_blocked_targets(state))
+    else:
+        own, patterns, blocked = c.get("failed", 0), 0, 0
     return {
         "targets_failed_own": own,
+        "target_pattern_failures": patterns,
         "targets_blocked": blocked,
         "tests_failed": c.get("tests_failed", 0),
         "tests_failed_to_build": len(c.get("tests_failed_to_build") or {}),
@@ -119,8 +139,9 @@ def build_failures(state: dict) -> list:
     where the test passed in the end; then the targets the tab has an
     entry of (`failure_entries`: a root cause that failed analysis or
     loading, a target with no action of its own, one no other failure is
-    about); then each target blocked by others' failures, with those root
-    causes (`blocked_by`, `failure_records.blocked_targets`)."""
+    about; target patterns that failed, their `detail` `PATTERN_KIND`);
+    then each target blocked by others' failures, with those root causes
+    (`blocked_by`, `failure_records.blocked_targets`)."""
     counts = state.get("counts") or {}
     flaky = counts.get("flaky") or {}
     out = []
@@ -136,11 +157,11 @@ def build_failures(state: dict) -> list:
         explained[label] = True
     err, found = catch(lambda: failure_entries(state)) if state.get("fails") != None and state.get("counts") != None else (None, None)
     if err == None and found != None:
-        targets = [e["label"] for e in found["entries"] if e["group"] == "target" and e["label"]]
+        targets = [(e["label"], e["pattern"]) for e in found["entries"] if e["group"] == "target" and e["label"]]
     else:
-        targets = list(counts.get("failures") or [])
+        targets = [(l, False) for l in counts.get("failures") or []]
     blocked = failure_records.blocked_targets(state) if state.get("root_causes") else {}
-    out += [{"kind": "target", "label": l, "detail": ""} for l in targets if l not in explained and l not in blocked]
+    out += [{"kind": "target", "label": l, "detail": PATTERN_KIND if pattern else ""} for l, pattern in targets if l not in explained and l not in blocked]
     out += [{"kind": "target", "label": l, "detail": "", "blocked_by": roots} for l, roots in blocked.items()]
     return out
 
@@ -181,26 +202,27 @@ def _cancelled(state: dict) -> bool:
     replay sets)."""
     return bool(state.get("cancelling") or state.get("cancelled"))
 
-def summary_counts(state: dict) -> str:
+def summary_counts(state: dict, color: bool = False) -> str:
     """The failure summary's counts: targets built, failed and blocked,
     tests passed, failed, flaky and skipped, after `interrupted · ` where
     the build was cut short or the task cancelled before it returned
-    (between its builds too)."""
+    (between its builds too). With `color`, each count is tinted as the
+    TUI's Targets and Tests rows tint it (`tinted_count`)."""
     c = state["counts"]
     built_n, targets_failed, targets_blocked = target_counts(state)
     inv = state.get("inv") or {}
     interrupted = _build_outcome(inv) == "interrupted" or _cancelled(state)
-    return _counts("%s%d built, %d failed%s · %d %s passed, %d failed%s%s", (
+    tint = lambda text, n, role: _tinted_count(_counts(text, n), n, role, color)
+    return "%s%s, %s%s · %s, %s%s%s" % (
         "interrupted · " if interrupted else "",
-        built_n,
-        targets_failed,
+        tint("%d built", built_n, "success"),
+        tint("%d failed", targets_failed, "error"),
         _counts(", %d blocked", targets_blocked) if targets_blocked else "",
-        c["tests_passed"],
-        "test" if c["tests_passed"] == 1 else "tests",
-        c["tests_failed"],
-        _counts(", %d flaky", c["tests_flaky"]) if c.get("tests_flaky") else "",
+        tint("%d " + ("test" if c["tests_passed"] == 1 else "tests") + " passed", c["tests_passed"], "success"),
+        tint("%d failed", c["tests_failed"], "error"),
+        (", " + tint("%d flaky", c["tests_flaky"], "warning")) if c.get("tests_flaky") else "",
         _counts(", %d skipped", c["tests_skipped"]) if c.get("tests_skipped") else "",
-    ))
+    )
 
 def quoted_rows(line: str, width: int) -> list:
     """`line` as the summary quotes it in `width` cells: its tabs spaces to
@@ -508,6 +530,40 @@ def failure_entries(state: dict) -> dict:
     state["entries_cache"] = (key, result)
     return result
 
+def _target_text(state: dict, label: str, rec: dict | None, ties: dict, summary: bool) -> tuple:
+    """`(lines, gaps, location)` of the failed target `label`, its record
+    (`kind` `target`) or None for one with none: Bazel's description of
+    it, then the lines its console tie quotes (`ties`, `console_ties`),
+    each once, paths under the workspace made relative, and the tie's
+    location. For the `summary` its `Traceback` is cut as the console's
+    recap cuts one (`_traceback_lines`), and a target Bazel names as its
+    own root cause with no description and no line of its own tied says
+    its package has an error."""
+    tied = ties["targets"].get(label) or {"location": "", "lines": []}
+    text = rec.get("description", "") if rec != None else ""
+    if summary and rec != None and not text and not tied["lines"] and (state.get("root_causes") or {}).get(label) == [label]:
+        text = "its package has an error"
+    lines = [l for l in text.split("\n") if l.strip()]
+    gaps = []
+    if summary and lines:
+        lines, gaps = _traceback_lines(state, lines)
+    lines += [l for l in tied["lines"] if l not in lines]
+    workspace = _workspace(state)
+    if workspace:
+        lines = [l.replace(workspace + "/", "") for l in lines]
+    return (lines, gaps, tied["location"])
+
+def _target_detail(state: dict, label: str, rec: dict | None) -> str:
+    """What failed the target entry `label` (its record `rec`, or None),
+    named as a target record's `detail` names it: the record's (`loading`,
+    `analysis`, `target` for one that failed with no action of its own),
+    else what its Aborted event's reason says (`aborted_detail`:
+    `analysis` for a target whose analysis failed with no description,
+    such as one with no matching toolchain), else "". The failure
+    summary's heading (`entry_text`) and the report's `cause` (`_cause`)
+    both read it."""
+    return rec["detail"] if rec != None else failure_records.aborted_detail(state, label)
+
 def entry_text(state: dict, e: dict) -> dict:
     """An entry's heading and excerpt (`kind`, `details`, `lines`, `gaps`,
     `log`, `extra`: `gaps` where lines are left out between two of
@@ -526,12 +582,18 @@ def entry_text(state: dict, e: dict) -> dict:
       for it`);
     - a test: `test_group`'s heading and its chosen attempt's `test.log`
       excerpt; each other failed shard or run a line;
-    - a target: `analysis` or `loading`, and Bazel's description of it (a
-      `Traceback` cut as the console's recap cuts one); a target Bazel
-      names as its own root cause with none says its package has an error;
+    - a target: `analysis` or `loading` (`target pattern` for target
+      patterns that failed, which a label alone may not tell apart:
+      `//nope:x` given for a missing package), and Bazel's description of
+      it (a `Traceback` cut as the console's recap cuts one); a target Bazel
+      names as its own root cause with none, and with no line of its own
+      tied, says its package has an error;
       one that failed with no action of its own, what its `failure_detail`
       says (`missing input file '//a:b'`);
-    - a failed target no event says more of: `_NO_REASON`;
+    - a failed target with no record: what its Aborted event's reason
+      says failed it (`_target_detail`: `analysis`), and the lines of its
+      own error Bazel's console ties to it (`While resolving toolchains
+      for target <label> (…): …`), else `_NO_REASON`;
     - Bazel's exit code: its raw log's last `ERROR:` lines, else, a crashed
       server's, its last lines but progress (`_last_words`); `Bazel was
       interrupted (exit 8)` for an interrupted build's.
@@ -554,7 +616,8 @@ def entry_text(state: dict, e: dict) -> dict:
         kind = ("Bazel was interrupted (exit %d)" if e.get("interrupted") else "Bazel exited %d") % e["exited"]
         out.update(kind = kind, lines = _last_words(state), log = state.get("log_path", ""))
     elif rec == None:
-        out["lines"] = [_NO_REASON]
+        lines, _, location = _target_text(state, e["label"], None, ties, summary = True)
+        out.update(kind = _target_detail(state, e["label"], None), details = [location] if location else [], lines = lines or [_NO_REASON])
     elif rec["kind"] == "action":
         details, lines, gaps, log = own_excerpt(state, rec, state.get("excerpt"))
         tied = ties["actions"].get(e["index"]) or {"location": "", "status": "", "lines": []}
@@ -585,16 +648,10 @@ def entry_text(state: dict, e: dict) -> dict:
                 other_path = _log_path(state, other) if state.get("read") != None else ""
                 out["extra"].append(what + " also failed" + (" · log " + other_path if other_path else ""))
     else:
-        text = rec.get("description", "")
-        if not text and (state.get("root_causes") or {}).get(rec["label"]) == [rec["label"]]:
-            text = "its package has an error"
-        lines, gaps = _traceback_lines(state, [l for l in text.split("\n") if l.strip()]) if text else ([], [])
-        tied = ties["targets"].get(rec["label"]) or {"location": "", "lines": []}
-        lines += [l for l in tied["lines"] if l not in lines]
-        workspace = _workspace(state)
-        if workspace:
-            lines = [l.replace(workspace + "/", "") for l in lines]
-        out.update(kind = rec["detail"] if rec["detail"] != "target" else "", details = [tied["location"]] if tied["location"] else [], lines = lines, gaps = gaps)
+        lines, gaps, location = _target_text(state, rec["label"], rec, ties, summary = True)
+        detail = _target_detail(state, rec["label"], rec)
+        kind = PATTERN_KIND if rec["pattern"] else detail if detail != "target" else ""
+        out.update(kind = kind, details = [location] if location else [], lines = lines, gaps = gaps)
     if out["lines"] or ended:
         cache[key] = out
     return out
@@ -643,7 +700,7 @@ def history_command(std) -> str:
     would refuse."""
     return "aspect history open" if std.term.tui_can_open else "aspect history info"
 
-def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True, history_command: str = "aspect history info") -> list:
+def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", linked = None, excerpt = None, width: int = 100, bazel_exit: int | None = None, max_entries: int | None = None, log_named: bool = True, history_command: str = "aspect history info", hooked_events: bool = True) -> list:
     """The end of a build's console, the same in the TUI or without it:
     a `── Failures (N) ──` rule when anything failed, then an entry for each
     failure Bazel's build events report (`failure_entries`, its heading and
@@ -676,9 +733,13 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     Past `max_entries` entries (`_SUMMARY_MAX` when None), and as many of
     Bazel's other errors, `… and N more failures · aspect history info
     <id>` (`history_command`'s, `history_command(std)` gives `open` on a
-    terminal); then the counts and Bazel's raw log (`log_path`, unless not
-    `log_named`: `build.output_log_kept` false, a temp log removed when the
-    task ends). A `task_id` of `""`, a run the history keeps no entry of
+    terminal); then the counts (`summary_counts`, tinted on a terminal as
+    the TUI's are), which come from build events alone, so none unless
+    `hooked_events`: the build's events reached a `BazelTrait.build_event`
+    hook (false for a task's own `ctx.bazel.build` that hands them to
+    none), and Bazel's raw log (`log_path`, unless not `log_named`:
+    `build.output_log_kept` false, a temp log removed when the task ends).
+    A `task_id` of `""`, a run the history keeps no entry of
     (`ctx.std.history.entry()`), names no command. Where the
     whole run is kept is said once, as the task ends, by the Console
     feature, not after each build. Every line goes through `linked`
@@ -764,16 +825,121 @@ def failure_summary(state: dict, task_id: str, tty: bool, log_path: str = "", li
     for e in halted:
         if out:
             out.append("")
-        out.append(yellow + "■" + reset + " " + entry_text(state, e)["kind"])
+        out.append(yellow + theme.mark("cancelled") + reset + " " + entry_text(state, e)["kind"])
     not_kept = _console_ties(state)["not_kept"]
     if not_kept:
         out.append(muted + _counts("(%d bytes of Bazel's error messages not kept)", not_kept) + reset)
     froms_not_kept = (state.get("collected_errors") or {}).get("froms_not_kept", 0) or 0
     if froms_not_kept:
         out.append(muted + _counts("(%d of the actions' INFO: From blocks not kept)", froms_not_kept) + reset)
-    raw = (" · Bazel's raw log: " + log_path) if log_path and log_named else ""
-    out.append(summary_counts(state) + raw)
+    last = ([summary_counts(state, tty)] if hooked_events else []) + (["Bazel's raw log: " + log_path] if log_path and log_named else [])
+    if last:
+        out.append(" · ".join(last))
     return [linked(l) for l in out] if linked else out
+
+def _cause(state: dict, label: str, rec: dict | None) -> str:
+    """What failed the target entry `label` (its record `rec`, or None),
+    as the report names it (`report_failures`): `pattern` for a target
+    pattern's record; for a target, from the kind `_target_detail` gives
+    it, `missing_input` or `execution` for a target's own failure
+    (`target`), `analysis` for one whose loading or analysis failed, and
+    `unknown` where neither its record nor its Aborted event says."""
+    if rec != None and rec["pattern"]:
+        return "pattern"
+    detail = _target_detail(state, label, rec)
+    if detail == "target":
+        return "missing_input" if rec.get("failure_code") == "source_input_missing" else "execution"
+    return "analysis" if detail else "unknown"
+
+def report_failures(state: dict) -> dict:
+    """A build's failures as `aspect-report.json` carries them, once the
+    build has ended (`state` primed as the Console feature primes it: its
+    `collected_errors`, Bazel's raw log `log_path` and the client's
+    `bazel_exit` set): what the failure summary lists (`failure_entries`)
+    but the failed actions and tests, which the report has of its own,
+    with Bazel's whole text where the summary quotes an excerpt and none
+    of the summary's own words.
+
+    - `target_failures`: the summary's target entries, in its order, each
+      `{cause, label, patterns, location, message, root_causes,
+      failure_code}`. `cause` is what failed it as the summary's heading
+      names it (`_cause`): `analysis` (a target whose loading or analysis
+      failed, by its record or, with none, by its Aborted event's reason;
+      Bazel's reason on the targets it fails is `ANALYSIS_FAILURE`
+      whichever event names it), `pattern` (target patterns that failed
+      to load, `patterns`, with `label` ""), `missing_input` (a target
+      that needed a source file that does not exist), `execution` (a
+      target that failed with no failed action of its own for another
+      reason) or `unknown` (a failed target no event says what failed,
+      its `message` only what Bazel's console ties to it).
+      `location` is the BUILD line Bazel's console gives
+      it, tied exactly (for a target or package that does not exist, the
+      BUILD line referencing it, when every line referencing it gives the
+      same one), else ""; `message` Bazel's description and the console
+      lines tied to it (`_target_text`); `root_causes` the labels Bazel
+      names as its root causes (a missing input's source file; the target
+      itself where its package has an error); `failure_code` Bazel's code
+      for a target that failed with no failed action of its own
+      (`SOURCE_INPUT_MISSING`), else "".
+    - `blocked_targets`: each requested target not built for others'
+      failures, `{label, blocked_by}`, with every root cause Bazel names
+      (`blocked_targets`).
+    - `other_errors`: Bazel's `ERROR:` messages no failure accounts for
+      (`console_ties`), such as a BUILD file's syntax error, which no
+      build event reports, each its lines joined.
+    - `bazel_failure`: for a build whose `BuildFinished` says it did not
+      succeed, or that the summary lists as Bazel's exit code alone,
+      `{exit_code, finished, exit_code_name, failure_code, message,
+      last_lines}`: the client's exit code, whether Bazel sent a
+      `BuildFinished`, and its exit code's name, `failure_detail` code and
+      message; and, where the summary lists Bazel's exit code as the
+      failure, the lines of Bazel's raw log it quotes, colours removed
+      (`_last_words`): its last `ERROR:` lines without that prefix, else a
+      crashed server's `FATAL:` and `Server terminated abruptly` lines
+      whole, else its last lines but progress; else `[]` (an interrupted
+      build's `■ Bazel was interrupted` line quotes nothing). None for a
+      build that succeeded."""
+    state = dict(state, building = False, excerpts = {}, entries_cache = None, blocked_cache = None, own_cache = None, ties_cache = None)
+    ties = _console_ties(state)
+    root_causes = state.get("root_causes") or {}
+    targets = []
+    exited = None
+    for e in failure_entries(state)["entries"]:
+        if e["group"] != "target":
+            continue
+        if e.get("exited") != None:
+            exited = e
+            continue
+        rec = state["fails"][e["index"]] if e["index"] != None else None
+        lines, _, location = _target_text(state, e["label"], rec, ties, summary = False)
+        cause = _cause(state, e["label"], rec)
+        targets.append({
+            "cause": cause,
+            "label": "" if cause == "pattern" else e["label"],
+            "patterns": list(rec["patterns"]) if cause == "pattern" else [],
+            "location": location,
+            "message": "\n".join(lines),
+            "root_causes": list(root_causes.get(e["label"], [])),
+            "failure_code": rec.get("failure_code", "").upper() if rec != None else "",
+        })
+    inv = state.get("inv") or {}
+    finished = inv.get("build_finished")
+    bazel_failure = None
+    if exited != None or not failure_records.build_succeeded(inv):
+        bazel_failure = {
+            "exit_code": state.get("bazel_exit"),
+            "finished": finished != None,
+            "exit_code_name": str(bes_get(bes_get(finished, "exit_code"), "name", "") or ""),
+            "failure_code": failure_records.failure_category(finished)[1].upper() if finished != None else "",
+            "message": str(bes_get(bes_get(finished, "failure_detail"), "message", "") or ""),
+            "last_lines": list(entry_text(state, exited)["lines"]) if exited != None and not exited["interrupted"] else [],
+        }
+    return {
+        "target_failures": targets,
+        "blocked_targets": [{"label": label, "blocked_by": list(roots)} for label, roots in _blocked_targets(state).items()],
+        "other_errors": ["\n".join(o["lines"]) for o in ties["others"]],
+        "bazel_failure": bazel_failure,
+    }
 
 failures = namespace(
     counted = counted,
@@ -787,6 +953,7 @@ failures = namespace(
     failure_detail = failure_detail,
     failure_entries = failure_entries,
     failure_summary = failure_summary,
+    report_failures = report_failures,
     GAP_ROW = _GAP_ROW,
     NO_REASON = _NO_REASON,
     testonly_quoted_rows = quoted_rows,

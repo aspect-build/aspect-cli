@@ -1,0 +1,48 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[1A[K[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[0 / 1][0m checking cached actions
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/cy/BUILD.bazel:2:8: in genrule rule //cy:b: cycle in dependency graph:
+    //cy:b (1a589d14ca3886895c1228db75ec6c30d0c253d2c9f4c3070e5f3535de94c607)
+.-> //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+|   //cy:a (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+`-- //cy:b (2d8934052f1445fdec9fefac5a616f1fb9d9dea67b8c1b3f6e1572370634272c)
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//cy:b', it will not be built.
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//cy:a', it will not be built.
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[35mWARNING: [0merrors encountered while analyzing target '//cy:top', it will not be built.
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[32mINFO: [0mBuild succeeded for only 1 of 4 top-level targets
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[32mINFO: [0mFound 1 target...
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[KTarget //cy:ok up-to-date:
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K  bazel-bin/cy/ok.txt
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[31m[1mERROR: [0mcommand succeeded, but not all targets were analyzed
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[32mINFO: [0mElapsed time: 0.332s, Critical Path: 0.20s
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[32mINFO: [0m2 processes: 1 internal, 1 darwin-sandbox.
+[32mAnalyzing:[0m 4 targets (0 packages loaded, 0 targets configured)
+[32m[2 / 2][0m no actions running
+[1A[K[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

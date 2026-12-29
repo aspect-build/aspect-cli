@@ -458,6 +458,230 @@ load("./after.axl", "v")
         );
     }
 
+    /// Every built-in theme that sets a `phase.<id>` icon sets one for every
+    /// phase id a builtin declares, so no phase of a built-in task shows its
+    /// stock emoji under it: the literal `name` of each `Phase(...)` call in
+    /// the builtins (not one in a comment, or after a backtick in a
+    /// docstring), the `build` and `test` phases `bazel_results.axl` names
+    /// after its command, the setup phase's id and the runtime's `init`. A
+    /// call whose `name` is no literal, or that has none, fails the test
+    /// unless [`PHASE_SITES_WITHOUT_A_LITERAL_ID`] lists it with the reason
+    /// it needs no icon of its own.
+    #[test]
+    fn themes_with_phase_icons_cover_every_builtin_phase() {
+        use include_dir::{Dir, include_dir};
+        static ASPECT_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/builtins/aspect");
+
+        let mut ids =
+            std::collections::BTreeSet::from(["init", "build", "test"].map(str::to_owned));
+        let mut unknown = Vec::new();
+        let mut allowed = std::collections::BTreeSet::new();
+        for f in ASPECT_DIR.find("**/*.axl").unwrap() {
+            let rel = f.path().to_string_lossy().to_string();
+            let Some(contents) = f.as_file().and_then(|file| file.contents_utf8()) else {
+                continue;
+            };
+            if rel.ends_with("_test.axl") {
+                continue;
+            }
+            if let Some(setup) = contents.split("_SETUP_PHASE = \"").nth(1) {
+                ids.insert(setup[..setup.find('"').unwrap()].to_owned());
+            }
+            for (at, _) in contents.match_indices("Phase(") {
+                let before = contents[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '`') {
+                    continue;
+                }
+                let line = &contents[contents[..at].rfind('\n').map_or(0, |n| n + 1)..at];
+                if in_a_comment(line) {
+                    continue;
+                }
+                let args = phase_call_args(&contents[at + "Phase(".len()..]);
+                let name = args
+                    .iter()
+                    .find_map(|(k, v)| (k == "name").then_some(v.as_str()));
+                let literal = name
+                    .and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
+                    .filter(|id| {
+                        !id.is_empty()
+                            && id
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                    });
+                if let Some(id) = literal {
+                    ids.insert(id.to_owned());
+                    continue;
+                }
+                let key = name.map_or_else(|| phase_call_text(&contents[at..]), str::to_owned);
+                match PHASE_SITES_WITHOUT_A_LITERAL_ID
+                    .iter()
+                    .find(|(file, site, _)| *file == rel && *site == key)
+                {
+                    Some(entry) => {
+                        allowed.insert(*entry);
+                    }
+                    None => unknown.push(match name {
+                        Some(value) => format!("{rel}: name = {value}"),
+                        None => format!("{rel}: Phase({key})"),
+                    }),
+                }
+            }
+        }
+        assert!(
+            unknown.is_empty(),
+            "Phase(...) calls whose id the scan cannot read; give them a literal `name` or \
+             list them in PHASE_SITES_WITHOUT_A_LITERAL_ID with a reason:\n  {}",
+            unknown.join("\n  ")
+        );
+        let stale: Vec<_> = PHASE_SITES_WITHOUT_A_LITERAL_ID
+            .iter()
+            .filter(|entry| !allowed.contains(entry))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "PHASE_SITES_WITHOUT_A_LITERAL_ID entries no call matches: {stale:?}"
+        );
+        let mut checked = 0;
+        for name in aspect_theme::builtin_names() {
+            let theme = aspect_theme::Theme::builtin(name).unwrap();
+            if !theme.icons.keys().any(|k| k.starts_with("phase.")) {
+                continue;
+            }
+            checked += 1;
+            let missing: Vec<&String> = ids
+                .iter()
+                .filter(|id| !theme.icons.contains_key(&format!("phase.{id}")))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name}.json sets phase icons but none for: {missing:?}"
+            );
+        }
+        assert!(checked > 0, "no built-in theme sets a phase icon");
+    }
+
+    /// Whether `line`, the text of a line up to some point, has a `#` outside
+    /// a string before that point, so the point is in a comment.
+    fn in_a_comment(line: &str) -> bool {
+        let mut quote = None::<char>;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(_), '\\') => {
+                    chars.next();
+                }
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The `Phase(` calls the phase-icon coverage scan cannot read an id
+    /// from, by file and their `name` argument as written (or the call's text
+    /// when it has none), and why each needs no icon of its own.
+    const PHASE_SITES_WITHOUT_A_LITERAL_ID: [(&str, &str, &str); 4] = [
+        (
+            "run.axl",
+            "\"rebuild_%d\" % cycle[0]",
+            "a `run --watch` rebuild, which keeps its declared emoji",
+        ),
+        (
+            "delivery.axl",
+            "phases.retry_phase_name(\"build\", attempt + 1)",
+            "a retry of `build`, which takes `phase.build`'s icon through `retry_of`",
+        ),
+        (
+            "private/lib/lifecycle.axl",
+            "_SETUP_PHASE",
+            "the setup phase, whose id `_SETUP_PHASE` the scan reads",
+        ),
+        (
+            "private/lib/bazel_results.axl",
+            "phase_id",
+            "the command's phase (`build`, `test`, scanned by name), its retries and its \
+             `--watch` reruns",
+        ),
+    ];
+
+    /// `phase_call_args` reads a call's arguments however they are spaced,
+    /// with strings and nested calls holding commas, parentheses and `=`,
+    /// and comments, an apostrophe in one included, left out.
+    #[test]
+    fn phase_call_args_split_at_the_top_level() {
+        let args = phase_call_args(
+            "description = f(\"a, (b)\", c = 1),  # the phase's own (x\n name=\"step_2\", emoji = \"x)\", note = \"a \\\"q) b\" ) + rest",
+        );
+        assert_eq!(
+            args,
+            [
+                ("description".to_owned(), r#"f("a, (b)", c = 1)"#.to_owned()),
+                ("name".to_owned(), r#""step_2""#.to_owned()),
+                ("emoji".to_owned(), r#""x)""#.to_owned()),
+                ("note".to_owned(), r#""a \"q) b""#.to_owned()),
+            ]
+        );
+    }
+
+    /// The top-level `key = value` arguments of the call whose text starts
+    /// right after its `(`, up to its matching `)`, strings (an escaped quote
+    /// included) and nested calls kept whole, and `#` comments left out. An
+    /// argument with no `=` is listed with an empty key.
+    fn phase_call_args(text: &str) -> Vec<(String, String)> {
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let (mut depth, mut quote) = (0usize, None::<char>);
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(_), '\\') => {
+                    current.push(c);
+                    current.extend(chars.next());
+                    continue;
+                }
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => {
+                    for c in chars.by_ref() {
+                        if c == '\n' {
+                            current.push(c);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                (None, '(' | '[' | '{') => depth += 1,
+                (None, ')' | ']' | '}') if depth == 0 => break,
+                (None, ')' | ']' | '}') => depth -= 1,
+                (None, ',') if depth == 0 => {
+                    args.push(std::mem::take(&mut current));
+                    continue;
+                }
+                _ => {}
+            }
+            current.push(c);
+        }
+        args.push(current);
+        args.into_iter()
+            .filter(|a| !a.trim().is_empty())
+            .map(|a| match a.split_once('=') {
+                Some((k, v)) => (k.trim().to_owned(), v.trim().to_owned()),
+                None => (String::new(), a.trim().to_owned()),
+            })
+            .collect()
+    }
+
+    /// The text inside the call that starts `text` (`Phase(...)`), up to its
+    /// first `)`.
+    fn phase_call_text(text: &str) -> String {
+        let inner = &text["Phase(".len()..];
+        inner[..inner.find(')').unwrap_or(inner.len())].to_owned()
+    }
+
     /// Printed text links to the docsite only through `aspect.build/go/<slug>`
     /// permalinks (`private/lib/links.axl`), which follow a page when it moves.
     /// A module docstring is never printed, so it may link a page directly.

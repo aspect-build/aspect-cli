@@ -32,6 +32,7 @@ use starlark::values::Trace;
 use starlark::values::UnpackValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
+use starlark::values::list::AllocList;
 use starlark::values::none::NoneOr;
 use starlark::values::none::NoneType;
 use starlark::values::starlark_value;
@@ -39,6 +40,7 @@ use starlark::values::starlark_value;
 use crate::engine::history::History;
 use crate::engine::task_record::BazelSlot;
 use axl_proto::build_event_stream::BuildEvent;
+use bazel::bes::sink::attempts::InvocationIds;
 use bazel::stream::Gate;
 use bazel::stream::file::Reservation;
 use bazel::stream::pid_pair::PidPair;
@@ -252,8 +254,10 @@ struct SinkOutcomeState {
     /// `times_bound > 0` distinguishes "never bound" from "freshly bound
     /// but already waited" — needed by the `done` attribute.
     times_bound: usize,
-    /// Distinct build events streamed to the backend on the most recent bind
-    /// (gRPC sinks only; 0 for file sinks). See `SinkStats`.
+    /// Distinct build events streamed to the backend on the most recent bind,
+    /// plus, when an upload that streamed at least one event fails, every event
+    /// of the build it never sent (gRPC sinks only; 0 for file sinks). See
+    /// `SinkStats`.
     events_sent: u64,
     /// Build events the backend confirmed on the most recent bind (gRPC sinks
     /// only; 0 for file sinks). See `SinkStats`.
@@ -345,7 +349,7 @@ impl BuildEventSink {
         &self,
         rt: AsyncRuntime,
         stream: &BuildEventStream,
-        invocation_id: String,
+        ids: Arc<InvocationIds>,
         trim: bool,
     ) -> anyhow::Result<()> {
         let SinkConfig::Grpc {
@@ -374,7 +378,7 @@ impl BuildEventSink {
             stream.subscribe(),
             uri.clone(),
             metadata.clone(),
-            invocation_id,
+            ids,
             retry.clone(),
             trim,
         );
@@ -718,7 +722,7 @@ impl<'v> values::StarlarkValue<'v> for BuildEventIter {
         // Heartbeat mode yields a Starlark `None` when the stream goes quiet
         // for `tick_ms`, so the caller's loop keeps ticking; blocking mode
         // yields events until the stream closes. Neither ends on a cancel:
-        // the loop decides when to leave. A cancelled root only stops the
+        // the loop decides when to leave. A forced body only stops the
         // heartbeat's wait, so the evaluator's own check ends a loop that is
         // not watching within a few ticks rather than after that many.
         let received = match self.config.tick_ms {
@@ -1169,11 +1173,12 @@ pub struct Build {
     #[allocative(skip)]
     has_frames: std::cell::Cell<Option<bool>>,
 
-    /// Shared UUID every gRPC sink indexes this invocation under. Minted
-    /// before bazel emits `build_started` so forwarders can start
-    /// immediately; distinct from Bazel's `build_started.uuid`.
+    /// The UUIDs every gRPC sink indexes this invocation's attempts under,
+    /// None without sinks. The first is minted before bazel emits
+    /// `build_started` so forwarders can start immediately; distinct from
+    /// Bazel's `build_started.uuid`.
     #[allocative(skip)]
-    sink_invocation_id: RefCell<Option<String>>,
+    sink_invocation_ids: Option<Arc<InvocationIds>>,
 
     #[allocative(skip)]
     child: RefCell<Child>,
@@ -1483,9 +1488,10 @@ fn history_dir(history: &History) -> Option<PathBuf> {
 }
 
 impl Build {
-    /// Wait for the client to exit, a safe point: once the root is cancelled
-    /// the task's exit comes back instead. `Ok(None)` when `timeout` passes
-    /// first. Reaping marks the binding ended.
+    /// Wait for the client to exit, a safe point: the task's exit comes back
+    /// instead only once the body is forced ([`Signals::force`]); a cancelled
+    /// root alone leaves the wait to return how the client ended. `Ok(None)`
+    /// when `timeout` passes first. Reaping marks the binding ended.
     fn wait_child(
         &self,
         timeout: Option<Duration>,
@@ -2113,12 +2119,13 @@ impl Build {
                 }
             }
 
-            // One shared invocation_id across all gRPC sinks so every backend
-            // indexes this invocation under the same UUID.
+            // One shared list of invocation IDs across all gRPC sinks, one
+            // per attempt, so every backend indexes an attempt under the same
+            // UUID.
             let debug = std::env::var_os("ASPECT_DEBUG")
                 .map(|v| !v.is_empty())
                 .unwrap_or(false);
-            let sink_invocation_id: Option<String> = if !grpc_sinks.is_empty() {
+            let sink_invocation_ids: Option<Arc<InvocationIds>> = if !grpc_sinks.is_empty() {
                 let invocation_id = uuid::Uuid::new_v4().to_string();
                 if debug {
                     errln!(
@@ -2128,11 +2135,12 @@ impl Build {
                     );
                 }
                 let stream = build_event_stream.stream().unwrap();
+                let ids = Arc::new(InvocationIds::new(invocation_id));
                 for sink in grpc_sinks {
-                    sink.bind_grpc(rt.clone(), stream, invocation_id.clone(), trim_downstream)
+                    sink.bind_grpc(rt.clone(), stream, ids.clone(), trim_downstream)
                         .map_err(io::Error::other)?;
                 }
-                Some(invocation_id)
+                Some(ids)
             } else {
                 if debug {
                     let bes_backend = std::env::var("ASPECT_WORKFLOWS_BES_BACKEND")
@@ -2228,12 +2236,12 @@ impl Build {
             Ok((
                 workspace_event_stream,
                 execlog_stream,
-                sink_invocation_id,
+                sink_invocation_ids,
                 trace_sink,
                 keep_sink,
             ))
         })();
-        let (workspace_event_stream, execlog_stream, sink_invocation_id, trace_sink, keep_sink) =
+        let (workspace_event_stream, execlog_stream, sink_invocation_ids, trace_sink, keep_sink) =
             match parts {
                 Ok(parts) => parts,
                 Err(err) => {
@@ -2303,7 +2311,7 @@ impl Build {
             console_feed,
             last_frame: std::cell::Cell::new(None),
             has_frames: std::cell::Cell::new(None),
-            sink_invocation_id: RefCell::new(sink_invocation_id),
+            sink_invocation_ids,
             bound,
             signals,
             trace_sink: RefCell::new(trace_sink),
@@ -2331,12 +2339,18 @@ impl<'v> values::StarlarkValue<'v> for Build {
     fn get_attr(&self, attribute: &str, heap: values::Heap<'v>) -> Option<values::Value<'v>> {
         match attribute {
             // The shared invocation ID that every gRPC BES sink used when
-            // forwarding this build's events. Empty string when no BES sinks
-            // were configured. Differs from Bazel's build_started.uuid.
-            "sink_invocation_id" => {
-                let id = self.sink_invocation_id.borrow();
-                Some(heap.alloc_str(id.as_deref().unwrap_or("")).to_value())
-            }
+            // forwarding this build's first attempt. Empty string when no BES
+            // sinks were configured. Differs from Bazel's build_started.uuid.
+            "sink_invocation_id" => Some(heap.alloc_str(&self.sink_invocation_id()).to_value()),
+            // The invocation ID of every attempt the gRPC BES sinks streamed
+            // so far, the first attempt's first: bazel runs the build again
+            // in the same invocation when a remote cache eviction failed it,
+            // and the sinks stream each attempt as an invocation of its own.
+            // A later attempt is listed once a backend acknowledged one of
+            // its events.
+            // Empty without sinks. Complete once every gRPC sink's `wait()`
+            // has returned True.
+            "sink_invocation_ids" => Some(heap.alloc(AllocList(self.sink_invocation_ids()))),
             // Whether a `fatal` stage of the `output` processor matched.
             // False without one.
             "output_fatal" => Some(Value::new_bool(
@@ -2408,6 +2422,7 @@ impl<'v> values::StarlarkValue<'v> for Build {
         matches!(
             attribute,
             "sink_invocation_id"
+                | "sink_invocation_ids"
                 | "output_fatal"
                 | "output_fatal_line"
                 | "output_idle_ms"
@@ -2435,44 +2450,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] until_ended: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        // Called for every build event: when there is nothing to answer and
-        // no frame is due, skip reading the trait.
-        if build.console_events.borrow().is_none() && !until_ended && !build.frame_due() {
-            return Ok(NoneType);
-        }
-        let console = TraitConsole::of(eval);
-        if let Some(console) = &console {
-            build.frame(console, this, eval, false);
-        }
-        if build.console_events.borrow().is_none() && !until_ended {
-            return Ok(NoneType);
-        }
-        if until_ended {
-            build.answer_until_the_console_ends(console.as_ref(), this, eval);
-            return Ok(NoneType);
-        }
-        let Some(console) = console else {
-            return Ok(NoneType);
-        };
-        let mut wait = Duration::ZERO;
-        for _ in 0..HOOK_BUDGET {
-            let held = {
-                let events = build.console_events.borrow();
-                let Some(rx) = events.as_ref() else {
-                    break;
-                };
-                match rx.recv_timeout(wait) {
-                    Ok(held) => held,
-                    Err(_) => break,
-                }
-            };
-            if let Err(e) = console.answer(held, eval) {
-                build.hook_failed("intercept", e);
-                break;
-            }
-            wait = HOOK_FOLLOW;
-        }
+        self::run_output_hooks(this, until_ended, eval)?;
         Ok(NoneType)
     }
 
@@ -2511,27 +2489,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
         this: values::Value<'v>,
         heap: values::Heap<'v>,
     ) -> anyhow::Result<values::Value<'v>> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        let Some(feed) = &build.console_feed else {
-            return Ok(values::Value::new_none());
-        };
-        let got = feed.drain_with(&crate::out::secrets());
-        let times: Option<Vec<u64>> = got
-            .ended_at
-            .iter()
-            .map(|at| crate::engine::bridge::ms_at(*at))
-            .collect();
-        Ok(heap.alloc(serde_json::json!({
-            "times": times.unwrap_or_default(),
-            "lines": got.lines,
-            "links": got.links,
-            "colours": got.colours,
-            "kinds": got.kinds,
-            "bazel": got.bazel,
-            "seqs": got.seqs,
-            "dropped": got.dropped,
-            "progress": got.progress,
-        })))
+        self::output_feed(this, heap)
     }
 
     /// How many URLs the console wrote out beside its links, for a terminal
@@ -2714,38 +2672,129 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
     /// `output_end` hooks are called with this build. A hook's error is raised
     /// once the build is joined.
     ///
-    /// The wait ends the task instead if `ctx.cancellation.root` is
-    /// cancelled meanwhile and no `intercept()` is in effect; the client has
-    /// its SIGINT by then.
+    /// The wait is a safe point. A cancelled `ctx.cancellation.root` does
+    /// not end it: a client bound to the root gets bazel's own Ctrl+C
+    /// sequence, and the wait returns how the build ended (exit 8 for an
+    /// interrupted one) for the task to go on with. Only once the body is
+    /// forced, a few seconds after the signal or at a second one, does the
+    /// wait end the task instead, with 130 (143 for SIGTERM); see
+    /// `ctx.cancellation` and `docs/axl.md` §17.
     fn wait<'v>(
         this: values::Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<BuildStatus> {
-        let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
-        let console = TraitConsole::of(eval);
+        self::wait(this, eval)
+    }
+}
+
+/// `build.run_output_hooks()` for `this`, a `bazel.build.Build`; also what
+/// a `bazel.run` handle's `run_output_hooks()` calls for its build.
+pub(crate) fn run_output_hooks<'v>(
+    this: values::Value<'v>,
+    until_ended: bool,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<()> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    // Called for every build event: when there is nothing to answer and
+    // no frame is due, skip reading the trait.
+    if build.console_events.borrow().is_none() && !until_ended && !build.frame_due() {
+        return Ok(());
+    }
+    let console = TraitConsole::of(eval);
+    if let Some(console) = &console {
+        build.frame(console, this, eval, false);
+    }
+    if build.console_events.borrow().is_none() && !until_ended {
+        return Ok(());
+    }
+    if until_ended {
         build.answer_until_the_console_ends(console.as_ref(), this, eval);
-        let status = build.wait_status().inspect_err(|_| {
-            build.release_frames_screen();
-        })?;
-        build.exited.set(status.code);
-        if let Some(temp) = &build.console_temp {
-            let used = build.console_log_use.as_ref();
-            temp.0
-                .decide(used.is_some_and(|u| u.needed() || !status.success));
-        }
-        if let Some(console) = &console
-            && build.console_observations.is_some()
-            && !build.console_ended.replace(true)
-        {
-            build.frame(console, this, eval, true);
-            if let Err(e) = console.ended(this, eval) {
-                build.hook_failed("end", e);
+        return Ok(());
+    }
+    let Some(console) = console else {
+        return Ok(());
+    };
+    let mut wait = Duration::ZERO;
+    for _ in 0..HOOK_BUDGET {
+        let held = {
+            let events = build.console_events.borrow();
+            let Some(rx) = events.as_ref() else {
+                break;
+            };
+            match rx.recv_timeout(wait) {
+                Ok(held) => held,
+                Err(_) => break,
             }
+        };
+        if let Err(e) = console.answer(held, eval) {
+            build.hook_failed("intercept", e);
+            break;
         }
-        match build.hook_error.take() {
-            Some(e) => Err(e),
-            None => Ok(status),
+        wait = HOOK_FOLLOW;
+    }
+    Ok(())
+}
+
+/// `build.output_feed()` for `this`, a `bazel.build.Build`; also what a
+/// `bazel.run` handle's `output_feed()` calls for its build.
+pub(crate) fn output_feed<'v>(
+    this: values::Value<'v>,
+    heap: values::Heap<'v>,
+) -> anyhow::Result<values::Value<'v>> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    let Some(feed) = &build.console_feed else {
+        return Ok(values::Value::new_none());
+    };
+    let got = feed.drain_with(&crate::out::secrets());
+    let times: Option<Vec<u64>> = got
+        .ended_at
+        .iter()
+        .map(|at| crate::engine::bridge::ms_at(*at))
+        .collect();
+    Ok(heap.alloc(serde_json::json!({
+        "times": times.unwrap_or_default(),
+        "lines": got.lines,
+        "links": got.links,
+        "colours": got.colours,
+        "kinds": got.kinds,
+        "bazel": got.bazel,
+        "seqs": got.seqs,
+        "dropped": got.dropped,
+        "progress": got.progress,
+    })))
+}
+
+/// `build.wait()` for `this`, a `bazel.build.Build`; also what a `bazel.run`
+/// handle's waits call for its build, so its console hooks run as a
+/// build's do.
+pub(crate) fn wait<'v>(
+    this: values::Value<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> anyhow::Result<BuildStatus> {
+    let build = this.downcast_ref_err::<Build>().into_anyhow_result()?;
+    let console = TraitConsole::of(eval);
+    build.answer_until_the_console_ends(console.as_ref(), this, eval);
+    let status = build.wait_status().inspect_err(|_| {
+        build.release_frames_screen();
+    })?;
+    build.exited.set(status.code);
+    if let Some(temp) = &build.console_temp {
+        let used = build.console_log_use.as_ref();
+        temp.0
+            .decide(used.is_some_and(|u| u.needed() || !status.success));
+    }
+    if let Some(console) = &console
+        && build.console_observations.is_some()
+        && !build.console_ended.replace(true)
+    {
+        build.frame(console, this, eval, true);
+        if let Err(e) = console.ended(this, eval) {
+            build.hook_failed("end", e);
         }
+    }
+    match build.hook_error.take() {
+        Some(e) => Err(e),
+        None => Ok(status),
     }
 }
 
@@ -2753,7 +2802,7 @@ pub(crate) fn build_methods(registry: &mut MethodsBuilder) {
 /// is open.
 const FRAME_EVERY: Duration = Duration::from_millis(100);
 
-/// Lines [`build_methods`]' `run_output_hooks` answers per call, so a burst
+/// Lines [`run_output_hooks`] answers per call, so a burst
 /// cannot monopolize a task's build loop.
 const HOOK_BUDGET: usize = 1000;
 
@@ -2908,10 +2957,24 @@ impl Build {
         self.bound.token()
     }
 
-    /// The shared id every gRPC BES sink used for this build, `""` without
-    /// sinks: what the `sink_invocation_id` attribute reads.
+    /// The shared id every gRPC BES sink used for this build's first
+    /// attempt, `""` without sinks: what the `sink_invocation_id` attribute
+    /// reads.
     pub(super) fn sink_invocation_id(&self) -> String {
-        self.sink_invocation_id.borrow().clone().unwrap_or_default()
+        self.sink_invocation_ids
+            .as_ref()
+            .map(|ids| ids.get(1))
+            .unwrap_or_default()
+    }
+
+    /// The id of every attempt the gRPC BES sinks streamed so far, the first
+    /// attempt's first, empty without sinks: what the `sink_invocation_ids`
+    /// attribute reads.
+    pub(super) fn sink_invocation_ids(&self) -> Vec<String> {
+        self.sink_invocation_ids
+            .as_ref()
+            .map(|ids| ids.all())
+            .unwrap_or_default()
     }
 
     /// What the `wait()` method does: release every iterator handle, wait for

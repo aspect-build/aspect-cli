@@ -29,7 +29,7 @@
 //! collapser folds then does not depend on which feature added its stage
 //! first. A pipeline with a stage that hides lines ends with a
 //! [`report::Summary`] of them. Before every stage, a pipeline that shows
-//! colour, with a theme whose `bazel` setting is `shared`, recolours Bazel's
+//! colour, with a theme whose `bazel_colors` setting is `theme`, recolours Bazel's
 //! own labels and progress ([`recolour`]), so each stage, a user's
 //! `rewrite` included, sees the theme's colours. Each record is classified
 //! from Bazel's bytes before the chain runs, so what a stage knows of a
@@ -999,8 +999,8 @@ mod tests {
     }
 
     /// Bazel's labels take the theme's colours only where colour is asked
-    /// for and shown, and pass through untouched when the theme's `bazel`
-    /// setting is `tool`.
+    /// for and shown, and pass through untouched when the theme's `bazel_colors`
+    /// setting is `bazel`.
     #[test]
     fn bazels_colours_are_recoloured_only_where_colour_is_shown() {
         let input = b"\x1b[35mWARNING: \x1b[0mdeprecated\n\x1b[32m[1 / 2]\x1b[0m Compiling\n";
@@ -1025,7 +1025,7 @@ mod tests {
         );
         config.strip_colour = false;
         let mut theme = aspect_theme::Theme::aspect_dark();
-        theme.bazel = Some(aspect_theme::Bazel::Tool);
+        theme.bazel_colors = Some(aspect_theme::BazelColors::Bazel);
         config.palette = Some(Arc::new(aspect_theme::Palette::new(
             theme,
             Some(aspect_theme::Depth::Ansi256),
@@ -1041,7 +1041,7 @@ mod tests {
     /// The whole chain under a theme that is not the default: recolouring
     /// runs first, so a user's `rewrite` sees the theme's codes, and the
     /// stages that tell Bazel's messages apart still collapse its warnings
-    /// and recap its error; in `tool` mode Bazel's codes reach them as today.
+    /// and recap its error; with `bazel_colors` `bazel`, Bazel's codes reach them as today.
     #[test]
     fn the_chain_runs_on_the_themes_colours_and_still_knows_bazels_messages() {
         let input = b"\x1b[35mWARNING: \x1b[0ma 1\n\x1b[35mWARNING: \x1b[0ma 2\n\x1b[35mWARNING: \x1b[0ma 3\n\x1b[31m\x1b[1mERROR: \x1b[0mboom\n";
@@ -1062,7 +1062,7 @@ mod tests {
             );
             config.colour = true;
             let mut theme = aspect_theme::Theme::builtin("high-contrast-dark").unwrap();
-            theme.bazel = Some(bazel);
+            theme.bazel_colors = Some(bazel);
             config.palette = Some(Arc::new(aspect_theme::Palette::new(
                 theme,
                 Some(aspect_theme::Depth::Ansi256),
@@ -1070,35 +1070,38 @@ mod tests {
             )));
             config
         };
-        let shared = forwarded(&config(aspect_theme::Bazel::Shared), input);
+        let themed_out = forwarded(&config(aspect_theme::BazelColors::Theme), input);
         assert!(
-            shared.contains("\x1b[1;38;5;221mWARNING: \x1b[0ma 1\n"),
-            "{shared:?}"
+            themed_out.contains("\x1b[1;38;5;221mWARNING: \x1b[0ma 1\n"),
+            "{themed_out:?}"
         );
-        assert!(!shared.contains("a 2"), "collapsed: {shared:?}");
+        assert!(!themed_out.contains("a 2"), "collapsed: {themed_out:?}");
         assert!(
-            shared.contains("\x1b[1;38;5;210mERROR: \x1b[0m(themed) boom"),
-            "{shared:?}"
-        );
-        assert!(
-            !shared.contains("(raw)"),
-            "Bazel's own codes are gone: {shared:?}"
+            themed_out.contains("\x1b[1;38;5;210mERROR: \x1b[0m(themed) boom"),
+            "{themed_out:?}"
         );
         assert!(
-            shared.contains("── Error recap (1) ──\n  ERROR: (themed) boom"),
-            "recapped: {shared:?}"
+            !themed_out.contains("(raw)"),
+            "Bazel's own codes are gone: {themed_out:?}"
         );
-        assert!(shared.contains("Aspect hid 2 console lines"), "{shared:?}");
-        let tool = forwarded(&config(aspect_theme::Bazel::Tool), input);
         assert!(
-            tool.contains("\x1b[35mWARNING: \x1b[0m(raw) a 1\n"),
-            "{tool:?}"
+            themed_out.contains("── Error recap (1) ──\n  ERROR: (themed) boom"),
+            "recapped: {themed_out:?}"
         );
-        assert!(!tool.contains("a 2"), "collapsed: {tool:?}");
-        assert!(!tool.contains("(themed)"), "{tool:?}");
         assert!(
-            tool.contains("── Error recap (1) ──\n  ERROR: boom"),
-            "recapped: {tool:?}"
+            themed_out.contains("Aspect hid 2 console lines"),
+            "{themed_out:?}"
+        );
+        let bazel_out = forwarded(&config(aspect_theme::BazelColors::Bazel), input);
+        assert!(
+            bazel_out.contains("\x1b[35mWARNING: \x1b[0m(raw) a 1\n"),
+            "{bazel_out:?}"
+        );
+        assert!(!bazel_out.contains("a 2"), "collapsed: {bazel_out:?}");
+        assert!(!bazel_out.contains("(themed)"), "{bazel_out:?}");
+        assert!(
+            bazel_out.contains("── Error recap (1) ──\n  ERROR: boom"),
+            "recapped: {bazel_out:?}"
         );
     }
 
@@ -1179,21 +1182,19 @@ mod tests {
         assert!(out.contains("\x1b[38;5;203m1 fails locally"), "{out:?}");
     }
 
-    /// Bazel's ordinary `INFO:` messages (`Invocation ID`, `Analyzed`,
-    /// `Found`, `Elapsed time`) take `bazel.info`, under curses and in a pipe;
-    /// only its closing message and the text-less curses status row after it
-    /// take `bazel.status.*`. The theme follows the terminal, as with no
+    /// Every `INFO:` of Bazel's takes `bazel.info`, under curses and in a
+    /// pipe: its ordinary messages (`Invocation ID`, `Analyzed`, `Elapsed
+    /// time`), its closing `Build completed…` and the text-less curses status
+    /// row after it alike. The theme follows the terminal, as with no
     /// `COLORFGBG`.
     #[test]
-    fn only_the_closing_message_and_the_status_row_take_the_status_roles() {
+    fn every_info_line_takes_bazel_info() {
         let palette = aspect_theme::Palette::new(
             aspect_theme::Theme::aspect_dark().following_terminal(),
             Some(aspect_theme::Depth::Ansi256),
             false,
         );
-        let sgr = |role| format!("\x1b[{}m", palette.params(role));
-        let (info, success) = (sgr("bazel.info"), sgr("bazel.status.success"));
-        assert_ne!(info, success);
+        let info = format!("\x1b[{}m", palette.params("bazel.info"));
         for (mode, input) in [
             (Mode::Pty, &include_bytes!("testdata/pty_genrules.txt")[..]),
             (
@@ -1211,30 +1212,30 @@ mod tests {
             // The recorder's echo of its EOF, which no real run has.
             let input = input.strip_prefix(b"^D\x08\x08").unwrap_or(input);
             let out = forwarded(&config, input);
-            let mut ordinary = 0;
+            let (mut ordinary, mut closing) = (0, 0);
             for row in out.split(['\n', '\r']) {
                 let Some(at) = row.find("INFO:") else {
                     continue;
                 };
-                let text = &row[at..];
-                let status = text.starts_with("INFO:\x1b[0m ") || text.contains("Build completed");
-                let want = if status { &success } else { &info };
-                if !row[..at].ends_with(want.as_str()) && !row[..at].ends_with("\x1b[32m") {
-                    panic!("{mode:?}: {row:?} wants {want:?}");
+                // In a pipe, a message after an action's output with no
+                // progress row between them reads as that output, and keeps
+                // Bazel's colour.
+                if mode == Mode::Pipe && row[..at].ends_with("\x1b[32m") {
+                    continue;
                 }
-                if !status && row[..at].ends_with(info.as_str()) {
+                assert!(row[..at].ends_with(info.as_str()), "{mode:?}: {row:?}");
+                if row.contains("Build completed") {
+                    closing += 1;
+                } else {
                     ordinary += 1;
                 }
             }
             assert!(ordinary >= 3, "{mode:?}: {ordinary} in {out:?}");
-            assert!(
-                out.contains(&format!("{info}INFO: \x1b[0mInvocation ID")),
-                "{mode:?}"
-            );
-            assert!(
-                out.contains(&format!("{info}INFO: \x1b[0mAnalyzed")),
-                "{mode:?}"
-            );
+            // The pipe recording has no progress row after its last action's
+            // output, so its closing lines read as that output.
+            if mode == Mode::Pty {
+                assert!(closing >= 1, "{mode:?}: no closing message in {out:?}");
+            }
         }
     }
 

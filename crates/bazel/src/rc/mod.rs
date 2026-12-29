@@ -20,6 +20,36 @@ pub(crate) fn command_ancestors(command: &str) -> &'static [&'static str] {
     }
 }
 
+/// Every Bazel command across the supported Bazel majors (`modquery` is 6.0
+/// to 6.2's `mod`): with `always`, `common` and `startup`, the sections a
+/// caller flag may name ([`Bazelrc::check_caller_flags`]).
+const BAZEL_COMMANDS: &[&str] = &[
+    "analyze-profile",
+    "aquery",
+    "build",
+    "canonicalize-flags",
+    "clean",
+    "config",
+    "coverage",
+    "cquery",
+    "dump",
+    "fetch",
+    "help",
+    "info",
+    "license",
+    "mobile-install",
+    "mod",
+    "modquery",
+    "print_action",
+    "query",
+    "run",
+    "shutdown",
+    "sync",
+    "test",
+    "vendor",
+    "version",
+];
+
 /// The rc sections `command` reads, in the order Bazel applies them: `always`, `common`,
 /// the ancestors general → specific, then `command` itself. Later sections win.
 ///
@@ -431,6 +461,31 @@ pub enum BazelrcError {
     #[error("Invalid import declaration in config file '{}': '{directive}'", file.display())]
     InvalidImportArgs { file: PathBuf, directive: String },
 
+    /// A caller flag whose version condition is not a semver constraint;
+    /// `reason` says why it does not parse.
+    #[error(
+        "Invalid version condition '{condition}' for {flag}{}: {reason}",
+        origin_suffix(origin)
+    )]
+    InvalidVersionCondition {
+        flag: String,
+        condition: String,
+        reason: String,
+        origin: Box<Origin>,
+    },
+
+    /// A caller flag naming a section no Bazel command reads.
+    #[error(
+        "Invalid rc section '{section}' for {flag}{}: name a Bazel command, 'always', 'common' or 'startup'{}",
+        origin_suffix(origin),
+        if section.starts_with("startup:") { " ('startup' takes no config)" } else { "" }
+    )]
+    UnknownSection {
+        flag: String,
+        section: String,
+        origin: Box<Origin>,
+    },
+
     /// An rc file that exists but cannot be read.
     #[error("Unexpected error reading config file '{}': {}", file.display(), os_error_text(source))]
     Io {
@@ -438,6 +493,15 @@ pub enum BazelrcError {
         #[source]
         source: std::io::Error,
     },
+}
+
+/// ` <origin>` for an error to name where a flag came from, or nothing when
+/// that is not known.
+fn origin_suffix(origin: &Origin) -> String {
+    match origin {
+        Origin::Unspecified => String::new(),
+        origin => format!(" {origin}"),
+    }
 }
 
 /// `err` as Bazel's client words an OS error, `(error: 13): Permission denied`,
@@ -614,16 +678,19 @@ impl Bazelrc {
         self.startup_flags_where(|o| o.version_condition.is_none())
     }
 
-    /// The caller's startup flags, the rc files' `startup` entries `keep`
-    /// accepts, and `--ignore_all_rc_files`.
+    /// The rc files' `startup` entries `keep` accepts, the caller's startup
+    /// flags, and `--ignore_all_rc_files`. Bazel reads the rc files' entries
+    /// before its command line and the last value of a flag wins, so the
+    /// caller's come after: a task's `--output_base` beats an rc's, as on
+    /// `bazel --output_base=... build`.
     fn startup_flags_where(&self, keep: impl Fn(&RcOption) -> bool) -> Vec<String> {
-        let mut startup = self.startup_flags.clone();
-        startup.extend(
-            self.raw_options("startup")
-                .iter()
-                .filter(|o| keep(o))
-                .map(|o| o.value.clone()),
-        );
+        let mut startup: Vec<String> = self
+            .raw_options("startup")
+            .iter()
+            .filter(|o| keep(o))
+            .map(|o| o.value.clone())
+            .collect();
+        startup.extend(self.startup_flags.iter().cloned());
         startup.push("--ignore_all_rc_files".to_string());
         startup
     }
@@ -641,6 +708,38 @@ impl Bazelrc {
             .values()
             .flatten()
             .any(|o| o.version_condition.is_some())
+    }
+
+    /// Refuse a caller flag that would otherwise apply nowhere: one whose
+    /// version condition is not a semver constraint, or whose section (before
+    /// any `:config`) is not a Bazel command, `always` or `common`, and is not
+    /// a plain `startup` (a startup option; config expansion never reads a
+    /// `startup:<config>`). Both name the flag's origin.
+    pub fn check_caller_flags(flags: &[RcOption]) -> Result<(), BazelrcError> {
+        for flag in flags {
+            if let Some(condition) = &flag.version_condition
+                && let Err(e) = semver::VersionReq::parse(condition)
+            {
+                return Err(BazelrcError::InvalidVersionCondition {
+                    flag: flag.value.clone(),
+                    condition: condition.clone(),
+                    reason: e.to_string(),
+                    origin: Box::new(flag.origin.clone()),
+                });
+            }
+            let section = flag.section();
+            let known = ["always", "common"].contains(&section)
+                || BAZEL_COMMANDS.contains(&section)
+                || flag.command == "startup";
+            if !flag.command.is_empty() && !known {
+                return Err(BazelrcError::UnknownSection {
+                    flag: flag.value.clone(),
+                    section: flag.command.clone(),
+                    origin: Box::new(flag.origin.clone()),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A `Bazelrc` that reads no files — only the given command `flags`,
@@ -1150,8 +1249,8 @@ impl Bazelrc {
     /// options — rc-file ones rendered as `--default_override=0:<section>=…`
     /// tokens, caller-supplied ones literal (`common`-scoped caller flags ride
     /// the override transport too — see [`partition_expand_all`]);
-    /// `startup_flags` are the user startup flags plus the rc-file `startup`
-    /// section plus `--ignore_all_rc_files` (the on-disk rc is already absorbed).
+    /// `startup_flags` are the rc-file `startup` section, then the user startup
+    /// flags, then `--ignore_all_rc_files` (the on-disk rc is already absorbed).
     pub fn resolve_for_command(&self, command: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
         let opts = self.applicable_options(command, None)?;
         Ok((self.invocation_startup_flags(), self.command_flags(&opts)))
@@ -1239,8 +1338,8 @@ impl Bazelrc {
     }
 
     /// The startup flags Bazel runs with when this bazelrc is in effect:
-    /// the user startup flags, the rc-file `startup` section, and
-    /// `--ignore_all_rc_files` (the on-disk rc is already absorbed). Command-
+    /// the rc-file `startup` section, the user startup flags, which win over
+    /// it, and `--ignore_all_rc_files` (the on-disk rc is already absorbed). Command-
     /// independent; the single source for build/test/query/info/health_check.
     pub fn invocation_startup_flags(&self) -> Vec<String> {
         // Gate the rc-file `startup` section by version like command options: a
@@ -1885,6 +1984,79 @@ mod constraint_tests {
     }
 }
 
+#[cfg(test)]
+mod caller_flag_tests {
+    use super::{Bazelrc, Origin, RcOption};
+
+    fn flag(condition: Option<&str>, command: &str) -> RcOption {
+        RcOption {
+            value: "--x=1".to_owned(),
+            version_condition: condition.map(str::to_owned),
+            command: command.to_owned(),
+            origin: Origin::Trait {
+                field: "BazelTrait.extra_flags".to_owned(),
+            },
+            ..RcOption::default()
+        }
+    }
+
+    #[test]
+    fn well_formed_flags_pass() {
+        let flags = [
+            flag(None, ""),
+            flag(Some(">=7.4.0"), ""),
+            flag(Some(">=8, <9"), "build"),
+            flag(None, "always"),
+            flag(None, "common"),
+            flag(None, "mobile-install"),
+            flag(None, "modquery"),
+            flag(Some(">=7.0.0"), "startup"),
+            flag(None, "build:ci"),
+        ];
+        Bazelrc::check_caller_flags(&flags).unwrap();
+    }
+
+    #[test]
+    fn a_malformed_version_condition_names_the_flag_and_its_origin() {
+        let err = Bazelrc::check_caller_flags(&[flag(Some("bogus"), "")]).unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "Invalid version condition 'bogus' for --x=1 set in BazelTrait.extra_flags: "
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_section_names_the_flag_and_its_origin() {
+        for command in ["biuld", "biuld:ci", ":ci"] {
+            let err = Bazelrc::check_caller_flags(&[flag(None, command)]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Invalid rc section '{command}' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup'"
+                )
+            );
+        }
+        let err = Bazelrc::check_caller_flags(&[flag(None, "startup:ci")]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid rc section 'startup:ci' for --x=1 set in BazelTrait.extra_flags: name a Bazel command, 'always', 'common' or 'startup' ('startup' takes no config)"
+        );
+    }
+
+    #[test]
+    fn an_error_without_an_origin_names_none() {
+        let mut unknown = flag(None, "tset");
+        unknown.origin = Origin::Unspecified;
+        let err = Bazelrc::check_caller_flags(&[unknown]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid rc section 'tset' for --x=1: name a Bazel command, 'always', 'common' or 'startup'"
+        );
+    }
+}
+
 /// All values of a repeatable `--name` option among `opts`, in order, by the
 /// rules [`flag_values_in`] documents.
 #[cfg(any(test, feature = "starlark"))]
@@ -2251,8 +2423,9 @@ fn runcommand_methods(registry: &mut starlark::environment::MethodsBuilder) {
             .collect())
     }
 
-    /// The startup flags Bazel runs with under this bazelrc: the user
-    /// startup flags + the rc-file `startup` section + `--ignore_all_rc_files`.
+    /// The startup flags Bazel runs with under this bazelrc: the rc-file
+    /// `startup` section, then the user startup flags, which win over it, then
+    /// `--ignore_all_rc_files`.
     fn startup_flags<'v>(
         this: &Bazelrc,
         eval: &mut Evaluator<'v, '_, '_>,
@@ -3095,8 +3268,8 @@ mod runcommand_tests {
         assert_eq!(
             rc.ungated_startup_flags(),
             [
-                "--output_base=/ob",
                 "--host_jvm_args=-Dall=1",
+                "--output_base=/ob",
                 "--ignore_all_rc_files"
             ]
         );
@@ -3187,6 +3360,41 @@ mod tests {
 
     fn make_workspace() -> TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    /// A caller's startup flag comes after the rc's `startup` entries, so
+    /// it wins as it does on Bazel's own command line, and the output base
+    /// read back off the flags is the one Bazel uses.
+    #[test]
+    fn a_callers_startup_flag_wins_over_the_rcs() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "startup --output_base=/from-rc\nstartup --host_jvm_args=-Drc=1\n",
+        )
+        .unwrap();
+        let mut caller: Vec<&str> = ISOLATE.to_vec();
+        caller.push("--output_base=/from-task");
+        let rc = Bazelrc::new(root, &caller, &[]).unwrap();
+        let startup = rc.invocation_startup_flags();
+        let at = |f: &str| startup.iter().position(|s| s == f).unwrap();
+        assert!(
+            at("--output_base=/from-rc") < at("--output_base=/from-task"),
+            "{startup:?}"
+        );
+        assert!(
+            at("--host_jvm_args=-Drc=1") < at("--output_base=/from-task"),
+            "{startup:?}"
+        );
+        assert_eq!(
+            startup.last().map(String::as_str),
+            Some("--ignore_all_rc_files")
+        );
+        assert_eq!(
+            crate::server::sandbox::output_base_from_flags(&startup),
+            Some(std::path::PathBuf::from("/from-task"))
+        );
     }
 
     fn flags(strs: &[&str]) -> Vec<RcOption> {

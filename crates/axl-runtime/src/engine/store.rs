@@ -82,7 +82,7 @@ pub struct Env {
     /// read once when the `Env` is built. The process's own unless a test
     /// harness sets a snapshot.
     pub verbose: Result<Option<crate::diag::Verbose>, String>,
-    /// The `editor` of the `config.json` files, the user's over the
+    /// The `console.editor` of the `config.json` files, the user's over the
     /// repository's, read when a task resolves its console
     /// ([`crate::out::config_link_format`]). A test harness sets its own for
     /// that. Lines written before the console resolves read
@@ -93,6 +93,11 @@ pub struct Env {
     /// `use_generate_language`, and the root's `generate_language_order`,
     /// which `ctx.aspect.generate` loads.
     pub generate_languages: Arc<orion_axl::Declarations>,
+    /// Whether the task's console lays out as `agent`, so every mark the run
+    /// draws is the built-in one whatever the theme: `theme.mark` reads it,
+    /// as the console does ([`crate::console::Console::with_palette`]). Set
+    /// when the task's console resolves.
+    pub builtin_marks: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Env {
@@ -130,6 +135,7 @@ impl Env {
             verbose: crate::diag::Verbose::from_env(|name| std::env::var_os(name)),
             config_editor: crate::out::config_link_format,
             generate_languages: Arc::default(),
+            builtin_marks: Arc::default(),
         };
         crate::theme::register(&env.theme_inputs, &env.theme);
         env
@@ -156,7 +162,7 @@ impl Env {
     /// (i.e. called from native-only context).
     pub fn current_script_path(eval: &Evaluator) -> anyhow::Result<PathBuf> {
         let span = eval.call_stack_top_location().ok_or_else(|| {
-            anyhow::anyhow!("no Starlark frame on the call stack — cannot resolve script path")
+            anyhow::anyhow!("no Starlark frame on the call stack; cannot resolve script path")
         })?;
         Ok(PathBuf::from(span.filename()))
     }

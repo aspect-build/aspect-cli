@@ -1,13 +1,15 @@
 load("./private/lib/aspect_cloud_api.axl", "KEYCHAIN_REFUSED_REASON")
 load("./private/lib/aspect_endpoint_auth.axl", "login_hint")
-load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels", "join_and")
+load("./private/lib/deployment_flags.axl", "REMOTE_DEFAULT_CAPS", "capability_labels")
 load("./private/lib/environment.axl", "error", "info", "warn")
-load("./private/lib/prompt.axl", "prompt_choice")
+load("./private/lib/prompt.axl", "can_prompt", "prompt_choice")
+load("./private/lib/text.axl", "join_series")
 
 def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCredentials | None:
     """Log in to `deployment` through the browser: its localhost callback, or a
-    callback URL or code pasted on stdin. `None` when nothing was pasted. A login
-    the issuer refuses ends the task in `session.finish`, without a traceback."""
+    callback URL or code pasted on stdin, asked for when [`can_prompt`] or with
+    `--no-browser`. `None` when nothing was pasted. A login the issuer refuses
+    ends the task in `session.finish`, without a traceback."""
     session = ctx.aspect.auth.login(deployment = deployment, check_store = True)
     opened = not ctx.args.no_browser and session.open_browser()
     if opened:
@@ -19,23 +21,23 @@ def _run_browser_login(ctx: TaskContext, deployment: str) -> aspect.auth.AuthCre
     print("")
     print("  " + session.url)
     print("")
-    if not ctx.args.no_browser and not ctx.std.io.stdin.is_tty:
+    if not ctx.args.no_browser and not can_prompt(ctx):
         print("Waiting for the callback on localhost...")
         return session.finish()
 
     print("If the browser is on another machine, its localhost callback will fail.")
     print("Copy the callback URL from the address bar and paste it below.")
     print("")
-    ctx.std.io.stdout.write("Paste the callback URL (or just the code): ")
-    ctx.std.io.stdout.flush()
+    ctx.std.io.stderr.write("Paste the callback URL (or just the code): ")
+    ctx.std.io.stderr.flush()
     raw = str(ctx.std.io.stdin.read(8192))
     pasted = raw.strip()
 
     # A terminal echoes the Enter that ends a paste, but not a Ctrl-D, and a
     # pipe echoes nothing; end the prompt's line in the last two cases.
     if not (ctx.std.io.stdin.is_tty and raw.endswith("\n")):
-        ctx.std.io.stdout.write("\n")
-        ctx.std.io.stdout.flush()
+        ctx.std.io.stderr.write("\n")
+        ctx.std.io.stderr.flush()
     if not pasted:
         return None
     return session.finish(pasted)
@@ -64,7 +66,7 @@ def shadowed_warning(s) -> str:
     The remedy depends on that file: `auth remove` only edits the user's config,
     so a checked-in repo config is told to edit the entry directly."""
     fix = "Run `aspect auth remove {}`".format(s.name) if s.user_config else "Rename or delete that entry in {}".format(s.path)
-    return "Ignored the deployment named '{}' in {} — that name is reserved for Aspect Cloud. {}, then re-run `aspect auth configure <host>` to re-add it.".format(s.name, s.path, fix)
+    return "Ignored the deployment named '{}' in {}: that name is reserved for Aspect Cloud. {}, then re-run `aspect auth configure <host>` to re-add it.".format(s.name, s.path, fix)
 
 def status_line(d) -> str:
     """The Status row value for a summary: the logged-in identity + token status,
@@ -168,16 +170,17 @@ def _print_deployment(d, header = True, show_use = False):
         if value:
             _row(kind, value)
 
-def _print_default_usage_hint(summary, others: int = 0):
+def default_remote_hint(summary, others: int = 0) -> list[str]:
     """How `--remote` wires the default deployment, naming only what that deployment
-    actually offers. `summary` is the default's own entry; `others` is how many
-    other deployments are configured. Leads with a blank line to set it apart.
+    actually offers, as lines to print: none, or a blank line to set it apart and
+    the hint. `summary` is the default's own entry; `others` is how many other
+    deployments are configured.
 
-    Everything here is conditional on what the user actually has. The
-    unconditional version told them to enable remote execution on deployments that
-    serve none, and to pick among deployments when there was only one — advice for
-    a capability or a choice that does not exist is worse than none, because it
-    reads as a supported option that silently does nothing.
+    Everything here is conditional on what the user actually has: advice for a
+    capability or a choice that does not exist, such as remote execution on a
+    deployment that serves none or picking among deployments when there is only
+    one, is worse than none, as it reads as a supported option that silently does
+    nothing.
 
     The subject is named rather than called "the default deployment": someone whose
     only deployment is Aspect Cloud has no default to reason about, and the word
@@ -186,54 +189,68 @@ def _print_default_usage_hint(summary, others: int = 0):
     if not caps and not others:
         # Nothing to say: the default serves no `--remote` capability and there is
         # no other deployment to point at.
-        return
-    print("")
+        return []
+    lines = [""]
     if caps:
         subject = "Aspect Cloud's" if summary.builtin else "the default deployment's"
-        print("A task on CI uses " + subject + " " + join_and(caps) + " with no flag;")
-        print("off CI, pass --remote (e.g. `aspect build --remote`) to use them.")
+        lines.append("A task on CI uses " + subject + " " + join_series(caps) + " with no flag;")
+        lines.append("off CI, pass --remote (e.g. `aspect build --remote`) to use them.")
         if summary.exec:
-            print("Remote execution is opt-in: use --remote=exec to enable it.")
+            lines.append("Remote execution is opt-in: use --remote=exec to enable it.")
     else:
         # Reachable before Aspect Cloud has been configured, when a deployment was
         # added first: `--remote` against the default would wire nothing.
-        print("The default deployment serves no remote cache or BES backend.")
+        lines.append("The default deployment serves no remote cache or BES backend.")
     if others:
-        print("Add --deployment <name> to target a specific deployment instead of the default.")
+        lines.append("Add --deployment <name> to target a specific deployment instead of the default.")
+    return lines
 
-def _print_aspect_cloud_usage_hint(ctx: TaskContext):
+def _print_default_remote_hint(summary, others: int = 0):
+    """Print [`default_remote_hint`]."""
+    for line in default_remote_hint(summary, others):
+        print(line)
+
+def _print_aspect_cloud_remote_hint(ctx: TaskContext):
     """The `--remote` hint for Aspect Cloud, read from the recorded entries so
     it names the endpoints Aspect Cloud actually has and mentions `--deployment` only
     when there is another deployment to name."""
     entries = ctx.aspect.auth.list()
     aspect_cloud = [d for d in entries if d.builtin]
     if aspect_cloud:
-        _print_default_usage_hint(aspect_cloud[0], len([d for d in entries if not d.builtin]))
+        _print_default_remote_hint(aspect_cloud[0], len([d for d in entries if not d.builtin]))
 
-def _print_configured_usage_hint(summary):
+def configured_remote_hint(summary) -> list[str]:
     """The `--remote` hint for a configured deployment, naming the remote
-    capabilities it actually advertises. Names `--remote=exec` only when the
-    deployment serves remote execution, since it is never wired by default.
-    One advertising only its web UI gets the hint to register `aspect mcp` (a
-    stdio server an AI tool launches, not a command to run here) instead, and
-    one serving nothing gets nothing. Leads with a blank line to set it apart."""
+    capabilities it actually advertises, as lines to print: none, or a blank
+    line to set it apart and the hint. Names `--remote=exec` only when the
+    deployment serves remote execution, since it is never wired by default. One
+    advertising only its web UI gets the hint to register `aspect mcp` (a stdio
+    server an AI tool launches, not a command to run here) instead, and one
+    serving nothing gets none."""
     caps = capability_labels(summary, only = REMOTE_DEFAULT_CAPS)
     if not caps and not summary.exec:
         if summary.results_url:
-            print("")
-            print("To give an AI tool this deployment's build results, add `aspect mcp --deployment=" + summary.name + "`")
-            print("as an MCP server in the tool's config (see `aspect mcp --help`).")
-            print("It advertises no remote cache, BES or remote executor, so --remote cannot use this deployment.")
-        return
+            return [
+                "",
+                "To give an AI tool this deployment's build results, add `aspect mcp --deployment=" + summary.name + "`",
+                "as an MCP server in the tool's config (see `aspect mcp --help`).",
+                "It advertises no remote cache, BES or remote executor, so --remote cannot use this deployment.",
+            ]
+        return []
     flag = ("--remote" if caps else "--remote=exec") + " --deployment=" + summary.name
-    print("")
-    print("Pass " + flag + " to a task (e.g. `aspect build " + flag + "`)")
+    lines = ["", "Pass " + flag + " to a task (e.g. `aspect build " + flag + "`)"]
     if caps:
-        print("to use this deployment's " + join_and(caps) + ".")
+        lines.append("to use this deployment's " + join_series(caps) + ".")
         if summary.exec:
-            print("Remote execution is opt-in: use --remote=exec to enable it.")
+            lines.append("Remote execution is opt-in: use --remote=exec to enable it.")
     else:
-        print("to use this deployment's remote executor.")
+        lines.append("to use this deployment's remote executor.")
+    return lines
+
+def _print_configured_remote_hint(summary):
+    """Print [`configured_remote_hint`]."""
+    for line in configured_remote_hint(summary):
+        print(line)
 
 def organization_label(org) -> str:
     """How an organization reads in a prompt or a list: its name with its id, or
@@ -246,8 +263,8 @@ def _choose_organization(ctx: TaskContext, creds: aspect.auth.AuthCredentials, d
     A user who belongs to several organizations has a default at the issuer,
     the one every login and token refresh mints for, and that is what the
     browser login came back with. `--org` (a name or id) picks another;
-    otherwise a TTY is prompted, and off a TTY the login fails rather than
-    landing in whichever organization happened to be the default. One
+    otherwise it asks when [`can_prompt`], and else fails rather than landing
+    in whichever organization happened to be the default. One
     organization, or an issuer that reports none, needs no choice.
     """
     if ctx.args.org:
@@ -355,9 +372,9 @@ def _print_login_summary(ctx: TaskContext, deployment: str, creds):
     if target == None:
         return
     if builtin:
-        _print_default_usage_hint(target, len([d for d in entries if not d.builtin]))
+        _print_default_remote_hint(target, len([d for d in entries if not d.builtin]))
     else:
-        _print_configured_usage_hint(target)
+        _print_configured_remote_hint(target)
 
 def _print_aspect_cloud_followups(ctx: TaskContext, info):
     """Anything still needed after an Aspect Cloud login, printed below its summary.
@@ -402,7 +419,7 @@ login = task(
             description = "Don't open a browser locally; print the URL and ask for the callback URL or authorization code. Use this when the browser is on another machine, such as over SSH.",
         ),
         "org": args.string(
-            description = "The organization to log in to, by name or id, for an account that belongs to more than one. Required when running non-interactively; on a TTY you are prompted to choose. Browser login only: an API token or a pasted JWT is already bound to one organization.",
+            description = "The organization to log in to, by name or id, for an account that belongs to more than one. Required unless stdin and stderr are terminals, where you are prompted to choose. Browser login only: an API token or a pasted JWT is already bound to one organization.",
         ),
         "profile": args.string(
             description = "The identity to file this login under, defaulting to \"default\". A profile holds one credential per deployment, so --profile bob covers Aspect Cloud and every deployment bob uses; switching profiles switches all of them. Unlike --deployment (which picks what to authenticate against), this picks who. Also settable via $ASPECT_AUTH_PROFILE, which the Bazel credential helper reads too.",
@@ -419,7 +436,8 @@ def _discover_deployment(ctx, host):
     Returns the recorded (`status == "ok"`) DeploymentInfo, or None after printing
     a message and when the caller should exit non-zero. `--issuer` selects among
     advertised authorization servers; when the deployment offers more than one and
-    none was given, prompts on a TTY, else instructs the user to pass --issuer.
+    none was given, prompts when stdin and stderr are terminals, else instructs
+    the user to pass --issuer.
     The prompt re-invokes discovery once with the chosen issuer, so every outcome
     (including a transport error on that second probe) is reported uniformly.
     """
@@ -434,7 +452,7 @@ def _discover_deployment(ctx, host):
             return None
         if info.status == "not_a_deployment":
             error(ctx.std, "'" + host + "' is not an Aspect Workflows deployment authentication endpoint.")
-            error(ctx.std, "Double-check the URL — it should be the deployment's web UI, remote-cache or BES host (e.g. app.<deployment>.example.com).")
+            error(ctx.std, "Double-check the URL: it should be the deployment's web UI, remote-cache or BES host (e.g. app.<deployment>.example.com).")
             return None
         if info.status == "no_build_endpoints":
             error(ctx.std, "'" + host + "' advertises no remote cache, BES or remote executor, so it cannot be recorded as Aspect Cloud.")
@@ -536,9 +554,9 @@ def _configure_impl(ctx: TaskContext) -> int:
     # is reached by `--remote` alone rather than `--deployment`.
     _print_deployment(summary, header = not is_aspect_cloud)
     if is_aspect_cloud:
-        _print_aspect_cloud_usage_hint(ctx)
+        _print_aspect_cloud_remote_hint(ctx)
     else:
-        _print_configured_usage_hint(summary)
+        _print_configured_remote_hint(summary)
     return 0
 
 configure = task(
@@ -556,10 +574,10 @@ configure = task(
         ),
         "default": args.boolean(
             default = False,
-            description = "Make this what `--remote` targets without an explicit --deployment, taking over from whatever holds it now. Without this, configuring a deployment never moves the default \u2014 it stays with Aspect Cloud until you run `aspect auth use <name>`.",
+            description = "Make this what `--remote` targets without an explicit --deployment, taking over from whatever holds it now. Without this, configuring a deployment never moves the default: it stays with Aspect Cloud until you run `aspect auth use <name>`.",
         ),
         "issuer": args.string(
-            description = "Authorization server issuer to log in against, for deployments that advertise more than one (e.g. https://auth.acme.example.com). Required when running non-interactively; on a TTY you are prompted to choose. Fails if the deployment does not advertise it.",
+            description = "Authorization server issuer to log in against, for deployments that advertise more than one (e.g. https://auth.acme.example.com). Required unless stdin and stderr are terminals, where you are prompted to choose. Fails if the deployment does not advertise it.",
         ),
         "login": args.boolean(
             default = True,
@@ -595,7 +613,7 @@ logout = task(
         ),
         "all": args.boolean(
             default = False,
-            description = "Log out everywhere — clear every stored credential, for every deployment and every profile.",
+            description = "Log out everywhere: clear every stored credential, for every deployment and every profile.",
         ),
         "profile": args.string(
             description = "The identity to log out, defaulting to \"default\". Clears only this profile's credential for the deployment; other profiles keep theirs. See `aspect auth login --help`.",
@@ -682,7 +700,7 @@ def _status_impl(ctx: TaskContext) -> int:
         print("")
         print("● = what `--remote` uses by default. Switch with `aspect auth use <name>`.")
         default = ([d for d in deployments if d.default] + aspect_cloud)[0]
-        _print_default_usage_hint(default, len(deployments))
+        _print_default_remote_hint(default, len(deployments))
     else:
         print("No single-tenant Aspect Workflows deployments configured.")
         print("Run `aspect auth configure <host>` to add one.")
@@ -692,13 +710,13 @@ status = task(
     group = ["auth"],
     summary = "Show login status for Aspect Cloud and your deployments",
     console_template_preset = "answer",
-    description = "Show Aspect Cloud and every configured Aspect Workflows deployment — the identity and token status of each, the default deployment (●), and how to log in to any that are logged out.",
+    description = "Show Aspect Cloud and every configured Aspect Workflows deployment: the identity and token status of each, the default deployment (●), and how to log in to any that are logged out.",
     implementation = _status_impl,
     args = {
         "output": args.string(
             default = "text",
             values = ["text", "json"],
-            description = "stdout format. `text` (default): the aligned human-readable listing. `json`: one document with `{account, deployments, default_deployment}`, each entry carrying `logged_in`, `status`, `identity`, the endpoints, and the `login_command` that re-authenticates it — so a script or agent can decide what to do without parsing prose.",
+            description = "stdout format. `text` (default): the aligned human-readable listing. `json`: one document with `{account, deployments, default_deployment}`, each entry carrying `logged_in`, `status`, `identity`, the endpoints, and the `login_command` that re-authenticates it, so a script or agent can decide what to do without parsing prose.",
         ),
     },
 )
@@ -714,7 +732,7 @@ def _use_impl(ctx: TaskContext) -> int:
 use = task(
     group = ["auth"],
     summary = "Set the default Aspect Workflows deployment",
-    description = "Make a configured deployment the default, so build/test (and `--deployment`-aware commands) target it — e.g. `aspect build --remote` — without naming it each time.",
+    description = "Make a configured deployment the default, so build/test (and `--deployment`-aware commands) target it (e.g. `aspect build --remote`) without naming it each time.",
     implementation = _use_impl,
     args = {
         "deployment": args.positional(

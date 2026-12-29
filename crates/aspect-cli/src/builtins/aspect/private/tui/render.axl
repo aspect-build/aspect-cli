@@ -19,6 +19,7 @@ load("../lib/bazel_results.axl", "bes_get")
 load("../lib/failure_records.axl", "failure_records")
 load("../lib/failures.axl", "failures")
 load("../lib/history_query.axl", "history_query")
+load("../lib/links.axl", "CLI_TIPS_SILENCE_URL")
 load("../lib/option_origins.axl", "option_origins")
 load("../lib/report.axl", "shown_entries")
 load("../lib/shell.axl", "shell_quote")
@@ -80,6 +81,7 @@ _slowest_title = tui_actions.slowest_title
 _count_rows = tui_actions.count_rows
 _test_progress = tui_actions.test_progress
 _tests_cached_text = tui_actions.tests_cached_text
+_tinted_count = term_text.tinted_count
 _tests_text = tui_actions.tests_text
 _output_row = tui_log.output_row
 _FILTER_TITLES = tui_log.FILTER_TITLES
@@ -117,6 +119,7 @@ _selection_rows = tui_pointer.selection_rows
 _fit_ranked = tui_keys.fit_ranked
 _help_rows = tui_keys.help_rows
 _keys_row = tui_keys.keys_row
+_paint_parts = tui_runs_list.paint_parts
 _box_title = tui_runs_list.box_title
 _CUT_STREAM = tui_runs_list.CUT_STREAM
 _damaged_text = tui_runs_list.damaged_text
@@ -135,7 +138,6 @@ _run_folder = tui_runs_list.run_folder
 _past_note = tui_runs_list.past_note
 _past_running = tui_runs_list.past_running
 _table_rows = tui_runs_list.table_rows
-_screen_has_keys = tui_runs.screen_has_keys
 
 # Folded builds shown above the tabs, the older counted on a row.
 _MAX_FOLDED = 3
@@ -201,6 +203,7 @@ def failure_rows(state: dict, room: int, width: int) -> list:
         return rows
 
     blocked = _blocked_targets(state)
+    failed = theme.mark("failed")
 
     def unlogged_row(pos):
         what, label = extras[pos - len(listed)]
@@ -209,22 +212,23 @@ def failure_rows(state: dict, room: int, width: int) -> list:
             return _list_row(state, text, width, pos == at, _c("warning") + "!" + _RESET + _c("muted") + text[1:] + _RESET)
         if what == "entry" and label.get("interrupted"):
             # No failure: the mark of a build Bazel was interrupted in.
-            text = _middle("■ " + _entry_text(state, label)["kind"], width)
-            return _list_row(state, text, width, pos == at, _c("warning") + "■" + _RESET + text[1:])
+            mark = theme.mark("cancelled")
+            text = _middle(mark + " " + _entry_text(state, label)["kind"], width)
+            return _list_row(state, text, width, pos == at, _c("warning") + mark + _RESET + text[len(mark):])
         if what == "entry":
             heading = _entry_text(state, label)
-            text = _middle("✗ " + " · ".join(([label["label"]] if label["label"] else []) + ([heading["kind"]] if heading["kind"] else []) + heading["details"]) + ("" if label.get("exited") != None else "  no log"), width)
-            return _list_row(state, text, width, pos == at, _c("error") + "✗" + _RESET + text[1:])
+            text = _middle(failed + " " + " · ".join(([label["label"]] if label["label"] else []) + ([heading["kind"]] if heading["kind"] else []) + heading["details"]) + ("" if label.get("exited") != None else "  no log"), width)
+            return _list_row(state, text, width, pos == at, _c("error") + failed + _RESET + text[len(failed):])
         roots = blocked.get(label)
-        text = _middle(("○ " + label + "  " + _blocked_text(label, roots)) if roots else ("✗ " + label + "  no log"), width)
-        return _list_row(state, text, width, pos == at, _c("muted") + text + _RESET if roots else _c("error") + "✗" + _RESET + text[1:])
+        text = _middle(("○ " + label + "  " + _blocked_text(label, roots)) if roots else (failed + " " + label + "  no log"), width)
+        return _list_row(state, text, width, pos == at, _c("muted") + text + _RESET if roots else _c("error") + failed + _RESET + text[len(failed):])
 
     def row(i, chosen):
         rec = fails[i]
         flaky = rec["kind"] == "test" and state["counts"].get("flaky", {}).get(rec["label"])
-        mark = "~" if flaky else "✗"
+        mark = "~" if flaky else failed
         text, label = headed_row(mark, rec["label"], record_excerpt(state, i)[0], width)
-        return _list_row(state, text, width, chosen, (_c("warning") if flaky else _c("error")) + mark + _RESET + " " + _c("strong") + label + _RESET + _c("muted") + text[2 + len(label):] + _RESET)
+        return _list_row(state, text, width, chosen, (_c("warning") if flaky else _c("error")) + mark + _RESET + " " + _c("strong") + label + _RESET + _c("muted") + text[len(mark) + 1 + len(label):] + _RESET)
 
     # A window of whole entries around the chosen one, as many as fit with
     # a line each for what is hidden above and below; too short for those,
@@ -329,7 +333,7 @@ def links_row(pages: list, cols: int) -> str:
         parts.append(_c("link") + _link(url, shown) + _RESET)
     return lead + " · ".join(parts)
 
-def _box_top(title: str, width: int, edge: str = "border") -> str:
+def _box_top(title: str, width: int, edge: str = "pane.border") -> str:
     title = _fit(title, width - 5).rstrip(" ")
     return _c(edge) + "┌─ " + _RESET + _c("strong") + title + _RESET + _c(edge) + " " + "─" * max(0, width - _text_width(title) - 5) + "┐" + _RESET
 
@@ -352,8 +356,8 @@ def _box_row(text: str, width: int, coloured = None, mark = False, edge = None, 
 
     # The current match marked by its row's left edge, as the scrollbar's
     # thumb marks the view.
-    left = (_c("marker") + "┃" if mark else _c("border") + "│") + _RESET + " "
-    return left + time_column + body + (" " + edge if edge != None else _c("border") + " │" + _RESET)
+    left = (_c("marker") + "┃" if mark else _c("pane.border") + "│") + _RESET + " "
+    return left + time_column + body + (" " + edge if edge != None else _c("pane.border") + " │" + _RESET)
 
 def scrollbar(total: int, height: int, up: int) -> list | None:
     """The right border of a pane `height` rows tall showing the lines
@@ -364,13 +368,13 @@ def scrollbar(total: int, height: int, up: int) -> list | None:
         return None
     size = max(1, height * height // total)
     top = height - size - (up * (height - size)) // max(1, total - height)
-    return [(_c("scrollbar") + "┃" + _RESET) if top <= i and i < top + size else (_c("border") + "│" + _RESET) for i in range(height)]
+    return [(_c("scrollbar") + "┃" + _RESET) if top <= i and i < top + size else (_c("pane.border") + "│" + _RESET) for i in range(height)]
 
 def _box_bottom(width: int) -> str:
-    return _c("border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
+    return _c("pane.border") + "└" + "─" * max(0, width - 2) + "┘" + _RESET
 
 def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
-    """A folded build's row: how it ended (✔ or ✗ as a run's line marks it,
+    """A folded build's row: how it ended (✓ or ✗ as a run's line marks it,
     ◌ for a past run's build that was still going, ■ `cancelled` for one
     Bazel was interrupted in where the run was cancelled), command, its
     actions (the Actions headline, `2 ran · 15 cache hits (88%)`, from its
@@ -382,11 +386,12 @@ def build_row(build: dict, cols: int, cancelled: bool = False) -> str:
         # A past run's build still going when its record was read: neither.
         mark = _c("muted") + "◌"
     elif stopped:
-        mark = _c("verdict.cancelled") + "■"
+        mark = _c("verdict.cancelled") + theme.mark("cancelled")
     else:
-        mark = (_c("verdict.success") + "✔") if build["ok"] else (_c("verdict.failure") + "✗")
+        mark = (_c("verdict.success") + theme.mark("passed")) if build["ok"] else (_c("verdict.failure") + theme.mark("failed"))
     rest = []
     if build["failed"]:
+        # A count badge, the same in every theme, not a verdict's mark.
         rest.append(_c("error") + _counts("✗%d", build["failed"]) + _RESET + _c("muted"))
     if build["blocked"]:
         rest.append(_counts("○%d", build["blocked"]))
@@ -408,8 +413,8 @@ def _ended_words(state: dict) -> str:
     return "" if words == "ok" else words
 
 def _header(state: dict, cols: int, bar: bool) -> str:
-    """The header: the run's glyph (the spinner while it runs, else ✔, ✗ or
-    ■), its command, where it runs when that is not where the TUI does
+    """The header: the run's glyph (the spinner while it runs, else its
+    verdict's `theme.mark`, ✓, ✗ or ■), its command, where it runs when that is not where the TUI does
     (`away_note`, gone first where it does not fit), for a run of more than
     one build its pair over them (`failures.run_pair`), how long it has run,
     and at its right end the first of
@@ -425,7 +430,7 @@ def _header(state: dict, cols: int, bar: bool) -> str:
             title = _fit(_past_header(state, cols - _text_width(ws) - 2), cols - _text_width(ws) - 2)
             return _c("status_bar") + title + " " + _c("warning") + ws + _RESET + _c("status_bar") + " " + _RESET
         return _c("status_bar") + _fit(_past_header(state, cols), cols) + _RESET
-    glyph = "■" if state.get("cancelled") else ("✔" if state.get("succeeded", True) else "✗")
+    glyph = theme.mark("cancelled" if state.get("cancelled") else ("passed" if state.get("succeeded", True) else "failed"))
     spin = _spinner_glyph(state["now_ms"]) if not state["ended"] else glyph
 
     # The run's time by the clock its block's line reads too (pane.axl's
@@ -596,9 +601,8 @@ def _top(state: dict, cols: int, rows: int) -> list:
     c = view["counts"]
     built_n, targets_failed, targets_blocked = _target_counts(view)
 
-    # What went well green and what failed red, where they count any.
-    built = (_c("success") + _counts("%d built", built_n) + _RESET) if built_n else _counts("%d built", built_n)
-    failed = (_c("error") + _counts("%d failed", targets_failed) + _RESET) if targets_failed else _counts("%d failed", targets_failed)
+    built = _tinted_count(_counts("%d built", built_n), built_n, "success")
+    failed = _tinted_count(_counts("%d failed", targets_failed), targets_failed, "error")
     blocked_text_ = (_counts(", %d blocked", targets_blocked)) if targets_blocked else ""
     summary = [
         _counts("Targets  %d analyzed", c["configured"]),
@@ -699,7 +703,7 @@ def _top(state: dict, cols: int, rows: int) -> list:
 
         # `summary` rows carry colour: pad them by their visible length.
         visible = _text_width(_plain(s))
-        s_cell = _c("border") + "│ " + _RESET + s + " " * max(0, right_w - 4 - visible) + _c("border") + " │" + _RESET
+        s_cell = _c("pane.border") + "│ " + _RESET + s + " " * max(0, right_w - 4 - visible) + _c("pane.border") + " │" + _RESET
         if visible > right_w - 4:
             s_cell = _box_row(_plain(s), right_w)
         if past:
@@ -760,7 +764,8 @@ def tips_role(state: dict) -> str:
 def tips_lines(state: dict, width: int) -> list:
     """The Tips tab: each tip as `TIP[id] severity: title`, the chosen one
     lit with its body under it, a silenced one muted saying so (or why it
-    could not be), then how to silence a tip."""
+    could not be), then how to silence a tip (`_tips_footer`), within
+    `width`."""
     rows = _shown_tips(state)
     if not rows:
         return [_c("muted") + "No tips" + _RESET]
@@ -770,7 +775,7 @@ def tips_lines(state: dict, width: int) -> list:
         mark = "▸ " if i == at else "  "
         error = state.get("silence_errors", {}).get(tip["id"])
         if silenced:
-            line = _c("muted") + "%sTIP[%s] silenced on this machine · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
+            line = _c("muted") + "%sTIP[%s] silenced for you · s to undo: %s" % (mark, tip["id"], tip.get("title", "")) + _RESET
         else:
             severity = tip.get("severity", "note")
             line = "%s%s[%s]%s %s%s%s: %s" % (mark + _c("tip.label") + "TIP" + _RESET, _c("tip.id"), tip["id"], _RESET, _c("tip." + severity), severity, _RESET, tip.get("title", ""))
@@ -781,8 +786,21 @@ def tips_lines(state: dict, width: int) -> list:
             for body in (tip.get("body") or "").split("\n"):
                 if body:
                     out.append("    " + _c("muted") + body + _RESET)
-    out += ["", _c("muted") + "s silences a tip on this machine · for everyone: --tips:silence=<id> or .aspect/config.axl · aspect.build/go/tips" + _RESET]
+    out += ["", _c("muted") + _tips_footer(width) + _RESET]
     return out
+
+def _tips_footer(width: int) -> str:
+    """The Tips tab's last line, how to silence a tip: `s` for you, then the
+    CLI's command for everyone (`aspect settings add --repo`, as the hint
+    gives it whole), then the docs, the last part dropped while the line is
+    wider than `width`. It is never cut mid-word while the first part fits,
+    on a screen 28 columns wide or more; the TUI opens only at 40 or more."""
+    parts = ["s silence for you", "for everyone: aspect settings add --repo", CLI_TIPS_SILENCE_URL.removeprefix("https://")]
+    for n in range(len(parts), 1, -1):
+        line = " · ".join(parts[:n])
+        if term_text.text_width(line) <= width:
+            return line
+    return parts[0]
 
 def output_height(state: dict, cols: int, rows: int) -> int:
     """How many lines the console shows at `cols` by `rows`: a page, for the
@@ -982,7 +1000,7 @@ def render(state: dict, cols: int, rows: int) -> Frame:
     title = "%s%s%s%s · %s" % (name, _FILTER_TITLES[state["filter"]], unfolded, found, where)
     if state.get("help"):
         title = tui_runs_list.key_names(state, "Keys · ↑↓ PgUp PgDn scroll · any other key closes")
-        out.append(_box_top(title, cols))
+        out.append(_box_top(title, cols, "accent"))
 
         # No tab drawn: none to click on under the list.
         state["tab_row"] = None
@@ -1082,7 +1100,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     `chosen` tint, what of the history it leaves out under it (`damaged_text`), and
     the keys (`keys_labels`, as many as fit, `? keys` and the version kept),
     or what the last one did; the `?` overlay over the box. The box's top is
-    in the accent while the screen has the keys."""
+    in the accent, as the screen has the keys."""
     b = state["browser"]
     records = _history_records(state)
     rows_shown = _history_rows(state)
@@ -1093,7 +1111,7 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     top = max(0, min(top, max(0, len(rows_shown) - height)))
     b["top"] = top
     out = [_app_header(state, cols)]
-    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent" if _screen_has_keys(state) else "border"))
+    out.append(_box_top("Keys" if state.get("help") else _box_title(state, cols - 5), cols, "accent"))
     w = cols - 4
     body = []
     if state.get("help"):
@@ -1113,11 +1131,11 @@ def render_history(state: dict, cols: int, rows: int) -> Frame:
     edge = None if state.get("help") else scrollbar(len(rows_shown), height, max(0, len(rows_shown) - top - height))
     for i in range(height):
         drawn = body[i] if i < len(body) else " " * w
-        out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
+        out.append(_c("pane.border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("pane.border") + " │" + _RESET))
     damaged = _damaged_text(state, cols - 5)
     if damaged:
         note = " %s " % damaged
-        out.append(_c("border") + "└─" + _RESET + _c("muted") + note + _RESET + _c("border") + "─" * max(0, cols - 3 - _text_width(note)) + "┘" + _RESET)
+        out.append(_c("pane.border") + "└─" + _RESET + _c("muted") + note + _RESET + _c("pane.border") + "─" * max(0, cols - 3 - _text_width(note)) + "┘" + _RESET)
     else:
         out.append(_box_bottom(cols))
     out.append(_versioned(state, cols, _history_keys_row, _keys_floor(state, _history_keys_labels(state), cols, not state["browser"]["typing"])))
@@ -1174,13 +1192,13 @@ def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
         body = tui_workspaces.table_rows(state, listed[top:top + height], inner, w["selected"] - top)
     edge = None if state.get("help") else scrollbar(len(listed), height, max(0, len(listed) - top - height))
     if headed:
-        out.append(_c("border") + "│" + _RESET + " " + tui_workspaces.table_heading(state, listed[top:top + height], inner) + _RESET + _c("border") + " │" + _RESET)
+        out.append(_c("pane.border") + "│" + _RESET + " " + tui_workspaces.table_heading(state, listed[top:top + height], inner) + _RESET + _c("pane.border") + " │" + _RESET)
     for i in range(height):
         drawn = body[i] if i < len(body) else " " * inner
-        out.append(_c("border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("border") + " │" + _RESET))
+        out.append(_c("pane.border") + "│" + _RESET + " " + drawn + _RESET + (" " + edge[i] if edge else _c("pane.border") + " │" + _RESET))
     out.append(_box_bottom(cols))
     typing = state["app"]["workspaces"]["typing"]
-    out.append(_versioned(state, cols, lambda st, c: _fit(tui_runs_list.help_hint(tui_runs_list.key_names(st, _LIST_HELP_HINT), c), c) if st.get("help") else _fit_ranked(tui_workspaces.keys_labels(st), c, not typing), _keys_floor(state, tui_workspaces.keys_labels(state), cols, not typing)))
+    out.append(_versioned(state, cols, lambda st, c: _paint_parts(tui_runs_list.help_hint(tui_runs_list.labels_named(st, tui_runs_list.HELP_HINT), c) if st.get("help") else _fit_ranked(tui_workspaces.keys_labels(st), c, not typing)), _keys_floor(state, tui_workspaces.keys_labels(state), cols, not typing)))
     state["tab_row"] = None
     state["actions_at"] = None
     state["row_lines"] = {}
@@ -1189,19 +1207,16 @@ def render_workspaces(state: dict, cols: int, rows: int) -> Frame:
         state["click_rows"] = {3 + i: (2, cols - 2) for i in range(min(height, len(listed) - top))}
     return _frame_of(state, out, rows, cols)
 
-# How History's and Workspaces' `?` lists scroll and close, the page keys
-# named as this machine's keyboard names them (`key_names`), as the
-# prompt's and the run view's are.
-_LIST_HELP_HINT = " ↑↓ PgUp PgDn scroll · any other key closes"
-
 def _history_keys_row(state: dict, cols: int) -> str:
-    """The runs list's keys row, `cols` wide: the overlay's own keys, else
+    """The runs list's keys row, `cols` wide, drawn (`label_parts`):
+    the overlay's own keys (`HELP_HINT`, named as this machine's keyboard
+    names them), else
     its labels as many as fit, the least wanted dropped first
     (`fit_ranked`), no `? keys` while `/`'s filter is typed, where `?` is
     typed into it; the last key's note beside them (`_versioned`)."""
     if state.get("help"):
-        return _fit(tui_runs_list.help_hint(tui_runs_list.key_names(state, _LIST_HELP_HINT), cols), cols)
-    return _fit_ranked(_history_keys_labels(state), cols, not state["browser"]["typing"])
+        return _paint_parts(tui_runs_list.help_hint(tui_runs_list.labels_named(state, tui_runs_list.HELP_HINT), cols))
+    return _paint_parts(_fit_ranked(_history_keys_labels(state), cols, not state["browser"]["typing"]))
 
 # A heading in the Metrics and Details tabs.
 
@@ -1231,9 +1246,9 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     crumb is drawn is kept (`tab_spans`, on row `row`) for a click to take
     it, or go back to it, and the pointer to light it. Too narrow, the
     status is cut, then goes, then the other tabs, then the shown one's
-    middle crumbs. Its border is in the accent while the TUI's
-    screen has the keys (`screen_has_keys`). Only the tabs with something
-    to show are drawn (`visible_tabs`)."""
+    middle crumbs. Its border is in the accent, as the screen has the
+    keys. Only the tabs with something to show are drawn
+    (`visible_tabs`)."""
     failed, blocked = _build_pair(state)
     shown = state.get("tab", "output")
     names = {}
@@ -1252,8 +1267,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     # Every tab where the shown one keeps the room it is drawn in: `room`
     # below leaves it the row but its own two cells and the others'.
     tabs = [t for t, _ in _TABS if t in visible] if whole < cols else [shown]
-    edge = "accent" if _screen_has_keys(state) else "border"
-    text = _c(edge) + "┌─" + _RESET
+    text = _c("accent") + "┌─" + _RESET
     at = 2
     spans = []
     for tab in tabs:
@@ -1292,7 +1306,7 @@ def tab_top(state: dict, status: str, cols: int, row: int) -> str:
     rest = max(0, cols - at - 1)
     info = (" " + _fit(status, rest - 4).rstrip(" ") + " ") if status and rest > 7 else ""
     lead = rest - _text_width(info) - (1 if info else 0)
-    return text + _c(edge) + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c(edge) + "─" if info else _c(edge)) + "┐" + _RESET
+    return text + _c("accent") + "─" * max(0, lead) + _RESET + (_c("muted") + info + _RESET + _c("accent") + "─" if info else _c("accent")) + "┐" + _RESET
 
 def _targets_configured(build_metrics) -> int:
     """The targets Bazel configured for the build, as its `Analyzed N
@@ -1626,7 +1640,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
     width = cols - 4
     if tab == "tips":
         lines = tips_lines(state, width)
-        title = "↑↓ choose · s silence on this machine" if _shown_tips(state) else ""
+        title = "↑↓ choose · s silence for you" if _shown_tips(state) else ""
     elif not _built(state):
         note = _past_note(state)
         lines = [_c("muted") + note + _RESET] if note else []
@@ -1674,7 +1688,7 @@ def _tab_pane(state: dict, out: list, cols: int, rows: int) -> list:
         if visible > width:
             out.append(_box_row(_plain(line), cols))
         else:
-            out.append(_c("border") + "│ " + _RESET + line + " " * (width - visible) + _c("border") + " │" + _RESET)
+            out.append(_c("pane.border") + "│ " + _RESET + line + " " * (width - visible) + _c("pane.border") + " │" + _RESET)
     out.append(_box_bottom(cols))
     out.append(keys_line(state, cols))
     return out
@@ -1685,7 +1699,8 @@ def keys_line(state: dict, cols: int) -> str:
     return _versioned(state, cols, _keys_row, tui_keys.keys_min_width(state, cols))
 
 def _versioned(state: dict, cols: int, row, floor: int) -> str:
-    """A keys row (`row(state, width)`, muted), and at its right end the
+    """A keys row (`row(state, width)`, drawn: its keys in `hint.key`, the
+    rest muted), and at its right end the
     last key's note (`live_note`), else the CLI's version, named with the
     app (`aspect v…`), when it leaves the keys room (60 cells, as many as
     fit at once in that much). A note never takes the keys' place: it is
@@ -1699,12 +1714,12 @@ def _versioned(state: dict, cols: int, row, floor: int) -> str:
         role = tui_log.note_role(state)
         tag = tui_runs_list.fit_note(note, max(0, cols - floor), state.get("note_short") or [], role == "warning")
         if tag:
-            return _c("muted") + row(state, cols - _text_width(tag)) + _RESET + _c(role) + tag + _RESET
+            return row(state, cols - _text_width(tag)) + _c(role) + tag + _RESET
     version = state.get("cli_version", "")
     tag = (" " + tui_runs_list.APP_NAME + " v" + version + " ") if version else ""
     if not tag or cols - len(tag) < 60:
-        return _c("muted") + row(state, cols) + _RESET
-    return _c("muted") + row(state, cols - len(tag)) + _RESET + _c("subtle") + tag + _RESET
+        return row(state, cols)
+    return row(state, cols - len(tag)) + _c("subtle") + tag + _RESET
 
 def _keys_floor(state: dict, labels: list, cols: int, with_help: bool) -> int:
     """The cells a ranked keys row (History's, Workspaces') keeps beside a
@@ -1714,7 +1729,7 @@ def _keys_floor(state: dict, labels: list, cols: int, with_help: bool) -> int:
     `?` lists the keys, the longest form of its hint the note fits beside
     (`help_floor`)."""
     if state.get("help"):
-        hint = tui_runs_list.key_names(state, _LIST_HELP_HINT)
+        hint = tui_runs_list.labels_named(state, tui_runs_list.HELP_HINT)
         return tui_runs_list.help_floor(hint, cols, _live_note(state), state.get("note_short") or [], tui_log.note_role(state) == "warning")
     if tui_log.note_role(state) == "warning":
         return tui_runs_list.floor_width(labels, with_help)

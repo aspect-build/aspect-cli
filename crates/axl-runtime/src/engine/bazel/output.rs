@@ -993,9 +993,9 @@ pub(crate) fn register_output(globals: &mut GlobalsBuilder) {
     /// than Bazel wrote is cut to that width. In plain lines the stages never
     /// see that area.
     ///
-    /// Colours are the theme's, not a stage's to change: with the theme's
-    /// `bazel` setting `shared` (the default), Bazel's labels and progress are
-    /// recoloured before any stage runs, so a `pattern` matching Bazel's own
+    /// Colours are the theme's, not a stage's to change: with the
+    /// `theme.bazel_colors` setting `theme` (the default), Bazel's labels and
+    /// progress are recoloured before any stage runs, so a `pattern` matching Bazel's own
     /// codes (`\x1b[35mWARNING`) sees the theme's instead. Set colours by
     /// overriding roles (`ctx.theme.roles` in a `config.axl`, `"theme":
     /// {"roles": …}` in `~/.aspect/config.json`; see `docs/themes.md`).
@@ -2106,7 +2106,8 @@ Test = task(implementation = _impl)
     }
 
     /// Lines held for hooks nobody registered would each wait out their
-    /// timeout, so the build is refused.
+    /// timeout, so the build is refused: a `TaskExit`, which ends the task
+    /// with exit 1 and no traceback.
     #[test]
     fn an_intercept_stage_needs_hooks() {
         for script in [
@@ -2123,14 +2124,13 @@ Test = task(implementation = _impl)
                 "    ctx.bazel.build(flags = [\"--scenario=success\"], output = {})\n    return 0",
                 script.1
             );
-            let err = if script.0 {
+            let exit = if script.0 {
                 run_with_trait("", &body)
             } else {
                 run(&body)
             }
-            .expect_err("the build must be refused")
-            .to_string();
-            assert!(err.contains("`BazelTrait.output_intercept` hooks"), "{err}");
+            .expect("a refusal ends the task rather than raising");
+            assert_eq!(exit, Some(1), "the build must be refused");
         }
     }
 

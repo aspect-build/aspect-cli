@@ -262,7 +262,7 @@ fn keyring_save_all<T: Serialize>(map: &HashMap<String, T>) -> anyhow::Result<()
 /// environment variable.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn unattended_from(var: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
-    if crate::ci::is_ci_from(|name| var(name).is_some()) {
+    if crate::ci::is_ci_from(&var) {
         Some("a CI job")
     } else if crate::ssh::in_ssh_session(&var) {
         Some("an SSH session")
@@ -572,7 +572,16 @@ mod tests {
     #[test]
     fn ci_ssh_and_coding_agents_leave_no_one_to_answer_a_dialog() {
         assert_eq!(unattended_from(env(&[])), None);
-        assert_eq!(unattended_from(env(&[("CI", "")])), Some("a CI job"));
+        for (value, why) in [
+            ("", Some("a CI job")),
+            ("0", None),
+            ("false", None),
+            ("FALSE", None),
+            ("true", Some("a CI job")),
+            ("1", Some("a CI job")),
+        ] {
+            assert_eq!(unattended_from(env(&[("CI", value)])), why, "CI={value:?}");
+        }
         assert_eq!(
             unattended_from(env(&[("BUILDKITE", "true")])),
             Some("a CI job")

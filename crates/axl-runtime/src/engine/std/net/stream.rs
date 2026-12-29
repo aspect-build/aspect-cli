@@ -166,10 +166,11 @@ impl StreamInner {
     }
 
     /// Run `op`, a blocking read or write, as a safe point. The socket's
-    /// timeout is set to a short slice, and each time `op` runs out of it the
-    /// root token is checked; the script's own timeout (`set_read_timeout` /
-    /// `set_write_timeout`, or none) is the overall budget. `op` is called
-    /// again after a slice, so it must resume where it left off.
+    /// timeout is set to a short slice, and each time `op` runs out of it
+    /// whether the body is forced is checked; the script's own timeout
+    /// (`set_read_timeout` / `set_write_timeout`, or none) is the overall
+    /// budget. `op` is called again after a slice, so it must resume where
+    /// it left off.
     fn sliced<T>(
         &self,
         dir: Dir,

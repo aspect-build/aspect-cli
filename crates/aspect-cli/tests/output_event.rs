@@ -17,10 +17,13 @@
 //!   command line.
 //! * What a build exports to telemetry holds none of the secrets an rc file
 //!   gives Bazel.
+//! * On the macOS Terminal's pty, each file link's URL is written beside it
+//!   and a tip says how to open one, unless `console.write_link_urls` is `never`.
 
 #![cfg(unix)]
 
 mod common;
+mod pty;
 
 use common::{base_env, basil_bin};
 use std::io::{BufRead, BufReader, Read};
@@ -201,6 +204,35 @@ fn an_intercepting_processor_drains_without_a_build_event_consumer() {
     assert_answered(&stderr, &seen);
 }
 
+/// An `intercept` stage with no hook to answer it is a config mistake: the
+/// task ends on its message, with no traceback through the builtin AXL that
+/// started Bazel.
+#[test]
+fn an_intercept_with_no_hook_fails_without_a_traceback() {
+    let dir = workspace("config.axl", |_| {
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    ctx.traits[BazelTrait].output_stages.append(bazel.output.intercept({"x": "password"}))
+"#
+        .to_string()
+    });
+    let out = aspect(dir.path(), "build")
+        .output()
+        .expect("running aspect build");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "an `intercept` stage holds lines for the `BazelTrait.output_intercept` hooks"
+        ),
+        "{stderr}"
+    );
+    for absent in ["error: error:", "Traceback", "invocation.axl"] {
+        assert!(!stderr.contains(absent), "{absent:?} in:\n{stderr}");
+    }
+}
+
 /// `aspect build` in a fresh workspace with basil's `console_noise`
 /// scenario, `args` and `env`; its stderr.
 fn noisy_build(args: &[&str], env: &[(&str, &str)]) -> (tempfile::TempDir, String) {
@@ -326,9 +358,9 @@ fn the_console_feature_makes_the_build_console_easier_to_read() {
     );
     assert!(
         stderr.contains(
-            "TIP[tips-hint] note: Silence a tip with `--tips:silence=<id>` (e.g. `--tips:silence=tips-hint`) or in `.aspect/config.axl`, or just for you in `~/.aspect/config.json`; see https://aspect.build/go/cli-tips-silence"
+            "TIP[tips-hint] note: Silence tip `server-crash` for yourself with `aspect settings add tips.silence server-crash`, or for everyone with `aspect settings add --repo tips.silence server-crash`; see https://aspect.build/go/cli-tips-silence"
         ),
-        "the hint:\n{stderr}"
+        "the hint, naming the tip shown:\n{stderr}"
     );
     assert_eq!(
         stderr.matches("TIP[tips-hint]").count(),
@@ -500,6 +532,161 @@ fn tips_and_drops_follow_their_settings() {
     assert!(
         stderr.contains("INFO: Aspect hid 4 console lines"),
         "{stderr}"
+    );
+}
+
+/// In Terminal.app each file link's URL is written beside it, in Bazel's
+/// lines and the CLI's own, and a tip at the end says how to open one and
+/// how to leave these URLs out. `console.write_link_urls` set to `never`, by the
+/// command line, `ASPECT_WRITE_LINK_URLS` or the repository's setting,
+/// leaves them out, so the tip does not print, and keeps every link and
+/// what it opens: a terminal that shows links still gets `editor`'s. A
+/// typed `auto` beats the environment, and the user's setting the
+/// repository's. A path the `config.axl` prints before the console resolves
+/// does not decide for the CLI's lines after it: each follows the setting
+/// as it is when written. Its URL counts toward the tip, which prints when
+/// it is the only one written out, unless the setting resolves to `never`.
+#[test]
+fn terminal_app_writes_link_urls_and_the_tip_unless_set_to_never() {
+    let dir = workspace("config.axl", |root| {
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.ts"), "").unwrap();
+        std::fs::write(
+            root.join(".aspect/config.json"),
+            r#"{"settings": {"console": {"editor": "vscode"}}}"#,
+        )
+        .unwrap();
+        r#"load("@aspect//traits.axl", "BazelTrait")
+
+def config(ctx: ConfigContext):
+    print("CONFIG-LINE src/a.ts")
+    ctx.traits[BazelTrait].extra_flags.append("--scenario=console_noise")
+"#
+        .to_string()
+    });
+    let build = |terminal_app: bool, args: &[&str], env: &[(&str, &str)]| {
+        let mut cmd = aspect(dir.path(), "build");
+        cmd.args(args)
+            .env("NO_COLOR", "1")
+            .envs(env.iter().copied());
+        if terminal_app {
+            cmd.env("TERM_PROGRAM", "Apple_Terminal");
+        }
+        let (status, shown) = pty::run(cmd, (120, 40));
+        assert!(status.success(), "{args:?} {env:?}: {status:?}\n{shown}");
+        shown
+    };
+    let settings = |args: &[&str]| {
+        let output = aspect(dir.path(), "settings")
+            .args(args)
+            .output()
+            .expect("running aspect settings");
+        assert!(output.status.success(), "settings {args:?}: {output:?}");
+    };
+    let written = |how: &str, shown: &str| {
+        assert!(
+            shown.contains("src/a.ts\x1b]8;;\x1b\\:3:4 <vscode://file/"),
+            "{how}: Bazel's console writes the URL out: {shown}"
+        );
+        assert!(
+            shown.contains("console.log\x1b]8;;\x1b\\ <vscode://file/"),
+            "{how}: so does the CLI's own line: {shown}"
+        );
+        assert!(shown.contains("TIP[terminal-app-links]"), "{how}: {shown}");
+        assert!(
+            shown.contains(
+                "  To leave these URLs out, run `aspect settings set console.write_link_urls never` \
+                 (or with `--repo` for everyone in this repository)."
+            ),
+            "{how}: {shown}"
+        );
+    };
+    let left_out = |how: &str, shown: &str| {
+        // The config.axl's own line is written before the console resolves
+        // a typed flag; everything after it follows the setting.
+        let after = shown
+            .split_once("CONFIG-LINE")
+            .and_then(|(_, rest)| rest.split_once('\n'))
+            .map(|(_, rest)| rest)
+            .unwrap_or_else(|| panic!("{how}: no config.axl line: {shown}"));
+        assert!(
+            after.contains("\x1b]8;;vscode://file/")
+                && after.contains("src/a.ts\x1b]8;;\x1b\\:3:4 from")
+                && after.contains("console.log\x1b]8;;\x1b\\\r"),
+            "{how}: linked to vscode, no URL beside: {shown}"
+        );
+        assert!(!after.contains(" <vscode://"), "{how}: no URL: {shown}");
+        assert!(
+            !shown.contains("terminal-app-links"),
+            "{how}: no tip: {shown}"
+        );
+    };
+    let never = [("ASPECT_WRITE_LINK_URLS", "never")];
+
+    written("auto", &build(true, &[], &[]));
+    left_out(
+        "the flag",
+        &build(true, &["--console:write-link-urls=never"], &[]),
+    );
+    left_out("the environment", &build(true, &[], &never));
+    written(
+        "a typed auto over the environment",
+        &build(true, &["--console:write-link-urls=auto"], &never),
+    );
+    settings(&["set", "--repo", "console.write_link_urls", "never"]);
+    left_out("the repository's setting", &build(true, &[], &[]));
+    left_out("a terminal that shows links", &build(false, &[], &[]));
+    settings(&["set", "console.write_link_urls", "auto"]);
+    written(
+        "the user's auto over the repository's never",
+        &build(true, &[], &[]),
+    );
+
+    // A task that links nothing of its own: the config.axl's line is the
+    // only one written out.
+    std::fs::write(
+        dir.path().join(".aspect/config.axl"),
+        "def config(ctx: ConfigContext):\n    print(\"CONFIG-LINE src/a.ts\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".aspect/quiet.axl"),
+        "def _impl(ctx):\n    return 0\n\nquiet = task(implementation = _impl, summary = \"x\")\n",
+    )
+    .unwrap();
+    let quiet = |args: &[&str]| {
+        let mut cmd = aspect(dir.path(), "quiet");
+        cmd.args(args)
+            .env("NO_COLOR", "1")
+            .env("TERM_PROGRAM", "Apple_Terminal");
+        let (status, shown) = pty::run(cmd, (120, 40));
+        assert!(status.success(), "{args:?}: {status:?}\n{shown}");
+        shown
+    };
+    let shown = quiet(&[]);
+    assert_eq!(
+        shown.matches(" <vscode://").count(),
+        1,
+        "the config.axl's URL alone: {shown}"
+    );
+    assert!(
+        shown.contains("CONFIG-LINE \x1b]8;;vscode://file/")
+            && shown.contains("src/a.ts\x1b]8;;\x1b\\ <vscode://file/"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("TIP[terminal-app-links]"),
+        "it counts: {shown}"
+    );
+    let shown = quiet(&["--console:write-link-urls=never"]);
+    assert!(
+        shown.contains("CONFIG-LINE \x1b]8;;vscode://file/")
+            && shown.contains("src/a.ts\x1b]8;;\x1b\\ <vscode://file/"),
+        "written before the console resolves the flag: {shown}"
+    );
+    assert!(
+        !shown.contains("terminal-app-links"),
+        "never: no tip: {shown}"
     );
 }
 
@@ -915,7 +1102,12 @@ def config(ctx: ConfigContext):
     assert!(setup < end, "{stderr}");
     assert!(at("▸ Build") > end, "{stderr}");
     assert!(at("── Failures (1) ──") > end, "{stderr}");
-    assert!(!stderr.contains("::group::Build"), "{stderr}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("::group::") && l.ends_with("Build")),
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("::group::").count(),
         stderr.matches("::endgroup::").count(),
@@ -1111,7 +1303,7 @@ fn a_test_with_no_test_targets_says_so() {
     let dir = scenario_workspace("no_test_targets");
     for (preset, closing) in [
         ("full", "✗ Failed test task (exit 4) in "),
-        ("emoji", "→ ✗ Failed test task (exit 4) in "),
+        ("emoji", "✗ Failed test task (exit 4) in "),
         ("compact", "→ ✗ Failed test task (exit 4) in "),
         ("agent", "→ Failed test task (exit 4) in "),
     ] {

@@ -17,6 +17,7 @@ rust_library(
         "//crates/axl-lsp:__pkg__",
     ],
     deps = [
+        "//crates/aspect-home",
         "//crates/aspect-telemetry",
         "//crates/aspect-theme",
         "//crates/axl-proto",

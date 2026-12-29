@@ -950,7 +950,7 @@ quits = task(summary = "Test fixture.", implementation = _impl)
     std::fs::write(dir.path().join(".aspect").join("fixture.axl"), QUITS).expect("fixture");
     for (preset, want) in [
         ("full", "\n■ Cancelled quits task (exit 8) "),
-        ("emoji", "\n→ ■ Cancelled quits task (exit 8) "),
+        ("emoji", "\n■ Cancelled quits task (exit 8) "),
         ("compact", "→ ■ Cancelled quits task (exit 8) "),
         ("agent", "→ Cancelled quits task (exit 8) "),
     ] {

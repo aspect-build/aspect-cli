@@ -116,3 +116,5 @@ exit 1
   │       u() in libundef.a[2](u.o)
   │ ld: symbol(s) not found for architecture arm64
   │ clang: error: linker command failed with exit code 1 (use -v to see invocation)
+--- Report
+bazel_failure: {"exit_code":1,"finished":true,"exit_code_name":"BUILD_FAILURE","failure_code":"NON_ZERO_EXIT","message":"cc_wrapper.sh failed: error executing CppCompile command (from target //cc4:subz) external/rules_cc++cc_configure_extension+local_config_cc/cc_wrapper.sh -U_FORTIFY_SOURCE -fstack-protector -Wall -Wthread-safety -Wself-assign -Wunused-but-set-parameter -Wno-free-nonheap-object ... (remaining 22 arguments skipped)\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","last_lines":[]}

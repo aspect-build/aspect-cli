@@ -17,12 +17,13 @@ load("@aspect//feature/github_status_checks.axl", "GithubStatusChecks")
 load("@aspect//format.axl", "format")
 load("@aspect//gc_test.axl", "gc_tests")
 load("@aspect//generate_test.axl", "generate_tests")
-load("@aspect//helpers.axl", "aspect_web_ui_url", "detect_build_url", "detect_ci_host", "render_bes_url")
+load("@aspect//helpers.axl", "aspect_web_ui_url", "ci_var_marks_ci", "detect_build_url", "detect_ci_host", "render_bes_url")
 load("@aspect//history_test.axl", "history_tests")
 load("@aspect//output_bases_test.axl", "output_bases_tests")
 load("@aspect//private/feature/buildkite_annotations_test.axl", "bk_annotation_snapshot_tests", "bk_annotation_template_tests")
 load("@aspect//private/feature/circleci_test_results_test.axl", "circleci_test_results_tests")
 load("@aspect//private/feature/github_status_comments_test.axl", "pr_comment_snapshot_tests")
+load("@aspect//private/feature/status_surfaces_test.axl", "status_surface_startup_tests")
 load("@aspect//private/feature/telemetry_test.axl", "telemetry_tests")
 load("@aspect//private/helpers_test.axl", "helpers_facade_tests")
 load("@aspect//private/lib/agent_test.axl", "agent_tests")
@@ -100,12 +101,13 @@ load("@aspect//private/lib/watch_supervisor_test.axl", "watch_supervisor_tests")
 load("@aspect//private/lib/watch_test.axl", "watch_tests")
 load("@aspect//private/lib/worktree_test.axl", "worktree_tests")
 load("@aspect//private/lib/wrapper_test.axl", "wrapper_tests")
-load("@aspect//private/tui/actions_test.axl", "tui_actions_tests")
-load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests")
+load("@aspect//private/tui/actions_test.axl", "counts_tint_tests", "tui_actions_tests")
+load("@aspect//private/tui/prompt_test.axl", "tui_prompt_tests", "tui_theme_roles_tests")
 load("@aspect//private/tui/render_test.axl", "tui_tests")
-load("@aspect//private/tui/runs_list_test.axl", "tui_runs_tests")
+load("@aspect//private/tui/runs_list_test.axl", "theme_christmas_tests", "theme_logo_tests", "theme_marks_agent_tests", "theme_marks_tests", "tui_runs_tests")
 load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_END", "TIP_TEMPLATE_RAW", "add_tip")
 load("@aspect//traits.axl", "BazelTrait", "DeliveryTrait", "Phases", "REPRO_FIX_ACCEPT", "ReproFixInfo", "ReproFixSuggestion", "TaskUpdate", "repro_fix_replace")
+load("@aspect//warming_test.axl", "warming_tests")
 load("@aspect//workspace_data_test.axl", "workspace_data_tests")
 load("@std//time.axl", "time")
 load("./lambda.axl", "lambda_with_global_bind")
@@ -134,7 +136,7 @@ buildifier = format.alias(
         # MODULE.bazel, WORKSPACE(.bazel), *.bzl, *.star — so --scope=all skips
         # *.axl, *.MODULE.bazel, Tiltfile, BUCK from include_patterns below;
         # --scope=changed passes them positionally so they're covered.
-        # https://aspect.build/docs/cli/tasks/buildifier#run-it-locally
+        # https://aspect.build/docs/cli/commands/format#format-starlark-with-buildifier
         "formatter_args_for_tree_walk": ["-r", "."],
         # Symlink to the raw Go binary, doesn't cd to $BUILD_WORKING_DIRECTORY,
         # so run in the user's cwd for relative paths to resolve.
@@ -670,9 +672,30 @@ def config(ctx: ConfigContext):
     # Run with: aspect dev test-tui-actions
     ctx.tasks.add(tui_actions_tests)
 
+    # The counts' tint, the failure summary's and the TUI's alike.
+    # Run with: aspect dev test-counts-tint
+    ctx.tasks.add(counts_tint_tests)
+
     # The TUI's runs list, its child runs and a run read back from the history.
     # Run with: aspect dev test-tui-runs
     ctx.tasks.add(tui_runs_tests)
+
+    # A theme's marks in the TUI and the failure summary, under a theme of
+    # the suite's own.
+    # Run with: aspect dev test-theme-marks
+    ctx.tasks.add(theme_marks_tests)
+
+    # The built-in marks under the agent layout, whatever the theme.
+    # Run with: aspect dev test-theme-marks-agent
+    ctx.tasks.add(theme_marks_agent_tests)
+
+    # A theme's logo on the TUI's welcome card, under a theme of the suite's own.
+    # Run with: aspect dev test-theme-logo
+    ctx.tasks.add(theme_logo_tests)
+
+    # The christmas theme in the TUI: its bar, logo, prompt box, keys and dividers.
+    # Run with: aspect dev test-theme-christmas
+    ctx.tasks.add(theme_christmas_tests)
 
     # Recorded Bazel failures through the failure summary and the Failures tab.
     # Run with: aspect dev test-failure-replay
@@ -690,6 +713,11 @@ def config(ctx: ConfigContext):
     # The TUI's prompt: its line editor, recall, search and the disabled prompt.
     # Run with: aspect dev test-tui-prompt
     ctx.tasks.add(tui_prompt_tests)
+
+    # The TUI's theme roles (the prompt's box, the keys rows) and the day
+    # dividers' icon, under each built-in theme and one of the suite's own.
+    # Run with: aspect dev test-tui-theme-roles
+    ctx.tasks.add(tui_theme_roles_tests)
 
     # aspect_endpoint_auth.axl: host parsing, suffix matching, credential gate.
     # Run with: aspect dev test-aspect-endpoint-auth
@@ -774,6 +802,10 @@ def config(ctx: ConfigContext):
     ctx.tasks.add(warming_template_snapshot_tests)
     ctx.tasks.add(warming_default_preset_snapshot_tests)
 
+    # warming: which archiver the archive step runs, and the storage cleanup.
+    # Run with: aspect dev test-warming
+    ctx.tasks.add(warming_tests)
+
     # Buildkite annotations: snapshots the annotate body per kind × status.
     # Run with: aspect dev test-bk-annotation-snapshots
     ctx.tasks.add(bk_annotation_snapshot_tests)
@@ -786,6 +818,10 @@ def config(ctx: ConfigContext):
     # GitHub PR comment: aggregate-status body across kinds/statuses/links/phases.
     # Run with: aspect dev test-pr-comment-snapshots
     ctx.tasks.add(pr_comment_snapshot_tests)
+
+    # Status surfaces set up only for a task that reports a phase.
+    # Run with: aspect dev test-status-surface-startup
+    ctx.tasks.add(status_surface_startup_tests)
 
     # Lint PR auto-detect: routing findings between annotations and review comments.
     # Run with: aspect dev test-lint-annotation-plan
@@ -838,7 +874,7 @@ def config(ctx: ConfigContext):
     # On CI, run with `--config=ci` (see .bazelrc) — notably `--keep_going`, so a
     # failed build action surfaces every failing target/test in one run instead
     # of aborting the test phase before any test executes.
-    if bool(ctx.std.env.var("CI")):
+    if ci_var_marks_ci(ctx.std.env):
         ctx.traits[BazelTrait].extra_flags.extend([
             "--config=ci",
         ])

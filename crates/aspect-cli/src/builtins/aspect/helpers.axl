@@ -2,11 +2,17 @@
 plugins and repository tasks.
 
 These let a user `task_update` / `tip_suggestion` hook reconstruct the
-same click-through links the built-in status surfaces render, and any
-`print()` leave a path unlinked, without loading the implementation
-modules directly. Each helper's definition lives in its owning module (see
-there for full semantics):
+same click-through links the built-in status surfaces render, any `print()`
+leave a path unlinked, and `config.axl` tell CI from a local run as the
+built-ins do, without loading the implementation modules directly. Each
+helper's definition lives in its owning module (see there for full
+semantics):
 
+  - `ci_var_marks_ci(env) -> bool`
+        whether the generic `CI` variable says this run is on CI: set to
+        anything but empty, `0` or `false` (case ignored), so a shell that
+        exports `CI=0` or `CI=false` reads as local. The CLI's own rule for
+        `CI`. From `lib/environment.axl`.
   - `detect_ci_host(env) -> {marker, label, icon} | None`
         the running CI host (GitHub Actions / Buildkite / CircleCI /
         GitLab), or None off a recognized host. From `lib/ci.axl`.
@@ -41,7 +47,9 @@ load(
     _render_bes_url = "render_bes_url",
 )
 load("./private/lib/ci.axl", _detect_build_url = "detect_build_url", _detect_ci_host = "detect_ci_host")
+load("./private/lib/environment.axl", _ci_var_marks_ci = "ci_var_marks_ci")
 
+ci_var_marks_ci = _ci_var_marks_ci
 detect_ci_host = _detect_ci_host
 detect_build_url = _detect_build_url
 aspect_web_ui_url = _aspect_web_ui_url

@@ -41,9 +41,11 @@ impl<'v> UnpackValue<'v> for Stdio {
 
 impl Stdio {
     /// The process's streams, stdout and stderr reporting `color` as their
-    /// `color`. A blocking read of stdin is a safe point: it ends with the
-    /// task's exit once the root token is cancelled, so a cancelled run is not
-    /// stuck behind a prompt.
+    /// `color`. A blocking read of stdin is a safe point: a cancelled root
+    /// does not end it, but once the body is forced ([`Signals::force`]) it
+    /// ends with the task's exit, so a stopped run is not stuck behind a
+    /// prompt. With no child running at the signal, as at a prompt, the force
+    /// comes a second after it.
     pub fn new(signals: Arc<Signals>, color: StreamColor) -> Self {
         let stdin = stream::Readable::from(std::io::stdin());
         stdin.set_stdin_interrupt(Arc::new(move || {
@@ -94,8 +96,8 @@ pub(crate) fn stdio_methods(registry: &mut MethodsBuilder) {
 
     /// Whether detail lines print: the `INFO:` asides a reader can do
     /// without. The `Console` feature decides for the running task: its preset
-    /// (shown under `full` and `emoji`, hidden under `compact`, `agent` and
-    /// `bare`) unless a verbose level overrides it: the `verbose` arg on the
+    /// (shown under `full` and `emoji`, hidden under `compact`, `agent`,
+    /// `answer` and `bare`) unless a verbose level overrides it: the `verbose` arg on the
     /// command line, `ASPECT_DEBUG` / `ASPECT_VERBOSE`, the arg in a
     /// `config.axl`. True before the console resolves unless the environment
     /// says `false`. `detail()` in `lib/environment.axl` follows it; `info()`

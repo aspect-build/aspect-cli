@@ -149,7 +149,7 @@ Workflows = feature(
             default = "",
             description = "Suffix appended to the runner-derived Bazel " +
                           "--output_base so this task uses its own Bazel server, " +
-                          "isolating it from the shared warm analysis cache — e.g. to " +
+                          "isolating it from the shared warm analysis cache, e.g. to " +
                           "keep a job that flips Bazel options like --stamp from " +
                           "discarding the cache other jobs reuse. --output_user_root is " +
                           "left shared so the install base and external-repo cache " +

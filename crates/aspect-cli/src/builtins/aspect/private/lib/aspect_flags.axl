@@ -430,7 +430,7 @@ def workflows_cache_flags(environment: WorkflowsEnvironment) -> list:
     `environment.remote_cache`."""
     remote_cache = environment.remote_cache
     if remote_cache == None:
-        fail("workflows_cache_flags called without a remote cache — gate on environment.remote_cache != None")
+        fail("workflows_cache_flags called without a remote cache; gate on environment.remote_cache != None")
     compression = [] if remote_cache.supports_compression else NO_COMPRESSION_FLAGS
     return [_as_flag(e) for e in compression + WORKFLOWS_CACHE_FLAGS]
 
@@ -439,7 +439,7 @@ def runner_repository_cache_flags(environment: WorkflowsEnvironment) -> list:
     the runner marker."""
     runner = environment.runner
     if runner == None:
-        fail("runner_repository_cache_flags called without a Workflows runner — gate on environment.runner != None")
+        fail("runner_repository_cache_flags called without a Workflows runner; gate on environment.runner != None")
     return [_REPOSITORY_CACHE + "=" + runner.repository_cache_dir]
 
 def runner_cache_flags(environment: WorkflowsEnvironment) -> list:
@@ -447,7 +447,7 @@ def runner_cache_flags(environment: WorkflowsEnvironment) -> list:
     the env names the runner's cache, plus `runner_repository_cache_flags`.
     Presumes the runner marker."""
     if environment.runner == None:
-        fail("runner_cache_flags called without a Workflows runner — gate on environment.runner != None")
+        fail("runner_cache_flags called without a Workflows runner; gate on environment.runner != None")
     specifics = workflows_cache_flags(environment) if environment.remote_cache != None else []
     return specifics + runner_repository_cache_flags(environment)
 
@@ -462,7 +462,7 @@ def runner_startup_flags(environment: WorkflowsEnvironment, aspect_root_dir: str
     drops them. Presumes the runner marker."""
     runner = environment.runner
     if runner == None:
-        fail("runner_startup_flags called without a Workflows runner — gate on environment.runner != None")
+        fail("runner_startup_flags called without a Workflows runner; gate on environment.runner != None")
     repo_name = environment.ci.scm_repo_name if environment.ci else ""
     subdir = sanitize_filename(aspect_root_dir.rstrip("/").split("/")[-1]) if aspect_root_dir else "__main__"
     scope = sanitize_filename(repo_name) + "/" + subdir if repo_name else subdir

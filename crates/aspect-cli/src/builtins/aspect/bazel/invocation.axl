@@ -29,13 +29,15 @@ knows which log it is reading.
 A spawn that Ctrl-C stops as Bazel starts raises `BazelSpawnCancelled`
 (`start_bazel`, which tasks that start Bazel without a handle, such as `run`
 and `gazelle`, call too), so a `--watch` session can tell it from a
-failure."""
+failure. Those tasks, and `format`, drain a `ctx.bazel.run_all` build
+themselves, at `drain_tick_ms`, and end it with `finish_runs`."""
 
 load("@aspect//bazel/announce.axl", "bazel_announce")
 load(
     "@aspect//bazel/build_events.axl",
     "advertised_results_url",
     "announce_bes_results_url",
+    "announce_bes_retry_results_url",
     "announce_bes_sinks",
     "announce_dropped_bes_sinks",
     "bes_args",
@@ -44,6 +46,7 @@ load(
     "build_events_iterator",
     "collect_bes_sinks",
     "dropped_bes_backends",
+    "last_sink_invocation_id",
     "summarize_bes_upload",
 )
 load("@aspect//bazel/console.axl", "bazel_console")
@@ -74,13 +77,34 @@ def start_bazel(ctx, what: str, start):
 
 # BES drain cadence. Passed as `tick_ms` to the event iterator so
 # `for event in sp.events` yields `None` after this many ms of quiet, giving a
-# results heartbeat without a separate sleep loop.
+# results heartbeat without a separate sleep loop. `drain_tick_ms` gives it
+# to a task draining a `ctx.bazel.run_all` build itself.
 _TICK_MS = 250
 
 # The cadence instead when the trait has `output_frame` hooks: half the
 # runtime's frame interval (`FRAME_EVERY` in `engine/bazel/build.rs`), so a
 # frame is never more than one tick late.
 _FRAME_TICK_MS = 50
+
+def drain_tick_ms(trait) -> int:
+    """How often a task draining a `ctx.bazel.run_all` build itself wakes,
+    calling `runs.run_output_hooks()` each time: `_FRAME_TICK_MS` when
+    `trait` (`BazelTrait`) has `output_frame` hooks, so frames are drawn on
+    time, else `_TICK_MS`. A frame hook gets the frame cadence even when the
+    build's stdout or stderr is redirected and no console is captured, which
+    only wakes the loop more often."""
+    return _FRAME_TICK_MS if trait.output_frame else _TICK_MS
+
+def finish_runs(ctx, runs, xl):
+    """End a drained `ctx.bazel.run_all` build: answer the console's held
+    lines until it ends, close the execution log `xl`
+    (`bazel_exec_log.open`), then `runs.wait()`, returning its `BuildStatus`.
+    The console goes first, as in an invocation's own wait: the log's close
+    blocks until the client exits, and a line held meanwhile would stall
+    Bazel behind it."""
+    runs.run_output_hooks(until_ended = True)
+    bazel_exec_log.close(ctx, xl)
+    return runs.wait()
 
 # Immutable, resolved-once config for one high-level bazel run: nothing here is
 # reassigned, and the live invocation + attempt index are threaded as values
@@ -363,7 +387,7 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
     # The run's record in the task history keeps each attempt's page.
     if inv.results_url and handle.sink_invocation_id:
         inv.ctx.std.history.link(
-            "Build Results" + (" (attempt %d)" % (index + 1) if index else ""),
+            _results_label(index, 0),
             join_url(inv.results_url, handle.sink_invocation_id),
         )
 
@@ -371,16 +395,30 @@ def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, ev
         index = index,
         events = iterator if iterator else [],
         sink_invocation_id = handle.sink_invocation_id,
+        last_sink_invocation_id = lambda: last_sink_invocation_id(handle),
         on_event = lambda event: _do_on_event(inv, handle, xl, console, event),
-        wait = lambda: _do_wait(inv, handle, xl, console),
+        wait = lambda: _do_wait(inv, handle, xl, console, index),
     )
 
-def _do_wait(inv: _Invocation, handle, xl: struct, console: bool):
+def _results_label(index: int, retry: int) -> str:
+    """The task history's name for the page of attempt `index` (from 0), after
+    `retry` of Bazel's own retries within it."""
+    label = "Build Results"
+    if index and retry:
+        return label + " (attempt %d, Bazel retry %d)" % (index + 1, retry)
+    if index:
+        return label + " (attempt %d)" % (index + 1)
+    if retry:
+        return label + " (Bazel retry %d)" % retry
+    return label
+
+def _do_wait(inv: _Invocation, handle, xl: struct, console: bool, index: int):
     """Answer the console's remaining held lines (drawing `output_frame` frames
     meanwhile), drain the execution log, block on
     the attempt (whose `output_end` hooks emit the console's tips), flush BES
     sinks (rebinding a still-Live gRPC sink on the next spawn errors; wait()
-    resets it to Idle), then fire `bazel_attempt_end` before the retry decision.
+    resets it to Idle), announce and link the page of each run Bazel retried
+    within the attempt, then fire `bazel_attempt_end` before the retry decision.
 
     Both drains precede the wait, and that order is load-bearing: a bound
     `exec_log_event` handle is a subscriber the log reader blocks for, and
@@ -394,6 +432,17 @@ def _do_wait(inv: _Invocation, handle, xl: struct, console: bool):
     status = handle.wait()
     for sink in inv.sinks:
         sink.wait()
+
+    # Bazel runs the build again in the same invocation when a remote cache
+    # eviction failed it, and the sinks stream each of its runs to a page of
+    # its own. The first was announced at the spawn.
+    if inv.results_url:
+        for retry, invocation_id in enumerate(handle.sink_invocation_ids[1:]):
+            announce_bes_retry_results_url(inv.ctx, inv.results_url, invocation_id, retry + 1)
+            inv.ctx.std.history.link(
+                _results_label(index, retry + 1),
+                join_url(inv.results_url, invocation_id),
+            )
     for handler in inv.trait.bazel_attempt_end:
         handler(inv.ctx, exit_code_of(status))
     return status

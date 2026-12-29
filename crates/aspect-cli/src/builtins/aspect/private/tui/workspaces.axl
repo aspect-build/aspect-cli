@@ -281,18 +281,19 @@ def empty_text(state: dict) -> str:
     return "No workspace has runs in the history yet."
 
 def keys_labels(state: dict) -> list:
-    """Workspaces' keys row's labels, `(label, rank)` as History's: with
-    none listed, only the keys that still act: `f all repos` where the repo
-    filter hid them, `/ filter` where a text did, and how to leave; its
-    neighbour on the strip, History, never dropped (rank -1)."""
+    """Workspaces' keys row's labels, `(label, rank)` as History's (a
+    label `(keys, words)`): with none listed, only the keys that still
+    act: `f all repos` where the repo filter hid them, `/ filter` where a
+    text did, and how to leave; its neighbour on the strip, History,
+    never dropped (rank -1)."""
     w = state["app"]["workspaces"]
     if w["typing"]:
-        return [("Enter keep", 0), ("Esc clear", 0)]
-    shows = "f all repos" if w["filter"] == "this repo" else "f this repo"
-    leave = [("→ history", -1), ("Esc clear" if w["text"] else "Esc pane", 2)]
+        return [(("Enter", "keep"), 0), (("Esc", "clear"), 0)]
+    shows = ("f", "all repos" if w["filter"] == "this repo" else "this repo")
+    leave = [(("→", "history"), -1), (("Esc", "clear" if w["text"] else "pane"), 2)]
     if not w["listed"]:
-        return ([(shows, 3)] if w["filter"] == "this repo" else []) + ([("/ filter", 4)] if w["text"] else []) + leave
-    return [("Enter switch", 0), ("↑↓ choose", 6), (shows, 3), ("/ filter", 4), ("y copy root", 7)] + leave
+        return ([(shows, 3)] if w["filter"] == "this repo" else []) + ([(("/", "filter"), 4)] if w["text"] else []) + leave
+    return [(("Enter", "switch"), 0), (("↑↓", "choose"), 6), (shows, 3), (("/", "filter"), 4), (("y", "copy root"), 7)] + leave
 
 # What started here says after its path.
 _STARTED = " · started here"

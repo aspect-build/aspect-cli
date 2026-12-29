@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Build on the 32-core runner, as a real release does'
+        description: 'Build on the 32-core runner without any cache, as a real release does'
         required: false
         type: boolean
         default: false
@@ -15,7 +15,7 @@ on:
         type: string
         default: ''
       release:
-        description: 'Build on the 32-core runner. Set for tagged releases, including v<version>-pre; rolling prerelease/<branch> builds take the 16-core runner.'
+        description: 'Build on the 32-core runner, without any cache. Set for tagged releases, including v<version>-pre; rolling prerelease/<branch> builds take the 16-core runner.'
         required: false
         type: boolean
         default: false
@@ -47,19 +47,26 @@ jobs:
       ASPECT_WRAPPER_SKIP: "1"
       # "true" or "false", never the value: gates the Aspect Cloud steps so a
       # run without the secret still builds, just without a remote cache.
-      ASPECT_HAS_API_TOKEN: ${{ secrets.ASPECT_CLOUD_API_TOKEN != '' }}
+      # Release builds read no cache, this one or setup-aspect's: branch builds
+      # can write both, and publish_release.yaml signs what a release builds.
+      ASPECT_HAS_API_TOKEN: ${{ secrets.ASPECT_CLOUD_API_TOKEN != '' && !inputs.release }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.ref || '' }}
+          # The build runs this ref's code; the checkout keeps no git credential.
+          persist-credentials: false
           fetch-depth: 0 # need to see tags (https://github.com/actions/checkout?tab=readme-ov-file#fetch-all-history-for-all-tags-and-branches)
       # The stable launcher installed here only authenticates the Aspect Cloud
       # cache. A released CLI cannot load this commit's .aspect config, so the
       # login and the rc generation that setup-aspect would run in the checkout
       # are skipped; the two steps below do both from outside it, as
-      # .aspect/bootstrap.sh does for the CI pre-build.
+      # .aspect/bootstrap.sh does for the CI pre-build. Release builds skip it:
+      # it restores Actions caches (launcher, Bazelisk, repository cache) that
+      # a pre-release build of any branch can write in main's scope.
       - uses: aspect-build/setup-aspect@ccc445383a7d4cea499744d823a7698ae077a407 # v2026.45.0
+        if: ${{ !inputs.release }}
         with:
           bazelrc-generate: false
           repository-cache: ${{ github.workflow }}
@@ -123,7 +130,8 @@ jobs:
         with:
           subject-path: "${{ runner.temp }}/upload_root/assets/*"
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ runner.temp }}/upload_root/
-          retention-days: 1
+          # A failed release can re-run its later jobs while these remain.
+          retention-days: ${{ inputs.release && 7 || 1 }}
