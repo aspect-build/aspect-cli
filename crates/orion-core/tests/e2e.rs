@@ -8,7 +8,8 @@
 //! the kind-change step through them, resolution through the index, lazy
 //! indexing,
 //! drivers of their own, a parallel run giving exactly what a serial run
-//! gives, and messages quoting as their references' Go releases do.
+//! gives, messages quoting as their references' Go releases do, and
+//! `ctx.relative` and `ctx.is_self` reading the label of an empty-named rule.
 //!
 //! Each test builds its own repository in a temporary directory and passes
 //! the repository root explicitly, so nothing on the machine answers.
@@ -425,6 +426,44 @@ fn messages_name_rules_of_non_ascii_packages() {
             out.stderr
         );
         assert_eq!(out.failure_codes, codes(&[code]), "{}", out.stderr);
+    }
+}
+
+/// `ctx.relative` and `ctx.is_self` read the label `//p:` of a rule the core
+/// names with an empty name, from that rule and from one in another package.
+#[test]
+fn relative_and_is_self_take_a_core_label_with_an_empty_name() {
+    let (_dir, specs) = inline_language(
+        r#"load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    if ctx.rel in ["p", "q"]:
+        ctx.targets.add("lib", "" if ctx.rel == "p" else "b", attrs = {"srcs": ["x"]})
+
+def _resolve(ctx, rule):
+    rule.set_attr("deps", [ctx.relative("//p:")])
+    rule.set_attr("is_self", ctx.is_self("//p:"))
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lib", mergeable = ["srcs", "is_self"], resolve = ["deps"])],
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)
+"#,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(&root, &[("WORKSPACE", ""), ("p/x", ""), ("q/x", "")]);
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    for (dir, want) in [
+        ("p", "is_self = True,\n    deps = [\":\"],"),
+        ("q", "is_self = False,\n    deps = [\"//p:\"],"),
+    ] {
+        let build = std::fs::read_to_string(root.join(dir).join("BUILD.bazel")).unwrap();
+        assert!(build.contains(want), "{dir}: {want} not in {build}");
     }
 }
 
