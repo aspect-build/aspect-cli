@@ -73,6 +73,12 @@ pub struct MergeArgs<'a> {
 
 /// Merges generated rules into `file`, as Gazelle's `MergeFile`. Messages go
 /// to `log`.
+///
+/// An empty rule leaves the private data of the rule it merges into as it
+/// was: Gazelle's merge gives that rule the empty rule's private attributes,
+/// which are none, so a rule the merge keeps carries no trace of the
+/// language that emptied it, and one a generated rule then matches takes
+/// the generated rule's.
 pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
     let filename = file.path.to_string_lossy().into_owned();
     let merge_attrs = |info: &KindInfo| match args.phase {
@@ -86,6 +92,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
             if file.rules[i].should_keep() {
                 continue;
             }
+            let private = std::mem::take(&mut file.rules[i].private);
             merge_rules(
                 empty,
                 &mut file.rules[i],
@@ -96,6 +103,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
                 args.globs,
                 log,
             );
+            file.rules[i].private = private;
             if file.rules[i].is_empty(&info) {
                 file.rules[i].delete();
             }

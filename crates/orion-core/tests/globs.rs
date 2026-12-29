@@ -745,3 +745,49 @@ fn a_watch_session_migrates_in_its_first_cycle_only() {
         third.written
     );
 }
+
+/// A migration marks the globs of a rule `ctx.targets.remove` names and the
+/// merge keeps, as of any rule no language generated: the merge gives the
+/// rule the empty rule's private attributes, which are none, as Gazelle's
+/// does, so the removal leaves no trace of the language on it.
+#[test]
+fn a_migration_marks_the_globs_of_a_rule_remove_keeps() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [
+        generate.kind(name = "glob_test", non_empty = ["srcs", "data"], mergeable = ["srcs"]),
+        generate.kind(name = "glob_data", mergeable = ["data"]),
+    ],
+    generate_rules = _generate_rules,
+    generates_globs = True,
+)
+"#,
+    );
+    let rule = |name: &str| {
+        format!(
+            "glob_test(\n    name = \"{name}\",\n    srcs = [\"a.txt\"],\n    data = glob([\"*.dat\"]),\n)\n"
+        )
+    };
+    let (_tmp, root) = repo(&[(
+        "lib/BUILD.bazel",
+        &format!("{}\n{}", rule("stale"), rule("other")),
+    )]);
+    fix(&specs, &root, &[]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("lib/BUILD.bazel")).unwrap(),
+        format!(
+            "{}\n{}",
+            rule("stale").replace("    srcs = [\"a.txt\"],\n", ""),
+            rule("other")
+        )
+        .replace("]),\n)", "]),  # keep\n)")
+    );
+}
