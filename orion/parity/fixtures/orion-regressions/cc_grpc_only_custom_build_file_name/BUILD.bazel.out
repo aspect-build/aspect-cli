@@ -1,0 +1,11 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# gazelle:proto disable
+# gazelle:build_file_name BUILD.gazelle
+
+cc_library(
+    name = "cc_grpc_only_custom_build_file_name",
+    srcs = ["use.cc"],
+    implementation_deps = ["//grpc_only:service_grpc"],
+    visibility = ["//visibility:public"],
+)

@@ -588,6 +588,7 @@
     "orion-regressions/cc_failing_errors_parse_only": "pass",
     "orion-regressions/cc_failing_errors_unresolved_only": "pass",
     "orion-regressions/cc_fix_keeps_noop_keep_aspect_gazelle": "pass",
+    "orion-regressions/cc_grpc_only_custom_build_file_name": "pass",
     "orion-regressions/cc_grpc_only_excluded_build_file": "pass",
     "orion-regressions/cc_hdrs_glob_excluded_subdir_build_file": "pass",
     "orion-regressions/cc_hdrs_glob_gitignored_subdir_build_file": "pass",
