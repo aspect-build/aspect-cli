@@ -4,9 +4,8 @@
 //! `~/.aspect/config.json` or, with `repo = True`, the repository's
 //! `.aspect/config.json`.
 //!
-//! Each writer returns `None` when done (nothing to change included),
-//! `unset` whether it removed anything (`True` or `False`); else why not as
-//! a string, and then writes nothing: an unknown key, a bad
+//! Each writer returns `None` when done (nothing to change included), else
+//! why not as a string, and then writes nothing: an unknown key, a bad
 //! value (in a repository's file, a `console.editor` URL template),
 //! `repo = True` outside a repository or where the root found is a home
 //! directory, or a file it cannot keep. Every key
@@ -278,11 +277,10 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     }
 
     /// Remove `key` from the file [`set`] writes, under `"settings"`; `theme`
-    /// is the whole theme, a `theme.*` field that field alone. When done,
-    /// whether the file changed: `True` when it removed a value, of any
-    /// shape, `False` when the file held none at `key`. Else why not, a
-    /// string. The reason may refer back to a warning the run already
-    /// printed; pass `path` to get it in full.
+    /// is the whole theme, a `theme.*` field that field alone. `None` when
+    /// done, nothing to remove included, else why not. The reason may refer
+    /// back to a warning the run already printed; pass `path` to get it in
+    /// full.
     fn unset<'v>(
         #[allow(unused)] this: Value<'v>,
         #[starlark(require = pos)] key: &str,
@@ -299,12 +297,10 @@ fn settings_methods(registry: &mut MethodsBuilder) {
                 Change::Unset
             };
             crate::settings::write(&path, &lock, key, change)
+                .map(|_| ())
                 .map_err(|e| crate::config_json::write_error(&e, run_file))
         });
-        Ok(match result {
-            Ok(removed) => Value::new_bool(removed),
-            Err(e) => heap.alloc(e),
-        })
+        Ok(outcome(result, heap))
     }
 
     /// Add `values` (a list) to the list setting `key` in the file [`set`]
