@@ -1323,7 +1323,23 @@ fn targets_methods(registry: &mut MethodsBuilder) {
     }
 }
 
-/// `value` as an attribute value, or why it cannot be one.
+/// A float literal as Gazelle writes a float attribute value
+/// ([`orion_extract::go_float`]), or an error for an infinite or NaN one,
+/// which has no literal.
+fn float_literal(f: f64) -> anyhow::Result<starlark_cst::Expr> {
+    if !f.is_finite() {
+        anyhow::bail!("the float {f} cannot be an attribute value");
+    }
+    Ok(starlark_cst::Expr::Literal(Box::new(
+        starlark_cst::LiteralExpr {
+            token: orion_extract::go_float(f),
+            ..Default::default()
+        },
+    )))
+}
+
+/// `value` as an attribute value, or why it cannot be one. A float is a
+/// literal expression, written as [`float_literal`] writes it.
 pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
     if value.is_none() {
         return Ok(AttrValue::None);
@@ -1336,6 +1352,9 @@ pub(crate) fn attr_value(value: Value) -> anyhow::Result<AttrValue> {
     }
     if let Ok(Some(i)) = i64::unpack_value(value) {
         return Ok(AttrValue::Int(i));
+    }
+    if let Some(f) = value.downcast_ref::<starlark::values::float::StarlarkFloat>() {
+        return float_literal(f.0).map(|e| AttrValue::Expr(ExprValue::new(e)));
     }
     if let Some(import) = value.downcast_ref::<Import>() {
         return Ok(AttrValue::Import(Box::new(import.clone())));

@@ -59,4 +59,4 @@ pub use cache::{Cache, Outcome};
 pub use engine::{FileJob, extract};
 pub use grammar::{GRAMMARS, Grammar, Source};
 pub use registry::{Compiled, Context, Kind, Registry, Run, Spec};
-pub use value::Value;
+pub use value::{Float, Value, go_float};

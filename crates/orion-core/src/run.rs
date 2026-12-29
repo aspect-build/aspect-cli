@@ -74,7 +74,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use orion_axl::report::CodedFailure;
-use orion_axl::values::{ImportSpec, SourceMatcher, Symbol, lang_name};
+use orion_axl::values::{ImportSpec, Symbol, lang_name};
 use orion_axl::{
     AttrValue, BuildFileView, ConfigureRequest, Contribution, DirInfo, ExprValue, Extracted,
     FileEdit, Files, FindAnswer, FindQuery, Finder, FixRequest, Found, GenerateRequest,
@@ -92,7 +92,6 @@ use crate::diff;
 use crate::directive::{Directive, Prefix};
 use crate::errno;
 use crate::failure::{self, Coded};
-use crate::glob;
 use crate::index::{Deferred, FindResult, Lacking, Origin, Record, RuleIndex};
 use crate::kind_change;
 use crate::label::Label;
@@ -1160,10 +1159,10 @@ fn apply_fix(f: &mut File, edits: Vec<FileEdit>, log: &mut Vec<String>) -> Resul
     Ok(())
 }
 
-/// The files of a directory each of `spec`'s source groups claims, in the
-/// directory's file order. The directory's BUILD file, any of
-/// `build_file_names`, is no source of any group. A glob group claims a file
-/// that matches one of its patterns and none of its excludes.
+/// The files of a directory each of `spec`'s source groups claims
+/// ([`orion_axl::values::SourceMatcher::matches`]), in the directory's file
+/// order. The directory's BUILD file, any of `build_file_names`, is no source
+/// of any group.
 fn sources(
     spec: &LanguageSpec,
     files: &[String],
@@ -1172,19 +1171,10 @@ fn sources(
     spec.sources
         .iter()
         .map(|(group, m)| {
-            let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_owned();
             let claimed = files
                 .iter()
                 .filter(|f| !build_file_names.contains(f))
-                .filter(|f| match m {
-                    SourceMatcher::Extensions(exts) => {
-                        exts.iter().any(|e| base(f).ends_with(e.as_str()))
-                    }
-                    SourceMatcher::Files(names) => names.contains(&base(f)),
-                    SourceMatcher::Globs { patterns, exclude } => {
-                        glob::matches_any(patterns, f) && !glob::matches_any(exclude, f)
-                    }
-                })
+                .filter(|f| m.matches(f))
                 .cloned()
                 .collect();
             (group.clone(), claimed)
@@ -1785,7 +1775,7 @@ fn extract_sources(run: &Run, visits: &[&Visit<Config>]) -> Vec<Vec<LangSources>
             continue;
         }
         for (li, lang) in run.langs.langs.iter().enumerate() {
-            if !v.config.lang_enabled(&lang.spec.name) {
+            if !v.config.runs(li, &lang.spec.name) {
                 continue;
             }
             out[vi][li].groups = sources(
@@ -2267,6 +2257,7 @@ impl Base {
             root_lang.push(Arc::new(LangConfig {
                 values: Arc::new(values),
                 data: orion_axl::Data::default(),
+                disabled: false,
             }));
         }
         let apparent = Arc::new(apparent);
@@ -2793,7 +2784,8 @@ impl Pipeline for Session {
                 .langs
                 .langs
                 .iter()
-                .map(|l| c.lang_enabled(&l.spec.name))
+                .enumerate()
+                .map(|(li, l)| c.runs(li, &l.spec.name))
                 .collect()
         };
         let mut todo = Vec::with_capacity(dirs.len());
@@ -3614,8 +3606,10 @@ fn render_generated(
 }
 
 /// Each language's configuration of directory `rel`, from its parent's:
-/// typed directive values, then the `configure` callback. What the callbacks
-/// read through their hosts goes to `rec`.
+/// typed directive values, its on/off directive, then the `configure`
+/// callback, which a language turned off here does not get: its data stays
+/// its parent's, as aspect-gazelle skipped a disabled extension's
+/// `prepare`. What the callbacks read through their hosts goes to `rec`.
 ///
 /// A callback sees the other languages' values as Gazelle's languages see
 /// each other's configuration (see [`orion_axl::OtherConfigs`]), and a value
@@ -3661,6 +3655,28 @@ fn configure_languages(
             );
             Arc::new(values)
         };
+        let (disabled, e) = crate::config::language_switch(
+            &lang.spec.name,
+            parent[li].disabled,
+            &run.langs.switch_lines(li, directives),
+        );
+        errs.extend(
+            e.into_iter()
+                .map(|e| Coded::new(failure::INVALID_DIRECTIVE, e)),
+        );
+        if disabled {
+            let cfg = LangConfig {
+                values,
+                data: parent[li].data.clone(),
+                disabled,
+            };
+            out.push(if cfg == *parent[li] {
+                parent[li].clone()
+            } else {
+                Arc::new(cfg)
+            });
+            continue;
+        }
         let others = OtherConfigs {
             names: run.langs.names.clone(),
             values: out
@@ -3708,6 +3724,7 @@ fn configure_languages(
                             *c = Arc::new(LangConfig {
                                 values,
                                 data: c.data.clone(),
+                                disabled: c.disabled,
                             });
                         }
                     } else if let Some(values) = with_value(&bases[target], &w.key, w.value) {
@@ -3721,7 +3738,11 @@ fn configure_languages(
                 parent[li].data.clone()
             }
         };
-        let cfg = LangConfig { values, data };
+        let cfg = LangConfig {
+            values,
+            data,
+            disabled,
+        };
         out.push(if cfg == *parent[li] {
             parent[li].clone()
         } else {
@@ -3754,7 +3775,7 @@ fn fix_langs(
 ) {
     let c = &v.config;
     for (li, lang) in run.langs.langs.iter().enumerate() {
-        if !c.lang_enabled(&lang.spec.name) || lang.spec.callback(Hook::Fix).is_none() {
+        if !c.runs(li, &lang.spec.name) || lang.spec.callback(Hook::Fix).is_none() {
             continue;
         }
         let request = FixRequest {
@@ -3873,7 +3894,7 @@ fn generate_langs(
     let mut out = LangsOut::default();
     let extract_errors: Arc<Mutex<ExtractErrors>> = Arc::default();
     for (li, lang) in langs.langs.iter().enumerate() {
-        if !c.lang_enabled(&lang.spec.name) {
+        if !c.runs(li, &lang.spec.name) {
             continue;
         }
         let LangSources { groups } = srcs.get(li).cloned().unwrap_or_default();
@@ -4547,7 +4568,7 @@ fn index_rule(
         _ => li,
     };
     let lang = &run.langs.langs[li];
-    if !c.lang_enabled(&lang.spec.name) {
+    if !c.runs(li, &lang.spec.name) {
         return;
     }
     let label = Label::new(&c.repo_name, rel, &r.name());
@@ -4643,7 +4664,7 @@ fn finders(langs: &Languages, c: &Config) -> Arc<Vec<Finder>> {
             .langs
             .iter()
             .enumerate()
-            .filter(|(_, l)| c.lang_enabled(&l.spec.name) && l.spec.callback(Hook::Find).is_some())
+            .filter(|(li, l)| c.runs(*li, &l.spec.name) && l.spec.callback(Hook::Find).is_some())
             .map(|(li, l)| Finder {
                 language: l.spec.clone(),
                 config: c.lang[li].values.to_vec(),

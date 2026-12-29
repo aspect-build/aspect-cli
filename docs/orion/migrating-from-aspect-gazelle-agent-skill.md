@@ -173,15 +173,16 @@ Check each one. If any fails, stop and report which.
 | `aspect.gazelle_rule_kind("filegroup", ...)` | `generate.kind(name = "filegroup", ...)` |
 | an undeclared kind the old host knew, such as `copy_to_bin` | declare it with `generate.kind` |
 | a kind another language owns, such as `js_library` | emit it without declaring it |
-| `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `files(...)` / `globs(..., exclude)` |
-| `SourceFiles("a")` matching only the package's own `a` | `generate.match.files("a")`, then keep `src.path == "a"` (it also matches `sub/a` under `generation_mode update_only`) |
+| `aspect.SourceExtensions(...)` / `SourceFiles(...)` / `SourceGlobs(..., exclude)` | `generate.match.extensions(...)` / `paths(...)` / `globs(..., exclude)` (`generate.match.files` matches base names, `sub/a` too under `generation_mode update_only`) |
+| a list of filters for one group | a list of `generate.match.*` matchers for the group |
 | sources chosen per directory in `prepare` (globs from `ctx.rel` or a directive) | one group claiming every candidate, filtered in `generate_rules` with `generate.glob.matches(glob, src.path)` |
 | `dir(ctx.sources)`, `getattr(ctx.sources, g)`, `len(ctx.sources)` over named groups | the group names `configure` kept in `ctx.data`, the files each matched; `len` counted every group's sources together |
 | unnamed sources, `for f in ctx.sources` | a named group, `for f in ctx.sources.<group>` |
 | `aspect.RegexQuery(expression, filter, content_filter)` | `generate.extract.regex(pattern, filter =, prefilter =)`; `.captures[n]` becomes `.named[n]` |
 | `aspect.AstQuery(query, grammar, filter)` | `generate.extract.ast(grammar, query, filter =)`; `.captures[n]` becomes `.captures[n][0].text` |
 | `aspect.RawQuery()` | `generate.extract.raw()` |
-| `aspect.JsonQuery(q)` / `YamlQuery(q)` | `generate.extract.jsonc()` / `yaml_document()` plus the query written in AXL over `.value` |
+| `aspect.JsonQuery(q)` / `YamlQuery(q)` | `generate.extract.jsonc()` / `yaml_document(typed = True)` plus the query written in AXL over `.value` |
+| a query `filter = "*.x"` | the same `filter`: a glob over the path from the package, so `*.x` skips subdirectories |
 | plain-text `content_filter` | `prefilter` |
 | `file.query_results[q]` | `src.extracted.<q> or []` |
 | `ctx.targets.add(name = n, kind = k, attrs = a, symbols = s)` | `ctx.targets.add(k, n, attrs = a, provides = s)` |
@@ -193,13 +194,17 @@ Check each one. If any fails, stop and report which.
 | `ctx.add_symbol(i, p, aspect.Label(pkg = other, name = n))` | `ctx.targets.provide("//other:n", [generate.Symbol(p, i)])` |
 | `ctx.add_symbol(i, p, aspect.Import(...))` | `ctx.targets.provide(generate.Import(...), [generate.Symbol(p, i)])` |
 | `aspect.Label(repo, pkg, name)` | `labels.relative(labels.new(repo, pkg, name), "", ctx.rel)` from `@aspect//generate/labels.axl` |
-| `aspect.Property(type, default)`, `ctx.properties.p` | `directives = {"p": generate.directive.string(gazelle_prefix = True)}` (or `bool`, `list`, `enum`), `ctx.config.p` |
-| `aspect.Property(type = "[]string")` | `generate.directive.string(gazelle_prefix = True)`; in `configure`, `[d.value for d in ctx.directives if d.key == "p"]` into `ctx.data` when not empty |
+| `aspect.Property(type = "string", default)`, `ctx.properties.p` | `directives = {"p": generate.directive.string(default = ..., gazelle_prefix = True)}`, `ctx.config.p` |
+| `aspect.Property(type = "number")` | `generate.directive.int(default = ..., gazelle_prefix = True)` |
+| `aspect.Property(type = "bool")` | `generate.directive.bool(default = ..., gazelle_prefix = True, true_values = ["true"])` |
+| `aspect.Property(type = "[]string")` | `generate.directive.lines(default = [...], gazelle_prefix = True)` |
 | `ctx.properties.is_local(p)` | in `configure`: `[d for d in ctx.directives if d.key == "p"]`, kept in `ctx.data` |
 | `ctx.data[k] = v` in `prepare` | `ctx.data[k] = v` in `configure` only |
 | `ctx.has_file(name)` | `ctx.has_file(paths.join(ctx.rel, name))` |
 | `path.join`, `path.base` | `paths.join`, `paths.base` from `@aspect//generate/paths.axl` |
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
+| `load("//dir:defs.bzl")` of a constants file | `load("dir/defs.bzl")`; it loads as AXL and must name no Bazel global |
+| `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled` |
 | packages not updated, indexed implicitly | an `imports(ctx, rule)` callback returning `generate.Indexed(...)` |
 | lazy indexing of import ids | `ctx.index_dirs([...])` in `generate_rules` |
 | `# gazelle:<p> <value>` for an extension property | unchanged, because the directive has `gazelle_prefix = True` |

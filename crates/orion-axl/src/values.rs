@@ -141,15 +141,28 @@ pub enum DirectiveType {
     /// otherwise the last line wins.
     #[display("generate.directive.list()")]
     List { args: Option<u32>, repeated: bool },
+    /// One value per line, each line's whole value: a directory's own lines
+    /// replace the list it inherits, `default` where no directory above
+    /// sets one.
+    #[display("generate.directive.lines()")]
+    Lines { default: Vec<String> },
     /// One of a fixed set of values.
     #[display("generate.directive.enum()")]
     Enum {
         values: Vec<String>,
         default: Option<String>,
     },
-    /// `true` or `false`.
+    /// A boolean: Go's `strconv.ParseBool` spellings, any other value an
+    /// error, or, with `true_values`, true for exactly those values and
+    /// false for any other.
     #[display("generate.directive.bool()")]
-    Bool { default: bool },
+    Bool {
+        default: bool,
+        true_values: Option<Vec<String>>,
+    },
+    /// A base-10 integer that fits in 64 bits, with an optional sign.
+    #[display("generate.directive.int()")]
+    Int { default: Option<i64> },
 }
 
 starlark_simple_value!(DirectiveSpec);
@@ -173,6 +186,30 @@ pub enum SourceMatcher {
         patterns: Vec<String>,
         exclude: Vec<String>,
     },
+    /// Files whose path relative to the directory is exactly one of these.
+    #[display("generate.match.paths(...)")]
+    Paths(Vec<String>),
+    /// Files any of these matchers claims: a list of matchers as a group.
+    #[display("[...]")]
+    Any(Vec<SourceMatcher>),
+}
+
+impl SourceMatcher {
+    /// Whether the matcher claims the file at `path`, relative to its
+    /// directory.
+    pub fn matches(&self, path: &str) -> bool {
+        let base = || path.rsplit('/').next().unwrap_or(path);
+        match self {
+            SourceMatcher::Extensions(exts) => exts.iter().any(|e| base().ends_with(e.as_str())),
+            SourceMatcher::Files(names) => names.iter().any(|n| n == base()),
+            SourceMatcher::Globs { patterns, exclude } => {
+                orion_extract::glob::matches_any(patterns, path)
+                    && !orion_extract::glob::matches_any(exclude, path)
+            }
+            SourceMatcher::Paths(paths) => paths.iter().any(|p| p == path),
+            SourceMatcher::Any(matchers) => matchers.iter().any(|m| m.matches(path)),
+        }
+    }
 }
 
 starlark_simple_value!(SourceMatcher);

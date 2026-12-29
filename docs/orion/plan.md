@@ -1325,7 +1325,8 @@ changed mechanism only: `ellipsis_values`, `cast_isinstance`,
 ### `orion-extract`
 
 **Registry.** Every kind of extraction has an id and a result schema version, and
-`generate.extract.*` names it. A native extractor takes no arguments; a query kind takes
+`generate.extract.*` names it. A native extractor takes no arguments, but `yaml_document`
+takes `strings` or `typed`; a query kind takes
 its query (`ast` also its grammar). Adding one is a `Kind` implementation and a line in `Registry::builtin`; the
 engine, the cache and the AXL bindings need no change. An extension that declares a
 kind this CLI lacks fails to load, naming the kinds it has.
@@ -1342,9 +1343,11 @@ kind this CLI lacks fails to load, naming the kinds it has.
 - planned behind the same interface: JSON (jq), YAML and TOML (yq) queries; until
   then an extension reads the whole document with `jsonc`, `json_document`,
   `yaml_document` or `toml_document` and walks it in AXL;
-- each extraction takes a `filter` glob (matching the base name, or with a `/` the
-  path relative to the package) and a query kind also a `prefilter`, text the content
-  must contain, checked first because it is cheap, as in orion.
+- each extraction takes a `filter` glob over the file's path relative to its package,
+  as orion's query filter is (`*.json` matches the package's own files only, where
+  `generation_mode update_only` folds in the files of subdirectories without a BUILD
+  file; `**/*.json` matches those too), and a query kind also a `prefilter`, text the
+  content must contain, checked first because it is cheap, as in orion.
 
 **Native extractors**, with schemas versioned as part of the API:
 
@@ -1356,7 +1359,7 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `jsonc` | a JSON document with comments and trailing commas, as `goexlib/jsonc` strips them (tsconfig, `package.json`) | version 1, `goexlib/jsonc`'s strip and a strict JSON parser (see Grammars) |
 | `json_document` | a strict JSON document, as Go's `encoding/json` accepts one, each object a record of its `[key, value]` entries in file order, a repeated key's every occurrence included, so a reader can decode the keys in turn and fold their case as Go's decoder does, and each number that is not a 64-bit signed integer a record of its text, so a reader tells it from a string (rules_buf's `buf.yaml` in JSON form) | version 3, serde_json with an order-keeping visitor |
 | `pnpm_lock` | each project's dependencies of a pnpm lockfile of version 5, 6 or 9 | version 2, reading YAML as `yaml_document` does (every document for version 9) |
-| `yaml_document` | a YAML file's first document, untyped: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`) | version 1 on yaml-rust's event parser |
+| `yaml_document` | a YAML file's first document: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`); with `typed = True` (the argument `typed`), scalars with the YAML 1.2 core types aspect-gazelle's `YamlQuery` gave them: yq over `go.yaml.in/yaml/v4` resolves a plain scalar to None, a bool (`true`, `True`, `TRUE` and the `false` spellings), an int or a float and reads the number again from its text (ints in base 10, or hex after `0x`, octal after `0o`, `_` ignored; floats as Go parses them), so a number it cannot read back (`0b101`, `.inf`, `1_0.5`) stays a string, as do quoted and block scalars; `!!str`, `!!int`, `!!float`, `!!bool` and `!!null` tags read the scalar as that type, and a mapping key is its value as Go's `fmt.Sprint` prints it. A float is a Starlark float, and written as an attribute value as Gazelle writes one, `strconv.FormatFloat(f, 'g', -1, 64)` (`1e+06`, `2`) | version 2 on yaml-rust's event parser |
 | `toml_document` | a TOML file, untyped: tables as dicts (keys sorted), arrays as lists, strings, integers and booleans typed, floats and dates as their text | version 1 on the `toml` crate (TOML 1.1) |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
 | `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.2 pins) |
@@ -1484,9 +1487,12 @@ fixed before the freeze, since version 1 is add-only:
 6. `ctx.has_file` takes a repository-relative path while `ctx.files` is
    directory-relative.
 7. There is no number directive; `generate.directive.bool` is strict and
-   `generate.directive.list` splits on whitespace.
+   `generate.directive.list` splits on whitespace. Done: `generate.directive.int`,
+   `generate.directive.lines`, and `generate.directive.bool(true_values = [...])` for
+   aspect-gazelle's bool (see Registration).
 8. Reading extraction results is awkward: a filtered-out extraction is `None`, AST
-   captures need `[0].text`, and `yaml_document` returns scalars as strings.
+   captures need `[0].text`, and `yaml_document` returns scalars as strings. The last
+   is done: `yaml_document(typed = True)`.
 9. `ctx.targets.add` takes the kind first, unlike the old API; easy to get wrong.
 10. `ctx.targets.provide` is documented for files but works for any name. Done: it is
     documented for names of files and targets, labels and deferred imports (item 12).
@@ -1678,7 +1684,8 @@ Language files are evaluated by the generate engine, not the task runtime: they
 get AXL's dialect and base globals, the ones task files start from
 (`axl_types::base`), with a `fail` that takes failure codes, but no `ctx.std`,
 tasks, traits or features. Their loads reach only `@aspect//generate/api.axl`, the
-rest of the `@aspect//generate/` library and files of their own module. Any other
+rest of the `@aspect//generate/` library and `.axl` and `.bzl` files of their own
+module (see `.bzl` files below). Any other
 `@aspect//` path, `@std//` and `@bazel//` fail as task code, and another module's
 file fails naming the module. The task runtime refuses the other way: a task file
 or `config.axl` that loads anything under `@aspect//generate/` fails, saying to use
@@ -1744,6 +1751,62 @@ The returned `generate.DataFile` is frozen with the module and shared by every w
 whichever thread makes it, and every later call in the run returns that frozen value.
 The file is listed with the extension files, so watch mode loads the languages again
 when it changes.
+
+**Directive types.** `directives = {name: generate.directive.<type>(...)}` declares a
+language's directives; `ctx.config.<name>` is the typed value in a directory, its
+parent's until a line of the directory sets it, and a value the type refuses is an
+`core/invalid-directive` error that leaves the value as it was:
+
+| Constructor | Value |
+| --- | --- |
+| `string(default = None)` | the last line's value |
+| `enum(values, default = None)` | the last line's value, one of `values` |
+| `bool(default = False, true_values = None)` | the last line's value read as Go's `strconv.ParseBool` reads one (`1`, `t`, `T`, `true`, `TRUE`, `True` and the false spellings), any other value an error; with `true_values`, true for exactly those values and false for any other, never an error (`true_values = ["true"]` reads aspect-gazelle's bool property, for which `True` is false) |
+| `int(default = None)` | the last line's value, a base-10 integer with an optional sign that fits in 64 bits (aspect-gazelle's number property) |
+| `list(args = None, repeated = False)` | the last line's value split on whitespace (with `args`, exactly that many items); with `repeated`, every line's list, the parent's first |
+| `lines(default = [])` | every line's whole value, one item per line in file order, spaces kept and `""` for a line without a value; a directory's own lines replace the list it inherits (aspect-gazelle's `[]string` property) |
+
+**The language switch.** For every language that declares no directive of its own
+name and whose name is not one of the core's or the walk's directives (`lang`,
+`exclude`, ...), the core reads `# aspect:<name> enabled|disabled`, also under
+`# gazelle:`, as aspect-gazelle read an extension's switch: `disabled` turns the
+language off in the directory and the directories below, until `enabled` turns it on
+again. Where it is off, the language's `configure` does not run (`ctx.data` stays its
+parent's) and nor do its `fix`, `generate_rules`, `imports` and `find`: its existing
+rules stay as they are. The last valid line of a directory wins; any other value is a
+`core/invalid-directive` error that leaves the switch as it was (aspect-gazelle
+turned the extension off for any value but `enabled`). A line that continues the name
+with a character a directive key cannot hold, `# aspect:<name>.opt x`, is the switch
+set to `.opt x` (a key ends at the first such character, as in Gazelle), which
+aspect-gazelle read as `disabled`; it is the same error, with a message that says so.
+`# aspect:lang` and `--lang` choose the languages a run runs; a language runs in a
+directory only when they allow it and its switch is not off there. Languages that
+declare their own switch, such as JS, Kotlin and proto, keep its meaning.
+
+**Source groups.** `sources = {group: matcher}` names the groups a language's
+`generate_rules` reads as `ctx.sources.<group>`; a matcher claims a directory's files,
+by their path relative to the directory, which holds a subdirectory under
+`generation_mode update_only`:
+
+| Matcher | Claims |
+| --- | --- |
+| `generate.match.extensions(".x", ...)` | files whose name ends with one of them |
+| `generate.match.files("a", ...)` | files with one of these base names, at any depth |
+| `generate.match.paths("a", "sub/b", ...)` | files at exactly one of these paths (aspect-gazelle's `SourceFiles`) |
+| `generate.match.globs(*patterns, exclude = [])` | files matching a pattern and no exclude |
+| a non-empty list of matchers | files any of them claims (aspect-gazelle's list of filters for a group) |
+
+**`.bzl` files.** A language file may load a `.bzl` file of its own module, by the same
+paths as a `.axl` file (`x/y.bzl` from the module root, `./y.bzl` and `../y.bzl` from
+the loading file), so constants a repository's Bazel code shares need no copy. It is
+evaluated as AXL, with the same dialect and globals, and may load files the same way;
+a Bazel label (`//x:y.bzl`, `:y.bzl`) is refused, naming the path form to use. A
+`.bzl` file that names one of Bazel's own globals (`rule`, `native`, `select`,
+`provider`, `attr`, `depset`, `Label`, ...; `orion_axl::loader::BAZEL_GLOBALS`) that it
+neither defines nor loads, anywhere in the file, fails to load with an error that
+lists each use with its file, line and column. Like any file a language loads, it is
+listed with the extension files, so watch mode loads the languages again when it
+changes.
 
 ### Callbacks
 
@@ -2364,7 +2427,7 @@ the reference's messages by cause (see Gates).
 | `core/build-file` | a BUILD file cannot be read or parsed |
 | `core/directive-file` | a `directive_file` cannot be read or parsed, or names another |
 | `core/unknown-directive` | a directive no language reads |
-| `core/invalid-directive` | a core or typed language directive's value is refused, or it is set where it does not apply |
+| `core/invalid-directive` | a core or typed language directive's value, or a language switch's, is refused, or it is set where it does not apply |
 | `core/removed-directive` | `# gazelle:gitignore`, which aspect-gazelle's runner removed |
 | `core/map-kind` | a `map_kind` or `alias_kind` chain cannot be followed |
 | `core/extract` | an extraction fails on a file |

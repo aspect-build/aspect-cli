@@ -1,0 +1,12 @@
+load("@acme//rules:bundle.bzl", "bundle")
+
+# gazelle:bundle_tags only one
+# gazelle:bundle_strict true
+
+bundle(
+    name = "bundle",
+    srcs = ["b.src"],
+    shards = 3,
+    strict = True,
+    tags = ["only one"],
+)

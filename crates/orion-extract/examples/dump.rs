@@ -36,6 +36,7 @@ fn json(v: &Value) -> serde_json::Value {
         Value::None => serde_json::Value::Null,
         Value::Bool(b) => (*b).into(),
         Value::Int(i) => (*i).into(),
+        Value::Float(f) => f.get().into(),
         Value::String(s) => s.clone().into(),
         Value::List(items) => items.iter().map(json).collect(),
         Value::Record(fields) | Value::Map(fields) => {

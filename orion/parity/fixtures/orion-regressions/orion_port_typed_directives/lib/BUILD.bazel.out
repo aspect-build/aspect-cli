@@ -1,0 +1,12 @@
+load("@acme//rules:bundle.bzl", "bundle")
+
+# gazelle:bundle_shards 12
+# gazelle:bundle_tags
+
+bundle(
+    name = "bundle",
+    srcs = ["d.src"],
+    shards = 12,
+    strict = False,
+    tags = [""],
+)

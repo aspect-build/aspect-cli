@@ -1,0 +1,25 @@
+"""A `config` rule per directory with a `settings.yaml`, each of its top-level keys an attribute with its YAML 1.2 core type: `generate.extract.yaml_document(typed = True)`."""
+
+load("@aspect//generate/api.axl", "generate")
+
+KEYS = ["title", "port", "ratio", "big", "small", "whole", "enabled", "upper", "flag", "nothing", "quoted", "hex", "octal", "leading_zero", "binary", "under", "neg", "plus", "version", "date", "inf", "tagged", "tagged_int", "tagged_bool", "eight", "huge", "dot", "exp"]
+
+def _generate(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.settings:
+        doc = src.extracted.doc.value
+        ctx.targets.add("config", "settings", attrs = {k: doc.get(k) for k in KEYS})
+
+typed_settings = generate.language(
+    name = "typed_settings",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "config",
+            loaded_from = "@acme//rules:config.bzl",
+            mergeable = KEYS,
+        ),
+    ],
+    sources = {"settings": generate.match.files("settings.yaml")},
+    extract = {"doc": generate.extract.yaml_document(filter = "settings.yaml", typed = True)},
+    generate_rules = _generate,
+)

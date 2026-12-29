@@ -68,8 +68,8 @@ cc = generate.language(
     },
     extract = {
         "info": generate.extract.c_preprocess(),
-        "indexfile": generate.extract.jsonc(filter = "*.json"),
-        "build": generate.extract.ast("starlark", BUILD_FILE_QUERY, filter = "{BUILD,BUILD.bazel}"),
+        "indexfile": generate.extract.jsonc(filter = "**/*.json"),
+        "build": generate.extract.ast("starlark", BUILD_FILE_QUERY, filter = "**/{BUILD,BUILD.bazel}"),
     },
     configure = config.configure,
     generate_rules = generation.generate_rules,

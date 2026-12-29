@@ -51,6 +51,6 @@ example = generate.language(
         "example_tests": generate.directive.bool(default = True),
     },
     sources = {"ex": generate.match.extensions(".ex")},
-    extract = {"header": generate.extract.regex("^// ex: (.*)$", filter = "*.ex")},
+    extract = {"header": generate.extract.regex("^// ex: (.*)$", filter = "**/*.ex")},
     generate_rules = _generate_rules,
 )

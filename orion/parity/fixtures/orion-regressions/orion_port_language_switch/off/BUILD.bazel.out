@@ -1,0 +1,8 @@
+# gazelle:bundles disabled
+
+load("@acme//rules:bundle.bzl", "bundle")
+
+bundle(
+    name = "bundle",
+    srcs = ["gone.src"],
+)

@@ -342,3 +342,26 @@ def _configure(ctx):
     assert_eq!(get("none"), AttrValue::None);
     assert_eq!(get("build"), s("d/BUILD"));
 }
+
+/// A float attribute value is a literal written as Gazelle writes a float; an
+/// infinite one has no literal and is refused.
+#[test]
+fn floats_are_literals_as_gazelle_writes_them() {
+    starlark::environment::Module::with_temp_heap(|module| {
+        let heap = module.heap();
+        let source = |f: f64| match crate::generate::attr_value(heap.alloc(f)).unwrap() {
+            AttrValue::Expr(e) => e.source(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(source(1.5), "1.5");
+        assert_eq!(source(1e6), "1e+06");
+        assert_eq!(source(2.0), "2");
+        let err = crate::generate::attr_value(heap.alloc(f64::INFINITY)).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be an attribute value"),
+            "{err}"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .unwrap();
+}

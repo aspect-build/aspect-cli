@@ -11,7 +11,12 @@
 //! - the other `@aspect//generate/` files, the generate engine's AXL library
 //!   ([`crate::stdlib`]);
 //! - `./x.axl` and `../x.axl`, against the loading file;
-//! - `x/y.axl`, against the root of the extension's own module.
+//! - `x/y.axl`, against the root of the extension's own module;
+//! - `.bzl` files in those two forms, evaluated as AXL like a `.axl` file, so
+//!   a constants file the repository's Bazel code loads can be shared. A
+//!   `.bzl` file that names one of Bazel's own globals ([`BAZEL_GLOBALS`]:
+//!   `rule`, `native`, `select`, ...) anywhere fails to load, naming the file,
+//!   the place and the global ([`check_bzl`]).
 //!
 //! Nothing else: the rest of `@aspect//` is task code, as are `@std//` and
 //! `@bazel//`, and a language reaches no other module's files
@@ -38,6 +43,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 
+use starlark::analysis::AstModuleLint;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, Module};
 use starlark::eval::{Evaluator, FileLoader};
 use starlark::syntax::{AstModule, Dialect};
@@ -347,6 +353,9 @@ impl Loader {
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         let ast = AstModule::parse(&path.to_string_lossy(), source, &self.dialect)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if path.extension().is_some_and(|e| e == "bzl") {
+            check_bzl(&ast, &self.globals)?;
+        }
         self.stack
             .borrow_mut()
             .push((root.to_path_buf(), path.to_path_buf()));
@@ -379,14 +388,97 @@ impl Loader {
     }
 }
 
+/// The globals Bazel gives `.bzl` files that AXL does not have. A `.bzl` file
+/// a language loads may not name one.
+pub const BAZEL_GLOBALS: &[&str] = &[
+    "AnalysisTestResultInfo",
+    "CcInfo",
+    "CcToolchainConfigInfo",
+    "DefaultInfo",
+    "InstrumentedFilesInfo",
+    "JavaInfo",
+    "JavaPluginInfo",
+    "Label",
+    "OutputGroupInfo",
+    "PackageSpecificationInfo",
+    "ProtoInfo",
+    "PyInfo",
+    "PyRuntimeInfo",
+    "RunEnvironmentInfo",
+    "analysis_test_transition",
+    "apple_common",
+    "aspect",
+    "attr",
+    "cc_common",
+    "config",
+    "config_common",
+    "configuration_field",
+    "coverage_common",
+    "depset",
+    "exec_group",
+    "java_common",
+    "macro",
+    "materializer_rule",
+    "module_extension",
+    "native",
+    "platform_common",
+    "proto_common",
+    "provider",
+    "repository_rule",
+    "rule",
+    "select",
+    "subrule",
+    "tag_class",
+    "testing",
+    "toolchain_type",
+    "transition",
+    "visibility",
+];
+
+/// Fails when `ast`, a `.bzl` file, names one of [`BAZEL_GLOBALS`] that it
+/// neither defines nor loads, anywhere in the file, saying where and which.
+/// `globals` are the globals it is evaluated with.
+fn check_bzl(ast: &AstModule, globals: &Globals) -> anyhow::Result<()> {
+    let names: HashSet<String> = globals.names().map(|n| n.as_str().to_owned()).collect();
+    let uses: Vec<String> = ast
+        .lint(Some(&names))
+        .into_iter()
+        .filter(|l| {
+            l.short_name == "using-undefined" && BAZEL_GLOBALS.contains(&l.original.as_str())
+        })
+        .map(|l| {
+            let at = l.location.resolve_span().begin;
+            format!(
+                "{}:{}:{}: `{}`",
+                l.location.filename(),
+                at.line + 1,
+                at.column + 1,
+                l.original
+            )
+        })
+        .collect();
+    if uses.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "a .bzl file a generate language loads is evaluated as AXL, without Bazel's globals, so it may hold only values and functions that need none of them; it names:\n{}\nMove what uses them to a file the language does not load.",
+        uses.join("\n")
+    )
+}
+
 /// Where `load`, a load path in file `parent` of the module rooted at `root`,
 /// leads.
 fn resolve(load: &str, root: &Path, parent: &Path) -> anyhow::Result<Target> {
     if let Some(target) = library_target(load)? {
         return Ok(target);
     }
-    if !load.ends_with(".axl") {
-        anyhow::bail!("load path {load:?} must name a .axl file");
+    if load.starts_with("//") || load.starts_with(':') {
+        anyhow::bail!(
+            "load path {load:?} is a Bazel label; a generate language's files load a file of their module by its path from the module root (`x/y.bzl`) or from the loading file (`./y.bzl`)"
+        );
+    }
+    if !load.ends_with(".axl") && !load.ends_with(".bzl") {
+        anyhow::bail!("load path {load:?} must name a .axl or .bzl file");
     }
     Ok(Target::File(
         root.to_path_buf(),

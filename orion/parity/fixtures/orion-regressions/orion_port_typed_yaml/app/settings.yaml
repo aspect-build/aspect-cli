@@ -1,0 +1,28 @@
+title: web
+port: 8080
+ratio: 1.5
+big: 1000000.0
+small: 0.00001
+whole: 2.0
+enabled: true
+upper: TRUE
+flag: yes
+nothing: null
+quoted: "42"
+hex: 0x1F
+octal: 0o17
+leading_zero: 017
+binary: 0b101
+under: 1_000
+neg: -7
+plus: +5
+version: 1.10
+date: 2024-01-02
+inf: .inf
+tagged: !!str 12
+tagged_int: !!int "12"
+tagged_bool: !!bool on
+eight: 08
+huge: 99999999999999999999
+dot: .5
+exp: 1e3

@@ -2735,3 +2735,95 @@ fn format_profile_is_read_from_the_root_build_file_only() {
         out.stderr
     );
 }
+
+const SWITCHED: &str = r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate(ctx):
+    if ctx.sources.src:
+        ctx.targets.add("bundle", "bundle", attrs = {"srcs": [s.path for s in ctx.sources.src]})
+
+lang = generate.language(
+    name = "bundles",
+    api = 0,
+    kinds = [generate.kind(name = "bundle", loaded_from = "@r//:b.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    sources = {"src": generate.match.extensions(".src")},
+    generate_rules = _generate,
+)
+"#;
+
+/// `# aspect:<language> disabled` turns a language off in a directory and
+/// those below, leaving its rules there as they are, until `enabled`; any
+/// other value, and a key that continues the name with `.`, is an error that
+/// leaves the language on.
+#[test]
+fn a_language_switch_turns_a_language_off_below_a_directory() {
+    let (_dir, specs) = inline_language(SWITCHED);
+    let stale = "load(\"@r//:b.bzl\", \"bundle\")\n\nbundle(\n    name = \"bundle\",\n    srcs = [\"gone.src\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            (
+                "off/BUILD.bazel",
+                &format!("# aspect:bundles disabled\n\n{stale}"),
+            ),
+            ("off/a.src", ""),
+            ("off/below/BUILD.bazel", stale),
+            ("off/below/b.src", ""),
+            (
+                "off/on/BUILD.bazel",
+                &format!("# gazelle:bundles enabled\n\n{stale}"),
+            ),
+            ("off/on/c.src", ""),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    assert_eq!(
+        read("off/BUILD.bazel"),
+        format!("# aspect:bundles disabled\n\n{stale}")
+    );
+    assert_eq!(read("off/below/BUILD.bazel"), stale);
+    assert!(
+        read("off/on/BUILD.bazel").contains("srcs = [\"c.src\"]"),
+        "{}",
+        read("off/on/BUILD.bazel")
+    );
+
+    for (line, want) in [
+        (
+            "# aspect:bundles off\n",
+            "aspect:bundles: \"off\" is neither enabled nor disabled",
+        ),
+        (
+            "# aspect:bundles.opt x\n",
+            "aspect:bundles.opt x: a directive key ends before",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write_tree(
+            &root,
+            &[("WORKSPACE", ""), ("BUILD.bazel", line), ("a.src", "")],
+        );
+        let out = run(&specs, &options(&root));
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == "core/invalid-directive"),
+            "{:?}",
+            out.diagnostics
+        );
+        assert!(read_in(&root, "BUILD.bazel").contains("srcs = [\"a.src\"]"));
+    }
+}
+
+fn read_in(root: &Path, p: &str) -> String {
+    std::fs::read_to_string(root.join(p)).unwrap()
+}
