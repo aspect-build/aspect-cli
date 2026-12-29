@@ -94,7 +94,7 @@ async fn delegate<S: Store>(
             return Delegation::Declined;
         }
     };
-    if same_commit(&cli.version, &this.version) && cli.target == this.target {
+    if same_release(&cli.version, &this.version) && cli.target == this.target {
         return Delegation::Declined;
     }
     let code = match run_stored(store, request, err, this, &generation, &cli).await {
@@ -170,14 +170,16 @@ async fn run_stored<S: Store>(
     run(&path).map_err(|e| format!("running it: {e}"))
 }
 
-/// `version` without a pre-release's trailing `-pre`: `<version>-pre` and
-/// `<version>` are built from the same commit.
+/// `version` without a pre-release's trailing `-pre`: a release and a
+/// pre-release of the same version are tagged on the same commit.
 fn without_pre(version: &str) -> &str {
     version.strip_suffix("-pre").unwrap_or(version)
 }
 
-/// Whether versions `a` and `b` name the same commit.
-fn same_commit(a: &str, b: &str) -> bool {
+/// Whether `a` and `b` are one version, ignoring a trailing `-pre`
+/// ([`without_pre`]). Such a stored CLI is declined without a message, as the
+/// running CLI's own version is.
+fn same_release(a: &str, b: &str) -> bool {
     without_pre(a) == without_pre(b)
 }
 
@@ -316,8 +318,13 @@ mod tests {
         }
 
         async fn delegate(&self) -> (Delegation, String) {
+            self.delegate_as(THIS).await
+        }
+
+        /// [`Self::delegate`] with the running CLI at `version`.
+        async fn delegate_as(&self, version: &str) -> (Delegation, String) {
             let this = This {
-                version: THIS.into(),
+                version: version.into(),
                 target: TARGET.into(),
                 work_dir: self.dir.path().to_path_buf(),
             };
@@ -371,6 +378,11 @@ mod tests {
             err,
             "[WARMING] Restoring with aspect-cli 2026.1.2-pre stored in version 100\n"
         );
+
+        // A running pre-release hands off to a newer stored release.
+        let setup = Setup::new(&recorder(scratch.path(), 10), "2026.1.2", TARGET).await;
+        let (code, err) = setup.delegate_as("2026.1.1-pre").await;
+        assert_eq!(code, Delegation::Restored(10), "{err}");
     }
 
     #[tokio::test]
@@ -467,9 +479,14 @@ mod tests {
         let script = "#!/bin/sh\nexit 0\n";
         let own = Setup::new(script, THIS, TARGET).await;
         assert_eq!(own.delegate().await, (Delegation::Declined, String::new()));
-        // A pre-release of the same commit is the same CLI.
+        // A release and a pre-release of one version are the same CLI.
         let pre = Setup::new(script, &format!("{THIS}-pre"), TARGET).await;
         assert_eq!(pre.delegate().await, (Delegation::Declined, String::new()));
+        let release = Setup::new(script, "2026.1.2", TARGET).await;
+        assert_eq!(
+            release.delegate_as("2026.1.2-pre").await,
+            (Delegation::Declined, String::new())
+        );
 
         let other = Setup::new(script, "2026.1.2", "aarch64-unknown-linux-musl").await;
         let (code, err) = other.delegate().await;

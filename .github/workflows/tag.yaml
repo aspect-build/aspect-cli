@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: 'Cut a pre-release (tag suffixed with -pre) instead of a release'
+        description: 'Cut a pre-release (version and tag suffixed with -pre) instead of a release'
         required: false
         type: boolean
         default: false
