@@ -979,15 +979,16 @@ fn record(
         repos: touched.into_iter().collect(),
         ..Selection::default()
     };
-    crate::tier2::settle::command(
+    let settled = crate::tier2::settle::command(
         parity_dir,
         repos,
         &sel,
         opts.jobs,
         &crate::tier2::settle::Options::default(),
     )?;
+    step_succeeded("tier2 settle", settled, &sel.repos)?;
     let results = opts.out.join("recorded.json");
-    crate::tier2::run::command(
+    let ran = crate::tier2::run::command(
         parity_dir,
         &results,
         repos,
@@ -1000,6 +1001,20 @@ fn record(
             stderr: Default::default(),
         },
     )?;
+    step_succeeded("tier2 run --update-scoreboard", ran, &sel.repos)
+}
+
+/// Fails the recording when `step`, run on the recorded findings'
+/// repositories `repos`, exited with `code` other than success: their recipes
+/// are in `tier2/cases.json` and their patches under `orion/parity/tier3/`,
+/// but the cases are not settled or not in the scoreboard.
+fn step_succeeded(step: &str, code: ExitCode, repos: &[String]) -> Result<()> {
+    if code != ExitCode::SUCCESS {
+        bail!(
+            "recording the findings: `{step}` failed on {}, so the recorded cases are not all settled and scored; fix what it reported above, then run `orion-parity tier2 settle` and `orion-parity tier2 run --update-scoreboard` on them",
+            repos.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -1089,6 +1104,18 @@ fn print_report(r: &Report, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_settle_or_run_fails_the_recording() {
+        let repos = ["a".to_owned(), "b".to_owned()];
+        assert!(step_succeeded("tier2 settle", ExitCode::SUCCESS, &repos).is_ok());
+        let e = step_succeeded("tier2 settle", ExitCode::from(2), &repos).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("recording the findings: `tier2 settle` failed on a, b, "),
+            "{e}"
+        );
+    }
 
     #[test]
     fn signatures_drop_paths_and_duplicates() {
