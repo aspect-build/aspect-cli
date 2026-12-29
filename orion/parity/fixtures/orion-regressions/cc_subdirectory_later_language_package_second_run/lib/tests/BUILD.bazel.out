@@ -1,0 +1,14 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "helper",
+    srcs = ["helper.py"],
+    visibility = ["//:__subpackages__"],
+)
+
+cc_test(
+    name = "tests",
+    srcs = ["check.cc"],
+    deps = ["//lib"],
+)

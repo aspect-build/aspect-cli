@@ -1,0 +1,1 @@
+aspect-gazelle: %WORKSPACEPATH%/lib/tests/bad.cc:1:10: expected <system_include_path> or "string literal", got identifier
