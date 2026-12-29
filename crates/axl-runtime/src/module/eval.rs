@@ -5,13 +5,11 @@ use anyhow::Context;
 use anyhow::Result;
 use starlark::environment::Globals;
 use starlark::environment::GlobalsBuilder;
-use starlark::environment::LibraryExtension;
 use starlark::environment::Module;
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
-use starlark::syntax::DialectTypes;
 use starlark::values;
 use starlark::values::list::UnpackList;
 use starlark::values::list_or_tuple::UnpackListOrTuple;
@@ -257,34 +255,10 @@ pub const AXL_CONFIG_EXTENSION: &str = "config.axl";
 
 pub const AXL_VERSION_EXTENSION: &str = "version.axl";
 
-/// Returns a GlobalsBuilder for MODULE.aspect specific AXL globals, extending
-/// various Starlark library extensions with custom top-level functions.
+/// The globals of MODULE.aspect files: AXL's base globals
+/// ([`axl_types::base::globals`]) and the declarations a MODULE.aspect makes.
 pub fn get_globals() -> Globals {
-    let globals = GlobalsBuilder::extended_by(&[
-        LibraryExtension::Breakpoint,
-        LibraryExtension::CallStack,
-        LibraryExtension::Debug,
-        LibraryExtension::EnumType,
-        LibraryExtension::Filter,
-        // NB: `LibraryExtension::Json` is intentionally skipped — we
-        // register a custom `json` namespace below that adds `try_decode`
-        // alongside `encode`/`decode`. See engine::builtins::register_json.
-        LibraryExtension::Map,
-        LibraryExtension::NamespaceType,
-        LibraryExtension::Partial,
-        LibraryExtension::Pprint,
-        LibraryExtension::Prepr,
-        LibraryExtension::Print,
-        LibraryExtension::Pstr,
-        LibraryExtension::RecordType,
-        LibraryExtension::SetType,
-        LibraryExtension::StructType,
-        LibraryExtension::Typing,
-    ]);
-    globals
-        .with(crate::engine::builtins::register_json)
-        .with(register_globals)
-        .build()
+    axl_types::base::globals().with(register_globals).build()
 }
 
 /// Refuse a dependency named after a module the CLI itself provides: `root`,
@@ -334,19 +308,14 @@ impl ModEvaluator {
         }
     }
 
-    /// Returns the configured Starlark dialect for MODULE.aspect files.
+    /// The dialect of MODULE.aspect files: AXL's, without `def`, `lambda`
+    /// or `load`, so a MODULE.aspect is a flat list of declarations.
     fn dialect() -> Dialect {
         Dialect {
             enable_def: false,
             enable_lambda: false,
             enable_load: false,
-            enable_load_reexport: false,
-            enable_keyword_only_arguments: true,
-            enable_positional_only_arguments: true,
-            enable_types: DialectTypes::Enable,
-            enable_f_strings: true,
-            enable_top_level_stmt: true,
-            ..Default::default()
+            ..axl_types::base::dialect()
         }
     }
 
@@ -550,6 +519,36 @@ use_task("./t.axl", "b")
                 "{module_aspect}: {err:?}"
             );
         }
+    }
+
+    /// A MODULE.aspect sees exactly AXL's base globals and its own
+    /// declarations, and its dialect is AXL's without `def`, `lambda` or
+    /// `load`.
+    #[test]
+    fn module_globals_are_the_base_globals_and_the_declarations() {
+        let names = |globals: Globals| {
+            let mut names: Vec<String> = globals.names().map(|n| n.to_string()).collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        let mut expected = names(axl_types::base::globals().build());
+        expected.extend(names(GlobalsBuilder::new().with(register_globals).build()));
+        expected.sort();
+        expected.dedup();
+        assert_eq!(names(get_globals()), expected);
+
+        let dialect = ModEvaluator::dialect();
+        assert!(!dialect.enable_def && !dialect.enable_lambda && !dialect.enable_load);
+        assert_eq!(
+            Dialect {
+                enable_def: true,
+                enable_lambda: true,
+                enable_load: true,
+                ..dialect
+            },
+            axl_types::base::dialect(),
+        );
     }
 
     /// `auto_use_tasks` and `auto_use_features` each set their own part of a
