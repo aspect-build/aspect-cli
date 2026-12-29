@@ -1881,15 +1881,17 @@ name and whose name is not one of the core's or the walk's directives (`lang`,
 `exclude`, ...), the core reads `# aspect:<name> enabled|disabled`, also under
 `# gazelle:`, as aspect-gazelle read an extension's switch: `disabled` turns the
 language off in the directory and the directories below, until `enabled` turns it on
-again. Where it is off, the language's `configure` does not run (`ctx.data` stays its
+again. It reads `true` as `enabled` and `false` as `disabled`, and the four values in
+any case (`orion-regressions/orion_port_switch_values`). Where it is off, the language's `configure` does not run (`ctx.data` stays its
 parent's) and nor do its `fix`, `generate_rules`, `imports` and `find`: its existing
 rules stay as they are. It provides nothing to the index there, so no language finds
 its rules there: neither what it would generate and `ctx.targets.provide`, nor its
 existing rules, whether the run updates the directory or only indexes it, with
 `imports` or with `index_with_generate_rules`, as aspect-gazelle's host indexed only
 the extensions enabled in a package (`orion-regressions/orion_port_switch_index`). The last valid line of a directory wins; any other value is a
-`core/invalid-directive` error that leaves the switch as it was (aspect-gazelle
-turned the extension off for any value but `enabled`). A line that continues the name
+`core/invalid-directive` error that leaves the switch as it was and, as every invalid
+directive, fails the run only under `--strict` (aspect-gazelle turned the extension
+off for any value but `enabled`, `true` and `Enabled` included). A line that continues the name
 with a character a directive key cannot hold, `# aspect:<name>.opt x`, is the switch
 set to `.opt x` (a key ends at the first such character, as in Gazelle), which
 aspect-gazelle read as `disabled`; it is the same error, with a message that says so.

@@ -256,37 +256,46 @@ pub struct LangConfig {
 
 /// The values of a language's on/off directive, a directive named after
 /// the language that the core reads for every language that does not
-/// declare a directive of its own name: `enabled` runs the language in the
-/// directory and those below, `disabled` turns it off there, leaving its
-/// existing rules as they are, as aspect-gazelle's switch named after an
-/// extension did.
-pub const LANGUAGE_SWITCH_VALUES: [&str; 2] = ["enabled", "disabled"];
+/// declare a directive of its own name, each with whether it turns the
+/// language off, matched ignoring ASCII case: `enabled` or `true` runs the
+/// language in the directory and those below, `disabled` or `false` turns
+/// it off there, leaving its existing rules as they are, as aspect-gazelle's
+/// switch named after an extension did.
+pub const LANGUAGE_SWITCH_VALUES: [(&str, bool); 4] = [
+    ("enabled", false),
+    ("true", false),
+    ("disabled", true),
+    ("false", true),
+];
 
-/// Whether language `name` is on in a directory whose parent's switch says
-/// `disabled`, given the directory's own lines of its on/off directive
-/// ([`LANGUAGE_SWITCH_VALUES`]): the last valid line wins. Each other value
-/// is an error, and so is a line that continues the language's name with a
-/// character a directive key cannot hold, such as `# aspect:<name>.opt x`:
-/// aspect-gazelle read such a line as the switch, set to `.opt x`, which
-/// turned the extension off, and this reads it as that same switch but
-/// refuses the value.
+/// Whether language `name` is off in a directory whose parent's switch
+/// turns it off when `disabled`, given the directory's own lines of its
+/// on/off directive ([`LANGUAGE_SWITCH_VALUES`]): the last valid line wins.
+/// Each other value is an error that leaves the switch as it was, and so is
+/// a line that continues the language's name with a character a directive
+/// key cannot hold, such as `# aspect:<name>.opt x`: aspect-gazelle read
+/// such a line as the switch, set to `.opt x`, which turned the extension
+/// off, and this reads it as that same switch but refuses the value.
 pub fn language_switch(name: &str, disabled: bool, lines: &[&Directive]) -> (bool, Vec<String>) {
     let mut disabled = disabled;
     let mut errs = Vec::new();
     for d in lines {
-        match d.value.as_str() {
-            "enabled" => disabled = false,
-            "disabled" => disabled = true,
-            v if v.starts_with(|c: char| !c.is_whitespace() && !c.is_alphanumeric() && c != '_') => {
-                errs.push(format!(
-                    "{prefix}{name}{v}: a directive key ends before the first character that is not a letter, digit or underscore, so this line sets the on/off directive of language {name} to {v:?}, which aspect-gazelle read as `disabled`; write `# aspect:{name} disabled`, or name a directive the language declares",
-                    prefix = d.prefix.as_str(),
-                ));
-            }
-            v => errs.push(format!(
-                "{prefix}{name}: {v:?} is neither enabled nor disabled (aspect-gazelle turned the language off for any value but enabled)",
+        let v = d.value.as_str();
+        if let Some((_, off)) = LANGUAGE_SWITCH_VALUES
+            .iter()
+            .find(|(s, _)| s.eq_ignore_ascii_case(v))
+        {
+            disabled = *off;
+        } else if v.starts_with(|c: char| !c.is_whitespace() && !c.is_alphanumeric() && c != '_') {
+            errs.push(format!(
+                "{prefix}{name}{v}: a directive key ends before the first character that is not a letter, digit or underscore, so this line sets the on/off directive of language {name} to {v:?}, which aspect-gazelle read as `disabled`; write `# aspect:{name} disabled`, or name a directive the language declares",
                 prefix = d.prefix.as_str(),
-            )),
+            ));
+        } else {
+            errs.push(format!(
+                "{prefix}{name}: {v:?} is none of enabled, disabled, true and false (aspect-gazelle turned the language off for any value but enabled)",
+                prefix = d.prefix.as_str(),
+            ));
         }
     }
     (disabled, errs)
@@ -1262,23 +1271,39 @@ mod tests {
     }
 
     #[test]
-    fn language_switches_take_enabled_or_disabled_and_name_the_dotted_key() {
+    fn language_switches_take_enabled_disabled_true_or_false_and_name_the_dotted_key() {
         let on = d("lang", "enabled");
         let off = d("lang", "disabled");
         assert_eq!(language_switch("lang", false, &[]), (false, vec![]));
         assert_eq!(language_switch("lang", true, &[]), (true, vec![]));
         assert_eq!(language_switch("lang", false, &[&off]), (true, vec![]));
         assert_eq!(language_switch("lang", true, &[&off, &on]), (false, vec![]));
+        for (value, disabled) in [
+            ("ENABLED", false),
+            ("True", false),
+            ("true", false),
+            ("Disabled", true),
+            ("FALSE", true),
+            ("false", true),
+        ] {
+            assert_eq!(
+                language_switch("lang", !disabled, &[&d("lang", value)]),
+                (disabled, vec![]),
+                "{value}"
+            );
+        }
 
         let other = d("lang", "off");
-        let (disabled, errs) = language_switch("lang", false, &[&other]);
+        let (disabled, errs) = language_switch("lang", false, &[&other, &d("lang", "1")]);
         assert!(!disabled);
         assert_eq!(
             errs,
             [
-                "gazelle:lang: \"off\" is neither enabled nor disabled (aspect-gazelle turned the language off for any value but enabled)"
+                "gazelle:lang: \"off\" is none of enabled, disabled, true and false (aspect-gazelle turned the language off for any value but enabled)",
+                "gazelle:lang: \"1\" is none of enabled, disabled, true and false (aspect-gazelle turned the language off for any value but enabled)"
             ]
         );
+        assert!(language_switch("lang", true, &[&other]).0);
 
         let dotted = d("lang", ".opt false");
         let (disabled, errs) = language_switch("lang", false, &[&dotted]);

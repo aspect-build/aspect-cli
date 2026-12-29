@@ -2912,6 +2912,16 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
                 &format!("# gazelle:bundles enabled\n\n{stale}"),
             ),
             ("off/on/c.src", ""),
+            (
+                "false/BUILD.bazel",
+                &format!("# aspect:bundles False\n\n{stale}"),
+            ),
+            ("false/d.src", ""),
+            (
+                "false/true/BUILD.bazel",
+                &format!("# aspect:bundles TRUE\n\n{stale}"),
+            ),
+            ("false/true/e.src", ""),
         ],
     );
     let out = run(&specs, &options(&root));
@@ -2927,11 +2937,20 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
         "{}",
         read("off/on/BUILD.bazel")
     );
+    assert_eq!(
+        read("false/BUILD.bazel"),
+        format!("# aspect:bundles False\n\n{stale}")
+    );
+    assert!(
+        read("false/true/BUILD.bazel").contains("srcs = [\"e.src\"]"),
+        "{}",
+        read("false/true/BUILD.bazel")
+    );
 
     for (line, want) in [
         (
             "# aspect:bundles off\n",
-            "aspect:bundles: \"off\" is neither enabled nor disabled",
+            "aspect:bundles: \"off\" is none of enabled, disabled, true and false",
         ),
         (
             "# aspect:bundles.opt x\n",
@@ -2955,6 +2974,11 @@ fn a_language_switch_turns_a_language_off_below_a_directory() {
             out.diagnostics
         );
         assert!(read_in(&root, "BUILD.bazel").contains("srcs = [\"a.src\"]"));
+        let strict = Options {
+            strict: true,
+            ..options(&root)
+        };
+        assert_eq!(run(&specs, &strict).exit_code, 1);
     }
 }
 

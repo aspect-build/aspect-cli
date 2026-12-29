@@ -214,7 +214,7 @@ Check each one. If any fails, stop and report which.
 | `path.join`, `path.base` | `paths.join`, `paths.base` from `@aspect//generate/paths.axl` |
 | `load("./x.star")`, `load("dir/x.star")` | `load("./x.axl")`, `load("dir/x.axl")` |
 | `load("//dir:defs.bzl")` of a constants file | unchanged when the module's root is the repository root, else `load("dir/defs.bzl")`; it loads as AXL, and a Bazel global it calls fails where it is called |
-| `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled` |
+| `# gazelle:<id> enabled\|disabled` | unchanged when the language is named `<id>`: the core reads `# aspect:<name>` and `# gazelle:<name>` `enabled\|disabled`, also `true\|false`, in any case. aspect-gazelle read every value but `enabled` as off, so write `disabled` for a switch that says `true`, `Enabled` or any other value and meant off |
 | packages not updated, indexed by running `declare` | `index_with_generate_rules = True` on `generate.language` (step 2) |
 | constants and imports in one list attribute, the labels sorted and once each after the constants | the same list with `generate.Import`s, and `order = "sorted"` in `resolution.resolve_rule` (step 2) |
 | `# gazelle:resolve <p> orion <imp> <label>`, `# gazelle:resolve <p> <imp> <label>` | unchanged (step 5) |
