@@ -49,7 +49,8 @@ const FORMAT: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Value(Arc<Value>),
-    /// The prefilter left the file out.
+    /// The prefilter left the file out, or it is a directory the kind
+    /// skips.
     Skipped,
     /// The extractor failed on this content.
     Error(String),

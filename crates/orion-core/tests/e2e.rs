@@ -369,6 +369,32 @@ fn messages_quote_as_their_references_go_does() {
 }
 
 #[test]
+fn go_takes_a_directory_named_like_a_source_for_no_source() {
+    let go = repo_languages(&[("extensions/go", "go.axl", "go")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    let target = tmp.path().join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    write_tree(&root, &[("MODULE.bazel", ""), ("g.go", "package g\n")]);
+    std::os::unix::fs::symlink(&target, root.join("bazel-x.go")).unwrap();
+    std::os::unix::fs::symlink(&target, root.join("y.s")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let out = run(&go, &options(&root));
+    let stderr = format!("\n{}", out.stderr);
+    assert_eq!(out.exit_code, 0, "{stderr}");
+    assert!(out.failure_codes.is_empty(), "{stderr}");
+    assert!(!stderr.contains("bazel-x.go"), "{stderr}");
+    assert!(
+        stderr.contains("y.s: error reading file: read y.s: is a directory"),
+        "{stderr}"
+    );
+    let build = std::fs::read_to_string(root.join("BUILD.bazel")).unwrap();
+    assert!(build.contains("\"g.go\""), "{build}");
+    assert!(build.contains("\"y.s\""), "{build}");
+    assert!(!build.contains("bazel-x.go"), "{build}");
+}
+
+#[test]
 fn cc_testdata() {
     let specs = repo_languages(&[("extensions/cc", "cc.axl", "cc")]);
     run_testdata("cc", &specs);

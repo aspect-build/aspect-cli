@@ -1447,6 +1447,15 @@ kind this CLI lacks fails to load, naming the kinds it has.
 A kind's result depends on the content alone unless the kind names the part of the
 path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
 one); that part then joins the cache key.
+A file that cannot be read because it is a directory, as a symbolic link the walk
+does not follow may be (Bazel's `bazel-<workspace>` link in a workspace named
+`foo.go`), is a read error, except for a kind that skips directories: `go_file`
+gives no result for one, and the Go extension, which checks with `ctx.list_dir`
+only when a source has no result, takes a `.go` directory for no source and logs
+a directory with another source extension as unreadable, as Gazelle 2.0.0-beta.3's
+`goFileInfo` and `otherFileInfo` do. The aspect-gazelle runner's older core still
+takes a `.go` directory for a Go source it cannot read; Orion does not follow it
+there.
 
 **Pipeline.** After configuration, the core lists the files each language's source
 groups claim in the directories it updates. `ctx.sources.<group>[i].extracted` is

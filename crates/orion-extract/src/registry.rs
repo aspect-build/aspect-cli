@@ -44,6 +44,13 @@ pub trait Run: Send + Sync {
     fn path_key(&self, _path: &str) -> Option<String> {
         None
     }
+
+    /// Whether a file that cannot be read because it is a directory, as a
+    /// symbolic link the walk does not follow may be, has no result rather
+    /// than the read error.
+    fn skips_directories(&self) -> bool {
+        false
+    }
 }
 
 /// What a run tells the extractions it compiles: the `starlark-cst` features
@@ -153,6 +160,11 @@ impl Compiled {
             return Ok(None);
         }
         self.run.run(source).map(Some)
+    }
+
+    /// Whether a file that is a directory has no result ([`Run::skips_directories`]).
+    pub fn skips_directories(&self) -> bool {
+        self.run.skips_directories()
     }
 
     /// Runs the extraction on `content`, the content of the file at `path`,

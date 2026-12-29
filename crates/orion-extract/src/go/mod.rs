@@ -108,6 +108,12 @@ impl Run for GoFile {
     fn path_key(&self, path: &str) -> Option<String> {
         Some(is_go(path).to_string())
     }
+
+    /// Gazelle's `goFileInfo` takes a directory named like a source for no
+    /// source.
+    fn skips_directories(&self) -> bool {
+        true
+    }
 }
 
 /// One `#cgo` flag line.

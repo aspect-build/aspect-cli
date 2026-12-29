@@ -130,9 +130,11 @@ def _add_file(g: struct, pkg: dict[str, typing.Any], info: dict[str, typing.Any]
     pkg["has_main"] = pkg["has_main"] or info["main"]
     _target_add_file(g, pkg["library"], info, er)
 
-def _go_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.Any]:
-    """Gazelle's `goFileInfo` of a `.go` file, from its name and its `go_file` result."""
+def _go_info(g: struct, name: str, extracted: typing.Any, is_dir: bool) -> dict[str, typing.Any]:
+    """Gazelle's `goFileInfo` of a `.go` file, from its name and its `go_file` result; a directory, or a symbolic link to one, is of kind `unknown`, no source."""
     ni = fileinfo.name_info(name)
+    if is_dir:
+        ni["kind"] = "unknown"
     info = {
         "name_info": ni,
         "package": "",
@@ -173,8 +175,8 @@ def _go_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.An
     info["main"] = extracted.main
     return info
 
-def _other_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing.Any]:
-    """Gazelle's `otherFileInfo`: a non-Go file's name and the constraint of its leading comments."""
+def _other_info(g: struct, name: str, extracted: typing.Any, is_dir: bool) -> dict[str, typing.Any]:
+    """Gazelle's `otherFileInfo`: a non-Go file's name and the constraint of its leading comments; a directory, or a symbolic link to one, cannot be read."""
     ni = fileinfo.name_info(name)
     info = {
         "name_info": ni,
@@ -188,7 +190,13 @@ def _other_info(g: struct, name: str, extracted: typing.Any) -> dict[str, typing
         "embeds": [],
         "main": False,
     }
-    if ni["kind"] == "unknown" or extracted == None:
+    if ni["kind"] == "unknown":
+        return info
+    if is_dir:
+        path = paths.join(g.rel, name)
+        g.report("info", "error reading file: read %s: is a directory" % path, path = path)
+        return info
+    if extracted == None:
         return info
     if extracted.header_error != None:
         g.report("info", "error reading file: %s" % extracted.header_error, path = paths.join(g.rel, name))
@@ -801,7 +809,8 @@ def generate_rules(ctx: generate.GenerateRulesContext) -> None:
     for name in regular:
         if not name.endswith(".go"):
             continue
-        info = _go_info(g, name, extracted.get(name))
+        got = extracted.get(name)
+        info = _go_info(g, name, got, name in extracted and got == None and ctx.list_dir(paths.join(ctx.rel, name)) != None)
         go_infos.append(info)
         if info["embeds"] and er == None:
             er = _embed_resolver(ctx, g)
@@ -896,7 +905,9 @@ def generate_rules(ctx: generate.GenerateRulesContext) -> None:
         for name in regular:
             if name.endswith(".go"):
                 continue
-            _add_file(g, pkg, _other_info(g, name, extracted.get(name)), er, cgo)
+            got = extracted.get(name)
+            is_dir = name in extracted and got == None and ctx.list_dir(paths.join(ctx.rel, name)) != None
+            _add_file(g, pkg, _other_info(g, name, got, is_dir), er, cgo)
         regular_set = {f: True for f in regular}
         consumed = {}
         for r in ctx.other_gen:
