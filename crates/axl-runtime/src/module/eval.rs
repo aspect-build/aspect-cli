@@ -531,6 +531,27 @@ use_task("./t.axl", "b")
         assert!(evaluate(r#"axl_local_dep(name = "mine", path = "dep")"#).is_ok());
     }
 
+    /// A second dependency of a name declared already is refused, whichever
+    /// kinds the two are.
+    #[test]
+    fn a_duplicate_dep_name_is_refused() {
+        let local = r#"axl_local_dep(name = "x", path = "dep")"#;
+        let archive = r#"axl_archive_dep(name = "x", urls = ["https://x/a.tar.gz"], dev = True)"#;
+        for (first, second) in [
+            (local, local),
+            (local, archive),
+            (archive, local),
+            (archive, archive),
+        ] {
+            let module_aspect = format!("{first}\n{second}\n");
+            let err = evaluate(&module_aspect).expect_err("a duplicate dep is refused");
+            assert!(
+                format!("{err:?}").contains("duplicate axl dep `x` was declared previously."),
+                "{module_aspect}: {err:?}"
+            );
+        }
+    }
+
     /// `auto_use_tasks` and `auto_use_features` each set their own part of a
     /// dependency's [`AutoUse`], on both kinds of dependency, and both
     /// default to off.

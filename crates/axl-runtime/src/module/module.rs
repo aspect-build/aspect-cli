@@ -14,7 +14,7 @@ use starlark::values::starlark_value;
 use crate::eval::join_confined;
 use crate::module::{AXL_ROOT_MODULE_NAME, AXL_USER_MODULE_NAME};
 
-#[derive(Debug, ProvidesStaticType, Default, PartialEq, Eq)]
+#[derive(Debug, ProvidesStaticType, Default)]
 pub struct Mod {
     pub root_dir: PathBuf,
     pub name: String,
