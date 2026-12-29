@@ -1,17 +1,20 @@
-//! The dialect and base globals every AXL file is evaluated with.
+//! The dialect and base globals of AXL task files, `config.axl` and
+//! `MODULE.aspect` files.
 //!
-//! AXL is one language with several evaluation contexts: task files,
-//! `config.axl` and `MODULE.aspect` files. Each takes [`dialect`] and
-//! [`globals`] from here and adds what its context offers on top: task files
-//! and `config.axl` the task runtime's globals, `MODULE.aspect` its
-//! dependency and `use_*` declarations.
+//! Each of those contexts takes [`dialect`] and [`globals`] from here and adds
+//! what it offers on top: task files and `config.axl` the task runtime's
+//! globals, `MODULE.aspect` its dependency and `use_*` declarations. The AXL
+//! test runner evaluates with the task files' dialect and globals, and the API
+//! docs are generated from those globals. The launcher's `version.axl` parser
+//! and the language server's parser use dialects of their own.
 
 use starlark::environment::{GlobalsBuilder, LibraryExtension};
 use starlark::starlark_module;
 use starlark::syntax::{Dialect, DialectTypes};
 use starlark::values::{Heap, Value};
 
-/// The Starlark dialect of AXL files.
+/// The Starlark dialect of task files and `config.axl`. `MODULE.aspect`
+/// starts from it and turns off `def`, `lambda` and `load`.
 pub fn dialect() -> Dialect {
     Dialect {
         enable_def: true,
@@ -27,10 +30,11 @@ pub fn dialect() -> Dialect {
     }
 }
 
-/// The base globals of AXL files: the Starlark standard library with the
-/// value types (`record`, `enum`, `struct`, `namespace`, `set`, typing), the
-/// debugging and printing helpers, and AXL's `json`, which adds `try_decode`
-/// and `encode(indent = ...)` to the stdlib's.
+/// The globals task files, `config.axl` and `MODULE.aspect` share: the
+/// Starlark standard library with the value types (`record`, `enum`,
+/// `struct`, `namespace`, `set`, typing), the debugging and printing helpers,
+/// and AXL's `json`, which adds `try_decode` and `encode(indent = ...)` to the
+/// stdlib's.
 pub fn globals() -> GlobalsBuilder {
     let mut globals = GlobalsBuilder::extended_by(&[
         LibraryExtension::Breakpoint,
@@ -156,6 +160,7 @@ mod tests {
             r#"{"b": 1, "a": 2}"#
         );
         assert_eq!(eval(r#"json.try_decode("not json", {})"#), "{}");
+        assert_eq!(eval(r#"json.try_decode("not json")"#), "None");
         assert_eq!(eval(r#"json.try_decode("null", "MISS")"#), "None");
         assert_eq!(
             eval(r#"json.encode({"a": [1]}, indent = 2)"#),
