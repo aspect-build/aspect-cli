@@ -3032,7 +3032,7 @@ def _test_a_configs_own_templates_place_the_profile_themselves(ctx):
 # configs `.replace()` fragments of them behind load-time `fail()` guards,
 # so a changed byte is a config-load failure for them: change one only on
 # purpose, and this with it.
-_FROZEN_TEMPLATES_SHA256 = "d15168763885c614f117cdf76328fe72a4babba9272ac80357af13d4be11dd4a"
+_FROZEN_TEMPLATES_SHA256 = "d7d2c2a41b1369684db6e01fd277d33bb397d63edc973ae12efeef1c05d780d5"
 
 def _test_preset_strings_are_frozen(_ctx):
     """No byte of a preset's strings, nor of the fragments and aliases live
