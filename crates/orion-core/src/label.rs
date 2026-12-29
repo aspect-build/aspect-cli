@@ -35,9 +35,28 @@ fn is_repo_char(c: char) -> bool {
 }
 
 /// Printable ASCII except `:` and `\`, the characters Gazelle accepts in a
-/// package or a target name.
+/// package, and Gazelle v1 in a target name.
 fn is_pkg_char(c: char) -> bool {
     matches!(c, '\x20'..='\x39' | '\x3B'..='\x5B' | '\x5D'..='\x7E')
+}
+
+/// Any character but an ASCII control character, `:` and `\`, the
+/// characters Gazelle v2 accepts in a target name: the package characters
+/// and any non-ASCII one.
+fn is_name_char(c: char) -> bool {
+    !matches!(c, '\x00'..='\x1F' | ':' | '\\' | '\x7F')
+}
+
+/// Which characters [`Label::parse_as`] accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// Gazelle v2's: a name may hold non-ASCII characters.
+    V2,
+    /// The Gazelle v1 core aspect-gazelle runs on: a name takes only the
+    /// characters a package does.
+    V1,
+    /// Any character.
+    None,
 }
 
 impl Label {
@@ -56,19 +75,26 @@ impl Label {
     /// references, so the error quotes `s` under the default
     /// [`orion_axl::go_quote::Unicode`], Gazelle v2's.
     pub fn parse(s: &str) -> Result<Label, ParseError> {
-        Label::parse_as(s, true)
+        Label::parse_as(s, Check::V2)
+    }
+
+    /// Parses `s` as [`Label::parse`] does, but as the Gazelle v1 core
+    /// aspect-gazelle runs on: a name takes only the characters a package
+    /// does, so a non-ASCII one is refused.
+    pub fn parse_v1(s: &str) -> Result<Label, ParseError> {
+        Label::parse_as(s, Check::V1)
     }
 
     /// Parses `s` as [`Label::parse`] does, but accepts any character in the
     /// repository, package and name: for a label of a rule Orion itself
     /// names, which Gazelle holds as a `label.Label` it never parses, so a
     /// directory or file named with characters `label.Parse` refuses (such as
-    /// non-ASCII ones) still makes a label.
+    /// a non-ASCII package) still makes a label.
     pub fn parse_unchecked(s: &str) -> Result<Label, ParseError> {
-        Label::parse_as(s, false)
+        Label::parse_as(s, Check::None)
     }
 
-    fn parse_as(s: &str, check: bool) -> Result<Label, ParseError> {
+    fn parse_as(s: &str, check: Check) -> Result<Label, ParseError> {
         let orig = s;
         let err = |what: &str| {
             Err(ParseError(format!(
@@ -102,7 +128,7 @@ impl Label {
                     s = &owned;
                 }
             }
-            if check && repo != "@" && !repo.chars().all(is_repo_char) {
+            if check != Check::None && repo != "@" && !repo.chars().all(is_repo_char) {
                 return err("repository has invalid characters");
             }
         }
@@ -119,7 +145,7 @@ impl Label {
                     s = &rest[end..];
                 }
             }
-            if check && !pkg.chars().all(is_pkg_char) {
+            if check != Check::None && !pkg.chars().all(is_pkg_char) {
                 return err("package has invalid characters");
             }
         }
@@ -127,7 +153,12 @@ impl Label {
             return err("empty name");
         }
         let mut name = s.strip_prefix(':').unwrap_or(s).to_owned();
-        if check && !name.chars().all(is_pkg_char) {
+        let name_char = match check {
+            Check::V2 => is_name_char,
+            Check::V1 => is_pkg_char,
+            Check::None => |_| true,
+        };
+        if !name.chars().all(name_char) {
             return err("name has invalid characters");
         }
         if pkg.is_empty() && name.is_empty() {
@@ -243,6 +274,22 @@ mod tests {
         assert!(Label::parse("//a:b\\c").is_err());
         assert!(Label::parse("@a b//x").is_err());
         assert!(Label::parse("@r//naïve/x").is_err());
+        assert!(Label::parse("//文:a").is_err());
+        assert!(Label::parse("//:a\tb").is_err());
+        assert!(Label::parse("//:a\u{7f}").is_err());
+        for (input, pkg, name) in [
+            ("//:文.csv", "", "文.csv"),
+            ("@a//b:中文/文.csv", "b", "中文/文.csv"),
+            (":n\u{e9}'", "", "n\u{e9}'"),
+        ] {
+            let l = Label::parse(input).unwrap();
+            assert_eq!((l.pkg.as_str(), l.name.as_str()), (pkg, name), "{input}");
+            assert!(Label::parse_v1(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            Label::parse_v1("//a:b").unwrap(),
+            Label::parse("//a:b").unwrap()
+        );
         let l = Label::parse_unchecked("@r//naïve/x").unwrap();
         assert_eq!(
             (l.repo.as_str(), l.pkg.as_str(), l.name.as_str()),
@@ -257,10 +304,6 @@ mod tests {
         for (input, err) in [
             ("//a:\u{1}", "name has invalid characters: \"//a:\\x01\""),
             (
-                "//:n\u{e9}'",
-                "name has invalid characters: \"//:n\u{e9}'\"",
-            ),
-            (
                 "//a\u{a0}",
                 "package has invalid characters: \"//a\\u00a0\"",
             ),
@@ -272,6 +315,10 @@ mod tests {
                 "{input:?}"
             );
         }
+        assert_eq!(
+            Label::parse_v1("//:n\u{e9}'").unwrap_err().to_string(),
+            "label parse error: name has invalid characters: \"//:n\u{e9}'\""
+        );
     }
 
     #[test]

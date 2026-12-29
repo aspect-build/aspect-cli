@@ -496,7 +496,8 @@ pub const GLOB_OWNERSHIP_GENERATOR: &str = "generator";
 /// [`GLOB_OWNERSHIP`] of another value than `generator`, and what to log. A malformed `map_kind` or
 /// `alias_kind` ends the directory's common directives, and a malformed
 /// `resolve` or `resolve_regexp` is skipped; with `v1` they are logged, as
-/// aspect-gazelle's Gazelle v1 core logs them, else they are errors.
+/// aspect-gazelle's Gazelle v1 core logs them, else they are errors. With
+/// `v1`, their labels parse as that core parses them ([`Label::parse_v1`]).
 /// `kinds`, the run's kind info by kind, says which kinds a `map_kind` key
 /// may qualify ([`MappedKind::from_kind`]).
 pub fn configure_core(
@@ -507,7 +508,7 @@ pub fn configure_core(
     kinds: &BTreeMap<String, Arc<KindInfo>>,
 ) -> (Vec<String>, Vec<String>) {
     let common = configure_common(c, directives, kinds);
-    let resolve = configure_resolve(c, rel, directives);
+    let resolve = configure_resolve(c, rel, directives, v1);
     let (mut errs, log) = if v1 {
         (Vec::new(), [common, resolve].concat())
     } else {
@@ -673,7 +674,8 @@ fn go_list(vals: &[&str]) -> String {
     format!("[{}]", vals.join(" "))
 }
 
-fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec<String> {
+fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive], v1: bool) -> Vec<String> {
+    let parse = if v1 { Label::parse_v1 } else { Label::parse };
     let mut errs = Vec::new();
     let mut added = Vec::new();
     let mut regexps = Vec::new();
@@ -692,7 +694,7 @@ fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec
                         continue;
                     }
                 };
-                match Label::parse(lbl) {
+                match parse(lbl) {
                     Ok(dep) => added.push((
                         (key.0.to_owned(), key.1.to_owned(), key.2.to_owned()),
                         dep.abs("", rel),
@@ -719,7 +721,7 @@ fn configure_resolve(c: &mut Config, rel: &str, directives: &[Directive]) -> Vec
                         continue;
                     }
                 };
-                match Label::parse(lbl) {
+                match parse(lbl) {
                     Ok(dep) => regexps.push(RegexpOverride {
                         imp_lang: imp_lang.to_owned(),
                         regex,
@@ -1448,6 +1450,27 @@ mod tests {
         assert!(errs.is_empty());
         assert_eq!(log, vec![map_kind, resolve]);
         assert!(!v1.alias_map.contains_key("w"));
+
+        // A non-ASCII name is a label to Gazelle v2 and not to v1.
+        let non_ascii = [d("resolve", "go example.com/n //pkg:n\u{e9}")];
+        let mut v2 = c.clone();
+        let (errs, _) = configure_core(&mut v2, "", &non_ascii, false, &kinds);
+        assert!(errs.is_empty());
+        assert_eq!(
+            v2.resolve
+                .find("go", "example.com/n", "go", Resolution::Gazelle)
+                .unwrap()
+                .to_string(),
+            "//pkg:n\u{e9}"
+        );
+        let mut v1 = c.clone();
+        let (_, log) = configure_core(&mut v1, "", &non_ascii, true, &kinds);
+        assert_eq!(
+            log,
+            vec![
+                "gazelle:resolve go example.com/n //pkg:n\u{e9}: label parse error: name has invalid characters: \"//pkg:n\u{e9}\""
+            ]
+        );
     }
 
     #[test]

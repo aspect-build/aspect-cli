@@ -565,7 +565,8 @@ Gazelle's `KindInfo` semantics, reimplemented:
   `resolve` attribute merges into the existing one after resolution. `"platforms"`
   (the default) is Gazelle's platform-string merge: a list plus selects keyed by OS,
   by architecture and by OS and architecture, a key of no known platform failing
-  the merge with a logged "could not merge expression". `"any"` is gazelle_cc's
+  the merge with a "could not merge expression" error (see Unmergeable values).
+  `"any"` is gazelle_cc's
   `ccPlatformStringsExprs` merge: a list plus one select with keys of any kind, each
   merged with its counterpart; an existing value of another shape stays as it is,
   unlogged. Before resolution, and for an attribute only the existing rule has,
@@ -691,8 +692,8 @@ switched; the core reads it as it reads `format_profile`: from the root BUILD fi
 only, `# aspect:` only, `generator` its only value, an error elsewhere.
 
 - **Without the directive** an existing glob is the user's: the merge leaves it as
-  it is and logs that it could not merge it, as Gazelle does, and the ownership
-  query says `kept_by = "value"`.
+  it is and reports that it could not merge it, as Gazelle does (see Unmergeable
+  values), and the ownership query says `kept_by = "value"`.
 - **With it**, a glob no `# keep` keeps is the generator's (owned, or partial when
   its list has kept entries). A generated glob the same as the
   existing one (the same `include` and `exclude` in any order, the same
@@ -1439,13 +1440,22 @@ kind this CLI lacks fails to load, naming the kinds it has.
 | `yaml_document` | a YAML file's first document: dicts, lists, and scalars as their text (None for a null), as Go's `yaml.v2` decodes into string fields (`gazelle_python.yaml`); with `typed = True` (the argument `typed`), scalars with the YAML 1.2 core types aspect-gazelle's `YamlQuery` gave them: yq over `go.yaml.in/yaml/v4` resolves a plain scalar to None, a bool (`true`, `True`, `TRUE` and the `false` spellings), an int or a float and reads the number again from its text (ints in base 10, or hex after `0x`, octal after `0o`, `_` ignored; floats as Go parses them), so a number it cannot read back (`0b101`, `.inf`, `1_0.5`) stays a string, as do quoted and block scalars; `!!str`, `!!int`, `!!float`, `!!bool` and `!!null` tags read the scalar as that type, and a mapping key is its value as Go's `fmt.Sprint` prints it. A float is a Starlark float, and written as an attribute value as Gazelle writes one, `strconv.FormatFloat(f, 'g', -1, 64)` (`1e+06`, `2`) | version 2 on yaml-rust's event parser |
 | `toml_document` | a TOML file, untyped: tables as dicts (keys sorted), arrays as lists, strings, integers and booleans typed, floats and dates as their text | version 1 on the `toml` crate (TOML 1.1) |
 | `proto_file` | package, imports, string options, services, messages, enums | version 1, Gazelle's scanner ported exactly |
-| `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 1 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.5.2 pins) |
+| `python_module` | imports (with `from_module` and whether they sit in an `if TYPE_CHECKING:` block), the plugins module-level `pytest_plugins` assignments declare (string literals evaluated as the plugin evaluates them, without running Python), `if __name__ == "__main__"` detection, comments and whether the tree holds a syntax error, as rules_python's `FileParser` walks the tree | version 2 over the shared `python` grammar (tree-sitter-python 0.25.0, the version rules_python 2.6.0-rc1 pins) |
 | `kotlin_file` | package, imports (with `.*` and `as` aliases), top-level `main` detection, top-level declaration names and identifier and syntax errors, as aspect-gazelle's Kotlin parser reads them with its own tree-sitter query | version 2 over the shared `kotlin` grammar (fwcd `6b97885`, the commit aspect-gazelle pins) |
 | `starlark_loads` | the top-level `load` statements (`module`, the `symbols` loaded and the `names` bound) and the parse error, as skylib's plugin reads them with buildtools' `ParseBuild` and `WalkOnce` | version 1, on `starlark-cst`; parses with the features of the run's formatting profile, which join the cache key |
 
 A kind's result depends on the content alone unless the kind names the part of the
 path it also depends on (`js_module` parses a `.tsx` file differently from a `.ts`
 one); that part then joins the cache key.
+A file that cannot be read because it is a directory, as a symbolic link the walk
+does not follow may be (Bazel's `bazel-<workspace>` link in a workspace named
+`foo.go`), is a read error, except for a kind that skips directories: `go_file`
+gives no result for one, and the Go extension, which checks with `ctx.list_dir`
+only when a source has no result, takes a `.go` directory for no source and logs
+a directory with another source extension as unreadable, as Gazelle 2.0.0-beta.3's
+`goFileInfo` and `otherFileInfo` do. The aspect-gazelle runner's older core still
+takes a `.go` directory for a Go source it cannot read; Orion does not follow it
+there.
 
 **Pipeline.** After configuration, the core lists the files each language's source
 groups claim in the directories it updates. `ctx.sources.<group>[i].extracted` is
@@ -2369,6 +2379,12 @@ expression inside parentheses) and `.keep`
 - Edits apply as Gazelle's `rule.File` applies them: a deleted statement goes and
   an inserted one goes before the statement at its index. Outside `fix`, a BUILD
   file and its rules and loads are read-only.
+- A deleted statement, whether a fix, the merge (an empty rule) or load fixing (a
+  load nothing uses) deletes it, leaves the directive comments before and after it
+  in its place as a comment block, as Gazelle 2.0.0-beta.3 does, since they still
+  apply to the file; its other comments go with it. `# aspect:` directives stay too,
+  which Gazelle does not read. Under `aspect_gazelle` the directives go with the
+  statement, as in Gazelle v1 (`orion-regressions/go_delete_keeps_directives`).
 
 **`imports(ctx, rule)`**
 
@@ -2539,7 +2555,7 @@ at the path a language loads them by:
 | File | Exports |
 | --- | --- |
 | `@aspect//generate/paths.axl` | `paths`: Go's `path` semantics (`clean`, `join`, `dir`, `base`, `ext`, `split_dir`), `filepath.Rel` (`rel`), `join_pkg`, `pathtools`' `has_prefix` and `trim_prefix`, and `import_path(rel, name, strip_import_prefix, import_prefix)`, Bazel's import-path mapping |
-| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`) |
+| `@aspect//generate/labels.axl` | `labels`: Gazelle's `label` package (`Label`, `parse`, `format`, `new`, `absolute`, `relative`, `same`), as of 2.0.0-beta.3, whose target names may hold any non-ASCII character; `ascii_names = True` keeps the v1 core's ASCII-only names, which the aspect-gazelle languages (JS, Kotlin) and the shared resolution chain's aspect-gazelle parts pass |
 | `@aspect//generate/naming.axl` | `naming`: `identifier` and `rule_name(candidates, suffix)`, Gazelle's rule naming |
 | `@aspect//generate/resolve.axl` | `resolution`: the default chain, step by step (see Index and resolve) |
 | `@aspect//generate/driver.axl` | `fix_update(run)`: the pipeline `aspect generate` runs |
@@ -2654,11 +2670,25 @@ listed when its held message is logged, so a run that stops before it logs them
 lists none of them, as it prints none. A message that joins several errors carries
 a code per error (the JS language's `Failed to validate dependencies` names
 `unknown-dependency` once per import), so the count matches the reference's lines.
-The core codes its own log lines that mirror a reference's:
-`core/unmergeable-expression` (Gazelle's `could not merge expression`) and
+The core codes its own messages that mirror a reference's:
+`core/unmergeable-expression` (Gazelle's `could not merge expression`, an error
+since Gazelle 2.0.0-beta.3 and a log line under `aspect_gazelle`) and
 `core/duplicate-label` (`multiple rules found with label`), and under
 `aspect_gazelle` the directive errors it logs rather than reports
-(`core/unknown-directive`, `core/invalid-directive`). The parity harness holds them to
+(`core/unknown-directive`, `core/invalid-directive`).
+
+**Unmergeable values.** An existing value the merge cannot merge (not a list, a
+platform `select()` or a list plus such selects, or a select whose keys are not
+strings naming known platforms, or whose values are not lists) stays as it is,
+and the merge reports it as Gazelle 2.0.0-beta.3 does: an error of severity
+error, `<file>:<span>: could not merge expression: <reason>` with Gazelle's
+reason, returned once the whole file is merged, which fails the run under
+`strict` so that nothing is written. A rule's errors make one message, a line
+each, as Gazelle joins them; the order of a rule's attributes in it is the
+merge's, where Gazelle's follows Go map order. For a select entry that is not a
+key and a list, Gazelle's reason ends in a dump of the Go value, which Orion's
+leaves out. Under `aspect_gazelle` the merge logs Gazelle v1's line, without a
+reason, and goes on under `strict`. The parity harness holds them to
 the reference's messages by cause (see Gates).
 
 | Code | Cause |

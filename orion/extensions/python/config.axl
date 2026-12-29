@@ -46,6 +46,7 @@ DIRECTIVE_NAMES = [
     "python_generate_proto",
     "python_resolve_sibling_imports",
     "python_include_ancestor_conftest",
+    "python_resolve_pytest_plugins",
 ]
 
 DIRECTIVES = {name: generate.directive.string(gazelle_prefix = True) for name in DIRECTIVE_NAMES}
@@ -79,6 +80,7 @@ def root() -> dict[str, typing.Any]:
         "generate_proto": False,
         "resolve_sibling_imports": False,
         "include_ancestor_conftest": True,
+        "resolve_pytest_plugins": True,
     }
 
 def _parse_bool(value: str) -> bool | None:
@@ -204,6 +206,8 @@ def configure(ctx: generate.ConfigureContext) -> None:
             cfg["resolve_sibling_imports"] = _require_bool(ctx, trimmed)
         elif key == "python_include_ancestor_conftest":
             cfg["include_ancestor_conftest"] = _require_bool(ctx, trimmed)
+        elif key == "python_resolve_pytest_plugins":
+            cfg["resolve_pytest_plugins"] = _require_bool(ctx, trimmed)
     cfg["manifests"] = parent["manifests"] + [paths.join(ctx.rel, manifest)]
 
 def ignores_file(cfg: dict[str, typing.Any], name: str) -> bool:

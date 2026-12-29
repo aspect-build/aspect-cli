@@ -14,9 +14,10 @@ outside the directory's own sources, for whether `__init__.py` is empty
 resolution reads up the directory chain.
 
 What `generate_rules` hands `resolve` rides on each rule as private data: the
-modules its sources import (`_gazelle_imports`, each a dict with `name`,
-`lineno`, `filepath`, `from` and `tc`, type-checking only) and the labels
-already resolved (`_gazelle_python_resolved_deps`).
+modules its sources import or declare as `pytest_plugins`
+(`_gazelle_imports`, each a dict with `name`, `lineno`, `filepath`, `from`,
+`tc`, type-checking only, and `plugin`, declared in `pytest_plugins`) and the
+labels already resolved (`_gazelle_python_resolved_deps`).
 """
 
 load("@aspect//generate/api.axl", "generate")
@@ -95,11 +96,12 @@ def _is_bazel_package(files: typing.Any) -> bool:
 def _matches_any(name: str, patterns: list[str]) -> bool:
     return any([generate.glob.matches(p, name) for p in patterns])
 
-def _add_module(modules: dict[str, typing.Any], mod: dict[str, typing.Any]) -> None:
-    """`addModuleToTreeSet`: a module keyed by name, a type-checking-only import never replacing one already there."""
-    if mod["tc"] and mod["name"] in modules:
+def _add_module(modules: dict[typing.Any, typing.Any], mod: dict[str, typing.Any]) -> None:
+    """`addModuleToTreeSet`: a module keyed by its name and whether it is a declared plugin, which sort as `moduleComparator` orders them; a type-checking-only one never replaces one already there."""
+    key = (mod["name"], mod["plugin"])
+    if mod["tc"] and key in modules:
         return
-    modules[mod["name"]] = mod
+    modules[key] = mod
 
 def _annotations(ctx: generate.GenerateRulesContext, comments: list[str]) -> struct:
     """`annotationsFromComments`: the `# gazelle:` annotations of one file."""
@@ -169,6 +171,7 @@ def _parse(ctx: generate.GenerateRulesContext, cfg: dict[str, typing.Any], own: 
                 "filepath": paths.join(ctx.rel, src),
                 "from": m.from_module,
                 "tc": m.type_checking_only,
+                "plugin": m.pytest_plugin,
             }
             _add_module(modules, mod)
             if info.has_main:
@@ -206,9 +209,9 @@ def _add_dependency(t: dict[str, typing.Any], mod: dict[str, typing.Any]) -> Non
         mod["name"] = import_spec(t["project_root"], t["rel"], file_name)
     _add_module(t["deps"], mod)
 
-def _add_dependencies(t: dict[str, typing.Any], modules: dict[str, typing.Any]) -> None:
-    for name in sorted(modules.keys()):
-        _add_dependency(t, modules[name])
+def _add_dependencies(t: dict[str, typing.Any], modules: dict[typing.Any, typing.Any]) -> None:
+    for key in sorted(modules.keys()):
+        _add_dependency(t, modules[key])
 
 def _set_imports_attr(t: dict[str, typing.Any]) -> None:
     """`generateImportsAttribute`: the path from the package up to the Python project root, when they differ."""
@@ -525,6 +528,7 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
                     "filepath": paths.join(pkg, CONFTEST),
                     "from": "",
                     "tc": False,
+                    "plugin": False,
                 })
         _emit(ctx, t)
 
@@ -675,8 +679,55 @@ def _absolute_module(ctx: generate.RuleContext, mod: dict[str, typing.Any]) -> s
     base = pkg_parts if depth <= 1 else pkg_parts[:len(pkg_parts) - (depth - 1)]
     return ".".join(base + from_parts + [imported])
 
+# pytest's `builtin_plugins` (`_pytest/config/__init__.py`), older releases'
+# `nose` and `freeze_support` included: the modules a declared plugin of the
+# name aliases, as the plugin's `pytestPluginModule` maps them.
+_PYTEST_BUILTIN_PLUGINS = {name: "_pytest." + name for name in [
+    "mark",
+    "main",
+    "runner",
+    "fixtures",
+    "helpconfig",
+    "python",
+    "terminal",
+    "debugging",
+    "unittest",
+    "capture",
+    "skipping",
+    "legacypath",
+    "tmpdir",
+    "monkeypatch",
+    "recwarn",
+    "pastebin",
+    "assertion",
+    "junitxml",
+    "doctest",
+    "cacheprovider",
+    "setuponly",
+    "setupplan",
+    "stepwise",
+    "unraisableexception",
+    "threadexception",
+    "warnings",
+    "logging",
+    "reports",
+    "faulthandler",
+    "subtests",
+    "pytester",
+    "pytester_assertions",
+    "terminalprogress",
+    "nose",
+    "freeze_support",
+]}
+
 def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
-    """`Resolver.Resolve`: each import by `resolve` directive, manifest, index or standard library, in that order, trying the module and then each parent module."""
+    """`Resolver.Resolve`: each import by `resolve` directive, manifest, index or standard library, in that order, trying the module and then each parent module.
+
+    A declared plugin resolves unless `python_resolve_pytest_plugins` is off;
+    one that names a pytest built-in resolves as its `_pytest` module, after
+    a `resolve` directive for the name itself, which is tried first and
+    nothing else.
+    """
     cfg = _cfg(ctx.data)
     deps = {}
     pyi = {}
@@ -684,7 +735,10 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
     project_root = cfg["project_root"]
     failed = []
     for mod in rule.private(IMPORTS_KEY) or []:
-        name = mod["name"]
+        if mod["plugin"] and not cfg["resolve_pytest_plugins"]:
+            continue
+        name = _PYTEST_BUILTIN_PLUGINS.get(mod["name"], mod["name"]) if mod["plugin"] else mod["name"]
+        alias = name != mod["name"]
         if mod["from"].startswith("."):
             if not cfg["allow_relative_imports"]:
                 continue
@@ -695,6 +749,8 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
         candidates = [name]
         for i in range(len(parts) - 1, 0, -1):
             candidates.append(".".join(parts[:i]))
+        if alias:
+            candidates.insert(0, mod["name"])
         errs = []
         done = False
         for cand in candidates:
@@ -705,6 +761,8 @@ def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
                 _add_dep(ctx.relative(override[0]), mod["tc"], deps, pyi)
                 done = True
                 break
+            if alias and cand == mod["name"]:
+                continue
             found = _find_third_party(ctx, cfg, manifests, cand)
             if found != None:
                 label, distribution = found

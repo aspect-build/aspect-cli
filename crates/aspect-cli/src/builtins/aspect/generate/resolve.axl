@@ -97,7 +97,7 @@ def _candidates(ctx: generate.RuleContext, imp: generate.Import) -> list[generat
 def _write(ctx: generate.RuleContext, label: str, main_repo: bool) -> str:
     """`label` as written in the rule's package; with `main_repo`, a label without a repository is one of the rule's own."""
     if main_repo and label.startswith("//"):
-        own = labels.parse(ctx.label)
+        own = labels.parse(ctx.label, ascii_names = True)
         if own != None and own.repo:
             label = "@" + own.repo + label
     return ctx.relative(label)
@@ -128,7 +128,7 @@ def _resolve_import(ctx: generate.RuleContext, imp: generate.Import, unresolved:
 _ORDERS = ["resolved", "sorted"]
 
 def _sort_key(label: str) -> tuple:
-    l = labels.parse(label)
+    l = labels.parse(label, ascii_names = True)
     if l == None:
         return (2, "", "", label)
     return (0 if l.relative else 1, l.repo, l.pkg, l.name)

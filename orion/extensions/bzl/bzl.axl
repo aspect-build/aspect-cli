@@ -130,7 +130,7 @@ def _imports(ctx: generate.RuleContext, rule: generate.Rule) -> typing.Any:
     return generate.Indexed(imports = [generate.ImportSpec(LANG, "//%s:%s" % (ctx.rel, src)) for src in _attr_strings(rule, "srcs") or []])
 
 def _origin(label: str) -> tuple:
-    """The repository and package of the rule `label` names, split as text: the plugin reads Gazelle's label of the rule, not its string, so a name `labels.parse` refuses, such as a non-ASCII one, still resolves."""
+    """The repository and package of the rule `label` names, split as text: the plugin reads Gazelle's label of the rule, not its string, so a rule whose label `labels.parse` refuses, such as one in a package with a non-ASCII name, still resolves."""
     repo = ""
     if label.startswith("@"):
         repo, label = label.lstrip("@").split("//", 1)

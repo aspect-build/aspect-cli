@@ -155,7 +155,7 @@ def _info(ctx: generate.GenerateRulesContext, imports: dict[str, str]) -> dict[s
 
 def _display(label: str, repo: str) -> str:
     """A label as the reference prints it in messages, with the repository name."""
-    l = labels.parse(label)
+    l = labels.parse(label, ascii_names = True)
     if l == None or l.relative or l.repo != "":
         return label
     return labels.format(labels.Label(repo = repo, pkg = l.pkg, name = l.name))

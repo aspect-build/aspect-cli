@@ -208,9 +208,34 @@ pub struct File {
     pub profile: Arc<Profile>,
     pub loads: Vec<Load>,
     pub rules: Vec<Rule>,
+    /// Whether [`File::sync`] keeps the directive comments of a statement it
+    /// deletes, as Gazelle v2 does from 2.0.0-beta.3 on; aspect-gazelle's
+    /// Gazelle v1 core drops them with the statement.
+    pub keep_deleted_directives: bool,
     comments: Comments,
     slots: Vec<Slot>,
     next_id: u64,
+}
+
+/// A comment block of the directives among `comments`' comments before and
+/// after their statement, as Gazelle's `directiveCommentBlock` keeps them;
+/// None when there are none.
+fn directive_block(comments: &Comments) -> Option<Expr> {
+    let directives: Vec<Comment> = comments
+        .before
+        .iter()
+        .chain(&comments.after)
+        .filter(|c| directive::parse_comment(&c.token).is_some())
+        .cloned()
+        .collect();
+    if directives.is_empty() {
+        return None;
+    }
+    // The parser keeps the comments of a standalone block after it.
+    Some(Expr::CommentBlock(Box::new(starlark_cst::CommentBlock {
+        comments: Comments::new(Vec::new(), Vec::new(), directives),
+        start: Default::default(),
+    })))
 }
 
 /// The sort priority of an attribute name, as Gazelle's rule sync reads it from
@@ -941,6 +966,7 @@ impl File {
             profile: bazel_starlark::Buildtools::default().into_profile(),
             loads: Vec::new(),
             rules: Vec::new(),
+            keep_deleted_directives: true,
             comments: Comments::default(),
             slots: Vec::new(),
             next_id: 1,
@@ -1149,7 +1175,10 @@ impl File {
     /// Writes every rule's and load's changes back into the statements, as
     /// Gazelle's `File.Sync`: deleted statements go, inserted ones go before
     /// the statement at their index, and every remaining rule and load learns
-    /// its new index.
+    /// its new index. The directive comments before and after a deleted
+    /// statement, which still apply to the file, stay in its place as a
+    /// comment block, unless [`File::keep_deleted_directives`] is off; its
+    /// other comments go with it.
     pub fn sync(&mut self) {
         #[derive(Clone, Copy)]
         struct Entry {
@@ -1160,6 +1189,7 @@ impl File {
         let mut inserts = Vec::new();
         let mut deletes = Vec::new();
         let mut stmts = Vec::new();
+        let mut deleted: BTreeMap<(bool, u64), Comments> = BTreeMap::new();
         let mut loads = Vec::with_capacity(self.loads.len());
         for mut l in std::mem::take(&mut self.loads) {
             l.sync();
@@ -1170,6 +1200,7 @@ impl File {
             };
             if l.st.deleted {
                 deletes.push(e);
+                deleted.insert((true, l.id), l.stmt.comments);
                 continue;
             }
             if l.st.inserted {
@@ -1190,6 +1221,7 @@ impl File {
             };
             if r.st.deleted {
                 deletes.push(e);
+                deleted.insert((false, r.id), r.call.comments);
                 continue;
             }
             if r.st.inserted {
@@ -1221,6 +1253,16 @@ impl File {
                 ii += 1;
             }
             if di < deletes.len() && deletes[di].index == i {
+                let comments = match &slot {
+                    Slot::Other(e) => Some(e.comments()),
+                    Slot::Load(id) => deleted.get(&(true, *id)),
+                    Slot::Rule(id) => deleted.get(&(false, *id)),
+                };
+                if self.keep_deleted_directives
+                    && let Some(block) = comments.and_then(directive_block)
+                {
+                    out.push(Slot::Other(block));
+                }
                 di += 1;
                 continue;
             }
@@ -1439,6 +1481,53 @@ mod tests {
                 ("d".into(), 3)
             ]
         );
+    }
+
+    /// Gazelle's `TestDeletePreservesDirectives`: a deleted statement's
+    /// directive comments stay in its place and still read as directives;
+    /// its other comments go with it.
+    #[test]
+    fn a_deleted_statement_keeps_its_directives() {
+        type Delete = fn(&mut File);
+        let cases: [(&str, Delete, &str, &[&str]); 4] = [
+            (
+                "# gazelle:exclude generated\nload(\"//tools:defs.bzl\", \"unused_macro\")\nload(\"//tools:other.bzl\", \"used_macro\")\n\nused_macro(name = \"x\")\n",
+                |f| f.loads[0].delete(),
+                "# gazelle:exclude generated\n\nload(\"//tools:other.bzl\", \"used_macro\")\n\nused_macro(name = \"x\")\n",
+                &["exclude"],
+            ),
+            (
+                "# Library for foo.\n# gazelle:resolve go example.com/foo //foo\nx_library(name = \"foo\")\n\nx_library(name = \"bar\")\n",
+                |f| f.rules[0].delete(),
+                "# gazelle:resolve go example.com/foo //foo\n\nx_library(name = \"bar\")\n",
+                &["resolve"],
+            ),
+            (
+                "x_library(name = \"foo\")\n# gazelle:exclude generated\n",
+                |f| f.rules[0].delete(),
+                "# gazelle:exclude generated\n",
+                &["exclude"],
+            ),
+            (
+                "# aspect:exclude gen\nx_library(name = \"foo\")\n",
+                |f| f.rules[0].delete(),
+                "# aspect:exclude gen\n",
+                &["exclude"],
+            ),
+        ];
+        for (old, delete, want, directives) in cases {
+            let mut f = load(old);
+            delete(&mut f);
+            let got = fmt(&mut f);
+            assert_eq!(got, want, "{old}");
+            let keys: Vec<String> = load(&got).directives.into_iter().map(|d| d.key).collect();
+            assert_eq!(keys, directives, "{old}");
+
+            let mut f = load(old);
+            f.keep_deleted_directives = false;
+            delete(&mut f);
+            assert!(load(&fmt(&mut f)).directives.is_empty(), "{old}");
+        }
     }
 
     #[test]

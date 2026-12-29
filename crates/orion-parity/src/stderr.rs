@@ -830,4 +830,38 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../orion/parity");
         Tables::load(&dir).unwrap();
     }
+
+    /// Gazelle v2 reports a value it cannot merge as an error with its
+    /// reason, a rule's errors on the lines of one message, the later ones
+    /// without the log prefix; Gazelle v1, as aspect-gazelle runs it, logs
+    /// a line without the reason.
+    #[test]
+    fn the_branch_table_reads_merge_errors_of_both_cores() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../orion/parity");
+        let t = Tables::load(&dir).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("a")).unwrap();
+        let why =
+            "expression could not be matched: callee other than select or wrong number of args";
+        let v2 = format!(
+            "gazelle: %WORKSPACEPATH%/a/BUILD.bazel:3.4-3.9: could not merge expression: {why}\n\
+             %WORKSPACEPATH%/a/BUILD.bazel:4.4-4.9: could not merge expression: {why}\n"
+        );
+        let got = t.reference("gazelle-v2", &v2, root.path()).unwrap();
+        assert_eq!(
+            got.diagnostics,
+            [
+                d(Severity::Error, "unmergeable-expression", Some("a")),
+                d(Severity::Error, "unmergeable-expression", Some("a")),
+            ]
+        );
+        assert!(got.unread.is_empty(), "{:?}", got.unread);
+        let v1 =
+            "aspect-gazelle: %WORKSPACEPATH%/a/BUILD.bazel:3.4-3.9: could not merge expression\n";
+        let got = t.reference("aspect-gazelle", v1, root.path()).unwrap();
+        assert_eq!(
+            got.diagnostics,
+            [d(Severity::Warning, "unmergeable-expression", Some("a"))]
+        );
+    }
 }

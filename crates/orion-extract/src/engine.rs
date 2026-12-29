@@ -91,9 +91,11 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
     let hash = match content_hash(cache, &mut content) {
         Ok(h) => h,
         Err(err) => {
+            let dir = is_dir(job);
             return applies
                 .iter()
-                .map(|&a| a.then(|| Outcome::Error(err.clone())))
+                .zip(&job.extractions)
+                .map(|(&a, e)| a.then(|| unread(e, dir, &err)))
                 .collect();
         }
     };
@@ -116,8 +118,9 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
     let bytes = match content.get() {
         Ok(b) => b,
         Err(err) => {
+            let dir = is_dir(job);
             for i in missing {
-                out[i] = Some(Outcome::Error(err.clone()));
+                out[i] = Some(unread(&job.extractions[i], dir, &err));
             }
             return out;
         }
@@ -134,6 +137,22 @@ fn extract_file(cache: &Cache, job: &FileJob) -> FileResult {
         out[i] = Some(outcome);
     }
     out
+}
+
+/// Whether the job's file, which could not be read, is a directory or a
+/// symbolic link to one. Asked only when a read fails.
+fn is_dir(job: &FileJob) -> bool {
+    std::fs::metadata(&job.path).is_ok_and(|m| m.is_dir())
+}
+
+/// The outcome of extraction `e` on a file that could not be read, with
+/// `err`: none for a directory the kind skips.
+fn unread(e: &Compiled, dir: bool, err: &str) -> Outcome {
+    if dir && e.skips_directories() {
+        Outcome::Skipped
+    } else {
+        Outcome::Error(err.to_owned())
+    }
 }
 
 /// The blake3 hash of the job's content: from a trusted stat entry when the
@@ -249,6 +268,26 @@ mod tests {
         let cache = Cache::in_memory();
         let out = extract(&cache, &[job], 1);
         assert!(matches!(&out[0][0], Some(Outcome::Error(e)) if e.contains("nope.proto")));
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn a_directory_has_no_result_for_a_kind_that_skips_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("target")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("target"), dir.path().join("link.go")).unwrap();
+        std::fs::create_dir(dir.path().join("plain.go")).unwrap();
+        let cache = Cache::in_memory();
+        for name in ["link.go", "plain.go"] {
+            let job = FileJob {
+                path: dir.path().join(name),
+                rel: name.into(),
+                extractions: vec![compiled("go_file", &[], None), compiled("raw", &[], None)],
+            };
+            let out = extract(&cache, &[job], 1);
+            assert!(matches!(&out[0][0], Some(Outcome::Skipped)), "{name}");
+            assert!(matches!(&out[0][1], Some(Outcome::Error(_))), "{name}");
+        }
         assert!(cache.is_empty());
     }
 

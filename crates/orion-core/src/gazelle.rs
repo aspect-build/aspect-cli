@@ -153,12 +153,15 @@ pub const FLAGS: &[(&str, Arity, Flag)] = &[
         Arity::Bool,
         directive("go_repository_module_mode"),
     ),
+    // From v0.55.0 and v2.0.0-beta.3 on: the file where Go writes the
+    // imports and visibility prefixes it consulted, for go_repository.
+    ("go_repository_config_inputs", Arity::Value, Flag::Foreign),
     ("custom-load", Arity::Value, Flag::Foreign),
     ("gitignore", Arity::Bool, Flag::Core),
 ];
 
 /// The flags of Gazelle's `fix` and `update` commands, in v0.54.0 and the
-/// pinned reference v2.0.0-beta.2, that `aspect generate` has no equivalent
+/// pinned reference v2.0.0-beta.3, that `aspect generate` has no equivalent
 /// for, each with how it takes its value, so [`migrate`] can tell them from
 /// flags Gazelle does not define: `-h` and `-help` are Go's flag package's,
 /// which prints the usage for them. They are not in [`FLAGS`], so the
@@ -172,7 +175,7 @@ pub const GAZELLE_ONLY_FLAGS: &[(&str, Arity)] = &[
 ];
 
 /// Gazelle's default value of each flag `aspect generate` has no equivalent
-/// for that has one, the same in v0.54.0 and v2.0.0-beta.2. Set to it, the
+/// for that has one, the same in v0.54.0 and v2.0.0-beta.3. Set to it, the
 /// flag does nothing in Gazelle, so [`migrate`] leaves it out, but for a
 /// `-repo_config=` after one the runner passes (see [`runner_repo_config`]).
 /// None of `-known_import`, which adds a value each time, `-h` and `-help`,
@@ -250,7 +253,7 @@ const NAMING_CONVENTIONS: &[&str] = &["", "go_default_library", "import", "impor
 /// How a root directive meets the rule's value, for each key [`migrate`]
 /// writes a root directive of (see [`FLAGS`]), as the `Configure` methods
 /// of bazel-gazelle's configurers apply the directives, the same in v0.54.0
-/// and the pinned reference v2.0.0-beta.2 (the file of each is named
+/// and the pinned reference v2.0.0-beta.3 (the file of each is named
 /// below). A root `prefix` directive does not count for `go_prefix`: it
 /// replaces the prefix `-go_prefix` sets, in Gazelle and Orion alike, but
 /// the flag's prefix still picks the repositories under the main module
@@ -259,7 +262,7 @@ pub const ROOT_DIRECTIVES: &[(&str, RootDirective)] = &[
     // v2/config/config.go: `c.Langs = strings.Split(d.Value, ",")`.
     ("lang", REPLACES),
     // v2/walk/config.go, configureForWalk: `wc.validBuildFileNames = ...`,
-    // `wc.excludes = append(wc.excludes, ...)`.
+    // `wc.addExcludes(excludes)`.
     ("build_file_name", REPLACES),
     ("exclude", RootDirective::AddsUp),
     // language/proto/config.go: each sets one field of the ProtoConfig.
@@ -1381,9 +1384,9 @@ impl Generator {
 
     /// The first release whose default languages are the ones setup reads
     /// ([`DEFAULT_LANGUAGES`], [`ASPECT_DEFAULT_LANGUAGES`]), which every
-    /// later release keeps (bazel-gazelle's 1.0 and 2.0 betas name
-    /// `language/defaults` for visibility, which setup reads as visibility
-    /// too). bazel-gazelle's before v0.46.0 were proto and Go, without
+    /// later release keeps (bazel-gazelle's v0.55.0 and its 1.0 and 2.0
+    /// betas name `language/defaults` for visibility, which setup reads as
+    /// visibility too). bazel-gazelle's before v0.46.0 were proto and Go, without
     /// visibility. aspect-gazelle's prebuilt module had no
     /// `DEFAULT_LANGUAGES` before v0.0.8, whose list was visibility, proto and
     /// Go; until v0.0.9 its `aspect_gazelle` macro passed an omitted or empty
@@ -4264,6 +4267,7 @@ gazelle(name = "gazelle", args = [
     "-experimental_write_build_files_dir=out",
     "-version",
     "-help",
+    "-go_repository_config_inputs", "inputs.json",
     "-nope",
     "pkg",
 ])
@@ -4277,6 +4281,7 @@ gazelle(name = "gazelle", args = [
                 "-experimental_write_build_files_dir: aspect generate has no equivalent",
                 "-version: aspect generate has no equivalent",
                 "-help: aspect generate has no equivalent",
+                "-go_repository_config_inputs: no generate language reads it",
                 "-nope: not a flag Gazelle or `aspect generate` defines",
             ]
         );
@@ -5082,7 +5087,9 @@ gazelle(name = "runner", gazelle = "@aspect_gazelle_runner//bin/gazelle", env = 
         let own = "load(\"@gazelle//:def.bzl\", \"gazelle\")\ngazelle(name = \"gazelle\")\n";
         let dep = |v: &str| format!("bazel_dep(name = \"gazelle\", version = \"{v}\")\n");
         assert_eq!(defaults_stop(own, Some(&dep("0.46.0"))), None);
-        assert_eq!(defaults_stop(own, Some(&dep("0.54.0"))), None);
+        for v in ["0.54.0", "0.55.0", "1.0.0-beta.2", "2.0.0-beta.3"] {
+            assert_eq!(defaults_stop(own, Some(&dep(v))), None, "{v}");
+        }
         assert_eq!(
             defaults_stop(own, Some(&dep("0.45.0"))).as_deref(),
             Some(

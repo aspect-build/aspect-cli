@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use orion_axl::values::SelectMerge;
 
-use crate::failure::Note;
+use crate::failure::{self, Coded, Note};
 use crate::merge::{Globs, MergeOptions, map_expr_strings, merge_rules};
 use crate::rule::{File, KindInfo, Load, Rule};
 use starlark_cst::Expr;
@@ -72,7 +72,9 @@ pub struct MergeArgs<'a> {
 }
 
 /// Merges generated rules into `file`, as Gazelle's `MergeFile`. Messages go
-/// to `log`.
+/// to `log`. Returns the errors of the rules whose attributes could not all
+/// be merged ([`merge_rules`]), one per rule, as Gazelle returns them after
+/// the whole file.
 ///
 /// The rule an empty rule merges into goes when it is left empty by the
 /// empty rule's kind info, or, when both are of an `alias_kind` wrapper's
@@ -85,7 +87,8 @@ pub struct MergeArgs<'a> {
 /// which are none, so a rule the merge keeps carries no trace of the
 /// language that emptied it, and one a generated rule then matches takes
 /// the generated rule's.
-pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
+pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) -> Vec<Coded> {
+    let mut errs = Vec::new();
     let filename = file.path.to_string_lossy().into_owned();
     let merge_attrs = |info: &KindInfo| match args.phase {
         Phase::PreResolve => info.mergeable.clone(),
@@ -99,7 +102,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
                 continue;
             }
             let private = std::mem::take(&mut file.rules[i].private);
-            merge_rules(
+            errs.extend(unmergeable(merge_rules(
                 empty,
                 &mut file.rules[i],
                 &merge_attrs(&info),
@@ -108,7 +111,7 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
                 args.opts,
                 args.globs,
                 log,
-            );
+            )));
             file.rules[i].private = private;
             let wrapped = empty
                 .private
@@ -180,12 +183,24 @@ pub fn merge_file(file: &mut File, args: MergeArgs<'_>, log: &mut Vec<Note>) {
                     Phase::PostResolve => info.select_merge,
                 };
                 let dst = file.rule_mut(id).expect("a matched rule is in the file");
-                merge_rules(
+                errs.extend(unmergeable(merge_rules(
                     src, dst, &attrs, selects, &filename, args.opts, args.globs, log,
-                );
+                )));
             }
         }
     }
+    errs
+}
+
+/// The error of a rule whose attributes could not all be merged: their
+/// errors on lines of one message, as Gazelle joins a rule's, with a code
+/// for each.
+fn unmergeable(errs: Vec<String>) -> Option<Coded> {
+    (!errs.is_empty()).then(|| Coded {
+        codes: vec![failure::UNMERGEABLE_EXPRESSION.to_owned(); errs.len()],
+        text: errs.join("\n"),
+        subject: None,
+    })
 }
 
 /// Renames local labels in the substitutable attributes of `r` whose rules
