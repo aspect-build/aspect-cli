@@ -1,0 +1,48 @@
+# An `app_unit` of each directory's `.src` files whose attributes come from inherited
+# properties of each type: a string (`app_mode`), a bool (`app_strict`), a number
+# (`app_jobs`) and a list of one value per directive line (`app_extra`, a directory's
+# own lines replacing those it inherits). `config` names the `config` target of the
+# nearest directory at or above with an `app.json`, which `prepare` records in
+# `ctx.data`.
+
+aspect.gazelle_rule_kind("app_unit", {
+    "From": "//tools:app.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "mode", "strict", "jobs", "extra", "config"],
+})
+
+ROOT = "app_root"
+
+def prepare(ctx):
+    if ctx.has_file("app.json"):
+        ctx.data[ROOT] = ctx.rel
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".src")])
+
+def declare(ctx):
+    if not ctx.sources:
+        return
+    root = ctx.data.get(ROOT)
+    ctx.targets.add(
+        name = "unit",
+        kind = "app_unit",
+        attrs = {
+            "srcs": [s.path for s in ctx.sources],
+            "mode": ctx.properties["app_mode"],
+            "strict": ctx.properties["app_strict"],
+            "jobs": ctx.properties["app_jobs"],
+            "extra": ctx.properties["app_extra"],
+            "config": "//{}:config".format(root) if root != None else None,
+        },
+    )
+
+aspect.orion_extension(
+    id = "app_settings",
+    properties = {
+        "app_mode": aspect.Property(type = "string", default = "dev"),
+        "app_strict": aspect.Property(type = "bool", default = False),
+        "app_jobs": aspect.Property(type = "number", default = 4),
+        "app_extra": aspect.Property(type = "[]string", default = []),
+    },
+    prepare = prepare,
+    declare = declare,
+)

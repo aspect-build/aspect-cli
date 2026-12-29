@@ -1,0 +1,11 @@
+load("//tools:files.bzl", "bundle_check", "files_index")
+
+files_index(
+    name = "index",
+    srcs = [
+        "BUILD.bazel",
+        "main.cfg",
+    ],
+)
+
+bundle_check(name = "check")

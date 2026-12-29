@@ -1,0 +1,6 @@
+load("//tools:items.bzl", "mid_rule")
+
+mid_rule(
+    name = "m",
+    srcs = ["gone.item"],
+)

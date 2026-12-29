@@ -1,0 +1,6 @@
+load("//tools:spec.bzl", "spec_remote_test")
+
+spec_remote_test(
+    name = "tests",
+    srcs = ["old.spec"],
+)

@@ -1,0 +1,52 @@
+# In each package with `.cfg` files, its own or those of subdirectories without a
+# BUILD file (the root sets `generation_mode update_only`):
+#
+# - a `files_index` of the BUILD file and every `.cfg` file;
+# - a `bundle_check`, a kind registered only for its load, with no attribute;
+# - where the package has a `copy.marker`, a `copy_to_bin` of the `.cfg` files that are
+#   not tests, a kind the host knew without registration.
+#
+# `files_index` and `bundle_check` are removed together where the package has no
+# `.cfg` file, the `copy_to_bin` where it has no marker, and the `legacy_copy` it
+# replaces always.
+
+aspect.gazelle_rule_kind("files_index", {
+    "From": "//tools:files.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+aspect.gazelle_rule_kind("bundle_check", {"From": "//tools:files.bzl"})
+
+aspect.gazelle_rule_kind("legacy_copy", {
+    "From": "//tools:files.bzl",
+    "MergeableAttrs": ["srcs"],
+})
+
+def prepare(_):
+    return aspect.PrepareResult(
+        sources = {
+            "cfg": aspect.SourceGlobs("**/*.cfg"),
+            "marker": aspect.SourceFiles("copy.marker"),
+        },
+    )
+
+def declare(ctx):
+    ctx.targets.remove("legacy_files")
+    cfg = sorted([s.path for s in ctx.sources.cfg])
+    if not cfg:
+        ctx.targets.remove("index")
+        ctx.targets.remove("check")
+        return
+    ctx.targets.add(name = "index", kind = "files_index", attrs = {"srcs": ["BUILD.bazel"] + cfg})
+    ctx.targets.add(name = "check", kind = "bundle_check", attrs = {})
+    if ctx.sources.marker:
+        ctx.targets.add(
+            name = "files",
+            kind = "copy_to_bin",
+            attrs = {"srcs": [p for p in cfg if not p.endswith("_test.cfg")]},
+        )
+    else:
+        ctx.targets.remove("files")
+
+aspect.orion_extension(id = "package_files", prepare = prepare, declare = declare)

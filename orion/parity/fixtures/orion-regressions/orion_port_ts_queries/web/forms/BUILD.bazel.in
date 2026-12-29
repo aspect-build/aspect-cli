@@ -1,0 +1,6 @@
+load("//tools:widgets.bzl", "widget_specs")
+
+widget_specs(
+    name = "specs",
+    srcs = ["input.spec.ts"],
+)

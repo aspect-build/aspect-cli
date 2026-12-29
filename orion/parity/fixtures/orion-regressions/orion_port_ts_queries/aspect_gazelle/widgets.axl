@@ -1,0 +1,88 @@
+# In each directory with TypeScript or JavaScript sources:
+#
+# - a `widget_lib` of the sources other than specs, with `elements` parsed from a
+#   `defineElements([...])` call and `registered` the first tag of each `register(...)`
+#   call;
+# - a `widget_specs` of the `.spec.ts` sources, removed where there are none;
+# - a `class_manifest` whose `outs` name a `.json` file per exported class or const.
+#
+# The AST queries take no grammar: aspect-gazelle parsed `.ts` and `.js` files alike
+# with the TypeScript grammar.
+
+aspect.gazelle_rule_kind("widget_lib", {
+    "From": "//tools:widgets.bzl",
+    "MergeableAttrs": ["srcs", "elements", "registered"],
+})
+
+aspect.gazelle_rule_kind("widget_specs", {
+    "From": "//tools:widgets.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs"],
+})
+
+aspect.gazelle_rule_kind("class_manifest", {
+    "From": "//tools:widgets.bzl",
+    "MergeableAttrs": ["outs"],
+})
+
+EXPORTS = """
+(export_statement declaration: (class_declaration name: (type_identifier) @name))
+(export_statement declaration: (lexical_declaration (variable_declarator name: (identifier) @name)))
+"""
+
+REGISTER = """
+(call_expression
+    function: (identifier) @fn
+    arguments: (arguments (string)+ @tags)
+    (#eq? @fn "register"))
+"""
+
+def prepare(_):
+    return aspect.PrepareResult(
+        sources = [aspect.SourceExtensions(".ts", ".js")],
+        queries = {
+            "exports": aspect.AstQuery(query = EXPORTS),
+            "register": aspect.AstQuery(query = REGISTER),
+            "elements": aspect.RegexQuery(
+                filter = "*.ts",
+                expression = "defineElements\\(\\[(?P<names>[^\\]]*)\\]\\)",
+            ),
+        },
+    )
+
+def parse_names(text):
+    return [n.strip().strip("\"'") for n in text.split(",") if n.strip()]
+
+def declare(ctx):
+    if not ctx.sources:
+        return
+    lib = []
+    specs = []
+    elements = []
+    registered = []
+    outs = []
+    for src in sorted(ctx.sources, key = lambda s: s.path):
+        if src.path.endswith(".spec.ts"):
+            specs.append(src.path)
+            continue
+        lib.append(src.path)
+        if src.path.endswith(".ts"):
+            for m in src.query_results["elements"]:
+                elements.extend(parse_names(m.captures["names"]))
+        for m in src.query_results["register"]:
+            registered.append(m.captures["tags"].strip("\"'"))
+        for m in src.query_results["exports"]:
+            outs.append(m.captures["name"] + ".json")
+
+    ctx.targets.add(
+        name = "lib",
+        kind = "widget_lib",
+        attrs = {"srcs": lib, "elements": elements, "registered": registered},
+    )
+    if specs:
+        ctx.targets.add(name = "specs", kind = "widget_specs", attrs = {"srcs": specs})
+    else:
+        ctx.targets.remove("specs")
+    ctx.targets.add(name = "classes", kind = "class_manifest", attrs = {"outs": outs})
+
+aspect.orion_extension(id = "widgets", prepare = prepare, declare = declare)

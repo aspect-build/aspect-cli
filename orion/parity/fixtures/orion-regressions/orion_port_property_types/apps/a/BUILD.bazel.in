@@ -1,0 +1,3 @@
+# gazelle:app_jobs 8
+# gazelle:app_extra //lib:x
+# gazelle:app_extra //lib:y

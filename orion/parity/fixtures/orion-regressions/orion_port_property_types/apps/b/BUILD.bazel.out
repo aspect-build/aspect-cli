@@ -1,0 +1,12 @@
+load("//tools:app.bzl", "app_unit")
+
+# gazelle:app_mode dev
+# gazelle:app_strict false
+
+app_unit(
+    name = "unit",
+    srcs = ["z.src"],
+    jobs = 4,
+    mode = "dev",
+    strict = False,
+)

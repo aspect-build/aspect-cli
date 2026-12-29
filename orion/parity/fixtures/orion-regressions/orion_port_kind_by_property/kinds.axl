@@ -1,0 +1,28 @@
+"""A test of each directory's `.spec` files named `tests`, a `spec_remote_test` where the `spec_env` directive is `remote` and a `spec_test` elsewhere.
+
+An existing rule named `tests` of the other kind stays as it is: the merge does not
+change a rule's kind unless the language asks with `change_kind`, as Gazelle's did
+not. `data` is changed after the rule is added, which the rule does not see.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.spec:
+        return
+    kind = "spec_remote_test" if ctx.config.spec_env == "remote" else "spec_test"
+    data = ["//tools:spec_runner"]
+    ctx.targets.add(kind, "tests", attrs = {"srcs": [s.path for s in ctx.sources.spec], "data": data})
+    data.append("//tools:late")
+
+spec_kinds = generate.language(
+    name = "spec_kinds",
+    api = 0,
+    kinds = [
+        generate.kind(name = "spec_test", loaded_from = "//tools:spec.bzl", non_empty = ["srcs"], mergeable = ["srcs", "data"]),
+        generate.kind(name = "spec_remote_test", loaded_from = "//tools:spec.bzl", non_empty = ["srcs"], mergeable = ["srcs", "data"]),
+    ],
+    directives = {"spec_env": generate.directive.string(default = "local", gazelle_prefix = True)},
+    sources = {"spec": generate.match.extensions(".spec")},
+    generate_rules = _generate_rules,
+)

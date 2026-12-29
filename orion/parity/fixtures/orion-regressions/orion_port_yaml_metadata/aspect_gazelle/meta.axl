@@ -1,0 +1,46 @@
+# A `svc_test` of each package's `.test.js` files, removed where it has none. When the
+# package's `meta.yaml` sets all three of the project, the team and the first alerts
+# group's name, they become the `meta_*` attributes; a partial metadata adds none.
+
+aspect.gazelle_rule_kind("svc_test", {
+    "From": "//tools:svc.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "meta_project", "meta_team", "meta_group"],
+})
+
+META = "meta.yaml"
+
+def prepare(_):
+    return aspect.PrepareResult(
+        sources = {
+            "tests": aspect.SourceExtensions(".test.js"),
+            "meta": aspect.SourceFiles(META),
+        },
+        queries = {
+            "project": aspect.YamlQuery(filter = META, query = '.["service-info"].project'),
+            "team": aspect.YamlQuery(filter = META, query = '.["service-info"].team'),
+            "group": aspect.YamlQuery(filter = META, query = '.["service-info"].alerts.groups[0].name'),
+        },
+    )
+
+def first(results):
+    return results[0] if results else None
+
+def declare(ctx):
+    if not ctx.sources.tests:
+        ctx.targets.remove("test")
+        return
+
+    attrs = {"srcs": [s.path for s in ctx.sources.tests]}
+    for meta in ctx.sources.meta:
+        project = first(meta.query_results["project"])
+        team = first(meta.query_results["team"])
+        group = first(meta.query_results["group"])
+        if project and team and group:
+            attrs["meta_project"] = project
+            attrs["meta_team"] = team
+            attrs["meta_group"] = group
+
+    ctx.targets.add(name = "test", kind = "svc_test", attrs = attrs)
+
+aspect.orion_extension(id = "svc_meta", prepare = prepare, declare = declare)

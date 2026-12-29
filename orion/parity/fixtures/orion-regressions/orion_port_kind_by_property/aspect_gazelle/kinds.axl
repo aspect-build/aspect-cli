@@ -1,0 +1,38 @@
+# A test of each directory's `.spec` files named `tests`, a `spec_remote_test` where the
+# `spec_env` property is `remote` and a `spec_test` elsewhere. An existing rule named
+# `tests` of the other kind stays as it is. `data` is changed after the rule is added,
+# which the rule does not see.
+
+aspect.gazelle_rule_kind("spec_test", {
+    "From": "//tools:spec.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "data"],
+})
+
+aspect.gazelle_rule_kind("spec_remote_test", {
+    "From": "//tools:spec.bzl",
+    "NonEmptyAttrs": ["srcs"],
+    "MergeableAttrs": ["srcs", "data"],
+})
+
+def prepare(_):
+    return aspect.PrepareResult(sources = [aspect.SourceExtensions(".spec")])
+
+def declare(ctx):
+    if not ctx.sources:
+        return
+    kind = "spec_remote_test" if ctx.properties["spec_env"] == "remote" else "spec_test"
+    data = ["//tools:spec_runner"]
+    ctx.targets.add(
+        name = "tests",
+        kind = kind,
+        attrs = {"srcs": [s.path for s in ctx.sources], "data": data},
+    )
+    data.append("//tools:late")
+
+aspect.orion_extension(
+    id = "spec_kinds",
+    properties = {"spec_env": aspect.Property(type = "string", default = "local")},
+    prepare = prepare,
+    declare = declare,
+)

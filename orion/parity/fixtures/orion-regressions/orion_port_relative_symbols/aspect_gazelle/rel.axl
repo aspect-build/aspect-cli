@@ -1,0 +1,30 @@
+# An `x_lib` per `.x` file providing the file's name without its extension, with
+# `deps` on what its `import "<name>"` lines name. The names are relative to no
+# package, so a name two packages provide is ambiguous and fails the run.
+
+aspect.gazelle_rule_kind("x_lib", {
+    "From": "//tools:x.bzl",
+    "MergeableAttrs": ["srcs"],
+    "ResolveAttrs": ["deps"],
+})
+
+def prepare(_):
+    return aspect.PrepareResult(
+        sources = [aspect.SourceExtensions(".x")],
+        queries = {"imports": aspect.RegexQuery(expression = 'import "(?P<name>[^"]+)"')},
+    )
+
+def declare(ctx):
+    for src in ctx.sources:
+        name = src.path.removesuffix(".x")
+        ctx.targets.add(
+            name = name + "_lib",
+            kind = "x_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [aspect.Import(id = m.captures["name"], provider = "x_rel", src = src.path) for m in src.query_results["imports"]],
+            },
+            symbols = [aspect.Symbol(id = name, provider = "x_rel")],
+        )
+
+aspect.orion_extension(id = "x_rel", prepare = prepare, declare = declare)

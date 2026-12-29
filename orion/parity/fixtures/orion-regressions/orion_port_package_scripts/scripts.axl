@@ -1,0 +1,79 @@
+"""Rules from each package's package.json: a `lint_test` named after the directory for a `lint` script, an `entry_point` for a `main`, and a `report_bundle` in the package named `@demo/report`.
+
+The `lint_test` takes `config` from the script's `--config=<file>`, `--config <file>`
+or `-c <file>` and `fix` from a `--fix` flag; a script that starts with `echo` counts
+as none. The `lint_test` and `entry_point` are removed where their condition does not
+hold, a package without a package.json included; the `report_bundle` never is.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+MANIFEST = "package.json"
+REPORT_PACKAGE = "@demo/report"
+
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name)` did: only when the file has one."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)
+
+def _flag_value(words, long, short):
+    """The value of a `--long=v`, `--long v` or `-s v` flag among a script's words, or None."""
+    for i, word in enumerate(words):
+        if word.startswith(long + "="):
+            return word[len(long) + 1:]
+        if word in (long, short) and i + 1 < len(words):
+            return words[i + 1]
+    return None
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    lint_name = ctx.dir_name + "_check"
+    manifest = ctx.sources.manifest[0] if ctx.sources.manifest else None
+    doc = manifest.extracted.manifest.value if manifest and manifest.extracted.manifest else None
+    if doc == None:
+        _remove(ctx, "lint_test", lint_name)
+        _remove(ctx, "entry_point", "entry")
+        return
+
+    lint = (doc.get("scripts") or {}).get("lint")
+    if lint and not lint.startswith("echo"):
+        words = lint.split()
+        ctx.targets.add(
+            "lint_test",
+            lint_name,
+            attrs = {
+                "srcs": [manifest.path],
+                "config": _flag_value(words, "--config", "-c"),
+                "fix": "--fix" in words,
+                "data": ["//tools:lint_rules", ":" + manifest.path],
+            },
+        )
+    else:
+        _remove(ctx, "lint_test", lint_name)
+
+    if doc.get("main"):
+        ctx.targets.add("entry_point", "entry", attrs = {"main": doc["main"]})
+    else:
+        _remove(ctx, "entry_point", "entry")
+
+    if doc.get("name") == REPORT_PACKAGE:
+        ctx.targets.add(
+            "report_bundle",
+            "report",
+            attrs = {
+                "env": {"PACKAGE": doc["name"], "MODE": "full"},
+                "extra_env": {},
+            },
+        )
+
+package_scripts = generate.language(
+    name = "package_scripts",
+    api = 0,
+    kinds = [
+        generate.kind(name = "lint_test", loaded_from = "//tools:lint.bzl", non_empty = [], mergeable = ["srcs", "config", "fix", "data"]),
+        generate.kind(name = "entry_point", loaded_from = "//tools:entry.bzl", non_empty = [], mergeable = ["main"]),
+        generate.kind(name = "report_bundle", loaded_from = "//tools:report.bzl", non_empty = [], mergeable = ["env", "extra_env"]),
+    ],
+    sources = {"manifest": generate.match.files(MANIFEST)},
+    extract = {"manifest": generate.extract.jsonc(filter = MANIFEST)},
+    generate_rules = _generate_rules,
+)

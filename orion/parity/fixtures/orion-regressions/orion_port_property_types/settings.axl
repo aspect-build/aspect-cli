@@ -1,0 +1,61 @@
+"""An `app_unit` of each directory's `.src` files whose attributes come from inherited directives of each old property type, and whose `config` names the `config` target of the nearest directory at or above with an `app.json`.
+
+- `app_mode`, a string, and `app_strict`, a bool, map to directives of those types.
+- `app_jobs` was a number: a string directive converted with `int()`.
+- `app_extra` was a list of one value per directive line, a directory's own lines
+  replacing those it inherits: `configure` keeps the directory's own lines in
+  `ctx.data`.
+- The nearest `app.json` directory is kept in `ctx.data` by `configure`.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/paths.axl", "paths")
+
+ROOT = "app_root"
+EXTRA = "app_extra"
+
+def _configure(ctx: generate.ConfigureContext) -> None:
+    if ctx.has_file(paths.join(ctx.rel, "app.json")):
+        ctx.data[ROOT] = ctx.rel
+    lines = [d.value for d in ctx.directives if d.key == EXTRA]
+    if lines:
+        ctx.data[EXTRA] = lines
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.src:
+        return
+    root = ctx.data.get(ROOT)
+    ctx.targets.add(
+        "app_unit",
+        "unit",
+        attrs = {
+            "srcs": [s.path for s in ctx.sources.src],
+            "mode": ctx.config.app_mode,
+            "strict": ctx.config.app_strict,
+            "jobs": int(ctx.config.app_jobs),
+            "extra": ctx.data.get(EXTRA) or None,
+            "config": "//{}:config".format(root) if root != None else None,
+        },
+    )
+
+app_settings = generate.language(
+    name = "app_settings",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "app_unit",
+            loaded_from = "//tools:app.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs", "mode", "strict", "jobs", "extra", "config"],
+        ),
+    ],
+    directives = {
+        "app_mode": generate.directive.string(default = "dev", gazelle_prefix = True),
+        "app_strict": generate.directive.bool(default = False, gazelle_prefix = True),
+        "app_jobs": generate.directive.string(default = "4", gazelle_prefix = True),
+        EXTRA: generate.directive.string(gazelle_prefix = True),
+    },
+    sources = {"src": generate.match.extensions(".src")},
+    configure = _configure,
+    generate_rules = _generate_rules,
+)

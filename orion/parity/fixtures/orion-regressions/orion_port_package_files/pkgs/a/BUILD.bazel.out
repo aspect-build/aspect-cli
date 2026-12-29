@@ -1,0 +1,24 @@
+load("@bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+load("//tools:files.bzl", "bundle_check", "files_index")
+
+files_index(
+    name = "index",
+    srcs = [
+        "BUILD.bazel",
+        "conf/deep/y.cfg",
+        "conf/x.cfg",
+        "main.cfg",
+        "main_test.cfg",
+    ],
+)
+
+bundle_check(name = "check")
+
+copy_to_bin(
+    name = "files",
+    srcs = [
+        "conf/deep/y.cfg",
+        "conf/x.cfg",
+        "main.cfg",
+    ],
+)

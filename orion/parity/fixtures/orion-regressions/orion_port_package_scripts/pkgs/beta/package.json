@@ -1,0 +1,6 @@
+{
+  "name": "@demo/beta",
+  "scripts": {
+    "lint": "echo no lint yet"
+  }
+}

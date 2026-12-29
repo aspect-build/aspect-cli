@@ -1,0 +1,65 @@
+"""A `svc_test` of each package's `.test.js` files, removed where it has none, with `meta_*` attributes from the package's `meta.yaml` when it sets all three of the project, the team and the first alerts group's name.
+
+The old yq paths become walks over `generate.extract.yaml_document`, a step that
+finds no dict key or list index giving None as yq gave null.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+
+META = "meta.yaml"
+
+def _at(value, *path):
+    """The value at `path`, dict keys and list indexes, of a YAML document, or None where the path leads nowhere."""
+    for step in path:
+        if type(step) == "int":
+            if type(value) != "list" or step >= len(value):
+                return None
+            value = value[step]
+        else:
+            if type(value) != "dict":
+                return None
+            value = value.get(step)
+    return value
+
+def _remove(ctx: generate.GenerateRulesContext, kind: str, name: str) -> None:
+    """Empties the BUILD file's rule `name`, as the old `ctx.targets.remove(name)` did: only when the file has one."""
+    if ctx.build_file and [r for r in ctx.build_file.rules if r.name == name]:
+        ctx.targets.empty(kind, name)
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    if not ctx.sources.tests:
+        _remove(ctx, "svc_test", "test")
+        return
+
+    attrs = {"srcs": [s.path for s in ctx.sources.tests]}
+    for meta in ctx.sources.meta:
+        doc = meta.extracted.meta.value if meta.extracted.meta else None
+        info = _at(doc, "service-info")
+        project = _at(info, "project")
+        team = _at(info, "team")
+        group = _at(info, "alerts", "groups", 0, "name")
+        if project and team and group:
+            attrs["meta_project"] = project
+            attrs["meta_team"] = team
+            attrs["meta_group"] = group
+
+    ctx.targets.add("svc_test", "test", attrs = attrs)
+
+svc_meta = generate.language(
+    name = "svc_meta",
+    api = 0,
+    kinds = [
+        generate.kind(
+            name = "svc_test",
+            loaded_from = "//tools:svc.bzl",
+            non_empty = ["srcs"],
+            mergeable = ["srcs", "meta_project", "meta_team", "meta_group"],
+        ),
+    ],
+    sources = {
+        "tests": generate.match.extensions(".test.js"),
+        "meta": generate.match.files(META),
+    },
+    extract = {"meta": generate.extract.yaml_document(filter = META)},
+    generate_rules = _generate_rules,
+)

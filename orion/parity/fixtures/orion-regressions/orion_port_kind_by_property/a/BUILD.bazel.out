@@ -1,0 +1,9 @@
+# gazelle:spec_env remote
+
+load("//tools:spec.bzl", "spec_test")
+
+spec_test(
+    name = "tests",
+    size = "small",
+    srcs = ["old.spec"],
+)

@@ -1,0 +1,34 @@
+"""An `x_lib` per `.x` file providing the file's name without its extension, with `deps` on what its `import "<name>"` lines name.
+
+The names are relative to no package, so a name two packages provide is ambiguous,
+which `ambiguous = "critical"` makes fail the run, as aspect-gazelle failed it.
+"""
+
+load("@aspect//generate/api.axl", "generate")
+load("@aspect//generate/resolve.axl", "resolution")
+
+def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
+    for src in ctx.sources.x:
+        name = src.path.removesuffix(".x")
+        ctx.targets.add(
+            "x_lib",
+            name + "_lib",
+            attrs = {
+                "srcs": [src.path],
+                "deps": [generate.Import("x_rel", m.named["name"], src = src.path) for m in src.extracted.imports or []],
+            },
+            provides = [generate.Symbol("x_rel", name)],
+        )
+
+def _resolve(ctx: generate.RuleContext, rule: generate.Rule) -> None:
+    resolution.resolve_rule(ctx, rule, unresolved = "critical", ambiguous = "critical", main_repo = True)
+
+x_rel = generate.language(
+    name = "x_rel",
+    api = 0,
+    kinds = [generate.kind(name = "x_lib", loaded_from = "//tools:x.bzl", mergeable = ["srcs"], resolve = ["deps"])],
+    sources = {"x": generate.match.extensions(".x")},
+    extract = {"imports": generate.extract.regex('import "(?P<name>[^"]+)"')},
+    generate_rules = _generate_rules,
+    resolve = _resolve,
+)
