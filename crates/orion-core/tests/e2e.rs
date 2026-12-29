@@ -2850,7 +2850,8 @@ fn a_kind_several_languages_declare_merges_by_their_union_and_the_last_indexes_i
 
 /// An existing rule of a kind several extension languages declare is
 /// indexed by the last of them that runs in its directory: switching the
-/// last declarer off there leaves the rule to the one before it, as
+/// last declarer off there, or leaving it out of a `lang` directive, leaves
+/// the rule to the one before it, as
 /// aspect-gazelle's orion host indexed a rule through any extension enabled
 /// there. A kind a language declared with `gazelle_resolution` owns is
 /// indexed by that language alone, as Gazelle's resolver maps a kind to one
@@ -2861,6 +2862,7 @@ fn a_shared_kind_is_indexed_by_its_last_declarer_running_in_the_directory() {
     for (gazelle_resolution, switch, deps_a, deps_b) in [
         (false, "", hand, hand),
         (false, "# aspect:b disabled\n\n", hand, hand),
+        (false, "# aspect:lang a\n\n", hand, hand),
         (
             false,
             "# aspect:a disabled\n# aspect:b disabled\n\n",
