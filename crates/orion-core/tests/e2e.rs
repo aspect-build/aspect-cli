@@ -3736,6 +3736,56 @@ lang = generate.language(
     );
 }
 
+/// `map_kind` renames a rule's first argument when it names a kind a
+/// language declares, as in `maybe(lint_test, ...)`, and records the
+/// mapping, but leaves one naming a kind none declares, a generic
+/// `filegroup` included: Gazelle's update looks the argument up in a kind
+/// table of the languages' kinds only. So the `filegroup` argument is not
+/// the last kind mapped to `my_lint_test`, and `ctx.targets.remove` of a
+/// `my_lint_test` rule merges with `lint_test`'s info and deletes it.
+#[test]
+fn map_kind_renames_a_first_argument_of_a_declared_kind_only() {
+    let (_dir, specs) = inline_language(
+        r#"
+load("@aspect//generate/api.axl", "generate")
+
+def _generate_rules(ctx):
+    ctx.targets.remove("stale")
+
+lang = generate.language(
+    name = "lang",
+    api = 0,
+    kinds = [generate.kind(name = "lint_test", loaded_from = "@lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"])],
+    generate_rules = _generate_rules,
+)
+"#,
+    );
+    let head = "load(\"//tools:lint.bzl\", \"my_lint_test\")\n\n\
+                # gazelle:map_kind lint_test my_lint_test //tools:lint.bzl\n\
+                # gazelle:map_kind filegroup my_lint_test //tools:lint.bzl\n\n";
+    let stale = "my_lint_test(\n    name = \"stale\",\n    srcs = [\"a.txt\"],\n)\n\n";
+    let rest = "maybe(\n    lint_test,\n    name = \"other\",\n    srcs = [\"b.txt\"],\n)\n\n\
+                maybe(\n    filegroup,\n    name = \"assets\",\n    srcs = [\"c.txt\"],\n)\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write_tree(
+        &root,
+        &[
+            ("WORKSPACE", ""),
+            ("lib/BUILD.bazel", &format!("{head}{stale}{rest}")),
+        ],
+    );
+    let out = run(&specs, &options(&root));
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    assert_eq!(
+        read_in(&root, "lib/BUILD.bazel"),
+        format!(
+            "{head}{}",
+            rest.replace("    lint_test,", "    my_lint_test,")
+        )
+    );
+}
+
 /// `ctx.targets.remove` of a rule of a kind declared without `non_empty`
 /// clears the kind's `mergeable` attributes and keeps the rule, which no
 /// attribute makes non-empty: the core falls back to the generic kinds only.

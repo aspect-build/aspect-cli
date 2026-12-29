@@ -4234,7 +4234,9 @@ struct KindMapping {
 /// before its merge, and records each kind a replacement maps to with the
 /// kind info of the kind mapped. A generated or existing rule takes the
 /// whole chain, by its `map_kind_key` when a directive maps it, and so does
-/// a known kind in a rule's first argument (`maybe(kind, ...)`).
+/// a kind a language declares in a rule's first argument (`maybe(kind,
+/// ...)`), but not a generic `filegroup` or `alias` none declares, which
+/// Gazelle's kind table lacks.
 ///
 /// An empty rule takes one step, as in Gazelle, unless it asks for the
 /// kind-change step or a directive maps its key: it then follows the whole
@@ -4301,7 +4303,7 @@ fn apply_map_kind(
             .and_then(|a| a.as_ident())
             .map(str::to_owned);
         if let Some(ident) = first
-            && langs.kinds.contains_key(&ident)
+            && langs.builtins.contains_key(&ident)
             && let Some(name) = record(&mut out, None, &ident)
         {
             r.update_arg(0, starlark_cst::Expr::ident(name));

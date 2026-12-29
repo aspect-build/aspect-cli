@@ -1,0 +1,20 @@
+load("//tools:lint.bzl", "my_lint_test")
+
+# gazelle:map_kind lint_test my_lint_test //tools:lint.bzl
+# gazelle:map_kind filegroup my_lint_test //tools:lint.bzl
+
+my_lint_test(
+    name = "stale",
+    srcs = ["a.txt"],
+)
+
+lint_test(
+    name = "other",
+    srcs = ["b.txt"],
+)
+
+maybe(
+    filegroup,
+    name = "assets",
+    srcs = ["c.txt"],
+)

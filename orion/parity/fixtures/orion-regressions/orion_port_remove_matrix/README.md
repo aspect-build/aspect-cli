@@ -13,7 +13,9 @@ Both tools remove by aspect-gazelle's merge, Gazelle's on a kind table that hold
 only declared kinds:
 
 1. The mark is of `kind`, or of the rule's kind as the file spells it, and takes one
-   `map_kind` step.
+   `map_kind` step. A rule takes its whole chain, and so does a first argument that
+   names a declared kind (`maybe(lint_test, ...)`); one naming a kind no language
+   declares, a `filegroup` included, is not mapped.
 2. It matches the file's rule of the name when that rule's kind, its whole
    `map_kind` chain applied, is the mark's; otherwise the rule stays.
 3. Its kind info is that of the kind the directory last mapped to the mark's kind,
@@ -54,6 +56,8 @@ only declared kinds:
 | `custom_to_filegroup` | `my_rule`, `srcs` | `my_rule` to `filegroup` | `my_rule` to `filegroup`, none | kept as `filegroup` |
 | `custom_to_filegroup_bare` | `my_rule`, `data` | the same | `my_rule` to `filegroup`, none | deleted |
 | `custom_to_alias_bare` | `my_rule`, `tags` | `my_rule` to `alias` | `my_rule` to `alias`, none | deleted |
+| `maybe_declared` | `my_lint_test`, `srcs`, beside a `maybe(lint_test, ...)` | `lint_test` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the argument mapped | deleted, the argument mapped |
+| `maybe_generic_last` | `my_lint_test`, `srcs`, beside a `lint_test`, then a `maybe(filegroup, ...)` | `lint_test` and `filegroup` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the `filegroup` argument is not mapped | deleted, the argument left |
 
 The reference indexes a removed rule nowhere, in a package it updates or one it
 only indexes, unless the extension adds a rule of its name, so this case runs an
