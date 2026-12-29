@@ -112,8 +112,11 @@ fn liquid_render(template: &str, data: &JsonValue) -> anyhow::Result<String> {
             JsonValue::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     LiquidValue::scalar(i)
+                } else if let Some(f) = n.as_f64() {
+                    LiquidValue::scalar(f)
                 } else {
-                    LiquidValue::scalar(n.as_f64().unwrap())
+                    // An int too large for a float: its digits, as jinja2 gets them.
+                    LiquidValue::scalar(n.to_string())
                 }
             }
             JsonValue::String(s) => LiquidValue::scalar(s.to_string()),
@@ -362,5 +365,45 @@ mod tests {
     #[test]
     fn liquid_render_malformed_template_errors() {
         assert!(liquid_render("Hello, {% if %}", &JsonValue::Object(Map::new())).is_err());
+    }
+
+    /// What `expr` evaluates to with a `Template` as `template`, as its repr.
+    fn eval_with_template(expr: &str) -> String {
+        use starlark::environment::{Globals, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+        let ast = AstModule::parse("t.axl", expr.to_owned(), &Dialect::Extended).unwrap();
+        let globals = Globals::standard();
+        Module::with_temp_heap(|module| {
+            module.set("template", module.heap().alloc(Template::new()));
+            let mut eval = Evaluator::new(&module);
+            eval.eval_module(ast, &globals)
+                .map(|v| v.to_repr())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap()
+    }
+
+    /// An int too large for a float renders as its digits in every engine.
+    #[test]
+    fn an_int_too_large_for_a_float_renders_as_its_digits() {
+        let digits = format!("1{}", "0".repeat(400));
+        let data = r#"data = {"x": int("1" + "0" * 400)}"#;
+        for (call, template) in [
+            ("liquid", "{{ x }}"),
+            ("jinja2", "{{ x }}"),
+            ("handlebars", "{{x}}"),
+        ] {
+            assert_eq!(
+                eval_with_template(&format!("template.{call}({template:?}, {data})")),
+                format!("{digits:?}"),
+                "{call}"
+            );
+            assert_eq!(
+                eval_with_template(&format!("template.try_{call}({template:?}, {data})")),
+                format!("(True, {digits:?})"),
+                "try_{call}"
+            );
+        }
     }
 }

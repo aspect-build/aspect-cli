@@ -205,7 +205,8 @@ fn settings_methods(registry: &mut MethodsBuilder) {
     /// `config_axl`, `default`) and `value`, with `path`, `name`, `absent`,
     /// `defers` (a valid value that leaves it to the next, as
     /// `theme.color_depth`'s `auto` does) and `ignored` (why the reader
-    /// skips it) where they apply. What is wrong with a `config.json` is
+    /// skips it; a `value` of None for one holding a number too large for a
+    /// float, as `1e400`) where they apply. What is wrong with a `config.json` is
     /// warned about once a run. A list key's sources are the `config.json`
     /// files' alone. The repository's file is the one its readers read
     /// (`crate::config_json::repo_path`). Fails on an unknown key.

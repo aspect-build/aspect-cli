@@ -317,6 +317,65 @@ fn an_invalid_user_value_warns_and_is_ignored() {
     );
 }
 
+/// A value holding a number too large for a float (`1e400`), which AXL
+/// cannot hold, is an ignored source listed as `null`, at the top of a
+/// setting and nested in an object one, and every reader of it still runs.
+#[test]
+fn a_number_too_large_for_a_float_is_an_ignored_value() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(
+            r#"{"settings": {"console": {"tui": 1e400},
+                "theme": {"roles": {"error": 1, "info": -1E309}}}}"#,
+        ),
+    );
+    let doc = show_doc(dir.path(), &[], &[]);
+    for (key, number) in [("console.tui", "1e400"), ("theme.roles", "-1E309")] {
+        let found = entry(&doc, key);
+        let repo = found["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["source"] == "repo_config")
+            .unwrap_or_else(|| panic!("{key}: no repo_config source: {found}"));
+        assert_eq!(repo["value"], Value::Null, "{key}: {found}");
+        assert_eq!(
+            repo["ignored"],
+            format!("JSON number {number} is too large for a float"),
+            "{key}: {found}"
+        );
+    }
+    assert_eq!(entry(&doc, "console.tui")["value"], "off");
+    assert_eq!(entry(&doc, "theme.roles")["value"], json!({}));
+
+    let output = run(dir.path(), "cache", &["settings", "get", "console.tui"]);
+    let err = ok(&output, "settings get console.tui");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "off\n");
+    assert!(err.contains("from the default"), "{err}");
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.roles"]);
+    ok(&output, "settings get theme.roles");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    let err = ok(
+        &run(dir.path(), "cache", &["settings", "show"]),
+        "settings show",
+    );
+    assert!(
+        err.contains("ignored: JSON number 1e400 is too large for a float"),
+        "{err}"
+    );
+    let err = ok(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "console.tui", "off"],
+        ),
+        "settings set console.tui off",
+    );
+    assert!(err.contains("Set console.tui to \"off\""), "{err}");
+}
+
 /// `--tips:silence=a,b` is one id, which no tip has: a warning, once
 /// however often it is given, says to repeat the flag, and nothing is
 /// silenced. A `config.json` entry like it is dropped alone, the file's

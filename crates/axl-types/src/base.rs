@@ -34,7 +34,7 @@ pub fn dialect() -> Dialect {
 /// Starlark standard library with the value types (`record`, `enum`,
 /// `struct`, `namespace`, `set`, typing), the debugging and printing helpers,
 /// and AXL's `json`, which adds `try_decode` and `encode(indent = ...)` to the
-/// stdlib's.
+/// stdlib's and raises where the stdlib's `decode` crashes.
 pub fn globals() -> GlobalsBuilder {
     let mut globals = GlobalsBuilder::extended_by(&[
         LibraryExtension::Breakpoint,
@@ -97,9 +97,9 @@ fn register_json(globals: &mut GlobalsBuilder) {
 
         /// Decode a JSON string. Raises on parse failure, and on a
         /// number that is neither an integer nor in a float's range, such
-        /// as `1e400`. Mirrors the Starlark stdlib's `json.decode`. Use
-        /// `try_decode` instead at I/O boundaries where a malformed input
-        /// would otherwise crash the caller.
+        /// as `1e400`, which crashes the Starlark stdlib's `json.decode`.
+        /// Use `try_decode` instead at I/O boundaries where a malformed
+        /// input would otherwise crash the caller.
         fn decode<'v>(
             #[starlark(require = pos)] x: &str,
             heap: Heap<'v>,
@@ -137,27 +137,44 @@ fn register_json(globals: &mut GlobalsBuilder) {
 }
 
 /// Parses `x` as JSON for `json.decode` and `json.try_decode`, refusing a
-/// document with an [`unrepresentable_number`].
+/// document [`check_json_numbers`] refuses.
 fn parse(x: &str) -> anyhow::Result<serde_json::Value> {
     let value = serde_json::from_str(x)?;
-    if let Some(n) = unrepresentable_number(&value) {
-        anyhow::bail!("JSON number {n} is too large for a float");
-    }
+    check_json_numbers(&value).map_err(anyhow::Error::msg)?;
     Ok(value)
 }
 
-/// The first number in `value` that Starlark cannot hold, which its
-/// conversion from JSON would panic on.
+/// Whether a Starlark heap can hold every number in `value`; else why not,
+/// naming the first that it cannot. Allocating such a value panics, so a
+/// `serde_json::Value` read from outside the program is checked before it
+/// reaches a heap.
 ///
-/// Starlark (which turns on serde_json's `arbitrary_precision`) converts a
-/// JSON number to an int if it fits in 64 bits, else to a float if it is
-/// finite as an `f64`, else to a big int if its text is an integer. What is
-/// left is a number with a fraction or an exponent beyond the range of an
-/// `f64`, such as `1e400` or `-1e309`.
+/// Starlark converts a JSON number to an int if it fits in 64 bits, else to
+/// a float if it is finite as an `f64`, else to a big int if its text is an
+/// integer. What is left is a number with a fraction or an exponent beyond
+/// the range of an `f64`, such as `1e400` or `-1e309`.
+pub fn check_json_numbers(value: &serde_json::Value) -> Result<(), String> {
+    match unrepresentable_number(value) {
+        None => Ok(()),
+        Some(n) => {
+            let text = n.as_str();
+            let shown = match text.get(..SHOWN_NUMBER_LEN) {
+                Some(start) if start.len() < text.len() => format!("{start}..."),
+                _ => text.to_owned(),
+            };
+            Err(format!("JSON number {shown} is too large for a float"))
+        }
+    }
+}
+
+/// How many characters of a number's text [`check_json_numbers`] shows.
+const SHOWN_NUMBER_LEN: usize = 32;
+
+/// The first number in `value` that [`check_json_numbers`] refuses.
 fn unrepresentable_number(value: &serde_json::Value) -> Option<&serde_json::Number> {
     match value {
         serde_json::Value::Number(n) => {
-            (n.as_f64().is_none() && n.to_string().contains(['.', 'e', 'E'])).then_some(n)
+            (n.as_str().contains(['.', 'e', 'E']) && n.as_f64().is_none()).then_some(n)
         }
         serde_json::Value::Array(items) => items.iter().find_map(unrepresentable_number),
         serde_json::Value::Object(fields) => fields.values().find_map(unrepresentable_number),
@@ -222,6 +239,16 @@ mod tests {
                 "{doc}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn json_decode_shows_the_start_of_a_long_number() {
+        let digits = "1".repeat(100);
+        let err = try_eval(&format!("json.decode('{digits}e400')")).unwrap_err();
+        assert!(
+            err.contains(&format!("JSON number {}... is too large", &digits[..32])),
+            "{err}"
+        );
     }
 
     #[test]
