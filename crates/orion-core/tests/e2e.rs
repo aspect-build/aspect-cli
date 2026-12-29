@@ -3307,7 +3307,9 @@ u = generate.language(
 /// there is not indexed, nor are its existing rules, as aspect-gazelle's
 /// orion host indexed only the extensions enabled in a package. That holds
 /// when the run updates the directory, and when it only indexes it, by the
-/// `imports` callback or by generating (`index_with_generate_rules`).
+/// `imports` callback or by generating (`index_with_generate_rules`). A
+/// `lang` directive that leaves the language out does the same, as Gazelle
+/// indexed a rule only through a language its filter passes.
 #[test]
 fn a_language_switched_off_neither_provides_to_nor_is_found_through_the_index() {
     let deps = |found: &[&str]| -> String {
@@ -3337,6 +3339,7 @@ fn a_language_switched_off_neither_provides_to_nor_is_found_through_the_index() 
                 vec!["//on:lib", "//off:lib", "//off:old", "//elsewhere:t"],
             ),
             ("# aspect:p disabled\n\n", vec!["//on:lib"]),
+            ("# aspect:lang u\n\n", vec!["//on:lib"]),
         ] {
             let found: Vec<&str> = found
                 .into_iter()
