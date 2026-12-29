@@ -1,4 +1,9 @@
-"""The formatting profile of `.axl` files: the default profile's generic Starlark formatting, without file types or BUILD-file rewrites."""
+"""The formatting profile of `.axl` files: the default profile's generic Starlark formatting, without file types or BUILD-file rewrites.
+
+Its grammar is the default profile's, so `cast` and `isinstance` are keywords
+(`cast_isinstance`), as in buildifier: a file using either as a name does not
+parse under this profile, though AXL itself accepts it.
+"""
 
 load("@aspect//starlark_format/default.axl", "DEFAULT")
 load("@aspect//starlark_format/profile.axl", "derive")

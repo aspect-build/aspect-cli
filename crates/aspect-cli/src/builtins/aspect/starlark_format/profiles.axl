@@ -4,7 +4,7 @@
 `profiles.derive` (see profile.axl).
 
 New and experimental: these profiles are not documented yet, and their schema
-(`Profile`, `Tables`, `derive`) may change until `aspect generate` ships.
+(`Profile`, `Tables`, `derive`) may change without notice.
 """
 
 load("@aspect//starlark_format/axl.axl", _axl = "PROFILE")

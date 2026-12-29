@@ -5,12 +5,16 @@
 //! syntax such as typed parameters, `->` return types and annotated
 //! assignments is covered.
 //!
-//! The profile, not a fixed feature set, decides the grammar: it is the one
-//! `.axl` files are formatted with, so a file it accepts is valid AXL here even
-//! where an older buildtools grammar would reject it. Every `.axl` file under
-//! `crates/` is a real source (the CLI's and the runtime's builtins and
-//! `crates/aspect-cli/.aspect/`); a deliberately malformed `.axl` fixture added
-//! there would have to be left out of the walk.
+//! The profile, not a fixed feature set, decides the grammar: it is the profile
+//! `bazel-starlark` formats `.axl` files with, so a file it accepts is valid AXL
+//! here even where an older buildtools grammar would reject it. The grammar is
+//! buildifier's, not starlark-rust's: `cast` and `isinstance` are keywords
+//! (`cast_isinstance`), so a file using either as a name (`cast = 1`,
+//! `def f(cast):`) fails here though AXL accepts it, and has to be renamed or
+//! left out of the walk. Every `.axl` file under `crates/` is a real source
+//! (the CLI's and the runtime's builtins and `crates/aspect-cli/.aspect/`); a
+//! deliberately malformed `.axl` fixture added there would have to be left out
+//! of the walk too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,12 +46,38 @@ fn round_trip(name: &str, text: &str) -> Result<(), String> {
     if out == text {
         return Ok(());
     }
-    let line = out
-        .lines()
-        .zip(text.lines())
-        .position(|(a, b)| a != b)
-        .map_or(0, |i| i + 1);
-    Err(format!("{name}: output differs at line {line}"))
+    Err(format!(
+        "{name}: output differs at line {}; not printer-canonical: run `aspect buildifier` \
+         on it; if buildifier leaves it unchanged, it is a printer bug",
+        first_difference(&out, text)
+    ))
+}
+
+/// The 1-based line where two different texts first differ. Where the lines
+/// they share all match (a missing final newline, extra trailing blank lines),
+/// it is the line after the last shared one.
+fn first_difference(a: &str, b: &str) -> usize {
+    a.lines()
+        .zip(b.lines())
+        .position(|(x, y)| x != y)
+        .unwrap_or_else(|| a.lines().count().min(b.lines().count()))
+        + 1
+}
+
+#[test]
+fn first_difference_names_the_line() {
+    assert_eq!(first_difference("a\nb\n", "a\nc\n"), 2);
+    assert_eq!(first_difference("x = 1\n", "x = 1"), 2);
+    assert_eq!(first_difference("x = 1\n", "x = 1\n\n\n"), 2);
+    assert_eq!(first_difference("", "x = 1\n"), 1);
+}
+
+/// `cast` and `isinstance` are keywords under the `axl` profile, though
+/// starlark-rust reserves neither; see the module docstring.
+#[test]
+fn cast_and_isinstance_are_keywords() {
+    assert!(parse_with("x.axl", "cast = 1\n", axl_profile()).is_err());
+    assert!(parse_with("x.axl", "def f(isinstance):\n    pass\n", axl_profile()).is_err());
 }
 
 #[test]

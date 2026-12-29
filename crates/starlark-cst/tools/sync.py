@@ -308,7 +308,7 @@ def render_index(names):
         "`DEFAULT` is the profile for user-facing formatting. Derive a profile with\n"
         "`profiles.derive` (see profile.axl).\n\n"
         "New and experimental: these profiles are not documented yet, and their schema\n"
-        "(`Profile`, `Tables`, `derive`) may change until `aspect generate` ships.\n"
+        "(`Profile`, `Tables`, `derive`) may change without notice.\n"
         '"""\n\n'
         "%s\n"
         "profiles = namespace(\n%s    DEFAULT = _DEFAULT,\n    Profile = _Profile,\n    Tables = _Tables,\n    derive = _derive,\n)\n"
