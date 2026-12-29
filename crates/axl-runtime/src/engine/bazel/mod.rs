@@ -1305,6 +1305,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let ResolvedInvocation {
             flags: command_flags,
             startup,
+            rc_read_by_bazel,
             ..
         } = resolve_invocation_flags(
             &Env::from_eval(eval)?.signals,
@@ -1314,12 +1315,19 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             None,
         )?;
+        let directory = directory.into_option();
+        build::note_flag_secrets(
+            &startup,
+            &command_flags,
+            rc_read_by_bazel,
+            directory.as_deref(),
+        );
         query::run(
             &Env::from_eval(eval)?.signals,
             &expr,
             &startup,
             &command_flags,
-            directory.into_option(),
+            directory,
             build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
@@ -1367,10 +1375,18 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<SmallMap<String, String>> {
         require_claimed_flags(this)?;
-        let (startup_flags, command_flags) = match effective_rc(this, rc) {
+        let rc = effective_rc(this, rc);
+        let (startup_flags, command_flags) = match &rc {
             Some(rc) => rc.resolve_for_command("info")?,
             None => (read_startup_flags(this)?, Vec::new()),
         };
+        let directory = directory.into_option();
+        build::note_flag_secrets(
+            &startup_flags,
+            &command_flags,
+            rc.is_none(),
+            directory.as_deref(),
+        );
         // `info` reads the `build` section, so it is handed the requests a
         // build is, which Bazel would reject or misread.
         let (command_flags, _) = bazel::cli_request::take(command_flags);
@@ -1382,7 +1398,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         cmd.arg("info");
         cmd.args(&command_flags);
         cmd.args(&requested);
-        if let Some(dir) = directory.into_option() {
+        if let Some(dir) = directory {
             cmd.current_dir(dir);
         }
         cmd.stdout(Stdio::piped());

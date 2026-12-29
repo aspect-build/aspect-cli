@@ -760,11 +760,12 @@ static SECRETS_ADDED: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 /// [`crate::engine::task_record::scrubs`] scrubs (a shorter one would
 /// match too much that is not it): its typed variables' (as soon as the
 /// CLI starts), its secret flags' (once its flags are read), its record's
-/// ([`keep_output`]) and what each Bazel build's flags and rc files hide
-/// (once its flags are resolved, before Bazel runs for it). What all the run keeps and
-/// sends from then on is redacted of ([`secrets`]), whether or not it keeps
-/// a history entry: its output files too, which have already written what
-/// came before. Never what it writes to the terminal.
+/// ([`keep_output`]) and what each Bazel command's flags and rc files hide
+/// (once its flags are resolved, before the Bazel that could print them
+/// runs). What all the run keeps and sends from then on is redacted of
+/// ([`secrets`]), whether or not it keeps a history entry: its output files
+/// too, which have already written what came before. Never what it writes
+/// to the terminal.
 pub fn add_secrets(values: impl IntoIterator<Item = String>) {
     let mut added = vec![];
     {
@@ -820,12 +821,11 @@ pub fn kept_output() -> Option<(std::path::PathBuf, Vec<String>)> {
 /// (`Command.output_log(...)`), redacted of the run's [`secrets`] as the output
 /// files are ([`redact_line`]), each from when it is noted, as a build that
 /// starts after the stream does notes its own. With no secrets they pass
-/// through as they come;
-/// with some, a line is held until it ends (past [`MAX_PENDING`], all but what
-/// could begin a secret), so one split across reads is found whole. A line is
-/// searched as written and, its escapes skipped, as shown; one with a byte that
-/// is not UTF-8 is searched with each such byte as U+FFFD, and written so only
-/// if a secret is found in it.
+/// through as they come; with some, a line is held until it ends (past
+/// [`MAX_PENDING`], all but what could begin a secret), so one split across
+/// reads is found whole. A line is searched as written and, its escapes
+/// skipped, as shown; one with a byte that is not UTF-8 is searched with
+/// each such byte as U+FFFD, and written so only if a secret is found in it.
 ///
 /// For XML ([`LogRedactor::xml`]), a secret is also found where XML's
 /// character references spell it (`&amp;`, `&#39;`, `&#x27;`, in any mix),

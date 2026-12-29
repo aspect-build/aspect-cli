@@ -1388,10 +1388,26 @@ fn a_refused_command_line_says_so() {
 /// (`ctx.std.io.redact`, as its uploads and failure snippets are) and its
 /// `output.log` hide it, though neither did before. Whether the CLI renders
 /// the rc (`aspect build`) or Bazel reads it itself (a task's own
-/// `ctx.bazel.build`, which basil does not, so only the CLI's reading of
-/// it can find the rc's value).
+/// `ctx.bazel.build`, `test` or `query`, which basil does not, so only the
+/// CLI's reading of it can find the rc's value).
 #[test]
 fn a_builds_hidden_flag_values_are_the_runs_secrets() {
+    let own = |call: &str| {
+        format!(
+            r#"
+FLAGS = ["--scenario=success", "--remote_header=x-api-key=flagHdr1234567"]
+
+def _impl(ctx):
+    print("BEFORE=%s" % ctx.std.io.redact(SEEN))
+    {call}
+    print("AFTER=%s" % ctx.std.io.redact(SEEN))
+    print("raw %s" % SEEN)
+    return 0
+
+own = task(implementation = _impl, summary = "A Bazel command of its own")
+"#
+        )
+    };
     for (task, config) in [
         (
             "build",
@@ -1406,25 +1422,12 @@ def config(ctx: ConfigContext):
     t.extra_flags.append("--scenario=success")
     t.extra_flags.append("--remote_header=x-api-key=flagHdr1234567")
     t.build_end.append(_after)
-"#,
+"#
+            .to_string(),
         ),
-        (
-            "own",
-            r#"
-def _impl(ctx):
-    print("BEFORE=%s" % ctx.std.io.redact(SEEN))
-    build = ctx.bazel.build(
-        "//x",
-        flags = ["--scenario=success", "--remote_header=x-api-key=flagHdr1234567"],
-    )
-    build.wait()
-    print("AFTER=%s" % ctx.std.io.redact(SEEN))
-    print("raw %s" % SEEN)
-    return 0
-
-own = task(implementation = _impl, summary = "A build of its own")
-"#,
-        ),
+        ("own", own("ctx.bazel.build(\"//x\", flags = FLAGS).wait()")),
+        ("own", own("ctx.bazel.test(\"//x\", flags = FLAGS).wait()")),
+        ("own", own("list(ctx.bazel.query(\"//x\", flags = FLAGS))")),
     ] {
         let file = if task == "build" {
             "config.axl"

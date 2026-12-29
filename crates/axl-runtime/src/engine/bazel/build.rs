@@ -1404,19 +1404,17 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
     asked || (recording && bazel::execlog::knows_compact_file_flag(version))
 }
 
-/// The workspace a Bazel command run in `directory` (the CLI's own cwd when
-/// `None`) belongs to, found from where its client works: absolute, with
-/// symlinks resolved. See [`crate::project_root::find_bazel_root`].
-/// Note what a build's `startup_flags` and `flags` hide that reads as a
-/// credential ([`bazel::bes::redact::values_to_scrub`]) as the run's secrets
-/// ([`crate::out::add_secrets`]), so all the run keeps and sends after (its
-/// output files, the logs it uploads, a failure's snippet, its record) is
-/// redacted of it. Called once the flags are resolved, before any Bazel
-/// that could print them runs for the build (its aspect, `info` and `run`
-/// probes). A rendered rc's entries are among the flags; where
-/// `rc_read_by_bazel`, the rc files Bazel reads in `directory`'s workspace
-/// are read too, every section of them, a file that cannot be read or
-/// parsed adding none.
+/// Note what a Bazel command's `startup_flags` and `flags` hide that reads
+/// as a credential ([`bazel::bes::redact::values_to_scrub`]) as the run's
+/// secrets ([`crate::out::add_secrets`]), so all the run keeps and sends
+/// after (its output files, the logs it uploads, a failure's snippet, its
+/// record) is redacted of it. Called once the flags are resolved, before
+/// any Bazel that could print them runs for the command (a build's aspect,
+/// `info` and `run` probes, a query, `info` itself). A rendered rc's
+/// entries are among the flags; where `rc_read_by_bazel`, the rc files
+/// Bazel reads in `directory`'s workspace are read too, every section of
+/// them, a file that is missing or cannot be read or parsed adding none (a
+/// relative `--bazelrc=` is found from the CLI's own directory).
 pub(crate) fn note_flag_secrets(
     startup_flags: &[String],
     flags: &[String],
@@ -1435,6 +1433,9 @@ pub(crate) fn note_flag_secrets(
     }
 }
 
+/// The workspace a Bazel command run in `directory` (the CLI's own cwd when
+/// `None`) belongs to, found from where its client works: absolute, with
+/// symlinks resolved. See [`crate::project_root::find_bazel_root`].
 pub(crate) fn workspace_of(directory: Option<&str>) -> Option<PathBuf> {
     let dir = match directory {
         Some(dir) => std::env::current_dir().ok()?.join(dir),
@@ -1623,6 +1624,11 @@ impl Build {
             telemetry.exporting(),
         );
         let (flags, requests) = bazel::cli_request::take(flags);
+        // The caller noted the flags as resolved ([`note_flag_secrets`]);
+        // those added since (its aspects') are noted here.
+        crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+            startup_flags.iter().chain(&flags).map(String::as_str),
+        ));
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
         let workspace = workspace_of(directory.as_deref());
