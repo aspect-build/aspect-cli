@@ -37,15 +37,19 @@ const NOTHING_WRITTEN: &str = "Nothing was written";
 /// printing the stop's reason and that nothing was written, and the result
 /// is the stop. Fails, saying which and with what setup printed, when setup
 /// stops without a recorded stop, runs through despite one, or stops
-/// otherwise than recorded.
+/// otherwise than recorded; a run that fails without saying nothing was
+/// written is no stop, and fails as such.
 pub fn held_to(recorded: Option<SetupStop>, code: i32, printed: &str) -> Result<Option<SetupStop>> {
     let Some(stop) = recorded else {
-        if code != 0 {
-            bail!(
-                "aspect setup generate stopped, and invocations.json records no setup_stop for the repository; record one if the stop is by design:\n{printed}"
-            );
+        if code == 0 {
+            return Ok(None);
         }
-        return Ok(None);
+        if !printed.contains(NOTHING_WRITTEN) {
+            bail!("aspect setup generate failed:\n{printed}");
+        }
+        bail!(
+            "aspect setup generate stopped, and invocations.json records no setup_stop for the repository; record one if the stop is by design:\n{printed}"
+        );
     };
     let reason = stop.reason();
     if code == 0 {
@@ -368,6 +372,12 @@ mod tests {
             held_to(recorded, code, printed).unwrap_err().to_string()
         };
         assert!(failed(None, 1, &stopped).contains("records no setup_stop"));
+        let crashed = failed(None, 101, "thread 'main' panicked at src/main.rs:1:1\n");
+        assert!(
+            crashed.starts_with("aspect setup generate failed"),
+            "{crashed}"
+        );
+        assert!(!crashed.contains("setup_stop"), "{crashed}");
         assert!(failed(Some(stop), 0, "").contains("but it ran through"));
         let other = "ERROR: //:gazelle is a filegroup\nERROR: Nothing was written; fix the above and run it again.\n";
         assert!(failed(Some(stop), 1, other).contains("stopped otherwise than"));
