@@ -30,7 +30,7 @@ pub(crate) fn duration_ms(value: i32, what: &str) -> anyhow::Result<u64> {
 
 /// A live recursive file watch. Poll with `try_pop()`; drop pending noise
 /// (e.g. changes caused by our own build) with `drain()`; `idle()` says
-/// whether any change is pending; stop it with `close()`.
+/// whether no change is pending; stop it with `close()`.
 #[derive(Display, Trace, ProvidesStaticType, NoSerialize, Allocative)]
 #[display("<fs.Watch>")]
 pub struct Watch {
