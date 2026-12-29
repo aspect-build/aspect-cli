@@ -273,19 +273,20 @@ impl Check<'_> {
         languages: &[&str],
     ) -> Result<orion_core::gazelle::Migration> {
         let setup = ["setup", "generate", rec.target.as_str()];
-        let before = match rec.setup_stop {
-            Some(_) => Some(tree::stat(root)?),
-            None => None,
-        };
+        let before = rec.setup_stop.map(|_| tree::stat(root)).transpose()?;
         let migration = orion_core::gazelle::migrate(root, &rec.target)?;
         let (code, stdout, stderr) = self.cli(root, &setup)?;
-        let Some(stopped) = stop::held_to(rec.setup_stop, code, &format!("{stdout}{stderr}"))?
-        else {
+        let (Some(stopped), Some(before)) = (
+            stop::held_to(rec.setup_stop, code, &format!("{stdout}{stderr}"))?,
+            before,
+        ) else {
             return Ok(migration);
         };
-        if before != Some(tree::stat(root)?) {
+        let changed = tree::changed(&before, &tree::stat(root)?);
+        if !changed.is_empty() {
             bail!(
-                "aspect setup generate stopped as recorded, saying nothing was written, but changed the copy"
+                "aspect setup generate stopped as recorded, saying nothing was written, but changed {}",
+                changed.join(", ")
             );
         }
         stopped.follow_advice(root, &rec.target, languages)?;

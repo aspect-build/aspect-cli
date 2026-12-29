@@ -2,7 +2,7 @@
 //! its run is compared on; and the state of every entry of a tree, which
 //! tells whether a run wrote to it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -80,4 +80,56 @@ pub fn stat(root: &Path) -> Result<BTreeMap<String, Stat>> {
         }
     }
     Ok(out)
+}
+
+/// The paths whose [`Stat`] differs between the [`stat`]s `before` and
+/// `after`, created and removed entries included, in path order.
+pub fn changed(before: &BTreeMap<String, Stat>, after: &BTreeMap<String, Stat>) -> Vec<String> {
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    paths
+        .into_iter()
+        .filter(|p| before.get(*p) != after.get(*p))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+
+    #[test]
+    fn stat_changes_with_every_write_and_not_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join("d/b"), "b").unwrap();
+        fs::write(root.join("a"), "a").unwrap();
+        std::os::unix::fs::symlink("d", root.join("l")).unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1);
+        for f in ["a", "d", "d/b"] {
+            fs::File::open(root.join(f))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let before = stat(root).unwrap();
+        assert_eq!(
+            before
+                .iter()
+                .map(|(p, s)| (p.as_str(), s.0))
+                .collect::<Vec<_>>(),
+            [("a", 'f'), ("d", 'd'), ("d/b", 'f'), ("l", 'l')]
+        );
+        assert_eq!(stat(root).unwrap(), before);
+
+        fs::write(root.join("a"), "a").unwrap();
+        fs::write(root.join("c"), "").unwrap();
+        fs::remove_file(root.join("d/b")).unwrap();
+        assert_eq!(
+            changed(&before, &stat(root).unwrap()),
+            ["a", "c", "d", "d/b"]
+        );
+    }
 }
