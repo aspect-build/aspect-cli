@@ -32,8 +32,8 @@ def _all(s: str, pred) -> bool:
             return False
     return True
 
-def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, check_chars: bool = True) -> tuple:
-    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on. Without `check_chars`, the repository, package and name take any character, and a `:` with nothing after it is an empty name (see `_parse_unchecked`)."""
+def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, check_chars: bool = True, empty_name: bool = False) -> tuple:
+    """Gazelle's `label.Parse`: `(None, label)`, or `(error, None)` with the error message it gives when `s` is not a label, quoting `s` as `generate.go_quote` does under `unicode`. A name takes any non-ASCII character, as in Gazelle v2; with `ascii_names` it takes only the characters a package does, as in the Gazelle v1 core aspect-gazelle runs on. Without `check_chars`, the repository, package and name take any character (see `_parse_any`). With `empty_name`, a `:` with nothing after it is an empty name rather than an error (see `_parse_unchecked`)."""
     orig = s
     relative = True
     canonical = False
@@ -70,7 +70,7 @@ def _parse_checked(s: str, unicode: str = "15.0.0", ascii_names: bool = False, c
         if check_chars and not _all(pkg, _is_pkg_char):
             return ("label parse error: package has invalid characters: %s" % generate.go_quote(orig, unicode = unicode), None)
     if s == ":":
-        if not check_chars:
+        if empty_name:
             return (None, Label(repo = repo, pkg = pkg, relative = relative, canonical = canonical))
         return ("label parse error: empty name: %s" % generate.go_quote(orig, unicode = unicode), None)
     name = s.removeprefix(":")
@@ -88,6 +88,10 @@ def _parse(s: str, ascii_names: bool = False) -> Label | None:
 
 def _parse_unchecked(s: str) -> Label | None:
     """`s` split as `_parse` splits it, but with any character in the repository, package and name, or None when it is not shaped as a label. It is for a label the core makes, such as `ctx.label` or a `generate.FindResult`'s, which Gazelle holds as a label value it never parses, so that the label of a package or file named with characters `label.Parse` refuses, such as non-ASCII ones, still splits, as does that of a rule with an empty name, such as the `bzl_library` of a file named `.bzl`, which the core writes as `//pkg:`."""
+    return _parse_checked(s, check_chars = False, empty_name = True)[1]
+
+def _parse_any(s: str) -> Label | None:
+    """`s` split as `_parse` splits it, but with any character in the repository, package and name, or None when it is not shaped as a label or its name is empty, as in `//p:`. It is for `_absolute`, `_relative` and `_same`, which write and compare labels rather than check them, as Gazelle's `Label` methods work on a label value they never parse, so that the label of a package named with characters `label.Parse` refuses, such as non-ASCII ones, is still written relative to it."""
     return _parse_checked(s, check_chars = False)[1]
 
 def _parse_error(s: str, unicode: str = "15.0.0", ascii_names: bool = False) -> str | None:
@@ -114,15 +118,15 @@ def _new(repo: str, pkg: str, name: str) -> str:
     return _format(Label(repo = repo, pkg = pkg, name = name))
 
 def _absolute(label: str, repo: str, pkg: str) -> str:
-    """`label` made absolute in package `pkg` of repository `repo`: Gazelle's `Label.Abs`. A string that is not a label comes back unchanged."""
-    l = _parse(label)
+    """`label` made absolute in package `pkg` of repository `repo`: Gazelle's `Label.Abs`. It takes any character, leaving the check to `labels.parse_error`; a string that is not a label, or whose name is empty, comes back unchanged."""
+    l = _parse_any(label)
     if l == None or not l.relative:
         return label
     return _new(repo, pkg, l.name)
 
 def _relative(label: str, repo: str, pkg: str) -> str:
-    """`label` written as briefly as it can be from package `pkg` of repository `repo`: Gazelle's `Label.Rel`. A string that is not a label comes back unchanged."""
-    l = _parse(label)
+    """`label` written as briefly as it can be from package `pkg` of repository `repo`: Gazelle's `Label.Rel`. It takes any character, leaving the check to `labels.parse_error`; a string that is not a label, or whose name is empty, comes back unchanged."""
+    l = _parse_any(label)
     if l == None or l.relative or l.repo != repo:
         return label
     if l.pkg == pkg:
@@ -130,9 +134,9 @@ def _relative(label: str, repo: str, pkg: str) -> str:
     return _format(Label(pkg = l.pkg, name = l.name))
 
 def _same(a: str, b: str) -> bool:
-    """Whether two labels name the same target written the same way, ignoring `@@`."""
-    la = _parse(a)
-    lb = _parse(b)
+    """Whether two labels name the same target written the same way, ignoring `@@`. It takes any character, leaving the check to `labels.parse_error`; when either is not a label, or its name is empty, the two strings are compared as they are."""
+    la = _parse_any(a)
+    lb = _parse_any(b)
     if la == None or lb == None:
         return a == b
     return la.repo == lb.repo and la.pkg == lb.pkg and la.name == lb.name and la.relative == lb.relative
