@@ -1,11 +1,13 @@
-"""Unit tests for artifact paths and CircleCI batch publication.
+"""Unit tests for artifact paths, CircleCI batch publication and GitHub's
+numbering of artifact names taken in the workflow run.
 
 Run with: aspect dev test-artifacts
 """
 
 load("@std//time.axl", "time")
-load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_new_upload_group", "testonly_upload_group_per_file", "upsert_artifact")
+load("./artifacts.axl", "collect_build_action_logs", "new_testlog_state", "pending_testlogs", "profile_flags", "publish_group_artifacts", "should_collect_test", "testonly_archive_failure_lines", "testonly_file_failure_lines", "testonly_gitlab", "testonly_new_upload_group", "testonly_upload_archive", "testonly_upload_group_per_file", "testonly_uploaded_as", "upsert_artifact")
 load("./bazel_results.axl", "test_result_cached")
+load("./github.axl", "testonly_all_taken_var", "testonly_artifact_number_var", "testonly_create_artifact", "testonly_upload_artifact")
 
 def _eq(label, got, want):
     if got != want:
@@ -208,6 +210,391 @@ def _test_executed_skips_any_cache_hit(_ctx):
     _eq("local cache", test_result_cached(struct(cached_locally = True, execution_info = None)), True)
     _eq("remote cache", test_result_cached(struct(cached_locally = False, execution_info = struct(cached_remotely = True))), True)
 
+_TAKEN = {"code": "already_exists", "msg": "an artifact with this name already exists on the workflow run"}
+
+def _github_run(taken, fail = None):
+    """A fake GitHub workflow run: artifact names unique across it. `taken`
+    holds the names that exist; CreateArtifact answers GitHub's 409
+    `already_exists` for one of them, `fail` (a `(status, body)`) for any
+    other when set, and takes a free one. Returns `(create, calls)`, `calls`
+    the names asked for in order."""
+    calls = []
+
+    def create(name):
+        calls.append(name)
+        if name in taken:
+            return (False, _TAKEN, "HTTP 409: taken", 409)
+        if fail:
+            return (False, fail[1], "HTTP %d" % fail[0], fail[0])
+        taken.append(name)
+        return (True, {"signed_upload_url": "https://blob.test/" + name}, None, 200)
+
+    return create, calls
+
+def _with_env(ctx, values, fn):
+    """Run `fn()` with the environment variables in `values` set (None:
+    unset) and with no remembered artifact number, then restore them: the
+    numbering keeps its state in the environment."""
+    env = ctx.std.env
+    values = dict(values)
+    values[testonly_artifact_number_var] = None
+    saved = {k: env.var(k) for k in values}
+    for k, v in values.items():
+        if v == None:
+            env.remove_var(k)
+        else:
+            env.set_var(k, v)
+    fn()
+    for k, v in saved.items():
+        if v == None:
+            env.remove_var(k)
+        else:
+            env.set_var(k, v)
+
+def _test_github_free_name_unchanged(ctx):
+    def run():
+        create, calls = _github_run(["other"])
+        name, ok, _, err = testonly_create_artifact(ctx, "test.test.report.json", "", create)
+        _eq("free: name", name, "test.test.report.json")
+        _eq("free: ok", (ok, err), (True, None))
+        _eq("free: one request", calls, ["test.test.report.json"])
+        _eq("free: nothing remembered", ctx.std.env.var(testonly_artifact_number_var), None)
+
+    _with_env(ctx, {}, run)
+
+def _test_github_taken_name_numbered(ctx):
+    """Another matrix leg holds the name (and `-2`): this one is numbered past
+    them, and this process's later uploads start at that number."""
+
+    def run():
+        create, calls = _github_run(["r.json"])
+        name, ok, _, _ = testonly_create_artifact(ctx, "r.json", "", create)
+        _eq("one taken: name", (name, ok), ("r.json-2", True))
+        _eq("one taken: requests", calls, ["r.json", "r.json-2"])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        create, calls = _github_run(["logs", "logs-2"])
+        name, ok, _, _ = testonly_create_artifact(ctx, "logs", "", create)
+        _eq("two taken: name", (name, ok), ("logs-3", True))
+        _eq("two taken: requests", calls, ["logs", "logs-2", "logs-3"])
+        _eq("two taken: remembered", ctx.std.env.var(testonly_artifact_number_var), "3")
+
+        # A later upload starts at the number, even for a name no one holds.
+        create, calls = _github_run([])
+        name, _, _, _ = testonly_create_artifact(ctx, "profile.gz", "", create)
+        _eq("remembered: name", name, "profile.gz-3")
+        _eq("remembered: one request", calls, ["profile.gz-3"])
+
+        # A snapshot's number goes on the base, before its suffix.
+        create, calls = _github_run([])
+        name, _, _, _ = testonly_create_artifact(ctx, "t.t.testlogs", ".partial.1", create)
+        _eq("suffix: name", name, "t.t.testlogs-3.partial.1")
+
+    _with_env(ctx, {}, run)
+
+def _test_github_other_failure_unchanged(ctx):
+    """A failure other than a taken name ends the upload as it did: the name
+    asked for, once, with the error. Twirp's `aborted` is a 409 too."""
+
+    def run():
+        for status, body in [(403, None), (409, {"code": "aborted", "msg": "busy"})]:
+            create, calls = _github_run([], fail = (status, body))
+            name, ok, got_body, err = testonly_create_artifact(ctx, "r.json", "", create)
+            _eq("%d: result" % status, (name, ok, got_body, err), ("r.json", False, body, "HTTP %d" % status))
+            _eq("%d: one request" % status, calls, ["r.json"])
+            _eq("%d: nothing remembered" % status, ctx.std.env.var(testonly_artifact_number_var), None)
+
+    _with_env(ctx, {}, run)
+
+def _test_github_every_name_taken(ctx):
+    """With all 100 names taken, the upload fails saying so, and a later
+    upload of the same name fails at once without probing; the same base
+    with another suffix (the final archive) is still tried."""
+
+    def run():
+        taken = ["x.partial.1"] + ["x-%d.partial.1" % n for n in range(2, 101)]
+        create, calls = _github_run(taken)
+        name, ok, _, err = testonly_create_artifact(ctx, "x", ".partial.1", create)
+        _eq("all taken: result", (name, ok), (None, False))
+        _eq("all taken: tries", len(calls), 100)
+        _eq("all taken: error", err, "every name from x.partial.1 to x-100.partial.1 is taken in this workflow run")
+
+        name, ok, _, err2 = testonly_create_artifact(ctx, "x", ".partial.1", create)
+        _eq("all taken: again", (name, ok, err2), (None, False, err))
+        _eq("all taken: again probes nothing", len(calls), 100)
+
+        create, calls = _github_run(taken)
+        name, ok, _, _ = testonly_create_artifact(ctx, "x", "", create)
+        _eq("all taken: the final archive is tried", (name, ok, calls), ("x", True, ["x"]))
+
+    _with_env(ctx, {
+        testonly_all_taken_var("x", ".partial.1"): None,
+        testonly_all_taken_var("x", ""): None,
+    }, run)
+
+def _test_uploaded_as(_ctx):
+    """An upload's log line names the artifact only when it is not the name
+    the task asked for."""
+    for artifact, want in [
+        ("t.t.profile.gz", "profile.gz"),
+        ("t.t.profile.gz-2", "profile.gz as t.t.profile.gz-2"),
+        (None, "profile.gz"),
+        ("", "profile.gz"),
+    ]:
+        _eq("uploaded as %r" % artifact, testonly_uploaded_as("profile.gz", "t.t.profile.gz", artifact), want)
+
+def _gitlab_ctx(ctx, status, urls):
+    """`ctx` on a fake GitLab job whose package PUTs answer `status`,
+    recording each URL in `urls`; files, output and temp dirs are `ctx`'s."""
+
+    def put(url, headers, data):
+        urls.append(url)
+        return struct(catch = lambda: struct(block = lambda: (None, struct(status = status, body = ""))))
+
+    gitlab_env = {
+        "CI_JOB_TOKEN": "tok",
+        "CI_API_V4_URL": "https://gitlab.test/api/v4",
+        "CI_PROJECT_ID": "7",
+        "CI_PIPELINE_ID": "11",
+    }
+    real_env = ctx.std.env
+    return struct(
+        std = struct(
+            env = struct(var = lambda k: gitlab_env[k] if k in gitlab_env else real_env.var(k), temp_dir = real_env.temp_dir),
+            fs = ctx.std.fs,
+            io = ctx.std.io,
+        ),
+        http = lambda: struct(put = put),
+    )
+
+def _archive_writer(ctx):
+    """An archive builder that writes a stand-in file where the archive goes."""
+
+    def build(_ctx, path, _mtree):
+        ctx.std.fs.write(path, "archive")
+        return True
+
+    return build
+
+def _test_gitlab_archive_names(ctx):
+    """GitLab's rolling snapshots and final archive through the real archive
+    strategy, with a stand-in for its HTTP: the `.partial.N` suffix joins the
+    name as it is, never numbered."""
+    urls = []
+    fake_ctx = _gitlab_ctx(ctx, 201, urls)
+    build = _archive_writer(ctx)
+    group = testonly_new_upload_group()
+    entries = []
+    for final in [False, False, True]:
+        entries.append({"src": "/x/%d" % len(entries), "dest": "%d.log" % len(entries), "label": "//a", "name": "a"})
+        _eq("gitlab uploaded", testonly_upload_archive(fake_ctx, testonly_gitlab, group, entries, "test/t/testlogs", ".tar.gz", build, final), True)
+    base = "https://gitlab.test/api/v4/projects/7/packages/generic/"
+    _eq("gitlab names", urls, [
+        base + "test-t-testlogs.partial.1/11/testlogs.tar.gz",
+        base + "test-t-testlogs.partial.2/11/testlogs.tar.gz",
+        base + "test-t-testlogs/11/testlogs.tar.gz",
+    ])
+    _eq("gitlab final ref", group["prev_ref"], "test/t/testlogs")
+
+def _test_github_rolling_archive_beside_another_leg(ctx):
+    """The rolling `.partial.N` snapshots and the final archive, through the
+    real archive strategy, while another leg holds the same names: each
+    upload is numbered on its base past them, and each replaced snapshot
+    deleted is this leg's own."""
+
+    def run():
+        other_leg = ["t.t.testlogs.partial.1", "t.t.testlogs.partial.2", "t.t.testlogs"]
+        taken = list(other_leg)
+        create, _ = _github_run(taken)
+        uploads = []
+        deletes = []
+
+        def upload_artifact(_ctx, _path, name, name_suffix = ""):
+            used, ok, _, err = testonly_create_artifact(ctx, name, name_suffix, create)
+            uploads.append(used)
+            return {"success": ok, "artifact_ref": used, "download_url": "https://gh.test/" + str(used), "errors": [err] if err else []}
+
+        def delete_artifact(_ctx, name):
+            deletes.append(name)
+            taken.remove(name)
+            return {"success": True}
+
+        provider = struct(upload_artifact = upload_artifact, delete_artifact = delete_artifact)
+        group = testonly_new_upload_group()
+        entries = []
+        build = lambda _ctx, _path, _mtree: True
+        for final in [False, False, True]:
+            entries.append({"src": "/x/%d" % len(entries), "dest": "%d.log" % len(entries), "label": "//a", "name": "a"})
+            _eq("uploaded", testonly_upload_archive(ctx, provider, group, entries, "t.t.testlogs", ".zip", build, final), True)
+        _eq("uploads", uploads, ["t.t.testlogs-2.partial.1", "t.t.testlogs-2.partial.2", "t.t.testlogs-2"])
+        _eq("deletes are this leg's", deletes, ["t.t.testlogs-2.partial.1", "t.t.testlogs-2.partial.2"])
+        _eq("other leg untouched", [n for n in other_leg if n in taken], other_leg)
+        _eq("final link", group["download_url"], "https://gh.test/t.t.testlogs-2")
+
+    _with_env(ctx, {}, run)
+
+# A runtime token whose payload's `scp` is `Actions.Results:run-1:job-1`.
+_FAKE_RUNTIME_TOKEN = "e30.eyJzY3AiOiAiQWN0aW9ucy5SZXN1bHRzOnJ1bi0xOmpvYi0xIn0.sig"
+
+def _fake_artifact_io(taken, create_failure = None, put_status = 201):
+    """A stand-in for the artifact upload's requests and log
+    (`_ARTIFACT_IO` in github.axl) over a fake run holding `taken`. Returns
+    `(io, sent, logged, puts)`: `sent` the `(method, payload)` Twirp
+    requests, `logged` the failures logged as `(label, status, quiet)`,
+    `puts` the blob URLs written to. CreateArtifact answers 409
+    `already_exists` for a taken name, `create_failure` (a `(status, body)`)
+    for any other when set, and a blob URL of the name; the PUT answers
+    `put_status`."""
+    sent = []
+    logged = []
+    puts = []
+
+    def post(_ctx, url, _headers, payload):
+        method = url.rsplit("/", 1)[-1]
+        sent.append((method, payload))
+        if method == "CreateArtifact":
+            if payload["name"] in taken:
+                return (False, 409, _TAKEN)
+            if create_failure:
+                return (False, create_failure[0], create_failure[1])
+            taken.append(payload["name"])
+            return (True, 200, {"ok": True, "signed_upload_url": "https://blob.test/" + payload["name"]})
+        return (True, 200, {"ok": True, "artifact_id": "77"})
+
+    def put(_ctx, url, _zip_path, _size):
+        puts.append(url)
+        return (None, put_status, "")
+
+    def log_failure(_ctx, label, _attempts, status, _error, quiet):
+        logged.append((label, status, quiet))
+
+    return struct(post = post, put = put, log_failure = log_failure), sent, logged, puts
+
+def _test_github_upload_artifact_numbers_the_name(ctx):
+    """Through `_upload_artifact`: a taken name is created, written,
+    finalized and returned under the numbered name, its 409 unlogged; a 409
+    that is not a taken name is logged and ends the upload; a failure names
+    the artifact it last asked for."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-artifacts-test-", parent = ctx.std.env.temp_dir())
+    path = root + "/report.zip"
+    ctx.std.fs.write(path, "zip")
+
+    def run():
+        io, sent, logged, puts = _fake_artifact_io(["t.t.report.json"])
+        result = testonly_upload_artifact(ctx, path, "t.t.report.json", io = io)
+        _eq("numbered: result", result, {
+            "success": True,
+            "artifact_ref": "t.t.report.json-2",
+            "download_url": "https://github.example/o/r/actions/runs/9/artifacts/77",
+            "errors": [],
+        })
+        _eq("numbered: requests", [(m, p["name"]) for m, p in sent], [
+            ("CreateArtifact", "t.t.report.json"),
+            ("CreateArtifact", "t.t.report.json-2"),
+            ("FinalizeArtifact", "t.t.report.json-2"),
+        ])
+        _eq("numbered: job", (sent[-1][1]["workflowRunBackendId"], sent[-1][1]["workflowJobRunBackendId"]), ("run-1", "job-1"))
+        _eq("numbered: the taken name's 409 is not logged", logged, [])
+        _eq("numbered: blob", puts, ["https://blob.test/t.t.report.json-2"])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, sent, logged, _ = _fake_artifact_io([], create_failure = (409, {"code": "aborted", "msg": "busy"}))
+        result = testonly_upload_artifact(ctx, path, "t.t.profile.gz", io = io)
+        _eq("aborted: fails", (result["success"], result["artifact_ref"], result["name"]), (False, None, "t.t.profile.gz"))
+        _eq("aborted: one request", len(sent), 1)
+        _eq("aborted: logged", logged, [("GitHub Actions Twirp CreateArtifact", 409, False)])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, _, logged, _ = _fake_artifact_io(["t.t.log.partial.1"], put_status = 503)
+        result = testonly_upload_artifact(ctx, path, "t.t.log", name_suffix = ".partial.1", io = io)
+        _eq("put fails: names the numbered artifact", (result["success"], result["name"], result["errors"]), (False, "t.t.log-2.partial.1", ["blob upload: HTTP 503"]))
+        _eq("put fails: logged", logged, [("GitHub Actions artifact blob PUT", 503, False)])
+
+    _with_env(ctx, {
+        "ACTIONS_RUNTIME_TOKEN": _FAKE_RUNTIME_TOKEN,
+        "ACTIONS_RESULTS_URL": "https://results.test/",
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "9",
+    }, run)
+    ctx.std.fs.remove_dir_all(root)
+
+def _recording(upload, results):
+    """`upload` (a provider's `upload_artifact`), recording each result."""
+
+    def record(c, path, name, name_suffix = ""):
+        result = upload(c, path, name, name_suffix = name_suffix)
+        results.append(result)
+        return result
+
+    return record
+
+def _test_upload_failure_lines(ctx):
+    """The warning lines for failed uploads, built by the same builders the
+    upload code calls, from the results of real uploads through the archive
+    strategy and `_upload_artifact` (what `warn` prints is not captured: it
+    goes through `print()`). They name a numbered GitHub artifact, say the
+    same thing each time every name is taken, and name a GitLab snapshot as
+    on main."""
+    root = ctx.std.fs.mkdtemp(prefix = "aspect-artifacts-test-", parent = ctx.std.env.temp_dir())
+    path = root + "/profile.zip"
+    ctx.std.fs.write(path, "zip")
+    entry = {"src": "/x/0", "dest": "0.log", "label": "//a", "name": "a"}
+
+    def run():
+        # A snapshot numbered past another job's, then refused by the blob store.
+        io, _, _, _ = _fake_artifact_io(["t.t.testlogs.partial.1"], put_status = 503)
+        results = []
+        upload = lambda c, p, n, name_suffix = "": testonly_upload_artifact(c, p, n, name_suffix = name_suffix, io = io)
+        provider = struct(upload_artifact = _recording(upload, results), delete_artifact = lambda c, n: {"success": True})
+        _eq("github archive: fails", testonly_upload_archive(ctx, provider, testonly_new_upload_group(), [entry], "t.t.testlogs", ".zip", _archive_writer(ctx), False), False)
+        _eq("github archive: line", testonly_archive_failure_lines(results[-1], "t.t.testlogs.partial.1"), [
+            "Artifact upload failed for t.t.testlogs-2.partial.1: blob upload: HTTP 503",
+        ])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, _, _, _ = _fake_artifact_io(["t.t.profile.gz"], put_status = 503)
+        result = testonly_upload_artifact(ctx, path, "t.t.profile.gz", io = io)
+        _eq("github file: line", testonly_file_failure_lines("profile.gz", "t.t.profile.gz", result), [
+            "Artifact upload (profile.gz as t.t.profile.gz-2) failed: blob upload: HTTP 503",
+        ])
+
+        # A failure other than a taken name, on a numbered name.
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, _, _, _ = _fake_artifact_io(["t.t.x"], create_failure = (500, None))
+        result = testonly_upload_artifact(ctx, path, "t.t.x", io = io)
+        _eq("github create fails: name", result["name"], "t.t.x-2")
+        _eq("github create fails: line", testonly_file_failure_lines("x", "t.t.x", result), [
+            "Artifact upload (x as t.t.x-2) failed: HTTP 500",
+        ])
+
+        ctx.std.env.remove_var(testonly_artifact_number_var)
+        io, sent, _, _ = _fake_artifact_io(["t.t.bep.binpb"] + ["t.t.bep.binpb-%d" % n for n in range(2, 101)])
+        want = ["Artifact upload (bep.binpb) failed: every name from t.t.bep.binpb to t.t.bep.binpb-100 is taken in this workflow run"]
+        for attempt in ["first", "again"]:
+            result = testonly_upload_artifact(ctx, path, "t.t.bep.binpb", io = io)
+            _eq("every name taken: line (%s)" % attempt, testonly_file_failure_lines("bep.binpb", "t.t.bep.binpb", result), want)
+        _eq("every name taken: asked once", len(sent), 100)
+
+        urls = []
+        gitlab_ctx = _gitlab_ctx(ctx, 403, urls)
+        results = []
+        provider = struct(upload_artifact = _recording(testonly_gitlab.upload_artifact, results), delete_artifact = testonly_gitlab.delete_artifact)
+        _eq("gitlab archive: fails", testonly_upload_archive(gitlab_ctx, provider, testonly_new_upload_group(), [entry], "test/t/testlogs", ".tar.gz", _archive_writer(ctx), False), False)
+        _eq("gitlab archive: line", testonly_archive_failure_lines(results[-1], "test/t/testlogs.partial.1"), [
+            "Artifact upload failed for test/t/testlogs.partial.1: HTTP 403",
+        ])
+
+    _with_env(ctx, {
+        "ACTIONS_RUNTIME_TOKEN": _FAKE_RUNTIME_TOKEN,
+        "ACTIONS_RESULTS_URL": "https://results.test/",
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "9",
+        testonly_all_taken_var("t.t.bep.binpb", ""): None,
+    }, run)
+    ctx.std.fs.remove_dir_all(root)
+
 _UNIT_TESTS = [
     _test_profile_flags,
     _test_executed_skips_any_cache_hit,
@@ -216,6 +603,15 @@ _UNIT_TESTS = [
     _test_circleci_incremental_links,
     _test_circleci_duplicate_and_archive,
     _test_circleci_permanent_and_transient_failures,
+    _test_github_free_name_unchanged,
+    _test_github_taken_name_numbered,
+    _test_github_other_failure_unchanged,
+    _test_github_every_name_taken,
+    _test_uploaded_as,
+    _test_gitlab_archive_names,
+    _test_upload_failure_lines,
+    _test_github_rolling_archive_beside_another_leg,
+    _test_github_upload_artifact_numbers_the_name,
 ]
 
 def _test_impl(ctx):

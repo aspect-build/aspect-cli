@@ -131,18 +131,32 @@ def _upload_file(ctx, kind, name, path):
     if result.get("skipped"):
         return ""
     if not result["success"]:
-        for err in result.get("errors") or ["unknown error"]:
-            warn(ctx.std, "Artifact upload (%s) failed: %s" % (name, err))
+        for line in _file_failure_lines(name, full_name, result):
+            warn(ctx.std, line)
         return ""
     url = result.get("download_url") or ""
     if not url.startswith("http"):
         url = ""
     ctx.traits[_ArtifactsTrait].append(_Artifact(kind = kind, url = url, name = name))
+    shown = _uploaded_as(name, full_name, result.get("artifact_ref"))
     if url:
-        detail(ctx.std, "Uploaded %s - %s" % (name, url))
+        detail(ctx.std, "Uploaded %s - %s" % (shown, url))
     else:
-        detail(ctx.std, "Uploaded %s (no stable URL on this CI host)." % name)
+        detail(ctx.std, "Uploaded %s (no stable URL on this CI host)." % shown)
     return url
+
+def _file_failure_lines(name, full_name, result):
+    """The warning lines for a failed `_upload_file` of `name`: one per error,
+    naming the artifact it failed on when that is not `full_name`."""
+    shown = _uploaded_as(name, full_name, result.get("name"))
+    return ["Artifact upload (%s) failed: %s" % (shown, err) for err in result.get("errors") or ["unknown error"]]
+
+def _uploaded_as(name, full_name, artifact):
+    """`name` for an upload's log line, with the artifact it went up as (or
+    last asked for) when that is not `full_name`: a GitHub name, numbered."""
+    if artifact and artifact != full_name:
+        return "%s as %s" % (name, artifact)
+    return name
 
 def _upload(ctx, kind, name, content):
     """Write in-memory content to a per-task tmp file, then upload+register.
@@ -194,11 +208,12 @@ def _upload_bundle(ctx, kind, name, entries):
         return False
     if group["last_count"] < len(entries):
         warn(ctx.std, "Artifact upload (%s): stopped after %d of %d files; the rest were not uploaded." % (name, group["last_count"], len(entries)))
+    shown = _uploaded_as(name, full_name, group["prev_ref"])
     if group["download_url"]:
         ctx.traits[_ArtifactsTrait].append(_Artifact(kind = kind, url = group["download_url"], name = name))
-        detail(ctx.std, "Uploaded %s - %s" % (name, group["download_url"]))
+        detail(ctx.std, "Uploaded %s - %s" % (shown, group["download_url"]))
     else:
-        detail(ctx.std, "Uploaded %s." % name)
+        detail(ctx.std, "Uploaded %s." % shown)
     return True
 
 def _upload_report(ctx, data, status, command = "", targets = None, aspect_url = "", failures = None):
@@ -274,6 +289,10 @@ def artifact_name(ci, task_kind, task_name, filename):
 
     Buildkite/CircleCI/GitLab group via path-style `task_kind/task_name/
     filename`; GitHub Actions needs flat `task_kind.task_name.filename`.
+    GitHub's names are unique across the workflow run, so a name another job
+    or an earlier run of the task holds is numbered (`<name>-2`, ...) on
+    upload, starting from the plain name or from the number this process
+    last needed.
     """
     if ci == "github":
         return task_kind + "." + task_name + "." + filename
@@ -281,13 +300,15 @@ def artifact_name(ci, task_kind, task_name, filename):
 
 # GitLab CI uploader (inline — no separate lib needed)
 
-def _upload_file_gitlab(ctx, path, name):
-    """Upload a single file to GitLab via the Generic Packages API.
+def _upload_file_gitlab(ctx, path, name, name_suffix = ""):
+    """Upload a single file to GitLab via the Generic Packages API, as
+    `<name><name_suffix>`.
 
     GitLab treats slashes in the package name as nested path segments,
     giving an ugly URL-encoded download filename; flatten slashes to
     dashes to keep it clean.
     """
+    name = name + name_suffix
     token = ctx.std.env.var("CI_JOB_TOKEN")
     api_url = ctx.std.env.var("CI_API_V4_URL")
     project_id = ctx.std.env.var("CI_PROJECT_ID")
@@ -336,7 +357,12 @@ def _print_upload_error(ctx, what, err):
     Emitted inline at each failure, not summarized at build end — a tail
     summary can be truncated/unreached when the build is failing.
     """
-    warn(ctx.std, "Artifact upload failed for %s: %s" % (what, err))
+    warn(ctx.std, _failure_line(what, err))
+
+def _failure_line(what, err):
+    """The warning line for a failed upload of `what` (an artifact name or a
+    per-file dest): `Artifact upload failed for <what>: <err>`."""
+    return "Artifact upload failed for %s: %s" % (what, err)
 
 def _build_mtree(entries):
     """Mtree spec for tar/zip create. One file per entry, src → dest."""
@@ -354,8 +380,10 @@ def _upload_archive(ctx, provider, group, entries, name, ext, build_archive, fin
     """Build an archive via `build_archive(ctx, path, mtree)` and upload it.
 
     Tar/zip strategies (GitHub=zip, GitLab=tar). `final=False` uploads as
-    `.partial.N` so snapshots don't collide; `final=True` uses plain
-    `{name}` so the downloaded artifact is `{name}{ext}`.
+    `{name}.partial.N` so snapshots don't collide; `final=True` uses plain
+    `{name}` so the downloaded artifact is `{name}{ext}`. The provider gets
+    `name` and the `.partial.N` suffix apart, so a GitHub name another job
+    holds is numbered on its base (`{name}-2.partial.N`).
     """
     count = len(entries)
     if count == 0:
@@ -372,11 +400,12 @@ def _upload_archive(ctx, provider, group, entries, name, ext, build_archive, fin
         return False
 
     if final:
-        artifact = name
+        suffix = ""
     else:
         group["version"] += 1
-        artifact = name + ".partial." + str(group["version"])
-    result = provider.upload_artifact(ctx, archive_path, artifact)
+        suffix = ".partial." + str(group["version"])
+    artifact = name + suffix
+    result = provider.upload_artifact(ctx, archive_path, name, name_suffix = suffix)
 
     if ctx.std.fs.exists(archive_path):
         ctx.std.fs.remove_file(archive_path)
@@ -391,9 +420,15 @@ def _upload_archive(ctx, provider, group, entries, name, ext, build_archive, fin
 
     if not final:
         group["version"] -= 1
-    for err in result["errors"]:
-        _print_upload_error(ctx, artifact, err)
+    for line in _archive_failure_lines(result, artifact):
+        warn(ctx.std, line)
     return False
+
+def _archive_failure_lines(result, artifact):
+    """The warning lines for a failed `_upload_archive` upload of `artifact`
+    (`<name><suffix>`): one per error, naming the artifact the provider
+    failed on when it says (a GitHub name, numbered)."""
+    return [_failure_line(result.get("name") or artifact, err) for err in result["errors"]]
 
 def _upload_group_tar(ctx, provider, group, entries, name, final = False):
     """Tar.gz strategy — GitLab. Single archive per upload, rolling-replace."""
@@ -934,6 +969,11 @@ def publish_group_artifacts(group, archive_kind, archive_name, file_kind, append
 # Exercise the real upload/publish path with a fake provider, without CI or S3.
 testonly_upload_group_per_file = _upload_group_per_file
 testonly_new_upload_group = _new_upload_group
+testonly_upload_archive = _upload_archive
+testonly_uploaded_as = _uploaded_as
+testonly_file_failure_lines = _file_failure_lines
+testonly_archive_failure_lines = _archive_failure_lines
+testonly_gitlab = _gitlab
 
 def _trace_summary(ctx, items, channels, skipped_files, profile_path, execlog_path, bep_path, uploader_active):
     """Optional per-task debug summary, when an exporter takes it
