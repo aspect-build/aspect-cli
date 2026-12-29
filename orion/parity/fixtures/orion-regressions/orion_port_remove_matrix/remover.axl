@@ -1,4 +1,4 @@
-"""Removes the rule named `stale` in every directory, by name, or by name and the kind `_BY_KIND` gives, and adds a `lint_test` in the directories `_GENERATED` lists."""
+"""Removes the rule named `stale` in every directory, by name, or by name and the kind `_BY_KIND` gives, also `gone` in `mark_maps_last`, and adds a `lint_test` in the directories `_GENERATED` lists and a `my_rule` in those `_GENERATED_UNDECLARED` lists."""
 
 load("@aspect//generate/api.axl", "generate")
 
@@ -7,9 +7,12 @@ _BY_KIND = {
     "wrong_kind": "data_test",
     "filegroup_bare_by_kind": "filegroup",
     "direct_by_mapped_kind": "my_lint_test",
+    "alias_kind_by_kind": "lint_test",
 }
 
 _GENERATED = ["direct_generated", "through_filegroup_generated"]
+
+_GENERATED_UNDECLARED = ["generated_undeclared"]
 
 def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
     kind = _BY_KIND.get(ctx.rel)
@@ -17,8 +20,12 @@ def _generate_rules(ctx: generate.GenerateRulesContext) -> None:
         ctx.targets.remove("stale", kind)
     else:
         ctx.targets.remove("stale")
+    if ctx.rel == "mark_maps_last":
+        ctx.targets.remove("gone")
     if ctx.rel in _GENERATED:
         ctx.targets.add("lint_test", "fresh", attrs = {"srcs": ["b.txt"]})
+    if ctx.rel in _GENERATED_UNDECLARED:
+        ctx.targets.add("my_rule", "fresh", attrs = {"srcs": ["b.txt"]})
 
 remover = generate.language(
     name = "remover",
@@ -27,6 +34,7 @@ remover = generate.language(
         generate.kind(name = "lint_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = ["srcs"], mergeable = ["srcs"]),
         generate.kind(name = "data_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = ["srcs", "data"], mergeable = ["srcs"]),
         generate.kind(name = "bare_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = [], mergeable = ["srcs"]),
+        generate.kind(name = "dep_test", loaded_from = "@acme_lint//:defs.bzl", non_empty = ["srcs", "deps"], mergeable = ["srcs"], resolve = ["deps"]),
     ],
     generate_rules = _generate_rules,
 )

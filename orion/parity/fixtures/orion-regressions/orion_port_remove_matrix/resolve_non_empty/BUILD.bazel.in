@@ -1,0 +1,7 @@
+load("@acme_lint//:defs.bzl", "dep_test")
+
+dep_test(
+    name = "stale",
+    srcs = ["a.txt"],
+    deps = [":x"],
+)

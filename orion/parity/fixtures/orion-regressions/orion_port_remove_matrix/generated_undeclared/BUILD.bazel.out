@@ -1,0 +1,13 @@
+load("@acme_lint//:defs.bzl", "lint_test")
+
+# gazelle:map_kind my_rule lint_test @acme_lint//:defs.bzl
+
+lint_test(
+    name = "stale",
+    srcs = ["a.txt"],
+)
+
+lint_test(
+    name = "fresh",
+    srcs = ["b.txt"],
+)

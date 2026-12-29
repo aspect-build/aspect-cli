@@ -1,0 +1,8 @@
+load("@acme_lint//:defs.bzl", "lint_test")
+
+# gazelle:map_kind lint_test lint_test //tools:lint.bzl
+
+lint_test(
+    name = "stale",
+    srcs = ["a.txt"],
+)

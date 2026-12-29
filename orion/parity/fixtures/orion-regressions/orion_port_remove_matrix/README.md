@@ -1,13 +1,16 @@
 # Removing a rule: kinds, attributes and `map_kind` crossed
 
 `aspect_gazelle/remover.axl` calls `ctx.targets.remove("stale")` in every directory,
-or `ctx.targets.remove("stale", kind)` where `_BY_KIND` names a kind, and adds a
-`lint_test` named `fresh` in `direct_generated` and `through_filegroup_generated`;
-`remover.axl` is the port. Both declare `lint_test` (`srcs` non-empty and mergeable),
-`data_test` (`srcs` and `data` non-empty, `srcs` mergeable) and `bare_test` (`srcs`
-mergeable, registered without `NonEmptyAttrs`, which the port declares as
-`non_empty = []`). Neither declares `my_rule`, `my_wrap`, `filegroup` or `alias`;
-`orion_port_remove_matrix_declared` declares the last two.
+or `ctx.targets.remove("stale", kind)` where `_BY_KIND` names a kind, and
+`ctx.targets.remove("gone")` in `mark_maps_last`. It adds a `lint_test` named `fresh`
+in `direct_generated` and `through_filegroup_generated`, and a `my_rule` named
+`fresh` in `generated_undeclared`; `remover.axl` is the port. Both declare `lint_test`
+(`srcs` non-empty and mergeable), `data_test` (`srcs` and `data` non-empty, `srcs`
+mergeable), `bare_test` (`srcs` mergeable, registered without `NonEmptyAttrs`, which
+the port declares as `non_empty = []`) and `dep_test` (`srcs` and `deps` non-empty,
+`srcs` mergeable, `deps` merged after resolution). Neither declares `my_rule`,
+`my_wrap`, `filegroup` or `alias`; `orion_port_remove_matrix_declared` declares the
+last two.
 
 Both tools remove by aspect-gazelle's merge, Gazelle's on a kind table that holds
 only declared kinds:
@@ -23,7 +26,8 @@ only declared kinds:
    by a generated, existing or marked rule, when one was mapped there, else that of
    the mark's kind; a kind no language declares has none.
 4. `# keep` keeps the rule. Otherwise the merge clears the info's mergeable
-   attributes and deletes the rule unless one of its non-empty attributes is left.
+   attributes, and after resolution its resolve attributes, values marked `# keep`
+   aside, and deletes the rule unless one of its non-empty attributes is left.
    Without info nothing is cleared, and only a `filegroup` without `srcs` or an
    `alias` without `actual` goes, by the rule's kind once mapped. Whether a rule of
    an `alias_kind` wrapper is left empty is decided by the info of the kind it wraps,
@@ -59,10 +63,17 @@ only declared kinds:
 | `custom_to_filegroup` | `my_rule`, `srcs` | `my_rule` to `filegroup` | `my_rule` to `filegroup`, none | kept as `filegroup` |
 | `custom_to_filegroup_bare` | `my_rule`, `data` | the same | `my_rule` to `filegroup`, none | deleted |
 | `custom_to_alias_bare` | `my_rule`, `tags` | `my_rule` to `alias` | `my_rule` to `alias`, none | deleted |
+| `resolve_non_empty` | `dep_test`, `srcs`, `deps` | | `dep_test`, its own | deleted: `deps` goes after resolution |
+| `kept_value` | `lint_test`, `srcs` with its value marked `# keep` | | `lint_test`, its own | kept |
 | `alias_kind` | `my_wrap`, an `alias_kind` of `lint_test`, `srcs` | | `my_wrap`, none | kept |
+| `alias_kind_by_kind` | the same | | `lint_test` named, its own | deleted |
 | `alias_kind_bare` | `my_wrap`, an `alias_kind` of `lint_test`, `tags` | | `my_wrap`, none, emptiness by `lint_test`'s | deleted |
+| `self_map` | `lint_test`, `srcs` | `lint_test` to `lint_test` | `lint_test`, its own | deleted |
 | `maybe_declared` | `my_lint_test`, `srcs`, beside a `maybe(lint_test, ...)` | `lint_test` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the argument mapped | deleted, the argument mapped |
 | `maybe_generic_last` | `my_lint_test`, `srcs`, beside a `lint_test`, then a `maybe(filegroup, ...)` | `lint_test` and `filegroup` to `my_lint_test` | `my_lint_test`, `lint_test`'s: the `filegroup` argument is not mapped | deleted, the argument left |
+| `existing_undeclared_last` | `my_lint_test`, `srcs`, beside a `my_rule` | `lint_test` and `my_rule` to `my_lint_test` | `my_lint_test`, none: the `my_rule` mapped last | kept |
+| `mark_maps_last` | `my_lint_test`, `srcs`, beside a `lint_test` and a `my_rule` named `gone` | the same | `my_lint_test`, none: the mark of `gone` mapped `my_rule` last | `stale` and `gone` kept |
+| `generated_undeclared` | `lint_test`, `srcs` | `my_rule` to `lint_test` | `lint_test`, none: the generated `my_rule` mapped | kept |
 
 The reference indexes a removed rule nowhere, in a package it updates or one it
 only indexes, unless the extension adds a rule of its name, so this case runs an
