@@ -222,7 +222,8 @@ fn label_prop() -> serde_json::Value {
 
 /// The published tool surface. Read-only build data only: the API's
 /// org/profile/session management routes are deliberately not exposed. A
-/// mutating tool must not be added here: every entry is published `readOnlyHint`.
+/// mutating tool must not be added here: every entry is published `readOnlyHint`
+/// (see `list_tools_result`).
 fn tool_defs() -> &'static [ToolDef] {
     &[
         ToolDef {
@@ -711,8 +712,15 @@ impl BuildResultsServer {
 
 /// The `tools/list` response for a client that negotiated `version`.
 ///
-/// Every tool is annotated `readOnlyHint` so hosts can call it without a
-/// confirmation prompt; `tool_defs` holds read-only routes only.
+/// Every tool carries the same annotations, since `tool_defs` holds read-only
+/// routes only:
+///
+/// - `readOnlyHint: true`, so hosts can call it without a confirmation prompt.
+/// - `openWorldHint: true`, because build logs and test output are written by
+///   the builds themselves and are untrusted input to the calling agent.
+///
+/// `destructiveHint` and `idempotentHint` are left unset: the spec defines them
+/// only for tools that are not read-only.
 ///
 /// Protocol 2026-07-28 requires `ttlMs` and `cacheScope` on list results, and
 /// a client on that version rejects a list without them, leaving the server
@@ -729,7 +737,7 @@ fn list_tools_result(version: Option<&ProtocolVersion>) -> ListToolsResult {
                 _ => unreachable!("tool schemas are objects by construction"),
             };
             Tool::new(def.name, def.description, Arc::new(schema))
-                .annotate(ToolAnnotations::new().read_only(true))
+                .annotate(ToolAnnotations::new().read_only(true).open_world(true))
         })
         .collect();
     let result = ListToolsResult::with_all_items(tools);
@@ -948,13 +956,21 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_is_annotated_read_only() {
+    fn every_tool_is_annotated_read_only_and_open_world() {
         let json = serde_json::to_value(list_tools_result(None)).unwrap();
         let tools = json["tools"].as_array().unwrap();
         assert_eq!(tools.len(), tool_defs().len());
         for tool in tools {
-            assert_eq!(
-                tool["annotations"]["readOnlyHint"], true,
+            let annotations = &tool["annotations"];
+            assert_eq!(annotations["readOnlyHint"], true, "{}", tool["name"]);
+            assert_eq!(annotations["openWorldHint"], true, "{}", tool["name"]);
+            assert!(
+                annotations.get("destructiveHint").is_none(),
+                "{}",
+                tool["name"]
+            );
+            assert!(
+                annotations.get("idempotentHint").is_none(),
                 "{}",
                 tool["name"]
             );
