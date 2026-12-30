@@ -5,9 +5,10 @@
 #   {"key": ..., "platform": ..., "dir": ..., "binaries": {"gazelle": ..., "aspect_gazelle": ..., "buildfmt": ...}}
 #
 # Binaries are copied into a content-addressed cache,
-# ${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/<sha256 of versions.json>/<platform>/,
-# so a re-pin builds into a fresh directory and a warm cache returns without starting
-# Bazel. A cold run checks that the build resolves exactly the pins in versions.json
+# ${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/<key>/<platform>/, where the
+# key is a sha256 over versions.json and every file under buildfmt/, the sources the
+# buildfmt binary builds from, so a re-pin or a buildfmt change builds into a fresh
+# directory and a warm cache returns without starting Bazel. A cold run checks that the build resolves exactly the pins in versions.json
 # (Bazel release, module versions, the buildtools version Go MVS selects, and the
 # prebuilt binaries' URLs and sha256) before filling the cache, then shuts its Bazel
 # server down. Bazel ignores the system and home rc files, so the host's Bazel
@@ -35,7 +36,8 @@ x86_64 | amd64) arch=amd64 ;;
 esac
 platform="${os}_${arch}"
 
-key="$(shasum -a 256 "$versions" | cut -d' ' -f1)"
+key="$(cd "$here" && { echo versions.json; find buildfmt -type f | LC_ALL=C sort; } |
+    tr '\n' '\0' | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)"
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/$key/$platform"
 manifest="$dir/manifest.json"
 

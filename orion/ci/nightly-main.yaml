@@ -31,18 +31,19 @@ jobs:
       - uses: ./.github/actions/cargo-patch-crate
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.24.12"
+          go-version: "1.26.11"
           cache: false
       - uses: actions/cache@v5
         with:
           path: ~/.cache/aspect/orion-corpus
           key: orion-corpus-all-${{ hashFiles('orion/parity/repos.json') }}
           restore-keys: orion-corpus-all-
-      # The reference binaries tier 3 runs, built once per versions.json.
+      # The reference binaries tier 3 runs, built once per versions.json and
+      # buildfmt source (build.sh's cache key).
       - uses: actions/cache@v5
         with:
           path: ~/.cache/aspect/orion-reference
-          key: orion-reference-${{ runner.os }}-${{ hashFiles('orion/parity/reference/versions.json') }}
+          key: orion-reference-${{ runner.os }}-${{ hashFiles('orion/parity/reference/versions.json', 'orion/parity/reference/buildfmt/**') }}
       - name: Orion nightly
         run: orion/nightly.sh
       - uses: actions/upload-artifact@v7

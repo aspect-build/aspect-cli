@@ -46,8 +46,9 @@ and a host C toolchain for cgo.
 ```
 
 `build.sh` copies the binaries to
-`${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/<sha256 of versions.json>/<platform>/`.
-With that directory filled it prints the manifest and returns without starting Bazel.
+`${XDG_CACHE_HOME:-$HOME/.cache}/aspect/orion-reference/<key>/<platform>/`, the key
+being a sha256 over `versions.json` and the files under `buildfmt/`, which the `buildfmt`
+binary builds from. With that directory filled it prints the manifest and returns without starting Bazel.
 A cold run builds with `-c opt`, ignores the system and home Bazel rc files, checks the
 resolved build against `versions.json`, and shuts its Bazel server down.
 
