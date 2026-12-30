@@ -235,13 +235,15 @@ def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd
         error(ctx.std, "%s: %s" % (member.name, why))
     return child
 
-def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str | None, start) -> struct:
+def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str | None, start, checks) -> struct:
     """One target member of a watch: its change detector, the source tracker
     its protocol candidates mirror the workspace into, its supervisor,
     and `current`, boxed, the target as the last build left it to run (None
     after a failed build, or one that left it nothing to run). The
     supervisor starts it only once `start`, the run's `runset_start`
-    scheduler, has released it, and tells `start` each time it does."""
+    scheduler, has released it, and tells `start` each time it does, once
+    `checks`, the run's `readiness` checks, has stopped the check command
+    still running for the run before."""
     detector = changedetector.new(ctx, member.target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     current = [None]
@@ -251,6 +253,7 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
             return None
         child = _spawn_watched(ctx, ph, current[0], member, label, spawn_cwd, extra_environment = environment, stdin = stdin)
         if child != None:
+            checks.discard(member.name)
             start.started(member.name)
         return child
 
@@ -294,11 +297,11 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
     targets = _build_targets(members)
     by_name = {m.name: m for m in members}
     start = runset_start.new(members, monotonic, watching = True)
-    watched = [_watched_target(ctx, ph, ws, m, label, spawn_cwd, start) for m in members if m.target]
-    watched_by_name = {w.member.name: w for w in watched}
     root = ctx.std.env.bazel_root_dir()
     checks = readiness.new(ctx, root)
     ctx.defer(checks.stop)
+    watched = [_watched_target(ctx, ph, ws, m, label, spawn_cwd, start, checks) for m in members if m.target]
+    watched_by_name = {w.member.name: w for w in watched}
 
     # Command members, by name, once started, and those that exited.
     commands = {}
@@ -395,6 +398,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
     def exited(name, code):
         message = "%s exited with code %d" % (name, code)
         _progress(ph, message + "; watching for changes...")
+        checks.discard(name)
         handle(start.exited(name, code))
 
     def on_exit(index, child_status):

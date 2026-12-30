@@ -1668,6 +1668,46 @@ fn run_watch_reports_a_command_that_cannot_start_and_goes_on() {
     assert!(ws.runs().is_empty(), "{stderr}");
 }
 
+/// Under `--watch`, a check command still running when its member exits
+/// answers for that run alone: a rebuild's restart of the member is checked
+/// anew, so what waits for it does not start on the run before's answer.
+#[test]
+fn run_watch_checks_a_restarted_member_anew() {
+    // //:u's first run exits once its check is running, a check that
+    // passes a second after that exit; every check after it fails.
+    let wait_for_check = "i=0\nwhile [ ! -e \"$RUN_LOG.checked\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n: > \"$RUN_LOG.exiting\"\nexit 1\n";
+    let ws = Workspace::new(RECORDING_TARGET)
+        .with_u(&format!("{RECORDING_U}{wait_for_check}"))
+        .with_runsets(
+            r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_target("//:u", ready = command_ready(["sh", "-c", "if [ -e \"$RUN_LOG.checked\" ]; then exit 1; fi; : > \"$RUN_LOG.checked\"; i=0; while [ ! -e \"$RUN_LOG.exiting\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; sleep 1"])),
+    run_target("//:t", after = ["//:u"]),
+)"#,
+        );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.cli.wait_until("//:u's exit", |stderr| {
+        stderr.contains("progress=//:u exited with code 1")
+    });
+    // Past the first check's second, so that, left running, it has passed
+    // by the restart.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    session
+        .ws
+        .write("u.sh", &format!("{RECORDING_U}exec sleep 120\n"));
+    session.wait_for_runs(2);
+    session.cli.wait_until("the new run's check", |stderr| {
+        stderr.contains("progress=Waiting for //:u: `sh -c")
+            || stderr.contains("progress=//:u is ready")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let state = session.ws.state();
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("//:u is ready"), "{stderr}");
+    assert_eq!(names(&runs(&state)), ["u", "u"], "//:t held back: {stderr}");
+}
+
 /// Under `--watch`, a failed rebuild leaves no target anything to start,
 /// even one that built in it: when `//:t`'s required protocol connection
 /// times out after a rebuild that failed on `//:u` alone, `//:t` switches to

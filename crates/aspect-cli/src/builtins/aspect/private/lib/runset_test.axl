@@ -272,6 +272,20 @@ def _test_command_check_runs_in_the_background(ctx):
     checks.stop()
     _eq("stop ends it", monotonic() - began < 10.0, True)
 
+def _test_discard_stops_a_check_of_an_ended_run(ctx):
+    """`discard` stops a check command whose run of the member has ended,
+    and drops its answer: the next probe starts one anew."""
+    marker = ctx.std.fs.mkdtemp(prefix = "runset-test-") + "/checked"
+    checks = readiness.new(ctx, "/")
+
+    # Passes the first time, fails after.
+    check = command_ready(["sh", "-c", "test ! -e %s && : > %s && sleep 0.3" % (marker, marker)])
+    _eq("started", checks.probe("m", check), None)
+    sleep(600)
+    checks.discard("m")
+    ok, detail = _settle(checks, check)
+    _eq("a new check answers", (ok, detail.endswith("exited with code 1")), (False, True))
+
 def _test_program(ctx):
     _eq("a name on PATH", readiness.program(ctx.std, "sh", "/") != None, True)
     _eq("a name not on PATH", readiness.program(ctx.std, "no-such-program-for-aspect-run", "/"), None)
@@ -318,6 +332,7 @@ _UNIT_TESTS = [
     _test_status_code,
     _test_command_check,
     _test_command_check_runs_in_the_background,
+    _test_discard_stops_a_check_of_an_ended_run,
     _test_program,
     _test_tcp_check,
 ]
