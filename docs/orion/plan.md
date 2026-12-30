@@ -1326,8 +1326,8 @@ of parser tables generated from its `build/parse.y`.
   `profile.axl` and the index `profiles.axl`, which exports them as `profiles` with
   `DEFAULT`, `derive` and the schema. They are the one source of truth.
   `bazel-starlark-profile` evaluates them with starlark-rust and converts a profile
-  value into `bazel_starlark::Profile`, checked and frozen once, so formatting a file
-  costs no AXL. It also generates `bazel-starlark`'s compiled-in copies
+  value into `bazel_starlark::ProfileSpec`, which `Profile::from_spec` checks and
+  freezes once, so formatting a file costs no AXL. It also generates `bazel-starlark`'s compiled-in copies
   (`profiles_generated.rs`) from the same files, and its tests fail when they drift;
   that is how `bazel-starlark` stays free of starlark-rust.
 

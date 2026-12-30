@@ -1,7 +1,7 @@
 # case	seed	kinds	af3aa417e647
 # See orion/parity/buildfile/sets.py for the format.
 # mutate.py --seed=1 --count=6000; type and kinds per case.
-# Selected by minimise.py from the full set; see sets.py.
+# Selected by minimise.py; kept as is after the formatter moved to one buildtools version; see sets.py.
 00000/defs.bzl	1000003	trailing-comma,comment-line	golden
 00020/defs.bzl	1000023	type-syntax	golden
 00031/rules.star	1000034	reorder-args,bytes,sort-directives	golden

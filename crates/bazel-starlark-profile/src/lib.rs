@@ -1,14 +1,13 @@
 //! Formatting profiles from AXL: evaluates profile files with starlark-rust and
-//! converts a profile value into `bazel-starlark`'s [`ProfileSpec`] and
-//! [`Profile`], so that `bazel-starlark` itself stays free of starlark-rust.
+//! converts a profile value into `bazel-starlark`'s [`ProfileSpec`], so that
+//! `bazel-starlark` itself stays free of starlark-rust.
 //!
 //! A profile is an AXL `Profile` record (see `profile.axl` in the CLI's
 //! `@aspect//starlark_format/` module, which documents the schema). It is
 //! converted once; formatting then reads the frozen Rust struct, with no AXL
 //! evaluation per file.
 //!
-//! - [`spec_from_value`] and [`profile_from_value`] convert a value the caller
-//!   evaluated, such as the profile an `aspect` task passes to a Rust builtin.
+//! - [`spec_from_value`] converts a value the caller evaluated.
 //! - [`builtin`] evaluates one of the builtin profile files embedded from
 //!   `crates/aspect-cli/src/builtins/aspect/starlark_format/`, and [`load`] a
 //!   profile file on disk.
@@ -24,10 +23,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
-use bazel_starlark::{Profile, ProfileSpec, TablesSpec};
+use bazel_starlark::{ProfileSpec, TablesSpec};
 use include_dir::{Dir, include_dir};
 use starlark::environment::{FrozenModule, Globals, Module};
 use starlark::eval::{Evaluator, FileLoader};
@@ -280,7 +278,7 @@ fn string_lists(v: Value) -> anyhow::Result<Vec<(String, Vec<String>)>> {
 }
 
 /// Converts an AXL `Profile` value into a [`ProfileSpec`], without checking
-/// names (see [`profile_from_value`]).
+/// names (`bazel_starlark::Profile::from_spec` checks them).
 pub fn spec_from_value<'v>(v: Value<'v>, heap: Heap<'v>) -> anyhow::Result<ProfileSpec> {
     let field = |name: &str| attr(v, name, heap).with_context(|| format!("field `{name}`"));
     let tables = field("tables")?;
@@ -330,12 +328,6 @@ pub fn spec_from_value<'v>(v: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Profi
             module_overrides: strings(table("module_overrides")?)?,
         },
     })
-}
-
-/// Converts an AXL `Profile` value into a checked [`Profile`], once.
-pub fn profile_from_value<'v>(v: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Arc<Profile>> {
-    let spec = spec_from_value(v, heap)?;
-    Ok(Arc::new(Profile::from_spec(&spec).map_err(|e| anyhow!(e))?))
 }
 
 fn rust_str(s: &str) -> String {

@@ -647,7 +647,7 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, ActionError> {
                 ..DefStmt::default()
             });
         }
-        // def_header_type_opt: def_header _ARROW test
+        // def_header_type_opt: def_header _ARROW type_expr
         17 => {
             let mut def = d[0].def_header.take().unwrap();
             def.type_ = Some(d[2].expr());
@@ -1087,19 +1087,19 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, ActionError> {
         90 => {
             v.expr = Some(unary(d[0].pos, &d[0].tok, None));
         }
-        // parameter_type: ident ':' test
+        // parameter_type: ident ':' type_expr
         93 => {
             let x = d[0].expr();
             v.expr = Some(typed(x, d[2].expr())?);
         }
-        // parameter_type: ident ':' test '=' test
+        // parameter_type: ident ':' type_expr '=' test
         94 => {
             let x = d[0].expr();
             let t = typed(x, d[2].expr())?;
             let y = d[4].expr();
             v.expr = Some(binary(t, d[3].pos, &d[3].tok, y));
         }
-        // parameter_type: '*' ident ':' test / _STAR_STAR ident ':' test
+        // parameter_type: '*' ident ':' type_expr / _STAR_STAR ident ':' type_expr
         95 | 96 => {
             let x = d[1].expr();
             let t = typed(x, d[3].expr())?;
@@ -1218,7 +1218,7 @@ fn reduce(rule: i32, d: &mut [Val]) -> Result<Val, ActionError> {
                 token,
             })));
         }
-        // type_arg: _ELLIPSIS / ellipsis: _ELLIPSIS
+        // ellipsis: _ELLIPSIS
         156 => {
             v.expr = Some(Expr::Ellipsis(Box::new(EllipsisExpr {
                 comments: Comments::default(),
