@@ -314,6 +314,57 @@ doc="$(json "$B" "$B_PID" add "$bidi")"
 check "another session is refused it" "$(jq -r .error <<<"$doc")" "branch_in_use"
 check "and the message escapes what a terminal would act on" "$(jq -r .message <<<"$doc" | grep -c $'\xe2\x80\xae' || true)" "0"
 
+section "a configured pool parks clean checkouts"
+check "session A stays live for the reuse test" "$(kill -0 "$A_PID" 2>/dev/null && echo yes)" "yes"
+g clone -q "$ROOT/remote.git" "$ROOT/reuse-repo" 2>/dev/null
+cd "$ROOT/reuse-repo"
+mkdir -p "$H/.aspect"
+cat >"$H/.aspect/config.axl" <<'AXL'
+load("@aspect//feature/worktree_pool.axl", "WorktreePool")
+
+def config(ctx):
+    ctx.features[WorktreePool].args.reuse_checkout = True
+AXL
+
+doc="$(json "$A" "$A_PID" add reuse/a --create=origin/main)"
+parked_slot="$(jq -r .slot <<<"$doc")"
+parked_path="$(jq -r .path <<<"$doc")"
+admin="$(g -C "$parked_path" rev-parse --absolute-git-dir)"
+echo parked >"$admin/pool-reuse-e2e"
+doc="$(cd "$parked_path" && json "$A" "$A_PID" release reuse/a)"
+check "release parks the clean checkout" "$(jq -r '.error // "ok"' <<<"$doc")" "ok"
+check "release reports the current directory was kept" "$(jq -r .cwd_removed <<<"$doc")" "false"
+check "the parked checkout remains" "$(test -f "$parked_path/.git" && echo yes)" "yes"
+check "the Git worktree record remains" "$(test -f "$admin/pool-reuse-e2e" && echo yes)" "yes"
+check "the parked slot stays free" "$(json "$A" "$A_PID" list | jq -r --arg s "$parked_slot" '[.pools[].slots[] | select(.slot == $s)][0].state')" "free"
+doc="$(json "$A" "$A_PID" add reuse/b --create=origin/main)"
+check "a new branch reuses the parked path" "$(jq -r .path <<<"$doc")" "$parked_path"
+check "the Git worktree record is still the same" "$(test -f "$admin/pool-reuse-e2e" && echo yes)" "yes"
+check "the reused checkout holds the new branch" "$(g -C "$parked_path" branch --show-current)" "reuse/b"
+check "release parks it again" "$(cd "$parked_path" && json "$A" "$A_PID" release reuse/b | jq -r '.error // "ok"')" "ok"
+doc="$(json "$A" "$A_PID" add reuse/b)"
+check "an existing local branch reuses the parked path" "$(jq -r .path <<<"$doc")" "$parked_path"
+check "release parks the local branch again" "$(cd "$parked_path" && json "$A" "$A_PID" release reuse/b | jq -r '.error // "ok"')" "ok"
+remote_tip="$(g -C "$ROOT/reuse-repo" rev-parse origin/main)"
+g --git-dir="$ROOT/remote.git" update-ref refs/heads/reuse/remote "$remote_tip"
+g -C "$ROOT/reuse-repo" fetch -q origin
+doc="$(json "$A" "$A_PID" add reuse/remote)"
+check "a matching remote branch reuses the parked path" "$(jq -r .path <<<"$doc")" "$parked_path"
+check "the reused remote branch keeps its upstream" "$(g -C "$parked_path" rev-parse --abbrev-ref --symbolic-full-name '@{u}')" "origin/reuse/remote"
+check "release parks the remote branch again" "$(cd "$parked_path" && json "$A" "$A_PID" release reuse/remote | jq -r '.error // "ok"')" "ok"
+doc="$(json "$A" "$A_PID" add origin/main --detach)"
+check "a detached checkout reuses the parked path" "$(jq -r .path <<<"$doc")" "$parked_path"
+check "the reused checkout stays detached" "$(g -C "$parked_path" symbolic-ref --quiet --short HEAD || echo detached)" "detached"
+check "release parks the detached checkout" "$(outcome "$A" "$A_PID" release "$(jq -r .slot <<<"$doc")")" "ok"
+echo SECRET=1 >"$parked_path/secret.log"
+doc="$(json "$A" "$A_PID" add reuse/c --create=origin/main)"
+new_path="$(jq -r .path <<<"$doc")"
+check "late ignored residue stays on disk" "$(cat "$parked_path/secret.log")" "SECRET=1"
+check "late ignored residue skips that path" "$([[ "$new_path" != "$parked_path" ]] && echo yes)" "yes"
+check "the new checkout has no prior ignored file" "$(test ! -e "$new_path/secret.log" && echo no)" "no"
+check "the fallback slot releases" "$(outcome "$A" "$A_PID" release reuse/c)" "ok"
+cd "$ROOT/repo"
+
 echo
 if [[ "$FAILED" -ne 0 ]]; then
     echo "$FAILED check(s) failed" >&2
