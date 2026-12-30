@@ -26,3 +26,6 @@ ci = true
 [dev-dependencies]
 starlark-cst = { path = "../starlark-cst" }
 tempfile = "3"
+
+[lints]
+workspace = true

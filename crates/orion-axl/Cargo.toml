@@ -24,3 +24,6 @@ thiserror = "2.0.12"
 [dev-dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["secure"] }
 tempfile = "3"
+
+[lints]
+workspace = true

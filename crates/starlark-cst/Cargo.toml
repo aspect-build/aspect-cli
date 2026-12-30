@@ -15,3 +15,6 @@ trace = []
 [package.metadata.orion]
 # Tested by orion/ci.sh.
 ci = true
+
+[lints]
+workspace = true

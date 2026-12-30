@@ -25,3 +25,6 @@ tree-sitter = "0.25.10"
 
 [package.metadata.orion]
 ci = true
+
+[lints]
+workspace = true
