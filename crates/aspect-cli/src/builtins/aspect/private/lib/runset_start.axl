@@ -36,15 +36,16 @@ def _new(members: list, clock, watching = False) -> struct:
     when its `ready` check passes. It fails when it exits before it is ready
     (a `once` member with a code other than 0), or when its check has not
     passed `timeout_ms` after it started, a check command still running
-    then included. With `watching` (under `--watch`) a timeout is reported
-    once, as a `waiting` event, and the member stays starting, its check
-    still running, since nothing would restart a member a rebuild leaves
-    alone. A member that starts again (under `--watch`, after a rebuild) is
+    then included: the failure gives the reason the check before it
+    failed, when there was one. With `watching` (under `--watch`) a timeout
+    is reported once, as a `waiting` event, and the member stays starting,
+    its check still running, since nothing would restart a member a rebuild
+    leaves alone. A member that starts again (under `--watch`, after a rebuild) is
     checked again unless it is already ready; once ready, a member stays
     ready, so that what waited for it keeps running."""
     by_name = {m.name: m for m in members}
     state = {
-        m.name: {"phase": _WAITING, "started_at": 0.0, "next_check": 0.0, "timed_out": False, "reported": None}
+        m.name: {"phase": _WAITING, "started_at": 0.0, "next_check": 0.0, "timed_out": False, "reported": None, "failed_check": ""}
         for m in members
     }
 
@@ -57,6 +58,7 @@ def _new(members: list, clock, watching = False) -> struct:
         s["next_check"] = s["started_at"]
         s["timed_out"] = False
         s["reported"] = None
+        s["failed_check"] = ""
         s["phase"] = _READY if m.ready == None and not m.once else _STARTING
 
     def exited(name: str, code: int) -> list:
@@ -88,9 +90,10 @@ def _new(members: list, clock, watching = False) -> struct:
             if result == None:
                 if elapsed_ms >= m.ready.timeout_ms and not watching:
                     s["phase"] = _FAILED
-                    events.append(StartEvent(kind = "failed", member = m.name, detail = "not ready after %dms: its check is still running" % m.ready.timeout_ms))
+                    events.append(StartEvent(kind = "failed", member = m.name, detail = "not ready after %dms: %s" % (m.ready.timeout_ms, s["failed_check"] or "its check is still running")))
                 continue
             ok, detail = result
+            s["failed_check"] = detail
             s["next_check"] = now + m.ready.interval_ms / 1000.0
             if ok:
                 s["phase"] = _READY

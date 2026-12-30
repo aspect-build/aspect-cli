@@ -203,6 +203,18 @@ def _test_a_running_check_is_asked_again(_ctx):
         else:
             _eq("the timeout fails it", events, [("failed", "not ready after 1000ms: its check is still running")])
 
+def _test_a_timeout_during_a_check_gives_the_failure_before_it(_ctx):
+    """A member whose timeout passes while a later check command runs fails
+    with the reason the check before it failed."""
+    clock = _clock()
+    start = runset_start.new([run_command("db", ["db"], ready = command_ready(["check"], timeout_ms = 1000))], clock.now)
+    start.advance(_no_checks)
+    start.started("db")
+    checks = _checks({"db": [(False, "`check` exited with code 2"), None]})
+    _eq("the first check fails", [(e.kind, e.detail) for e in start.advance(checks.check)], [("waiting", "`check` exited with code 2")])
+    clock.tick(1.0)
+    _eq("the timeout names it", [(e.kind, e.detail) for e in start.advance(checks.check)], [("failed", "not ready after 1000ms: `check` exited with code 2")])
+
 def _test_restart_checks_again_until_ready(_ctx):
     """Under --watch a member that failed starts again and is checked again;
     one already ready stays ready."""
@@ -327,6 +339,7 @@ _UNIT_TESTS = [
     _test_watch_keeps_checking_after_a_timeout,
     _test_exits_before_ready,
     _test_a_running_check_is_asked_again,
+    _test_a_timeout_during_a_check_gives_the_failure_before_it,
     _test_restart_checks_again_until_ready,
     _test_http_target,
     _test_status_code,
