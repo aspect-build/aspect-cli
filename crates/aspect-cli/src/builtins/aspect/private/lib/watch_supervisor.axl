@@ -347,12 +347,16 @@ def _new(ctx: TaskContext, spawn, candidate_factory = None, clock = monotonic, o
 def _run(ws, supervisors: list, on_batch, on_exit = None, on_stop = None, tick_ms = 100) -> int:
     """Poll each of `supervisors`' children and hand each settled batch from
     `ws` to `on_batch` until `ws.cancellation` is cancelled, then stop every
-    child and return 0. `on_exit(index, status)` hears of a child that exited
-    on its own, by its supervisor's index in `supervisors`."""
+    child and return 0. Every child is cancelled before any is waited for,
+    so their grace periods run at once. `on_exit(index, status)` hears of a
+    child that exited on its own, by its supervisor's index in
+    `supervisors`."""
     for _tick in sleep_iter(tick_ms):
         if ws.cancellation.cancelled:
             if on_stop != None:
                 on_stop()
+            for supervisor in supervisors:
+                supervisor.cancel()
             for supervisor in supervisors:
                 supervisor.stop()
             return 0

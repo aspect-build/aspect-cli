@@ -11,6 +11,8 @@ def _eq(label, got, want):
         fail("%s: got %r, want %r" % (label, got, want))
 
 def _child():
+    """A fake `std.process.Child`. Its token's `cancel` is idempotent, as a
+    real one's is, so `kill_count` counts the cancels that stopped it."""
     state = {
         "kill_count": 0,
         "status": None,
@@ -18,6 +20,8 @@ def _child():
     }
 
     def cancel():
+        if state["kill_count"] > 0:
+            return
         state["kill_count"] += 1
         if "on_cancel" in state:
             state["on_cancel"]()
@@ -187,10 +191,9 @@ def _test_cancel_does_not_wait(ctx):
     _eq("cancelled", spawner.children[0].state["kill_count"], 1)
     _eq("not waited for", spawner.children[0].state["wait_count"], 0)
 
-def _test_cancel_all_then_stop_cancels_before_waiting(ctx):
-    """The pattern `aspect run --watch` ends on: cancel every supervisor,
-    then stop each. Every child is cancelled before any is waited for, so
-    their grace periods run at once."""
+def _test_run_cancels_every_child_before_waiting_for_any(ctx):
+    """However the watch's token is cancelled, `run` cancels every child
+    before it waits for any, so their grace periods run at once."""
     first, first_spawner, _ = _supervisor(ctx, [[]])
     second, second_spawner, _ = _supervisor(ctx, [[]])
     first.restart()
@@ -200,10 +203,10 @@ def _test_cancel_all_then_stop_cancels_before_waiting(ctx):
         child = spawner.children[0]
         child.state["on_cancel"] = lambda name = name: order.append("cancel " + name)
         child.state["on_wait"] = lambda name = name: order.append("wait " + name)
-    for supervisor in [first, second]:
-        supervisor.cancel()
-    for supervisor in [first, second]:
-        supervisor.stop()
+    token = ctx.cancellation.root.child()
+    token.cancel()
+    ws = struct(cancellation = token, try_pop = lambda: None)
+    watch_supervisor.run(ws, [first, second], lambda batch: fail("no batch expected"))
     _eq("both cancelled before the first wait", order[:2], ["cancel first", "cancel second"])
     _eq("waited for both", [e for e in order if e.startswith("wait")], ["wait first", "wait second"])
 
@@ -1049,7 +1052,7 @@ _UNIT_TESTS = [
     _test_run_supervises_several_children,
     _test_fatal_error_names_the_target,
     _test_cancel_does_not_wait,
-    _test_cancel_all_then_stop_cancels_before_waiting,
+    _test_run_cancels_every_child_before_waiting_for_any,
     _test_child_exit_closes_active_protocol,
     _test_negotiation_failure_disables_protocol,
     _test_initialization_failure_disables_protocol,
