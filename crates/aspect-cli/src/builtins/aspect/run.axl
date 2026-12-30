@@ -286,8 +286,10 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
     what the rebuild changed of its own. Command members start once. Runs
     until Ctrl-C, the session's normal ending: the members and any rebuild
     in flight are bound to the root, so they are already stopping; the loop
-    waits for the members and returns 0. With `distinct_targets`, two
-    spellings of one target end the task once the first build shows it."""
+    waits for the members and returns 0. With `distinct_targets`, a
+    successful build that leaves two targets running one program
+    (`_same_target`) ends the task with exit 1 instead, every member
+    stopped."""
     ws = watch.new(ctx, rc = rc, local_repositories = True)
     targets = _build_targets(members)
     by_name = {m.name: m for m in members}

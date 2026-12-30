@@ -12,7 +12,10 @@
 //! ```
 //!
 //! Paths are relative to the package, as a BUILD file's are. Only
-//! `executable` is required. With `module_lock`, the build writes the
+//! `executable` is required. A rule file of `{"actual": "//pkg:other"}`
+//! makes the target an alias: the build builds `//pkg:other` and reports
+//! its outputs under the alias's label, as Bazel reports an `alias`. With
+//! `module_lock`, the build writes the
 //! workspace's `MODULE.bazel.lock` when there is none, as Bazel does on a
 //! workspace's first build. A label in another form, a missing or
 //! malformed rule file, or a missing source fails the build with exit code 1
@@ -188,6 +191,18 @@ fn build(
         .and_then(|text| {
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", rule_path.display()))
         })?;
+    if let Some(actual) = rule["actual"].as_str() {
+        let mut built = build(workspace, exec_root, cache, actual, aspect, index)?;
+        for event in &mut built.events {
+            if let Some(BuildEventId {
+                id: Some(Id::TargetCompleted(id)),
+            }) = &mut event.id
+            {
+                id.label = label.to_owned();
+            }
+        }
+        return Ok(built);
+    }
     let source = rule["executable"]
         .as_str()
         .ok_or_else(|| format!("{}: no \"executable\"", rule_path.display()))?;
@@ -561,6 +576,31 @@ mod tests {
             r#"{"executable": "t.sh", "action": "copy"}"#,
         );
         assert_eq!(f.build(&["//:t"]), (vec![], 1));
+    }
+
+    #[test]
+    fn an_alias_reports_its_actual_targets_outputs_under_its_own_label() {
+        let f = Fixture::new(r#"{"executable": "t.sh"}"#);
+        f.write("a.basil.json", r#"{"actual": "//:t"}"#);
+        let labels = ["//:a".to_owned()];
+        let (events, executed, code) = build_all(
+            &f.workspace(),
+            &f.dir.path().join("output_base"),
+            &labels,
+            DEFAULT_ASPECT,
+        );
+        assert_eq!((executed, code), (spawn(), 0));
+        let completed: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match &event.id {
+                Some(BuildEventId {
+                    id: Some(Id::TargetCompleted(id)),
+                }) => Some(id.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, ["//:a", "//:a"]);
+        assert!(f.exe().is_file(), "the actual target's executable");
     }
 
     #[test]
