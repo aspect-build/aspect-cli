@@ -1037,6 +1037,47 @@ fn run_of_several_targets_where_one_does_not_build_runs_nothing() {
     assert!(ws.runs().is_empty(), "{stderr}");
 }
 
+/// A target and an alias of it run one program, so they are refused after
+/// the build, which resolves both at once, and nothing runs.
+#[test]
+fn run_refuses_a_target_and_an_alias_of_it() {
+    let ws = Workspace::new(RECORDING_TARGET);
+    ws.write("a.basil.json", r#"{"actual": "//:t"}"#);
+    let (status, stderr, ws) = ws.start(&["run", "//:t", "//:a"]).finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("build_end=0"), "{stderr}");
+    assert!(
+        stderr.contains("//:t and //:a are the same target; each target runs once"),
+        "{stderr}"
+    );
+    assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Under `--watch`, a rebuild that makes two targets one program ends the
+/// watch with exit 1 and stops every target it was running.
+#[test]
+fn run_watch_stops_every_target_when_a_rebuild_makes_two_targets_one() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
+        .with_u(&format!("{RECORDING_U}exec sleep 120\n"));
+    let mut session = ws.start(&["run", "//:t", "//:u", "--watch"]);
+    let runs = session.wait_for_runs(2);
+    session.ws.write("u.basil.json", r#"{"actual": "//:t"}"#);
+    let (status, stderr, ws) = session.finish();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("//:t and //:u are the same target; each target runs once"),
+        "{stderr}"
+    );
+    for run in &runs {
+        assert!(
+            !is_running(&run["pid"]),
+            "{} was stopped: {stderr}",
+            run["name"]
+        );
+    }
+    assert_eq!(ws.runs().len(), 2, "{stderr}");
+}
+
 /// Progress lines name up to three targets, then how many more.
 #[test]
 fn run_names_the_first_two_of_four_targets_and_how_many_more() {
