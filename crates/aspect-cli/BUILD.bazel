@@ -592,8 +592,7 @@ rust_test(
         "ASPECT_CLI_BIN": "$(rootpath :aspect-cli)",
         "BASIL_BIN": "$(rootpath //crates/basil)",
     },
-    deps = [
-        "//crates/axl-runtime",
+    deps = INTEGRATION_TEST_DEPS + [
         "@crates//tempfile",
     ],
 )
