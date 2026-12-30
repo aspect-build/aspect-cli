@@ -242,8 +242,8 @@ impl Engine for ReferenceEngine {
 /// release formats them, for a reference that links another buildtools (see
 /// [`ReferenceEngine::reformat`]). It holds the bytes of the case tree's build
 /// files from before the run; [`Reformat::apply`] then formats, with `buildfmt`
-/// and as a BUILD file, each build file that is new or whose bytes changed.
-/// Every file a Gazelle run writes is a build file, formatted whole by its own
+/// and as a BUILD file, each build file that is new or whose bytes changed. A
+/// Gazelle run formats each build file it writes whole, with its own
 /// buildtools.
 ///
 /// A build file is one [`is_build_file`] names (`BUILD`, `BUILD.<anything>`)

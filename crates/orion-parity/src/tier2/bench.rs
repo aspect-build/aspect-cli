@@ -10,10 +10,10 @@
 //! alike:
 //!
 //! - `reference`: the pinned reference binary with the case's arguments and
-//!   environment, as `tier2 settle` runs it, on a fresh copy of the tree; what
-//!   an aspect-gazelle run writes is then formatted as the synced buildtools
-//!   release formats it, as the settle run's is, after the timed run
-//!   ([`crate::reference::Reformat`]);
+//!   environment, as `tier2 settle` runs it, on a fresh copy of the tree; the
+//!   BUILD files an aspect-gazelle run writes are then formatted as the synced
+//!   buildtools release formats them, as in the settle run, after the timed
+//!   run ([`crate::reference::Reformat`]);
 //! - `orion` `cold`: Orion on a fresh copy, with an empty extraction cache;
 //! - `orion` `warm`: Orion on another fresh copy at the same path, with the
 //!   cache the cold run saved. A fresh copy has new inodes, so every file is
