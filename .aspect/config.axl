@@ -88,6 +88,7 @@ load("@aspect//private/lib/resp_test.axl", "resp_tests")
 load("@aspect//private/lib/results_pages_test.axl", "results_pages_tests")
 load("@aspect//private/lib/runnable_test.axl", "runnable_tests")
 load("@aspect//private/lib/runner_job_history_test.axl", "runner_job_history_tests")
+load("@aspect//private/lib/runset_test.axl", "runset_tests")
 load("@aspect//private/lib/sandbox_recovery_test.axl", "sandbox_recovery_tests")
 load("@aspect//private/lib/table_test.axl", "table_tests")
 load("@aspect//private/lib/tar_test.axl", "tar_tests")
@@ -479,6 +480,10 @@ def config(ctx: ConfigContext):
     # Watched-child update selection and permanent restart fallback.
     # Run with: aspect dev test-watch-supervisor
     ctx.tasks.add(watch_supervisor_tests)
+
+    # Runset declarations, their start order and readiness checks.
+    # Run with: aspect dev test-runset
+    ctx.tasks.add(runset_tests)
 
     # Workspace-watch batch dispatch and queued-batch coalescing.
     # Run with: aspect dev test-watch

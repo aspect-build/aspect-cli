@@ -1,0 +1,192 @@
+"""Runset members' `ready` checks (see `@aspect//runset.axl`).
+
+The start loop runs them between its polls of the members, so no check may
+hold it up for long: a TCP or HTTP check runs to its end, its connection
+and each read getting at most `_PROBE_MS`, while a check command runs in
+the background, polled each time its check is due, and is stopped once it
+has run its check's `timeout_ms`, or once the run of its member it checks
+has ended."""
+
+load("@std//time.axl", "monotonic")
+
+_PROBE_MS = 1000
+
+def _ascii_digits(text: str) -> bool:
+    """Whether `text` is one or more of `0`-`9`; `isdigit` takes other
+    scripts' digits too, which `int` refuses."""
+    return bool(text) and all([c in "0123456789" for c in text.elems()])
+
+def _spawn_error(word: str, err) -> str:
+    """Why the program `word`, found on disk, did not start: the OS error
+    alone, since the runtime's message repeats the absolute path."""
+    return "`%s` could not start: %s; if it is a script, check its `#!` line" % (word, err.message.rpartition(": ")[2])
+
+def _http_target(url: str) -> tuple | None:
+    """`(address, host, target)` of an `http://` URL: the `host:port` to
+    connect to, port 80 unless given; the `Host` header, which keeps a port
+    the URL gives; and the request target, its path and query. Userinfo and
+    a fragment are dropped, and an IPv6 host keeps its brackets. None when
+    the URL names no host, or follows it with anything but `:` and a port
+    from 1 to 65535."""
+    rest = url[len("http://"):] if url.startswith("http://") else url
+    end = len(rest)
+    for c in "/?#".elems():
+        i = rest.find(c)
+        if i >= 0 and i < end:
+            end = i
+    authority = rest[:end].rpartition("@")[2]
+    tail = rest[end:].partition("#")[0]
+    target = tail if tail.startswith("/") else "/" + tail
+    if authority.startswith("["):
+        close = authority.find("]")
+        if close < 2:
+            return None
+        hostname, port = authority[:close + 1], authority[close + 1:]
+    else:
+        colon = authority.find(":")
+        hostname, port = (authority, "") if colon < 0 else (authority[:colon], authority[colon:])
+    if not hostname or (port and not (port.startswith(":") and _ascii_digits(port[1:]) and int(port[1:]) > 0 and int(port[1:]) < 65536)):
+        return None
+    return hostname + (port or ":80"), authority, target
+
+def _status_code(reply) -> int | None:
+    """The status code of an HTTP response's first bytes, None when they are
+    not one."""
+    if len(reply) < 12 or reply[:5] != bytes("HTTP/") or reply[8] != 32:
+        return None
+    code = 0
+    for i in range(9, 12):
+        digit = reply[i] - 48
+        if digit < 0 or digit > 9:
+            return None
+        code = code * 10 + digit
+    return code
+
+def _tcp(ctx: TaskContext, check) -> tuple:
+    err, stream = ctx.std.net.tcp.try_connect("%s:%d" % (check.host, check.port), timeout_ms = _PROBE_MS)
+    if err != None:
+        return False, "%s:%d: %s" % (check.host, check.port, err.kind)
+    stream.close()
+    return True, ""
+
+def _http(ctx: TaskContext, check) -> tuple:
+    address, host, target = _http_target(check.url)
+
+    def get():
+        stream = ctx.std.net.tcp.connect(address, timeout_ms = _PROBE_MS)
+        stream.set_read_timeout(_PROBE_MS)
+        stream.set_write_timeout(_PROBE_MS)
+        stream.write_all("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % (target, host))
+
+        # The status line may arrive in pieces.
+        reply = stream.read(64)
+        for _ in range(8):
+            if len(reply) >= 12:
+                break
+            more = stream.read(64)
+            if len(more) == 0:
+                break
+            reply = reply + more
+        stream.close()
+        return reply
+
+    err, reply = catch(get, types = [std.io.Error])
+    if err != None:
+        return False, "%s: %s" % (check.url, err.kind)
+    code = _status_code(reply)
+    if code == 200:
+        return True, ""
+    return False, "%s answered %s" % (check.url, code if code != None else "something other than HTTP")
+
+def _program(std, word: str, root: str) -> str | None:
+    """The executable a command's first word names: a path, relative to
+    `root` unless absolute, or else a name looked up on `PATH`. None when
+    that is not an executable file."""
+    if "/" not in word:
+        return std.process.which(word)
+    return std.process.which(word if word.startswith("/") else root.rstrip("/") + "/" + word)
+
+def _not_found(word: str) -> str:
+    """Why `_program` found nothing for `word`."""
+    if "/" not in word:
+        return "`%s` is not an executable on PATH" % word
+    return "`%s` is not an executable file (a relative path starts at the workspace root)" % word
+
+def _new(ctx: TaskContext, root: str, clock = monotonic) -> struct:
+    """The `ready` checks of one run, check commands run from `root`.
+
+    `probe(name, check)` runs the member `name`'s `check` (a `ReadyCheck`)
+    and returns `(ok, detail)`, `detail` saying why it did not pass; for a
+    check command, it starts the command and returns None while that runs,
+    to be asked again. A command that runs `timeout_ms` (by `clock`, in
+    seconds) is stopped and fails its check, as does one that cannot start
+    (a bad `#!` line). `discard(name)` stops the check command still
+    running for `name`, if any: its answer would be about a run of the
+    member that has ended, so the next `probe` starts one anew. `stop()`
+    stops every check command still running, and waits for it."""
+    running = {}
+    stopping = []
+
+    def discard(name: str) -> None:
+        run = running.pop(name, None)
+        if run != None:
+            run.child.cancellation.cancel()
+            stopping.append(run.child)
+
+    def command(name, check):
+        run = running.get(name)
+        if run == None:
+            program = _program(ctx.std, check.command[0], root)
+            if program == None:
+                return False, _not_found(check.command[0])
+
+            # In its own process group, so that stopping it stops what it
+            # started too. A failed spawn raises an untyped error: only
+            # `spawn` is inside the catch, so nothing else is caught with it.
+            spawn = ctx.std.process.command(program).args(check.command[1:]).current_dir(root).process_group(0).stdin("null").stdout("null").stderr("null").spawn
+            err, child = catch(spawn)
+            if err != None:
+                return False, _spawn_error(check.command[0], err)
+            run = struct(child = child, deadline = clock() + check.timeout_ms / 1000.0)
+            running[name] = run
+        status = run.child.try_wait()
+        if status != None:
+            running.pop(name)
+            if status.code == 0:
+                return True, ""
+            return False, "`%s` exited with code %s" % (" ".join(check.command), status.code)
+        if clock() < run.deadline:
+            return None
+        discard(name)
+        return False, "`%s` ran longer than %dms" % (" ".join(check.command), check.timeout_ms)
+
+    def probe(name: str, check) -> tuple | None:
+        # Reaps the commands `discard` stopped once they have ended.
+        still_stopping = [child for child in stopping if child.try_wait() == None]
+        stopping.clear()
+        stopping.extend(still_stopping)
+        if check.kind == "tcp":
+            return _tcp(ctx, check)
+        if check.kind == "http":
+            return _http(ctx, check)
+        return command(name, check)
+
+    def stop() -> None:
+        children = [run.child for run in running.values()] + stopping
+        running.clear()
+        stopping.clear()
+        for child in children:
+            child.cancellation.cancel()
+        for child in children:
+            child.wait()
+
+    return struct(discard = discard, probe = probe, stop = stop)
+
+readiness = namespace(
+    http_target = _http_target,
+    new = _new,
+    not_found = _not_found,
+    program = _program,
+    spawn_error = _spawn_error,
+    status_code = _status_code,
+)
