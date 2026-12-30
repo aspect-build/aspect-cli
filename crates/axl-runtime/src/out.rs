@@ -323,9 +323,11 @@ impl Stream {
     /// escape or a character it would split held back too. What is held back
     /// is no longer than [`MAX_PENDING`] and `keep` together, a secret across
     /// that point aside, so a secret whose parts more than that keeps apart
-    /// (escapes, or control characters the files drop) can be split. When
-    /// the line begins with the secrets the cut would split, it is made after
-    /// them instead.
+    /// (escapes, or control characters the files drop) can be split. The
+    /// secrets the cut would split are found once, those that overlap as one
+    /// ([`secret_spans`]); when the line begins with them, the cut is made
+    /// after them instead, and a secret still arriving that overlaps the last
+    /// of them can be split.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
         self.take_with(secrets, all, false)
     }
@@ -348,39 +350,26 @@ impl Stream {
             None if self.pending.len() > MAX_PENDING + keep => {
                 let floor = self.pending.len() - (MAX_PENDING + keep);
                 let cut = safe_cut(&self.pending, before_shown(&self.pending, keep).max(floor));
-                let across = |at: usize| {
-                    let mut hits = written_across(&self.pending, at, secrets);
-                    hits.extend(shown_across(&self.pending, at, longest - 1, secrets));
-                    if xml {
-                        hits.extend(xml_across(&self.pending, at, keep, secrets));
-                    }
-                    hits
-                };
-                // Back to where the secrets the cut splits begin, and those
-                // that splits, and so on.
-                let mut at = cut;
-                let mut after = cut;
-                while at > 0 {
-                    let hits = across(at);
-                    let Some(start) = hits.iter().map(|h| h.start).min() else {
-                        break;
-                    };
-                    after = hits.iter().map(|h| h.end).fold(after, usize::max);
-                    at = start;
-                }
                 if cut == 0 {
-                    // One escape left open from the line's start.
+                    // Nothing before it can be written alone: an escape left
+                    // open, or a character, from the line's start.
                     self.pending.len()
-                } else if at == 0 {
-                    // The line begins with them: after them instead, and
-                    // after any the cut then splits.
-                    let mut at = safe_start(&self.pending, after);
-                    while let Some(end) = across(at).iter().map(|h| h.end).max() {
-                        at = safe_start(&self.pending, end);
-                    }
-                    at
                 } else {
-                    at
+                    let spans = secret_spans(&self.pending, secrets, xml);
+                    let within = |at: usize| spans.iter().find(|s| s.start < at && at < s.end);
+                    match within(cut) {
+                        None => cut,
+                        Some(span) if span.start > 0 => span.start,
+                        // The line begins with the secrets it would split:
+                        // after them instead.
+                        Some(span) => {
+                            let mut at = safe_start(&self.pending, span.end);
+                            while let Some(span) = within(at) {
+                                at = safe_start(&self.pending, span.end);
+                            }
+                            at
+                        }
+                    }
                 }
             }
             None => return None,
@@ -440,35 +429,18 @@ fn shows(seg: &[u8], i: usize) -> bool {
     }
 }
 
-/// Where in `b` each secret written as it is spans `at`, a cut in it.
-fn written_across(b: &[u8], at: usize, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
-    let mut hits = vec![];
-    for secret in secrets.iter().map(|s| s.as_bytes()) {
-        let window = at.saturating_sub(secret.len() - 1);
-        let near = &b[window..(at + secret.len() - 1).min(b.len())];
-        if let Some(i) = near.windows(secret.len()).position(|w| w == secret)
-            && window + i < at
-        {
-            hits.push(window + i..window + i + secret.len());
-        }
-    }
-    hits
-}
-
-/// Where in `b` each secret that its text as shown (its escape sequences and
-/// the control characters the files drop skipped) spells spans `at`, a cut in
-/// it, looked for from `keep` shown bytes before it to `b`'s end.
-fn shown_across(
-    b: &[u8],
-    at: usize,
-    keep: usize,
-    secrets: &[String],
-) -> Vec<std::ops::Range<usize>> {
-    let from = before_shown(&b[..at], keep);
-    let mut shown = vec![];
-    let mut written_at = vec![];
-    let mut i = from;
-    for (escape, seg) in bazel::console::ansi::segments(&b[from..]) {
+/// Where in `b` its secrets are, as written, as its text shows them (its
+/// escape sequences and the control characters the files drop skipped),
+/// and with `xml` as character references spell them: sorted spans, those
+/// that overlap joined. A byte that is not UTF-8 is read as U+FFFD, which no
+/// secret holds, so each valid run is looked in alone for references.
+fn secret_spans(b: &[u8], secrets: &[String], xml: bool) -> Vec<std::ops::Range<usize>> {
+    use bazel::bes::redact::redaction_ranges;
+    let mut hits = redaction_ranges(b, secrets);
+    let mut shown = Vec::with_capacity(b.len());
+    let mut written_at = Vec::with_capacity(b.len());
+    let mut i = 0;
+    for (escape, seg) in bazel::console::ansi::segments(b) {
         if !escape {
             for (j, &byte) in seg.iter().enumerate() {
                 if shows(seg, j) {
@@ -479,11 +451,31 @@ fn shown_across(
         }
         i += seg.len();
     }
-    bazel::bes::redact::redaction_ranges(&shown, secrets)
-        .into_iter()
-        .map(|r| written_at[r.start]..written_at[r.end - 1] + 1)
-        .filter(|hit| hit.start < at && at < hit.end)
-        .collect()
+    hits.extend(
+        redaction_ranges(&shown, secrets)
+            .into_iter()
+            .map(|r| written_at[r.start]..written_at[r.end - 1] + 1),
+    );
+    if xml {
+        let mut offset = 0;
+        for chunk in b.utf8_chunks() {
+            hits.extend(
+                xml_hits(chunk.valid(), secrets)
+                    .into_iter()
+                    .map(|h| offset + h.start..offset + h.end),
+            );
+            offset += chunk.valid().len() + chunk.invalid().len();
+        }
+    }
+    hits.sort_by_key(|h| h.start);
+    let mut spans: Vec<std::ops::Range<usize>> = vec![];
+    for hit in hits {
+        match spans.last_mut() {
+            Some(last) if hit.start < last.end => last.end = last.end.max(hit.end),
+            _ => spans.push(hit),
+        }
+    }
+    spans
 }
 
 /// How many of `unlinked`'s spans `bytes` leaves open: a start it never
@@ -1183,25 +1175,6 @@ fn xml_hits(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
         .into_iter()
         .map(|r| spans[r.start].0..spans[r.end - 1].1)
         .collect()
-}
-
-/// Where in `b` each secret that references spell spans `at`, a cut in it,
-/// looked for in the `keep` bytes either side of it. A byte that is not
-/// UTF-8 is read as U+FFFD, which no secret holds, so each valid run is
-/// looked in alone.
-fn xml_across(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
-    let from = at.saturating_sub(keep);
-    let mut offset = from;
-    let mut hits = vec![];
-    for chunk in b[from..(at + keep).min(b.len())].utf8_chunks() {
-        for hit in xml_hits(chunk.valid(), secrets) {
-            if offset + hit.start < at && at < offset + hit.end {
-                hits.push(offset + hit.start..offset + hit.end);
-            }
-        }
-        offset += chunk.valid().len() + chunk.invalid().len();
-    }
-    hits
 }
 
 /// The character the reference at the start of `text` stands for, and the
@@ -3553,6 +3526,30 @@ mod output_log_tests {
             log.push(line.as_bytes());
             log.push(rest.as_bytes());
             assert_eq!(files(&dir).0, want, "{tail:?} in the files");
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_a_secret_that_overlaps_itself_is_cut_in_one_pass() {
+        // Its matches overlap into one span as long as the run: the cut is
+        // made at its edge at once, not a secret's length at a time.
+        for (secret, unit) in [("aaaa", "a"), ("abab", "ab")] {
+            let line = unit.repeat(256 * 1024 / unit.len());
+            let mut r = crate::out::LogRedactor::with(vec![secret.into()]);
+            let started = std::time::Instant::now();
+            let mut out = vec![];
+            for read in format!("x{line}\n").as_bytes().chunks(64 * 1024) {
+                out.extend(r.push(read));
+            }
+            out.extend(r.finish());
+            // A marker for each part it is written in, and nothing of it.
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!(out.replace("<REDACTED>", ""), "x\n", "{secret}");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "{secret}: {:?}",
+                started.elapsed()
+            );
         }
     }
 
