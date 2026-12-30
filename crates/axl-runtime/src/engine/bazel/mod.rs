@@ -857,10 +857,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   undrained one cannot hang the build. `[]` writes the log with no consumer;
     ///   `[execution_log.record()]` only records it in the task invocation's
     ///   history, which is skipped where recording cannot be done (see `record`).
-    ///   Beside the caller's own binary or JSON log (`--execution_log_binary_file`,
-    ///   `--execution_log_json_file`), which Bazel will not write with a compact
-    ///   one, a list of only iterators (and `record()`) writes none: each
-    ///   iterator ends with no entries, a task's own with a warning.
+    ///   A binary or JSON log `flags` name is written by `wait()` from the
+    ///   compact one (see `record`), so a build whose `wait()` does not get
+    ///   that far leaves none. Bazel then writes, and uploads to a BES
+    ///   backend, the compact log, kept as `record()` keeps it. Beside one
+    ///   left to Bazel (see `record`), a list of only iterators (and
+    ///   `record()`) writes none: each iterator ends with no entries, a
+    ///   task's own with a warning.
     ///
     /// **Examples**
     ///
@@ -1108,10 +1111,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     ///   undrained one cannot hang the build. `[]` writes the log with no consumer;
     ///   `[execution_log.record()]` only records it in the task invocation's
     ///   history, which is skipped where recording cannot be done (see `record`).
-    ///   Beside the caller's own binary or JSON log (`--execution_log_binary_file`,
-    ///   `--execution_log_json_file`), which Bazel will not write with a compact
-    ///   one, a list of only iterators (and `record()`) writes none: each
-    ///   iterator ends with no entries, a task's own with a warning.
+    ///   A binary or JSON log `flags` name is written by `wait()` from the
+    ///   compact one (see `record`), so a build whose `wait()` does not get
+    ///   that far leaves none. Bazel then writes, and uploads to a BES
+    ///   backend, the compact log, kept as `record()` keeps it. Beside one
+    ///   left to Bazel (see `record`), a list of only iterators (and
+    ///   `record()`) writes none: each iterator ends with no entries, a
+    ///   task's own with a warning.
     ///
     /// **Examples**
     ///
@@ -2076,11 +2082,14 @@ fn register_execlog_sinks(globals: &mut GlobalsBuilder) {
     /// Bazel uploads it as a build tool log wherever a BES backend is wired.
     /// `record_every_build()` does the same for every build of the task.
     /// Recording needs the build's `rc`, since Bazel's own rc files could name
-    /// a log path no flag shows, and Bazel 7.4 or later, and is skipped beside
-    /// an `--execution_log_binary_file` or `--execution_log_json_file`, since
-    /// Bazel takes one format at a time. Without a history folder, in a task
-    /// that keeps no history or one whose history cannot be written, the log
-    /// goes to a temp file, where Bazel still uploads it.
+    /// a log path no flag shows, and Bazel 7.4 or later. Bazel writes one log
+    /// format a build, so the CLI writes an `--execution_log_binary_file` or
+    /// `--execution_log_json_file` the caller asked for from the compact log
+    /// itself; recording is skipped beside one it leaves to Bazel: one Bazel
+    /// 10 streams or puts at its default location (an empty or `true` value),
+    /// or any on a Bazel whose version cannot be told. Without a history
+    /// folder, in a task that keeps no history or one whose history cannot be
+    /// written, the log goes to a temp file, where Bazel still uploads it.
     fn record() -> anyhow::Result<ExecLogSink> {
         Ok(ExecLogSink::Record)
     }

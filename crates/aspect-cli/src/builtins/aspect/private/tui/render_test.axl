@@ -3027,8 +3027,7 @@ def _impl(ctx: TaskContext) -> int:
         (["--execution_log_binary_file=/tmp/rc.binlog", "--execution_log_binary_file="], None),
         (["--execution_log_json_file=", "--execution_log_json_file=/tmp/x.json"], "--execution_log_json_file"),
 
-        # As the CLI's `other_format` reads them: false words and `--no` are
-        # none, the bare flag and true words one.
+        # False words and `--no` are none, the bare flag and true words one.
         (["--execution_log_binary_file=false"], None),
         (["--execution_log_binary_file=/tmp/rc.binlog", "--noexecution_log_binary_file"], None),
         (["--execution_log_json_file=0"], None),

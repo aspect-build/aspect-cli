@@ -1235,11 +1235,12 @@ def own_execution_log(inv: dict) -> str | None:
     """The flag a build was given for an execution log of the caller's own
     (`_OWN_EXEC_LOGS`), which leaves the TUI none to read; None without
     one. Its last occurrence counts, as Bazel takes it, from the whole
-    command line Bazel parsed (rc files' flags in it), read as the CLI's
-    `other_format` reads it: an empty value, a false one and the `--no`
-    form are none (the way to clear one an rc file set; Bazel 9 takes
-    `=false` as a path and refuses `--no`, Bazel 10 reads both as off), the
-    bare flag, a true value or a path one."""
+    command line Bazel parsed (rc files' flags in it): an empty value, a
+    false one and the `--no` form are none (the way to clear one an rc file
+    set; Bazel 9 takes `=false` as a path and refuses `--no`, Bazel 10
+    reads both as off), the bare flag, a true value or a path one. A log
+    the CLI writes from the compact one is turned off on that line, so it
+    reads as none."""
     last = _last_flags(inv, _OWN_EXEC_LOGS)
     named = [name for name in _OWN_EXEC_LOGS if last.get(name) == True or (type(last.get(name)) == "string" and last[name] != "" and last[name].lower() not in _FALSE_WORDS)]
     return named[0] if named else None
