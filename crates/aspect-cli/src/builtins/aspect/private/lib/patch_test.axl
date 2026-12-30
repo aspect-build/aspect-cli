@@ -1,10 +1,11 @@
-"""Unit tests for lib/patch.axl: the diff walk `scan` and `parse` on it.
+"""Unit tests for lib/patch.axl: the diff walk `scan`, `parse` on it, and
+`hunk_edit_blocks`.
 
 Run with:
   aspect dev test-patch
 """
 
-load("./patch.axl", "parse", "scan", "section_ranges")
+load("./patch.axl", "hunk_edit_blocks", "parse", "scan", "section_ranges")
 
 def _eq(label, got, want):
     if got != want:
@@ -52,9 +53,34 @@ def _test_parse():
     _eq("no `b/` prefix kept as is", [f["file"] for f in parse("--- s.sh\n+++ s.sh\n@@ -1 +1 @@\n-a\n+b\n")], ["s.sh"])
     _eq("empty", parse(""), [])
 
+def _test_hunk_edit_blocks():
+    def blocks(patch):
+        return [(b["start_line"], b["end_line"], b["replacement"], b["removes"], b["adds"]) for b in hunk_edit_blocks(parse(patch)[0]["hunks"][0])]
+
+    _eq(
+        "work-tree lines, after an edit that changes the line count",
+        blocks("--- a/f\n+++ b/f\n@@ -1,8 +1,8 @@\n 1\n-2\n-3\n+two\n 4\n-5\n+5a\n+5b\n 6\n+X\n 7\n-8\n"),
+        [(2, 3, "two", 2, 1), (5, 5, "5a\n5b", 1, 2), (6, 6, "6\nX", 0, 1), (7, 8, "7", 1, 0)],
+    )
+    _eq("an insertion at the top takes the line below", blocks("--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n+X\n a\n"), [(1, 1, "X\na", 0, 1)])
+    _eq("runs that take the same line make one block", blocks("--- a/f\n+++ b/f\n@@ -1,3 +1,1 @@\n-a\n b\n-c\n"), [(1, 3, "b", 2, 0)])
+    _eq("a zero-context insertion has nothing to sit on", blocks("--- a/f\n+++ b/f\n@@ -1,0 +2 @@\n+X\n"), [])
+    _eq("a final newline alone changes no text", blocks("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"), [])
+
+    def edited(patch):
+        return [(b["start_line"], b["end_line"], b["edited_start_line"], b["edited_end_line"]) for b in hunk_edit_blocks(parse(patch)[0]["hunks"][0])]
+
+    _eq("a deletion edits only its own lines", edited("--- a/f\n+++ b/f\n@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n"), [(1, 3, 2, 3)])
+    _eq("merged deletions edit the line between", edited("--- a/f\n+++ b/f\n@@ -1,3 +1,1 @@\n-a\n b\n-c\n"), [(1, 3, 1, 3)])
+    _eq("an insertion edits the line it sits on", edited("--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n+X\n b\n"), [(1, 1, 1, 1)])
+    _eq("a deletion below a blank line takes the line below", blocks("--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n \n-b\n c\n"), [(2, 3, "c", 1, 0)])
+    _eq("a deletion between blank lines has nothing to sit on", blocks("--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n \n-b\n  \n"), [])
+    _eq("a carriage return leaves a block out", blocks("--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n"), [])
+
 def _impl(ctx: TaskContext) -> int:
     _test_scan()
     _test_parse()
+    _test_hunk_edit_blocks()
     print("patch_test.axl: OK")
     return 0
 

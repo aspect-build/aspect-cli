@@ -7,12 +7,13 @@ single test covers them:
   * Marker build/parse: the hidden HTML comment that uniquely
     identifies an Aspect lint comment so later runs dedupe + clean up.
   * Suggestion-block rendering: GitHub uses a bare ```suggestion fence
-    (replaces the commented-on line); GitLab uses ```suggestion:-X+Y
-    (replaces `current-X` through `current+Y`).
+    (replaces the lines the comment covers); GitLab uses
+    ```suggestion:-X+Y (replaces `current-X` through `current+Y`).
   * Diff-window lookup (`DiffWindow`): whether a review comment's
     anchor range falls where the host can display it.
   * Patch suggestions (`patch_suggestions`): the edits a fix patch
-    suggests that are safe to commit as they are.
+    suggests that are safe to commit as they are, and the finding each
+    one fixes (`suggestion_diagnostic`).
 
 The orchestration (discovery, dedup state machine, API calls) stays in
 each feature file: it's API-coupled and not shareable as-is.
@@ -82,9 +83,9 @@ def parse_marker(marker):
 def suggestion_block(replacement, current, start_line, end_line, vcs):
     """Render a fenced suggestion block.
 
-    GitHub: a bare ```suggestion fence — GitHub always replaces exactly
-    the commented-on line (the range is implicit in the comment anchor),
-    so start/end/current are ignored.
+    GitHub: a bare ```suggestion fence. GitHub replaces exactly the lines
+    the comment covers (`start_line` through `line`), so start/end/current
+    are ignored.
 
     GitLab: ```suggestion:-X+Y where the comment is anchored on
     `current` (the new-side line the discussion sits on), and the block
@@ -92,17 +93,26 @@ def suggestion_block(replacement, current, start_line, end_line, vcs):
     suggestion anchored on `end_line` covering `[start_line, end_line]`:
       X = current - start_line
       Y = end_line - current
+
+    The fence is one backtick longer than any run of backticks in
+    `replacement`, so a replacement line such as a Markdown code fence
+    can't close the block early and cut the suggestion short.
     """
+    ticks = "```"
+    for _ in range(len(replacement)):
+        if ticks not in replacement:
+            break
+        ticks += "`"
     if vcs == "gitlab":
         # Precondition: start_line <= current <= end_line, so x,y >= 0.
         # For lint suggestions current == end_line (the comment anchor),
         # making y == 0 in all current call sites.
         x = current - start_line
         y = end_line - current
-        fence = "```suggestion:-%d+%d" % (x, y)
+        fence = "%ssuggestion:-%d+%d" % (ticks, x, y)
     else:
-        fence = "```suggestion"
-    return "%s\n%s\n```" % (fence, replacement)
+        fence = ticks + "suggestion"
+    return "%s\n%s\n%s" % (fence, replacement, ticks)
 
 DiffWindow = record(
     # {workspace-relative path: {0-based line: True}} — the lines the host will
@@ -187,11 +197,23 @@ def can_attempt_comment(window: DiffWindow, path: str, line: int, start_line = N
             return False
     return True
 
+def suggestion_diagnostic(diagnostics_by_anchor: dict, path: str, block: dict, linter: str) -> dict | None:
+    """The finding a patch suggestion `block` on `path` fixes: the first of
+    `linter`'s findings (`lint_results.diagnostics_by_anchor`) on a line the
+    block edits, or None. A neighbour line a block takes in only to sit on
+    is not one it edits, so a finding there labels its own suggestion, not
+    this one."""
+    for line in range(block["edited_start_line"], block["edited_end_line"] + 1):
+        diagnostic = diagnostics_by_anchor.get((path, line, linter))
+        if diagnostic:
+            return diagnostic
+    return None
+
 def patch_suggestions(fs, path: str) -> list:
     """Each edit the fix patch at `path` suggests, as `(file, block)` with
-    `block` from `hunk_edit_blocks`. Empty for a patch larger than
-    `PATCH_CAP` (its last hunk would be cut short) or one that can't be
-    read, and no block that changes nothing or whose replacement holds
+    `block` from `hunk_edit_blocks`, in the work-tree lines it replaces.
+    Empty for a patch larger than `PATCH_CAP` (its last hunk would be cut
+    short) or one that can't be read, and no block whose replacement holds
     U+FFFD: the patch's bytes there aren't UTF-8, and committing the
     suggestion would write U+FFFD in their place."""
     err, meta = catch(fs.metadata, path, types = [std.io.Error])
@@ -201,6 +223,6 @@ def patch_suggestions(fs, path: str) -> list:
     for f in parse(fs.try_read_to_string_capped(path, PATCH_CAP)):
         for hunk in f["hunks"]:
             for block in hunk_edit_blocks(hunk):
-                if (block["adds"] or block["removes"]) and "\ufffd" not in block["replacement"]:
+                if "\ufffd" not in block["replacement"]:
                     out.append((f["file"], block))
     return out
