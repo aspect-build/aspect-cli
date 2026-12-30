@@ -809,7 +809,7 @@ def _run_impl(ctx: TaskContext) -> int | TaskConclusion:
         # and stderr as they are, not piped.
         runnable = resolved[targets[0]].runnable
         code = exit_code_of(runnable.command(args = forward_args, cwd = spawn_cwd).stdin("inherit").stdout("inherit").stderr("inherit").spawn().wait())
-        failure = struct(code = code, text = "%s exited %d" % (targets[0], code)) if code != 0 else None
+        failure = struct(code = code, text = "%s exited with code %d" % (targets[0], code)) if code != 0 else None
     else:
         failure = _run_members(ctx, ph, plan.members, resolved, spawn_cwd)
     if failure == None:

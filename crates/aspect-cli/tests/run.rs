@@ -569,7 +569,7 @@ fn run_ends_with_the_targets_exit_code() {
     let ws = Workspace::new(&format!("{RECORDING_TARGET}exit 3\n"));
     let (status, stderr, ws) = ws.start(&["run", "//:t"]).finish();
     assert_eq!(status.code(), Some(3), "{stderr}");
-    assert!(stderr.contains("//:t exited 3"), "{stderr}");
+    assert!(stderr.contains("//:t exited with code 3"), "{stderr}");
     assert_eq!(ws.runs().len(), 1);
 }
 
