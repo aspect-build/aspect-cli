@@ -4,11 +4,15 @@ what it lists is ready.
 
 Declare them in `config.axl` on `RunTrait`:
 
-    load("@aspect//runset.axl", "RunTrait", "http_ready", "run_command", "run_target", "runset", "tcp_ready")
+    load("@aspect//runset.axl", "RunTrait", "command_ready", "http_ready", "run_command", "run_target", "runset")
 
     def config(ctx: ConfigContext):
         ctx.traits[RunTrait].runsets["dev"] = runset(
-            run_command("db", ["docker", "run", "--rm", "-p", "5432:5432", "postgres:17"], ready = tcp_ready(5432)),
+            run_command(
+                "db",
+                ["docker", "run", "--rm", "--name", "dev-db", "-e", "POSTGRES_PASSWORD=dev", "-p", "5432:5432", "postgres:17"],
+                ready = command_ready(["docker", "exec", "dev-db", "pg_isready", "-h", "localhost"]),
+            ),
             run_target("//api:migrate", after = ["db"], once = True),
             run_target("//api:server", args = ["--port=8081"], after = ["//api:migrate"], ready = http_ready("http://localhost:8081/healthz")),
             run_target("//web:dev", after = ["//api:server"]),
@@ -78,7 +82,11 @@ def _timing(what: str, interval_ms: int, timeout_ms: int, expected_start_ms: int
         fail("%s: interval_ms (%d) is longer than timeout_ms (%d)" % (what, interval_ms, timeout_ms))
 
 def tcp_ready(port: int, host: str = "localhost", interval_ms: int = 200, timeout_ms: int = 60000, expected_start_ms: int = 0) -> ReadyCheck:
-    """Ready once a TCP connection to `host:port` succeeds.
+    """Ready once a TCP connection to `host:port` succeeds. A port that a
+    proxy publishes, as `docker run -p` does, accepts connections before
+    the program behind it listens, so check such a program with
+    `http_ready`, or with `command_ready`, such as `docker exec <name>
+    pg_isready -h localhost`.
 
     Every check, here and in `http_ready` and `command_ready`, runs each
     `interval_ms` from the member's start, gives up after `timeout_ms`, and
