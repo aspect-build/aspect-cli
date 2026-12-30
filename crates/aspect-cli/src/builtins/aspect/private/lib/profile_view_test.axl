@@ -101,6 +101,9 @@ def _test_comparison_line(_ctx):
     _eq("the same commit: the baseline by its run", comparison_line(_history(run("/h/ffff0000", commit = "53a53c8aaaa"), [before])), "390ms faster than run a0b1c2d3 (same command, main)")
     _eq("another commit: by its commit", comparison_line(_history(run("/h/ffff0000", commit = "9999999bbbb"), [before])), "390ms faster than 53a53c8 (same command, main)")
     _eq("no change: capitalized", comparison_line(_history(run("/h/ffff0000", wall_ms = 1390), [before])), "As fast as 53a53c8 (same command, main)")
+    newer = run("/h/b0b1c2d3", commit = "77777770000", wall_ms = 1100)
+    _eq("the newest earlier run, whatever order the list gives", comparison_line(_history(run("/h/ffff0000"), [dict(before, started = "2026-12-01T00:00:00.000Z"), dict(newer, started = "2026-12-02T00:00:00.000Z")])), "100ms faster than 7777777 (same command, main)")
+    _eq("of two that started at once, the last folder", comparison_line(_history(run("/h/ffff0000"), [dict(before, started = "2026-12-01T00:00:00.000Z"), dict(newer, started = "2026-12-01T00:00:00.000Z")])), "100ms faster than 7777777 (same command, main)")
     failed = run("/h/ffff0000")
     failed["bazel"][0]["exit_code"] = 1
     _eq("a build that failed: none", comparison_line(_history(failed, [before])), None)

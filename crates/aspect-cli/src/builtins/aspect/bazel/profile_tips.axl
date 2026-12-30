@@ -1,0 +1,1234 @@
+"""The built-in tip rules on a build's profile: where a build lost time, and the
+one change most likely to win it back, emitted once the build's profile is
+summarized (the `ProfileInsights` feature).
+
+Each is a `tip_rule` whose `when` is `on_profile(check)`. The check gets the
+build's `bazel.profile.Summary`, what its events said (`build`: exit code,
+effective options, heap, runner counts, CI), and the rule's `thresholds`, and
+returns the Jinja2 variables of a tip, a list of them, or None. See "Profile
+rules" in `private/lib/tips.axl`. To add one, append it to
+`PROFILE_TIP_RULES`, with:
+
+  `thresholds`  every number the check compares with, by a name that says
+                what it is, so a repository can change it:
+                `ctx.traits[TipsTrait].thresholds["<id>"] = {"<name>": ...}`.
+  a size gate   a build too small to be worth a tip (a short execution, a
+                few actions) stays quiet, however its shares look.
+  `PROFILE_TIP_KNOBS[<id>]`  which way its advice turns each knob it names
+                (`--jobs` up or down, `--strategy` local or remote), from
+                the tip's variables: two tips on one build must never turn
+                a knob opposite ways.
+
+They run only for a build that completed with a profile read whole;
+`heap-pressure` runs for a failed build too, since a heap that filled up is
+often why it failed, and for a profile cut short, as the largest builds'
+are, where it judges the heap the build's events report alone: the
+collections' share needs the profile's end. The others' numbers would
+mislead there.
+`remote-cache-misses` and `slow-repository-fetch` judge CI builds only.
+`critical-path-not-dominant` (at least 90% of the jobs busy for at least
+half the execution phase) and `parallelism-bottleneck` (a long stretch of
+few jobs, held by a few long actions) each fire on their own condition: a
+build can wait for free jobs, then for one long test.
+
+`profile_tips_test.axl` checks that each fires just past its thresholds and
+not just short of them, and which fire on the real profiles under
+`crates/bazel/src/profile/testdata/`. Run it with
+`aspect dev test-bazel-profile-tips`. `aspect dev profile-tips-replay <dir>`
+(`profile_tips_replay.axl`) counts what each would say over a directory of
+profiles, such as a task history: a tip on most healthy builds is noise.
+
+A repository's own rules go on `ctx.traits[TipsTrait].rules`, next to
+these; one with `replaces = True` takes the place of the built-in rule of
+its id.
+"""
+
+load("@aspect//tips.axl", "TASK_SCREENS", "TIP_NOTE", "TIP_SHOW_FIRST", "TIP_SUGGESTION", "TipsTrait", "on_profile", "tip_rule")
+load("../private/lib/profile_build.axl", "profile_build")
+load("../private/lib/profile_compare.axl", "profile_compare")
+load("../private/lib/profile_view.axl", "duration", "target_of")
+load("../private/lib/term_text.axl", "term_text")
+load("../private/lib/tips.axl", "rule_thresholds")
+
+def _pct(share) -> str:
+    """A share as a whole percent, `47%`."""
+    return "%d%%" % int(100 * share + 0.5)
+
+def _tenths(v) -> str:
+    """`v` to one decimal place, `4.9`."""
+    n = int(v * 10 + 0.5)
+    return "%d.%d" % (n // 10, n % 10)
+
+def _size(mib) -> str:
+    """A size in MiB as `800 MiB` or, from a GiB, `7.5 GiB`, the units
+    `-Xmx` counts in."""
+    if mib >= 1024:
+        return _tenths(mib / 1024.0) + " GiB"
+    return "%d MiB" % int(mib + 0.5)
+
+def _action(a: dict, ms = None) -> str:
+    """An action as a tip names it: `CppCompile //core:engine (52.1s)`."""
+    head = (a["mnemonic"] + " ") if a.get("mnemonic") else ""
+    return "%s%s (%s)" % (head, target_of(a), duration(a["ms"] if ms == None else ms))
+
+def _executed(a: dict) -> bool:
+    """Whether a slow action ran, here or remotely, rather than coming from a
+    cache or running no process at all."""
+    b = a.get("breakdown") or {}
+    return bool(b.get("local_ms") or b.get("remote_execute_ms"))
+
+def _sum(values: list):
+    """`values` added up."""
+    total = 0
+    for v in values:
+        total += v
+    return total
+
+def _action_ms(s: dict) -> int:
+    """Every thread millisecond spent inside actions (the summary's
+    `time`, added up)."""
+    return _sum([v for v in (s.get("time") or {}).values() if type(v) == "int"])
+
+# How busy a build must be, in a sample, to count as using all its jobs.
+_BUSY_SHARE = 0.9
+
+def _saturated(p: dict) -> float:
+    """The share of the execution phase's samples (`parallelism.series`) at
+    which the build ran at least `_BUSY_SHARE` of its capacity: how much of
+    it every job was taken."""
+    series = p.get("series") or []
+    capacity = p.get("capacity") or 0
+    if not series or not capacity:
+        return 0.0
+    return len([v for v in series if v >= _BUSY_SHARE * capacity]) / len(series)
+
+# Bazel's execution phase marker, alone or, under Skymeld, merged with
+# analysis.
+_EXECUTION_PHASES = ["Build artifacts", "Load, analyze dependencies and build artifacts"]
+
+def _execution_ms(s: dict):
+    """The execution phase's length, from the summary's phases; None
+    without one."""
+    for p in s.get("phases") or []:
+        if p.get("name") in _EXECUTION_PHASES and p.get("ms"):
+            return p["ms"]
+    return None
+
+# The most cores or jobs a tip estimates, as a multiple of the build's: past
+# it, the build scales with whatever it gets, and a number would mislead.
+_MAX_JOBS_FACTOR = 4
+
+def _fires(ctx, rule, summary, build) -> bool:
+    """Whether another rule's check finds something in the build, with its
+    thresholds as the repository sets them (`TipsTrait.thresholds`): for a
+    rule whose advice that rule's would contradict. It runs the built-in
+    check even when a repository silences that rule or replaces it: the
+    condition holds either way."""
+    err, overrides = catch(lambda: ctx.traits[TipsTrait].thresholds)
+    t, _ = rule_thresholds(rule, overrides if err == None and type(overrides) == "dict" else {})
+    return bool(rule.when.check(ctx, summary, build, t))
+
+def _cpus(value: str, host: int):
+    """The CPUs a `--local_cpu_resources` or `--local_resources=cpu=` value
+    gives: a count (`8`, `7.5`), or `HOST_CPUS`, `HOST_CPUS*<f>` or
+    `HOST_CPUS-<n>` of `host` cores (0 when unknown); None when it says
+    neither."""
+    value = value.strip()
+    if not value.startswith("HOST_CPUS"):
+        return _number(value)
+    if not host:
+        return None
+    rest = value[len("HOST_CPUS"):]
+    if not rest:
+        return host
+    n = _number(rest[1:])
+    if n == None:
+        return None
+    if rest[0] == "*":
+        return host * n
+    if rest[0] == "-":
+        return host - n
+    return None
+
+def _number(text: str):
+    """`8` or `7.5` as a number; None when it is neither."""
+    whole, dot, frac = text.partition(".")
+    if not whole.isdigit() and not (dot and not whole and frac.isdigit()):
+        return None
+    if dot and frac and not frac.isdigit():
+        return None
+    return float("0" + text) if dot else int(text)
+
+def _declared_cpus(build, host: int):
+    """`(cpus, flag)`: the CPUs the build says the machine has, and the
+    flag as it spells it; `(None, "")` when it says none, or none above 0
+    (`cpu=0`, `HOST_CPUS-20` on 16 cores), which Bazel takes too. Bazel
+    takes `--local_resources=cpu=` over `--local_cpu_resources` whatever
+    their order, the last of each."""
+    found = None
+    for v in reversed(build.option_values.get("local_resources") or []):
+        if v.startswith("cpu="):
+            found = (_cpus(v[len("cpu="):], host), "--local_resources=" + v)
+            break
+    if found == None:
+        for v in reversed(build.option_values.get("local_cpu_resources") or []):
+            found = (_cpus(v, host), "--local_cpu_resources=" + v)
+            break
+    if found == None or found[0] == None or found[0] <= 0:
+        return None, ""
+    return found
+
+def _shown(n) -> str:
+    """A count of cores as a tip writes it, to a tenth: `8`, `7.5`, `9.8`."""
+    tenths = int(n * 10 + 0.5)
+    return str(tenths // 10) if tenths % 10 == 0 else "%d.%d" % (tenths // 10, tenths % 10)
+
+# Strategies that run actions on this machine: a `--strategy` or
+# `--spawn_strategy` naming only them keeps those actions here, which
+# remote execution would undo, and under it `local-actions-under-rbe`
+# would ask to send them remote. That holds for `worker` too: persistent
+# workers run here.
+_LOCAL_STRATEGIES = ["local", "standalone", "sandboxed", "worker", "linux-sandbox", "darwin-sandbox", "processwrapper-sandbox"]
+
+def _pins_local(build) -> bool:
+    """Whether the build keeps some actions on this machine with a
+    `--strategy` (`CppCompile=local`; the last for each mnemonic) or the
+    last `--spawn_strategy` naming local strategies alone."""
+    last = {}
+    for v in build.option_values.get("strategy") or []:
+        mnemonic, eq, ways = v.rpartition("=")
+        last[mnemonic if eq else ""] = ways
+    spawn = (build.option_values.get("spawn_strategy") or [])[-1:]
+    for ways in list(last.values()) + spawn:
+        ways = ways.split(",")
+        if [w for w in ways if w in _LOCAL_STRATEGIES] and not [w for w in ways if w in ("remote", "dynamic")]:
+            return True
+    return False
+
+def _remote_cache(build) -> bool:
+    """Whether the build has a remote cache: `--remote_cache`, or
+    `--remote_executor`, whose endpoint is one too."""
+    return bool(build.options.get("remote_cache") or build.options.get("remote_executor"))
+
+def _cache_hits_mostly(build) -> bool:
+    """Whether most of the build's actions, by its runner counts, were
+    remote cache hits."""
+    counts = {name: c for name, c in (build.runner_counts or {}).items() if name != "internal"}
+    return 2 * (counts.get("remote cache hit") or 0) > _sum(list(counts.values()))
+
+def _lookup_jobs(s: dict, build) -> bool:
+    """Whether the build's jobs wait on remote cache lookups, as expected:
+    it has a remote cache (`_remote_cache`), executed nothing remotely, and
+    runs more jobs than the host has cores, or found most of its actions
+    in the cache. `critical-path-not-dominant` and `resource-wait` both
+    judge `--jobs` by it."""
+    p = s.get("parallelism") or {}
+    host = p.get("host_cores") or 0
+    remote = (s.get("time") or {}).get("remote_execute_ms")
+    past = bool(host) and (p.get("capacity") or 0) > host
+    return _remote_cache(build) and not remote and (past or _cache_hits_mostly(build))
+
+def _critical_path_not_dominant(ctx, summary, build, t):
+    s = summary.to_dict()
+    cp = (s.get("critical_path") or {}).get("ms")
+    p = s.get("parallelism")
+
+    # The window the jobs were counted over: under Skymeld it starts at the
+    # first action, not at the phase that also holds analysis.
+    execution = min((p or {}).get("execution_ms") or _execution_ms(s) or 0, s.get("wall_ms") or 0)
+    if not p or not cp or not execution or execution < t["min_execution_ms"]:
+        return None
+    share = cp / execution
+    if share > 1 or share >= t["max_critical_path_share"] or _saturated(p) < t["min_saturated_share"]:
+        return None
+
+    # A job waiting for CPU and memory, or for a remote executor, is taken
+    # but not running. When `resource-wait` or `remote-queuing` finds the
+    # build held back that way, more jobs would wait too; short of that,
+    # the waiting jobs still do not count.
+    if _fires(ctx, _RESOURCE_WAIT, summary, build) or _fires(ctx, _REMOTE_QUEUING, summary, build):
+        return None
+    time = s.get("time") or {}
+
+    # With more than a tenth of the jobs waiting on average, at most the
+    # rest ran: fewer than "at least 90% busy" says.
+    waiting = ((time.get("resource_wait_ms") or 0) + (time.get("queue_ms") or 0)) / execution
+    if p["capacity"] - waiting < _BUSY_SHARE * p["capacity"]:
+        return None
+    running = p["mean_actions"] - waiting
+
+    # The jobs that would run the execution phase's work in its critical
+    # path, its best case: more than the build had, or more would not help.
+    jobs = int(running * execution / cp + 0.999)
+    if jobs <= p["capacity"]:
+        return None
+
+    # The advice, by what the build could change:
+    #   `remote`   more jobs for its executors;
+    #   `lookups`  more jobs past the cores for remote cache lookups
+    #              (`_lookup_jobs`);
+    #   `jobs`     jobs under the cores (the host's, or fewer the build
+    #              declares): more, up to them;
+    #   `declare`  jobs filling the fewer cores the build declares: declare
+    #              more, with the jobs to use them, up to the host's;
+    #   `cores`    jobs filling the cores: more cores, which `need` counts
+    #              as the jobs' share of them (`HOST_CPUS*4` jobs share a
+    #              core four ways), or remote execution unless the build
+    #              keeps actions local, or `sandbox-overhead` asks it to,
+    #              which a remote build would undo.
+    remote = bool(time.get("remote_execute_ms"))
+    host = p.get("host_cores") or 0
+    declared, flag = _declared_cpus(build, host)
+    capacity = p["capacity"]
+    fewer = bool(host) and declared != None and declared < host
+
+    # Whole jobs within the cores: 7 of 7.5 declared fill them.
+    cores = max(1, int(declared)) if fewer else host
+    if remote:
+        mode = "remote"
+    elif _lookup_jobs(s, build):
+        mode = "lookups"
+    elif (capacity < cores) if cores else p.get("capacity_from") == "jobs":
+        mode = "jobs"
+        if cores:
+            jobs = min(jobs, cores)
+    elif fewer:
+        mode = "declare"
+        jobs = min(jobs, host)
+    else:
+        mode = "cores"
+    need = int(jobs * min(1.0, host / capacity) + 0.999) if host and mode == "cores" else 0
+    typed = build.options.get("jobs") or ""
+    return {
+        "critical_path": duration(cp),
+        "execution": duration(execution),
+        "share": _pct(share),
+        "busy": _pct(_saturated(p)),
+        "capacity": capacity,
+        "mode": mode,
+        # Capped by the cores in `jobs` and `declare`, else no number past
+        # `_MAX_JOBS_FACTOR` times the build's.
+        "jobs": jobs if (mode in ("jobs", "declare") and host) or jobs <= _MAX_JOBS_FACTOR * capacity else 0,
+        "need": need if need <= _MAX_JOBS_FACTOR * host else 0,
+        "typed": "" if typed.isdigit() else typed,
+        "host": host,
+        "past": bool(host) and capacity > host,
+        "declared": _shown(declared) if fewer else "",
+        "flag": flag,
+        "raise_jobs": mode == "declare" and capacity < host,
+        "offer_remote": mode == "cores" and not build.options.get("remote_executor") and not _pins_local(build) and not _fires(ctx, _SANDBOX_OVERHEAD, summary, build),
+    }
+
+_CRITICAL_PATH_NOT_DOMINANT = tip_rule(
+    id = "critical-path-not-dominant",
+    when = on_profile(_critical_path_not_dominant),
+    severity = TIP_SUGGESTION,
+    title = "The build waited for free jobs, not for its dependencies",
+    body = (
+        "At least 90% of its {{ capacity }} {{ 'job was' if capacity == 1 else 'jobs were' }} busy for {{ busy }} of its {{ execution }} of execution, while its critical path, the least the build could take with unlimited jobs, took {{ critical_path }} ({{ share }} of it). " +
+        "{% if mode == 'remote' %}Raise `--jobs`{% if jobs %} toward {{ jobs }}{% endif %}." +
+        "{% elif mode == 'lookups' %}{% if past %}Its jobs past this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }} serve remote cache lookups:{% else %}Most of its actions were remote cache hits, whose lookups its jobs wait on:{% endif %} raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}." +
+        "{% elif mode == 'declare' %}`{{ flag }}` gives it {{ declared }} of this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }}: raise it{% if raise_jobs %}, and `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %},{% endif %} toward {{ jobs }}." +
+        "{% elif mode == 'jobs' %}Raise `--jobs` from {% if typed %}`{{ typed }}` ({{ capacity }}){% else %}{{ capacity }}{% endif %}{% if jobs %} toward {{ jobs }}{% endif %}{% if declared %}, within the {{ declared }} {{ 'core' if declared == '1' else 'cores' }} `{{ flag }}` gives it{% elif host %}, within this machine's {{ host }} {{ 'core' if host == 1 else 'cores' }}{% else %}, as far as the machine's cores allow{% endif %}." +
+        "{% elif need %}Run it on about {{ need }} cores rather than this machine's {{ host }}{% if offer_remote %}, or with remote execution{% endif %}." +
+        "{% else %}Run it on more cores{% if offer_remote %}, or with remote execution{% endif %}.{% endif %}"
+    ),
+    thresholds = {
+        # The shortest execution phase judged: a short one has little to win.
+        "min_execution_ms": 60000,
+        # The critical path's largest share of the execution phase that
+        # still leaves the rest to waiting on jobs.
+        "max_critical_path_share": 0.75,
+        # The least share of the execution phase at least 90% of the jobs
+        # were busy: a build that left jobs free did not wait for them.
+        "min_saturated_share": 0.5,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── parallelism-bottleneck ───────────────────────────────────────────
+
+def _in_workspace(a: dict) -> bool:
+    """Whether an action builds a target of the main repository, one a
+    user can split: its label starts with `//`."""
+    return (a.get("label") or "").startswith("//")
+
+def _shardable(build, label) -> bool:
+    """Whether sharding the test `label` could shorten the build: it
+    passed on its first attempt (not failed, hung or flaky: their time is
+    not a pass's), and Bazel runs it beside other work, not alone as an
+    `exclusive` (or, the build not executing remotely, an
+    `exclusive-if-local`) one, or every test under
+    `--test_strategy=exclusive`, whose shards run one after another."""
+    if label in build.failed_tests or label in build.flaky_tests or label in build.exclusive_tests:
+        return False
+    return build.options.get("test_strategy") != "exclusive"
+
+def _asked_alone(build, held: list) -> bool:
+    """Whether the build asked for one target alone and waited on nothing
+    but that test's own run: what it was asked to do, not a bottleneck."""
+    if build.top_level_count != 1 or len(build.top_level_targets) != 1:
+        return False
+    asked = build.top_level_targets[0]
+    return not [a for a in held if a.get("mnemonic") != "TestRunner" or a.get("label") != asked]
+
+def _covered(spans: list, start: int, end: int) -> int:
+    """How much of `start` to `end` the `(start, end)` spans cover, once
+    each, however they overlap (a test's shards side by side)."""
+    total = 0
+    reached = start
+    for a, b in sorted(spans):
+        a, b = max(a, reached), min(b, end)
+        if b > a:
+            total += b - a
+            reached = b
+    return total
+
+def _parallelism_bottleneck(_ctx, summary, build, t):
+    s = summary.to_dict()
+    p = s.get("parallelism")
+    wall = s.get("wall_ms") or 0
+    if not p or wall < t["min_wall_ms"] or (s.get("time") or {}).get("remote_execute_ms"):
+        return None
+    best = None
+    for w in p.get("low_windows") or []:
+        if w["est_gain_pct"] < t["min_gain_pct"]:
+            continue
+
+        # What the stretch waited on: the targets whose actions together ran
+        # for most of it, as a test's compile and then its run do; of the
+        # main repository, splittable, and, for a test, one whose time is
+        # how long it takes to pass and that its shards can run at once.
+        actions = [
+            a
+            for a in w.get("actions") or []
+            if _in_workspace(a) and a.get("alone_ms") != None and
+               a.get("mnemonic") not in t["unsplittable_mnemonics"] and not (a.get("mnemonic") == "TestRunner" and not _shardable(build, a.get("label")))
+        ]
+        spans = {}
+        for a in actions:
+            spans.setdefault(a.get("label"), []).append((a["start_ms"], a["start_ms"] + a["ms"]))
+        covered = {label: _covered(found, w["start_ms"], w["start_ms"] + w["ms"]) for label, found in spans.items()}
+        held = [
+            a
+            for a in actions
+            if covered[a.get("label")] >= t["min_overlap_share"] * w["ms"] and (a.get("overlap_ms") or 0) >= t["min_action_share"] * w["ms"]
+        ]
+        if not held or _asked_alone(build, held):
+            continue
+
+        # A test's shards are one test: named once, by its longest (the
+        # actions come the longest in the stretch first).
+        labels = {}
+        once = []
+        for a in held:
+            if (a.get("mnemonic"), a.get("label")) not in labels:
+                labels[(a.get("mnemonic"), a.get("label"))] = True
+                once.append(a)
+        held = once
+
+        # The tip names three at most; splitting them saves the time each
+        # ran with no other action beside it, less what its pieces still
+        # take on the build's jobs: a `1 / capacity` share at best.
+        named = held[:3]
+        alone = _sum([a["alone_ms"] for a in named])
+        saving = min(int(w["est_gain_pct"] * wall / 100), alone * (p["capacity"] - 1) // max(p["capacity"], 1))
+        if saving < t["min_saving_ms"]:
+            continue
+        if best == None or saving > best[2]:
+            best = (w, named, saving)
+    if best == None:
+        return None
+    w, held, saving = best
+
+    # What it waited on, test runs first; the advice per target: splitting
+    # a test into smaller ones splits its compile too, but more shards do
+    # not, so a sharded test's other actions are split as a target's.
+    runs = [a for a in held if a.get("mnemonic") == "TestRunner"]
+    tested = {a.get("label"): True for a in runs}
+    waited = [_action(a) for a in runs if a.get("label") not in build.sharded_tests]
+    waited += ["%s (%s)" % (_action(a), _plural(build.sharded_tests[a["label"]], "shard")) for a in runs if a.get("label") in build.sharded_tests]
+    waited += [_action(a) for a in held if a.get("mnemonic") != "TestRunner"]
+    return {
+        "window": duration(w["ms"]),
+        "start": duration(w["start_ms"]),
+        "end": duration(min(w["start_ms"] + w["ms"], wall)),
+        "mean": _tenths(w["mean_actions"]),
+        "capacity": p["capacity"],
+        "saving": duration(saving),
+        "gain": _pct(saving / wall),
+        "waited": waited,
+        "tests": [label for label in tested if label not in build.sharded_tests],
+        "sharded": [label for label in tested if label in build.sharded_tests],
+        "others": {a.get("label"): True for a in held if a.get("mnemonic") != "TestRunner" and (a.get("label") not in tested or a.get("label") in build.sharded_tests)}.keys(),
+    }
+
+_PARALLELISM_BOTTLENECK = tip_rule(
+    id = "parallelism-bottleneck",
+    when = on_profile(_parallelism_bottleneck),
+    severity = TIP_SUGGESTION,
+    title = "For {{ window }} the build ran {{ mean }} of {{ capacity }} {{ 'job' if capacity == 1 else 'jobs' }} at once",
+    body = (
+        "From {{ start }} to {{ end }} it waited on {{ waited | join(', ') }}. " +
+        "{% if tests %}Shard {{ 'that test' if tests | length == 1 else 'those tests' }} with `shard_count`, if {{ 'its' if tests | length == 1 else 'their' }} test runner supports sharding, or split {{ 'it' if tests | length == 1 else 'them' }} into smaller tests. {% endif %}" +
+        "{% if sharded %}Give {{ 'the sharded test' if sharded | length == 1 else 'the sharded tests' }} more shards, or balance the work between them. {% endif %}" +
+        "{% if others %}Split {{ 'that target' if others | length == 1 else 'those targets' }} into smaller ones, so more can run at once. {% endif %}" +
+        "That saves up to {{ saving }}, {{ gain }} of the build."
+    ),
+    thresholds = {
+        # The shortest build judged.
+        "min_wall_ms": 60000,
+        # The least share of the build's time, in percent, that running the
+        # stretch at full capacity would save. The summary keeps no stretch
+        # under 5%, so a lower value acts as 5.
+        "min_gain_pct": 5.0,
+        # The least time the split would save: the stretch's estimated gain,
+        # bounded by how long the named actions ran in it with no other
+        # action beside them (`alone_ms`, against every action the summary
+        # indexes, its first million).
+        "min_saving_ms": 30000,
+        # The least share of the stretch a target's actions must have run
+        # for, together, to be what it waited on, not one that started or
+        # ended inside it.
+        "min_overlap_share": 0.5,
+        # The least share of the stretch one of those actions must have run
+        # for to be named: a target's compile and its run, not the short
+        # steps beside them.
+        "min_action_share": 0.2,
+        # The mnemonics of actions no split of their target divides: a
+        # foreign build system's run, rules_foreign_cc's (`"Cc" +
+        # configure_name.capitalize() + "MakeRule"`, and its bootstrapped
+        # tools'); a Rust crate's build script, rules_rust's; and a link,
+        # rules_cc's and rules_go's, which waits for everything it links
+        # however it is split. An override adds to these.
+        "unsplittable_mnemonics": [
+            "CcConfigureMakeRule",
+            "CcCmakeMakeRule",
+            "CcMakeMakeRule",
+            "CcMesonMakeRule",
+            "CcNinjaMakeRule",
+            "CcBoostbuildMakeRule",
+            "CcMsbuildMakeRule",
+            "BootstrapGNUMake",
+            "BootstrapNinjaBuild",
+            "BootstrapPkgConfig",
+            "CargoBuildScriptRun",
+            "CppLink",
+            "ObjcLink",
+            "GoLink",
+        ],
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── heap-pressure ────────────────────────────────────────────────────
+
+# Bazel's exit code when its server ran out of memory, which the console's
+# `server-crash` tip already explains.
+_OOM_EXIT_CODE = 33
+
+def _heap_pressure(_ctx, summary, build, t):
+    # A server that ran out of memory exits 33, or crashes before its
+    # events finish; the console's `server-crash` tip explains either.
+    if build.exit_code == _OOM_EXIT_CODE or build.exit_code == None:
+        return None
+    s = summary.to_dict()
+    gc = s.get("gc") or {}
+    share = gc.get("major_share") or 0
+    collecting = share >= t["min_major_gc_share"] and (gc.get("major_ms") or 0) >= t["min_major_gc_ms"]
+    full = bool(build.heap_max_mb and build.heap_peak_mb and build.heap_peak_mb >= t["max_heap_share"] * build.heap_max_mb)
+    if not collecting and not full:
+        return None
+    return {
+        "heap": full,
+        "peak": _size(build.heap_peak_mb) if full else "",
+        "max": _size(build.heap_max_mb) if full else "",
+        "heap_share": _pct(build.heap_peak_mb / build.heap_max_mb) if full else "",
+        "major": duration(gc.get("major_ms") or 0),
+        "share": _pct(share),
+        "wall": duration(s.get("wall_ms") or 0),
+    }
+
+_HEAP_PRESSURE = tip_rule(
+    id = "heap-pressure",
+    when = on_profile(_heap_pressure, failed_builds = True, cut_profiles = True),
+    severity = TIP_SUGGESTION,
+    title = "{% if heap %}Bazel's heap peaked at {{ peak }} of {{ max }}{% else %}Bazel spent {{ major }} in full garbage collection{% endif %}",
+    body = (
+        "{% if heap %}After garbage collection it still held {{ heap_share }} of its heap, so a larger build may run out.{% else %}That is {{ share }} of the build's {{ wall }}, with Bazel's work stopped.{% endif %} " +
+        "Give the server more memory with the `--host_jvm_args=-Xmx<size>` startup flag in `.bazelrc`. To see which rules fill it, follow https://bazel.build/rules/performance#memory-profiling; `--heap_dump_on_oom` keeps a heap dump should it run out."
+    ),
+    thresholds = {
+        # The least share of the wall time full collections may stop Bazel.
+        "min_major_gc_share": 0.05,
+        # The least time they may stop it: a short build's one collection
+        # is no pressure.
+        "min_major_gc_ms": 5000,
+        # The largest share of `-Xmx` the heap may hold after a collection.
+        "max_heap_share": 0.85,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── sandbox-overhead ─────────────────────────────────────────────────
+
+# Mnemonics never to suggest running unsandboxed: a test's sandbox is what
+# keeps it from reading what it did not declare.
+_KEEP_SANDBOXED = ["TestRunner"]
+
+def _as_long(ratio) -> str:
+    """`48% as long as`, or past all of it, `9.2 times as long as`."""
+    return ("%s as long as" % _pct(ratio)) if ratio < 1 else ("%s times as long as" % _tenths(ratio))
+
+def _plural(n: int, word: str) -> str:
+    """`1 action`, `1,944 actions`."""
+    return "%s %s%s" % (term_text.thousands(n), word, "" if n == 1 else "s")
+
+def _sandbox_overhead(_ctx, summary, build, t):
+    s = summary.to_dict()
+    sb = s.get("sandbox")
+    if not sb or (s.get("wall_ms") or 0) < t["min_wall_ms"]:
+        return None
+
+    # Under remote execution, even a build whose remote actions all hit
+    # the cache, the actions that ran here are ones the build keeps local;
+    # `local-actions-under-rbe` asks to send them remote.
+    if (s.get("time") or {}).get("remote_execute_ms") or build.options.get("remote_executor"):
+        return None
+
+    # Judged without the tests', which keep their sandbox whatever it
+    # costs: only the rest's could be saved.
+    tests = [m for m in sb.get("mnemonics") or [] if m["mnemonic"] in _KEEP_SANDBOXED]
+    others = [m for m in sb.get("mnemonics") or [] if m["mnemonic"] not in _KEEP_SANDBOXED]
+    if not others:
+        return None
+    overhead = (sb.get("setup_ms") or 0) + (sb.get("copy_ms") or 0) + (sb.get("delete_ms") or 0) - _sum([m["ms"] for m in tests])
+    run = (sb.get("run_ms") or 0) - _sum([m.get("run_ms") or 0 for m in tests])
+    if overhead < t["min_overhead_ms"] or run <= 0 or overhead < t["min_overhead_ratio"] * run:
+        return None
+    ratio = overhead / run
+    costliest = others[:3]
+    return {
+        "overhead": duration(overhead),
+        "ratio": _as_long(ratio),
+        "run": duration(run),
+        "actions": _plural((sb.get("actions") or 0) - _sum([m["actions"] for m in tests]), "action"),
+        "tests": bool(tests),
+        "mnemonics": ["%s (%s, %s)" % (m["mnemonic"], duration(m["ms"]), _plural(m["actions"], "action")) for m in costliest],
+        "top": costliest[0]["mnemonic"],
+    }
+
+_SANDBOX_OVERHEAD = tip_rule(
+    id = "sandbox-overhead",
+    when = on_profile(_sandbox_overhead),
+    severity = TIP_SUGGESTION,
+    title = "Sandboxing took {{ ratio }} the actions' own processes",
+    body = (
+        "Setting up and removing the sandboxes of {{ actions }}{% if tests %} other than tests{% endif %} took {{ overhead }}, against {{ run }} in their processes, both added up across actions" +
+        "; most went to {{ mnemonics | join(', ') }}. " +
+        "Run a mnemonic you trust without the sandbox (`--strategy={{ top }}=local`), or in persistent workers where its rules support them."
+    ),
+    thresholds = {
+        # The least share of the actions' process time spent on their
+        # sandboxes (setup, copying outputs and deleting them), tests' left
+        # out of both.
+        "min_overhead_ratio": 0.25,
+        # The least time spent on them, added up across actions, tests'
+        # left out.
+        "min_overhead_ms": 60000,
+        # The shortest build judged: a short one has little to win.
+        "min_wall_ms": 60000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── remote-download-heavy ────────────────────────────────────────────
+
+def _remote_download_heavy(_ctx, summary, build, t):
+    if build.remote_download_outputs != "all":
+        return None
+    s = summary.to_dict()
+    download = (s.get("time") or {}).get("download_ms") or 0
+    total = _action_ms(s)
+    if (s.get("wall_ms") or 0) < t["min_wall_ms"] or download < t["min_download_ms"] or not total or download < t["min_download_share"] * total:
+        return None
+    return {"download": duration(download), "share": _pct(download / total)}
+
+_REMOTE_DOWNLOAD_HEAVY = tip_rule(
+    id = "remote-download-heavy",
+    when = on_profile(_remote_download_heavy),
+    severity = TIP_SUGGESTION,
+    title = "Downloading every remote output took {{ download }}, {{ share }} of action time",
+    body = (
+        "Both are added up across actions. The build runs with `--remote_download_outputs=all`, which downloads every action's outputs, the intermediate ones too. " +
+        "If most of these are not the outputs of the targets you asked for, `--remote_download_toplevel` downloads only those, and `--remote_download_minimal` none but what local actions need."
+    ),
+    thresholds = {
+        # The least share of action time spent downloading outputs.
+        "min_download_share": 0.30,
+        # The least time spent downloading them, added up across actions.
+        "min_download_ms": 60000,
+        # The shortest build judged.
+        "min_wall_ms": 60000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── remote-queuing ───────────────────────────────────────────────────
+
+def _remote_queuing(_ctx, summary, _build, t):
+    s = summary.to_dict()
+    cp = s.get("critical_path") or {}
+    total = (s.get("time") or {}).get("queue_ms") or 0
+
+    # Queued on the critical path, which the build waited for; or off it,
+    # across the jobs' time over the execution phase, which kept jobs from
+    # running.
+    queued = _sum([(step.get("breakdown") or {}).get("queue_ms") or 0 for step in cp.get("steps") or []])
+    on_path = bool(cp.get("ms")) and queued >= t["min_queue_ms"] and queued >= t["min_queue_share"] * cp["ms"]
+    p = s.get("parallelism") or {}
+    execution = min(p.get("execution_ms") or _execution_ms(s) or 0, s.get("wall_ms") or 0)
+    jobs_ms = (p.get("capacity") or 0) * execution
+    off_path = bool(jobs_ms) and total >= t["min_total_queue_ms"] and total >= t["min_total_queue_share"] * jobs_ms
+    if not on_path and not off_path:
+        return None
+    return {
+        "queued": duration(queued) if on_path else "",
+        "share": _pct(queued / cp["ms"]) if on_path else "",
+        "critical_path": duration(cp.get("ms") or 0),
+        "total": duration(total),
+        "jobs_share": _pct(total / jobs_ms) if jobs_ms else "",
+        "capacity": p.get("capacity") or 0,
+        "execution": duration(execution),
+    }
+
+_REMOTE_QUEUING = tip_rule(
+    id = "remote-queuing",
+    when = on_profile(_remote_queuing),
+    severity = TIP_SUGGESTION,
+    title = "{% if queued %}Critical-path actions waited {{ queued }} for a remote executor{% else %}Actions waited {{ total }} for a remote executor, added up across actions{% endif %}",
+    body = (
+        "{% if queued %}That is {{ share }} of the critical path's {{ critical_path }}, and all actions waited {{ total }}, added up across actions." +
+        "{% else %}That is {{ jobs_share }} of what its {{ capacity }} {{ 'job' if capacity == 1 else 'jobs' }} could run in its {{ execution }} of execution.{% endif %} " +
+        "The remote execution pool is too small for this build: add workers, or let it scale with demand."
+    ),
+    thresholds = {
+        # The least share of the critical path spent in the remote queue.
+        "min_queue_share": 0.10,
+        # The least time spent there.
+        "min_queue_ms": 10000,
+        # The least share of the jobs' time over the execution phase
+        # (jobs times its length) actions spent in the remote queue, off
+        # the critical path too: past a tenth, the jobs were not busy, as
+        # `critical-path-not-dominant` judges them.
+        "min_total_queue_share": 0.10,
+        # The least time actions spent there, added up.
+        "min_total_queue_ms": 60000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── local-actions-under-rbe ──────────────────────────────────────────
+
+def _local_runner(name: str) -> bool:
+    """Whether a runner of the build's runner counts ran its actions on
+    this machine: neither remotely, from a cache, nor internally."""
+    return name != "internal" and "remote" not in name and not name.endswith("cache hit")
+
+def _local_actions_under_rbe(_ctx, summary, build, t):
+    s = summary.to_dict()
+    time = s.get("time") or {}
+    if not time.get("remote_execute_ms") or (time.get("local_ms") or 0) < t["min_local_ms"]:
+        return None
+
+    # How many ran here, from the build's runner counts, which count every
+    # action; examples from the slowest the summary keeps, by their local
+    # run time alone.
+    n = _sum([c for name, c in (build.runner_counts or {}).items() if _local_runner(name)])
+    examples = sorted(
+        [
+            a
+            for a in s.get("slowest") or []
+            if not (a.get("breakdown") or {}).get("remote_execute_ms") and ((a.get("breakdown") or {}).get("local_ms") or 0) >= t["min_action_ms"]
+        ],
+        key = lambda a: -a["breakdown"]["local_ms"],
+    )
+    if not n and not examples:
+        return None
+    return {
+        "n": _plural(n, "action") if n else "",
+        "local": duration(time["local_ms"]),
+        "actions": [_action(a, a["breakdown"]["local_ms"]) for a in examples[:5]],
+    }
+
+_LOCAL_ACTIONS_UNDER_RBE = tip_rule(
+    id = "local-actions-under-rbe",
+    when = on_profile(_local_actions_under_rbe),
+    severity = TIP_SUGGESTION,
+    title = "{% if n %}{{ n }}{% else %}Actions{% endif %} ran on this machine in a remote build",
+    body = (
+        "They ran for {{ local }}, added up across actions{% if actions %}; the longest: {{ actions | join(', ') }}{% endif %}. " +
+        "Check their targets for a `no-remote`, `no-remote-exec` or `local` tag, and the build's flags for a `--strategy` that keeps their mnemonic local."
+    ),
+    thresholds = {
+        # The least time actions ran on this machine, added up.
+        "min_local_ms": 30000,
+        # The shortest local run time of an action named.
+        "min_action_ms": 5000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── remote-cache-misses ──────────────────────────────────────────────
+
+def _version(s: dict):
+    """The profile's Bazel version as `(major, minor)`; None when it does
+    not say."""
+    parts = (s.get("bazel_version") or "").split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    return (int(parts[0]), int(parts[1]))
+
+def _misses(s: dict) -> list:
+    """The longest actions that ran, rather than coming from a cache, one
+    per target, each timed without its cache check."""
+    out = []
+    seen = {}
+    for a in sorted([a for a in s.get("slowest") or [] if _executed(a)], key = lambda a: -(a["ms"] - a["breakdown"].get("cache_check_ms", 0))):
+        if target_of(a) in seen:
+            continue
+        seen[target_of(a)] = True
+        out.append(_action(a, a["ms"] - a["breakdown"].get("cache_check_ms", 0)))
+    return out
+
+def remote_cache_misses(s: dict, build, t: dict, baseline) -> dict | None:
+    """The `remote-cache-misses` tip's variables for the summary `s` of a
+    build with the facts `build`; None unless it missed the remote cache
+    past the thresholds. `baseline()` gives the last comparable build, as
+    `struct(against, cache_hits, remote_cache)`, or None; it is called only
+    for a build with no hit at all, which alone is a first build against a
+    new cache, and counts only when it used the same remote cache."""
+    if t["ci_only"] and not build.on_ci:
+        return None
+    if not build.options.get("remote_cache") and not build.options.get("remote_executor"):
+        return None
+    counts = build.runner_counts or {}
+
+    # A hit from the remote cache or a local disk cache alike: what the
+    # build did not have to run.
+    hits = _sum([n for name, n in counts.items() if name.endswith("cache hit")])
+    spawned = _sum([n for name, n in counts.items() if name != "internal"])
+    if spawned < t["min_actions"] or hits >= t["max_hit_rate"] * spawned:
+        return None
+    if hits == 0:
+        found = baseline()
+
+        # Unknown on either side is no proof of the same cache.
+        mine = build.options.get("remote_cache")
+        if found == None or found.cache_hits != 0 or not mine or found.remote_cache != mine:
+            return None
+        return {
+            "empty": True,
+            "actions": term_text.thousands(spawned),
+            "against": found.against,
+            "uploads_off": build.options.get("remote_upload_local_results") == "false",
+        }
+    version = _version(s)
+    return {
+        "empty": False,
+        "rate": _pct(hits / spawned),
+        "hits": term_text.thousands(hits),
+        "actions": term_text.thousands(spawned),
+        "misses": _misses(s)[:5],
+        "strict_env": version != None and version[0] < 9 and build.options.get("incompatible_strict_action_env") == None,
+    }
+
+def remote_cache_of(fs, path: str, format: str = "binary"):
+    """The remote cache a build used, from its event stream kept at `path`
+    (a history folder's `build_events.binpb`): its effective options
+    (`OptionsParsed`), the rc and `--config`s expanded, as Bazel applied
+    them. None when the stream is not there or sets none."""
+    if not fs.exists(path):
+        return None
+    for e in bazel.build_events.read(path, kinds = ["options_parsed"], format = format):
+        return profile_build.parse_options(list(getattr(e.payload, "cmd_line", None) or [])).get("remote_cache")
+    return None
+
+def _last_like(ctx):
+    """The last comparable build in the task history: how a tip names it,
+    the actions its profile counted as cache hits, and its remote cache."""
+    found = profile_compare.against_baseline(ctx.std.history)
+    if found == None:
+        return None
+    return struct(
+        against = profile_compare.reference(found.record, found.commit),
+        cache_hits = (found.baseline.get("classified") or {}).get("cache_hit"),
+        remote_cache = remote_cache_of(ctx.std.fs, "%s/%s/build_events.binpb" % (found.record.get("dir") or "", found.build.get("folder") or "")),
+    )
+
+def _remote_cache_misses(ctx, summary, build, t):
+    return remote_cache_misses(summary.to_dict(), build, t, lambda: _last_like(ctx))
+
+_REMOTE_CACHE_MISSES = tip_rule(
+    id = "remote-cache-misses",
+    when = on_profile(_remote_cache_misses),
+    severity = TIP_SUGGESTION,
+    title = "{% if empty %}Nothing came from the remote cache, here or on {{ against }}{% else %}Only {{ rate }} of actions came from the cache{% endif %}",
+    body = (
+        "{% if empty %}None of the {{ actions }} actions was a cache hit, in this build or the last one like it, so the cache stores nothing for them. " +
+        "Check that builds upload their results: {% if uploads_off %}this one runs with `--noremote_upload_local_results`, so it stores nothing it builds; {% endif %}" +
+        "the CI jobs that should fill the cache need `--remote_upload_local_results` and write access to it." +
+        "{% else %}{{ hits }} of {{ actions }} actions were cache hits{% if misses %}; the longest that missed: {{ misses | join(', ') }}{% endif %}. " +
+        "When the cache has other builds' results, something in these actions' keys differs between runs: an environment variable{% if strict_env %} (`--incompatible_strict_action_env` keeps them out){% endif %}, an absolute path or a stamp. " +
+        "Comparing two runs' execution logs shows which inputs differ: https://bazel.build/remote/cache-remote.{% endif %}"
+    ),
+    thresholds = {
+        # The largest share of actions that hit the cache.
+        "max_hit_rate": 0.5,
+        # The fewest actions judged.
+        "min_actions": 100,
+        # Only on CI, where a warm cache is expected; a developer's edits
+        # miss it by design.
+        "ci_only": True,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── slow-repository-fetch ────────────────────────────────────────────
+
+def _mirror_flag(s: dict) -> str:
+    """The flag that points downloads at a mirror, as the profile's Bazel
+    spells it: `--downloader_config` from 8.2, before it
+    `--experimental_downloader_config`."""
+    version = _version(s)
+    if version != None and version < (8, 2):
+        return "--experimental_downloader_config"
+    return "--downloader_config"
+
+def _slow_repository_fetch(_ctx, summary, build, t):
+    if t["ci_only"] and not build.on_ci:
+        return None
+    s = summary.to_dict()
+    r = s.get("repositories")
+    wall = s.get("wall_ms") or 0
+    if not r or not wall:
+        return None
+
+    # Only downloads: a repository rule that runs a tool (a `local_config`
+    # probing the host) gains nothing from a cache, a vendored copy or a
+    # mirror.
+    download = r.get("download_ms") or 0
+    if download < t["min_download_ms"] and (download < t["min_share_download_ms"] or download < t["min_share"] * wall):
+        return None
+    mirrored = build.options.get("downloader_config") or build.options.get("experimental_downloader_config")
+    slowest = (r.get("slowest_downloads") or [])[:3]
+
+    # Each fix the build does not have: `bazel vendor` takes Bzlmod
+    # repositories alone, not WORKSPACE ones.
+    ways = []
+    knobs = []
+    if not build.options.get("repository_cache"):
+        ways.append("keep `--repository_cache` on a disk that persists between CI jobs, so each is downloaded once")
+        knobs.append("--repository_cache")
+    if slowest and not [f for f in slowest if f.get("workspace")]:
+        ways.append("vendor them with `bazel vendor`")
+        knobs.append("bazel vendor")
+    if not mirrored:
+        ways.append("download from a nearby mirror with `%s`" % _mirror_flag(s))
+        knobs.append(_mirror_flag(s))
+    if not ways:
+        return None
+    advice = "; ".join(ways[:-1]) + ("; or " if len(ways) > 1 else "") + ways[-1]
+    return {
+        "advice": advice[0].upper() + advice[1:] + ".",
+        "knobs": knobs,
+        "download": duration(download),
+        "share": _pct(download / wall),
+        "slowest": ["%s (%s)" % (f["name"], duration(f["ms"])) for f in slowest],
+    }
+
+_SLOW_REPOSITORY_FETCH = tip_rule(
+    id = "slow-repository-fetch",
+    when = on_profile(_slow_repository_fetch),
+    severity = TIP_SUGGESTION,
+    title = "Downloading external repositories took {{ download }}",
+    body = (
+        "That is {{ share }} of the build{% if slowest %}; the slowest: {{ slowest | join(', ') }}{% endif %}. " +
+        "{{ advice }}"
+    ),
+    thresholds = {
+        # Only on CI, which pays for every download on every fresh runner;
+        # a developer's repository cache outlives their builds already.
+        "ci_only": True,
+        # The least time any repository download ran.
+        "min_download_ms": 30000,
+        # Or, together, the least share of the build's time downloading...
+        "min_share": 0.20,
+        # ...and the least time.
+        "min_share_download_ms": 10000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── resource-wait ────────────────────────────────────────────────────
+
+# The flags that size the machine for Bazel: from 7.1 one, before it two.
+_RESOURCE_FLAGS = ["local_resources", "local_cpu_resources", "local_ram_resources"]
+
+def _resource_wait(ctx, summary, build, t):
+    s = summary.to_dict()
+    time = s.get("time") or {}
+    wait = time.get("resource_wait_ms") or 0
+    local = time.get("local_ms") or 0
+    if (s.get("wall_ms") or 0) < t["min_wall_ms"] or not local or wait < t["min_wait_ms"] or wait < t["min_wait_share"] * local:
+        return None
+    sized = []
+    for f in _RESOURCE_FLAGS:
+        for v in build.option_values.get(f) or []:
+            sized.append("`--%s=%s`" % (f, v))
+
+    # Jobs past the cores, however `--jobs` spells them (`HOST_CPUS*4`),
+    # start more than the machine runs at once: expected under remote
+    # execution, and beside a remote cache (`_lookup_jobs`).
+    p = s.get("parallelism") or {}
+    cores = p.get("host_cores") or 0
+    jobs = build.options.get("jobs") or ""
+    over = jobs and cores and (p.get("capacity") or 0) > cores
+    remote = bool(time.get("remote_execute_ms"))
+    return {
+        "lookups": bool(over) and _lookup_jobs(s, build),
+        "wait": duration(wait),
+        "local": duration(local),
+        "share": _as_long(wait / local),
+        "sized": sized,
+        "jobs": jobs if over else "",
+        "cores": cores,
+        "remote": remote,
+        # `local-actions-under-rbe` asks to run the local actions remotely
+        # when it fires; this tip says so only when it does not.
+        "send_remote": remote and over and not _fires(ctx, _LOCAL_ACTIONS_UNDER_RBE, summary, build),
+    }
+
+_RESOURCE_WAIT = tip_rule(
+    id = "resource-wait",
+    when = on_profile(_resource_wait),
+    severity = TIP_SUGGESTION,
+    title = "Local actions waited {{ wait }} for CPU and memory, added up across actions",
+    body = (
+        "That is {{ share }} their {{ local }} of run time. " +
+        "{% if sized %}The build sizes the machine with {{ sized | join(' and ') }}: check that matches it, as a smaller size holds actions back." +
+        "{% elif jobs and remote %}`--jobs={{ jobs }}`, past this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }}, is expected with remote execution, but the actions it keeps local wait for room: {% if send_remote %}run them remotely, or lower what a rule reserves beyond what its actions use (`resource_set`){% else %}a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need{% endif %}." +
+        "{% elif lookups %}`--jobs={{ jobs }}`, past this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }}, is expected beside a remote cache, whose lookups the extra jobs wait on, but the actions that run here wait for room: a rule that reserves more than its actions use (`resource_set`) holds the others back longer, so lower it to what they need." +
+        "{% elif jobs %}`--jobs={{ jobs }}` starts more actions than this machine's {{ cores }} {{ 'core' if cores == 1 else 'cores' }} have room for, and the rest wait: lower `--jobs`." +
+        "{% else %}A rule that reserves more than its actions use (`resource_set`) holds the others back longer: lower it to what they need.{% endif %}"
+    ),
+    thresholds = {
+        # The least share of local run time spent waiting.
+        "min_wait_share": 0.10,
+        # The least time spent waiting, added up across actions.
+        "min_wait_ms": 30000,
+        # The shortest build judged.
+        "min_wall_ms": 60000,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── unusual-phase ────────────────────────────────────────────────────
+
+# The phases that take a sliver of a healthy build, by the names tips use.
+_MINOR_PHASES = {
+    "Launch Blaze": "launch",
+    "Initialize command": "init",
+    "Prepare for build": "prepare",
+    "Complete build": "finish",
+}
+
+def _run_id(history) -> str:
+    """The running task's ID in `history` (`ctx.std.history`), empty when
+    it keeps no record of it."""
+    entry = history.entry()
+    record = history.get(entry.rpartition("/")[2]) if entry else None
+    return ((record or {}).get("task") or {}).get("id") or ""
+
+def _unusual_phase(ctx, summary, build, t):
+    s = summary.to_dict()
+    wall = s.get("wall_ms") or 0
+    if wall < t["min_wall_ms"]:
+        return None
+    out = []
+    for p in s.get("phases") or []:
+        name = _MINOR_PHASES.get(p.get("name"))
+        ms = p.get("ms") or 0
+        if name and ms >= t["min_phase_ms"] and ms > t["max_phase_share"] * wall:
+            out.append({"phase": name, "took": duration(ms), "wall": duration(wall)})
+    if out:
+        run = (build.run_id or _run_id(ctx.std.history))[:8]
+        for d in out:
+            d["run"] = run
+    return out
+
+_UNUSUAL_PHASE = tip_rule(
+    id = "unusual-phase",
+    when = on_profile(_unusual_phase),
+    severity = TIP_SUGGESTION,
+    title = "The {{ phase }} phase took {{ took }} of the build's {{ wall }}",
+    body = (
+        "{% if phase == 'launch' %}A slow launch most often means Bazel started a new server, without the caches of the last one: give every command, script and IDE the same startup flags, so they share one." +
+        "{% else %}It usually takes a sliver of the build. Open this build's profile (`command.profile.gz`, in its folder of the task history{% if run %}, which `aspect history info {{ run }}` names{% endif %}) in https://ui.perfetto.dev to see what it did.{% endif %}"
+    ),
+    group_by = ["phase"],
+    thresholds = {
+        # The shortest build judged.
+        "min_wall_ms": 30000,
+        # The shortest phase judged, whatever its share.
+        "min_phase_ms": 5000,
+        # The largest share of the build launching, initializing, preparing
+        # or finishing it may take.
+        "max_phase_share": 0.02,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+# ── slower-than-usual ────────────────────────────────────────────────
+
+def slower_than_usual(delta: dict, baseline: dict, actions, against: str, t: dict) -> dict | None:
+    """The `slower-than-usual` tip's variables for a build of `actions`
+    actions whose comparison with its baseline is `delta`
+    (`profile_compare.compare`), `baseline` the baseline's profile and
+    `against` how it is named; None unless the critical path grew past both
+    thresholds, between builds of a like size: an incremental baseline
+    makes any larger rebuild look slow."""
+    grew = delta.get("critical_path_ms")
+    before = (baseline.get("critical_path") or {}).get("ms")
+    if grew == None or not before or grew < t["min_growth_ms"] or grew < t["min_growth_share"] * before:
+        return None
+    theirs = baseline.get("actions")
+    if not actions or not theirs or abs(actions - theirs) > t["max_actions_change"] * theirs:
+        return None
+    step = ""
+    if delta.get("grew"):
+        g = delta["grew"][0]
+        step = "%s%s (+%s)" % ((g["mnemonic"] + " ") if g["mnemonic"] else "", g["target"], duration(g["ms"]))
+    return {
+        "grew": duration(grew),
+        "now": duration(before + grew),
+        "before": duration(before),
+        "against": against,
+        "step": step,
+    }
+
+def compare_command(run_id: str, baseline_id: str) -> str:
+    """The command that compares the run `run_id` with the run
+    `baseline_id`, each by its short ID as `aspect history list` shows it;
+    empty without the run's."""
+    if not run_id:
+        return ""
+    return "aspect history info %s --compare%s" % (run_id[:8], ("=" + baseline_id[:8]) if baseline_id else "")
+
+def _slower_than_usual(ctx, summary, _build, t):
+    cp = summary.critical_path
+    if cp == None or cp.ms < t["min_growth_ms"]:
+        return None
+    found = profile_compare.against_baseline(ctx.std.history)
+    if found == None:
+        return None
+    out = slower_than_usual(found.delta, found.baseline, summary.actions, profile_compare.reference(found.record, found.commit), t)
+    if out != None:
+        out["command"] = compare_command(found.run_id, (found.record.get("task") or {}).get("id") or "")
+    return out
+
+_SLOWER_THAN_USUAL = tip_rule(
+    id = "slower-than-usual",
+    when = on_profile(_slower_than_usual),
+    severity = TIP_NOTE,
+    title = "The critical path took {{ grew }} longer than on {{ against }}",
+    body = "It took {{ now }} against {{ before }}{% if step %}; {{ step }} grew most{% endif %}.{% if command %} `{{ command }}` shows what else changed.{% endif %}",
+    thresholds = {
+        # The least growth of the critical path, as a share of the
+        # baseline's...
+        "min_growth_share": 0.20,
+        # ...and in time, together.
+        "min_growth_ms": 30000,
+        # The largest change in the number of actions, as a share of the
+        # baseline's, for the two to be alike enough to compare.
+        "max_actions_change": 0.25,
+    },
+    surfaces = TASK_SCREENS,
+    show = TIP_SHOW_FIRST,
+)
+
+PROFILE_TIP_RULES = [
+    _CRITICAL_PATH_NOT_DOMINANT,
+    _PARALLELISM_BOTTLENECK,
+    _HEAP_PRESSURE,
+    _SANDBOX_OVERHEAD,
+    _REMOTE_DOWNLOAD_HEAVY,
+    _REMOTE_QUEUING,
+    _LOCAL_ACTIONS_UNDER_RBE,
+    _REMOTE_CACHE_MISSES,
+    _SLOW_REPOSITORY_FETCH,
+    _RESOURCE_WAIT,
+    _UNUSUAL_PHASE,
+    _SLOWER_THAN_USUAL,
+]
+
+def _critical_path_knobs(d: dict) -> dict:
+    if d["mode"] == "declare":
+        return {"local_resources": "up", "--jobs": "up"} if d["raise_jobs"] else {"local_resources": "up"}
+    if d["mode"] != "cores":
+        return {"--jobs": "up"}
+    return {"cores": "up", "--strategy": "remote"} if d["offer_remote"] else {"cores": "up"}
+
+def _bottleneck_knobs(d: dict) -> dict:
+    out = {}
+    if d.get("tests") or d.get("sharded"):
+        out["shard_count"] = "up"
+    if d.get("tests") or d.get("others"):
+        out["target size"] = "down"
+    return out
+
+def _cache_misses_knobs(d: dict) -> dict:
+    if d.get("empty"):
+        return {"--remote_upload_local_results": "on"}
+    return {"--incompatible_strict_action_env": "on"} if d.get("strict_env") else {}
+
+def _resource_wait_knobs(d: dict) -> dict:
+    if d.get("sized"):
+        return {"local_resources": "up"}
+    if d.get("jobs") and d.get("remote"):
+        return {"--strategy": "remote", "resource_set": "down"} if d.get("send_remote") else {"resource_set": "down"}
+    if d.get("lookups"):
+        return {"--jobs": "hold", "resource_set": "down"}
+    if d.get("jobs"):
+        return {"--jobs": "down"}
+    return {"resource_set": "down"}
+
+# Which way each rule's advice turns the knobs it names, from the variables
+# of one of its tips: `{knob: direction}`. A knob is a flag (`--jobs`) or
+# what the advice changes (`shard_count`, `heap`); two tips on one build
+# never turn one knob two ways.
+PROFILE_TIP_KNOBS = {
+    "critical-path-not-dominant": _critical_path_knobs,
+    "parallelism-bottleneck": _bottleneck_knobs,
+    "heap-pressure": lambda _d: {"heap": "up", "--heap_dump_on_oom": "on"},
+    "sandbox-overhead": lambda _d: {"--strategy": "local", "sandboxing": "off"},
+    "remote-download-heavy": lambda _d: {"--remote_download_outputs": "down"},
+    "remote-queuing": lambda _d: {"remote executors": "up", "--jobs": "hold"},
+    "local-actions-under-rbe": lambda _d: {"--strategy": "remote"},
+    "remote-cache-misses": _cache_misses_knobs,
+    "slow-repository-fetch": lambda d: {k: "on" for k in d["knobs"]},
+    "resource-wait": _resource_wait_knobs,
+    "unusual-phase": lambda _d: {},
+    "slower-than-usual": lambda _d: {},
+}

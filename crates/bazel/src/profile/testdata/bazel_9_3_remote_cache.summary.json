@@ -315,6 +315,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 184,
     "mean_actions": 0.9,
     "utilization": 0.225,
     "low_windows": [],
@@ -427,7 +428,9 @@
         "name": "@@platforms+host_platform+host_platform",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

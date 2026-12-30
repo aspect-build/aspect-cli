@@ -298,7 +298,33 @@
     "copy_ms": 26,
     "delete_ms": 50,
     "run_ms": 18968,
-    "overhead_ratio": 0.011
+    "overhead_ratio": 0.011,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 150,
+        "ms": 143,
+        "run_ms": 11630
+      },
+      {
+        "mnemonic": "FakeArchive",
+        "actions": 30,
+        "ms": 37,
+        "run_ms": 2542
+      },
+      {
+        "mnemonic": "FakeLink",
+        "actions": 10,
+        "ms": 18,
+        "run_ms": 3521
+      },
+      {
+        "mnemonic": "Genrule",
+        "actions": 10,
+        "ms": 10,
+        "run_ms": 1275
+      }
+    ]
   },
   "gc": {
     "major_count": 0,
@@ -314,6 +340,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 7384,
     "mean_actions": 2.56,
     "utilization": 0.64,
     "low_windows": [],
@@ -426,7 +453,9 @@
         "name": "@@platforms",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

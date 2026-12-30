@@ -292,7 +292,21 @@
     "copy_ms": 24,
     "delete_ms": 54,
     "run_ms": 11410,
-    "overhead_ratio": 0.018
+    "overhead_ratio": 0.018,
+    "mnemonics": [
+      {
+        "mnemonic": "FakeCompile",
+        "actions": 133,
+        "ms": 199,
+        "run_ms": 10745
+      },
+      {
+        "mnemonic": "FakeArchive",
+        "actions": 7,
+        "ms": 10,
+        "run_ms": 666
+      }
+    ]
   },
   "gc": {
     "major_count": 0,
@@ -308,6 +322,7 @@
   "parallelism": {
     "capacity": 4,
     "capacity_from": "jobs",
+    "execution_ms": 10315,
     "mean_actions": 3.104,
     "utilization": 0.776,
     "low_windows": [],
@@ -420,7 +435,9 @@
         "name": "@@platforms+host_platform+host_platform",
         "ms": 0
       }
-    ]
+    ],
+    "download_ms": 0,
+    "slowest_downloads": []
   },
   "slowest": [
     {

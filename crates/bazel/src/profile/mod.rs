@@ -34,7 +34,7 @@ pub fn file_name(requested: Option<&Path>) -> &'static str {
 /// ([`summary::jobs_capacity`] of the last `--jobs` or `-j`, as the rc
 /// renders a short option too: one override per token); None when neither
 /// is set or the value says no count.
-pub fn jobs(flags: &[String], verb: &str) -> Option<u32> {
+pub fn jobs(flags: &[String], verb: &str) -> Option<summary::Jobs> {
     let flags: Vec<String> = flags
         .iter()
         .map(|f| match f.strip_suffix("=-j") {
@@ -102,10 +102,22 @@ mod tests {
     /// of either winning.
     #[test]
     fn the_jobs_are_the_last_of_jobs_and_j() {
-        assert_eq!(jobs(&s(&["--jobs=4"]), "build"), Some(4));
-        assert_eq!(jobs(&s(&["-j", "8"]), "build"), Some(8));
-        assert_eq!(jobs(&s(&["--jobs=4", "-j", "6"]), "build"), Some(6));
-        assert_eq!(jobs(&s(&["-j", "6", "--jobs=4"]), "build"), Some(4));
+        assert_eq!(
+            jobs(&s(&["--jobs=4"]), "build"),
+            Some(summary::Jobs::count(4))
+        );
+        assert_eq!(
+            jobs(&s(&["-j", "8"]), "build"),
+            Some(summary::Jobs::count(8))
+        );
+        assert_eq!(
+            jobs(&s(&["--jobs=4", "-j", "6"]), "build"),
+            Some(summary::Jobs::count(6))
+        );
+        assert_eq!(
+            jobs(&s(&["-j", "6", "--jobs=4"]), "build"),
+            Some(summary::Jobs::count(4))
+        );
         assert_eq!(
             jobs(
                 &s(&[
@@ -114,7 +126,7 @@ mod tests {
                 ]),
                 "build"
             ),
-            Some(3)
+            Some(summary::Jobs::count(3))
         );
         assert_eq!(jobs(&s(&["--keep_going"]), "build"), None);
     }

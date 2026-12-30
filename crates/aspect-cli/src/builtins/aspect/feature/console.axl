@@ -453,7 +453,8 @@ A template that does not compile, unlike these, fails the run before the
 task starts.
 """
 
-load("@aspect//bazel/console.axl", "RECAP_MAX", "STAGE_NAMES", "VIEWS", "console_tip_rules", "default_stages", "emit_tips", "tip_stages")
+load("@aspect//bazel/console.axl", "RECAP_MAX", "STAGE_NAMES", "VIEWS", "default_stages", "emit_tips", "tip_stages")
+load("@aspect//bazel/tip_rules.axl", "tip_rules")
 load("@aspect//bazel.axl", "BazelTrait")
 load("@aspect//tips.axl", "TipsTrait")
 load("../private/lib/agent.axl", "under_agent")
@@ -511,7 +512,7 @@ def _console_impl(ctx: FeatureContext):
     warned = {}
 
     def _tip_stages(task_ctx):
-        matched = tip_stages(console_tip_rules(tips.rules))
+        matched = tip_stages(tip_rules(tips.rules))
         for problem in matched.problems:
             if problem not in warned:
                 warned[problem] = True
@@ -526,7 +527,7 @@ def _console_impl(ctx: FeatureContext):
 
     def _emit_tips(task_ctx, build):
         builds[0] += 1
-        emit_tips(task_ctx, build, console_tip_rules(tips.rules), batch = str(builds[0]))
+        emit_tips(task_ctx, build, tip_rules(tips.rules), batch = str(builds[0]))
 
     trait.output_end.append(_emit_tips)
 

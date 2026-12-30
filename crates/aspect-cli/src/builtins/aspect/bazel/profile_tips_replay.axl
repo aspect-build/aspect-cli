@@ -1,0 +1,133 @@
+"""Replay the built-in profile tip rules (`./profile_tips.axl`) over the profiles
+under a directory, such as a task history, and count what each would say: the
+check that a rule stays quiet on healthy builds before it ships.
+
+    aspect dev profile-tips-replay ~/Library/Caches/aspect/history
+    aspect dev profile-tips-replay --ci --show <dir>
+
+Each `command.profile.gz` found is summarized, with the build's facts from
+the `build_events.binpb` beside it and its `--jobs` read as a live build
+reads it, as the history keeps them. Only the profiles of `build` and `test`
+tasks count, as `ProfileInsights` checks no other (`task.json` in the
+history entry says which); the rest are counted apart. `--ci` judges every
+build as a CI job's, `--show` prints each tip.
+
+Where it differs from a live build:
+
+- each rule keeps its own thresholds: no `config.axl`'s
+  `TipsTrait.thresholds` applies;
+- a profile without events has no exit code, so no rule runs for it;
+- `slower-than-usual`, and `remote-cache-misses` for a build with no cache
+  hit, compare a build with earlier ones in its task's history, which this
+  task's is not: the first is left out, the second stays quiet.
+"""
+
+load("@aspect//bazel/profile_tips.axl", "PROFILE_TIP_RULES")
+load("../private/lib/profile_build.axl", "profile_build")
+load("../private/lib/tips.axl", "emit_profile_rule_tips", "tips")
+
+# How deep under the directory profiles are looked for: a history entry's
+# are at `<workspace>/<entry>/bazel/<n>/`.
+_MAX_DEPTH = 8
+
+# A build at least this long is a medium or large one.
+_LONG_MS = 60000
+
+# The tasks whose builds `ProfileInsights` checks.
+_TASKS = ["build", "test"]
+
+def _task(fs, folder: str) -> dict:
+    """The `task` of the history entry that holds the build folder `folder`
+    (`<entry>/bazel/<n>`), from the entry's `task.json`, with its `kind` and
+    `id`; empty when it does not say."""
+    entry = folder.rpartition("/bazel/")[0]
+    if not entry or not fs.exists(entry + "/task.json"):
+        return {}
+    err, record = catch(lambda: json.decode(fs.read_to_string(entry + "/task.json")))
+    if err != None or type(record) != "dict":
+        return {}
+    return record.get("task") or {}
+
+def _profiles(fs, root: str) -> list:
+    """The folders under `root` that hold a `command.profile.gz`."""
+    found = []
+    level = [root]
+    for _ in range(_MAX_DEPTH):
+        deeper = []
+        for d in level:
+            for e in fs.try_read_dir(d):
+                if e.is_dir:
+                    deeper.append(d + "/" + e.path)
+                elif e.path == "command.profile.gz":
+                    found.append(d)
+        level = deeper
+    return sorted(found)
+
+def _impl(ctx: TaskContext) -> int:
+    fs = ctx.std.fs
+    rules = [r for r in PROFILE_TIP_RULES if r.id != "slower-than-usual"]
+    fired = {r.id: 0 for r in rules}
+    fired_long = {r.id: 0 for r in rules}
+    counts = {"profiles": 0, "other tasks": 0, "unreadable": 0, "no events": 0, "not whole": 0, "long": 0}
+    if not fs.exists(ctx.args.dir[0]) or not fs.is_dir(ctx.args.dir[0]):
+        fail("profile-tips-replay: %s is no directory" % ctx.args.dir[0])
+    for d in _profiles(fs, ctx.args.dir[0]):
+        task = _task(fs, d)
+        if task.get("kind") not in _TASKS:
+            counts["other tasks"] += 1
+            continue
+        counts["profiles"] += 1
+        state = profile_build.new(on_ci = ctx.args.ci)
+        state["run_id"] = task.get("id") or ""
+        if fs.exists(d + "/build_events.binpb"):
+            for e in bazel.build_events.read(d + "/build_events.binpb"):
+                profile_build.on_event(state, e)
+        else:
+            counts["no events"] += 1
+        build = profile_build.facts(state)
+        err, summary = catch(lambda: bazel.profile.read(d + "/command.profile.gz", jobs = build.options.get("jobs"), host_cores = ctx.args.host_cores or None, deadline = False))
+        if err != None:
+            counts["unreadable"] += 1
+            continue
+        if not summary.complete or summary.cut != None:
+            counts["not whole"] += 1
+        long = (summary.wall_ms or 0) >= _LONG_MS
+        if long:
+            counts["long"] += 1
+        for r in rules:
+            tips._reset_for_test(ctx)
+            emit_profile_rule_tips(ctx, r, summary, build, "1", r.thresholds)
+            emitted = tips._inspect_for_test(ctx)
+            if emitted:
+                fired[r.id] += 1
+                if long:
+                    fired_long[r.id] += 1
+            if ctx.args.show:
+                for t in emitted:
+                    print("%s\n  TIP[%s] %s\n    %s" % (d, r.id, t["title"], t["body"]))
+        tips._reset_for_test(ctx)
+    print("%d profiles of build and test tasks (%d of other tasks left out): %d of %d s or more, %d without events, %d not read whole, %d unreadable" % (
+        counts["profiles"],
+        counts["other tasks"],
+        counts["long"],
+        _LONG_MS // 1000,
+        counts["no events"],
+        counts["not whole"],
+        counts["unreadable"],
+    ))
+    for r in rules:
+        print("  %s%s %d fired, %d of them on builds of %d s or more" % (r.id, " " * (28 - len(r.id)), fired[r.id], fired_long[r.id], _LONG_MS // 1000))
+    return 0
+
+profile_tips_replay = task(
+    summary = "Count what the built-in profile tip rules would say over the profiles under a directory.",
+    kind = "profile-tips-replay",
+    group = ["dev"],
+    implementation = _impl,
+    args = {
+        "dir": args.positional(minimum = 1, maximum = 1),
+        "ci": args.boolean(default = False, description = "Judge every build as a CI job's."),
+        "show": args.boolean(default = False, description = "Print each tip a rule gives."),
+        "host_cores": args.int(default = 0, description = "The cores of the host that ran the builds, as `ProfileInsights` knows a build's own; unknown when 0."),
+    },
+)
