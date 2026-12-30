@@ -321,9 +321,11 @@ impl Stream {
     /// `all`, or, past [`MAX_PENDING`] and `keep`, all but its last `keep`
     /// shown bytes ([`before_shown`]), a secret (as written or as shown), an
     /// escape or a character it would split held back too. What is held back
-    /// is no longer than [`MAX_PENDING`] and `keep` together, so a secret
-    /// whose parts more than that keeps apart (escapes, or control characters
-    /// the files drop) can be split.
+    /// is no longer than [`MAX_PENDING`] and `keep` together, a secret across
+    /// that point aside, so a secret whose parts more than that keeps apart
+    /// (escapes, or control characters the files drop) can be split. When
+    /// the line begins with the secrets the cut would split, it is made after
+    /// them instead.
     fn take(&mut self, secrets: &[String], all: bool) -> Option<Vec<u8>> {
         self.take_with(secrets, all, false)
     }
@@ -345,22 +347,41 @@ impl Stream {
             // whole.
             None if self.pending.len() > MAX_PENDING + keep => {
                 let floor = self.pending.len() - (MAX_PENDING + keep);
-                let mut at = safe_cut(&self.pending, before_shown(&self.pending, keep).max(floor));
-                for secret in secrets.iter().map(|s| s.as_bytes()) {
-                    let window = at.saturating_sub(secret.len() - 1);
-                    let near =
-                        &self.pending[window..(at + secret.len() - 1).min(self.pending.len())];
-                    if let Some(i) = near.windows(secret.len()).position(|w| w == secret)
-                        && window + i < at
-                    {
-                        at = at.min(window + i);
+                let cut = safe_cut(&self.pending, before_shown(&self.pending, keep).max(floor));
+                let across = |at: usize| {
+                    let mut hits = written_across(&self.pending, at, secrets);
+                    hits.extend(shown_across(&self.pending, at, longest - 1, secrets));
+                    if xml {
+                        hits.extend(xml_across(&self.pending, at, keep, secrets));
                     }
+                    hits
+                };
+                // Back to where the secrets the cut splits begin, and those
+                // that splits, and so on.
+                let mut at = cut;
+                let mut after = cut;
+                while at > 0 {
+                    let hits = across(at);
+                    let Some(start) = hits.iter().map(|h| h.start).min() else {
+                        break;
+                    };
+                    after = hits.iter().map(|h| h.end).fold(after, usize::max);
+                    at = start;
                 }
-                at = before_shown_hit(&self.pending, at, longest - 1, secrets);
-                if xml {
-                    at = before_xml_hit(&self.pending, at, keep, secrets);
+                if cut == 0 {
+                    // One escape left open from the line's start.
+                    self.pending.len()
+                } else if at == 0 {
+                    // The line begins with them: after them instead, and
+                    // after any the cut then splits.
+                    let mut at = safe_start(&self.pending, after);
+                    while let Some(end) = across(at).iter().map(|h| h.end).max() {
+                        at = safe_start(&self.pending, end);
+                    }
+                    at
+                } else {
+                    at
                 }
-                if at == 0 { self.pending.len() } else { at }
             }
             None => return None,
         };
@@ -376,8 +397,8 @@ impl Stream {
 /// (`unlinked`'s markers among them) and the control characters the files
 /// drop ([`shows`]) are not counted, so what is held back holds as much of
 /// the text as shown as a secret could begin, however many of them split it.
-/// Where its text begins when it shows fewer, and its end when it shows none
-/// or there are none to keep.
+/// Where its first run of text begins when it shows fewer, and its end when
+/// it has no text or there are none to keep.
 fn before_shown(b: &[u8], keep: usize) -> usize {
     if keep == 0 {
         return b.len();
@@ -419,11 +440,30 @@ fn shows(seg: &[u8], i: usize) -> bool {
     }
 }
 
-/// `at`, a cut in `b`, moved back to where a secret that the text as shown
-/// (its escape sequences and the control characters the files drop skipped)
-/// spells across it begins, looked for from `keep` shown bytes before it to
-/// `b`'s end.
-fn before_shown_hit(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> usize {
+/// Where in `b` each secret written as it is spans `at`, a cut in it.
+fn written_across(b: &[u8], at: usize, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
+    let mut hits = vec![];
+    for secret in secrets.iter().map(|s| s.as_bytes()) {
+        let window = at.saturating_sub(secret.len() - 1);
+        let near = &b[window..(at + secret.len() - 1).min(b.len())];
+        if let Some(i) = near.windows(secret.len()).position(|w| w == secret)
+            && window + i < at
+        {
+            hits.push(window + i..window + i + secret.len());
+        }
+    }
+    hits
+}
+
+/// Where in `b` each secret that its text as shown (its escape sequences and
+/// the control characters the files drop skipped) spells spans `at`, a cut in
+/// it, looked for from `keep` shown bytes before it to `b`'s end.
+fn shown_across(
+    b: &[u8],
+    at: usize,
+    keep: usize,
+    secrets: &[String],
+) -> Vec<std::ops::Range<usize>> {
     let from = before_shown(&b[..at], keep);
     let mut shown = vec![];
     let mut written_at = vec![];
@@ -441,9 +481,9 @@ fn before_shown_hit(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> usi
     }
     bazel::bes::redact::redaction_ranges(&shown, secrets)
         .into_iter()
-        .map(|r| (written_at[r.start], written_at[r.end - 1] + 1))
-        .filter(|&(start, end)| start < at && at < end)
-        .fold(at, |cut, (start, _)| cut.min(start))
+        .map(|r| written_at[r.start]..written_at[r.end - 1] + 1)
+        .filter(|hit| hit.start < at && at < hit.end)
+        .collect()
 }
 
 /// How many of `unlinked`'s spans `bytes` leaves open: a start it never
@@ -639,8 +679,8 @@ impl Early {
 /// cursor movement up or an erase of the screen removed are kept: this is
 /// no terminal. An unended line past [`MAX_PENDING`] is written in parts, a
 /// carriage return in one overwriting only that part, and a secret whose
-/// parts more than [`MAX_PENDING`] bytes of escapes keep apart can be written
-/// unredacted.
+/// parts more than [`MAX_PENDING`] bytes of escapes or of the control
+/// characters the files drop keep apart can be written unredacted.
 /// `secrets` (the run's secret values: its secret flags' and its typed
 /// variables', those
 /// [`task_record::scrubs`](crate::engine::task_record::scrubs)) are
@@ -1145,23 +1185,23 @@ fn xml_hits(text: &str, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// `at`, a cut in `b`, moved back to where a secret that references spell
-/// across it begins, looked for in the `keep` bytes either side of it. A
-/// byte that is not UTF-8 is read as U+FFFD, which no secret holds, so
-/// each valid run is looked in alone.
-fn before_xml_hit(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> usize {
+/// Where in `b` each secret that references spell spans `at`, a cut in it,
+/// looked for in the `keep` bytes either side of it. A byte that is not
+/// UTF-8 is read as U+FFFD, which no secret holds, so each valid run is
+/// looked in alone.
+fn xml_across(b: &[u8], at: usize, keep: usize, secrets: &[String]) -> Vec<std::ops::Range<usize>> {
     let from = at.saturating_sub(keep);
     let mut offset = from;
-    let mut cut = at;
+    let mut hits = vec![];
     for chunk in b[from..(at + keep).min(b.len())].utf8_chunks() {
         for hit in xml_hits(chunk.valid(), secrets) {
             if offset + hit.start < at && at < offset + hit.end {
-                cut = cut.min(offset + hit.start);
+                hits.push(offset + hit.start..offset + hit.end);
             }
         }
         offset += chunk.valid().len() + chunk.invalid().len();
     }
-    cut
+    hits
 }
 
 /// The character the reference at the start of `text` stands for, and the
@@ -3475,6 +3515,44 @@ mod output_log_tests {
                 !plain.contains("s3cr3tvalue") && plain.contains("x<REDACTED>y"),
                 "at {before}"
             );
+        }
+    }
+
+    #[test]
+    fn a_long_line_that_begins_with_the_secret_its_cut_splits_is_cut_after_it() {
+        // The cut falls in the first secret's last part, so it would move to
+        // the line's start; it is made after that secret instead, and what
+        // the line ends with is still held back.
+        let first = format!(
+            "s{}3cr3tvalue{}",
+            "\x1b[31m".repeat(6600),
+            "\x1b[32m".repeat(6600)
+        );
+        for (tail, rest, want) in [
+            ("s3cr", "3tvalue\n", "<REDACTED><REDACTED>\n"),
+            (
+                "\x1b]8;;https://h/?t=s3cr",
+                "3tvalue\x1b\\link\x1b]8;;\x1b\\\n",
+                // The second marker is in the link's target.
+                "<REDACTED>link\n",
+            ),
+            ("\x1b[3", "1mok\n", "<REDACTED>ok\n"),
+        ] {
+            let line = format!("{first}{tail}");
+            let mut r = crate::out::LogRedactor::with(vec!["s3cr3tvalue".into()]);
+            let mut out = r.push(line.as_bytes());
+            assert!(!out.is_empty(), "{tail:?}: the first secret is written");
+            out.extend(r.push(rest.as_bytes()));
+            let out = String::from_utf8(out).unwrap();
+            assert!(
+                !out.contains("s3cr") && !out.contains("3tvalue"),
+                "{tail:?}"
+            );
+            assert_eq!(super::strip_escapes(&out), want, "{tail:?}");
+            let (dir, mut log) = open_log(&["s3cr3tvalue"]);
+            log.push(line.as_bytes());
+            log.push(rest.as_bytes());
+            assert_eq!(files(&dir).0, want, "{tail:?} in the files");
         }
     }
 
