@@ -970,7 +970,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         announce_command = announce_command,
         flags = build_flags,
         flag_origins = build_flag_origins,
-        *targets
+        *targets,
     )
 
     # sink_invocation_id is minted in Build::spawn before it returns, so set it

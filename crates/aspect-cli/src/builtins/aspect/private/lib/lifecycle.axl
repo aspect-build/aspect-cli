@@ -691,7 +691,7 @@ def _apply_chain(ctx, info_base, command_kind, entry, handlers):
             description = description,
             slug = slug,
             target = entry.target,
-            **info_base
+            **info_base,
         )
         verdict = handler(ctx, info)
         action = verdict.action.value
@@ -838,7 +838,7 @@ def _open_phase_group(ctx: TaskContext, phase: Phase, progress_styles: ProgressS
         folded = _phase_folded(ctx, phase),
         id = phase.name,
         text = progress_styles.stream or progress_styles.body,
-        **_phase_line_context(ctx, phase)
+        **_phase_line_context(ctx, phase),
     )
 
 # The `setup` phase as `ph.setup` sends it and `ph.open_setup_group()` opens

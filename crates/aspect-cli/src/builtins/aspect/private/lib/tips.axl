@@ -639,7 +639,7 @@ def emit_rule_tips(ctx, rule: TipRule, report: dict, build, batch: str):
                 key = t.get("key", ""),
                 vars = data,
                 unshown_tips = dropped_groups if i == len(made) - 1 else 0,
-                **common
+                **common,
             )
         return
 
@@ -669,7 +669,7 @@ def emit_rule_tips(ctx, rule: TipRule, report: dict, build, batch: str):
                 aggregates = _group_aggregates(rule, group),
                 unshown = unshown if i == len(matches) - 1 else 0,
                 unshown_tips = dropped_groups if i == len(matches) - 1 else 0,
-                **common
+                **common,
             )
         return
 
@@ -683,7 +683,7 @@ def emit_rule_tips(ctx, rule: TipRule, report: dict, build, batch: str):
             vars = _vars(group),
             aggregates = _group_aggregates(rule, group),
             unshown_tips = dropped_groups if i == len(groups) - 1 else 0,
-            **common
+            **common,
         )
 
 # ── Built-in tips ────────────────────────────────────────────────────
@@ -1297,7 +1297,7 @@ def apply_tip_suggestion_hooks(ctx, tip: dict) -> dict | None:
             combine_across_tasks = out.get("combine_across_tasks", False),
             show = out.get("show", TIP_SHOW_EACH),
             max_shown = out.get("max_shown", TIP_MAX_SHOWN),
-            **info_base
+            **info_base,
         )
         verdict = handler(ctx, info)
         action = verdict.action.value
