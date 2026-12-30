@@ -814,7 +814,8 @@ fn run_stops_the_other_targets_when_one_fails() {
     assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
 }
 
-/// Ctrl-C stops every target.
+/// Ctrl-C stops every target, and the run, failed by the interrupted
+/// targets' exits, reads `Cancelled`.
 #[test]
 fn run_stops_every_target_on_ctrl_c() {
     let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
@@ -822,7 +823,8 @@ fn run_stops_every_target_on_ctrl_c() {
     let mut session = ws.start(&["run", "//:t", "//:u"]);
     let runs = session.wait_for_runs(2);
     let (status, stderr, _ws) = session.interrupt();
-    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled run task (exit 130)"), "{stderr}");
     for run in &runs {
         assert!(
             !is_running(&run["pid"]),
