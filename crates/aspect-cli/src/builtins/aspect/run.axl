@@ -206,8 +206,12 @@ def _enter_run_phase(ph, label: str, name: str) -> None:
 def _spawn_watched(ctx: TaskContext, ph, runnable, member, label: str, spawn_cwd: str | None, extra_environment: dict = {}, stdin = None) -> std.process.Child | None:
     """Spawn the watched target member `member` from its `Runnable`, as
     `watch_supervisor.watched_command` sets it up; None when the last build
-    left none. `label` names the whole run, for the progress line; the
-    stream line names `member` alone."""
+    left none, or once Ctrl-C has ended the watch: a restart that a rebuild
+    began before it would otherwise start the member again. `label` names
+    the whole run, for the progress line; the stream line names `member`
+    alone."""
+    if ctx.cancellation.root.cancelled:
+        return None
     if runnable == None:
         error(ctx.std, "Failed to determine the run entrypoint for %s." % member.target)
         return None
@@ -328,7 +332,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
         unrunnable = []
         for w in watched:
             resolved = build_result.resolved[w.member.target]
-            w.current[0] = resolved.runnable
+            w.current[0] = resolved.runnable if build_result.status.success else None
             w.built[0] = build_result.status.success
             if build_result.status.success and resolved.runnable != None:
                 w.detector.capture_baseline(resolved.runnable, report = build_result.report)
@@ -456,7 +460,7 @@ def _watch_loop(ctx: TaskContext, ph, members: list, label: str, spawn_cwd: str 
         for index in range(len(watched)):
             w = watched[index]
             resolved = build_result.resolved[w.member.target]
-            w.current[0] = resolved.runnable
+            w.current[0] = resolved.runnable if build_status.success else None
             w.built[0] = build_status.success
 
             # The child may have exited or a protocol client may have

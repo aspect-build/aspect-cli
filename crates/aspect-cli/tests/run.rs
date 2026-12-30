@@ -143,6 +143,11 @@ impl Workspace {
 
     /// Start `aspect <args>` in the workspace's `sub` directory.
     fn start(self, args: &[&str]) -> Session {
+        self.start_with_env(args, &[])
+    }
+
+    /// `start`, with `env` set as well.
+    fn start_with_env(self, args: &[&str], env: &[(&str, &str)]) -> Session {
         let state = self.state();
         let cli = Cli::spawn(
             common::aspect_command()
@@ -159,6 +164,7 @@ impl Workspace {
                 .env("TMPDIR", state.join("tmp"))
                 .env("DO_NOT_TRACK", "1")
                 .env("RUN_LOG", state.join("runs.log"))
+                .envs(env.iter().copied())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null()),
         );
@@ -828,7 +834,8 @@ fn run_stops_the_other_targets_when_one_fails() {
     assert!(!is_running(&u["pid"]), "//:u was stopped: {stderr}");
 }
 
-/// Ctrl-C stops every target.
+/// Ctrl-C stops every target, and the run, failed by the interrupted
+/// targets' exits, reads `Cancelled`.
 #[test]
 fn run_stops_every_target_on_ctrl_c() {
     let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n"))
@@ -836,7 +843,8 @@ fn run_stops_every_target_on_ctrl_c() {
     let mut session = ws.start(&["run", "//:t", "//:u"]);
     let runs = session.wait_for_runs(2);
     let (status, stderr, _ws) = session.interrupt();
-    assert_ne!(status.code(), Some(0), "{stderr}");
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("Cancelled run task (exit 130)"), "{stderr}");
     for run in &runs {
         assert!(
             !is_running(&run["pid"]),
@@ -1480,4 +1488,77 @@ fn run_watch_reports_a_command_that_cannot_start_and_goes_on() {
         "{stderr}"
     );
     assert!(ws.runs().is_empty(), "{stderr}");
+}
+
+/// Under `--watch`, a failed rebuild leaves no target anything to start,
+/// even one that built in it: when `//:t`'s required protocol connection
+/// times out after a rebuild that failed on `//:u` alone, `//:t` switches to
+/// its fallback when it next starts, after the next successful build, not at
+/// once.
+#[test]
+fn run_watch_defers_a_switch_after_a_rebuild_another_target_failed() {
+    let ws = Workspace::new(&format!("{RECORDING_TARGET}exec sleep 120\n")).with_u(RECORDING_U);
+    ws.write(
+        "t.basil.json",
+        r#"{"executable": "t.sh", "data": ["data.txt"], "tags": ["supports_incremental_build_protocol", "ibazel_notify_changes"]}"#,
+    );
+    let mut session = ws.start_with_env(
+        &["run", "//:t", "//:u", "--watch"],
+        &[("ASPECT_WATCH_CONNECTION_TIMEOUT_MS", "8000")],
+    );
+    session.wait_for_runs(2);
+
+    std::fs::remove_file(session.ws.root().join("u.sh")).expect("removing u.sh");
+    session.cli.wait_until("the failed rebuild", |stderr| {
+        stderr.contains("progress=Build failed; watching for changes...")
+    });
+    session
+        .cli
+        .wait_until("the connection's timeout", |stderr| {
+            stderr.contains("connection failed; using ibazel")
+        });
+    assert!(
+        session
+            .cli
+            .stderr
+            .contains("//:t: incremental-build-protocol connection failed; using ibazel when the target next starts"),
+        "{}",
+        session.cli.stderr
+    );
+    let t_runs = |state: &Path| {
+        names(&runs(state))
+            .iter()
+            .filter(|name| **name == "t")
+            .count()
+    };
+    assert_eq!(t_runs(&session.ws.state()), 1, "{}", session.cli.stderr);
+
+    session.ws.write("u.sh", RECORDING_U);
+    let state = session.ws.state();
+    session
+        .cli
+        .wait_until("//:t's restart", |_| t_runs(&state) == 2);
+    let (status, stderr, _ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// Under `--watch`, Ctrl-C while a rebuild restarts the target ends the
+/// watch without starting it again: the old process stops, and no new one
+/// runs.
+#[test]
+fn run_watch_starts_nothing_after_ctrl_c_during_a_restart() {
+    let ws = Workspace::new(&format!(
+        "{RECORDING_TARGET}trap ': > \"$RUN_LOG.stopping\"; sleep 1; exit 0' INT\nwhile :; do sleep 0.1; done\n"
+    ));
+    let mut session = ws.start(&["run", "//:t", "--watch"]);
+    session.wait_for_runs(1);
+
+    session.ws.write("data.txt", "data 2");
+    let stopping = session.ws.state().join("runs.log.stopping");
+    session
+        .cli
+        .wait_until("the restart's stop", |_| stopping.exists());
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(ws.runs().len(), 1, "{stderr}");
 }
