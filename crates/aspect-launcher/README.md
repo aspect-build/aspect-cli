@@ -14,6 +14,19 @@ full `aspect-cli`. It is distributed as the `aspect` binary that users install
 The launcher also forks a child process to report anonymous usage telemetry
 (honoring `DO_NOT_TRACK`).
 
+`aspect --version` (or `-v`) is answered by the launcher itself, with its own
+version and then the `aspect-cli` it would run. It reads only `version.axl` and
+the launcher cache, so it makes no network request and writes nothing:
+
+```
+aspect launcher 2026.48.3
+aspect cli 2026.47.12 (pinned in .aspect/version.axl)
+```
+
+An unpinned config reports the release the launcher last resolved
+(`latest when last checked`), or `latest (not downloaded yet)` before it has
+resolved one. An existing `local()` source reports `local <path>`.
+
 ## version.axl
 
 The file `.aspect/version.axl` controls which `aspect-cli` version the launcher

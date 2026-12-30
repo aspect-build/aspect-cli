@@ -75,6 +75,9 @@ fn marks(path: &Path, name: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct AspectLauncherConfig {
     pub aspect_cli: AspectCliConfig,
+    /// The `version.axl` this config was read from, or `None` for the
+    /// built-in default.
+    pub origin: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +263,7 @@ fn default_aspect_cli_config() -> AspectCliConfig {
 pub fn default_config() -> AspectLauncherConfig {
     AspectLauncherConfig {
         aspect_cli: default_aspect_cli_config(),
+        origin: None,
     }
 }
 
@@ -529,6 +533,7 @@ fn parse_version_axl(content: &str) -> Result<AspectLauncherConfig> {
             sources: sources.unwrap_or_else(default_cli_sources),
             debug,
         },
+        origin: None,
     })
 }
 
@@ -539,7 +544,10 @@ pub fn load_config(path: &PathBuf) -> Result<AspectLauncherConfig> {
         Err(e) => return Err(miette!("failed to read config file {:?}: {}", path, e)),
     };
 
-    parse_version_axl(&content).wrap_err_with(|| format!("invalid {}", path.display()))
+    Ok(AspectLauncherConfig {
+        origin: Some(path.clone()),
+        ..parse_version_axl(&content).wrap_err_with(|| format!("invalid {}", path.display()))?
+    })
 }
 
 #[cfg(test)]
