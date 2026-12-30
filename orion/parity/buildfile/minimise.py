@@ -48,6 +48,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sets  # noqa: E402
 
 SETS = ("corpus", "mutants")
+# The first words of the manifest comment that says how a committed set was
+# selected; minimise.py replaces any such line.
+SELECTED = "# Selected by minimise.py"
 CRATES = ("crates/starlark-cst/src/", "crates/bazel-starlark/src/")
 
 
@@ -181,7 +184,7 @@ def tree_size(d):
 
 def write_set(full_dir, out_dir, keep):
     rows = [r for r in sets.read_manifest(full_dir) if r["case"] in keep]
-    header = sets.header_comments(full_dir).replace("# Selected by minimise.py from the full set; see sets.py.\n", "")
+    header = "".join(l for l in sets.header_comments(full_dir).splitlines(True) if not l.startswith(SELECTED))
     sets.reset_dir(out_dir)
     for r in rows:
         files = [r["case"] + ".in"]
@@ -191,7 +194,7 @@ def write_set(full_dir, out_dir, keep):
             dst = os.path.join(out_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(os.path.join(full_dir, rel), dst)
-    header += "# Selected by minimise.py from the full set; see sets.py.\n"
+    header += SELECTED + " from the full set; see sets.py.\n"
     sets.write_manifest(out_dir, rows, header)
 
 

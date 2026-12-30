@@ -305,11 +305,7 @@ impl<'a> Lexer<'a> {
                     .rposition(|&b| b == b'\n')
                     .map(|i| i + 1)
                     .unwrap_or(0);
-                let prefix: Vec<u8> = trim_space(&self.complete[line_start..here])
-                    .iter()
-                    .copied()
-                    .filter(|&b| b != b' ')
-                    .collect();
+                let prefix = trim_space(&self.complete[line_start..here]);
                 let is_suffix =
                     !(prefix.is_empty() || matches!(prefix.last(), Some(b'[' | b'(' | b'{')));
 
