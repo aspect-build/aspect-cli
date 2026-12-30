@@ -6,17 +6,19 @@
 //! the Telemetry value, walks the Exporters, and builds real exporters from
 //! the collected specs in `crates/aspect-cli/src/trace.rs`.
 //!
-//! Two exporter shapes are supported:
+//! Three exporter shapes are supported:
 //!
 //! - **OTLP**: `add(url=..., protocol=..., headers=..., signals=..., resource_attributes=...)`
 //!   ships traces/logs/metrics to an OTel collector over gRPC or HTTP/protobuf.
 //! - **File**: `add(file=..., format=..., signals=..., resource_attributes=...)`
-//!   writes AXL log records and span events locally to stderr, stdout, or a
-//!   file path.
+//!   writes AXL log records and events (`trace.log`, `trace.event`; both
+//!   under `logs`) locally to stderr, stdout, or a file path. One without
+//!   `logs` writes nothing, and the CLI warns.
 //! - **Console**: `add(console=True, signals=...)` prints to stderr: spans as
-//!   they end, metric data points at each export, log records and span events
-//!   as they happen. What `OTEL_<SIGNAL>_EXPORTER=console` and `ASPECT_DEBUG=1`
-//!   register through the Telemetry feature.
+//!   they end, metric data points at each export, log records as they happen
+//!   under `logs`, and events as they happen under `traces` or `logs`. What
+//!   `OTEL_<SIGNAL>_EXPORTER=console` and `ASPECT_DEBUG=1` register through the
+//!   Telemetry feature.
 //!
 //! `ctx.telemetry.build_events` and `ctx.telemetry.execution_log` set when a
 //! Bazel build's stream becomes telemetry: a [`SourcePolicy`] each, held in
@@ -700,7 +702,8 @@ fn exporters_methods(builder: &mut MethodsBuilder) {
     ///   protocol: "grpc" (default) or "http/protobuf"
     ///   headers: optional dict[str,str] for auth/tenant routing
     ///
-    /// Args (file shape), for AXL log records and span events:
+    /// Args (file shape), for AXL log records and events, both under `logs`
+    /// (a file exporter without `logs` writes nothing):
     ///   file: filesystem path, or "stderr" / "stdout"
     ///   format: "compact" (default, one human-readable line per record) or
     ///           "jsonl" (one JSON object per line, machine-parseable)
@@ -708,8 +711,9 @@ fn exporters_methods(builder: &mut MethodsBuilder) {
     /// Args (console shape):
     ///   console: True for a stderr exporter of every signal it names: a
     ///            line per span as it ends, per metric data point at each
-    ///            export, and per log record and span event as it happens.
-    ///            Takes `signals` only.
+    ///            export, per log record as it happens (`logs`), and per
+    ///            event as it happens (`traces` or `logs`). Takes `signals`
+    ///            only.
     ///
     /// Common args:
     ///   signals: optional list, subset of ["traces", "logs", "metrics"];

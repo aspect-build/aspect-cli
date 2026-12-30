@@ -1383,9 +1383,9 @@ fn a_refused_command_line_says_so() {
     assert!(line.ends_with(" · Command line error"), "{line:?}");
 }
 
-/// What a build exports to telemetry (spans, span events and log records,
+/// What a build exports to telemetry (spans, events and log records,
 /// through the console exporters) holds none of the secrets an rc file
-/// gives Bazel: the build's span, the `bazel.flags` event and the spawn's
+/// gives Bazel: the build's span, the `aspect.bazel.flags` event and the spawn's
 /// log line show its flags redacted.
 #[test]
 fn rc_secrets_reach_no_telemetry_exporter() {

@@ -298,7 +298,7 @@ def _do_start(inv: _Invocation) -> None:
     """`--cancel`. Once, before the loop; the spawn-time disclosures ride the first
     attempt instead (see `_do_spawn`)."""
     if hasattr(inv.ctx.args, "cancel") and inv.ctx.args.cancel:
-        trace.event("build.cancel", fields = {"cancelling": True})
+        trace.event("aspect.build.cancel", fields = {"cancelling": True})
         inv.ctx.bazel.cancel_invocation().wait()
 
 def _do_spawn(inv: _Invocation, index: int, extra_flags: list, aspects: list, events):

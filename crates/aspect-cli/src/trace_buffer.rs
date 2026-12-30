@@ -14,7 +14,9 @@
 //! processor's queue, the start-up buffer, and a failed export. A
 //! [`SpanTally`] counts each, shared by the exporter and the
 //! [`CountingSpanProcessor`] in front of the batch processor, so the CLI can
-//! say how many never arrived.
+//! say how many never arrived. A [`LogTally`], shared the same way by
+//! [`BufferingLogExporter`] and [`CountingLogProcessor`], counts log records
+//! the batch processor's queue dropped.
 //!
 //! A failed export's error otherwise goes only to the SDK's internal log, so
 //! the tally, [`BufferingLogExporter`] and [`RecordingMetricExporter`] keep
@@ -27,10 +29,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use opentelemetry::logs::Severity;
 use opentelemetry::{Context, InstrumentationScope};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::logs::{LogBatch, LogExporter, SdkLogRecord};
+use opentelemetry_sdk::logs::{LogBatch, LogExporter, LogProcessor, SdkLogRecord};
 use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
@@ -166,6 +169,66 @@ impl<P: SpanProcessor> SpanProcessor for CountingSpanProcessor<P> {
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.inner.set_resource(resource);
+    }
+}
+
+/// Log records counted on each side of the batch processor's queue, which
+/// drops records when it is full.
+#[derive(Debug, Default)]
+pub struct LogTally {
+    /// Records emitted, counted before the batch processor's queue.
+    emitted: AtomicU64,
+    /// Records the batch processor handed to the exporter.
+    received: AtomicU64,
+}
+
+impl LogTally {
+    /// Records emitted but never handed to the exporter: the batch queue was
+    /// full, shutdown timed out before it drained, or the record was emitted
+    /// after the batch processor shut down. Records evicted from the full
+    /// start-up buffer were handed over, so they aren't counted.
+    pub fn dropped(&self) -> u64 {
+        let received = self.received.load(Ordering::Relaxed);
+        self.emitted
+            .load(Ordering::Relaxed)
+            .saturating_sub(received)
+    }
+}
+
+/// Counts every log record emitted into a [`LogTally`], then passes it to
+/// `inner`. Placed in front of the batch processor.
+#[derive(Debug)]
+pub struct CountingLogProcessor<P> {
+    inner: P,
+    tally: Arc<LogTally>,
+}
+
+impl<P: LogProcessor> CountingLogProcessor<P> {
+    pub fn new(inner: P, tally: Arc<LogTally>) -> Self {
+        Self { inner, tally }
+    }
+}
+
+impl<P: LogProcessor> LogProcessor for CountingLogProcessor<P> {
+    fn emit(&self, data: &mut SdkLogRecord, scope: &InstrumentationScope) {
+        self.tally.emitted.fetch_add(1, Ordering::Relaxed);
+        self.inner.emit(data, scope);
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn event_enabled(&self, level: Severity, target: &str, name: Option<&str>) -> bool {
+        self.inner.event_enabled(level, target, name)
     }
 
     fn set_resource(&mut self, resource: &Resource) {
@@ -319,10 +382,12 @@ impl<E: SpanExporter> SpanExporter for BufferingSpanExporter<E> {
 }
 
 /// Log exporter, same buffer-then-fan-out shape as `BufferingSpanExporter`,
-/// keeping the first export error the way [`SpanTally`] does for spans.
+/// keeping the first export error the way [`SpanTally`] does for spans and
+/// counting the records it receives into a [`LogTally`].
 pub struct BufferingLogExporter<E = opentelemetry_otlp::LogExporter> {
     inner: Arc<Mutex<LogState<E>>>,
     first_error: Arc<FirstError>,
+    tally: Arc<LogTally>,
 }
 
 impl<E> Clone for BufferingLogExporter<E> {
@@ -330,6 +395,7 @@ impl<E> Clone for BufferingLogExporter<E> {
         Self {
             inner: Arc::clone(&self.inner),
             first_error: Arc::clone(&self.first_error),
+            tally: Arc::clone(&self.tally),
         }
     }
 }
@@ -355,7 +421,14 @@ impl<E: LogExporter> BufferingLogExporter<E> {
                 replayed: false,
             })),
             first_error: Arc::new(FirstError::default()),
+            tally: Arc::new(LogTally::default()),
         }
+    }
+
+    /// The tally this exporter counts received records into, for the
+    /// [`CountingLogProcessor`] in front of its batch processor.
+    pub fn tally(&self) -> Arc<LogTally> {
+        Arc::clone(&self.tally)
     }
 
     /// Same contract as [`BufferingSpanExporter::install_late`].
@@ -380,6 +453,13 @@ impl<E: LogExporter> BufferingLogExporter<E> {
         let pairs: Vec<(&SdkLogRecord, &InstrumentationScope)> =
             buffer.iter().map(|(r, s)| (r, s)).collect();
         self.fan_out(&arc_exporters, &pairs).await;
+    }
+
+    /// Log records the batch queue dropped (see [`LogTally::dropped`]), or
+    /// None when no exporter was installed for them to reach.
+    pub fn dropped(&self) -> Option<u64> {
+        let st = self.inner.lock().expect("log buffer mutex poisoned");
+        (!st.late.is_empty()).then(|| self.tally.dropped())
     }
 
     /// The error of the first log export that failed, if any did.
@@ -408,6 +488,9 @@ impl<E: LogExporter> LogExporter for BufferingLogExporter<E> {
         // between our check and our push. The await path drops the guard
         // at the end of this block before `.await`, keeping the future
         // `Send`.
+        self.tally
+            .received
+            .fetch_add(batch.iter().count() as u64, Ordering::Relaxed);
         let exporters: Vec<Arc<E>> = {
             let mut st = self.inner.lock().expect("log buffer mutex poisoned");
             if !st.replayed {
@@ -669,6 +752,48 @@ mod tests {
         futures::executor::block_on(buffer.install_late(vec![FailingLogs("live")]));
         emit_log(&provider);
         assert_eq!(buffer.first_error(), Some("Operation failed: live"));
+    }
+
+    /// A log processor that drops every record, as a full batch queue does.
+    #[derive(Debug)]
+    struct DroppingLogs;
+
+    impl LogProcessor for DroppingLogs {
+        fn emit(&self, _data: &mut SdkLogRecord, _scope: &InstrumentationScope) {}
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn log_records_the_processor_never_hands_on_are_counted_as_dropped() {
+        use opentelemetry_sdk::logs::{InMemoryLogExporter, SimpleLogProcessor};
+        let buffer: BufferingLogExporter<InMemoryLogExporter> = BufferingLogExporter::new();
+        let delivered = SdkLoggerProvider::builder()
+            .with_log_processor(CountingLogProcessor::new(
+                SimpleLogProcessor::new(buffer.clone()),
+                buffer.tally(),
+            ))
+            .build();
+        emit_log(&delivered);
+        emit_log(&delivered);
+        assert_eq!(buffer.tally().dropped(), 0);
+
+        let dropped = SdkLoggerProvider::builder()
+            .with_log_processor(CountingLogProcessor::new(DroppingLogs, buffer.tally()))
+            .build();
+        emit_log(&dropped);
+        assert_eq!(buffer.tally().dropped(), 1);
+        assert_eq!(
+            buffer.dropped(),
+            None,
+            "no exporter for the records to reach"
+        );
+        futures::executor::block_on(buffer.install_late(vec![InMemoryLogExporter::default()]));
+        assert_eq!(buffer.dropped(), Some(1));
     }
 
     /// A metric exporter whose exports fail while `fail` is set.

@@ -14,8 +14,10 @@ use starlark::starlark_simple_value;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
 use starlark::values::StarlarkValue;
+use starlark::values::StringValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
+use starlark::values::dict::UnpackDictEntries;
 use starlark::values::none::NoneOr;
 use starlark::values::starlark_value;
 use starlark::values::tuple::UnpackTuple;
@@ -77,60 +79,80 @@ impl fmt::Display for OptStr<'_> {
     }
 }
 
-/// `Display` adapter that renders a Starlark `Value` via its `repr()` form.
-/// `None` (when no `fields` arg was passed) renders as the empty string.
-struct ValueRepr<'v>(Option<Value<'v>>);
-
-impl fmt::Display for ValueRepr<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(v) = self.0 {
-            let mut s = String::new();
-            v.collect_repr(&mut s);
-            f.write_str(&s)?;
-        }
-        Ok(())
+/// The `fields` of `trace.event` as a JSON object: each value as JSON, or as
+/// its `repr()` string where JSON cannot encode it (a function, say). Empty
+/// when there are no fields.
+fn fields_json<'v>(fields: Option<UnpackDictEntries<StringValue<'v>, Value<'v>>>) -> String {
+    let Some(fields) = fields else {
+        return String::new();
+    };
+    let mut obj = serde_json::Map::new();
+    for (key, value) in fields.entries {
+        let json = value.to_json_value().unwrap_or_else(|_| {
+            let mut repr = String::new();
+            value.collect_repr(&mut repr);
+            serde_json::Value::String(repr)
+        });
+        obj.insert(key.as_str().to_owned(), json);
     }
+    serde_json::Value::Object(obj).to_string()
 }
 
+/// The severity a `trace.event` `level` names.
+fn parse_level(level: &str) -> anyhow::Result<tracing::Level> {
+    Ok(match level {
+        "trace" => tracing::Level::TRACE,
+        "debug" => tracing::Level::DEBUG,
+        "info" => tracing::Level::INFO,
+        "warn" => tracing::Level::WARN,
+        "error" => tracing::Level::ERROR,
+        other => anyhow::bail!(
+            "trace.event: level must be one of \"trace\", \"debug\", \"info\", \"warn\", \"error\"; got {other:?}"
+        ),
+    })
+}
+
+/// Emit one `axl.event` record at `level`. The host turns it into an OTel log
+/// record (see `crates/aspect-cli/src/trace.rs`); the field names are that
+/// contract: `message` is the event name, `description` the human-readable
+/// message, `fields` a JSON object (or empty).
 fn emit_event(
     name: &str,
+    level: tracing::Level,
     message: Option<&str>,
     category: Option<&str>,
     error: Option<&str>,
-    fields: Option<Value<'_>>,
+    fields: &str,
 ) {
-    if !enabled() {
-        return;
-    }
     let descr = OptStr(message);
     let cat = OptStr(category);
     let err = OptStr(error);
-    let flds = ValueRepr(fields);
-    // Field-name routing into `tracing-opentelemetry`'s span-event sink:
-    // - `message` is special-cased to become the span event NAME, so
-    //   we map our user-facing `name` arg there to get a meaningful
-    //   identifier in the OTel viewer.
-    // - `error` triggers exception-event semantics if seen before any
-    //   `message` field; ordering `message` first puts `error` on the
-    //   regular-attribute branch instead.
-    // - `description` is our human-readable message slot, surfaced as
-    //   a regular attribute (no special-casing in tracing-opentelemetry).
-    // Span events have no severity in OTel, so we always emit at INFO.
-    tracing::info!(
-        target: "axl.event",
-        message = name,
-        description = %descr,
-        category = %cat,
-        error = %err,
-        fields = %flds,
-    );
+    macro_rules! emit {
+        ($macro:ident) => {
+            tracing::$macro!(
+                target: "axl.event",
+                message = name,
+                description = %descr,
+                category = %cat,
+                error = %err,
+                fields = %fields,
+            )
+        };
+    }
+    match level {
+        tracing::Level::TRACE => emit!(trace),
+        tracing::Level::DEBUG => emit!(debug),
+        tracing::Level::INFO => emit!(info),
+        tracing::Level::WARN => emit!(warn),
+        tracing::Level::ERROR => emit!(error),
+    }
 }
 
 /// `trace` namespace.
 ///
 /// Entry points:
 ///
-/// * `trace(*args)` / `trace.log(*args)` — free-form log line. The bare
+/// * `trace(*args)` / `trace.log(*args)`: a free-form log line. The bare
 ///   call is an alias for `trace.log`. Prints nothing itself: a file or
 ///   console exporter of `logs` (`OTEL_LOGS_EXPORTER=console`) prints it,
 ///   and with OTLP active (any endpoint registered via
@@ -138,14 +160,14 @@ fn emit_event(
 ///   LogRecord. `debug()` in `lib/environment.axl` adds a `DEBUG:` line.
 ///   Keyword arguments are not accepted on the log path; route structured
 ///   data through `trace.event`.
-/// * `trace.event(name, *, message=None, category=None, error=None, fields=None)`
-///   — structured event. Top-level slots and `fields` live in separate
-///   namespaces. A file or console exporter of `traces` (`ASPECT_DEBUG=1`,
-///   `OTEL_TRACES_EXPORTER=console`) prints a compact line to stderr.
-///   With OTLP active, attaches as an OTel span event on the active span
-///   (`axl.event` target). Span events have no severity slot in the OTel
-///   data model, so there's no `level=` parameter.
-/// * `trace.enabled` — `True` when either sink is active.
+/// * `trace.event(name, *, message=None, level="info", category=None, error=None, fields=None)`:
+///   a structured event, an OpenTelemetry log-based event (`axl.event`
+///   target), which is a log record named `name` at `level`, with `message`
+///   as its body and each `fields` entry as an attribute. An OTLP exporter of
+///   `logs` sends it, tied to the active span; a file exporter of `logs`
+///   writes it; a console exporter of `traces` or `logs` (`ASPECT_DEBUG=1`,
+///   `OTEL_LOGS_EXPORTER=console`) prints a compact line to stderr.
+/// * `trace.enabled`: `True` when either sink is active.
 #[derive(Debug, Clone, Copy, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct Trace;
 
@@ -234,31 +256,52 @@ fn trace_methods(registry: &mut MethodsBuilder) {
         Ok(starlark::values::none::NoneType)
     }
 
-    /// Emit a structured event. `name` identifies what happened (machine-
-    /// readable). `message` is an optional human-readable string. `level`
-    /// selects severity (`trace` / `debug` / `info` / `warn` / `error`).
-    /// `category` records who emitted it (extension/plugin/hook). `error`
-    /// is a typed slot for failure events. `fields` is an open dict for
-    /// everything else; values are recorded via their `repr()` form.
+    /// Emit a structured event: an OpenTelemetry log-based event, which an
+    /// exporter of `logs` receives as a log record tied to the active span.
     ///
-    /// Top-level slots and `fields` are separate namespaces — there is no
-    /// merging. A consumer can always tell where a key came from:
-    /// `fields.x` is user data, `category` is structural.
+    /// `name` identifies what happened (machine-readable, a fixed string such
+    /// as `"deploy.finished"`), and becomes the record's event name.
+    /// `message` is an optional human-readable string, the record's body.
+    /// `level` is its severity: `"trace"`, `"debug"`, `"info"` (default),
+    /// `"warn"` or `"error"`. `category` records who emitted it (a feature,
+    /// plugin or hook) and `error` describes a failure; they become the
+    /// `axl.category` and `exception.message` attributes, and win over a
+    /// `fields` entry of the same name. `fields` is a dict of everything
+    /// else: each entry becomes an attribute, nested dicts and lists
+    /// included, and a value JSON cannot encode is sent as its `repr()`
+    /// string. A `None`, at any depth, is left out of the record, since an
+    /// attribute can't be null; a `jsonl` file exporter keeps it.
+    ///
+    /// ```starlark
+    /// trace.event("deploy.finished", level = "warn", fields = {
+    ///     "service": "api",
+    ///     "retries": 2,
+    ///     "regions": ["us-east-1", "eu-west-1"],
+    /// })
+    /// ```
     fn event<'v>(
         this: Value<'v>,
         #[starlark(require = pos)] name: &str,
         #[starlark(require = named, default = NoneOr::None)] message: NoneOr<&'v str>,
+        #[starlark(require = named, default = "info")] level: &str,
         #[starlark(require = named, default = NoneOr::None)] category: NoneOr<&'v str>,
         #[starlark(require = named, default = NoneOr::None)] error: NoneOr<&'v str>,
-        #[starlark(require = named, default = NoneOr::None)] fields: NoneOr<Value<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] fields: NoneOr<
+            UnpackDictEntries<StringValue<'v>, Value<'v>>,
+        >,
     ) -> anyhow::Result<starlark::values::none::NoneType> {
         let _ = this;
+        let level = parse_level(level)?;
+        if !enabled() {
+            return Ok(starlark::values::none::NoneType);
+        }
         emit_event(
             name,
+            level,
             message.into_option(),
             category.into_option(),
             error.into_option(),
-            fields.into_option(),
+            &fields_json(fields.into_option()),
         );
         Ok(starlark::values::none::NoneType)
     }
@@ -325,10 +368,26 @@ mod tests {
 
     #[test]
     fn trace_event_rejects_unknown_kwarg() {
-        // `level=` was removed when `trace.event` pivoted to span events.
         let _g = lock_test();
-        let err = axl_eval!(r#"trace.event("foo", level = "warn")"#);
+        let err = axl_eval!(r#"trace.event("foo", severity = "warn")"#);
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn trace_event_rejects_unknown_level() {
+        let _g = lock_test();
+        let err = axl_eval!(r#"trace.event("foo", level = "fatal")"#).unwrap_err();
+        assert!(
+            err.to_string().contains("level must be one of"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn trace_event_rejects_non_dict_fields() {
+        let _g = lock_test();
+        assert!(axl_eval!(r#"trace.event("foo", fields = [1, 2])"#).is_err());
+        assert!(axl_eval!(r#"trace.event("foo", fields = {1: "a"})"#).is_err());
     }
 
     #[test]
@@ -516,12 +575,8 @@ pub(crate) mod telemetry_tests {
         assert_eq!(evs.len(), 1);
         let e = &evs[0];
         assert_eq!(e.target, "axl.event");
-        // Span events always emit at INFO at the tracing layer; OTel's
-        // span.add_event has no severity slot, so the level is fixed.
         assert_eq!(e.level, "INFO");
-        // Our `name` arg is mapped to tracing's `message` field so that
-        // `tracing-opentelemetry`'s span-event visitor uses it as the
-        // span event NAME in OTel.
+        // The event name rides on tracing's `message` field.
         assert_eq!(
             e.fields.get("message").map(|s| s.as_str()),
             Some("evt.name")
@@ -548,9 +603,9 @@ pub(crate) mod telemetry_tests {
         let e = &evs[0];
         assert_eq!(e.target, "axl.event");
         assert_eq!(e.level, "INFO");
-        // `name` lands on tracing's `message` field (becomes OTel span
-        // event name); the user-facing `message` slot lands on
-        // `description` (becomes a regular span-event attribute).
+        // `name` lands on tracing's `message` field (the record's event
+        // name); the user-facing `message` slot lands on `description` (its
+        // body).
         assert_eq!(e.fields.get("message").unwrap(), "build.cancel");
         assert_eq!(
             e.fields.get("description").unwrap(),
@@ -558,11 +613,42 @@ pub(crate) mod telemetry_tests {
         );
         assert_eq!(e.fields.get("category").unwrap(), "bazel.runner");
         assert_eq!(e.fields.get("error").unwrap(), "ctrl-c");
-        // `fields` is a Display-formatted Starlark `repr()` of the dict.
-        // Starlark dict repr uses double quotes and Python-style booleans.
-        let f = e.fields.get("fields").unwrap();
-        assert!(f.contains("\"cancelling\": True"), "got: {}", f);
-        assert!(f.contains("\"n\": 3"), "got: {}", f);
+        assert_eq!(
+            e.fields.get("fields").unwrap(),
+            r#"{"cancelling":true,"n":3}"#
+        );
+    }
+
+    #[test]
+    fn event_level_sets_the_tracing_level() {
+        for (level, want) in [
+            ("trace", "TRACE"),
+            ("debug", "DEBUG"),
+            ("info", "INFO"),
+            ("warn", "WARN"),
+            ("error", "ERROR"),
+        ] {
+            let evs = capture(&format!(r#"trace.event("evt", level = "{level}")"#));
+            assert_eq!(evs.len(), 1, "{level}");
+            assert_eq!(evs[0].level, want);
+        }
+    }
+
+    #[test]
+    fn event_fields_keep_nesting_and_repr_what_json_cannot_encode() {
+        let evs = capture(
+            r#"trace.event("evt", fields = {
+                "jobs": [{"name": "lint", "ok": True}],
+                "none": None,
+                "fn": len,
+            })"#,
+        );
+        let f: serde_json::Value =
+            serde_json::from_str(evs[0].fields.get("fields").unwrap()).unwrap();
+        assert_eq!(f["jobs"][0]["name"], "lint");
+        assert_eq!(f["jobs"][0]["ok"], true);
+        assert!(f["none"].is_null());
+        assert_eq!(f["fn"], "len");
     }
 
     #[test]

@@ -18,12 +18,13 @@ Two test tasks live in this file:
       9. build-failed     — delivery aborted before any targets ran (synthetic warns)
 
   test-delivery-results — focused unit tests for `init_data`, `add_result`,
-    and `build_manifest`. Locks the manifest schema so a future field rename
-    surfaces here instead of breaking customer manifests in the wild.
+    `build_manifest` and `target_event`. Locks the manifest schema so a
+    future field rename surfaces here instead of breaking customer manifests
+    in the wild.
 """
 
 load("./check_dispatch.axl", "resolve_templates")
-load("./delivery_results.axl", "add_result", "build_manifest", "init_data", "render_check_output")
+load("./delivery_results.axl", "add_result", "build_manifest", "init_data", "render_check_output", "target_event")
 load("./template_presets.axl", "template_presets")
 load("./text.axl", "SUBJECT_TITLE_MAX")
 
@@ -660,6 +661,57 @@ def _test_build_manifest_counts_independent(ctx):
     if r["delivery"]["counts"]["ok"] != 1:
         fail("build_manifest: counts dict not copied")
 
+def _test_target_event_level_follows_the_outcome(ctx):
+    """Warn and fail outcomes are at warn and error level; the rest at info."""
+    r = init_data()
+    levels = {"ok": "info", "skip": "info", "pending": "info", "warn": "warn", "fail": "error"}
+    for outcome, level in levels.items():
+        add_result(r, "//a:" + outcome, outcome)
+        event = target_event(r, r["delivery"]["deliveries"][-1])
+        if event["level"] != level:
+            fail("target_event: {} is at {}, want {}".format(outcome, event["level"], level))
+        if event["message"] != "//a:{} {}".format(outcome, outcome):
+            fail("target_event: message {}".format(event["message"]))
+        if event["category"] != "delivery":
+            fail("target_event: category {}".format(event["category"]))
+
+def _test_target_event_fields(ctx):
+    """The fields are the entry's delivery fields, without the runner's
+    paths, plus the run's; the metadata stays nested."""
+    r = init_data()
+    r["delivery"].update({
+        "ci_host": "bk",
+        "build_url": "https://ci/1",
+        "commit_sha": "abc",
+        "prefix": "deliver",
+        "dry_run": True,
+    })
+    delivered = {"label": "//a:b", "build_url": "https://ci/1", "commit_sha": "abc", "at": "2026-12-29T00:00:00Z"}
+    add_result(r, "//a:b", "ok", message = "https://ci/1", output_sha = "f00", metadata = {"image": {"digest": "sha256:1"}}, delivered = delivered)
+    entry = r["delivery"]["deliveries"][-1]
+    entry["skip_policy"] = "once_per_digest"
+    entry["entrypoint_path"] = "/abs/path/b"
+    entry["metadata"]["by_hook"] = True
+    fields = target_event(r, entry)["fields"]
+    want = {
+        "label": "//a:b",
+        "outcome": "ok",
+        "message": "https://ci/1",
+        "output_sha": "f00",
+        "is_forced": False,
+        "skip_policy": "once_per_digest",
+        "metadata": {"image": {"digest": "sha256:1"}, "by_hook": True},
+        "delivered": delivered,
+        "ci_host": "bk",
+        "build_url": "https://ci/1",
+        "commit_sha": "abc",
+        "prefix": "deliver",
+        "mode": "selective",
+        "dry_run": True,
+    }
+    if fields != want:
+        fail("target_event fields:\n got {}\nwant {}".format(fields, want))
+
 _UNIT_TESTS = [
     _test_init_data_shape,
     _test_add_result_seeds_custom,
@@ -674,6 +726,8 @@ _UNIT_TESTS = [
     _test_build_manifest_preserves_extra_entry_fields,
     _test_build_manifest_entries_are_copies,
     _test_build_manifest_counts_independent,
+    _test_target_event_level_follows_the_outcome,
+    _test_target_event_fields,
 ]
 
 def _unit_test_impl(ctx):
