@@ -2,11 +2,12 @@
 # This is easier than having to run manual `git` operations on a local clone,
 # and less error-prone (accidentally releasing with local state for example).
 #
-# With `prerelease` set, the tag is `v<version>-pre` and the GitHub release is
-# marked as a pre-release: a fixed tag that stays around for longer testing,
-# unlike the rolling `prerelease/<branch>` builds that are replaced on every
-# push. The launcher's unpinned "latest" lookup skips pre-releases, so only
-# repositories that pin `version("<version>-pre")` pick it up.
+# With `prerelease` set, the version is `<version>-pre`, which its binaries
+# report, the tag is `v<version>-pre`, and the GitHub release is marked as a
+# pre-release: a fixed tag that stays around for longer testing, unlike the
+# rolling `prerelease/<branch>` builds that are replaced on every push. The
+# launcher's unpinned "latest" lookup skips pre-releases, so only repositories
+# that pin `version("<version>-pre")` pick it up.
 name: Tag a Release
 on:
   # Allow devs to tag manually through the GitHub UI.
@@ -14,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: 'Cut a pre-release (tag suffixed with -pre) instead of a release'
+        description: 'Cut a pre-release (version and tag suffixed with -pre) instead of a release'
         required: false
         type: boolean
         default: false
@@ -39,7 +40,7 @@ jobs:
           fetch-depth: 0
       - id: push_tag
         env:
-          SUFFIX: ${{ inputs.prerelease && '-pre' || '' }}
+          MONOREPO_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           version="$(./bazel/workspace_status.sh | grep STABLE_MONOREPO_SHORT_VERSION | cut -d' ' -f2)"
           # The version names a weekly tag, which anyone who can push can
@@ -50,7 +51,7 @@ jobs:
             echo "::error::${version} is later than this ISO week; a weekly tag is wrong"
             exit 1
           fi
-          tag="v${version}${SUFFIX}"
+          tag="v${version}"
           curl --fail-with-body --request POST \
               --url https://api.github.com/repos/${{ github.repository }}/git/refs \
               --header 'authorization: Bearer ${{ secrets.GITHUB_TOKEN }}' \

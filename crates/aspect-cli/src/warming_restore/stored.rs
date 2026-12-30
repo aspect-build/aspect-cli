@@ -2,9 +2,9 @@
 //! it, in place of this one.
 //!
 //! CI jobs can write the bucket and the restore runs as root, so a stored CLI
-//! runs only when it is a newer release built for this runner, signed by a
-//! release key, and its bytes match the signed digest. Unless it restores an
-//! archive, the restore is left to this CLI.
+//! runs only when it is a newer release or pre-release built for this runner,
+//! signed by a release key, and its bytes match the signed digest. Unless it
+//! restores an archive, the restore is left to this CLI.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ async fn delegate<S: Store>(
             return Delegation::Declined;
         }
     };
-    if cli.version == this.version && cli.target == this.target {
+    if same_release(&cli.version, &this.version) && cli.target == this.target {
         return Delegation::Declined;
     }
     let code = match run_stored(store, request, err, this, &generation, &cli).await {
@@ -170,11 +170,26 @@ async fn run_stored<S: Store>(
     run(&path).map_err(|e| format!("running it: {e}"))
 }
 
-/// Whether dotted version `a` is newer than `b`; false when either is not all
-/// numbers, as an unstamped build's `0.0.0-dev` is not.
+/// `version` without a pre-release's trailing `-pre`: a release and a
+/// pre-release of the same version are tagged on the same commit.
+fn without_pre(version: &str) -> &str {
+    version.strip_suffix("-pre").unwrap_or(version)
+}
+
+/// Whether `a` and `b` are one version, ignoring a trailing `-pre`
+/// ([`without_pre`]). Such a stored CLI is declined without a message, as the
+/// running CLI's own version is.
+fn same_release(a: &str, b: &str) -> bool {
+    without_pre(a) == without_pre(b)
+}
+
+/// Whether dotted version `a` is newer than `b`, ignoring a trailing `-pre`
+/// ([`without_pre`]); false when either is not all numbers, as an unstamped
+/// build's `0.0.0-dev` is not.
 fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| {
-        v.split('.')
+        without_pre(v)
+            .split('.')
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
             .ok()
@@ -247,7 +262,8 @@ mod tests {
     use super::*;
 
     const TARGET: &str = "x86_64-unknown-linux-musl";
-    /// The running CLI's version; the stored one is 2026.1.2.
+    /// The running CLI's version; the stored one is 2026.1.2 unless a test
+    /// says otherwise.
     const THIS: &str = "2026.1.1";
 
     /// A bucket whose current archive stores `script` as the CLI, signed by
@@ -302,8 +318,13 @@ mod tests {
         }
 
         async fn delegate(&self) -> (Delegation, String) {
+            self.delegate_as(THIS).await
+        }
+
+        /// [`Self::delegate`] with the running CLI at `version`.
+        async fn delegate_as(&self, version: &str) -> (Delegation, String) {
             let this = This {
-                version: THIS.into(),
+                version: version.into(),
                 target: TARGET.into(),
                 work_dir: self.dir.path().to_path_buf(),
             };
@@ -345,6 +366,23 @@ mod tests {
         let ran = fs::read_to_string(scratch.path().join("ran")).unwrap();
         assert_eq!(ran, format!("{COMMAND}\n1\n"));
         assert!(setup.leftovers().is_empty(), "{:?}", setup.leftovers());
+    }
+
+    #[tokio::test]
+    async fn runs_a_stored_pre_release() {
+        let scratch = tempfile::tempdir().unwrap();
+        let setup = Setup::new(&recorder(scratch.path(), 10), "2026.1.2-pre", TARGET).await;
+        let (code, err) = setup.delegate().await;
+        assert_eq!(code, Delegation::Restored(10), "{err}");
+        assert_eq!(
+            err,
+            "[WARMING] Restoring with aspect-cli 2026.1.2-pre stored in version 100\n"
+        );
+
+        // A running pre-release hands off to a newer stored release.
+        let setup = Setup::new(&recorder(scratch.path(), 10), "2026.1.2", TARGET).await;
+        let (code, err) = setup.delegate_as("2026.1.1-pre").await;
+        assert_eq!(code, Delegation::Restored(10), "{err}");
     }
 
     #[tokio::test]
@@ -428,6 +466,12 @@ mod tests {
         assert!(!is_newer("2026.2.x", "2026.1.0"));
         assert!(!is_newer("2026.2.0", "0.0.0-dev"));
         assert!(!is_newer("0.0.0-dev", "2026.1.0"));
+        assert!(is_newer("2026.2.0-pre", "2026.1.9"));
+        assert!(is_newer("2026.2.0", "2026.1.9-pre"));
+        assert!(!is_newer("2026.2.0-pre", "2026.2.0"));
+        assert!(!is_newer("2026.2.0", "2026.2.0-pre"));
+        assert!(!is_newer("2026.2.0-pre-pre", "2026.1.0"));
+        assert!(!is_newer("-pre", "2026.1.0"));
     }
 
     #[tokio::test]
@@ -435,6 +479,14 @@ mod tests {
         let script = "#!/bin/sh\nexit 0\n";
         let own = Setup::new(script, THIS, TARGET).await;
         assert_eq!(own.delegate().await, (Delegation::Declined, String::new()));
+        // A release and a pre-release of one version are the same CLI.
+        let pre = Setup::new(script, &format!("{THIS}-pre"), TARGET).await;
+        assert_eq!(pre.delegate().await, (Delegation::Declined, String::new()));
+        let release = Setup::new(script, "2026.1.2", TARGET).await;
+        assert_eq!(
+            release.delegate_as("2026.1.2-pre").await,
+            (Delegation::Declined, String::new())
+        );
 
         let other = Setup::new(script, "2026.1.2", "aarch64-unknown-linux-musl").await;
         let (code, err) = other.delegate().await;

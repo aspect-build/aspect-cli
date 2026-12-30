@@ -498,12 +498,12 @@ def _test_resolve(_ctx):
     }
     history = struct(get = lambda id: got.get(id), root = lambda: "/h")
     _eq("found", history_query.resolve(history, "0123")["found"], "record")
-    _eq("none", history_query.resolve(history, "77")["error"], "no run 77 in the history at /h.")
+    _eq("none", history_query.resolve(history, "77")["error"], "No run 77 in the history at /h.")
     several = history_query.resolve(history, "01")
     _eq("ambiguous", (several["found"], several["matches"], several["error"]), ("ambiguous", ["0123", "0145"], "01 is the start of 2 runs' IDs; give more of one: 0123, 0145"))
-    _eq("newer", history_query.resolve(history, "09")["error"], "run 09 was written by a newer aspect (2099.1.0); upgrade to read it · files: /h/09")
+    _eq("newer", history_query.resolve(history, "09")["error"], "Run 09 was written by a newer aspect (2099.1.0); upgrade to read it · files: /h/09")
     _eq("unreadable", history_query.resolve(history, "08")["found"], "unreadable")
-    _eq("no ID", (history_query.resolve(history, "")["found"], history_query.resolve(history, " ")["error"]), ("empty", "give a run's task ID, or the start of one"))
+    _eq("no ID", (history_query.resolve(history, "")["found"], history_query.resolve(history, " ")["error"]), ("empty", "Give a run's task ID, or the start of one"))
     many = ["0" + str(n) for n in range(100, 113)]
     got["0"] = {"ambiguous": True, "matches": many}
     _eq("at most ten named", history_query.resolve(history, "0")["error"], "0 is the start of 13 runs' IDs; give more of one: " + ", ".join(many[:10]) + " …and 3 more")
