@@ -26,7 +26,7 @@
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Unicode {
     /// Unicode 15.0.0, Go 1.21 to 1.26: Gazelle v2 and the plugins built with
-    /// it (Go 1.24). The default, for code that runs under both references.
+    /// it (Go 1.26). The default, for code that runs under both references.
     #[default]
     V15,
     /// Unicode 17.0.0, Go 1.27: aspect-gazelle.
@@ -95,7 +95,7 @@ fn is_print(c: char, unicode: Unicode) -> bool {
 }
 
 /// The ranges, inclusive and sorted, of the characters from U+00A0 up that
-/// `strconv.IsPrint` accepts under Unicode 15.0.0 (Go 1.24).
+/// `strconv.IsPrint` accepts under Unicode 15.0.0 (Go 1.21 to 1.26).
 #[rustfmt::skip]
 const PRINTABLE_15: &[(u32, u32)] = &[
     (0xa1, 0xac), (0xae, 0x377), (0x37a, 0x37f), (0x384, 0x38a), (0x38c, 0x38c),
@@ -400,7 +400,7 @@ const PRINTABLE_17: &[(u32, u32)] = &[
 mod tests {
     use super::*;
 
-    /// Inputs and what `strconv.Quote` returns for them under Go 1.24
+    /// Inputs and what `strconv.Quote` returns for them under Go 1.21 to 1.26
     /// (Unicode 15.0.0) and Go 1.27 (Unicode 17.0.0).
     const GO: &[(&str, &str, &str)] = &[
         ("", "\"\"", "\"\""),

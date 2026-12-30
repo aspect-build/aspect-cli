@@ -816,10 +816,10 @@ fn extract_members(builder: &mut GlobalsBuilder) {
         extraction("kotlin_file", Vec::new(), filter, NoneOr::None)
     }
 
-    /// A Starlark file's top-level `load` statements, as buildtools parses
-    /// them with the run's formatting profile: a struct with `loads` (in file order, each with `module`,
-    /// `symbols`, the names loaded from it, and `names`, the names bound)
-    /// and `error` (the parse error, with no loads, or `""`).
+    /// A Starlark file's top-level `load` statements, as buildtools v10.3.0's
+    /// `build.ParseBuild` parses them: a struct with `loads` (in file order,
+    /// each with `module`, `symbols`, the names loaded from it, and `names`,
+    /// the names bound) and `error` (the parse error, with no loads, or `""`).
     fn starlark_loads(
         #[starlark(require = named, default = NoneOr::None)] filter: NoneOr<String>,
     ) -> anyhow::Result<ExtractSpec> {

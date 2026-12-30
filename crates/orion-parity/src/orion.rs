@@ -40,9 +40,8 @@
 //! renders each `BUILD.want` directory's generated rules alone, as
 //! Gazelle's `TestGenerateRules` does; a `tree` case runs the pipeline. Cases settled by a Gazelle v1 core (`gazelle-v1`,
 //! `aspect-gazelle`) recurse and index everything by default, as v1 does,
-//! and aspect-gazelle's cases format as the buildtools commit it vendors,
-//! fail on a walk error and honour `.gitignore` files (unless
-//! `-gitignore=false`), as its runner does.
+//! and aspect-gazelle's cases fail on a walk error and honour `.gitignore`
+//! files (unless `-gitignore=false`), as its runner does.
 //!
 //! The harness runs each case on one worker thread with a fresh in-memory
 //! extraction cache, as it runs many cases at once;
