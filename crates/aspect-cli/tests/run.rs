@@ -1531,6 +1531,49 @@ fn run_stops_a_runset_while_a_check_command_runs() {
     assert!(!is_running(check.trim()), "the check was stopped: {stderr}");
 }
 
+/// A member that exits stops its own check command then, not as the run
+/// ends: the check is gone while another member, which ignores the
+/// interrupt and terminate signals, is still being stopped.
+#[test]
+fn run_stops_the_check_of_a_member_that_exits() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("slow", ["sh", "-c", "trap '' INT TERM; echo $$ > \"$RUN_LOG.slow\"; while :; do sleep 0.1; done"]),
+    run_command("db", ["sh", "-c", "sleep 1; exit 3"], ready = command_ready(["sh", "-c", "echo $$ > \"$RUN_LOG.check\"; exec sleep 60"])),
+)"#,
+    );
+    let mut session = ws.start(&["run", "dev"]);
+    let state = session.ws.state();
+    let pid = |name: &str| {
+        std::fs::read_to_string(state.join(format!("runs.log.{name}")))
+            .ok()
+            .map(|pid| pid.trim().to_owned())
+            .filter(|pid| !pid.is_empty())
+    };
+    session.cli.wait_until("the check and slow", |_| {
+        pid("check").is_some() && pid("slow").is_some()
+    });
+    let (check, slow) = (pid("check").unwrap(), pid("slow").unwrap());
+    // Its process ends at once; the CLI reaps it later.
+    let ended = |pid: &str| {
+        let stat = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("ps");
+        let stat = String::from_utf8_lossy(&stat.stdout);
+        stat.trim().is_empty() || stat.trim().starts_with('Z')
+    };
+    session.cli.wait_until("the check's end", |_| ended(&check));
+    assert!(
+        is_running(&slow),
+        "the check outlived db's exit: {}",
+        session.cli.stderr
+    );
+    let (status, stderr, _) = session.finish();
+    assert_eq!(status.code(), Some(3), "{stderr}");
+    assert!(!is_running(&slow), "slow was stopped: {stderr}");
+}
+
 /// A command member that passes the executable check but cannot start (a
 /// bad `#!` line) ends the runset with exit 1 and says why, rather than a
 /// traceback.

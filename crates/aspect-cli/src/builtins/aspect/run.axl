@@ -697,6 +697,7 @@ def _run_members(ctx: TaskContext, ph, members: list, resolved: dict, spawn_cwd:
                 continue
             code = exit_code_of(status)
             codes[name] = code
+            checks.discard(name)
             handle(start.exited(name, code))
             if code != 0:
                 fail_with(code, "%s exited with code %d" % (name, code))
