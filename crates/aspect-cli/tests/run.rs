@@ -1180,34 +1180,66 @@ fn run_refuses_a_runset_name_that_is_not_a_word() {
     assert_eq!(ws.builds(), 0, "{stderr}");
 }
 
-/// `http_ready` waits for a 200 from a server the runset starts.
+/// `http_ready` waits for a 200: a 503 is reported and checked again, and a
+/// status line that arrives in pieces still reads. The request asks for the
+/// URL's path and names its host and port.
 #[test]
 fn run_waits_for_an_http_member_to_answer() {
-    if std::process::Command::new("python3")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: no python3 on PATH");
-        return;
-    }
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("a free port")
-        .port();
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("its address").port();
+    let server = std::thread::spawn(move || {
+        let mut requests = vec![];
+        for (i, stream) in listener.incoming().take(2).enumerate() {
+            let mut stream = stream.expect("a connection");
+            let mut request = vec![];
+            let mut buf = [0u8; 512];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).expect("the request");
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            requests.push(String::from_utf8_lossy(&request).into_owned());
+            if i == 0 {
+                stream
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
+                    .expect("503");
+            } else {
+                stream.write_all(b"HTTP/1.1 2").expect("the first piece");
+                stream.flush().expect("flush");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                stream.write_all(b"00 OK\r\n\r\n").expect("the rest");
+            }
+        }
+        requests
+    });
     let ws = Workspace::new(RECORDING_TARGET).with_runsets(&format!(
         r#"ctx.traits[RunTrait].runsets["dev"] = runset(
-    run_command("web", ["sh", "-c", "echo $$ > \"$RUN_LOG.web\"; exec python3 -m http.server {port} --bind 127.0.0.1"], ready = http_ready("http://127.0.0.1:{port}/")),
+    run_command("web", ["sh", "-c", "echo $$ > \"$RUN_LOG.web\"; exec sleep 120"], ready = http_ready("http://127.0.0.1:{port}/healthz?deep=1")),
     run_target("//:t", after = ["web"]),
 )"#
     ));
     let mut session = ws.start(&["run", "dev"]);
+    let waiting =
+        format!("progress=Waiting for web: http://127.0.0.1:{port}/healthz?deep=1 answered 503");
+    session.cli.wait_until("the 503, then the 200", |stderr| {
+        stderr.contains(&waiting) && stderr.contains("progress=web is ready")
+    });
     session.wait_for_runs(1);
-    assert!(
-        session.cli.stderr.contains("progress=web is ready"),
-        "{}",
-        session.cli.stderr
-    );
+    let requests = server.join().expect("the server");
+    for request in &requests {
+        assert!(
+            request.starts_with("GET /healthz?deep=1 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")),
+            "{request}"
+        );
+    }
     let (status, stderr, ws) = session.interrupt();
     assert_eq!(status.code(), Some(130), "{stderr}");
     assert!(stderr.contains("Cancelled"), "{stderr}");
