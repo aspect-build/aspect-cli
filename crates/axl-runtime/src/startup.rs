@@ -12,11 +12,11 @@
 //! * appends its duration to a process-wide list.
 //!
 //! When the task is about to run, [`report`] closes the measurement and, when
-//! an exporter is registered, emits one `startup` event on the `axl.event`
-//! target: its `description` is a
-//! human-readable breakdown, which `ASPECT_DEBUG=1` prints to stderr, and its
-//! `fields` are the same numbers in milliseconds as JSON. [`total`] then
-//! returns the measured time for callers that attach it elsewhere.
+//! an exporter is registered, emits one `aspect.startup` event on the
+//! `axl.event` target: its `description` is a human-readable breakdown,
+//! which `ASPECT_DEBUG=1` prints to stderr, and its `fields` are the same
+//! numbers in milliseconds as JSON. [`total`] then returns the measured time
+//! for callers that attach it elsewhere.
 //!
 //! The steps run one after another, so whatever the total does not account
 //! for is reported as `other`.
@@ -110,7 +110,7 @@ pub fn total() -> Option<Duration> {
     TOTAL.get().copied()
 }
 
-/// Close the measurement for `task` and emit the `startup` event, when any
+/// Close the measurement for `task` and emit the `aspect.startup` event, when any
 /// exporter is listening. Only the first call reports.
 pub fn report(task: &str) {
     let total = process_start().elapsed();
@@ -120,7 +120,7 @@ pub fn report(task: &str) {
     emit(task, total, &steps());
 }
 
-/// Emit the `startup` event for `steps` within `total`, unless no exporter
+/// Emit the `aspect.startup` event for `steps` within `total`, unless no exporter
 /// is listening.
 fn emit(task: &str, total: Duration, steps: &[(&'static str, Duration)]) {
     if !crate::trace::enabled() {
@@ -129,7 +129,7 @@ fn emit(task: &str, total: Duration, steps: &[(&'static str, Duration)]) {
     let (description, fields) = summarize(task, total, steps);
     tracing::info!(
         target: "axl.event",
-        message = "startup",
+        message = "aspect.startup",
         description = %description,
         category = "aspect",
         error = "",
@@ -247,7 +247,7 @@ mod tests {
         };
         assert_eq!(event.target, "axl.event");
         let field = |name: &str| event.fields.get(name).map(String::as_str);
-        assert_eq!(field("message"), Some("startup"));
+        assert_eq!(field("message"), Some("aspect.startup"));
         assert_eq!(field("category"), Some("aspect"));
         assert_eq!(
             field("description"),

@@ -206,13 +206,13 @@ def build_manifest(data):
         "deliveries": [dict(e) for e in (d.get("deliveries", []) or [])],
     }
 
-# The `delivery.target` event's level for each outcome; others are info.
+# The `aspect.delivery.target` event's level for each outcome; others are info.
 _TARGET_EVENT_LEVELS = {"fail": "error", "warn": "warn"}
 
 def target_event(data, entry):
-    """The `delivery.target` event for `entry`, a delivery recorded in
-    `data`, as the keyword arguments `trace.event("delivery.target", ...)`
-    takes. Its fields are the entry's manifest fields that describe the
+    """The `aspect.delivery.target` event for `entry`, a delivery recorded
+    in `data`, as the keyword arguments
+    `trace.event("aspect.delivery.target", ...)` takes. Its fields are the entry's manifest fields that describe the
     delivery (not the runner's on-disk paths), with the metadata as a nested
     attribute, plus the run's CI host, build URL, commit, change-detection
     prefix, mode and dry run. Warn and fail outcomes are at warn and error

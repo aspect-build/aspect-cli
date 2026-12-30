@@ -63,8 +63,8 @@ def _resolve_rc(
     `.bazelrc` parsed under the task's startup flags (`startup_flags`,
     resolved when `None`) and its composed command flags, each labelled with
     where it came from, with their `--config` requests settled (see
-    `_settle_rc` in `bazel/flags.axl`). Emits the `bazel.flags` trace event,
-    its flags redacted as any shown command line is (`bazel.redact_flags`),
+    `_settle_rc` in `bazel/flags.axl`). Emits the `aspect.bazel.flags` trace
+    event, its flags redacted as any shown command line is (`bazel.redact_flags`),
     its `role` field `trace_role`: `"task"` for the rc the task runs under,
     `"task-late"` for one it resolves again after adding flags,
     `"sibling"` for one a `sibling` phase builds. Internal: the module-level
@@ -98,7 +98,7 @@ def _resolve_rc(
     if not quiet:
         _warn_config_expansion(ctx, rc, command, checked_command)
     shown = lambda fs: bazel.redact_flags([f[0] if type(f) == "tuple" else f for f in fs])
-    trace.event("bazel.flags", fields = {"command": command, "role": trace_role, "flags": shown(flags), "startup_flags": shown(startup_flags)})
+    trace.event("aspect.bazel.flags", fields = {"command": command, "role": trace_role, "flags": shown(flags), "startup_flags": shown(startup_flags)})
     return rc
 
 def _setup(ctx, command: str, base_flags: list = [], checked_command: str = "", checked_sidecars: list = []) -> bazel.Bazelrc:
