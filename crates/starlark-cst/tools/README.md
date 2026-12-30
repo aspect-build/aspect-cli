@@ -5,11 +5,12 @@ release. The mechanism is Rust; the policy is the generated AXL profile
 `buildifier.axl` in `crates/aspect-cli/src/builtins/aspect/starlark_format/`.
 
 `buildtools.json` is the ledger: the synced release (its commit, tag, Go module
-and version, the goyacc version that generated its parser, and the release
-synced before it as `previous`), and the review of every upstream commit since
-`previous` that touches `build/` or `tables/` outside tests: what was ported in
-Rust (`ported`), the profile fields it changed (`policy`), or why it changes
-nothing `build.Format` does (`none`).
+and version, the goyacc version that generated its parser, the commit whose
+grammar the parser implements as `grammar`, and the release synced before it as
+`previous`), and the review of every upstream commit since `previous` that
+touches `build/`, `labels/` or `tables/` outside tests: what was ported in Rust
+(`ported`), the profile fields it changed (`policy`), or why it changes nothing
+`build.Format` does (`none`).
 
 ## Syncing a buildtools release
 
@@ -26,7 +27,8 @@ harness also formats aspect-gazelle's output with it), generates
 settles the formatter sets at the release and runs the corpus test, writing its
 failures in the agent loop's groups format. See the script's docstring for the
 steps. Port each listed upstream commit's mechanism changes in Rust and review
-it in the ledger, then rerun until nothing is listed and every case passes.
+it in the ledger, port a new grammar (below) and set `grammar` to the synced
+commit, then rerun until nothing is listed and every case passes.
 
 ## Parser tables
 
@@ -51,3 +53,5 @@ reproduces the checked-in `build/parse.y.go`, and writes the table file with
 
 `reduce` in `src/parse.rs` matches goyacc's rule numbers, so a new grammar needs
 its arms renumbered with `rules.py OLD NEW` and the actions of the rules it adds.
+`sync.py` regenerates the tables and lists the grammar as not ported until the
+ledger's `grammar` names a commit with the synced release's `build/parse.y.go`.

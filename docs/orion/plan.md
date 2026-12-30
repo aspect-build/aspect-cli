@@ -1351,11 +1351,13 @@ committed on their own.
 
 1. records the release in the ledger `crates/starlark-cst/tools/buildtools.json`,
    which also reviews every upstream commit since the previous one that touches
-   `build/` or `tables/`: where it was ported, the profile fields it changed, or why
-   it changes nothing `build.Format` does;
+   `build/`, `labels/` or `tables/`: where it was ported, the profile fields it
+   changed, or why it changes nothing `build.Format` does;
 2. lists the upstream commits in that range that the ledger does not review, with the
    files they touch;
-3. regenerates the parser tables when the grammar changed;
+3. regenerates the parser tables when the grammar differs from the one the ledger
+   records as ported (`grammar`), and lists it until `reduce` is renumbered and
+   `grammar` updated;
 4. pins the `build.Format` oracle to the release, builds it and reads its facts: the
    `tables` values from the linked package, and the policy `build` keeps in code (the
    rewrite registrations, `getFileType`, `formattingMode`, `compactStmt` and the
