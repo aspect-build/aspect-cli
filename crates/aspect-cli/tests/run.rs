@@ -1884,3 +1884,25 @@ fn run_watch_stops_what_an_exited_command_left_running_when_it_ends() {
     });
     assert!(stopped, "what side left was stopped: {stderr}");
 }
+
+/// A runset of commands alone builds nothing: each command runs from the
+/// workspace root with its `env` over the CLI's environment, in the order
+/// `after` gives, and the task ends once every one has exited.
+#[test]
+fn run_runs_a_runset_of_commands_without_building() {
+    let ws = Workspace::new(RECORDING_TARGET).with_runsets(
+        r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_command("write", ["sh", "-c", "echo \"$GREETING from $PWD\" > \"$RUN_LOG.a\""], env = {"GREETING": "hello"}, once = True),
+    run_command("copy", ["sh", "-c", "cat \"$RUN_LOG.a\" > \"$RUN_LOG.b\""], after = ["write"]),
+)"#,
+    );
+    let (status, stderr, ws) = ws.start(&["run", "dev"]).finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Ran runset dev"), "{stderr}");
+    assert_eq!(ws.builds(), 0, "{stderr}");
+    let copied = std::fs::read_to_string(ws.state().join("runs.log.b")).expect("copy ran");
+    assert_eq!(
+        copied.trim(),
+        format!("hello from {}", canonical(ws.root()).display())
+    );
+}
