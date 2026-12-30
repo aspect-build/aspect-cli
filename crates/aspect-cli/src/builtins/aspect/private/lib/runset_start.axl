@@ -2,7 +2,8 @@
 each is ready (see `@aspect//runset.axl`).
 
 The scheduler starts nothing itself. The caller starts the members it hands
-back, says when each started and exited, and runs `advance` every tick with
+back, says when each started and exited, or was stopped by a restart that
+could not start it again, and runs `advance` every tick with
 a function that runs a member's `ready` check, or says it is still running.
 That keeps it the same with and without `--watch`, and testable with a fake
 clock and fake checks."""
@@ -42,7 +43,9 @@ def _new(members: list, clock, watching = False) -> struct:
     its check still running, since nothing would restart a member a rebuild
     leaves alone. A member that starts again (under `--watch`, after a rebuild) is
     checked again unless it is already ready; once ready, a member stays
-    ready, so that what waited for it keeps running."""
+    ready, so that what waited for it keeps running. One that a restart
+    stopped and could not start again (`stopped`) is not checked until it
+    starts."""
     by_name = {m.name: m for m in members}
     state = {
         m.name: {"phase": _WAITING, "started_at": 0.0, "next_check": 0.0, "timed_out": False, "reported": None, "failed_check": ""}
@@ -61,8 +64,14 @@ def _new(members: list, clock, watching = False) -> struct:
         s["failed_check"] = ""
         s["phase"] = _READY if m.ready == None and not m.once else _STARTING
 
+    def stopped(name: str) -> None:
+        """Note that `name` is no longer running, with no exit of its own to
+        report: a restart stopped it and could not start it again."""
+        if state[name]["phase"] == _STARTING:
+            state[name]["phase"] = _RELEASED
+
     def exited(name: str, code: int) -> list:
-        """Note that `name` exited with `code`; the events that follows."""
+        """Note that `name` exited with `code`; the events that follow."""
         s = state[name]
         if s["phase"] != _STARTING:
             return []
@@ -126,6 +135,7 @@ def _new(members: list, clock, watching = False) -> struct:
         exited = exited,
         released = released,
         started = started,
+        stopped = stopped,
     )
 
 runset_start = namespace(

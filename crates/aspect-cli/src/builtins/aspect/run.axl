@@ -242,9 +242,10 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
     and `current`, boxed, the target as the last build left it to run (None
     after a failed build, or one that left it nothing to run). The
     supervisor starts it only once `start`, the run's `runset_start`
-    scheduler, has released it, and tells `start` each time it does, once
-    `checks`, the run's `readiness` checks, has stopped the check command
-    still running for the run before."""
+    scheduler, has released it, and tells `start` each time it starts it or
+    fails to. Each start first has `checks`, the run's `readiness` checks,
+    stop the check command still running for the run before, which the
+    supervisor has stopped."""
     detector = changedetector.new(ctx, member.target, ws.root)
     sources = source_tracker.new(ctx, ws.root, ws.ignored_paths, ws.ignored_patterns)
     current = [None]
@@ -252,10 +253,12 @@ def _watched_target(ctx: TaskContext, ph, ws, member, label: str, spawn_cwd: str
     def spawn(environment, stdin):
         if not start.released(member.name):
             return None
+        checks.discard(member.name)
         child = _spawn_watched(ctx, ph, current[0], member, label, spawn_cwd, extra_environment = environment, stdin = stdin)
         if child != None:
-            checks.discard(member.name)
             start.started(member.name)
+        else:
+            start.stopped(member.name)
         return child
 
     supervisor = watch_supervisor.new(

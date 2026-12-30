@@ -1804,3 +1804,49 @@ fn run_watch_starts_a_target_that_could_not_start_once_fixed() {
     assert!(!stderr.contains("Traceback"), "{stderr}");
     assert_eq!(ws.runs().len(), 2, "{stderr}");
 }
+
+/// Under `--watch`, a restart whose program cannot start ends the member's
+/// run: the check command still running for the run before is stopped
+/// before it can pass, and the member is not checked again until it starts,
+/// so what waits for it does not start.
+#[test]
+fn run_watch_stops_checking_a_member_whose_restart_cannot_start() {
+    // The first check runs until `$RUN_LOG.go` exists, then passes; every
+    // check after it fails.
+    let ws = Workspace::new(RECORDING_TARGET)
+        .with_u(&format!("{RECORDING_U}exec sleep 120\n"))
+        .with_runsets(
+            r#"ctx.traits[RunTrait].runsets["dev"] = runset(
+    run_target("//:u", ready = command_ready(["sh", "-c", "if [ -e \"$RUN_LOG.checked\" ]; then exit 1; fi; : > \"$RUN_LOG.checked\"; i=0; while [ ! -e \"$RUN_LOG.go\" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done; : > \"$RUN_LOG.passed\""])),
+    run_target("//:t", after = ["//:u"]),
+)"#,
+        );
+    let mut session = ws.start(&["run", "dev", "--watch"]);
+    session.wait_for_runs(1);
+    let state = session.ws.state();
+    let checked = state.join("runs.log.checked");
+    session
+        .cli
+        .wait_until("the first check", |_| checked.exists());
+
+    session.ws.write("u.sh", CANNOT_START);
+    make_executable(&session.ws, "u.sh");
+    session
+        .cli
+        .wait_until("//:u's error", |stderr| stderr.contains("could not start"));
+    std::fs::write(state.join("runs.log.go"), "").expect("go");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    let (status, stderr, ws) = session.interrupt();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(
+        !state.join("runs.log.passed").exists(),
+        "the check of the stopped run was stopped: {stderr}"
+    );
+    assert!(!stderr.contains("//:u is ready"), "{stderr}");
+    assert!(
+        !stderr.contains("Waiting for //:u"),
+        "//:u, not running, is not checked: {stderr}"
+    );
+    assert_eq!(names(&ws.runs()), ["u"], "//:t held back: {stderr}");
+}
