@@ -886,9 +886,10 @@ def _check_state_serialize_round_trip():
     _eq("round-trip shown_repros", parsed["shown_repros"], state["shown_repros"])
     _eq("round-trip shown_fixes", parsed["shown_fixes"], state["shown_fixes"])
 
-def _snip(label, bucket = "test", text = "boom", truncated = False, kind = "", trunc_head = False, trunc_tail = False, duration_ms = 0, repros = None):
+def _snip(label, bucket = "test", text = "boom", truncated = False, kind = "", trunc_head = False, trunc_tail = False, duration_ms = 0, repros = None, verb = ""):
     # kind defaults to the bucket word ("build"/"test") used in the header line.
     return {
+        "verb": verb,
         "label": label,
         "bucket": bucket,
         "snippet": text,
@@ -986,6 +987,7 @@ def _check_select_snippets(ctx):
     prepared = prepare_for_render([failed_entry])
     snip_entry = _entry_with_snippets("test-task", [
         _snip("//pkg:broken", "build", "no member named 'foo'", kind = "genrule"),
+        _snip("//pkg:rf", "build", "Error in fail: refuses", kind = "r", verb = "failed analysis · `pkg/BUILD.bazel:2:2`"),
         _snip(
             "//pkg:fail_test",
             "test",
@@ -1015,6 +1017,11 @@ def _check_select_snippets(ctx):
     _eq(
         "select: build header is kind + label (no inline tasks)",
         "❌ genrule `//pkg:broken` failed to build:" in body,
+        True,
+    )
+    _eq(
+        "select: a target failure's header says what failed it",
+        "❌ r `//pkg:rf` failed analysis · `pkg/BUILD.bazel:2:2`:" in body,
         True,
     )
     _eq(

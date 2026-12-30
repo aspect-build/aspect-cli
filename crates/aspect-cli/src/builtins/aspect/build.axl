@@ -2,7 +2,7 @@
 A default 'build' task that wraps a 'bazel build' command.
 """
 
-load("@aspect//bazel.axl", "bazel_invocation")
+load("@aspect//bazel.axl", "BazelTrait", "bazel_invocation")
 load("./private/lib/artifacts.axl", "artifacts")
 load("./private/lib/bazel_results.axl", "results")
 load("./private/lib/repro_commands.axl", "repro_flavor_args")
@@ -37,6 +37,7 @@ def _impl(ctx: TaskContext) -> int | TaskConclusion:
         data,
         status,
         command = command,
+        failures = ctx.traits[BazelTrait].last_build_failures,
         targets = targets,
     ))
 

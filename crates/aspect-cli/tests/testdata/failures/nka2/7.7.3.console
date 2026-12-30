@@ -1,0 +1,28 @@
+[32mComputing main repo mapping:[0m 
+[1A[K[32mLoading:[0m 
+[1A[K[32mLoading:[0m 0 packages loaded
+[1A[K[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+[1A[K[31m[1mERROR: [0m${WORKSPACE}/nka2/BUILD.bazel:2:7: in refuse rule //nka2:bad: 
+Traceback (most recent call last):
+	File "${WORKSPACE}/nka2/defs.bzl", line 2, column 9, in _impl
+		fail("refuse refuses " + ctx.label.name)
+Error in fail: refuse refuses bad
+[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0m${WORKSPACE}/nka2/BUILD.bazel:2:7: Analysis of target '//nka2:bad' failed
+[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0mAnalysis of target '//nka2:top' failed; build aborted: Analysis failed
+[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0mElapsed time: 0.183s, Critical Path: 0.00s
+[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[32mINFO: [0m0 processes.
+[32mAnalyzing:[0m target //nka2:top (0 packages loaded, 0 targets configured)
+
+[1A[K[1A[K[31m[1mERROR: [0mBuild did NOT complete successfully
+[31m[1mFAILED:[0m 
+[1A[K[31m[1mFAILED:[0m 
+[1A[K[32mINFO: [0mBuild Event Protocol files produced successfully.
+[0m

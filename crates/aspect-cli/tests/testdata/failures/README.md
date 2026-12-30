@@ -59,6 +59,8 @@ folder with `src/` (Bazel files suffixed `.in`), `cmd` and `variants`; record it
   <ver>.timestamps.*        same command with --show_timestamps: `(hh:mm:ss) ` before each of
                             Bazel's lines
   <ver>[.<variant>].golden  the replay test's expected output for that recording
+  <ver>.status.golden       for a few cases on Bazel 9 (`_STATUS_CASES` in the replay test): what
+                            the CI status surfaces say of the recording's failures
 ```
 
 The recorder drops the BEP events the summary never reads, which were most of the bytes:

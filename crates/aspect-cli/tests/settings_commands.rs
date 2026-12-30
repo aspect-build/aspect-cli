@@ -317,6 +317,274 @@ fn an_invalid_user_value_warns_and_is_ignored() {
     );
 }
 
+/// A task that prints, as JSON, what the run's theme applies: its `name`
+/// and `show_logo` (`ctx.std.theme.info`) and each role's SGR parameters
+/// (`ctx.std.theme.params`) of `error`, `info` and `warning`.
+const THEME_PROBE: &str = r#"
+def _impl(ctx):
+    info = ctx.std.theme.info()
+    roles = {r: ctx.std.theme.params(r) for r in ["error", "info", "warning"]}
+    ctx.std.io.stdout.write(json.encode({"name": info["name"], "show_logo": info["show_logo"], "roles": roles}) + "\n")
+    return 0
+
+theme_probe = task(summary = "Print the applied theme.", implementation = _impl)
+"#;
+
+/// What [`THEME_PROBE`] prints in a repository whose `.aspect/config.json`
+/// is `repo_config`, with colour forced at 24 bits.
+fn applied_theme(repo_config: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", Some(repo_config));
+    std::fs::write(dir.path().join(".aspect/theme_probe.axl"), THEME_PROBE).unwrap();
+    let output = run_env(
+        dir.path(),
+        "cache",
+        &["theme-probe"],
+        &[("CLICOLOR_FORCE", "1"), ("COLORTERM", "truecolor")],
+    );
+    ok(&output, "theme-probe");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// A number too large for a float (`1e400`), which AXL cannot hold, is
+/// shown as its text, and every source holding one is judged as its reader
+/// judges it: `console.tui` set to one is ignored; a role set to one is
+/// left out of the theme, as any bad role value is, and the rest of its
+/// object stands, whether `theme.roles`, a theme written in place or one of
+/// `themes`, so `settings` says what the applied theme does. `unset` says
+/// whether it removed anything from a file holding one, anywhere.
+#[test]
+fn a_number_too_large_for_a_float_is_shown_as_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let roles = r##"{"settings": {"console": {"tui": 1e400},
+        "theme": {"roles": {"error": 1, "info": -1E309, "warning": "#ff0000"}},
+        "themes": {"bad": {"extends": "aspect-dark", "roles": {"info": 1e400}}}}}"##;
+    repo(dir.path(), "", Some(roles));
+    let doc = show_doc(dir.path(), &[], &[]);
+    let repo_source = |key: &str| {
+        let found = entry(&doc, key);
+        found["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["source"] == "repo_config")
+            .unwrap_or_else(|| panic!("{key}: no repo_config source: {found}"))
+            .clone()
+    };
+    let tui = repo_source("console.tui");
+    assert_eq!(tui["value"], "1e400", "{tui}");
+    assert_eq!(tui["ignored"], "1e400 is neither off nor auto", "{tui}");
+    assert_eq!(entry(&doc, "console.tui")["value"], "off");
+    let theme_roles = repo_source("theme.roles");
+    assert_eq!(
+        theme_roles["value"],
+        json!({"error": 1, "info": "-1E309", "warning": "#ff0000"}),
+        "{theme_roles}"
+    );
+    assert!(theme_roles.get("ignored").is_none(), "{theme_roles}");
+    assert_eq!(
+        entry(&doc, "theme.roles")["value"],
+        json!({"error": 1, "warning": "#ff0000"})
+    );
+    let themes = repo_source("themes");
+    assert_eq!(
+        themes["value"],
+        json!({"bad": {"extends": "aspect-dark", "roles": {"info": "1e400"}}}),
+        "{themes}"
+    );
+    assert!(themes.get("ignored").is_none(), "{themes}");
+
+    let output = run(dir.path(), "cache", &["settings", "get", "console.tui"]);
+    let err = ok(&output, "settings get console.tui");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "off\n");
+    assert!(err.contains("from the default"), "{err}");
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.roles"]);
+    let err = ok(&output, "settings get theme.roles");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"error\":1,\"warning\":\"#ff0000\"}\n"
+    );
+    assert!(err.contains("merged from: "), "{err}");
+    let err = ok(
+        &run(dir.path(), "cache", &["settings", "show"]),
+        "settings show",
+    );
+    assert!(
+        err.contains("ignored: 1e400 is neither off nor auto"),
+        "{err}"
+    );
+    let err = ok(
+        &run(
+            dir.path(),
+            "cache",
+            &["settings", "set", "console.tui", "off"],
+        ),
+        "settings set console.tui off",
+    );
+    assert!(err.contains("Set console.tui to \"off\""), "{err}");
+    let applied = applied_theme(roles);
+    assert_ne!(
+        applied["roles"]["warning"],
+        applied_theme("{}")["roles"]["warning"],
+        "{applied}"
+    );
+    assert_eq!(
+        applied,
+        applied_theme(
+            r##"{"settings": {"theme": {"roles": {"error": 1, "warning": "#ff0000"}}}}"##
+        )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_place = r##"{"settings": {"theme": {"extends": "aspect-light", "show_logo": true,
+        "roles": {"warning": "#ff0000", "info": 1e400}}}}"##;
+    repo(dir.path(), "", Some(in_place));
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.name"]);
+    let err = ok(&output, "settings get theme.name");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"extends": "aspect-light", "show_logo": true,
+            "roles": {"warning": "#ff0000", "info": "1e400"}})
+    );
+    assert!(err.contains("from the repository's"), "{err}");
+    let output = run(dir.path(), "cache", &["settings", "get", "theme.show_logo"]);
+    let err = ok(&output, "settings get theme.show_logo");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+    assert!(err.contains("from your theme written in place"), "{err}");
+    let applied = applied_theme(in_place);
+    assert_eq!(applied["show_logo"], true, "{applied}");
+    assert_eq!(applied["roles"]["warning"], "38;2;255;0;0", "{applied}");
+    assert_eq!(
+        applied,
+        applied_theme(
+            r##"{"settings": {"theme": {"extends": "aspect-light", "show_logo": true,
+                "roles": {"warning": "#ff0000"}}}}"##
+        )
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    repo(
+        dir.path(),
+        "",
+        Some(
+            r#"{"settings": {"console": {"write_link_urls": "never"},
+                "theme": {"roles": {"info": 1e400}}}, "other": -1E309}"#,
+        ),
+    );
+    let user = user_file(dir.path());
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(
+        &user,
+        r#"{"settings": {"console": {"tui": "auto"},
+            "theme": {"name": "mono", "appearance": "dark"}}, "telemetry": {"x": 1e400}}"#,
+    )
+    .unwrap();
+    let repo_file = "the repository's .aspect/config.json";
+    let user_said = |line: &str| vec![format!("{line} ~/.aspect/config.json.")];
+    let repo_said = |line: &str| vec![format!("{line} {repo_file}.")];
+    for (args, said) in [
+        (
+            &["unset", "console.tui"][..],
+            vec![
+                "Unset console.tui in ~/.aspect/config.json.".to_owned(),
+                "It is now \"off\", from the default.".to_owned(),
+            ],
+        ),
+        (
+            &["unset", "console.tui"],
+            user_said("console.tui is not set in"),
+        ),
+        (
+            &["unset", "theme.appearance"],
+            user_said("Unset theme.appearance in"),
+        ),
+        (&["unset", "theme"], user_said("Unset theme in")),
+        (&["unset", "theme"], user_said("theme is not set in")),
+        (
+            &["unset", "--repo", "console.write_link_urls"],
+            repo_said("Unset console.write_link_urls in"),
+        ),
+        (
+            &["unset", "--repo", "console.write_link_urls"],
+            repo_said("console.write_link_urls is not set in"),
+        ),
+        (&["unset", "--repo", "theme"], repo_said("Unset theme in")),
+        (
+            &["unset", "--repo", "theme"],
+            repo_said("theme is not set in"),
+        ),
+    ] {
+        let what = format!("settings {}", args.join(" "));
+        let mut argv = vec!["settings"];
+        argv.extend_from_slice(args);
+        let err = ok(&run(dir.path(), "cache", &argv), &what);
+        for line in said {
+            assert!(err.contains(&line), "{what}: {line}\n{err}");
+        }
+    }
+    let left = |path: &Path| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .replace(char::is_whitespace, "")
+    };
+    assert_eq!(left(&user), r#"{"telemetry":{"x":1e400}}"#);
+    assert_eq!(
+        left(&dir.path().join(".aspect/config.json")),
+        r#"{"other":-1E309}"#
+    );
+}
+
+/// A key set to `null` is in the file, so `unset` removes it and says so.
+#[test]
+fn unset_removes_a_null_value() {
+    let dir = tempfile::tempdir().unwrap();
+    repo(dir.path(), "", None);
+    let user = user_file(dir.path());
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::write(&user, r#"{"settings": {"console": {"tui": null}}}"#).unwrap();
+    let err = ok(
+        &run(dir.path(), "cache", &["settings", "unset", "console.tui"]),
+        "settings unset console.tui",
+    );
+    assert!(
+        err.contains("Unset console.tui in ~/.aspect/config.json."),
+        "{err}"
+    );
+    assert_eq!(read_json(&user), json!({}));
+}
+
+/// A `~/.aspect` linked to a repository's `.aspect` makes the repository's
+/// file the user's own, which the readers read as the user's: `unset --repo`
+/// says whether it removed the key from it all the same.
+#[cfg(unix)]
+#[test]
+fn unset_repo_in_a_repository_the_users_folder_links_to() {
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(work.join(".aspect")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(work.join("MODULE.aspect"), "").unwrap();
+    std::os::unix::fs::symlink(work.join(".aspect"), home.join(".aspect")).unwrap();
+    let file = work.join(".aspect/config.json");
+    std::fs::write(&file, r#"{"settings": {"console": {"tui": "auto"}}}"#).unwrap();
+    for said in ["Unset console.tui in", "console.tui is not set in"] {
+        let output = run_in(
+            &work,
+            &home,
+            &dir.path().join("cache"),
+            &["settings", "unset", "--repo", "console.tui"],
+            &[],
+        );
+        let err = ok(&output, "settings unset --repo console.tui");
+        assert!(
+            err.contains(&format!("{said} the repository's .aspect/config.json.")),
+            "{said}:\n{err}"
+        );
+    }
+    assert_eq!(read_json(&file), json!({}));
+}
+
 /// `--tips:silence=a,b` is one id, which no tip has: a warning, once
 /// however often it is given, says to repeat the flag, and nothing is
 /// silenced. A `config.json` entry like it is dropped alone, the file's

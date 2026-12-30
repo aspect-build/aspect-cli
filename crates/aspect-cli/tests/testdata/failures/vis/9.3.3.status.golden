@@ -1,0 +1,76 @@
+--- Title
+3 targets failed to build
+--- Details: default
+### Failures
+
+**`//nosuchpkg:x`**: failed loading or analysis · `vis/BUILD.bazel:3:8`
+```text
+no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nosuchpkg
+```
+
+**`//vis:vis`**: failed loading or analysis · `vis/BUILD.bazel:1:8`
+```text
+in genrule rule //vis:vis: Visibility error:
+target '//priv:priv' is not visible from
+target '//vis:vis'
+Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility
+```
+
+**`//vis:mt`**: failed to build · `vis/BUILD.bazel:2:8` (genrule)
+```text
+missing input file '//vis:nothere'
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//vis:mp` · blocked by `//nosuchpkg:x`
+
+</details>
+
+--- Details: full
+### 🎯 Bazel targets (1)
+
+<details open>
+<summary>💥 3 Build Failures</summary>
+
+❌  `//nosuchpkg:x` failed loading or analysis · `vis/BUILD.bazel:3:8`:
+```text
+no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nosuchpkg
+```
+
+❌  `//vis:vis` failed loading or analysis · `vis/BUILD.bazel:1:8`:
+```text
+in genrule rule //vis:vis: Visibility error:
+target '//priv:priv' is not visible from
+target '//vis:vis'
+Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility
+```
+
+❌ genrule `//vis:mt` failed to build · `vis/BUILD.bazel:2:8`:
+```text
+missing input file '//vis:nothere'
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label    | Target Type | Blocked by
+---------+-------------+--------------
+//vis:mp |             | //nosuchpkg:x</pre>
+
+</details>
+
+</details>
+
+--- PR comment snippets
+build - //nosuchpkg:x failed loading or analysis · `vis/BUILD.bazel:3:8`
+  │ no such package 'nosuchpkg': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+  │  - nosuchpkg
+build - //vis:vis failed loading or analysis · `vis/BUILD.bazel:1:8`
+  │ in genrule rule //vis:vis: Visibility error:
+  │ target '//priv:priv' is not visible from
+  │ target '//vis:vis'
+  │ Recommendation: modify the visibility declaration if you think the dependency is legitimate. For more info see https://bazel.build/concepts/visibility
+build genrule //vis:mt failed to build · `vis/BUILD.bazel:2:8`
+  │ missing input file '//vis:nothere'

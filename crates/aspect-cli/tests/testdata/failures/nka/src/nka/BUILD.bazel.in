@@ -1,0 +1,4 @@
+load(":defs.bzl", "refuse")
+refuse(name = "bad")
+genrule(name = "ok", outs = ["ok.txt"], cmd = "echo ok > $@")
+genrule(name = "boom", outs = ["boom.txt"], cmd = "echo 'boom broke' >&2; exit 1")

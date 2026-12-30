@@ -1,0 +1,60 @@
+--- Title
+1 target failed to build
+--- Details: default
+### Failures
+
+**`//nowhere2:tool`**: failed loading or analysis
+```text
+no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere2
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+- `//ad:x` · blocked by `//nowhere2:tool`
+
+</details>
+
+### Other errors from Bazel
+
+```text
+ERROR: ad/BUILD.bazel:2:2: every rule of type r implicitly depends upon the target '//nowhere2:tool', but this target could not be found because of: no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere2
+```
+
+--- Details: full
+### 🎯 Bazel targets (0)
+
+<details open>
+<summary>💥 1 Build Failure</summary>
+
+❌  `//nowhere2:tool` failed loading or analysis:
+```text
+no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere2
+```
+
+<details><summary>1 more target blocked by a failed dependency</summary>
+
+<pre>Label  | Target Type | Blocked by
+-------+-------------+----------------
+//ad:x |             | //nowhere2:tool</pre>
+
+</details>
+
+</details>
+
+<details open>
+<summary>⚠️ Other errors from Bazel</summary>
+
+```text
+ERROR: ad/BUILD.bazel:2:2: every rule of type r implicitly depends upon the target '//nowhere2:tool', but this target could not be found because of: no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+ - nowhere2
+```
+
+</details>
+
+--- PR comment snippets
+build - //nowhere2:tool failed loading or analysis
+  │ no such package 'nowhere2': BUILD file not found in any of the following directories. Add a BUILD file to a directory to mark it as a package.
+  │  - nowhere2

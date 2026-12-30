@@ -624,10 +624,14 @@ pub fn shown_origin(url: &str) -> String {
 }
 
 /// The [`WORKSPACE_FILE`] in `folder`, when it reads as an object naming a
-/// root: one with no `root`, or an empty one, is as good as none.
+/// root: one with no `root`, or an empty one, is as good as none, and so is
+/// one holding a number AXL cannot hold
+/// ([`axl_types::base::check_json_numbers`]), as `workspaces` hands it to AXL.
 fn read_workspace_file(folder: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
     let bytes = fs::read(folder.join(WORKSPACE_FILE)).ok()?;
-    match serde_json::from_slice::<serde_json::Value>(&bytes).ok()? {
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    axl_types::base::check_json_numbers(&value).ok()?;
+    match value {
         serde_json::Value::Object(map)
             if map
                 .get("root")
@@ -3206,6 +3210,7 @@ mod tests {
                 (s.targets_built, s.tests_failed) = (2, 1);
                 s.targets_skipped = 4;
                 s.targets_failed_own = Some(3);
+                s.target_pattern_failures = Some(n % 2);
                 s.targets_blocked = Some(5);
                 s.tests_failed_to_build = Some(1);
             });
@@ -3235,6 +3240,11 @@ mod tests {
             ),
             (44, Some(33), Some(55), Some(11)),
             "what a run's failure count takes of them, summed"
+        );
+        assert_eq!(
+            d.target_pattern_failures,
+            Some(6),
+            "the odd builds of 1 to 11 each failed a pattern"
         );
         assert_eq!(d.patterns, ["//p1:all", "//p0:all"]);
         let (_, slot) = build(&h);
@@ -5085,6 +5095,29 @@ mod tests {
             Some((older.join(name(2)), UNIX_EPOCH + Duration::from_secs(2)))
         );
         assert_eq!(listed[2].newest, None);
+    }
+
+    /// A `workspace.json` holding a number AXL cannot hold is as good as
+    /// none, as one that does not parse is: its folder is listed with no
+    /// fields, and the next run in the workspace writes it afresh.
+    #[test]
+    fn a_workspace_file_with_a_number_too_large_for_a_float_does_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::at(root.path().to_path_buf(), Retention::default())
+            .in_workspace(dir.path(), true);
+        h.begin_task(&id(1), TaskStart::default());
+        let file = h.folder().join(WORKSPACE_FILE);
+        let mut info = read_workspace_file(&h.folder()).unwrap();
+        info.insert("size".into(), serde_json::from_str("1e400").unwrap());
+        fs::write(&file, serde_json::Value::Object(info).to_string()).unwrap();
+        assert!(read_workspace_file(&h.folder()).is_none());
+        let listed = h.workspaces();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].info.is_empty(), "{:?}", listed[0].info);
+        h.begin_task(&id(2), TaskStart::default());
+        let info = read_workspace_file(&h.folder()).expect("written afresh");
+        assert!(info.get("size").is_none(), "{info:?}");
     }
 
     /// Records with no build's files are capped in each workspace's folder,

@@ -743,7 +743,9 @@ def failure_pair(summaries: list) -> tuple:
     list (`unlisted_blocked`), a label failed in any build left out.
     Each build then adds what it counted but named nowhere: its failed
     count (its targets with a failure of their own, `targets_failed_own`,
-    and its failed tests, a test whose target failed to build once,
+    its target patterns that failed, `target_pattern_failures`, 0 where
+    an older CLI's summary has none, its `targets_failed_own` counting
+    them, and its failed tests, a test whose target failed to build once,
     `tests_failed_to_build`) less the labels it named failed, and its
     `targets_blocked` less those it named blocked; `failures_not_listed`
     counts attempts, a flaky test's among them, so this CLI's summary is
@@ -774,7 +776,7 @@ def failure_pair(summaries: list) -> tuple:
         named_held = {f.get("label", ""): True for f in b if f.get("blocked_by")}
         for label in s.get("unlisted_blocked") or []:
             named_held[label] = True
-        counted = targets_failed_own(s) + (s.get("tests_failed") or 0) - (s.get("tests_failed_to_build") or 0)
+        counted = targets_failed_own(s) + (s.get("target_pattern_failures") or 0) + (s.get("tests_failed") or 0) - (s.get("tests_failed_to_build") or 0)
         failed += max(0, counted - len(named))
         blocked += max(0, (s.get("targets_blocked") or 0) - len(named_held))
     return failed, blocked

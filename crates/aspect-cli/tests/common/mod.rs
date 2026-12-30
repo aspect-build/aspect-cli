@@ -25,9 +25,10 @@ pub fn aspect_cli() -> String {
             .unwrap_or_else(|e| panic!("ASPECT_CLI_BIN={p:?} not found: {e}"))
             .to_string_lossy()
             .into_owned(),
-        Err(_) => option_env!("CARGO_BIN_EXE_aspect-cli")
-            .expect("set ASPECT_CLI_BIN or run under cargo")
-            .to_string(),
+        Err(_) => match option_env!("CARGO_BIN_EXE_aspect-cli") {
+            Some(p) => p.to_string(),
+            None => panic!("set ASPECT_CLI_BIN or run under cargo"),
+        },
     }
 }
 

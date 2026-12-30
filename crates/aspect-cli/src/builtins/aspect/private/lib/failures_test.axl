@@ -114,13 +114,69 @@ def _test_label_prefix(ctx):
     _eq("<label>: quoted, located", (ties["targets"]["//a:b"]["lines"], ties["targets"]["//a:b"]["location"]), (["//a:b: no such attribute 'bogus' in 'genrule' rule"], "/ws/a/BUILD:2:8"))
     _eq("<label>: nothing else", ties["others"], [])
 
+def _test_subject_lines(ctx):
+    # A line naming a target as its subject is that target's own error:
+    # quoted with the lines Bazel wrote with it, and located. A rule's
+    # error (a cycle, which no event describes):
+    own = _event("target_configured", struct(label = "//cy:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//cy:b"))], aborted = True)
+    unloaded = _event("unconfigured_label", struct(label = "//cy:b"), struct(), aborted = True)
+    cycle = _error("/ws/cy/BUILD:2:8: in genrule rule //cy:b: cycle in dependency graph:") + ".-> //cy:b (c1)\n`-- //cy:a (c1)\n"
+    ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle))
+    _eq("a rule's error: quoted with its lines, located", ties["targets"]["//cy:b"], {"location": "/ws/cy/BUILD:2:8", "lines": ["in genrule rule //cy:b: cycle in dependency graph:", ".-> //cy:b (c1)", "`-- //cy:a (c1)"]})
+    _eq("a rule's error: no other error", ties["others"], [])
+    ties = failure_ties.console_ties(_ended(ctx, [own, unloaded], cycle.replace("rule //cy:b:", "rule //cy:c:")))
+    _eq("another target's: not tied", (ties["targets"]["//cy:b"], len(ties["others"])), ({"location": "", "lines": []}, 1))
+
+    # One saying the target's description again is claimed, not quoted.
+    said = "Target //pf:x was referenced as a platform, but does not provide PlatformInfo"
+    state = _ended(ctx, [_aborted("configured_label", "//pf:x", said)], _error("/ws/pf/BUILD:1:8: While resolving toolchains for target //pf:x (5f14b13): " + said) + _error("/ws/pf/BUILD:1:8: " + said))
+    ties = failure_ties.console_ties(state)
+    _eq("a restatement: located, nothing quoted", ties["targets"]["//pf:x"], {"location": "/ws/pf/BUILD:1:8", "lines": []})
+    _eq("a restatement: no other error", ties["others"], [])
+
+    # A failed target with no record of its own (no event describes a
+    # missing toolchain): its entry and its report say its own lines.
+    failed = _event("target_configured", struct(label = "//tc:x"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//tc:x", configuration = _CFG))], aborted = True)
+    state = dict(_ended(ctx, [failed], _error("/ws/tc/BUILD:3:9: While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:") + "  //tc:tt\n"), bazel_exit = 1)
+    entries = failures.failure_entries(state)["entries"]
+    _eq("no record: one entry", [(e["label"], e["index"]) for e in entries], [("//tc:x", None)])
+    text = failures.entry_text(state, entries[0])
+    _eq("no record: its own lines, located", (text["details"], text["lines"]), (["/ws/tc/BUILD:3:9"], ["While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:", "  //tc:tt"]))
+    got = failures.report_failures(state)
+    _eq("no record: the report's", [(f["cause"], f["location"], f["message"]) for f in got["target_failures"]], [("analysis", "/ws/tc/BUILD:3:9", "While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:\n  //tc:tt")])
+    _eq("no record: no other error", got["other_errors"], [])
+    state = dict(_ended(ctx, [failed], ""), bazel_exit = 1)
+    _eq("no record, no line: no reason", failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], [failures.NO_REASON])
+
+def _test_own_root_says(ctx):
+    # A target Bazel names as its own root cause with no description: its
+    # package has an error, unless a line of its own says what failed.
+    own = _event("target_configured", struct(label = "//a:b"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:b"))], aborted = True)
+    unloaded = _event("unconfigured_label", struct(label = "//a:b"), struct(), aborted = True)
+    for console, want in [
+        ("", ["its package has an error"]),
+        (_error("/ws/a/BUILD:1:8: //a:b: no such attribute 'bogus' in 'genrule' rule"), ["//a:b: no such attribute 'bogus' in 'genrule' rule"]),
+        (_error("/ws/a/BUILD:1:8: in genrule rule //a:b: cycle in dependency graph:"), ["in genrule rule //a:b: cycle in dependency graph:"]),
+    ]:
+        state = _ended(ctx, [own, unloaded], console)
+        _eq("own root, %r" % console, failures.entry_text(state, failures.failure_entries(state)["entries"][0])["lines"], want)
+
+def _test_nokeep_going_analysis(ctx):
+    # `--nokeep_going` restates a listed target's analysis failure as the
+    # build's end: its own, not another error.
+    state = _ended(ctx, [_aborted("configured_label", "//a:b", "in refuse rule //a:b: boom")], _error("/ws/a/BUILD:1:8: in refuse rule //a:b: boom") + _error("Analysis of target '//a:b' failed; build aborted"))
+    _eq("build aborted: claimed", failure_ties.console_ties(state)["others"], [])
+
 def _test_missing_source(ctx):
     # A target that failed with no action of its own: the line ending
-    # `<label> failed: <message>`.
-    state = _ended(ctx, [_event("target_completed", struct(label = "//a:m", configuration = _CFG), struct(success = False, failure_detail = struct(message = "missing input file '//a:x.txt'")))], _error("/ws/a/BUILD:4:8: Executing genrule //a:m failed: missing input file '//a:x.txt'"))
-    ties = failure_ties.console_ties(state)
-    _eq("missing source: located", ties["targets"]["//a:m"]["location"], "/ws/a/BUILD:4:8")
-    _eq("missing source: nothing else", ties["others"], [])
+    # `<label> failed: <message>`, an external one named canonically, as
+    # its records name it.
+    for label in ("//a:m", "@@ext+//a:m"):
+        message = "missing input file '%s'" % label.replace(":m", ":x.txt")
+        state = _ended(ctx, [_event("target_completed", struct(label = label, configuration = _CFG), struct(success = False, failure_detail = struct(message = message)))], _error("/ws/a/BUILD:4:8: Executing genrule %s failed: %s" % (label, message)))
+        ties = failure_ties.console_ties(state)
+        _eq("missing source %s: located" % label, ties["targets"][label]["location"], "/ws/a/BUILD:4:8")
+        _eq("missing source %s: nothing else" % label, ties["others"], [])
 
 def _test_package_errors_claim(ctx):
     # `package contains errors: <pkg>: <text>` repeats what an entry of
@@ -289,6 +345,106 @@ def _test_target_location(ctx):
     state = _ended(ctx, [action], _error("/ws/a/BUILD:3:8: " + line) + _redrawn(_error("/ws/a/BUILD:9:1: " + line)))
     _eq("target <label>): lines that disagree, no location", failure_ties.console_ties(state)["actions"][0]["location"], "")
 
+def _test_missing_input_of_a_dependency(ctx):
+    # A target that failed on its dependency's missing source: a line naming
+    # another target, in any form, is not the target's; one naming no
+    # target, or the target itself, is.
+    completed = _event("target_completed", struct(label = "//a:dep", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "missing input file '//a:nope.txt'"),
+    ), children = [struct(id = struct(label = "//a:nope.txt"))])
+    for named in ("//a:lib", "@r//a:lib", "@@//a:lib", "//a:lib [for tool]"):
+        state = _ended(ctx, [completed], _error("/ws/a/BUILD:1:8: Executing genrule %s failed: missing input file '//a:nope.txt'" % named))
+        _eq("%s's line is not //a:dep's" % named, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "")
+    for header in ("Building", "Extracting npm package @scope/pkg@1.2.3", "Working on //a:dep in a worker", "Executing genrule //a:dep [for tool]"):
+        state = _ended(ctx, [completed], _error("/ws/a/BUILD:2:8: %s failed: missing input file '//a:nope.txt'" % header))
+        _eq("%s: a line naming no other target ties" % header, failure_ties.console_ties(state)["targets"]["//a:dep"]["location"], "/ws/a/BUILD:2:8")
+
+    # An external target's own line names it canonically, as its records
+    # do, before ` failed: ` but not last.
+    external = _event("target_completed", struct(label = "@@ext+//a:dep", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "missing input file '@@ext+//a:nope.txt'"),
+    ), children = [struct(id = struct(label = "@@ext+//a:nope.txt"))])
+    state = _ended(ctx, [external], _error("/ws/a/BUILD:2:8: Executing genrule @@ext+//a:dep [for tool] failed: missing input file '@@ext+//a:nope.txt'"))
+    _eq("an external target's own line ties", failure_ties.console_ties(state)["targets"]["@@ext+//a:dep"]["location"], "/ws/a/BUILD:2:8")
+
+def _test_report_failures(ctx):
+    # What the report says of the failures no recording has: a target that
+    # failed with no action of its own for another reason than a missing
+    # source, one no event says more of, and a failed event naming two
+    # patterns; then what Bazel's `BuildFinished` says.
+    lost = _event("target_completed", struct(label = "//a:lost", configuration = _CFG), struct(
+        success = False,
+        failure_detail = struct(message = "lost inputs", category = struct(code = "LOST_INPUT")),
+    ), children = [struct(id = struct(label = "//a:lost", configuration = _CFG))])
+    bare = _event("target_completed", struct(label = "//a:bare", configuration = _CFG), struct(success = False))
+    patterns = _event("pattern_expanded", struct(pattern = ["//p:all", "//q/..."]), struct(reason = "loading_failure", description = "no such package 'p'"), aborted = True)
+    finished = _event("build_finished", struct(), struct(exit_code = struct(name = "BUILD_FAILURE", code = 1), failure_detail = struct(message = "build failed", category = struct(code = "NOT_ALL_TARGETS_ANALYZED"))))
+    report = failures.report_failures(dict(_ended(ctx, [lost, bare, patterns, finished], ""), bazel_exit = 1))
+    got = [(f["cause"], f["label"], f["patterns"], f["message"], f["failure_code"]) for f in report["target_failures"]]
+    _eq("each cause, in the summary's order", got, [
+        ("execution", "//a:lost", [], "lost inputs", "LOST_INPUT"),
+        ("pattern", "", ["//p:all", "//q/..."], "no such package 'p'", ""),
+        ("unknown", "//a:bare", [], "", ""),
+    ])
+    _eq("Bazel's own failure", report["bazel_failure"], {"exit_code": 1, "finished": True, "exit_code_name": "BUILD_FAILURE", "failure_code": "NOT_ALL_TARGETS_ANALYZED", "message": "build failed", "last_lines": []})
+    passed = _event("build_finished", struct(), struct(exit_code = struct(name = "SUCCESS", code = 0)))
+    _eq("none for a build that passed", failures.report_failures(dict(_ended(ctx, [passed], ""), bazel_exit = 0))["bazel_failure"], None)
+
+    # A crashed server: no `BuildFinished`, and the summary's one entry is
+    # Bazel's exit code with its raw log's last words.
+    crashed = dict(_ended(ctx, [], "", logs = {"/log": "FATAL: bazel crashed due to an internal error\nServer terminated abruptly (error code: 14)\n"}), bazel_exit = 37, log_path = "/log")
+    _eq("a crash says what Bazel's log says", failures.report_failures(crashed)["bazel_failure"], {"exit_code": 37, "finished": False, "exit_code_name": "", "failure_code": "", "message": "", "last_lines": ["FATAL: bazel crashed due to an internal error", "Server terminated abruptly (error code: 14)"]})
+
+    # A target that is its own root cause (its package has an error) says
+    # so as its root cause, not in words of the summary's.
+    own = _event("target_configured", struct(label = "//a:own"), struct(reason = "analysis_failure"), children = [struct(id = struct(label = "//a:own"))], aborted = True)
+    unloaded = _event("unconfigured_label", struct(label = "//a:own"), struct(), aborted = True)
+    got = failures.report_failures(dict(_ended(ctx, [own, unloaded], ""), bazel_exit = 1))["target_failures"]
+    _eq("its own root cause", [(f["label"], f["message"], f["root_causes"]) for f in got], [("//a:own", "", ["//a:own"])])
+
+def _test_aborted_cause(ctx):
+    # A failed target with no record, whose own Aborted event says its
+    # analysis failed with no description: its entry's heading (the
+    # summary's, and the Failures list row's) and the report both say
+    # `analysis`. A target it blocks stays blocked.
+    no_toolchain = [
+        _event("target_configured", struct(label = "//tc:x"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = "//tc:x", configuration = _CFG))], aborted = True),
+        _event("target_configured", struct(label = "//tc:top"), struct(reason = "ANALYSIS_FAILURE"), children = [struct(id = struct(label = "//tc:x", configuration = _CFG))], aborted = True),
+        _event("configured_label", struct(label = "//tc:x", configuration = _CFG), struct(), aborted = True),
+    ]
+    state = dict(_ended(ctx, no_toolchain, _error("/ws/tc/BUILD:3:9: While resolving toolchains for target //tc:x (c1): No matching toolchains found for types:") + "  //tc:tt\n"), bazel_exit = 1)
+    entries = failures.failure_entries(state)["entries"]
+    _eq("no toolchain: one entry, no record", [(e["label"], e["index"], e["blocked"]) for e in entries], [("//tc:x", None, ["//tc:top"])])
+    _eq("no toolchain: its heading", (failures.entry_text(state, entries[0])["kind"], failures.entry_text(state, entries[0])["details"]), ("analysis", ["/ws/tc/BUILD:3:9"]))
+    _eq("no toolchain: the summary says it", [l for l in failures.failure_summary(state, "t-1", False) if l.startswith(_FAILED_MARK)], [_FAILED_MARK + " //tc:x  analysis · /ws/tc/BUILD:3:9"])
+    report = failures.report_failures(state)
+    _eq("no toolchain: the report's cause", [(f["cause"], f["label"]) for f in report["target_failures"]], [("analysis", "//tc:x")])
+    _eq("no toolchain: //tc:top blocked", report["blocked_targets"], [{"label": "//tc:top", "blocked_by": ["//tc:x"]}])
+
+    # Incompatible targets asked for: no root causes, each an entry; the
+    # first Aborted event decides, not the reasonless completion after it.
+    incompatible = []
+    for label in ("//inc:x", "//inc:top"):
+        incompatible.append(_event("target_configured", struct(label = label), struct(reason = "ANALYSIS_FAILURE"), aborted = True))
+    for label in ("//inc:x", "//inc:top"):
+        incompatible.append(_event("target_completed", struct(label = label, configuration = _CFG), struct(), aborted = True))
+    state = dict(_ended(ctx, incompatible, ""), bazel_exit = 1)
+    entries = failures.failure_entries(state)["entries"]
+    _eq("incompatible: the headings", [(e["label"], failures.entry_text(state, e)["kind"], failures.entry_text(state, e)["lines"]) for e in entries], [("//inc:x", "analysis", [failures.NO_REASON]), ("//inc:top", "analysis", [failures.NO_REASON])])
+    _eq("incompatible: the report's causes", [(f["cause"], f["label"]) for f in failures.report_failures(state)["target_failures"]], [("analysis", "//inc:x"), ("analysis", "//inc:top")])
+
+    # A skipped target is no entry; a failed one no Aborted event names
+    # has no kind and stays `unknown`.
+    skipped = [
+        _event("target_configured", struct(label = "//s:x"), struct(reason = "SKIPPED"), aborted = True),
+        _event("target_completed", struct(label = "//a:bare", configuration = _CFG), struct(success = False)),
+    ]
+    state = dict(_ended(ctx, skipped, ""), bazel_exit = 1)
+    _eq("no reason: no kind", [(e["label"], failures.entry_text(state, e)["kind"]) for e in failures.failure_entries(state)["entries"]], [("//a:bare", "")])
+    _eq("no reason: unknown", [f["cause"] for f in failures.report_failures(state)["target_failures"]], ["unknown"])
+
 def _test_ambiguous_tie(ctx):
     # Two actions failing alike, each line's message and output fitting
     # either: neither is guessed, so neither gets a location or status
@@ -314,6 +470,43 @@ def _test_referenced_by(ctx):
     _eq("referenced by: quoted, located", ties["targets"]["//b:x"], {"location": "/ws/a/BUILD:2:8", "lines": ["no such target '//b:x': target 'x' not declared in package 'b'"]})
     _eq("referenced by: nothing else", ties["others"], [])
 
+def _test_referenced_by_several(ctx):
+    # A root cause two targets name alone, each its own line: quoted once,
+    # located only where both lines give one location, whatever their order.
+    line = "no such target '//b:x': target 'x' not declared in package 'b'"
+    for places, want in [(("/ws/a/BUILD:2:8", "/ws/c/BUILD:1:8"), ""), (("/ws/a/BUILD:2:8", "/ws/a/BUILD:2:8"), "/ws/a/BUILD:2:8")]:
+        for users in (["//a:u1", "//a:u2"], ["//a:u2", "//a:u1"]):
+            events = [_event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True)]
+            for name in users:
+                events.append(_event("target_completed", struct(label = name, configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]))
+            console = "".join([_error("%s: %s and referenced by '%s'" % (place, line, name)) for place, name in zip(places, ["//a:u1", "//a:u2"])])
+            ties = failure_ties.console_ties(_ended(ctx, events, console))
+            _eq("referenced by %r from %r" % (users, places), ties["targets"]["//b:x"], {"location": want, "lines": [line]})
+            _eq("referenced by several: nothing else", ties["others"], [])
+
+    # A target naming two root causes is quoted for neither, but its line
+    # still gives the root cause a second location.
+    events = [
+        _event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True),
+        _event("unconfigured_label", struct(label = "//b:y"), struct(), aborted = True),
+        _event("target_completed", struct(label = "//a:u1", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]),
+        _event("target_completed", struct(label = "//a:both", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x")), struct(id = struct(label = "//b:y"))]),
+    ]
+    console = _error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line) + _error("/ws/c/BUILD:1:8: %s and referenced by '//a:both'" % line)
+    ties = failure_ties.console_ties(_ended(ctx, events, console))
+    _eq("a second referrer naming two causes", ties["targets"]["//b:x"], {"location": "", "lines": [line]})
+
+    # A root cause whose own lines say what failed, at two places, is
+    # located by neither and quoted by them alone, not by its referrer.
+    own = ["//b:x: no such attribute 'bogus' in 'genrule' rule", "//b:x: no such attribute 'other' in 'genrule' rule"]
+    events = [
+        _event("unconfigured_label", struct(label = "//b:x"), struct(), aborted = True),
+        _event("target_completed", struct(label = "//a:u1", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//b:x"))]),
+    ]
+    console = _error("/ws/b/BUILD:1:8: " + own[0]) + _redrawn(_error("/ws/b/BUILD:3:8: " + own[1])) + _redrawn(_error("/ws/a/BUILD:2:8: %s and referenced by '//a:u1'" % line))
+    ties = failure_ties.console_ties(_ended(ctx, events, console))
+    _eq("its own lines, not its referrer's", ties["targets"]["//b:x"], {"location": "", "lines": own})
+
 def _test_target_counts(ctx):
     # Built from the events; failed, the targets with an entry of their own;
     # blocked, those a failed root cause stopped.
@@ -325,6 +518,25 @@ def _test_target_counts(ctx):
         _event("target_completed", struct(label = "//a:dep", configuration = _CFG), struct(success = False), children = [struct(id = struct(label = "//a:g", configuration = _CFG))]),
     ], "")
     _eq("built, failed, blocked", failures.target_counts(state), (1, 1, 1))
+
+def _test_failed_pattern_is_no_target(ctx):
+    # A target pattern that failed to load is a failure, listed and headed
+    # `target pattern` (a label alone, `//nope:x`, may not tell), but no
+    # target: the counts line, and a record's `targets_failed_own`, count
+    # the target that failed analysis alone; the record lists both.
+    state = _ended(ctx, [
+        _event("pattern_expanded", struct(pattern = ["//nope:x"]), struct(reason = "loading_failure", description = "no such package 'nope'"), aborted = True),
+        _event("configured_label", struct(label = "//a:b", configuration = _CFG), struct(reason = "analysis_failure", description = "error in rule"), aborted = True),
+    ], "")
+    entries = failures.failure_entries(state)["entries"]
+    _eq("both listed", [(e["label"], failures.entry_text(state, e)["kind"]) for e in entries], [("//nope:x", "target pattern"), ("//a:b", "analysis")])
+    _eq("one failed target", failures.target_counts(state), (0, 1, 0))
+    got = failures.failure_summary(state, "t-1", False)
+    _eq("the summary lists two, its counts line one target", (got[0], [l for l in got if l.startswith(_FAILED_MARK)], got[-1].split(" · ")[0]), ("── Failures (2) ──", [_FAILED_MARK + " //nope:x  target pattern", _FAILED_MARK + " //a:b  analysis"], "0 built, 1 failed"))
+    summary = failures.summary_of_build(state)
+    _eq("a record's own counts", (summary["targets_failed_own"], summary["target_pattern_failures"]), (1, 1))
+    _eq("a record's failures", [(f["label"], f["detail"]) for f in summary["failures"]], [("//nope:x", "target pattern"), ("//a:b", "")])
+    _eq("the run's pair counts both failures", failures.build_pair(state), (2, 0))
 
 def _test_last_words(ctx):
     # A failed build no event explains: an entry of Bazel's exit code, its
@@ -356,6 +568,7 @@ def _test_interrupted(ctx):
     _eq("interrupted: a mark, no rule nor ✗", ([l for l in got if "Bazel" in l and "raw log" not in l], [l for l in got if "Failures" in l or _FAILED_MARK in l]), (["■ Bazel was interrupted (exit 8)"], []))
     _eq("interrupted: the counts say so", got[-1].startswith("interrupted · "), True)
     _eq("no history pointer: the Console feature says it once, as the task ends", [l for l in got if "history info" in l], [])
+    _eq("interrupted: the report quotes no lines, as the mark quotes none", failures.report_failures(state)["bazel_failure"], {"exit_code": 8, "finished": True, "exit_code_name": "INTERRUPTED", "failure_code": "", "message": "", "last_lines": []})
 
     # A Ctrl+C that ended in the server being killed: `BuildFinished` says
     # `INTERRUPTED` and 8, Bazel's client exits 1. The mark says the code
@@ -384,6 +597,7 @@ def _test_interrupted(ctx):
         state = ended(struct(exit_code = struct(name = name, code = 8)) if name else None)
         got = failures.failure_summary(state, "t-1", False, log_path = "/log", bazel_exit = 8)
         _eq("%s: a failure" % name, ("── Failures (1) ──" in got, _FAILED_MARK + " Bazel exited 8" in got), (True, True))
+        _eq("%s: the report quotes the lines the entry does" % name, failures.report_failures(state)["bazel_failure"]["last_lines"], ["build interrupted"])
 
     # As Bazel ends a real Ctrl+C: its console says `ERROR: build
     # interrupted`, its `BuildFinished` the same as its `failure_detail`'s
@@ -466,6 +680,9 @@ def _impl(ctx: TaskContext) -> int:
     _test_declared_output(ctx)
     _test_analysis_root(ctx)
     _test_label_prefix(ctx)
+    _test_subject_lines(ctx)
+    _test_own_root_says(ctx)
+    _test_nokeep_going_analysis(ctx)
     _test_missing_source(ctx)
     _test_package_errors_claim(ctx)
     _test_restated_traceback(ctx)
@@ -479,8 +696,13 @@ def _impl(ctx: TaskContext) -> int:
     _test_local_exit(ctx)
     _test_target_location(ctx)
     _test_ambiguous_tie(ctx)
+    _test_report_failures(ctx)
+    _test_aborted_cause(ctx)
+    _test_missing_input_of_a_dependency(ctx)
     _test_referenced_by(ctx)
+    _test_referenced_by_several(ctx)
     _test_target_counts(ctx)
+    _test_failed_pattern_is_no_target(ctx)
     _test_last_words(ctx)
     _test_interrupted(ctx)
     _test_no_events(ctx)
