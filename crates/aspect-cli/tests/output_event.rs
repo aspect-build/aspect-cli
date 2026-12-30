@@ -1383,6 +1383,174 @@ fn a_refused_command_line_says_so() {
     assert!(line.ends_with(" · Command line error"), "{line:?}");
 }
 
+/// What a Bazel command's flags and rc files hide (a secret header's value)
+/// is the run's secret once the command starts: what the task redacts after
+/// it (`ctx.std.io.redact`, as its uploads and failure snippets are) and its
+/// `output.log` hide it, though neither did before. Whether the CLI renders
+/// the rc (`aspect build`) or Bazel reads it itself (a task's own
+/// `ctx.bazel.build`, `test`, `query`, `info` or `health_check`, which
+/// basil does not, so only the CLI's reading of it can find the rc's
+/// value, a file it try-imports that is not UTF-8 included), that of the
+/// workspace the command runs in (`directory =`); and an rc set with
+/// `use_rc`, its startup flags from then on.
+#[test]
+fn a_bazel_commands_hidden_values_are_the_runs_secrets() {
+    let own = |call: &str| {
+        format!(
+            r#"
+FLAGS = ["--scenario=success", "--remote_header=x-api-key=flagHdr1234567"]
+
+def _impl(ctx):
+    print("BEFORE=%s" % ctx.std.io.redact(SEEN))
+    {call}
+    print("AFTER=%s" % ctx.std.io.redact(SEEN))
+    print("raw %s" % SEEN)
+    return 0
+
+own = task(implementation = _impl, summary = "A Bazel command of its own")
+"#
+        )
+    };
+    let all = "f <REDACTED> r <REDACTED> s subHdr9876543";
+    for (task, config, after) in [
+        (
+            "build",
+            r#"load("@aspect//traits.axl", "BazelTrait")
+
+def _after(ctx, code):
+    print("AFTER=%s" % ctx.std.io.redact(SEEN))
+    print("raw %s" % SEEN)
+
+def config(ctx: ConfigContext):
+    t = ctx.traits[BazelTrait]
+    t.extra_flags.append("--scenario=success")
+    t.extra_flags.append("--remote_header=x-api-key=flagHdr1234567")
+    t.build_end.append(_after)
+"#
+            .to_string(),
+            all,
+        ),
+        (
+            "own",
+            own("ctx.bazel.build(\"//x\", flags = FLAGS).wait()"),
+            all,
+        ),
+        (
+            "own",
+            own("ctx.bazel.test(\"//x\", flags = FLAGS).wait()"),
+            all,
+        ),
+        (
+            "own",
+            own("list(ctx.bazel.query(\"//x\", flags = FLAGS))"),
+            all,
+        ),
+        (
+            "own",
+            own("ctx.bazel.info(keys = [\"output_base\"])"),
+            "f flagHdr1234567 r <REDACTED> s subHdr9876543",
+        ),
+        (
+            "own",
+            own("ctx.bazel.health_check()"),
+            "f flagHdr1234567 r <REDACTED> s subHdr9876543",
+        ),
+        (
+            "own",
+            own(
+                "ctx.bazel.use_rc(ctx.bazel.new_rc(startup_flags = [\"--host_jvm_args=-Dapi_token=flagHdr1234567\"]))",
+            ),
+            "f <REDACTED> r rcHdr7654321 s subHdr9876543",
+        ),
+        (
+            "own",
+            own(
+                "ctx.bazel.use_rc(ctx.bazel.new_rc(startup_flags = [\"--host_jvm_args=-Dapi_token=flagHdr1234567\"]))\n    ctx.bazel.health_check()",
+            ),
+            "f <REDACTED> r rcHdr7654321 s subHdr9876543",
+        ),
+        (
+            "own",
+            own("ctx.bazel.build(\"//x\", flags = FLAGS, directory = \"sub\").wait()"),
+            "f <REDACTED> r rcHdr7654321 s <REDACTED>",
+        ),
+    ] {
+        let file = if task == "build" {
+            "config.axl"
+        } else {
+            "tasks.axl"
+        };
+        let ws = workspace(file, |_| {
+            format!("SEEN = \"f flagHdr1234567 r rcHdr7654321 s subHdr9876543\"\n{config}")
+        });
+        let root = ws.path();
+        // The root `.bazelrc` a task's own commands have Bazel read first
+        // try-imports a file that is not UTF-8, which Bazel reads and the
+        // CLI renders no rc from: the rc's value after it still counts.
+        let rc = "build --remote_header=x-api-key=rcHdr7654321\n";
+        let import = "try-import %workspace%/latin1.bazelrc\n";
+        let rc = if task == "own" {
+            format!("{import}{rc}")
+        } else {
+            rc.to_string()
+        };
+        std::fs::write(root.join(".bazelrc"), rc).unwrap();
+        std::fs::write(root.join("latin1.bazelrc"), b"# caf\xe9\n").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/MODULE.bazel"), "").unwrap();
+        std::fs::write(
+            root.join("sub/.bazelrc"),
+            "build --remote_header=x-api-key=subHdr9876543\n",
+        )
+        .unwrap();
+        let mut run = aspect(root, task);
+        if task == "build" {
+            run.arg("//x");
+        }
+        let out = run
+            .env("BASIL_OUTPUT_BASE", root.join("base"))
+            .env("TMPDIR", root)
+            .output()
+            .expect("aspect");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{task}: {stderr}");
+        if task == "own" {
+            assert!(
+                stderr.contains("BEFORE=f flagHdr1234567 r rcHdr7654321 s subHdr9876543\n"),
+                "no secret before the build: {stderr}"
+            );
+        }
+        assert!(
+            stderr.contains(&format!("AFTER={after}\n")),
+            "{task}: {stderr}"
+        );
+        let logs: Vec<_> = walk(&root.join("history"))
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|n| n == "output.log"))
+            .collect();
+        assert_eq!(logs.len(), 1, "{task}: {logs:?}");
+        let log = std::fs::read_to_string(&logs[0]).unwrap();
+        assert!(
+            log.contains(&format!("raw {after}\n")),
+            "{task} output.log: {log}"
+        );
+    }
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// What a build exports to telemetry (spans, span events and log records,
 /// through the console exporters) holds none of the secrets an rc file
 /// gives Bazel: the build's span, the `bazel.flags` event and the spawn's

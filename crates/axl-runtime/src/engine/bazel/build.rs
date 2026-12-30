@@ -1404,6 +1404,35 @@ fn writes_execution_log(asked: bool, recording: bool, version: Option<&semver::V
     asked || (recording && bazel::execlog::knows_compact_file_flag(version))
 }
 
+/// Note what a Bazel command's `startup_flags` and `flags` hide that reads
+/// as a credential ([`bazel::bes::redact::values_to_scrub`]) as the run's
+/// secrets ([`crate::out::add_secrets`]), so all the run keeps and sends
+/// after (its output files, the logs it uploads, a failure's snippet, its
+/// record) is redacted of it. Called once the flags are resolved, before
+/// any Bazel that could print them runs for the command (a build's aspect,
+/// `info` and `run` probes, a query, `info` itself). A rendered rc's
+/// entries are among the flags; where `rc_read_by_bazel`, the rc files
+/// Bazel reads in `directory`'s workspace are read too, every section of
+/// them ([`bazel::rc::Bazelrc::values_by_section_leniently`]: a directive
+/// that fails costs only its own line).
+pub(crate) fn note_command_secrets(
+    startup_flags: &[String],
+    flags: &[String],
+    rc_read_by_bazel: bool,
+    directory: Option<&str>,
+) {
+    crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+        startup_flags.iter().chain(flags).map(String::as_str),
+    ));
+    if rc_read_by_bazel && let Some(root) = workspace_of(directory) {
+        for section in bazel::rc::Bazelrc::values_by_section_leniently(&root, startup_flags) {
+            crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+                section.iter().map(String::as_str),
+            ));
+        }
+    }
+}
+
 /// The workspace a Bazel command run in `directory` (the CLI's own cwd when
 /// `None`) belongs to, found from where its client works: absolute, with
 /// symlinks resolved. See [`crate::project_root::find_bazel_root`].
@@ -1595,6 +1624,12 @@ impl Build {
             telemetry.exporting(),
         );
         let (flags, requests) = bazel::cli_request::take(flags);
+        // The caller noted the flags as resolved ([`note_command_secrets`]);
+        // those added since (its aspects' parameters, the console's and
+        // `run`'s flags) are noted here.
+        crate::out::add_secrets(bazel::bes::redact::values_to_scrub(
+            startup_flags.iter().chain(&flags).map(String::as_str),
+        ));
         let history_asked = requests.execlog_in_history;
         let publish_all_actions = publish_all_actions || requests.all_actions;
         let workspace = workspace_of(directory.as_deref());
@@ -1739,11 +1774,6 @@ impl Build {
         let targets: Vec<String> = targets.into_iter().collect();
         // Noted in the task's record once the client has been spawned.
         let (recorded_targets, recorded_flags) = (targets.clone(), flags.clone());
-        // Read before both move into the command, for the history's copy of
-        // the stream (below).
-        let flag_values_to_scrub = bazel::bes::redact::values_to_scrub(
-            startup_flags.iter().chain(&flags).map(String::as_str),
-        );
 
         // Read before `flags` moves into the command. When the CLI streams the
         // compact log or the BEP, its own flag below outranks the caller's, and
@@ -1846,15 +1876,15 @@ impl Build {
         // The history keeps the whole stream as a screen shows it
         // (`redact_as_shown`: its command lines, options, action command
         // lines, build metadata, workspace status and make variables redacted
-        // as any shown command line is), scrubbed of the run's secrets that
-        // reached Bazel's command line (a typed variable's value, a secret
-        // flag's) and of the secrets a shown command line hides of Bazel's
-        // (`flag_values_to_scrub`: a header's value, a URL's credentials, a
-        // secret-named setting's value, an rc entry's alike, those that read
-        // as credentials), as the TUI shows it live and reopened from this
-        // copy; every other sink gets the stream as Bazel sent it. Bazel's own
-        // file is a temp file the reader moves away at each attempt and
-        // removes, since nothing reads it by path once the stream is over.
+        // as any shown command line is), scrubbed of the run's secrets: a
+        // typed variable's value, a secret flag's, and what the flags and rc
+        // files of each Bazel command it ran so far, this one's included,
+        // hide that reads as a credential (a secret header's value, a URL's
+        // password, a secret-named setting's value), as the TUI shows it live
+        // and reopened from this copy; every other sink gets the stream as Bazel
+        // sent it. Bazel's own file is a temp file the reader moves away at
+        // each attempt and removes, since nothing reads it by path once the
+        // stream is over.
         // A bridged child that keeps no history writes it to the run folder
         // its parent gave it instead ([`bridge_build_dir`]), for its parent
         // to follow as it would the history's.
@@ -1869,10 +1899,7 @@ impl Build {
             .map(|dir| dir.join(bazel::bes::binary_file::FILE_NAME));
         // The telemetry the stream becomes (`tracing_sink`) is scrubbed of
         // the same secrets.
-        let run_secrets: Vec<String> = crate::out::secrets()
-            .into_iter()
-            .chain(flag_values_to_scrub)
-            .collect();
+        let run_secrets: Vec<String> = crate::out::secrets();
         if let Some(path) = &kept_build_events {
             file_sinks.push(FileSink {
                 flush_each: BUILD_EVENTS_FLUSHED_EACH.load(std::sync::atomic::Ordering::SeqCst),

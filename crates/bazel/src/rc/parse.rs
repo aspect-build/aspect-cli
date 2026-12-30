@@ -34,6 +34,50 @@ pub(crate) fn parse_file(
     options: &mut HashMap<String, Vec<RcOption>>,
     import_stack: &mut Vec<PathBuf>,
 ) -> Result<(), BazelrcError> {
+    parse_rc_file(
+        path,
+        workspace_root,
+        version_condition,
+        sources,
+        options,
+        import_stack,
+        false,
+    )
+}
+
+/// [`parse_file`], each file's bytes that are not UTF-8 read as U+FFFD
+/// and a directive that fails skipped, rather than failing it: for what the
+/// options hide, never to run with, since a value read so is not the one
+/// Bazel reads. Fails only where `path` itself cannot be read.
+pub(crate) fn parse_file_lossily(
+    path: &Path,
+    workspace_root: &Path,
+    sources: &mut Vec<PathBuf>,
+    options: &mut HashMap<String, Vec<RcOption>>,
+    import_stack: &mut Vec<PathBuf>,
+) -> Result<(), BazelrcError> {
+    parse_rc_file(
+        path,
+        workspace_root,
+        None,
+        sources,
+        options,
+        import_stack,
+        true,
+    )
+}
+
+/// [`parse_file`] and [`parse_file_lossily`], `lossy` saying which, for
+/// `path` and each file it imports.
+fn parse_rc_file(
+    path: &Path,
+    workspace_root: &Path,
+    version_condition: Option<String>,
+    sources: &mut Vec<PathBuf>,
+    options: &mut HashMap<String, Vec<RcOption>>,
+    import_stack: &mut Vec<PathBuf>,
+    lossy: bool,
+) -> Result<(), BazelrcError> {
     let canonical = path.canonicalize().map_err(|e| BazelrcError::Io {
         file: path.to_path_buf(),
         source: e,
@@ -53,7 +97,15 @@ pub(crate) fn parse_file(
     let source_index = sources.len();
     sources.push(canonical.clone());
 
-    let content = std::fs::read_to_string(&canonical).map_err(|e| BazelrcError::Io {
+    let read = if lossy {
+        std::fs::read(&canonical).map(|bytes| {
+            String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
+    } else {
+        std::fs::read_to_string(&canonical)
+    };
+    let content = read.map_err(|e| BazelrcError::Io {
         file: canonical.clone(),
         source: e,
     })?;
@@ -61,6 +113,21 @@ pub(crate) fn parse_file(
     let lines = preprocess::process(&content);
     let shown = shown_path(&canonical, workspace_root);
 
+    // A directive that fails (an import not found or with the wrong
+    // arguments, a cycle, an imported file that fails) fails the parse; when
+    // `lossy`, it is skipped and the rest is read, Bazel stopping before it
+    // runs where it fails too.
+    let depth = import_stack.len();
+    macro_rules! fail {
+        ($error:expr) => {{
+            let error = $error;
+            if lossy {
+                import_stack.truncate(depth);
+                continue;
+            }
+            return Err(error);
+        }};
+    }
     for joined in lines {
         let line = joined.text.clone();
         let located = tokenize::tokenize_with_offsets(&line);
@@ -72,66 +139,77 @@ pub(crate) fn parse_file(
         match tokens[0].as_str() {
             "import" => {
                 if tokens.len() != 2 {
-                    return Err(BazelrcError::InvalidImportArgs {
+                    fail!(BazelrcError::InvalidImportArgs {
                         file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
                 let import_path = resolve_import_path(&tokens[1], workspace_root);
                 if !import_path.exists() {
-                    return Err(BazelrcError::ImportNotFound {
+                    fail!(BazelrcError::ImportNotFound {
                         file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
-                parse_file(
+                if let Err(e) = parse_rc_file(
                     &import_path,
                     workspace_root,
                     version_condition.clone(),
                     sources,
                     options,
                     import_stack,
-                )?;
+                    lossy,
+                ) {
+                    fail!(e);
+                }
             }
             "try-import" => {
                 if tokens.len() != 2 {
-                    return Err(BazelrcError::InvalidImportArgs {
+                    fail!(BazelrcError::InvalidImportArgs {
                         file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
                 let import_path = resolve_import_path(&tokens[1], workspace_root);
-                if import_path.exists() {
-                    parse_file(
+                // As Bazel, a file that cannot be read (a folder, no
+                // permission) is skipped as a missing one is.
+                if readable_file(&import_path) {
+                    if let Err(e) = parse_rc_file(
                         &import_path,
                         workspace_root,
                         version_condition.clone(),
                         sources,
                         options,
                         import_stack,
-                    )?;
+                        lossy,
+                    ) {
+                        fail!(e);
+                    }
                 }
             }
             "try-import-if-bazel-version" => {
                 if tokens.len() != 3 {
-                    return Err(BazelrcError::InvalidImportArgs {
+                    fail!(BazelrcError::InvalidImportArgs {
                         file: canonical.clone(),
                         directive: line.clone(),
                     });
                 }
                 let condition = tokens[1].clone();
                 let import_path = resolve_import_path(&tokens[2], workspace_root);
-                // Always try-import (skip only if file missing); tag flags with condition.
-                // Version evaluation is deferred to the caller.
-                if import_path.exists() {
-                    parse_file(
+                // Always try-import (skipped as `try-import` is); tag flags
+                // with condition. Version evaluation is deferred to the caller.
+                if readable_file(&import_path) {
+                    if let Err(e) = parse_rc_file(
                         &import_path,
                         workspace_root,
                         Some(condition),
                         sources,
                         options,
                         import_stack,
-                    )?;
+                        lossy,
+                    ) {
+                        fail!(e);
+                    }
                 }
             }
             // `<command>[:<config>]` then options, each token a separate
@@ -172,6 +250,11 @@ fn resolve_import_path(raw: &str, workspace_root: &Path) -> PathBuf {
     } else {
         PathBuf::from(raw)
     }
+}
+
+/// Whether `path` is a file that can be read: what a `try-import` imports.
+fn readable_file(path: &Path) -> bool {
+    path.is_file() && std::fs::File::open(path).is_ok()
 }
 
 #[cfg(test)]

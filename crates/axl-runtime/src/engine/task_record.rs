@@ -21,10 +21,14 @@
 //! values, URL credentials, settings named like a secret), and each flag the
 //! task or a feature declared secret (`args.string(secret = True)`), whose
 //! spellings are kept beside it (`secret_flags`), with the values those were
-//! given scrubbed from the rest of the command line, the error and the line
-//! the task ended on. A Bazel invocation's flags are kept redacted by the
-//! same rules, an rc entry (`--default_override=N:section=<flag>`) as its
-//! flag typed. Once a prune removes the entry's other files
+//! given scrubbed from the rest of the command line. The error and the line
+//! the task ended on are scrubbed of all the run's secrets as the run writes
+//! its record ([`crate::out::secrets`]: those values, its typed variables',
+//! and what its Bazel commands' flags and rc files hide), and again of the
+//! secret flags' and typed variables' values wherever the record is shown.
+//! A Bazel invocation's flags are kept redacted by the same rules, an rc
+//! entry (`--default_override=N:section=<flag>`) as its flag typed. Once a
+//! prune removes the entry's other files
 //! ([`TaskRecord::evict`]), the command line is redacted in place, so a
 //! secret outlives the run's files by no more than they did; a run that
 //! kept no files keeps it as typed until its record goes, after 90 days at
@@ -469,6 +473,20 @@ const MIN_SCRUBBED: usize = 4;
 /// in the record and in the task's output files (`crate::out`).
 pub fn scrubs(value: &str) -> bool {
     value.chars().count() >= MIN_SCRUBBED
+}
+
+/// `values` and the run's secrets ([`crate::out::secrets`]: its secret
+/// flags' and typed variables' values, what its Bazel commands' flags and
+/// rc files hide), each once: what the run's own record's error and conclusion are
+/// scrubbed of as it is written, as its output files are.
+fn with_run_secrets(values: &[String]) -> Vec<String> {
+    let mut all = values.to_vec();
+    for secret in crate::out::secrets() {
+        if !all.contains(&secret) {
+            all.push(secret);
+        }
+    }
+    all
 }
 
 /// `argv` with secrets redacted: the value of each of `secret_flags`, as
@@ -1137,7 +1155,10 @@ impl RecordFile {
         } else {
             &record.values
         };
-        let text = scrub(&[record.error.clone(), record.conclusion.clone()], values);
+        let text = scrub(
+            &[record.error.clone(), record.conclusion.clone()],
+            &with_run_secrets(values),
+        );
         (record.error, record.conclusion) = (text[0].clone(), text[1].clone());
         if record.evicted.is_some() {
             // Only the paths the eviction took the files of: a build
@@ -2091,6 +2112,28 @@ mod tests {
         let r = read(file.path()).unwrap();
         assert!(
             !r.error.contains("tok") && !r.conclusion.contains("tok"),
+            "{r:?}"
+        );
+    }
+
+    /// The run's secrets (a build's flags' and rc files') are scrubbed from
+    /// its record's error and conclusion as it is written, as from its
+    /// output files.
+    #[test]
+    fn the_runs_secrets_are_scrubbed_from_the_end_text() {
+        crate::out::add_secrets(vec!["RunS3cretFromRc".to_string()]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = RecordFile::begin(dir.path(), TaskRecord::default(), None).unwrap();
+        file.end(
+            Duration::from_millis(5),
+            Some(1),
+            "bazel info failed: --remote_header=x-api-key=RunS3cretFromRc".into(),
+            "fail: RunS3cretFromRc".into(),
+            false,
+        );
+        let r = read(file.path()).unwrap();
+        assert!(
+            !r.error.contains("RunS3cretFromRc") && !r.conclusion.contains("RunS3cretFromRc"),
             "{r:?}"
         );
     }

@@ -439,13 +439,17 @@ struct Resolved {
 /// The call's own `flags` follow the rc's expansion, each with the origin its
 /// label in `flag_origins` names, as on `ctx.bazel.build`; a
 /// `(flag, version_condition)` pair is kept only where the rc's Bazel
-/// version, else the running Bazel's, matches it.
+/// version, else the running Bazel's, matches it. What they hide is noted
+/// as the run's secrets ([`super::build::note_command_secrets`], the rc files
+/// of `directory`'s workspace where Bazel reads them) before Bazel is asked
+/// about them.
 fn resolve<'v>(
     this: values::Value<'v>,
     env: &Env,
     rc: Option<bazel::rc::Bazelrc>,
     flags: &[Either<values::StringValue<'v>, (values::StringValue<'v>, values::StringValue<'v>)>],
     flag_origins: &[String],
+    directory: Option<&str>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Resolved> {
     super::require_claimed_flags(this)?;
@@ -472,6 +476,7 @@ fn resolve<'v>(
         &env.history.secret_values(),
     );
     let mut flags = cmd;
+    super::build::note_command_secrets(&startup_flags, &flags, rc.is_none(), directory);
     let mode = prepare_flags(&env.signals, cancellation, &mut flags, &startup_flags)?;
     Ok(Resolved {
         flags,
@@ -1159,15 +1164,16 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         };
         let label = target.as_str().to_owned();
         let signals = env_.signals.clone();
+        let directory = directory.into_option();
         let mut resolved = resolve(
             this,
             env_,
             rc.into_option().cloned(),
             &flags.items,
             &flag_origins.items,
+            directory.as_deref(),
             &token,
         )?;
-        let directory = directory.into_option();
         let console = console_config(&mut resolved.flags, true, true, directory.as_deref(), eval)?;
         let build_stdio = super::resolve_stdio(NoneOr::None, None, None, console.is_some())?;
         let started = start(
@@ -1277,15 +1283,16 @@ pub(crate) fn run_natives(registry: &mut MethodsBuilder) {
         let execution_log = super::partition_execution_log(execution_log)?;
         let env: &Env = Env::from_eval(eval)?;
         let token = super::cancellation_token(&env.signals, cancellation)?;
+        let directory = directory.into_option();
         let mut resolved = resolve(
             this,
             env,
             rc.into_option().cloned(),
             &flags.items,
             &flag_origins.items,
+            directory.as_deref(),
             &token,
         )?;
-        let directory = directory.into_option();
         let stdout_inherited = stdout.is_none() && stdio.is_none();
         let console = console_config(
             &mut resolved.flags,

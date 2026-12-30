@@ -8,6 +8,23 @@ pub(crate) fn discover_rc_files(
     workspace_root: &Path,
     startup_flags: &[impl AsRef<str>],
 ) -> Result<Vec<PathBuf>, BazelrcError> {
+    discover(workspace_root, startup_flags, false)
+}
+
+/// [`discover_rc_files`], a named file that is missing (`--bazelrc=`,
+/// `BAZELRC`) left out rather than failing the rest.
+pub(crate) fn discover_rc_files_leniently(
+    workspace_root: &Path,
+    startup_flags: &[impl AsRef<str>],
+) -> Vec<PathBuf> {
+    discover(workspace_root, startup_flags, true).unwrap_or_default()
+}
+
+fn discover(
+    workspace_root: &Path,
+    startup_flags: &[impl AsRef<str>],
+    lenient: bool,
+) -> Result<Vec<PathBuf>, BazelrcError> {
     let mut no_system_rc = false;
     let mut no_workspace_rc = false;
     let mut no_home_rc = false;
@@ -63,6 +80,9 @@ pub(crate) fn discover_rc_files(
                 let p = PathBuf::from(part.trim());
                 if !p.as_os_str().is_empty() {
                     if !p.exists() {
+                        if lenient {
+                            continue;
+                        }
                         return Err(BazelrcError::BazelrcNotFound { path: p });
                     }
                     candidates.push(p);
@@ -75,6 +95,9 @@ pub(crate) fn discover_rc_files(
     if !ignore_all_rc {
         for p in explicit_bazelrcs {
             if !p.exists() {
+                if lenient {
+                    continue;
+                }
                 return Err(BazelrcError::BazelrcNotFound { path: p });
             }
             candidates.push(p);

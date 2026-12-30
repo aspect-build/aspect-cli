@@ -1250,7 +1250,9 @@ ArtifactUpload = feature(
         #                      redaction yet. Highest risk.
         #   upload_test_logs — test stdout/stderr/XML may echo secrets;
         #                      redacted of the run's own (its secret flags'
-        #                      and typed variables' values), not of others.
+        #                      and typed variables' values, what its Bazel
+        #                      commands' flags and rc files hide), not of
+        #                      others.
         #   upload_build_logs — build actions' stdout/stderr; a compiler
         #                       or codegen command can echo secrets from env or
         #                       argv, same as a test, and is redacted alike.

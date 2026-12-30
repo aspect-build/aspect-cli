@@ -774,6 +774,31 @@ impl Bazelrc {
             .flat_map(|opts| opts.iter().map(|o| o.value.as_str()))
     }
 
+    /// Each section's option values of the rc files Bazel reads in `root`
+    /// for `startup_flags`, the sections in name order and each as written,
+    /// in the order Bazel reads the files. Read leniently
+    /// ([`parse::parse_file_lossily`]): a file that is missing adds none, a
+    /// directive that fails (an import not found, a cycle) only its own line,
+    /// and a byte that is not UTF-8 in a value only itself; where Bazel fails
+    /// too, it stops before it runs. A relative import is resolved from the
+    /// CLI's own directory, so one Bazel resolves from another (`directory =`)
+    /// costs that file's values. For what they hide, never to run with.
+    pub fn values_by_section_leniently<S: AsRef<str>>(
+        root: &Path,
+        startup_flags: &[S],
+    ) -> Vec<Vec<String>> {
+        let (mut sources, mut options, mut stack) = (vec![], HashMap::new(), vec![]);
+        for path in discover::discover_rc_files_leniently(root, startup_flags) {
+            // Only a file that cannot be read fails, adding none.
+            let _ = parse::parse_file_lossily(&path, root, &mut sources, &mut options, &mut stack);
+        }
+        let sections: std::collections::BTreeMap<_, Vec<RcOption>> = options.into_iter().collect();
+        sections
+            .into_values()
+            .map(|opts| opts.into_iter().map(|o| o.value).collect())
+            .collect()
+    }
+
     /// Return the source file path for the given option.
     pub fn source_of(&self, option: &RcOption) -> &Path {
         &self.sources[option.source_index]
@@ -5385,6 +5410,132 @@ try-import-if-bazel-version >=8.0.0 /nonexistent/path.bazelrc
         let opts = rc.options_for("build");
         assert_eq!(opts.len(), 1);
         assert_eq!(opts[0].value, "--jobs=4");
+    }
+
+    /// A `try-import` of what cannot be read (a folder here) is skipped as
+    /// Bazel skips it, versioned or not.
+    #[test]
+    fn a_try_import_of_a_folder_is_skipped() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::create_dir(root.join("user.rc")).unwrap();
+        fs::write(
+            root.join(".bazelrc"),
+            "build --jobs=4\ntry-import %workspace%/user.rc\ntry-import-if-bazel-version >=8.0.0 %workspace%/user.rc\n",
+        )
+        .unwrap();
+        let rc = Bazelrc::new(root, ISOLATE, &[]).unwrap();
+        let opts = rc.options_for("build");
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].value, "--jobs=4");
+    }
+
+    /// Each section's values across the files, sections in name order and
+    /// each as written: a named file that is missing adds none, a directive
+    /// that fails only its own line, and a byte that is not UTF-8 in a value
+    /// only itself, though a whole read, as rendering reads, fails. A value
+    /// the flag before it owns pairs with it across files, as Bazel joins
+    /// them.
+    #[test]
+    fn values_come_a_section_at_a_time_across_files() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::write(
+            root.join(".bazelrc"),
+            "test --test_arg=--password\nbuild:ci --remote_header\nbuild:ci x-api-key=CiK3yValue99\nbuild --jobs=4\ntry-import %workspace%/latin1.rc\nbuild --after\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("latin1.rc"),
+            b"build --copt=caf\xe9 --remote_header=x-api-key=L4tin1K3y99\n",
+        )
+        .unwrap();
+        let bad = root.join("bad.rc");
+        fs::write(
+            &bad,
+            "build --kept\nimport\nimport %workspace%/gone.rc\nbuild --after_bad\ntest --test_arg=pairVal77xy\n",
+        )
+        .unwrap();
+        assert!(
+            Bazelrc::new(root, ISOLATE, &[]).is_err(),
+            "rendering reads strictly"
+        );
+        let bazelrc = format!("--bazelrc={}", bad.display());
+        let missing = format!("--bazelrc={}", root.join("missing.rc").display());
+        let mut flags: Vec<&str> = ISOLATE.to_vec();
+        flags.push(&bazelrc);
+        flags.push(&missing);
+        let sections = Bazelrc::values_by_section_leniently(root, &flags);
+        assert_eq!(
+            sections,
+            vec![
+                vec![
+                    "--jobs=4".to_string(),
+                    "--copt=caf\u{FFFD}".to_string(),
+                    "--remote_header=x-api-key=L4tin1K3y99".to_string(),
+                    "--after".to_string(),
+                    "--kept".to_string(),
+                    "--after_bad".to_string(),
+                ],
+                vec![
+                    "--remote_header".to_string(),
+                    "x-api-key=CiK3yValue99".to_string()
+                ],
+                vec![
+                    "--test_arg=--password".to_string(),
+                    "--test_arg=pairVal77xy".to_string()
+                ],
+            ]
+        );
+        assert_eq!(
+            crate::bes::redact::values_to_scrub(sections[2].iter().map(String::as_str)),
+            ["pairVal77xy"]
+        );
+    }
+
+    /// An import that fails after its file was entered (a folder) leaves no
+    /// trace, so a later file may import its importer again; a cycle is
+    /// skipped where it closes, each file's lines after it read.
+    #[test]
+    fn a_failed_import_or_a_cycle_costs_only_its_line() {
+        let dir = make_workspace();
+        let root = dir.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        fs::write(
+            root.join(".bazelrc"),
+            "import %workspace%/folder\nbuild --after_folder\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("b.rc"),
+            "import %workspace%/.bazelrc\nbuild --in_b\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("a.rc"),
+            "import %workspace%/c.rc\nbuild --after_c\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("c.rc"),
+            "import %workspace%/a.rc\nbuild --after_a\n",
+        )
+        .unwrap();
+        let b = format!("--bazelrc={}", root.join("b.rc").display());
+        let a = format!("--bazelrc={}", root.join("a.rc").display());
+        let mut flags: Vec<&str> = ISOLATE.to_vec();
+        flags.push(&b);
+        flags.push(&a);
+        assert_eq!(
+            Bazelrc::values_by_section_leniently(root, &flags),
+            vec![vec![
+                "--after_folder".to_string(),
+                "--after_folder".to_string(),
+                "--in_b".to_string(),
+                "--after_a".to_string(),
+                "--after_c".to_string(),
+            ]]
+        );
     }
 
     // ── expand_configs ordering and version_condition propagation ────────────

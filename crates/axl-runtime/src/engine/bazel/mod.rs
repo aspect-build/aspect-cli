@@ -434,6 +434,20 @@ fn read_startup_flags<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>
         .unwrap_or_default())
 }
 
+/// [`read_startup_flags`] for a command that runs with them alone
+/// (`health_check`, `shutdown`, ...): with no active rc, Bazel reads its
+/// own, so what that hides is noted first ([`build::note_command_secrets`];
+/// an active rc's was noted as `use_rc` set it).
+fn read_startup_flags_noted<'v>(this: values::Value<'v>) -> anyhow::Result<Vec<String>> {
+    Ok(match read_active_rc(this) {
+        Some(rc) => rc.invocation_startup_flags(),
+        None => {
+            build::note_command_secrets(&[], &[], true, None);
+            Vec::new()
+        }
+    })
+}
+
 /// Gate everything that reaches a Bazel server on the passthrough claim
 /// contract: a flag the task collected and never claimed would be silently
 /// absent from the command line we are about to run, so refuse here rather than
@@ -685,20 +699,24 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
     /// Set the `Bazelrc` that subsequent `build` / `test` / `query` on this
     /// context run under (read back with `active_rc`). Callable repeatedly to
     /// swap rcs between phases. A per-call `rc=` on an invocation overrides it;
-    /// with neither, Bazel runs vanilla (reads its own `.bazelrc`).
+    /// with neither, Bazel runs vanilla (reads its own `.bazelrc`). What its
+    /// startup flags hide is the run's secret from when it is set
+    /// ([`build::note_command_secrets`]), for the commands that run with
+    /// them alone (`health_check`, `shutdown`).
     fn use_rc<'v>(
         this: values::Value<'v>,
         #[starlark(require = pos)] rc: values::Value<'v>,
     ) -> anyhow::Result<NoneType> {
-        if rc.downcast_ref::<bazel::rc::Bazelrc>().is_none() {
+        let Some(parsed) = rc.downcast_ref::<bazel::rc::Bazelrc>() else {
             return Err(anyhow::anyhow!(
                 "use_rc expects a Bazelrc (from parse_rc / new_rc), got {}",
                 rc.get_type()
             ));
-        }
+        };
         let bazel = this
             .downcast_ref::<Bazel>()
             .ok_or_else(|| anyhow::anyhow!("use_rc: ctx.bazel is frozen"))?;
+        build::note_command_secrets(&parsed.invocation_startup_flags(), &[], false, None);
         bazel.active_rc.replace(Some(rc));
         Ok(NoneType)
     }
@@ -941,6 +959,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             Some(&flag_origins.items),
         )?;
+        let directory = directory.into_option();
+        build::note_command_secrets(
+            &invocation.startup,
+            &invocation.flags,
+            invocation.rc_read_by_bazel,
+            directory.as_deref(),
+        );
         let (mut resolved_flags, resolved_startup_flags) = (
             std::mem::take(&mut invocation.flags),
             std::mem::take(&mut invocation.startup),
@@ -952,7 +977,6 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
-        let directory = directory.into_option();
         let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
@@ -1190,6 +1214,13 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             Some(&flag_origins.items),
         )?;
+        let directory = directory.into_option();
+        build::note_command_secrets(
+            &invocation.startup,
+            &invocation.flags,
+            invocation.rc_read_by_bazel,
+            directory.as_deref(),
+        );
         let (mut resolved_flags, resolved_startup_flags) = (
             std::mem::take(&mut invocation.flags),
             std::mem::take(&mut invocation.startup),
@@ -1201,7 +1232,6 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &resolved_startup_flags,
         )?);
         let stdout_inherited = stdout.is_none() && stdio.is_none();
-        let directory = directory.into_option();
         let (mut console, carried) = console_for(
             output.into_option().map(|p| p.config().clone()),
             stderr.is_none() && stdio.is_none(),
@@ -1293,6 +1323,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         let ResolvedInvocation {
             flags: command_flags,
             startup,
+            rc_read_by_bazel,
             ..
         } = resolve_invocation_flags(
             &Env::from_eval(eval)?.signals,
@@ -1302,12 +1333,19 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
             &flags.items,
             None,
         )?;
+        let directory = directory.into_option();
+        build::note_command_secrets(
+            &startup,
+            &command_flags,
+            rc_read_by_bazel,
+            directory.as_deref(),
+        );
         query::run(
             &Env::from_eval(eval)?.signals,
             &expr,
             &startup,
             &command_flags,
-            directory.into_option(),
+            directory,
             build::AnnounceSpawn {
                 version: announce_version,
                 command: announce_command,
@@ -1355,10 +1393,18 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<SmallMap<String, String>> {
         require_claimed_flags(this)?;
-        let (startup_flags, command_flags) = match effective_rc(this, rc) {
+        let rc = effective_rc(this, rc);
+        let (startup_flags, command_flags) = match &rc {
             Some(rc) => rc.resolve_for_command("info")?,
             None => (read_startup_flags(this)?, Vec::new()),
         };
+        let directory = directory.into_option();
+        build::note_command_secrets(
+            &startup_flags,
+            &command_flags,
+            rc.is_none(),
+            directory.as_deref(),
+        );
         // `info` reads the `build` section, so it is handed the requests a
         // build is, which Bazel would reject or misread.
         let (command_flags, _) = bazel::cli_request::take(command_flags);
@@ -1370,7 +1416,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         cmd.arg("info");
         cmd.args(&command_flags);
         cmd.args(&requested);
-        if let Some(dir) = directory.into_option() {
+        if let Some(dir) = directory {
             cmd.current_dir(dir);
         }
         cmd.stdout(Stdio::piped());
@@ -1423,7 +1469,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<i32> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags(this)?;
+        let startup_flags = read_startup_flags_noted(this)?;
 
         let mut cmd = runner::DefaultRunner(&Env::from_eval(eval)?.signals).command();
         cmd.args(&startup_flags);
@@ -1515,7 +1561,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<wrappers::HealthCheckResult> {
         require_claimed_flags(this)?;
-        let startup_flags = read_startup_flags(this)?;
+        let startup_flags = read_startup_flags_noted(this)?;
         let signals = Env::from_eval(eval)?.signals.clone();
         let Some(log) = log.into_option() else {
             return Ok(wrappers::health_check(
@@ -1766,7 +1812,7 @@ pub(crate) fn bazel_methods(registry: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<cancel::Cancellation> {
         require_claimed_flags(this)?;
-        let all_flags = read_startup_flags(this)?;
+        let all_flags = read_startup_flags_noted(this)?;
         let force_kill_after_ms = force_kill_after_ms.max(0) as u64;
         let signals = Env::from_eval(eval)?.signals.clone();
 
