@@ -212,8 +212,10 @@ def resolve_build_url(ctx, existing_app_token: str | None = None) -> str:
     `/actions/runs/<run_id>/job/<job_id>` via an authenticated `actions:read`
     API call and caches it in `ASPECT_JOB_URL_CACHE`, so every later
     `detect_build_url(env)` caller in the task gets the per-job URL for free.
-    Off GitHub Actions (or when the API call can't authenticate) it returns
-    the env-derived URL.
+    Off GitHub Actions (or when the API call can't authenticate or fails) it
+    returns the env-derived URL. `detect_github_actions_build_url` remembers
+    the lookup's outcome for the job, so a failing jobs API costs the job one
+    request, not one per caller.
 
     `existing_app_token` lets a caller that just minted an App token skip a
     redundant mint. `ctx` is left unannotated because callers pass either a
