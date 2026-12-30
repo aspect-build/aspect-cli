@@ -264,6 +264,7 @@ def _test_http_target(_ctx):
     _eq("a port that is not a number", readiness.http_target("http://h:x/"), None)
     _eq("port 0", readiness.http_target("http://h:0/"), None)
     _eq("a port past 65535", readiness.http_target("http://h:65536/"), None)
+    _eq("text after an IPv6 host that is not a port", readiness.http_target("http://[::1]x80/"), None)
 
 def _test_status_code(_ctx):
     _eq("200", readiness.status_code(bytes("HTTP/1.1 200 OK\r\n")), 200)

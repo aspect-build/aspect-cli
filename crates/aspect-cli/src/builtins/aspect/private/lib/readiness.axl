@@ -26,7 +26,8 @@ def _http_target(url: str) -> tuple | None:
     connect to, port 80 unless given; the `Host` header, which keeps a port
     the URL gives; and the request target, its path and query. Userinfo and
     a fragment are dropped, and an IPv6 host keeps its brackets. None when
-    the URL names no host, or a port that is not a number from 1 to 65535."""
+    the URL names no host, or follows it with anything but `:` and a port
+    from 1 to 65535."""
     rest = url[len("http://"):] if url.startswith("http://") else url
     end = len(rest)
     for c in "/?#".elems():
@@ -44,7 +45,7 @@ def _http_target(url: str) -> tuple | None:
     else:
         colon = authority.find(":")
         hostname, port = (authority, "") if colon < 0 else (authority[:colon], authority[colon:])
-    if not hostname or (port and not (_ascii_digits(port[1:]) and int(port[1:]) > 0 and int(port[1:]) < 65536)):
+    if not hostname or (port and not (port.startswith(":") and _ascii_digits(port[1:]) and int(port[1:]) > 0 and int(port[1:]) < 65536)):
         return None
     return hostname + (port or ":80"), authority, target
 
