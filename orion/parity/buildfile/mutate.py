@@ -865,7 +865,7 @@ SNIPPETS = [
 ]
 
 
-# Statements in the type syntax of eaa4d125b423, which 2eb4fccefb52 does not parse.
+# Statements in buildtools' type syntax.
 TYPE_SNIPPETS = [
     b"type Pair[K, V] = dict[K, list[V]] | None\n",
     b"type T = Callable[[\n    int,\n    str,\n], int]\n",
@@ -883,7 +883,7 @@ TYPE_SNIPPETS = [
 
 
 def random_type(rnd, depth=0):
-    """A random type expression of the eaa4d125b423 grammar."""
+    """A random type expression of buildtools' type grammar."""
     names = [b"int", b"str", b"bool", b"None", b"Any", b"typing.Sequence", b"T", b"Label"]
     r = rnd.random() if depth < 3 else 0
     if r < 0.4:
@@ -902,9 +902,9 @@ def random_type(rnd, depth=0):
 
 
 def m_type_syntax(data, tree, rnd, ctx):
-    """Adds type syntax that only eaa4d125b423 parses: annotations on the
-    parameters and return type of a `def` (with type parameters), an annotation
-    on a top-level assignment, or a statement from TYPE_SNIPPETS."""
+    """Adds type syntax: annotations on the parameters and return type of a
+    `def` (with type parameters), an annotation on a top-level assignment, or a
+    statement from TYPE_SNIPPETS."""
     src = Src(data)
     defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.args.args]
     assigns = [s for s in tree.body if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)]

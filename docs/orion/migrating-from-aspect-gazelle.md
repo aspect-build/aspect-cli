@@ -867,22 +867,12 @@ they name, with or without `--gitignore`, as in Gazelle.
 
 ### Formatting
 
-`aspect generate` formats BUILD files with the latest buildifier release it knows
-(`buildifier_v10_2_0`), while Gazelle formats with the buildtools version it was
-built with, so a file Gazelle left alone can change layout on the first run. To keep
-Gazelle's formatting, pin the profile in the root BUILD file:
-
-```python
-# aspect:format_profile buildtools_2eb4fccefb52
-```
-
-The builtin profiles are `buildifier_v10_2_0` (the default),
-`buildtools_2eb4fccefb52` (the buildtools Gazelle v2 vendors) and
-`buildtools_eaa4d125b423` (the one aspect-gazelle vendors); the directive is read
-from the root BUILD file only, and an unknown name fails the run with the list.
-Another buildtools version, such as an older Gazelle's, formats like whichever of
-these is closest; run `aspect generate` (fix mode) once and commit the layout
-changes on their own.
+`aspect generate` formats BUILD files as buildifier v10.3.0 formats them. Gazelle and
+aspect-gazelle format with the buildtools version they were built with, so a
+repository last formatted by Gazelle 0.55 or aspect-gazelle can see one-time layout
+changes on the first run, such as a trailing comma after a final `**kwargs` or
+`implementation_deps` moved to right after `deps`. Run `aspect generate` (fix mode)
+once and commit those changes on their own.
 
 ### Directives
 

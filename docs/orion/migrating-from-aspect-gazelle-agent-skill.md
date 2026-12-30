@@ -235,7 +235,9 @@ Run each command and compare with the expected result.
 When the first command prints a diff, classify every hunk:
 
 1. The same hunk is in `/tmp/before.diff`, or it only changes layout (blank lines,
-   one element per line, sort order) with the same rules and values: formatting.
+   one element per line, sort order, a trailing comma after a final `**kwargs`) with
+   the same rules and values: formatting. `aspect generate` formats as buildifier
+   v10.3.0 does, so a repository aspect-gazelle formatted can show such hunks once.
    Run `aspect generate`, review that only such hunks changed, and commit them
    separately.
 2. A `maybe(filegroup, ...)` or `maybe(alias, ...)` first argument renamed by the
